@@ -15,6 +15,7 @@ use super::{
     StreamingContinuation,
     StreamingFailure,
     StreamingFirstFrame,
+    budget::check_size_limit,
     streaming::{StreamingAssembly, StreamingAssemblyId},
     validation,
 };
@@ -88,15 +89,22 @@ impl super::MessageAssemblyState {
 
         validation::validate_first_frame(input.header, input.body.len())?;
 
-        let declared_body_len = input.header.total_body_len.unwrap_or(input.body.len());
-        let total_message_size = declared_body_len.saturating_add(input.metadata.len());
-        if total_message_size > self.max_message_size.get() {
-            return Err(MessageAssemblyError::MessageTooLarge {
-                key,
-                attempted: total_message_size,
-                limit: self.max_message_size,
-            });
-        }
+        // The cap counts what the message retains — metadata plus body — and a
+        // declared total may only tighten it. Counting the larger of the two
+        // stops an undersized first frame from understating the message, and
+        // the checked helper rejects an unrepresentable sum instead of
+        // saturating it to a value a `usize::MAX` limit would accept.
+        let counted_body_len = input
+            .header
+            .total_body_len
+            .unwrap_or(0)
+            .max(input.body.len());
+        check_size_limit(
+            self.max_message_size,
+            key,
+            input.metadata.len(),
+            counted_body_len,
+        )?;
 
         let chunk = input.body;
         let is_last = input.header.is_last;

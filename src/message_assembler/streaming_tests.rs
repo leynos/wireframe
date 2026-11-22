@@ -34,6 +34,10 @@ mod streaming_declared_total_tests;
 #[path = "streaming_eviction_tests.rs"]
 mod streaming_eviction_tests;
 
+#[cfg(test)]
+#[path = "streaming_cap_tests.rs"]
+mod streaming_cap_tests;
+
 /// Project reported assembly identities onto their keys.
 fn reported_keys(ids: &[StreamingAssemblyId]) -> Vec<MessageKey> {
     ids.iter().map(StreamingAssemblyId::key).collect()

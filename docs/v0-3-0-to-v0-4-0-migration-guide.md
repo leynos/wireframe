@@ -299,7 +299,81 @@ fn is_retryable(error: MessageAssemblyError) -> bool {
 ```
 
 The inbound adapter maps all three to `io::ErrorKind::InvalidData` and counts a
-deserialization failure, so a rejected message never reaches a handler.
+deserialization failure. On a buffered route a rejected message never reaches a
+handler. A declaration failure on a live streaming continuation is different:
+the body may already have been delivering chunks, so the failure terminates the
+body rather than preventing a delivery that had not started. The handler does
+not always observe that termination — delivery can time out, or find the
+receiver gone, and the failure is then logged rather than handed on.
+
+## The per-message size cap counts retained metadata
+
+`MessageAssemblyState`'s per-message cap now measures everything one logical
+message retains: the metadata carried by its first frame plus the body bytes
+accumulated across its frames. Previously the first-frame check counted
+metadata but the continuation check counted body bytes alone, so a message
+could complete with `metadata + body` above `max_message_size`. See
+[ADR 002](adrs/adr-0002-streaming-requests-and-shared-message-assembly.md) for
+the decision.
+
+Who is affected: any peer whose message retains more than the cap once its
+first-frame metadata is counted. That includes a message whose body alone stays
+under the cap but whose metadata carries it over, so measure with
+`metadata + total body`, not the body figure alone.
+
+The gap was on continuations, not on the first frame. First-frame admission
+already counted metadata before this release, using the declared total or the
+first frame's own body. A message could still slip past by passing that check
+with a small first frame and then growing across continuations, whose cap
+counted body bytes alone. Those messages are now rejected with
+`MessageTooLarge`. A message whose metadata plus body fitted the cap at every
+step, under either reading, is unaffected.
+
+Migration paths, in order of preference:
+
+1. Raise the effective limit so it covers metadata plus body. That limit is
+   the minimum of the fragmentation `max_message_size` and `bytes_per_message`,
+   so raising one may have no effect if the other is still the smaller value.
+   Check both.
+2. Reduce the total body size or the metadata block. Re-splitting the same body
+   across more frames does not help: the cap bounds the whole logical message,
+   not one frame.
+3. If the metadata is not needed to dispatch the message, stop sending it.
+
+Two related behaviours change for the same reason:
+
+- `MessageTooLarge`'s `attempted` field now reports the metadata-inclusive
+  total, so a log line that read the body-only figure will show a larger value.
+- A first frame whose metadata plus body cannot be represented in `usize` is
+  rejected even when the configured limit is `usize::MAX`. Saturating
+  arithmetic previously collapsed that sum to `usize::MAX`, which such a limit
+  accepted.
+
+On a buffered route, the cap is checked before the declared-total overrun on a
+continuation, so a frame that violates both is now reported as
+`MessageTooLarge` rather than `DeclaredTotalExceeded`. Update any code that
+matches on the declaration error to reach its size-limit path. A first frame
+still validates its declaration first, so a first frame that contradicts its own
+`total_body_len` reports `DeclaredTotalTooSmall` or `DeclaredTotalMismatch`,
+as before.
+
+Streaming routes behave differently, and the difference depends on whether a
+body is actually open for the message.
+
+- **A live streaming body** receives chunks as each frame is admitted, so a
+  later continuation that breaks the cap terminates the body instead of
+  preventing delivery. Earlier chunks may already have reached the handler, and
+  whether the handler has consumed them, or observes the termination at all,
+  depends on its own reading and on the connection's timing. Do not rely on
+  every earlier chunk having been consumed, or on the handler seeing the error.
+- **A message on a streaming route that does not open a body** — because
+  another stream is live on the connection, so it falls back to buffered
+  assembly — can be rejected on a continuation before any handler starts, just
+  as a buffered message can.
+
+Streaming continuations already counted metadata before this release, so the
+change on that route is the first-frame admission rule and its overflow
+handling.
 
 ## Preamble deadline
 
