@@ -28,6 +28,7 @@ where
     pub fn with_codec<F2: FrameCodec>(mut self, codec: F2) -> WireframeApp<S, C, E, F2> {
         let message_assembler = self.message_assembler.take();
         let memory_budgets = self.memory_budgets.take();
+        let max_concurrent_assemblies = self.max_concurrent_assemblies.take();
         // The serializer is owned directly, so it moves out of `self` rather
         // than being cloned. Destructuring keeps the remaining fields
         // constructible while the old codec, protocol, and fragmentation
@@ -65,6 +66,7 @@ where
             fragmentation: None,
             message_assembler,
             memory_budgets,
+            max_concurrent_assemblies,
             recovery_hook,
             recovery_config,
         }
@@ -84,6 +86,7 @@ where
         let fragmentation = self.fragmentation.take();
         let message_assembler = self.message_assembler.take();
         let memory_budgets = self.memory_budgets.take();
+        let max_concurrent_assemblies = self.max_concurrent_assemblies.take();
         self.rebuild_with_params(RebuildParams {
             serializer: Box::new(serializer),
             codec,
@@ -93,6 +96,7 @@ where
             fragmentation,
             message_assembler,
             memory_budgets,
+            max_concurrent_assemblies,
         })
     }
 }

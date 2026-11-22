@@ -82,10 +82,14 @@ reference when navigating the project's design and architecture material.
 - [ADR 020: import Netsuke's release-verification modules][adr-020] Accepted
   import of the crates.io observation and verification scripts, without
   Netsuke's upload code.
+- [ADR 021: bound concurrent message assemblies][adr-021]
+  Accepted cap, per-entry charge, running totals, and deadline-indexed expiry
+  for message assembly.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
 [adr-020]: adrs/adr-0020-import-netsukes-release-verification-modules.md
+[adr-021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
 
 ## Execution plans
 

@@ -104,7 +104,7 @@ mod stream_terminal;
 mod stream_outcome_support;
 
 mod stream_types;
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc};
 
 #[cfg(feature = "test-support")]
 pub use dispatch::benchmark_decode_envelope;
@@ -164,6 +164,8 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ()>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
+    /// Optional cap on concurrently in-flight message assemblies.
+    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Maximum interval to wait for the next inbound frame.
     pub(crate) read_timeout_ms: u64,
     /// Server shutdown signal; cancelling it stops this connection.
@@ -215,6 +217,7 @@ where
         fragmentation,
         protocol_hooks,
         memory_budgets,
+        max_concurrent_assemblies,
         recovery_hook,
         recovery_config,
         read_timeout_ms,
@@ -235,6 +238,7 @@ where
             fragmentation,
             protocol_hooks,
             memory_budgets,
+            max_concurrent_assemblies,
             read_timeout_ms,
             shutdown,
             push_queues,

@@ -5,7 +5,7 @@
 //! validates continuity, and tracks completion.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::HashMap,
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
@@ -13,7 +13,14 @@ use std::{
 use super::{
     ContinuationFrameHeader,
     MessageKey,
-    budget::{AggregateBudgets, ContinuationLimits, check_aggregate_budgets, check_size_limit},
+    accounting::AssemblyTracker,
+    budget::{
+        AggregateBudgets,
+        ContinuationLimits,
+        MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES,
+        check_aggregate_budgets,
+        check_size_limit,
+    },
     error::{MessageAssemblyError, MessageSeriesError, MessageSeriesStatus},
     partial::PartialAssembly,
     streaming::{StreamingAssembly, StreamingAssemblyId},
@@ -88,8 +95,8 @@ pub struct MessageAssemblyState {
     pub(super) max_message_size: NonZeroUsize,
     /// Age after which incomplete assemblies are removed.
     pub(super) timeout: Duration,
-    /// Active buffered assemblies keyed by protocol message key.
-    pub(super) assemblies: HashMap<MessageKey, PartialAssembly>,
+    /// Active buffered assemblies with their running byte total and deadline index.
+    pub(super) assemblies: AssemblyTracker,
     /// Streaming assemblies. These retain ordering state only, so they are
     /// deliberately excluded from aggregate budget accounting.
     pub(super) streaming_assemblies: HashMap<MessageKey, StreamingAssembly>,
@@ -106,6 +113,8 @@ pub struct MessageAssemblyState {
     /// [`Self::purge_expired_detailed`]. Evictions made on the admission path
     /// are therefore retained here until that call reports them.
     pub(super) deferred_streaming_evictions: Vec<StreamingAssemblyId>,
+    /// Optional cap on the number of concurrently in-flight assemblies.
+    pub(super) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Aggregate limits protecting connection and in-flight memory.
     budgets: AggregateBudgets,
 }
@@ -137,16 +146,54 @@ impl MessageAssemblyState {
         Self {
             max_message_size,
             timeout,
-            assemblies: HashMap::new(),
+            assemblies: AssemblyTracker::new(),
             streaming_assemblies: HashMap::new(),
             streaming_generation: 0,
             deferred_streaming_evictions: Vec::new(),
+            max_concurrent_assemblies: None,
             budgets: AggregateBudgets {
                 connection: connection_budget,
                 in_flight: in_flight_budget,
             },
         }
     }
+
+    /// Cap the number of assemblies that may be in flight at once.
+    ///
+    /// The cap counts buffered and streaming assemblies together and is
+    /// checked only when a first frame would start a new one. `None` leaves the
+    /// count uncapped, the default for [`Self::new`] and [`Self::with_budgets`].
+    #[must_use]
+    pub const fn with_max_concurrent_assemblies(mut self, limit: Option<NonZeroUsize>) -> Self {
+        self.max_concurrent_assemblies = limit;
+        self
+    }
+
+    /// Reject a first frame that would exceed the concurrent-assembly cap.
+    ///
+    /// Single-frame messages never reach this check because they retain no
+    /// partial state; a duplicate key has already been rejected by its caller.
+    pub(super) fn assert_within_concurrent_limit(
+        &self,
+        key: MessageKey,
+    ) -> Result<(), MessageAssemblyError> {
+        if let Some(limit) = self.max_concurrent_assemblies {
+            let attempted = self
+                .assemblies
+                .len()
+                .saturating_add(self.streaming_assemblies.len())
+                .saturating_add(1);
+            if attempted > limit.get() {
+                return Err(MessageAssemblyError::TooManyConcurrentAssemblies {
+                    key,
+                    attempted,
+                    limit,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Process a first frame, starting a new assembly.
     ///
     /// Returns `Ok(Some(msg))` if the first frame is also the last (single-
@@ -190,7 +237,7 @@ impl MessageAssemblyState {
 
         // Check for a duplicate first frame across both buffered and
         // streaming assemblies: a key belongs to exactly one message.
-        if self.assemblies.contains_key(&key) || self.streaming_assemblies.contains_key(&key) {
+        if self.assemblies.contains_key(key) || self.streaming_assemblies.contains_key(&key) {
             return Err(MessageAssemblyError::DuplicateFirstFrame { key });
         }
 
@@ -224,14 +271,23 @@ impl MessageAssemblyState {
             )));
         }
 
+        // Enforce the concurrent-assembly cap before charging or retaining
+        // anything. Single-frame messages returned above never enter the map
+        // and bypass the cap; a duplicate key was rejected earlier.
+        self.assert_within_concurrent_limit(key)?;
+
         // Check aggregate budgets before buffering.  Single-frame messages
-        // are returned above and never counted.  The O(n) scan is gated on
-        // is_enabled() so the hot path stays O(1) when budgets are absent.
+        // are returned above and never counted.  The running total makes this
+        // O(1); the gate keeps the arithmetic off a path with no budgets.
         if self.budgets.is_enabled() {
-            let incoming_bytes = input.body.len().saturating_add(input.metadata.len());
+            let incoming_bytes = input
+                .body
+                .len()
+                .saturating_add(input.metadata.len())
+                .saturating_add(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES);
             check_aggregate_budgets(
                 key,
-                self.total_buffered_bytes(),
+                self.total_charged_bytes(),
                 incoming_bytes,
                 &self.budgets,
             )?;
@@ -321,46 +377,48 @@ impl MessageAssemblyState {
             ));
         }
 
-        // Snapshot budget state before the mutable entry borrow.  The O(n)
-        // scan is gated on is_enabled() so it's skipped when budgets are absent.
+        // Snapshot budget state before the mutable borrow.  The running total
+        // makes this O(1); the gate keeps the arithmetic off a path with no
+        // budgets.
         let limits = ContinuationLimits {
             max_message_size: self.max_message_size,
             budgets: self.budgets,
         };
         let buffered_total = if limits.budgets.is_enabled() {
-            self.total_buffered_bytes()
+            self.total_charged_bytes()
         } else {
             0
         };
 
-        let Entry::Occupied(mut entry) = self.assemblies.entry(key) else {
+        let Some(partial) = self.assemblies.get_mut(key) else {
             return Err(MessageAssemblyError::Series(
                 MessageSeriesError::MissingFirstFrame { key },
             ));
         };
 
         // Validate continuity
-        let status = match entry.get_mut().accept_continuation(header) {
+        let status = match partial.accept_continuation(header) {
             Ok(s) => s,
             Err(e) => {
                 if Self::is_unrecoverable_continuity_error(&e) {
-                    entry.remove();
+                    self.assemblies.take(key);
                 }
                 return Err(MessageAssemblyError::Series(e));
             }
         };
 
-        let partial = entry.get_mut();
         if let Err(e) = partial.admit_continuation(body.len(), buffered_total, limits) {
-            entry.remove();
+            self.assemblies.take(key);
             return Err(e);
         }
-        partial.push_body(body);
+        self.assemblies.append_body(key, body);
 
         let MessageSeriesStatus::Complete = status else {
             return Ok(None);
         };
-        entry.remove().into_message()
+        self.assemblies
+            .take(key)
+            .map_or(Ok(None), PartialAssembly::into_message)
     }
 
     /// Remove any partial assemblies that exceeded the configured timeout.
@@ -382,18 +440,25 @@ impl MessageAssemblyState {
         purged.buffered().to_vec()
     }
 
-    /// Total bytes buffered across all in-flight assemblies.
+    /// Total payload and metadata bytes retained across all buffered assemblies.
     ///
-    /// Includes both body and metadata bytes for each partial assembly.
+    /// Read from the running total, never recomputed by scanning. Streaming
+    /// assemblies retain no payload and are excluded.
     #[must_use]
-    pub fn total_buffered_bytes(&self) -> usize {
-        self.assemblies
-            .values()
-            .map(PartialAssembly::buffered_bytes)
-            .sum()
-    }
+    pub const fn total_buffered_bytes(&self) -> usize { self.assemblies.total_buffered_bytes() }
 
-    /// Number of partial assemblies currently buffered.
+    /// Bytes charged against the aggregate budgets.
+    ///
+    /// [`Self::total_buffered_bytes`] plus a fixed per-entry charge, so a
+    /// buffered assembly carrying no payload is not free.
+    #[must_use]
+    pub fn total_charged_bytes(&self) -> usize { self.assemblies.total_charged_bytes() }
+
+    /// Number of buffered partial assemblies currently retained.
     #[must_use]
     pub fn buffered_count(&self) -> usize { self.assemblies.len() }
 }
+
+#[cfg(test)]
+#[path = "state_test_support.rs"]
+mod test_support;

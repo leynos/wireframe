@@ -31,8 +31,8 @@ use crate::app::MemoryBudgets;
 #[case::at_the_soft_limit((0, 0, 80), ExpectedAction::Pause)]
 #[case::at_the_hard_limit((0, 0, 100), ExpectedAction::Pause)]
 #[case::past_the_hard_limit((0, 0, 101), ExpectedAction::Abort)]
-#[case::mixed_retained_total_at_the_soft_limit((40, 20, 20), ExpectedAction::Pause)]
-#[case::mixed_retained_total_past_the_hard_limit((40, 20, 41), ExpectedAction::Abort)]
+#[case::mixed_retained_total_at_the_soft_limit((8, 4, 4), ExpectedAction::Pause)]
+#[case::mixed_retained_total_past_the_hard_limit((8, 14, 15), ExpectedAction::Abort)]
 fn retained_bytes_contribute_to_pressure(
     #[case] bytes: (usize, usize, usize),
     #[case] expected: ExpectedAction,
@@ -65,10 +65,13 @@ proptest! {
     /// Assembly, fragmentation, and parked/queued bytes share one aggregate
     /// cap, so any split of the same total must produce the same action. A
     /// regression that dropped one category from the sum would break this for
-    /// partitions that put the pressure entirely in that category.
+    /// partitions that put the pressure entirely in that category. The
+    /// generator keeps one buffered assembly present so the fixed per-entry
+    /// charge is the same on both sides; the no-assembly case is covered by
+    /// the example table above.
     #[test]
     fn pressure_depends_on_the_retained_total_not_its_partition(
-        assembly in 0usize..=60,
+        assembly in 1usize..=60,
         fragment in 0usize..=60,
         parked in 0usize..=60,
     ) {

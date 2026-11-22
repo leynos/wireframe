@@ -18,7 +18,7 @@
 //! only this connection, the [`SessionRegistry`](crate::session::SessionRegistry)
 //! the actor registers with, and the peer address diagnostics report.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -83,6 +83,8 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ()>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
+    /// Optional cap on concurrently in-flight message assemblies.
+    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.
@@ -100,7 +102,7 @@ where
 }
 
 /// Inputs the inbound frame buffer is built from.
-struct BoundState<'a, F>
+pub(super) struct BoundState<'a, F>
 where
     F: FrameCodec,
 {
@@ -114,10 +116,12 @@ where
     requested_frame_length: usize,
     /// Byte budgets the connection enforces while reading.
     effective_budgets: MemoryBudgets,
+    /// Cap on concurrently in-flight message assemblies.
+    max_concurrent_assemblies: Option<NonZeroUsize>,
 }
 
 /// Build the inbound buffer and its assembly state for one connection.
-fn build_inbound_frames<F>(
+pub(super) fn build_inbound_frames<F>(
     state: BoundState<'_, F>,
 ) -> InboundFrames<DecodedItem<F::Frame>, F::Frame>
 where
@@ -129,6 +133,7 @@ where
         message_assembler,
         requested_frame_length,
         effective_budgets,
+        max_concurrent_assemblies,
     } = state;
     InboundFrames {
         // A frame read while the previous one was still being handled, so the
@@ -140,6 +145,7 @@ where
                 fragmentation,
                 requested_frame_length,
                 Some(effective_budgets),
+                max_concurrent_assemblies,
             )
         }),
         // Armed on the first silent read, so a fresh connection never starts by
@@ -242,6 +248,7 @@ where
         message_assembler: connection.message_assembler,
         requested_frame_length,
         effective_budgets,
+        max_concurrent_assemblies: connection.max_concurrent_assemblies,
     });
     // Installing the value setup observed — rather than rebuilding an equal
     // one — means state setup leaves in the context carries into every later

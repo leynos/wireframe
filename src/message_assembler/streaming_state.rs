@@ -83,7 +83,7 @@ impl super::MessageAssemblyState {
         self.purge_deferring_streaming(now);
         let key = input.header.message_key;
 
-        if self.assemblies.contains_key(&key) || self.streaming_assemblies.contains_key(&key) {
+        if self.assemblies.contains_key(key) || self.streaming_assemblies.contains_key(&key) {
             return Err(MessageAssemblyError::DuplicateFirstFrame { key });
         }
 
@@ -113,6 +113,7 @@ impl super::MessageAssemblyState {
         // evict or discard later.
         let mut assembly = None;
         if !is_last {
+            self.assert_within_concurrent_limit(key)?;
             self.streaming_generation = self.streaming_generation.wrapping_add(1);
             let id = StreamingAssemblyId::new(key, self.streaming_generation);
             let partial = StreamingAssembly::from_first_frame(id, &input, chunk.len(), now);
@@ -279,13 +280,7 @@ impl super::MessageAssemblyState {
             .streaming
             .append(&mut self.deferred_streaming_evictions);
 
-        self.assemblies.retain(|key, partial| {
-            let expired = now.saturating_duration_since(partial.started_at) >= timeout;
-            if expired {
-                purged.buffered.push(*key);
-            }
-            !expired
-        });
+        purged.buffered = self.assemblies.purge_expired_at(now, timeout);
         self.streaming_assemblies.retain(|_key, partial| {
             let expired = now.saturating_duration_since(partial.started_at) >= timeout;
             if expired {
