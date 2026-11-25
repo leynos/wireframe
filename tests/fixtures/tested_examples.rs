@@ -25,7 +25,7 @@ use crate::{
 pub type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Marker removed to make a shipped guide fail the loader gate.
-pub const REMOVED_MARKER: &str = "<!-- tested-example: users-guide-001 -->\n";
+pub const REMOVED_MARKER: &str = "<!-- tested-example: guide-dependencies -->\n";
 
 /// Marker and opening fence the list-container scenario moves into a list item.
 pub const LIST_EXAMPLE: &str = concat!(
