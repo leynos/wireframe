@@ -50,6 +50,11 @@ All notable changes to this project will be documented in this file.
   waits for that request. A handler that never returns therefore no longer pins
   the port. See the ADR 0014 addendum of 2026-11-25.
 
+- Publish the workspace from a version tag, through crates.io Trusted
+  Publishing and lading, and verify the published bytes against a recorded
+  candidate. See
+  [ADR 019](docs/adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md).
+
 - Import the registry-observation and byte-verification scripts from
   `leynos/netsuke`, with their tests, under `scripts/release`.
 
