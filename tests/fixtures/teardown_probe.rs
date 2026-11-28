@@ -54,6 +54,23 @@ pub(crate) fn spawn_panicking_task(runtime: &tokio::runtime::Handle) -> JoinHand
     handle
 }
 
+/// Wait, with a fixed deadline, for the live-task count to reach `expected`.
+///
+/// A replacement is awaited, so the count should already be right when this is
+/// called; the poll only tolerates a scheduler that has not yet published the
+/// new task. The deadline keeps the wait bounded, and the caller asserts the
+/// returned value so a timeout is reported as a failure rather than a wait.
+pub(crate) fn wait_for_alive_tasks(runtime: &tokio::runtime::Handle, expected: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let alive = runtime.metrics().num_alive_tasks();
+        if alive == expected || Instant::now() >= deadline {
+            return alive;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Assert that a teardown blocked for the probe task's cancellation.
 ///
 /// A teardown that only requests the abort returns without waiting, so its

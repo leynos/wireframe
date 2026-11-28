@@ -9,6 +9,7 @@ use crate::fixtures::teardown_probe::{
     assert_waited_for_cancellation,
     spawn_panicking_task,
     spawn_slow_cancel_task,
+    wait_for_alive_tasks,
 };
 
 /// Replace the world's server with a task that panics once it starts.
@@ -113,8 +114,9 @@ fn starting_twice_replaces_the_first_server() {
         !first_still_listening,
         "the first server must be reaped before the second starts"
     );
+    let alive = wait_for_alive_tasks(&runtime, baseline + 1);
     assert_eq!(
-        runtime.metrics().num_alive_tasks(),
+        alive,
         baseline + 1,
         "only the second server may remain alive"
     );
