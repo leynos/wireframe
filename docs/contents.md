@@ -77,8 +77,12 @@ reference when navigating the project's design and architecture material.
   Accepted removal of the extractor module and `app_data` before 1.0.
 - [ADR 018: deliver streaming request bodies to route handlers](adrs/adr-0018-streaming-request-body-dispatch.md)
   Accepted opt-in streaming route, dispatch slot, and body lifecycle.
+- [ADR 020: import Netsuke's release-verification modules][adr-020] Accepted
+  import of the crates.io observation and verification scripts, without
+  Netsuke's upload code.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
+[adr-020]: adrs/adr-0020-import-netsukes-release-verification-modules.md
 
 ## Execution plans
 
