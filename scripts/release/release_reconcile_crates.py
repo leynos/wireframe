@@ -196,13 +196,21 @@ def classify_registry_state(
             return _classify_present_records(matching, intended_sha256)
 
 
-def plan_crates_action(state: RegistryState) -> str:
+class CratesAction(enum.StrEnum):
+    """Name the publication action permitted by a registry observation."""
+
+    PUBLISH = "publish"
+    SKIP = "skip"
+    FAIL = "fail"
+
+
+def plan_crates_action(state: RegistryState) -> CratesAction:
     """Return the action to take for a classified registry state.
 
     Returns
     -------
-    str
-        ``publish``, ``skip``, or ``fail`` for the observed state.
+    CratesAction
+        The publication action for the observed state.
 
     Only an identical version skips. Absence publishes; every other state
     refuses to proceed. A retry policy belongs to the caller, which knows its
@@ -211,18 +219,18 @@ def plan_crates_action(state: RegistryState) -> str:
     Examples
     --------
     >>> plan_crates_action(RegistryState.ABSENT)
-    'publish'
+    <CratesAction.PUBLISH: 'publish'>
     >>> plan_crates_action(RegistryState.IDENTICAL)
-    'skip'
+    <CratesAction.SKIP: 'skip'>
     >>> plan_crates_action(RegistryState.CONFLICT)
-    'fail'
+    <CratesAction.FAIL: 'fail'>
     >>> plan_crates_action(RegistryState.YANKED)
-    'fail'
+    <CratesAction.FAIL: 'fail'>
     >>> plan_crates_action(RegistryState.INDETERMINATE)
-    'fail'
+    <CratesAction.FAIL: 'fail'>
     """
     if state is RegistryState.ABSENT:
-        return "publish"
+        return CratesAction.PUBLISH
     if state is RegistryState.IDENTICAL:
-        return "skip"
-    return "fail"
+        return CratesAction.SKIP
+    return CratesAction.FAIL

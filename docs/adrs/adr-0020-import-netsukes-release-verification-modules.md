@@ -80,8 +80,9 @@ Option C. `scripts/release` holds Netsuke's modules as of commit
 - `crates_io_registry_http` and `crates_io_transport_http` send requests only
   over HTTPS to `crates.io` and `static.crates.io`, recheck every redirect
   target against that allowlist, and bound archive polling;
-- `crates_io_transport_cli` records one registry probe or one downloaded
-  archive for the offline steps;
+- `crates_io_transport_cli` runs one registry probe or archive download, and
+  `crates_io_transport_records` saves its response and polling diagnostics for
+  the offline steps;
 - `release_registry_response` and `release_crates_io_adapter` translate
   responses into typed observations;
 - `release_reconcile_crates` and `verify_crates_io_bytes` decide what those

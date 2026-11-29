@@ -93,13 +93,54 @@ def observe_download_file(status: int, archive: pathlib.Path) -> DownloadObserva
     >>> observe_download_file(503, Path("missing.crate")).availability
     <DownloadAvailability.INDETERMINATE: 'indeterminate'>
     """
-    if status in ABSENT_STATUSES:
-        return DownloadObservation(DownloadAvailability.ABSENT)
     if status != SUCCESS_STATUS:
-        return DownloadObservation(DownloadAvailability.INDETERMINATE)
+        return DownloadObservation(_classify_download(status, b""))
+    return _read_download_body(archive)
+
+
+def _classify_download(status: int, prefix: bytes) -> DownloadAvailability:
+    """Classify a registry status and, for a 200, the saved body's prefix.
+
+    Examples
+    --------
+    >>> _classify_download(404, b"ignored") is DownloadAvailability.ABSENT
+    True
+    >>> _classify_download(200, b"<?xml") is DownloadAvailability.ABSENT
+    True
+    >>> _classify_download(200, b"crate") is DownloadAvailability.PRESENT
+    True
+    >>> _classify_download(503, b"") is DownloadAvailability.INDETERMINATE
+    True
+    """
+    if status in ABSENT_STATUSES:
+        return DownloadAvailability.ABSENT
+    if status != SUCCESS_STATUS:
+        return DownloadAvailability.INDETERMINATE
+    if not prefix or prefix == S3_ERROR_PREFIX:
+        return DownloadAvailability.ABSENT
+    return DownloadAvailability.PRESENT
+
+
+def _read_download_body(archive: pathlib.Path) -> DownloadObservation:
+    """Classify a saved 200 body and hash the bytes if an archive is present.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> from pathlib import Path
+    >>> with tempfile.TemporaryDirectory() as tmp:
+    ...     archive = Path(tmp) / "sample.crate"
+    ...     _ = archive.write_bytes(b"wireframe")
+    ...     _read_download_body(archive).sha256
+    '96f3aab252e6597318e3b52d4a4cfb5a857ee8ff7cae5f3f22440f00f9eb3a88'
+    """
     with archive.open("rb") as body:
         prefix = body.read(len(S3_ERROR_PREFIX))
-    if not prefix or prefix == S3_ERROR_PREFIX:
-        return DownloadObservation(DownloadAvailability.ABSENT)
-    digest = release_digest_files.digest_of_file(archive)
-    return DownloadObservation(DownloadAvailability.PRESENT, digest)
+        availability = _classify_download(SUCCESS_STATUS, prefix)
+        if availability is DownloadAvailability.PRESENT:
+            # Rewind the same file so hashing and classification use the
+            # same archive even if a writer replaces its path.
+            body.seek(0)
+            digest = release_digest_files.digest_of_stream(body)
+            return DownloadObservation(availability, digest)
+    return DownloadObservation(availability)

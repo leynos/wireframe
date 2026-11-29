@@ -2,12 +2,11 @@
 
 Request construction and redirect-target validation belong to
 ``crates_io_registry_http``; this module owns response capture, archive
-polling, and bounded transport file formats.
+polling, and retry diagnostics.
 """
 
 import dataclasses
 import http.client
-import json
 import typing as typ
 import urllib.error
 import urllib.request
@@ -17,7 +16,6 @@ import release_crates_io_adapter
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import pathlib
 
 HTTP_SERVER_ERROR_MIN = 500
 HTTP_INFORMATIONAL_STATUS_MIN = 100
@@ -47,7 +45,7 @@ class DownloadPollResult:
 
 
 def request_bytes(
-    opener: cabc.Callable[..., crates_io_registry_http.HttpResponse],
+    opener: Opener,
     request: urllib.request.Request,
     *,
     timeout: float,
@@ -56,7 +54,7 @@ def request_bytes(
 
     Parameters
     ----------
-    opener : collections.abc.Callable
+    opener : Opener
         Opener configured for the registry request boundary.
     request : urllib.request.Request
         Request to open.
@@ -243,59 +241,3 @@ def poll_archive(
         if attempt + 1 < policy.attempts:
             sleeper(policy.delay_seconds)
     return DownloadPollResult(last_response, attempts, status_class, last_error)
-
-
-def save_response(
-    status_path: pathlib.Path,
-    body_path: pathlib.Path,
-    status: int,
-    body: bytes,
-) -> None:
-    """Write response bytes and status for the offline policy CLI.
-
-    Parameters
-    ----------
-    status_path, body_path : pathlib.Path
-        Destinations for the HTTP status and response body.
-    status : int
-        HTTP status to record.
-    body : bytes
-        Response bytes to preserve.
-
-    """
-    body_path.write_bytes(body)
-    status_path.write_text(f"{status}\n", encoding="ascii")
-
-
-def save_download_report(
-    report_path: pathlib.Path,
-    *,
-    attempts: int,
-    status_class: str,
-    elapsed_ms: int,
-) -> None:
-    """Write bounded archive-polling diagnostics without response data.
-
-    Parameters
-    ----------
-    report_path : pathlib.Path
-        Destination for the machine-readable retry summary.
-    attempts : int
-        Number of HTTP attempts made by the bounded polling loop.
-    status_class : str
-        Last received HTTP status class or the fixed ``unknown`` value.
-    elapsed_ms : int
-        Total monotonic duration of the polling loop in milliseconds.
-    """
-    report_path.write_text(
-        json.dumps(
-            {
-                "attempts": attempts,
-                "status_class": status_class,
-                "elapsed_ms": elapsed_ms,
-            },
-            sort_keys=True,
-        )
-        + "\n",
-        encoding="ascii",
-    )

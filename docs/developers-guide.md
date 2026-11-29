@@ -1914,14 +1914,20 @@ Each module owns one boundary, and only the transport modules touch the network:
   `download` receives no response, it records status `0` and an empty body,
   which the verifier refuses. Both commands return `EXIT_RECORD_ERROR` when a
   requested output cannot be written.
+- `crates_io_transport_records` writes response bodies, status files, and
+  polling reports for later offline checks.
 - `release_registry_response` turns a recorded registry response into a typed
   observation, and `release_crates_io_adapter` does the same for a recorded
-  download. Status codes and JSON shapes stop here; an empty body or the XML
-  refusal body under status 200 means the archive is absent.
+  download. The download adapter opens a saved body only for HTTP 200. It
+  classifies availability from the status and body prefix, then hashes a
+  present archive through the same open file. An empty body or the XML refusal
+  body under status 200 means the archive is absent.
 - `release_reconcile_crates` decides, from an observation alone, what the
-  registry holds for the intended version and what a release may do about it.
+  registry holds for the intended version and returns the allowed
+  `CratesAction`.
 - `verify_crates_io_bytes` decides whether a downloaded archive is the one the
-  release meant to publish.
+  release meant to publish. `plan_verification` returns a `VerificationVerdict`
+  from an observation and the expected digest.
 - `release_digest` and `release_digest_files` hash files and compare digests in
   constant time.
 

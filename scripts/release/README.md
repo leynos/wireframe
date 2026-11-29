@@ -7,7 +7,8 @@ imported from [`leynos/netsuke`](https://github.com/leynos/netsuke) at commit
 | Module                                                   | Role                                                 |
 | -------------------------------------------------------- | ---------------------------------------------------- |
 | `crates_io_registry_http`, `crates_io_transport_http`    | Send allowlisted requests and bound the retries      |
-| `crates_io_transport_cli`                                | Record a registry probe or a downloaded archive      |
+| `crates_io_transport_cli`                                | Run a registry probe or archive download             |
+| `crates_io_transport_records`                            | Save the response and bounded retry diagnostics      |
 | `release_registry_response`, `release_crates_io_adapter` | Translate registry responses into typed observations |
 | `release_reconcile_crates`, `verify_crates_io_bytes`     | Decide what those observations permit                |
 | `release_digest`, `release_digest_files`                 | Hash files and compare digests                       |

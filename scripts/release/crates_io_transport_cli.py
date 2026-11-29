@@ -17,7 +17,9 @@ import urllib.parse
 
 import crates_io_registry_http
 import crates_io_transport_http
+import crates_io_transport_records
 import release_crates_io_adapter
+from crates_io_transport_http import Opener, Sleeper
 
 EXIT_OK = 0
 EXIT_TRANSPORT_ERROR = 1
@@ -32,8 +34,6 @@ DOWNLOAD_DELAY_SECONDS = 10.0
 REGISTRY_API = "https://crates.io/api/v1"
 
 
-type Opener = cabc.Callable[..., crates_io_registry_http.HttpResponse]
-type Sleeper = cabc.Callable[[float], None]
 type MonotonicClock = cabc.Callable[[], int]
 
 
@@ -107,7 +107,7 @@ def probe(request_data: ProbeRequest) -> int:
         print(f"crates.io probe returned no HTTP status: {error}", file=sys.stderr)
         return EXIT_TRANSPORT_ERROR
     try:
-        crates_io_transport_http.save_response(
+        crates_io_transport_records.save_response(
             request_data.status_path, request_data.body_path, status, body
         )
     except OSError as error:
@@ -179,7 +179,7 @@ def _record_archive(
     """Record the response or sentinel and report a local write failure."""
     status, body = (0, b"") if response is None else response
     try:
-        crates_io_transport_http.save_response(
+        crates_io_transport_records.save_response(
             request_data.status_path, request_data.archive_path, status, body
         )
     except OSError as error:
@@ -202,7 +202,7 @@ def _record_report(
     # A clock that steps backwards must not produce a negative duration.
     elapsed_ms = max(0, (request_data.monotonic_clock_ns() - started_ns) // 1_000_000)
     try:
-        crates_io_transport_http.save_download_report(
+        crates_io_transport_records.save_download_report(
             request_data.report_path,
             attempts=result.attempts,
             status_class=result.status_class,

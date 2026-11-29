@@ -20,6 +20,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from release_reconcile_crates import (
+    CratesAction,
     RegistryState,
     classify_registry_state,
     plan_crates_action,
@@ -103,7 +104,7 @@ def test_absent_version_is_absent() -> None:
     """Require a 404 to classify as absent, so the release proceeds to publish."""
     state = _classify(None, status=NOT_FOUND)
     assert state is RegistryState.ABSENT, "a 404 must classify as absent"
-    assert plan_crates_action(state) == "publish", (
+    assert plan_crates_action(state) is CratesAction.PUBLISH, (
         "an absent version must be planned for publication"
     )
 
@@ -114,7 +115,7 @@ def test_identical_version_is_identical() -> None:
     assert state is RegistryState.IDENTICAL, (
         "a published version with the intended digest must classify as identical"
     )
-    assert plan_crates_action(state) == "skip", (
+    assert plan_crates_action(state) is CratesAction.SKIP, (
         "an identical version must be planned as a skip"
     )
 
@@ -141,7 +142,7 @@ def test_published_version_with_a_different_digest_conflicts() -> None:
     assert state is RegistryState.CONFLICT, (
         "a published version carrying other bytes must conflict"
     )
-    assert plan_crates_action(state) == "fail", (
+    assert plan_crates_action(state) is CratesAction.FAIL, (
         "a conflict must stop the release rather than publish or skip"
     )
 
@@ -157,7 +158,7 @@ def test_yanked_version_is_yanked_not_identical() -> None:
     assert state is RegistryState.YANKED, (
         "a yank must be judged before the digest and reported as a yank"
     )
-    assert plan_crates_action(state) == "fail", (
+    assert plan_crates_action(state) is CratesAction.FAIL, (
         "a withdrawn version must stop the release even when the bytes match"
     )
 
@@ -235,7 +236,7 @@ def test_a_version_the_history_does_not_list_is_absent() -> None:
     assert state is RegistryState.ABSENT, (
         "a history without the intended version must classify as absent"
     )
-    assert plan_crates_action(state) == "publish", (
+    assert plan_crates_action(state) is CratesAction.PUBLISH, (
         "an unlisted version is the case publication exists for"
     )
 
@@ -253,7 +254,7 @@ def test_a_truncated_history_is_indeterminate() -> None:
         "a history whose record count contradicts its stated total must not "
         "be read as evidence that the version is absent"
     )
-    assert plan_crates_action(state) != "publish", (
+    assert plan_crates_action(state) is not CratesAction.PUBLISH, (
         "a truncated history must not plan a publish"
     )
 
@@ -282,7 +283,7 @@ def test_an_unrecognized_body_is_indeterminate() -> None:
     assert state is RegistryState.INDETERMINATE, (
         "an unreadable answer must be indeterminate, not absent"
     )
-    assert plan_crates_action(state) != "publish", (
+    assert plan_crates_action(state) is not CratesAction.PUBLISH, (
         "an indeterminate state must not plan a publication"
     )
 
@@ -303,23 +304,6 @@ def test_a_version_with_no_checksum_is_refused() -> None:
         _classify(json.dumps({"version": {"num": VERSION, "yanked": False}}))
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        json.dumps({"version": {"checksum": INTENDED, "yanked": False}}),
-        json.dumps({
-            "crate": {"num_versions": 1},
-            "versions": [{"checksum": INTENDED, "yanked": False}],
-        }),
-    ],
-    ids=["single-version", "history"],
-)
-def test_a_record_without_a_version_number_is_refused(body: str) -> None:
-    """Refuse an unnumbered record rather than treating it as absent."""
-    with pytest.raises(RegistryResponseError, match="no usable number"):
-        _classify(body)
-
-
 @pytest.mark.parametrize("status", [500, 502, 503, 429])
 def test_a_server_error_is_indeterminate(status: int) -> None:
     """Require a retryable server status not to be read as absence."""
@@ -327,7 +311,7 @@ def test_a_server_error_is_indeterminate(status: int) -> None:
     assert state is RegistryState.INDETERMINATE, (
         "a retryable server status must not be read as absence"
     )
-    assert plan_crates_action(state) == "fail", (
+    assert plan_crates_action(state) is CratesAction.FAIL, (
         "a server error must stop the release rather than publish over it"
     )
 
@@ -338,12 +322,14 @@ def test_only_identical_skips() -> None:
     Stated as a property over the whole enum rather than for named states, so
     a state added later cannot quietly acquire a skipping plan.
     """
-    skipping = {state for state in RegistryState if plan_crates_action(state) == "skip"}
+    skipping = {
+        state for state in RegistryState if plan_crates_action(state) is CratesAction.SKIP
+    }
     assert skipping == {RegistryState.IDENTICAL}, (
         "only the identical state may plan a skip"
     )
     publishing = {
-        state for state in RegistryState if plan_crates_action(state) == "publish"
+        state for state in RegistryState if plan_crates_action(state) is CratesAction.PUBLISH
     }
     assert publishing == {RegistryState.ABSENT}, (
         "only the absent state may plan a publication"

@@ -15,6 +15,7 @@ from crates_io_transport_cli import (
     DOWNLOAD_ATTEMPTS,
     EXIT_OK,
     EXIT_USAGE,
+    REQUEST_TIMEOUT_SECONDS,
     TransportTiming,
     main,
 )
@@ -216,7 +217,8 @@ def test_probe_uses_the_adapter_user_agent_and_bounded_timeout(
     assert user_agent.startswith("wireframe"), (
         "identify the registry client with the required User-Agent"
     )
-    assert timeout > 0, "bound the request with a positive timeout"
+    assert request.full_url == "https://crates.io/api/v1/crates/wireframe/1.2.3"
+    assert timeout == REQUEST_TIMEOUT_SECONDS == 30.0
 
 
 def test_download_retries_transient_responses_then_stops_after_success(
@@ -247,7 +249,11 @@ def test_download_retries_transient_responses_then_stops_after_success(
     )
 
     assert result == EXIT_OK, "the download step records its final response"
-    assert len(opener.requests) == 2, "retry the transient response once before success"
+    download_url = "https://static.crates.io/crates/wireframe/wireframe-1.2.3.crate"
+    assert [(request.full_url, timeout) for request, timeout in opener.requests] == [
+        (download_url, REQUEST_TIMEOUT_SECONDS),
+        (download_url, REQUEST_TIMEOUT_SECONDS),
+    ], "retry the same bounded archive request once before success"
     assert delays == [10.0], "wait the configured delay between retries"
     assert archive.read_bytes() == b"exact registry archive", (
         "retain the downloaded registry bytes unchanged"

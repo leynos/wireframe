@@ -7,7 +7,8 @@ from verify_crates_io_bytes import (
     ArchiveMismatchError,
     DownloadAvailability,
     DownloadObservation,
-    VerificationError,
+    UnverifiableObservationError,
+    VerificationVerdict,
     plan_verification,
     verify_observation,
 )
@@ -18,19 +19,28 @@ EXPECTED = "ab" * 32
 @pytest.mark.parametrize(
     ("observation", "verdict"),
     [
-        (DownloadObservation(DownloadAvailability.PRESENT, EXPECTED), "verified"),
-        (DownloadObservation(DownloadAvailability.PRESENT, "cd" * 32), "mismatch"),
-        (DownloadObservation(DownloadAvailability.PRESENT), "error"),
-        (DownloadObservation(DownloadAvailability.ABSENT), "absent"),
-        (DownloadObservation(DownloadAvailability.INDETERMINATE), "error"),
+        (
+            DownloadObservation(DownloadAvailability.PRESENT, EXPECTED),
+            VerificationVerdict.VERIFIED,
+        ),
+        (
+            DownloadObservation(DownloadAvailability.PRESENT, "cd" * 32),
+            VerificationVerdict.MISMATCH,
+        ),
+        (DownloadObservation(DownloadAvailability.PRESENT), VerificationVerdict.ERROR),
+        (DownloadObservation(DownloadAvailability.ABSENT), VerificationVerdict.ABSENT),
+        (
+            DownloadObservation(DownloadAvailability.INDETERMINATE),
+            VerificationVerdict.ERROR,
+        ),
     ],
 )
 def test_verdict_follows_only_typed_observation_and_digest(
-    observation: DownloadObservation, verdict: str
+    observation: DownloadObservation, verdict: VerificationVerdict
 ) -> None:
     """Classify the adapter's facts without interpreting HTTP values."""
     assert (
-        plan_verification(observation=observation, expected_sha256=EXPECTED) == verdict
+        plan_verification(observation=observation, expected_sha256=EXPECTED) is verdict
     ), "the verdict must depend only on the typed observation and expected digest"
 
 
@@ -74,11 +84,20 @@ def test_mismatch_is_catchable_as_a_digest_error() -> None:
     )
 
 
-def test_uncertain_observation_cannot_be_verified() -> None:
-    """Stop when the adapter cannot establish presence or absence."""
-    with pytest.raises(VerificationError):
+@pytest.mark.parametrize(
+    "availability",
+    [
+        pytest.param(DownloadAvailability.INDETERMINATE, id="indeterminate"),
+        pytest.param(DownloadAvailability.PRESENT, id="present-without-digest"),
+    ],
+)
+def test_observation_without_readable_bytes_cannot_be_verified(
+    availability: DownloadAvailability,
+) -> None:
+    """Stop if the adapter cannot supply a digest for verification."""
+    with pytest.raises(UnverifiableObservationError):
         verify_observation(
-            observation=DownloadObservation(DownloadAvailability.INDETERMINATE),
+            observation=DownloadObservation(availability),
             crate="wireframe",
             version="1.0.0",
             expected_sha256=EXPECTED,

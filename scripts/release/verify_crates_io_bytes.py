@@ -108,41 +108,52 @@ class UnverifiableObservationError(VerificationError):
         )
 
 
-def plan_verification(*, observation: DownloadObservation, expected_sha256: str) -> str:
+class VerificationVerdict(enum.StrEnum):
+    """Name the outcome of comparing an observation with a trusted digest."""
+
+    VERIFIED = "verified"
+    ABSENT = "absent"
+    MISMATCH = "mismatch"
+    ERROR = "error"
+
+
+def plan_verification(
+    *, observation: DownloadObservation, expected_sha256: str
+) -> VerificationVerdict:
     """Return the verdict for an in-memory download observation.
 
     Returns
     -------
-    str
-        ``verified``, ``absent``, ``mismatch``, or ``error``.
+    VerificationVerdict
+        The result of comparing the observation with the expected digest.
 
     Examples
     --------
     >>> present = DownloadObservation(DownloadAvailability.PRESENT, "aa")
     >>> plan_verification(observation=present, expected_sha256="aa")
-    'verified'
+    <VerificationVerdict.VERIFIED: 'verified'>
     >>> plan_verification(
     ...     observation=DownloadObservation(DownloadAvailability.ABSENT),
     ...     expected_sha256="aa",
     ... )
-    'absent'
+    <VerificationVerdict.ABSENT: 'absent'>
     >>> plan_verification(
     ...     observation=DownloadObservation(DownloadAvailability.INDETERMINATE),
     ...     expected_sha256="aa",
     ... )
-    'error'
+    <VerificationVerdict.ERROR: 'error'>
     """
     match observation.availability:
         case DownloadAvailability.ABSENT:
-            return "absent"
+            return VerificationVerdict.ABSENT
         case DownloadAvailability.INDETERMINATE:
-            return "error"
+            return VerificationVerdict.ERROR
         case DownloadAvailability.PRESENT:
             if observation.sha256 is None:
-                return "error"
+                return VerificationVerdict.ERROR
             if release_digest.constant_time_equal(observation.sha256, expected_sha256):
-                return "verified"
-            return "mismatch"
+                return VerificationVerdict.VERIFIED
+            return VerificationVerdict.MISMATCH
 
 
 def verify_observation(
@@ -187,11 +198,11 @@ def verify_observation(
         observation=observation, expected_sha256=expected_sha256
     )
     match verdict:
-        case "verified":
+        case VerificationVerdict.VERIFIED:
             return _verified_digest(observation)
-        case "absent":
+        case VerificationVerdict.ABSENT:
             raise ArchiveAbsentError(crate, version)
-        case "mismatch":
+        case VerificationVerdict.MISMATCH:
             raise ArchiveMismatchError(
                 crate, version, observation.sha256, expected_sha256
             )
