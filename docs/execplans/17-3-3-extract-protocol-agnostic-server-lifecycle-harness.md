@@ -6,12 +6,14 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Conformance basis`, and `Verification plan` must be kept up to date as work
 proceeds.
 
-Status: APPROVED — every decision accepted, including D23 option 1 on
-2026-11-24. Implementation authorized on 2026-11-25 and in progress. PRE-1
+Status: COMPLETE — every decision accepted, including D23 option 1 on
+2026-11-24. Implementation authorized on 2026-11-25. PRE-1
 ([#974](https://github.com/leynos/wireframe/issues/974)), the server change
-D23 selects, is delivered as prerequisite PR
-[#977](https://github.com/leynos/wireframe/pull/977) beneath this branch; see
-`Upstream prerequisite`.
+D23 selects, merged on 2026-11-26 as
+[#977](https://github.com/leynos/wireframe/pull/977) (squash `57d4e556`), and
+this branch is based on `main`. The code-size tolerance breach was accepted by
+the operator on 2026-11-29, and the deferred ten-run flakiness check is tracked
+by [#998](https://github.com/leynos/wireframe/issues/998).
 
 [#962](https://github.com/leynos/wireframe/pull/962), merged on 2026-11-25, pins
 `ServerShutdown`'s auto traits for
@@ -165,18 +167,17 @@ touches this surface, so there is no further history to draw on.
 - [x] (2026-11-25) Implementation authorized.
 - [x] (2026-11-25) PRE-1 implemented and delivered as
       [#977](https://github.com/leynos/wireframe/pull/977), a prerequisite PR
-      beneath this branch; the feature PR is retargeted onto it. This branch is
-      rebased on `dcce5481`, whose `src/server/` contains the change, so fact 13
-      and AXIOM-7 are re-read against it. It is not yet merged to `main`: this
-      assignment carries no merge authority, and chapter 3 of the pull-request
-      lifecycle places prerequisite work beneath the original PR instead of
-      hiding it in the feature diff.
+      beneath this branch; the feature PR was retargeted onto it, so fact 13
+      and AXIOM-7 were re-read against a tree that contains the change.
 - [x] (2026-11-25) EP-M0 baseline recorded on the rebased tree: `make
       check-fmt`, `make lint`, `make typecheck` and `make test` are green on
       `dcce5481` (see `Artefacts and notes`).
-- [ ] PRE-1 merged to `main`. As of 2026-11-26 #977 is approved and clean,
-      with every check green and its one review finding fixed and resolved;
-      merging it is outside this assignment's authority.
+- [x] (2026-11-26) PRE-1 merged to `main` as `57d4e556`; #977 was approved and
+      clean, with every check green and its one review finding fixed and
+      resolved. This branch is rebased onto that squash.
+- [x] (2026-11-29) Operator accepted the code-size and file-count breach and
+      approved deferring the ten-run flakiness check to
+      [#998](https://github.com/leynos/wireframe/issues/998).
 - [x] (2026-11-25) EP-M1 Harness, options, spawn helpers, rstest and BDD
       coverage: `server_harness` exists with the handle, options, pure outcome
       functions, and three spawn helpers; twelve rstest case instances and four
@@ -466,10 +467,9 @@ contract conditional, because the supervisor still holds its handle while it
 waits on the tracker when every loop ends unexpectedly. Its regression suite
 `tests/server_listener_release.rs` covers `stop()`, dropping the last control,
 and a resolved `run_with_shutdown` future, each with a response parked
-mid-stream; all three fail without the change. This branch is rebased onto it,
-so the harness is developed against the released-listener behaviour rather than
-against a promise of it. Merge to `main` is outstanding work outside this
-plan's authority.
+mid-stream; all three fail without the change. It merged to `main` as
+`57d4e556` on 2026-11-26, so the harness is developed against the
+released-listener behaviour rather than against a promise of it.
 
 - Change: in `PreparedServerRuntime::run_with_shutdown`
   (`src/server/runtime/server/mod.rs`), drop the supervisor's own listener
@@ -1815,29 +1815,93 @@ Evidence gaps, recorded rather than claimed:
   characterization case was written after the delegation, so it has never run
   against the old pair implementation.
 - The ten consecutive full `make test` runs from the flakiness check were not
-  performed. Each full run takes about 90 minutes on this host, and the two
-  full runs made during implementation both passed with no intermittent
-  failure. The INV-5 evidence is the property's 16 generated cases plus its
-  three named witnesses; the idle-peer witness belongs to INV-6.
+  performed; they are tracked by
+  [#998](https://github.com/leynos/wireframe/issues/998). Each full run takes
+  about 90 minutes on this host, and the two full runs made during
+  implementation both passed with no intermittent failure. The INV-5 evidence
+  is the property's 16 generated cases plus its three named witnesses; the
+  idle-peer witness belongs to INV-6.
 
-**Tolerance breach, escalated 2026-11-26.** Measured against the prerequisite
-branch `5a5f02d6`, the delivered diff adds 2,361 net Rust and feature-file
-lines across 28 files, above both the `Code` tolerance of 1,500 and the 26-file
-tolerance. The documentation is 249 net lines after excluding this plan, within
-its 450 budget. The overage is concentrated in the integration, behavioural,
-and property tests and in the harness's exhaustive unit tests: the plan's
-estimate of about 1,250 code lines assumed fewer cases and did not price the
+### Budget accounting
+
+Measured with `git diff --numstat 57d4e556 HEAD` against the merged
+prerequisite squash, excluding this plan: **2,361 net Rust and feature-file
+lines across 27 files**, and 249 net Markdown lines. The plan estimated about
+1,250 code lines and 22 files; the tolerance was 1,500 lines and 26 files.
+Where the budget went:
+
+<!-- markdownlint-disable MD013 -->
+
+| Area                                                                                                                           | Net lines | Plan budget | Notes                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------ | --------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wireframe_testing/src/server_harness/`                                                                                        | 747       | 790         | Five files including their in-module unit tests; `lifecycle.rs` is 311 against 220 because every private item needs docs and the two entry points share one macro.                                         |
+| Pair library (`client_pair.rs` net −77, plus `client_pair_errors.rs` 106, `client_pair_cancellation_tests.rs` 82, `lib.rs` 13) | 124       | −130        | The delegation removed 166 lines of lifecycle machinery; the extracted error mapping and pair-cancellation test add most of it back as focused, separately tested units.                                   |
+| Root integration tests (lifecycle 260, in-flight 300, properties 395, pair 134, regressions 8)                                 | 1,097     | 680         | Nine cases became twelve instances plus witnesses; bounded polling, streamed in-flight variants, per-step outcome checks, and the panicking-factory and cancellation regressions were added during review. |
+| BDD (feature 27, world 239, steps 83, scenarios 49, registrations 3)                                                           | 401       | 230         | The world owns a runtime, the recorded address, start/stop results, and its own `Drop`, as the pair world does.                                                                                            |
+
+<!-- markdownlint-enable MD013 -->
+
+The overage is almost entirely test and requirement evidence, not production
+surface: 1,498 of the 2,361 lines are integration/BDD tests and the committed
+regression trace, and the harness library itself is 127 lines under its
+estimate. Two rounds of review added about 500 lines of that evidence: bounded
+refusal probing, streamed in-flight cases, a per-step outcome check in the
+trace property, a tighter retry bound, cancellation coverage at both the
+harness and pair layers, the pair's join-error shape with an abort-on-drop
+guard, and the panicking-factory regression.
+
+### Line-count and duplication reduction
+
+Reductions made during the work, all validated by the gates:
+
+- **Deleted the old lifecycle machinery.** `WireframePair`'s `Drop`,
+  `PendingServer`, the `ServerShutdownHandle` alias, `spawn_bounded_shutdown`,
+  the `oneshot` shutdown sender, and both `abort()` call sites are gone.
+  `client_pair.rs` fell from 387 to 310 lines (the plan required shorter than
+  387), and one lifecycle implementation remains.
+- **One definition of the shared generic bounds.** The two spawn wrappers were
+  reported by CodeScene as duplicated structure because both restated the seven
+  required `where` predicates. They are now expanded from one `macro_rules!`
+  template, so the clause is written once; CodeScene's delta is clean
+  afterwards.
+- **Split by cohesion, not to hide lines.** The pair's error mapping and its
+  unit tests moved to `client_pair_errors.rs`; the pair cancellation test moved
+  to `client_pair_cancellation_tests.rs`. Every file stays under 400 lines, and
+  no production module carries test-only scaffolding.
+- **Reused helpers instead of repeating cases.** One gated handler serves the
+  in-flight cases, one `exercise_shutdown_trace` serves both the property test
+  and its named witnesses, and the pair test shares the same streaming-handler
+  shape as the harness tests.
+- **Decomposed rather than suppressed.** Clippy's cognitive-complexity,
+  excessive-nesting, and too-many-arguments gates forced several helpers out of
+  the tests; nothing was silenced with `allow`, no test was weakened, and the
+  `module_max_lines` limit is met with the server module at exactly 400 lines.
+- **One runnable doctest instead of a `no_run` block** for the module example,
+  which removed the weakest documentation evidence at a cost of a few lines.
+
+**Tolerance breach, escalated 2026-11-26 and accepted 2026-11-29.** Measured
+against the merged prerequisite squash `57d4e556`, the delivered diff adds
+2,361 net Rust and feature-file lines across 27 files (excluding this plan),
+above both the `Code` tolerance of 1,500 and the 26-file tolerance. The
+operator accepted both breaches on 2026-11-29 and approved deferring the
+ten-run flakiness check to
+[#998](https://github.com/leynos/wireframe/issues/998), which also recommends a
+scheduled repeated run so the signal is maintained rather than recreated by
+hand. The documentation is 249 net lines after excluding this plan, within its
+450 budget. The overage is concentrated in the integration, behavioural, and
+property tests and in the harness's exhaustive unit tests: the plan's estimate
+of about 1,250 code lines assumed fewer cases and did not price the
 assessment-driven strengthening (bounded polling, streamed in-flight cases, the
 outcome check on every trace step, a panicking-factory regression, and the
 single-definition macro). The work is implemented and verified; the breach is
-recorded here for the reviewer or operator to accept or to require scope
-reduction rather than being silently absorbed.
+recorded here rather than being silently absorbed.
 
-Status remains `APPROVED` rather than `COMPLETE` until PRE-1 is merged to
-`main`, because EP-M0's wording makes that part of the milestone. The delivered
-branch has the code, tests, documentation, RFC amendment, and roadmap tick. The
-evidence gaps and the tolerance breaches recorded above are still open, so not
-everything the plan asks for is complete.
+The plan is `COMPLETE`. PRE-1 merged to `main` on 2026-11-26, the delivered
+branch carries the code, tests, documentation, RFC amendment, and roadmap tick,
+the operator accepted the tolerance breaches, and the one deferred evidence
+item, the ten consecutive full-suite runs, is tracked by
+[#998](https://github.com/leynos/wireframe/issues/998) rather than being
+claimed as done.
 
 Lesson recorded early, from the 2026-11-22 re-derivation: when `main` moves
 under a plan, re-verify the plan's claims, not only its links. Two rebases
