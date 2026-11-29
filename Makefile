@@ -43,6 +43,9 @@ DEV_BUILD_FLAGS = $(strip $(RUSTFLAGS) $(DEV_STANDARD_FLAGS))
 # inherited value, displaces every `rustflags` source in the configuration.
 RELEASE_BUILD_ENV = RUSTFLAGS="$${RUSTFLAGS-}"
 DEV_BUILD_ENV = RUSTFLAGS="$(DEV_BUILD_FLAGS)"
+# The documentation contract launches these examples as applications.
+BUILD_DOCUMENTATION_EXAMPLES = RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) \
+	build --example echo --example client_echo_login --all-features $(BUILD_JOBS)
 CLIPPY_FLAGS ?= --workspace --all-targets --all-features -- -D warnings
 DOC_FLAGS ?= --workspace --all-features --no-deps
 RUSTDOC_FLAGS ?= --cfg docsrs -D warnings
@@ -147,6 +150,7 @@ test-bdd: ## Run rstest-bdd tests only
 
 test: ## Run all tests (bdd + unit/integration)
 	$(CARGO) fetch --locked --target "$${CARGO_BUILD_TARGET:-host-tuple}"
+	$(BUILD_DOCUMENTATION_EXAMPLES)
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test --workspace --all-targets --all-features $(BUILD_JOBS)
 
 test-wireframe-testing: ## Run the wireframe_testing companion crate's tests
@@ -165,7 +169,7 @@ test-doc: ## Run doctests across all features
 
 # Examples are built first because the suite runs the documented example pair.
 test-documentation-contracts: ## Validate documented examples, commands and links
-	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) build --examples --all-features $(BUILD_JOBS)
+	$(BUILD_DOCUMENTATION_EXAMPLES)
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test --test documentation_examples --test documentation_examples_tests --all-features $(BUILD_JOBS)
 
 test-ui: ## Run trybuild compile-time API tests

@@ -3232,7 +3232,10 @@ validator:
 - `bash` fences may contain only commands that
   `tests/documentation_examples_tests/shell_commands.rs` recognizes. A
   `cargo run --example` line must match the manifest, and a further test runs
-  the README's echo server and login client against each other.
+  the README's echo server and login client against each other. `make test` and
+  `make test-documentation-contracts` build both as executables first. The test
+  harnesses that `cargo test --all-targets` builds cannot run the documented
+  commands.
 - `mermaid` fences are validated by `make nixie`.
 - `text` fences are illustrations, such as sample output, and carry no contract.
 

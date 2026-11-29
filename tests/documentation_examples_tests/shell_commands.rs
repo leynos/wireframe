@@ -120,7 +120,7 @@ mod end_to_end {
             .expect("cargo metadata should report the target directory")
     }
 
-    /// Path of a built example binary; `cargo test` builds examples by default.
+    /// Path of an application built by the Make target before running this test.
     fn built_example(name: &str) -> PathBuf {
         let profile = if cfg!(debug_assertions) {
             "debug"

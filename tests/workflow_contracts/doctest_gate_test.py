@@ -151,17 +151,28 @@ def test_build_test_runs_each_gate_unconditionally(command: str) -> None:
     assert not step.get("continue-on-error"), f"a `{command}` failure must fail the job"
 
 
-def test_documentation_contracts_build_the_examples_they_run() -> None:
-    """The end-to-end contract is feature-gated, so its target must enable it."""
+@pytest.mark.parametrize(
+    ("target", "test_args"),
+    [
+        ("test", "--workspace --all-targets --all-features"),
+        ("test-documentation-contracts", "--test documentation_examples_tests --all-features"),
+    ],
+)
+def test_documentation_contracts_build_the_examples_they_run(
+    target: str, test_args: str
+) -> None:
+    """Both entry points build executable examples before launching the tests."""
     dry_run = subprocess.run(
-        ["make", "--no-print-directory", "-n", "test-documentation-contracts"],
+        ["make", "--no-print-directory", "-n", target],
         cwd=REPOSITORY_ROOT,
         capture_output=True,
         text=True,
         check=True,
     ).stdout
-    assert "build --examples --all-features" in dry_run
-    assert "--test documentation_examples_tests --all-features" in dry_run
+    build = "build --example echo --example client_echo_login --all-features"
+    assert build in dry_run
+    assert test_args in dry_run
+    assert dry_run.index(build) < dry_run.index(test_args)
 
 
 def test_a_failing_doctest_run_fails_the_make_target(tmp_path: Path) -> None:
