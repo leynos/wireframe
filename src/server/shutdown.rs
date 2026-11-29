@@ -137,6 +137,16 @@ impl ServerShutdown {
                 })?;
         }
     }
+
+    /// Clone the terminal descriptor without retaining this control.
+    ///
+    /// Test-only. The returned receiver shares only the terminal watch channel,
+    /// not the shared control state, so dropping the final `ServerShutdown`
+    /// still requests shutdown while a test observes the published outcome.
+    #[cfg(test)]
+    pub(in crate::server) fn terminal_receiver(&self) -> watch::Receiver<Option<ServerTerminal>> {
+        self.inner.terminal.clone()
+    }
 }
 
 /// Translate a shared terminal descriptor into the public result type.

@@ -1,18 +1,33 @@
 //! Coverage for supervisor terminal observation.
 
-use std::{error::Error as _, future::pending, io};
+use std::{error::Error as _, future::pending, io, net::SocketAddr, sync::Arc, time::Duration};
 
 #[cfg(feature = "metrics")]
 use metrics::with_local_recorder;
-use tokio::{runtime::Builder, sync::watch, task::JoinHandle};
-use tokio_util::sync::CancellationToken;
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpStream,
+    runtime::Builder,
+    sync::{Notify, oneshot, watch},
+    task::JoinHandle,
+    time::timeout,
+};
+use tokio_util::{codec::Framed, sync::CancellationToken};
 use tracing_test::traced_test;
 #[cfg(feature = "metrics")]
 use wireframe_testing::ObservabilityHandle;
+use wireframe_testing::{encode_frame, unused_listener, wait_for_server_readiness};
 
 use super::{ServerError, ServerShutdown, observe_supervisor_termination};
 #[cfg(feature = "metrics")]
 use crate::metrics::SERVER_SUPERVISOR_ABNORMAL_TERMINATIONS;
+use crate::{
+    app::{Envelope, ResponseHandler, WireframeApp},
+    codec::{FrameCodec, LengthDelimitedFrameCodec},
+    response::{FrameStream, Response},
+    serializer::{BincodeSerializer, Serializer},
+    server::{ServerTerminal, WireframeServer},
+};
 
 /// Panics after yielding so the supervisor observer receives a join failure.
 async fn panic_supervisor() -> Result<(), ServerError> {
@@ -180,4 +195,142 @@ fn returned_supervisor_error_is_preserved_as_the_abnormal_error_source() {
         "source .source() .expect(\"underlying I/O error must remain in the source chain\") \
          .to_string() should equal \"synthetic accept failure\""
     );
+}
+
+/// Route whose parked handler keeps a streamed response in flight.
+const HELD_ROUTE: u32 = 62;
+/// Payload the parked handler answers with.
+const REPLY: u8 = 4;
+/// Maximum frame length used by the transport.
+const MAX_FRAME_LENGTH: usize = 2048;
+/// Upper bound for the handler to report that it started.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
+/// Upper bound for the published terminal outcome after release.
+const TERMINAL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Window used to show that the terminal outcome has not resolved yet.
+const NOT_YET: Duration = Duration::from_millis(100);
+
+/// Result type for the drain test, which mixes crate and helper errors.
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Application type shared by the request builder and the server under test.
+type TestApp = WireframeApp<BincodeSerializer, (), Envelope>;
+/// Client stream type for the length-delimited transport used here.
+type HeldClient = Framed<TcpStream, <LengthDelimitedFrameCodec as FrameCodec>::Decoder>;
+
+/// Handle a request with a stream that stalls after its first frame.
+fn held_handler(started: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
+    Arc::new(move |_request: &Envelope| {
+        let handler_started = Arc::clone(&started);
+        let handler_release = Arc::clone(&release);
+        Box::pin(async move {
+            let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
+                yield Envelope::new(HELD_ROUTE, None, vec![REPLY]);
+                handler_started.notify_one();
+                handler_release.notified().await;
+                yield Envelope::new(HELD_ROUTE, None, vec![REPLY + 1]);
+            });
+            Response::Stream(stream)
+        })
+    })
+}
+
+/// Build an application whose only route parks until the test releases it.
+fn held_app(started: Arc<Notify>, release: Arc<Notify>) -> TestResult<TestApp> {
+    Ok(TestApp::default().route_response(HELD_ROUTE, held_handler(started, release))?)
+}
+
+/// Encode an empty request for `route` in the transport's frame format.
+fn build_request(route: u32) -> TestResult<Vec<u8>> {
+    let encoded = BincodeSerializer.serialize(&Envelope::new(route, Some(7), Vec::new()))?;
+    let mut codec = TestApp::default().length_codec();
+    Ok(encode_frame(&mut codec, encoded)?)
+}
+
+/// Connect, send the held request, and wait for its handler to start.
+async fn park_request(addr: SocketAddr, started: &Arc<Notify>) -> TestResult<HeldClient> {
+    let stream = TcpStream::connect(addr)
+        .await
+        .map_err(|error| io::Error::other(format!("connect to {addr} failed: {error}")))?;
+    let mut client = Framed::new(
+        stream,
+        LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH).decoder(),
+    );
+    client
+        .get_mut()
+        .write_all(&build_request(HELD_ROUTE)?)
+        .await
+        .map_err(|error| io::Error::other(format!("sending the held request failed: {error}")))?;
+    timeout(START_TIMEOUT, started.notified())
+        .await
+        .map_err(|_| io::Error::other("the handler never started for the held request"))?;
+    Ok(client)
+}
+
+/// Wait until the observer publishes the terminal outcome.
+async fn await_terminal(
+    terminal: &mut watch::Receiver<Option<ServerTerminal>>,
+) -> TestResult<ServerTerminal> {
+    loop {
+        if let Some(outcome) = terminal.borrow_and_update().clone() {
+            return Ok(outcome);
+        }
+        terminal
+            .changed()
+            .await
+            .map_err(|_| io::Error::other("the terminal observer ended without an outcome"))?;
+    }
+}
+
+/// Require that no terminal outcome has been published yet.
+async fn ensure_terminal_pending(
+    terminal: &mut watch::Receiver<Option<ServerTerminal>>,
+) -> TestResult {
+    match timeout(NOT_YET, terminal.changed()).await {
+        Err(_) => Ok(()),
+        Ok(Ok(())) => Err(io::Error::other(
+            "the terminal outcome resolved while the request was still in flight",
+        )
+        .into()),
+        Ok(Err(_)) => {
+            Err(io::Error::other("the terminal observer ended without an outcome").into())
+        }
+    }
+}
+
+/// Dropping the final control publishes a clean outcome after the drain.
+///
+/// The receiver retains only the terminal watch channel, so it does not act as
+/// a control: the drop above is what requests shutdown, and the observed
+/// outcome is the same one `drained()` reads.
+#[tokio::test]
+async fn dropping_the_last_control_publishes_a_clean_terminal_outcome_after_the_drain() -> TestResult
+{
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let app = held_app(Arc::clone(&started), Arc::clone(&release))?;
+    let listener = unused_listener()?;
+    let server = WireframeServer::from_app(app)
+        .workers(1)
+        .bind_existing_listener(listener)?;
+    let addr = server.local_addr().ok_or("server local address missing")?;
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let control = server.ready_signal(ready_tx).spawn().await?;
+    let mut terminal = control.terminal_receiver();
+    wait_for_server_readiness(ready_rx).await?;
+
+    let _client = park_request(addr, &started).await?;
+    drop(control);
+    ensure_terminal_pending(&mut terminal).await?;
+
+    release.notify_one();
+    let outcome = timeout(TERMINAL_TIMEOUT, await_terminal(&mut terminal))
+        .await
+        .map_err(|_| io::Error::other("the terminal outcome did not arrive after the drain"))??;
+    match outcome {
+        ServerTerminal::Clean => Ok(()),
+        other => Err(
+            io::Error::other(format!("expected a clean terminal outcome, got {other:?}")).into(),
+        ),
+    }
 }
