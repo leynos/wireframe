@@ -165,3 +165,144 @@ async fn a_shutdown_abandoned_fast_path_write_is_counted(
         "the counter keeps its single reason label and adds no priority label"
     );
 }
+
+/// A blocked write to a silent peer is bounded by the idle grace.
+///
+/// The observation loop exists to notice a peer that leaves while the write is
+/// pending. A peer that stays silent is still a peer that may never read, so
+/// the loop must carry the same grace bound as the write that follows it:
+/// without that arm the connection waits on the transport for as long as the
+/// server lives. The frame is partly on the wire when the grace fires, so the
+/// caller must be told to stop rather than to write behind it.
+#[rstest::rstest]
+#[tokio::test(start_paused = true)]
+async fn a_blocked_write_to_a_silent_peer_is_bounded_by_the_grace(
+    #[from(blocked_transport)] mut harness: TransportRig,
+) {
+    let shutdown = CancellationToken::new();
+    let peer_eof = CancellationToken::new();
+    let mut inbound = empty_inbound();
+    let mut reader = stream::pending::<io::Result<Bytes>>();
+    let mut evicted = Vec::new();
+    let mut batch = PushBatch {
+        frames: Vec::new(),
+        priority: None,
+        reader: &mut reader,
+        pending_frame: &mut inbound.pending,
+        expiry: InboundExpiry::new(
+            &mut inbound.message_assembly,
+            &mut inbound.read_deadline,
+            READ_TIMEOUT_MS,
+            &mut evicted,
+        ),
+        peer_eof: &peer_eof,
+        shutdown: &shutdown,
+    };
+
+    let written = tokio::time::timeout(
+        PEER_CLOSED_RESPONSE_GRACE * 2,
+        write_frame(
+            &mut harness.transport(),
+            Bytes::from_static(b"stalled"),
+            &mut batch,
+            false,
+        ),
+    )
+    .await
+    .expect("the write must be bounded")
+    .expect("an idle-grace abandonment is not an error");
+    drop(batch);
+
+    assert!(
+        !written.may_continue(),
+        "a frame abandoned under the grace must stop the connection"
+    );
+    assert!(
+        !written.peer_closed(),
+        "the silent peer never closed its write half"
+    );
+    assert!(
+        !peer_eof.is_cancelled(),
+        "a silent peer is not an EOF, so the connection-wide token stays open"
+    );
+}
+
+/// A reader that reports end-of-stream once and fails if polled again.
+///
+/// A loop that treats EOF as "keep observing" polls an exhausted reader for
+/// ever; counting the polls turns that hang into a failure that names it.
+struct EofThenFail {
+    /// Whether the end of the stream has been reported.
+    reported: bool,
+}
+
+impl futures::Stream for EofThenFail {
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        assert!(
+            !self.reported,
+            "the write must leave the observation loop once the peer reaches EOF"
+        );
+        self.reported = true;
+        std::task::Poll::Ready(None)
+    }
+}
+
+/// A write that sees EOF leaves the observation loop.
+///
+/// The read half is at its end, so there is nothing left to observe. Leaving
+/// the loop lets the shared bound finish the write and reports the peer as
+/// closed; staying in it polls an exhausted reader without ever yielding.
+#[rstest::rstest]
+#[tokio::test(start_paused = true)]
+async fn a_write_that_sees_eof_leaves_the_observation_loop(
+    #[from(blocked_transport)] mut harness: TransportRig,
+) {
+    let shutdown = CancellationToken::new();
+    let peer_eof = CancellationToken::new();
+    let mut inbound = empty_inbound();
+    let mut reader = EofThenFail { reported: false };
+    let mut evicted = Vec::new();
+    let mut batch = PushBatch {
+        frames: Vec::new(),
+        priority: None,
+        reader: &mut reader,
+        pending_frame: &mut inbound.pending,
+        expiry: InboundExpiry::new(
+            &mut inbound.message_assembly,
+            &mut inbound.read_deadline,
+            READ_TIMEOUT_MS,
+            &mut evicted,
+        ),
+        peer_eof: &peer_eof,
+        shutdown: &shutdown,
+    };
+
+    let written = tokio::time::timeout(
+        PEER_CLOSED_RESPONSE_GRACE * 2,
+        write_frame(
+            &mut harness.transport(),
+            Bytes::from_static(b"stalled"),
+            &mut batch,
+            false,
+        ),
+    )
+    .await
+    .expect("the write must be bounded after the peer reaches EOF")
+    .expect("an idle-grace abandonment is not an error");
+    drop(batch);
+
+    assert!(
+        peer_eof.is_cancelled(),
+        "the EOF must be recorded for the connection"
+    );
+    assert!(written.peer_closed(), "the peer closed its write half");
+    assert!(
+        !written.may_continue(),
+        "a write that never completed must stop the connection"
+    );
+}

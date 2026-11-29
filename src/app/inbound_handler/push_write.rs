@@ -105,6 +105,12 @@ where
     let mut closed = peer_closed;
     if batch.pending_frame.is_none() && !closed {
         let started = Instant::now();
+        // The grace bounds this whole write, not only the part after the read
+        // half stops being polled. A peer that stays silent is still a peer
+        // that may never read, so without this arm the observation loop would
+        // wait on a blocked write for as long as the connection lived.
+        let grace = sleep(PEER_CLOSED_RESPONSE_GRACE);
+        tokio::pin!(grace);
         loop {
             let purge = purge_wait(Some(batch.expiry.due()));
             tokio::pin!(purge);
@@ -127,6 +133,17 @@ where
                     );
                     return Ok(FrameWrite::stopped(closed));
                 }
+                // The write is blocked and the peer has neither sent nor
+                // closed for a whole grace, so it has stopped reading. The
+                // partially written frame cannot be resumed, so the caller is
+                // told to stop rather than to write behind it.
+                () = &mut grace => {
+                    diagnostics.record_abandonment(
+                        PushWriteAbandonReason::IdleGraceExpired,
+                        started.elapsed(),
+                    );
+                    return Ok(FrameWrite::stopped(closed));
+                }
                 next = batch.reader.next() => match next {
                     Some(Ok(next_frame)) => {
                         *batch.pending_frame = Some(next_frame);
@@ -142,6 +159,11 @@ where
                     None => {
                         batch.peer_eof.cancel();
                         closed = true;
+                        // The read half is at its end, so there is nothing left
+                        // to observe. Staying in this loop would poll an
+                        // exhausted reader for ever; the write is bounded by
+                        // the shared finish below instead.
+                        break;
                     }
                 },
                 // The deadline purges buffered state without cancelling the
