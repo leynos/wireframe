@@ -207,16 +207,17 @@ change before 1.0, and pin the version. Upgrading from v0.3.0? The
 
 A few things are worth knowing before you build on it:
 
-- **Requests arrive whole.** A handler receives one buffered message. Streaming
-  a request body to a handler is
-  [not available yet](docs/users-guide.md#streaming-request-bodies), though
-  streaming a reply is.
-- **One request at a time per connection.** A long streamed reply delays the
-  next request, while server pushes can slip between its frames.
+- **Request streaming is opt-in.** Ordinary routes receive buffered messages.
+  Use
+  [a streaming route](docs/users-guide.md#streaming-request-body-consumption)
+  to handle a body chunk by chunk.
+- **One request at a time per connection.** Other requests wait behind a live
+  body or a streamed reply. Server pushes can interleave with streamed replies.
 - **There is no built-in TLS.** Terminate it in front of the server.
 - **Idle connections stay open while the server runs.** `read_timeout_ms` is a
-  housekeeping interval, so bound quiet peers in your protocol. Shutdown ends
-  idle connections, but waits for running handlers.
+  housekeeping interval, so bound quiet peers in your protocol. On shutdown,
+  the listener closes when the last accept loop exits. In-flight connection
+  tasks may still be draining.
 
 ______________________________________________________________________
 

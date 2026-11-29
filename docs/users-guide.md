@@ -25,6 +25,7 @@ to bottom, and each builds on the last, but you can also dip in.
 | Send messages larger than a frame      | [Large messages](#large-messages)                                                               |
 | Test without opening sockets           | [Testing your protocol](#testing-your-protocol)                                                 |
 | Go to production                       | [Running servers](#running-servers), then [Observability](#observability)                       |
+| Receive a request body in chunks       | [Streaming request body consumption](#streaming-request-body-consumption)                       |
 | Stream replies or push to clients      | [Streaming responses and server pushes](#streaming-responses-and-server-pushes)                 |
 | Fix something that is going wrong      | [Troubleshooting](#troubleshooting)                                                             |
 | Upgrade from v0.3.0                    | The [migration guide](v0-4-0-migration-guide.md)                                                |
@@ -224,7 +225,7 @@ flowchart LR
     Encode --> Socket
 ```
 
-_Figure 1: One request's journey through a Wireframe connection._
+_Figure 1: One buffered request's journey through a Wireframe connection._
 
 Three facts follow from this, and they explain most of the API:
 
@@ -233,8 +234,10 @@ Three facts follow from this, and they explain most of the API:
   before the `async` block. Such a request sends exactly one response, even if
   it is empty. A handler registered with `route_response` returns the reply
   itself, which may be one frame, several, a stream, or nothing.
-- **The order is fixed.** Reassembly happens before routing, so handlers only
-  ever see whole messages. On the way out, fragmentation happens before
+- **The order is fixed.** Transport fragments are reassembled before message
+  assembly. A buffered handler receives the whole message, and a
+  [streaming handler](#streaming-request-body-consumption) can run as its
+  message frames arrive. On the way out, fragmentation happens before
   serialization, so each fragment is its own frame.
 - **An application is immutable once it runs.** You configure a `WireframeApp`
   builder, and the server prepares it once and shares the result among all
@@ -253,8 +256,9 @@ The crate root is deliberately small: `Result`, `WireframeError`, and
 ### Registering routes
 
 `route` maps a message ID to a handler, and returns an error if the ID is
-already taken, which keeps the dispatch table unambiguous. IDs are unique across
-`route` and [`route_response`](#response-producing-routes):
+already taken. IDs are shared across `route`,
+[`route_response`](#response-producing-routes), and
+[`streaming_route`](#streaming-request-body-consumption):
 
 <!-- tested-example: guide-routes -->
 ```rust
@@ -955,10 +959,10 @@ fn main() -> wireframe::Result<()> {
 }
 ```
 
-Handlers own their decoding, so validation that several routes share belongs in
-an ordinary function, or in middleware. A handler receives only the envelope;
-the peer's address is available to protocol hooks, through `ConnectionContext`,
-but not to handlers.
+Handlers own their decoding. Use a shared function for validation, or
+middleware on buffered routes. Buffered handlers receive an envelope. Streaming
+handlers receive routing information and a body stream. Protocol hooks can
+access the peer's address through `ConnectionContext`.
 
 ### Writing a response directly
 
@@ -1011,7 +1015,8 @@ text after the prefix is not part of that contract.
 
 If you accept streams yourself rather than using `WireframeServer`, prepare the
 application once and reuse it. Preparation consumes the builder and builds each
-route's middleware chain a single time, so you must register everything first:
+buffered route's middleware chain once. Register every route and middleware
+before preparing:
 
 <!-- tested-example: guide-prepared-app -->
 ```rust
@@ -1076,8 +1081,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Payloads larger than `fragment_payload_cap` (the frame budget less some
-overhead) are split into fragments, and handlers only ever see the complete
-message. Four limits protect the reassembling side:
+overhead) are split into fragments. The reassembler rebuilds the payload before
+the message assembler sees it. Four limits protect the reassembling side:
 
 - `max_message_size` caps the reassembled payload. Exceeding it counts as a
   deserialization failure.
@@ -1164,11 +1169,12 @@ assert!(app.message_assembler().is_some());
 ownership of it. To share one with code that outlives the application, keep it
 in an `Arc` of your own, and install a small type that forwards to it.
 
-Incomplete messages stay buffered per `MessageKey` until they complete or time
-out. When one completes, the handler receives one buffered `Envelope` whose
-payload is the metadata followed by the body, with no marker between the two.
-Parsing and ordering failures count as deserialization failures, towards the
-same limit as other inbound failures.
+On a buffered route, incomplete messages stay buffered per `MessageKey` until
+they complete or time out. A completed message's `Envelope` payload holds the
+metadata followed by the body, with no marker between them. A
+[streaming route](#streaming-request-body-consumption) receives these
+separately, and can read the body as its frames arrive. Parsing and ordering
+failures count towards the deserialization failure limit.
 
 To use the state machine directly, `MessageAssemblyState` handles interleaved
 messages:
@@ -1303,11 +1309,124 @@ assembler enforces it:
   before its bytes are buffered.
 - `DeclaredTotalMismatch`: the completed body is not the declared length.
 
-A rejected continuation or completion also removes its partial assembly, so a
-mismatched message never reaches a handler. An exact total is also the cheapest
-way to reject an oversized message early. Leave it as `None` to opt out. The
-decision is recorded in
+A rejected continuation or completion also removes its partial assembly. A
+buffered handler never receives the mismatched message. A streaming handler can
+have read earlier chunks and receives a body error for the mismatch. An exact
+total helps reject an oversized message early. Leave it as `None` to opt out.
+The decision is recorded in
 [ADR 015](adrs/adr-0015-declared-total-body-length-is-authoritative.md).
+
+### Streaming request body consumption
+
+Register a message ID with `WireframeApp::streaming_route` to handle large
+requests as their frames arrive. The server creates the body channel and hands
+the handler `RequestParts` and a `RequestBodyStream`. Install a
+[`MessageAssembler`](#message-assembly) for the protocol's multi-frame
+requests. With no assembler, the envelope payload arrives as one chunk and the
+metadata is empty.
+
+This handler acknowledges an upload only after it reads the complete body. It
+uses `futures::StreamExt` from the `futures` crate.
+
+<!-- tested-example: guide-streaming-request-handler -->
+```rust
+use std::sync::Arc;
+
+use bytes::Bytes;
+use futures::StreamExt;
+use wireframe::app::{StreamingHandler, WireframeApp};
+
+const UPLOAD: u32 = 42;
+
+fn upload_handler() -> StreamingHandler {
+    Arc::new(|parts, mut body| {
+        Box::pin(async move {
+            while let Some(chunk) = body.next().await {
+                match chunk {
+                    Ok(bytes) => log::debug!("request {}: {} bytes", parts.id(), bytes.len()),
+                    Err(error) => {
+                        log::warn!("request {} failed: {error}", parts.id());
+                        return None;
+                    }
+                }
+            }
+            Some(Bytes::from_static(b"accepted"))
+        })
+    })
+}
+
+fn main() -> wireframe::Result<()> {
+    let _app: WireframeApp = WireframeApp::new()?.streaming_route(UPLOAD, upload_handler())?;
+    Ok(())
+}
+```
+
+`RequestParts` carries the message ID, optional correlation ID and
+protocol-defined metadata. The handler returns `Option<Bytes>`. A payload
+becomes a reply with the request's message and correlation IDs and goes through
+the ordinary outbound frame pipeline. `None` sends no reply. Streaming routes
+bypass middleware, so put any authentication or validation the route needs in
+the handler.
+
+Only one body streams at a time on each connection. Messages that complete
+while it is live wait in completion order. A waiting streaming request is
+assembled and later delivered as a single chunk. The per-connection queue holds
+up to 64 completed messages. A further completion while it is full ends the
+connection with `InvalidData`.
+
+Before each chunk is delivered, assembly checks sequence, message size and any
+declared body total. A duplicate or a gap leaves the partial assembly available
+for recovery. A terminal mismatch fails the body with `InvalidData`. Expiry or
+a chunk that cannot be admitted for 30 seconds fails with `TimedOut`, a peer
+that closes mid-body causes `UnexpectedEof`, and a decode failure uses the
+decoder's error kind. Dropping the stream early causes the remaining frames to
+be validated and discarded, preserving framing for later requests. Exceeding
+the connection's hard memory cap closes it and drops the handler.
+
+Queued chunks count towards the connection's memory budgets. When the budget or
+channel capacity holds up a chunk, the connection pauses reads so pressure
+reaches the peer. A chunk can enter an empty queue even if it exceeds the byte
+budget, so the consumer can make progress. The hard-cap check still applies
+after admission. See [streaming body metrics](#streaming-body-metrics) to
+diagnose slow uploads.
+
+Use `RequestBodyReader` when a parser expects `AsyncRead`. Code that owns both
+the sender and receiver can also create a bounded `body_channel` directly:
+
+<!-- tested-example: guide-request-body -->
+```rust
+use bytes::Bytes;
+use tokio::io::AsyncReadExt;
+use wireframe::request::{RequestBodyReader, RequestParts, body_channel};
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let parts = RequestParts::new(42, Some(123), vec![0x01, 0x02]);
+    assert_eq!(parts.id(), 42);
+    assert_eq!(parts.correlation_id(), Some(123));
+    assert_eq!(parts.metadata(), &[0x01, 0x02]);
+
+    let (sender, stream) = body_channel(8);
+    tokio::spawn(async move {
+        for chunk in [&b"hello "[..], &b"world"[..]] {
+            if sender.send(Ok(Bytes::from_static(chunk))).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    let mut reader = RequestBodyReader::new(stream);
+    let mut body = Vec::new();
+    reader.read_to_end(&mut body).await?;
+    assert_eq!(body, b"hello world");
+    Ok(())
+}
+```
+
+See [ADR 002](adrs/adr-0002-streaming-requests-and-shared-message-assembly.md)
+for the body types and
+[ADR 018](adrs/adr-0018-streaming-request-body-dispatch.md) for how the runtime
+dispatches them.
 
 ### Per-connection memory budgets
 
@@ -1339,20 +1458,20 @@ explicit call, Wireframe derives them from `buffer_capacity`, as Table 4 shows.
 _Table 4: Default memory budgets._
 
 The budgets protect a connection in three stages. The first applies only with a
-`MessageAssembler`, and the others measure whatever fragment and assembly bytes
-are held. A default application buffers neither, so these stages have nothing
-to do.
+`MessageAssembler`. Read pacing and the hard cap count partial fragments,
+buffered assemblies, queued body bytes and completed messages waiting behind a
+live streaming body.
 
 1. **Per-frame rejection.** A frame that would exceed the connection or
    in-flight budget is rejected, its partial assembly is freed, and the failure
    counts as a deserialization failure. The effective per-message limit is the
-   smaller of `max_message_size` and `bytes_per_message`. A single-frame
-   message that completes immediately is not counted, because it never buffers.
+   smaller of `max_message_size` and `bytes_per_message`. A buffered
+   single-frame message that dispatches immediately retains no partial assembly.
 2. **Read pacing.** At 80% of the smaller aggregate cap, the connection pauses
    briefly before reading the next frame, passing back-pressure to the sender.
 3. **Hard cap.** Above 100% of that cap, the connection closes with
-   `InvalidData`. Fragment and assembly bytes are combined for this, so the
-   total can exceed the cap even if each layer is within its own limit.
+   `InvalidData`. The total can exceed the cap even when each contributing
+   layer stays within its own limit.
 
 ## Protocol hooks
 
@@ -1565,17 +1684,23 @@ There are three ways to stop a server:
   listener, so keep it alive for as long as the server should run.
 - `spawn` runs in the background and returns a cloneable `ServerShutdown`.
   `stop()` requests shutdown and is safe to call repeatedly, and
-  `drained().await` waits for it to finish. `ServerError::AbnormalTermination`
-  reports an unexpected supervisor exit. Dropping the last clone also requests
-  shutdown, so keep one if you care about the outcome.
+  `drained().await` returns `Ok(())` after the accept loops have exited and
+  tracked connection tasks have returned. `ServerError::AbnormalTermination`
+  signals an unexpected supervisor exit and gives no confirmation that the
+  drain completed. Retain a clone to observe the result. Dropping the last
+  clone also requests shutdown.
 
-**Shutdown ends idle connections and lets active requests finish.** Every
-connection observes the stop. One that is waiting for input closes at once,
-whether or not its peer has gone, and an unfinished preamble is abandoned.
+The listener is released as soon as the last accept loop exits, independently
+of in-flight connection tasks. A slow handler can delay `drained()` while the
+address is already refusing new connections.
 
-- **A running handler** is not interrupted, so one that never returns holds up
-  `drained()`. There is no deadline for this, so bound slow handlers, or wrap
-  the wait in `tokio::time::timeout`.
+Shutdown closes idle connections and abandons an unfinished preamble. Active
+work may be interrupted before a reply is written.
+
+- **A pending request body or reply** can be abandoned on shutdown. A
+  handler or other tracked task that has yet to return can still delay
+  `drained()`. Bound slow handlers, or use `tokio::time::timeout` to bound the
+  caller's wait.
 - **A streamed reply** keeps going while its producer and its peer make
   progress. A producer that yields nothing for 30 seconds has its reply
   cancelled, and a write that would block is abandoned.
@@ -1710,6 +1835,30 @@ The `outcome` of `wireframe_app_response_sends_total` is one of `success`,
 `serialization_failure`, `codec_rejected`, or `transport_failure`. A failed
 send also logs a warning with a matching `category`, along with a `stage` of
 `serialize` or `write`, so that logs and metrics can be correlated.
+
+#### Streaming body metrics
+
+The `metrics` feature exposes a process-wide
+`wireframe_streaming_body_outcomes_total` counter. Its `outcome` label names
+delivery (`delivered`), failure reported to the handler (`terminal`), a body or
+chunk discarded before completion (`abandoned`), a bounded wait for chunk
+admission or failure delivery (`admission_timeout` or `delivery_timeout`), or a
+dispatch with no live or registered handler (`no_handler`).
+
+- `wireframe_streaming_body_bytes_queued` measures bytes queued for handlers,
+  including bytes reserved by a chunk waiting for channel space. Read it
+  alongside `admission_timeout` to detect pressure. Fragment and assembly
+  buffers and parked messages can also hold admission back.
+- `wireframe_streaming_bodies_parked` counts complete messages waiting behind
+  a live body. It can rise when peers pipeline requests, and drops when the
+  queue drains or the connection ends.
+
+Neither gauge identifies a connection. The structured events expose `operation`,
+`error_category`, and the message ID or assembly key to help correlate
+failures. Some delivery events also carry a correlation ID, which a peer can
+omit or reuse. A `prefilled_body` warning with `admission_timeout` means a
+completed body could not enter the queue in time. A declared-total breach is
+rejected during assembly. Payload bytes are excluded from the logs.
 
 ## The client runtime
 
@@ -2371,12 +2520,8 @@ have to wait to be asked. This section covers replies made of many frames,
 frames the server sends unprompted, and what happens when a frame cannot be
 decoded.
 
-One limitation to plan around: **streaming request bodies are not delivered to
-handlers yet**, so a handler always receives a whole, buffered message.
-[Issue 876][issue-876] tracks that, and
-[Streaming request bodies](#streaming-request-bodies) shows what exists today.
-
-[issue-876]: https://github.com/leynos/wireframe/issues/876
+For large uploads, see
+[streaming request body consumption](#streaming-request-body-consumption).
 
 ### Response-producing routes
 
@@ -2846,47 +2991,6 @@ assert!(registry.get(&id).is_some());
 drop((queues, handle));
 assert!(registry.get(&id).is_none(), "a closed connection leaves no handle behind");
 ```
-
-### Streaming request bodies
-
-`RequestParts` separates routing metadata from a body, and `RequestBodyStream`
-is a stream of chunks. A bounded `body_channel` connects a sender to a reader,
-which `RequestBodyReader` adapts to `AsyncRead`. The server does not create a
-body channel for a handler, so you own both ends, and back-pressure applies
-between your own two parties:
-
-<!-- tested-example: guide-request-body -->
-```rust
-use bytes::Bytes;
-use tokio::io::AsyncReadExt;
-use wireframe::request::{RequestBodyReader, RequestParts, body_channel};
-
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let parts = RequestParts::new(42, Some(123), vec![0x01, 0x02]);
-    assert_eq!(parts.id(), 42);
-    assert_eq!(parts.correlation_id(), Some(123));
-    assert_eq!(parts.metadata(), &[0x01, 0x02]);
-
-    let (sender, stream) = body_channel(8);
-    tokio::spawn(async move {
-        for chunk in [&b"hello "[..], &b"world"[..]] {
-            if sender.send(Ok(Bytes::from_static(chunk))).await.is_err() {
-                return;
-            }
-        }
-    });
-
-    let mut reader = RequestBodyReader::new(stream);
-    let mut body = Vec::new();
-    reader.read_to_end(&mut body).await?;
-    assert_eq!(body, b"hello world");
-    Ok(())
-}
-```
-
-[ADR 002](adrs/adr-0002-streaming-requests-and-shared-message-assembly.md)
-records the design for streaming requests.
 
 ### Codec recovery policies
 
@@ -3410,8 +3514,8 @@ Cygwin. The trybuild fixtures in `tests/ui/` keep these promises honest.
   [preamble deadline](#connection-preambles).
 - **I see no warnings.** You need a `log` logger or a `tracing` subscriber, as
   described in [Logs](#logs).
-- **Shutdown hangs.** It waits for running handlers, as described in
-  [Shutting down](#shutting-down).
+- **Shutdown hangs after the port closes.** `drained()` still waits for
+  tracked connection tasks. See [Shutting down](#shutting-down).
 
 ### My client gets an error
 

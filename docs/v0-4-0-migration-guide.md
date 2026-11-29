@@ -12,31 +12,31 @@ even if your build is already green.
 
 Table 1 classifies each change, so you can skip what does not apply.
 
-| Priority           | Area                                      | What to do                                                                                         |
-| ------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Required           | Dependencies and Rust 1.95                | [Update your dependencies](#1-update-your-dependencies)                                            |
-| Required if called | Client `linger`                           | [Delete the calls](#client-linger-is-removed)                                                      |
-| Required if called | Extractors and `app_data`                 | [Replace them](#removed-extractors-and-app_data)                                                   |
-| Required if called | `FragmentationConfig`, `Reassembler`      | [Supply the new limits](#fragment-reassembly-limits)                                               |
-| Required if called | Exhaustive error matches                  | [Add the new arms](#error-enums-gained-variants)                                                   |
-| Required if called | Protocol errors of `()`                   | [Name the parameter](#the-default-protocol-error-changed)                                          |
-| Required if called | `ProtocolHooks` literals                  | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                                 |
-| Required if called | `message_assembler()`                     | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)                         |
-| Required if called | `ConnectionContext`, borrowed serializers | [Adjust construction and bounds](#connection-contexts-and-serializers)                             |
-| Required if called | `wireframe_testing` decode helpers        | [Pass a borrow](#test-decode-helpers-now-borrow)                                                   |
-| Review if enabled  | `WireframeServer::new`                    | [The factory runs once](#the-application-factory-runs-once)                                        |
-| Review if enabled  | Preambles, or none                        | [Deadlines and empty preambles](#preambles-have-a-deadline)                                        |
-| Review if enabled  | Custom parsers, trailing bytes            | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                                    |
-| Review if enabled  | `total_body_len`                          | [Declared lengths are binding](#declared-body-lengths-are-binding)                                 |
-| Review if enabled  | Fragmentation with memory budgets         | [Fragments count](#fragments-count-towards-budgets)                                                |
-| Review if enabled  | `WireframeProtocol`                       | [All hooks now run](#protocol-hooks-see-handler-responses)                                         |
-| Review if enabled  | Graceful shutdown, teardown               | [Connections end differently](#shutdown-and-teardown)                                              |
-| Review if enabled  | Push queues and `SessionRegistry`         | [Pushes and sessions](#push-queues-and-sessions)                                                   |
-| Review if enabled  | Multi-packet correlation                  | [Frames keep their own identifiers](#multi-packet-correlation)                                     |
-| Review if enabled  | Client pools                              | [Client pool behaviour](#client-pool-behaviour)                                                    |
-| Review if enabled  | Metrics, logs, and exporters              | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-you-may-need-to-declare) |
-| Recommended        | `WireframeApp::handle_connection`         | [Move off deprecated methods](#4-move-off-deprecated-methods)                                      |
-| Optional           | Streamed replies, pushes, recovery        | [Adopt what is new](#5-adopt-what-is-new)                                                          |
+| Priority           | Area                                           | What to do                                                                                         |
+| ------------------ | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Required           | Dependencies and Rust 1.95                     | [Update your dependencies](#1-update-your-dependencies)                                            |
+| Required if called | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                                      |
+| Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                                   |
+| Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                               |
+| Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                                   |
+| Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                                          |
+| Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                                 |
+| Required if called | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)                         |
+| Required if called | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                             |
+| Required if called | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                                   |
+| Review if enabled  | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                                        |
+| Review if enabled  | Preambles, or none                             | [Deadlines and empty preambles](#preambles-have-a-deadline)                                        |
+| Review if enabled  | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                                    |
+| Review if enabled  | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                                 |
+| Review if enabled  | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                                |
+| Review if enabled  | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                                         |
+| Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                              |
+| Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                                   |
+| Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                                     |
+| Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                                    |
+| Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-you-may-need-to-declare) |
+| Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                                      |
+| Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                                          |
 
 _Table 1: Obligations when moving from v0.3.0 to v0.4.0._
 
@@ -71,15 +71,15 @@ never receive what they promised.
 [ADR 017](adrs/adr-0017-remove-route-extractors-and-app-data.md) records the
 decision. Table 2 says what to use instead.
 
-| Removed                                | Use instead                                            |
-| -------------------------------------- | ------------------------------------------------------ |
-| `FromMessageRequest`, `MessageRequest` | A function that decodes the envelope                   |
-| `Payload`                              | `Envelope::payload_bytes`                              |
-| `Message<T>`                           | `T::from_bytes`, or your serializer's decoder          |
-| `SharedState<T>`, `app_data`           | An `Arc<T>` captured by the handler                    |
-| `ConnectionInfo`                       | `ConnectionContext::peer_addr`, in protocol hooks only |
-| `StreamingBody`                        | `RequestBodyReader::new`, on a stream you own          |
-| `ExtractError`                         | An error type of your own                              |
+| Removed                                | Use instead                                                 |
+| -------------------------------------- | ----------------------------------------------------------- |
+| `FromMessageRequest`, `MessageRequest` | A function that decodes the envelope                        |
+| `Payload`                              | `Envelope::payload_bytes`                                   |
+| `Message<T>`                           | `T::from_bytes`, or your serializer's decoder               |
+| `SharedState<T>`, `app_data`           | An `Arc<T>` captured by the handler                         |
+| `ConnectionInfo`                       | `ConnectionContext::peer_addr`, in protocol hooks only      |
+| `StreamingBody`                        | `streaming_route` and, for `AsyncRead`, `RequestBodyReader` |
+| `ExtractError`                         | An error type of your own                                   |
 
 _Table 2: Replacements for the removed items._
 
@@ -469,9 +469,12 @@ The [users' guide](users-guide.md#protocol-hooks) has the whole contract.
 
 - **Shutdown ends idle connections.** It used to wait for every peer to
   disconnect. A connection waiting for input now closes when the server stops.
-  Running handlers are still waited for, without a deadline. A streamed reply
-  continues while it makes progress, and a write that would block is abandoned.
-  See
+  Pending work can be abandoned on shutdown. A streamed reply continues while
+  it makes progress, and a write that would block is abandoned.
+- **The listener closes at the end of the accept loops.** The address can
+  refuse new connections while existing tasks are still draining. Use
+  `ServerShutdown::drained().await` to observe completion of the tracked tasks
+  as well as release of the listener. See
   [ADR 014](adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md).
 - **Teardown runs after errors and handler panics.** A stream-processing error
   used to skip it. It now runs exactly once, after the transport is released,
@@ -648,8 +651,11 @@ and dropped frames arrive as codec frames.
 
 ## 5. Adopt what is new
 
-These need no migration, but you may want them:
+These features are opt-in:
 
+- **`WireframeApp::streaming_route`** delivers a request body in chunks. Use it
+  to process an upload incrementally. See
+  [Receiving an upload](#receiving-an-upload).
 - **`WireframeApp::route_response`** lets a handler return a reply of one frame,
   several, or a stream. See
   [Response-producing routes](users-guide.md#response-producing-routes).
@@ -669,6 +675,43 @@ These need no migration, but you may want them:
   [Testing your protocol](users-guide.md#testing-your-protocol).
 - **More `const fn`s** across configuration. See
   [Compile-time configuration](users-guide.md#compile-time-configuration).
+
+### Receiving an upload
+
+`StreamingBody` was an extractor and never ran inside a route. Register the
+message ID with `streaming_route` to receive `RequestParts` and a
+`RequestBodyStream` from the runtime. A `RequestBodyReader` adapts the stream
+when an existing parser takes `AsyncRead`. The example uses `futures = "0.3"`
+as a direct dependency for `StreamExt`.
+
+<!-- tested-example: migration-streaming-request-route -->
+```rust
+use std::sync::Arc;
+
+use futures::StreamExt;
+use wireframe::app::{StreamingHandler, WireframeApp};
+
+const UPLOAD: u32 = 42;
+
+fn main() -> wireframe::Result<()> {
+    let receive: StreamingHandler = Arc::new(|_parts, mut body| {
+        Box::pin(async move {
+            while let Some(Ok(_chunk)) = body.next().await {
+                // Process each chunk as it arrives.
+            }
+            None
+        })
+    });
+    let _app: WireframeApp = WireframeApp::new()?.streaming_route(UPLOAD, receive)?;
+    Ok(())
+}
+```
+
+Streaming routes bypass the middleware chain. Keep authentication and other
+required checks in the handler when migrating a route that relied on
+middleware. See
+[streaming request body consumption](users-guide.md#streaming-request-body-consumption)
+for error handling, replies and back-pressure.
 
 ### Copied-byte counters
 

@@ -974,8 +974,8 @@ resolved as follows.
    bounds for source compatibility even though evaluation now moves the factory
    rather than cloning it; its rustdoc states one server run. The behaviour
    change is recorded in the
-   [v0.3.0 to v0.4.0 migration guide](../v0-3-0-to-v0-4-0-migration-guide.md),
-   together with the deprecated `WireframeApp::handle_connection` and
+   [v0.3.0 to v0.4.0 migration guide](../v0-4-0-migration-guide.md), together
+   with the deprecated `WireframeApp::handle_connection` and
    `handle_connection_result` entry points (`since = "0.4.0"`). Removal is
    acceptable before 1.0 and is deferred to a named breaking release.
    [#648](https://github.com/leynos/wireframe/issues/648) additionally relaxed
