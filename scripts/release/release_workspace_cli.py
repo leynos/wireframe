@@ -13,6 +13,7 @@ Behavioural coverage lives in
 import argparse
 import collections.abc as cabc
 import dataclasses
+import http.client
 import pathlib
 import sys
 import tempfile
@@ -20,6 +21,7 @@ import time
 
 import crates_io_registry_http
 import crates_io_transport_cli
+import crates_io_transport_http
 import release_crates_io_adapter
 import release_reconcile_crates
 import release_registry_response
@@ -78,28 +80,20 @@ def observe_state(crate: CrateArchive, registry: Registry) -> CrateState:
     never absent, so neither can be mistaken for permission to publish. The
     returned reason says which it was.
     """
-    with tempfile.TemporaryDirectory() as scratch:
-        status_path = pathlib.Path(scratch) / "status"
-        body_path = pathlib.Path(scratch) / "body"
-        result = crates_io_transport_cli.probe(
-            crates_io_transport_cli.ProbeRequest(
-                crate.name, crate.version, status_path, body_path, registry.opener
-            )
+    try:
+        status, body = crates_io_transport_http.probe_response(
+            registry.opener, crate.name, crate.version
         )
-        if result != crates_io_transport_cli.EXIT_OK:
-            reason = f"the registry probe failed with exit code {result}"
-            return CrateState(RegistryState.INDETERMINATE, reason)
-        try:
-            observation = release_registry_response.observe_registry_response(
-                int(status_path.read_text(encoding="ascii")),
-                body_path.read_text(encoding="utf-8"),
-            )
-        except (
-            UnicodeError,
-            release_registry_response.RegistryResponseError,
-        ) as error:
-            reason = f"unreadable registry answer: {error}"
-            return CrateState(RegistryState.INDETERMINATE, reason)
+    except (OSError, http.client.HTTPException) as error:
+        reason = f"the registry probe failed: {error}"
+        return CrateState(RegistryState.INDETERMINATE, reason)
+    try:
+        observation = release_registry_response.observe_registry_response(
+            status, body.decode("utf-8")
+        )
+    except (UnicodeError, release_registry_response.RegistryResponseError) as error:
+        reason = f"unreadable registry answer: {error}"
+        return CrateState(RegistryState.INDETERMINATE, reason)
     return CrateState(
         release_reconcile_crates.classify_registry_state(
             observation, version=crate.version, intended_sha256=crate.sha256

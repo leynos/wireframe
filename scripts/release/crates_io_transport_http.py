@@ -9,6 +9,7 @@ import dataclasses
 import http.client
 import typing as typ
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import crates_io_registry_http
@@ -20,6 +21,8 @@ if typ.TYPE_CHECKING:
 HTTP_SERVER_ERROR_MIN = 500
 HTTP_INFORMATIONAL_STATUS_MIN = 100
 HTTP_STATUS_LIMIT = 600
+PROBE_TIMEOUT_SECONDS = 30.0
+REGISTRY_API = "https://crates.io/api/v1"
 
 type Opener = cabc.Callable[..., crates_io_registry_http.HttpResponse]
 type Sleeper = cabc.Callable[[float], None]
@@ -77,6 +80,21 @@ def request_bytes(
         return int(response.status), response.read()
     finally:
         response.close()
+
+
+def probe_response(opener: Opener, crate: str, version: str) -> tuple[int, bytes]:
+    """Return a version probe's HTTP status and bytes without recording them.
+
+    For example, an absent version returns its HTTP 404 and response body.
+    A transport failure raises the underlying I/O or HTTP protocol error.
+    """
+    encoded_crate = urllib.parse.quote(crate, safe="-_")
+    encoded_version = urllib.parse.quote(version, safe="-._")
+    url = f"{REGISTRY_API}/crates/{encoded_crate}/{encoded_version}"
+    request = crates_io_registry_http.build_request(
+        url, headers=release_crates_io_adapter.required_headers()
+    )
+    return request_bytes(opener, request, timeout=PROBE_TIMEOUT_SECONDS)
 
 
 def _download_attempt(

@@ -303,9 +303,7 @@ def test_a_download_without_a_numeric_status_is_refused(
     ("outcome", "reason"),
     [
         pytest.param(FakeResponse(200, b"[]"), "unreadable registry answer", id="shape"),
-        pytest.param(
-            urllib.error.URLError("offline"), "registry probe failed", id="offline"
-        ),
+        pytest.param(urllib.error.URLError("offline"), "offline", id="offline"),
     ],
 )
 def test_observation_returns_its_reason_instead_of_printing_it(
@@ -323,10 +321,8 @@ def test_observation_returns_its_reason_instead_of_printing_it(
     observed = observe_state(crate, registry)
 
     assert observed.state is RegistryState.INDETERMINATE, "fail closed"
+    assert capsys.readouterr().err == "", "observation must not print diagnostics"
     assert reason in observed.reason, "return why the state is unknown"
-    assert "registry answer" not in capsys.readouterr().err, (
-        "observation must not report the reason itself"
-    )
 
 
 def test_the_survey_command_reports_an_unreadable_crate(
