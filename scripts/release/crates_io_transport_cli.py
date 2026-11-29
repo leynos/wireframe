@@ -22,7 +22,7 @@ import release_crates_io_adapter
 EXIT_OK = 0
 EXIT_TRANSPORT_ERROR = 1
 EXIT_USAGE = 64
-#: The registry answered, but the response could not be written locally.
+#: A local write failed while saving a registry observation or report.
 #: The value is ``EX_IOERR`` from ``sysexits.h``.
 EXIT_RECORD_ERROR = 74
 
@@ -131,7 +131,8 @@ def download(request_data: DownloadRequest) -> int:
     Returns
     -------
     int
-        ``EXIT_OK`` after recording a response or unavailable sentinel.
+        ``EXIT_OK`` after recording a response or unavailable sentinel, or
+        ``EXIT_RECORD_ERROR`` when a requested output could not be saved.
 
     Notes
     -----
@@ -165,38 +166,55 @@ def download(request_data: DownloadRequest) -> int:
                 f"crates.io archive download remained unavailable: {result.last_error}",
                 file=sys.stderr,
             )
-        _record_archive(request_data, result.response)
+        archive_exit = _record_archive(request_data, result.response)
     finally:
-        _record_report(request_data, result, started_ns)
-    return EXIT_OK
+        # Keep the polling diagnostics even if the archive write fails.
+        report_exit = _record_report(request_data, result, started_ns)
+    return archive_exit or report_exit
 
 
 def _record_archive(
     request_data: DownloadRequest, response: tuple[int, bytes] | None
-) -> None:
-    """Persist the polled response, or the unavailable sentinel without one."""
+) -> int:
+    """Record the response or sentinel and report a local write failure."""
     status, body = (0, b"") if response is None else response
-    crates_io_transport_http.save_response(
-        request_data.status_path, request_data.archive_path, status, body
-    )
+    try:
+        crates_io_transport_http.save_response(
+            request_data.status_path, request_data.archive_path, status, body
+        )
+    except OSError as error:
+        print(
+            f"crates.io archive download could not be recorded: {error}",
+            file=sys.stderr,
+        )
+        return EXIT_RECORD_ERROR
+    return EXIT_OK
 
 
 def _record_report(
     request_data: DownloadRequest,
     result: crates_io_transport_http.DownloadPollResult,
     started_ns: int,
-) -> None:
-    """Write polling diagnostics when the caller asked for a report file."""
+) -> int:
+    """Save optional polling diagnostics and report a local write failure."""
     if request_data.report_path is None:
-        return
+        return EXIT_OK
     # A clock that steps backwards must not produce a negative duration.
     elapsed_ms = max(0, (request_data.monotonic_clock_ns() - started_ns) // 1_000_000)
-    crates_io_transport_http.save_download_report(
-        request_data.report_path,
-        attempts=result.attempts,
-        status_class=result.status_class,
-        elapsed_ms=elapsed_ms,
-    )
+    try:
+        crates_io_transport_http.save_download_report(
+            request_data.report_path,
+            attempts=result.attempts,
+            status_class=result.status_class,
+            elapsed_ms=elapsed_ms,
+        )
+    except OSError as error:
+        print(
+            f"crates.io download report could not be recorded: {error}",
+            file=sys.stderr,
+        )
+        return EXIT_RECORD_ERROR
+    return EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:

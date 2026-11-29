@@ -1903,16 +1903,17 @@ Each module owns one boundary, and only the transport modules touch the network:
 - `crates_io_transport_http` reads responses and polls for an archive within a
   `DownloadPollPolicy`: a fixed number of attempts, a delay between them, and a
   per-request timeout. It retries absence (403 or 404), server errors, and
-  transport failures, but stops at once on a rejected redirect, because the
-  allowlist will reject it again.
+  transport failures. It uses the adapter's definition of absence so polling
+  and reconciliation agree on which statuses denote a missing archive. The
+  transport stops at once on a rejected redirect, because the allowlist will
+  reject it again.
 - `crates_io_transport_cli` is the command-line front end. `probe` records one
   registry response, single-shot, and `download` polls for an archive for up to
-  12 attempts, 10 seconds apart, with a 30-second timeout on each. `probe` exits
-  `EXIT_TRANSPORT_ERROR` when the registry gave no HTTP status, and
-  `EXIT_RECORD_ERROR` when the response arrived but could not be written, so a
-  local fault is never reported as an unreachable registry. When `download`
-  receives no response at all, it records status `0` and an empty body, which
-  the verifier refuses.
+  12 attempts, 10 seconds apart, with a 30-second timeout on each. `probe`
+  exits with `EXIT_TRANSPORT_ERROR` when the registry gives no HTTP status. When
+  `download` receives no response, it records status `0` and an empty body,
+  which the verifier refuses. Both commands return `EXIT_RECORD_ERROR` when a
+  requested output cannot be written.
 - `release_registry_response` turns a recorded registry response into a typed
   observation, and `release_crates_io_adapter` does the same for a recorded
   download. Status codes and JSON shapes stop here; an empty body or the XML

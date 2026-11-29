@@ -14,6 +14,7 @@ from crates_io_registry_http import RegistryUrlError
 from crates_io_transport_cli import (
     DOWNLOAD_ATTEMPTS,
     EXIT_OK,
+    EXIT_USAGE,
     TransportTiming,
     main,
 )
@@ -34,6 +35,39 @@ if typ.TYPE_CHECKING:
     import pathlib
 
 REGISTRY_PREFIX = "https://crates.io/api/v1/crates/"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param([], id="missing-command"),
+        pytest.param(["probe"], id="missing-probe-options"),
+        pytest.param(["unknown"], id="unknown-command"),
+    ],
+)
+def test_main_reports_invalid_usage(argv: list[str]) -> None:
+    """Translate argument parsing errors into the usage exit code."""
+    assert main(argv) == EXIT_USAGE
+
+
+def test_main_reports_help_as_success() -> None:
+    """Return a successful exit code when argparse displays help."""
+    assert main(["--help"]) == EXIT_OK
+
+
+def test_default_opener_forwards_an_allowlisted_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pass an allowlisted request and its timeout to the HTTPS opener."""
+    response = FakeResponse(200, b"archive")
+    opener = FakeOpener(response)
+    monkeypatch.setattr(crates_io_registry_http._HTTP_OPENER, "open", opener)
+    request = crates_io_registry_http.build_request(
+        f"{REGISTRY_PREFIX}{CRATE_NAME}/{VERSION}", headers={}
+    )
+
+    assert crates_io_registry_http.default_opener(request, timeout=1.5) is response
+    assert opener.requests == [(request, 1.5)]
 
 
 @pytest.mark.parametrize(

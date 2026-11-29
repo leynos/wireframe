@@ -138,3 +138,31 @@ def test_probe_reports_a_local_write_failure_apart_from_transport(
     assert "returned no HTTP status" not in stderr, (
         "a write failure must not be reported as a transport failure"
     )
+
+
+@pytest.mark.parametrize(
+    ("destination", "diagnostic"),
+    [
+        ("archive", "archive download"),
+        ("status", "archive download"),
+        ("report", "download report"),
+    ],
+)
+def test_download_reports_a_local_write_failure_apart_from_transport(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    destination: str,
+    diagnostic: str,
+) -> None:
+    """Report a write failure for each download output after a usable response."""
+    paths = {name: tmp_path / name for name in ("archive", "status", "report")}
+    paths[destination] = tmp_path / "missing-directory" / destination
+    opener = FakeOpener(FakeResponse(200, b"archive"))
+
+    result = main(
+        download_args(paths["archive"], paths["status"], paths["report"]),
+        opener=opener,
+    )
+
+    assert result == EXIT_RECORD_ERROR
+    assert f"{diagnostic} could not be recorded" in capsys.readouterr().err

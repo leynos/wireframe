@@ -109,9 +109,9 @@ annotations lazily, and they use the `type` statement.
 - The copy drifts from Netsuke. A fix there does not reach Wireframe until
   someone re-imports it; `scripts/release/README.md` records the source commit
   so a re-import can start from a diff.
-- Local changes after the import, such as reporting a probe's local write
-  failure apart from a transport failure, are not yet upstream. A re-import
-  must keep them or carry them to Netsuke first.
+- Local changes after the import, such as separate exit codes for recording
+  failures and transport failures, are pending upstream. A re-import must keep
+  them or carry them to Netsuke first.
 - Python 3.14 is newer than many distributions ship. Contributors need `uv`,
   which fetches the interpreter, rather than a system Python.
 
