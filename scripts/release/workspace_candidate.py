@@ -73,6 +73,12 @@ class Candidate:
     tag: str
     crates: tuple[CrateArchive, ...]
 
+    def __post_init__(self) -> None:
+        """Reject mixed versions such as a 1.0.0 crate and a 2.0.0 sibling."""
+        if len({crate.version for crate in self.crates}) > 1:
+            message = "the candidate record names different crate versions"
+            raise CandidateError(message)
+
     @property
     def version(self) -> str:
         """Return the one version every crate in the workspace release carries."""
@@ -327,7 +333,8 @@ def read_candidate(path: pathlib.Path) -> Candidate:
     Raises
     ------
     CandidateError
-        If the file is not a candidate record naming at least one crate.
+        If the file is not a candidate record naming at least one crate, or the
+        crates do not share one version.
     """
     try:
         record = json.loads(path.read_text(encoding="utf-8"))

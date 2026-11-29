@@ -1,8 +1,10 @@
 """Specify how a release candidate is recorded, checked, and refused."""
 
+import dataclasses
 import gzip
 import hashlib
 import io
+import json
 import tarfile
 import typing as typ
 
@@ -147,6 +149,25 @@ def test_a_missing_archive_fails_the_check(tmp_path: pathlib.Path) -> None:
 
     with pytest.raises(CandidateError, match="is missing"):
         check_candidate(candidate, packages, TAGGED)
+
+
+def test_a_record_with_mixed_versions_is_refused(tmp_path: pathlib.Path) -> None:
+    """Every crate in the record must carry the same release version."""
+    packages = write_release(tmp_path)
+    candidate = record_candidate(tmp_path, packages, TAGGED)
+    first, second = candidate.crates
+    other_version = CrateArchive(second.name, "2.0.0", second.sha256)
+    (packages / second.filename).rename(packages / other_version.filename)
+    path = tmp_path / "candidate.json"
+    record = {
+        "commit": COMMIT,
+        "tag": TAGGED.tag,
+        "crates": [dataclasses.asdict(first), dataclasses.asdict(other_version)],
+    }
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.raises(CandidateError, match="names different crate versions"):
+        check_candidate(read_candidate(path), packages, TAGGED)
 
 
 @pytest.mark.parametrize(
