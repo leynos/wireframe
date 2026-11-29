@@ -30,7 +30,7 @@ use super::{
     },
     stream_diagnostics,
     stream_handles::{ChunkBudget, DispatchHandles},
-    stream_terminal::{Delivery, HandlerWait, race_delivery},
+    stream_terminal::{Delivery, HandlerWait, UnsettledDelivery, race_delivery},
 };
 use crate::{
     codec::FrameCodec,
@@ -279,7 +279,7 @@ where
         deadline,
         deliver_prefilled(sender, offer, budget, deadline),
         &mut response,
-        StreamingBodyOutcome::Abandoned,
+        UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
     )
     .await;
     let payload = parked_reply(settled, route_id);

@@ -18,6 +18,7 @@ use super::{
     Delivery,
     FinalDelivery,
     HandlerWait,
+    UnsettledDelivery,
     body_close,
     deliver_final_chunk_then_await,
     deliver_then_await,
@@ -223,7 +224,7 @@ fn a_delivery_still_pending_at_the_deadline_is_counted_once() {
                 deadline,
                 future::pending::<Delivery>(),
                 &mut handler,
-                StreamingBodyOutcome::Abandoned,
+                UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
             )
             .await
         })
@@ -368,5 +369,61 @@ fn a_body_with_nothing_left_to_deliver_only_awaits_its_reply() {
     assert!(
         matches!(close, BodyClose::AwaitReply),
         "no open body and no pending chunk means no delivery remains"
+    );
+}
+
+/// A final chunk the outer deadline drops is named in a warning.
+///
+/// The delivery future here never resolves, so the connection's deadline is the
+/// first to fire and the chunk is dropped unsettled. Its own timeout arm never
+/// runs, so the warning has to be emitted where the drop happens; without it an
+/// operator sees an abandoned body with no message it can be attributed to.
+#[cfg(feature = "metrics")]
+#[rstest]
+#[test]
+fn a_final_chunk_dropped_at_the_deadline_is_warned_about() {
+    let identity = identity();
+    let mut handler: HandlerFuture = Box::pin(future::pending());
+    let deadline = Instant::now() + wait();
+    let mut log = wireframe_testing::logger();
+    log.clear();
+
+    let (settled, counts) = recorded(|| {
+        paused_block_on(race_delivery(
+            deadline,
+            future::pending::<Delivery>(),
+            &mut handler,
+            UnsettledDelivery::final_chunk(identity),
+        ))
+    });
+
+    assert_exchange(
+        settled,
+        &counts,
+        &Expectation {
+            reply: HandlerWait::Deadline,
+            recorded: StreamingBodyOutcome::Abandoned,
+            why: "a final chunk dropped at the deadline must be counted once",
+        },
+    );
+    let warnings: Vec<String> = std::iter::from_fn(|| log.pop())
+        .map(|record| record.args().to_owned())
+        .filter(|message| message.contains("final request body chunk was not admitted"))
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "exactly one warning must name the dropped final chunk; captured: {warnings:#?}"
+    );
+    let warning = warnings
+        .first()
+        .expect("the single captured warning must be inspectable");
+    assert!(
+        warning.contains(&format!("message_id={}", identity.message_id)),
+        "the warning must name the message; captured: {warning}"
+    );
+    assert!(
+        warning.contains("error_category=\"abandoned_body\""),
+        "the warning must carry the body's category; captured: {warning}"
     );
 }

@@ -25,7 +25,7 @@ use crate::{
         inbound_handler::{
             stream_active::HandlerFuture,
             stream_handles::ChunkBudget,
-            stream_terminal::HandlerWait,
+            stream_terminal::{HandlerWait, UnsettledDelivery},
         },
     },
     metrics::StreamingBodyOutcome,
@@ -213,7 +213,7 @@ async fn a_parked_handler_frees_the_capacity_its_body_waits_for() {
         deadline,
         deliver_prefilled(sender, offer, tight_budget(), deadline),
         &mut response,
-        StreamingBodyOutcome::Abandoned,
+        UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
     )
     .await;
 

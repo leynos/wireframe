@@ -86,7 +86,7 @@ pub(super) async fn deliver_then_await(
         deadline,
         deliver_terminal(deadline, failure, sender),
         handler,
-        StreamingBodyOutcome::DeliveryTimeout,
+        UnsettledDelivery::counted(StreamingBodyOutcome::DeliveryTimeout),
     )
     .await
 }
@@ -112,8 +112,17 @@ pub(super) async fn deliver_final_chunk_then_await(
     handler: &mut HandlerFuture,
 ) -> HandlerWait {
     let deadline = Instant::now() + wait;
+    // The identity is copied out before the delivery moves into its future: if
+    // the deadline drops that future, this is the only name the body has.
+    let identity = delivery.identity;
     let sending = send_final_chunk(deadline, delivery);
-    race_delivery(deadline, sending, handler, StreamingBodyOutcome::Abandoned).await
+    race_delivery(
+        deadline,
+        sending,
+        handler,
+        UnsettledDelivery::final_chunk(identity),
+    )
+    .await
 }
 
 /// A completed final chunk on its way to its handler.
@@ -130,6 +139,36 @@ pub(super) struct FinalDelivery {
     pub(super) budget: ChunkBudget,
 }
 
+/// What a delivery still owes if the shared deadline drops it.
+///
+/// The outcome is always recorded; the identity is carried only by a delivery
+/// whose loss an operator must be able to name, which is a body's final chunk.
+#[derive(Clone, Copy)]
+pub(super) struct UnsettledDelivery {
+    /// Outcome recorded when the deadline fires with the delivery pending.
+    pub(super) outcome: StreamingBodyOutcome,
+    /// Body to name in a diagnostic, when the caller keeps one.
+    pub(super) identity: Option<BodyIdentity>,
+}
+
+impl UnsettledDelivery {
+    /// A delivery whose loss is counted but not named.
+    pub(super) const fn counted(outcome: StreamingBodyOutcome) -> Self {
+        Self {
+            outcome,
+            identity: None,
+        }
+    }
+
+    /// A final chunk whose body must be named if the deadline drops it.
+    pub(super) const fn final_chunk(identity: BodyIdentity) -> Self {
+        Self {
+            outcome: StreamingBodyOutcome::Abandoned,
+            identity: Some(identity),
+        }
+    }
+}
+
 /// Race one delivery against the handler under one connection deadline.
 ///
 /// Racing rather than sequencing is what lets a delivery that needs a channel
@@ -140,12 +179,14 @@ pub(super) struct FinalDelivery {
 /// wait would arm it one poll later than the outer bound, so the outer bound
 /// could fire first and drop the delivery before it recorded anything. When the
 /// deadline expires with the delivery still pending, the outcome it still owed
-/// is therefore recorded here, exactly once.
+/// is therefore recorded here, exactly once — and a body whose final chunk it
+/// was is named in the diagnostic, because the dropped future never reaches its
+/// own timeout arm.
 pub(super) async fn race_delivery<D>(
     deadline: Instant,
     delivery: D,
     handler: &mut HandlerFuture,
-    unsettled: StreamingBodyOutcome,
+    unsettled: UnsettledDelivery,
 ) -> HandlerWait
 where
     D: Future<Output = Delivery>,
@@ -181,7 +222,10 @@ where
                 // future drops it. Nothing else will report for it, so the
                 // outcome it owed is recorded once before returning.
                 if delivered.is_none() {
-                    unsettled.record();
+                    if let Some(identity) = unsettled.identity {
+                        stream_diagnostics::final_chunk_timed_out(identity);
+                    }
+                    unsettled.outcome.record();
                 }
                 return HandlerWait::Deadline;
             }
