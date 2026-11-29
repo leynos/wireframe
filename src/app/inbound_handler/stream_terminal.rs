@@ -23,6 +23,12 @@ use crate::{metrics::StreamingBodyOutcome, request::AccountedBodySender};
 #[path = "stream_outcome_delivery_tests.rs"]
 mod outcome_tests;
 
+// The deadline cases live apart so each module stays inside the size limit and
+// the failure-delivery accounting reads as one subject.
+#[cfg(test)]
+#[path = "stream_outcome_deadline_tests.rs"]
+mod outcome_deadline_tests;
+
 /// How a handler finished while the connection was waiting for its reply.
 ///
 /// A handler that returns `None` has deliberately chosen not to reply, which is
@@ -167,6 +173,17 @@ impl UnsettledDelivery {
             identity: Some(identity),
         }
     }
+
+    /// Record the outcome a dropped delivery still owed.
+    ///
+    /// A delivery with a body is named first, because the future that would
+    /// have named it is being dropped here and never reaches its own timeout.
+    fn drop_unsettled(self) {
+        if let Some(identity) = self.identity {
+            stream_diagnostics::final_chunk_timed_out(identity);
+        }
+        self.outcome.record();
+    }
 }
 
 /// Race one delivery against the handler under one connection deadline.
@@ -222,10 +239,7 @@ where
                 // future drops it. Nothing else will report for it, so the
                 // outcome it owed is recorded once before returning.
                 if delivered.is_none() {
-                    if let Some(identity) = unsettled.identity {
-                        stream_diagnostics::final_chunk_timed_out(identity);
-                    }
-                    unsettled.outcome.record();
+                    unsettled.drop_unsettled();
                 }
                 return HandlerWait::Deadline;
             }
