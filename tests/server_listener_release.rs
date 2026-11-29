@@ -44,26 +44,6 @@ type TestApp = WireframeApp<BincodeSerializer, (), Envelope>;
 /// Client stream type for the length-delimited transport used here.
 type HeldClient = Framed<TcpStream, <LengthDelimitedFrameCodec as FrameCodec>::Decoder>;
 
-/// Signals shared with the parked handler.
-///
-/// The handler closure owns one `Arc` of this struct, and the prepared
-/// application owns the closure, so dropping the struct reports that the
-/// server released its application template. The supervisor keeps its own
-/// template until after its tracker wait, so this is a terminal observation
-/// for a server that has no control left to await.
-struct HandlerSignals {
-    /// Notified when the handler reaches its parked point.
-    started: Arc<Notify>,
-    /// Notified when the test allows the handler to finish.
-    release: Arc<Notify>,
-    /// Notified when the last owner of the template is dropped.
-    app_released: Arc<Notify>,
-}
-
-impl Drop for HandlerSignals {
-    fn drop(&mut self) { self.app_released.notify_one(); }
-}
-
 /// Route whose handler parks until the test releases it.
 const HELD_ROUTE: u32 = 62;
 /// Payload the parked handler answers with.
@@ -98,14 +78,15 @@ fn ensure(condition: bool, message: impl Into<String>) -> TestResult {
 /// cares about. A handler that produced nothing at all would be abandoned by
 /// the stop instead, which is the documented trade-off rather than the
 /// behaviour under test here.
-fn held_handler(signals: Arc<HandlerSignals>) -> ResponseHandler<Envelope> {
+fn held_handler(started: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
     Arc::new(move |_request: &Envelope| {
-        let handler_signals = Arc::clone(&signals);
+        let handler_started = Arc::clone(&started);
+        let handler_release = Arc::clone(&release);
         Box::pin(async move {
             let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
                 yield Envelope::new(HELD_ROUTE, None, vec![REPLY]);
-                handler_signals.started.notify_one();
-                handler_signals.release.notified().await;
+                handler_started.notify_one();
+                handler_release.notified().await;
                 yield Envelope::new(HELD_ROUTE, None, vec![REPLY + 1]);
             });
             Response::Stream(stream)
@@ -114,17 +95,8 @@ fn held_handler(signals: Arc<HandlerSignals>) -> ResponseHandler<Envelope> {
 }
 
 /// Build the application with the held route installed.
-fn held_app(
-    started: Arc<Notify>,
-    release: Arc<Notify>,
-    app_released: Arc<Notify>,
-) -> TestResult<TestApp> {
-    let signals = Arc::new(HandlerSignals {
-        started,
-        release,
-        app_released,
-    });
-    Ok(TestApp::default().route_response(HELD_ROUTE, held_handler(signals))?)
+fn held_app(started: Arc<Notify>, release: Arc<Notify>) -> TestResult<TestApp> {
+    Ok(TestApp::default().route_response(HELD_ROUTE, held_handler(started, release))?)
 }
 
 /// Encode an empty request for `route` in the transport's frame format.
@@ -240,8 +212,11 @@ async fn assert_released_while_request_in_flight(addr: SocketAddr) -> TestResult
 /// Release the parked handler and read the frame it then streams.
 ///
 /// The refusal proves the socket is released. Receipt of this frame does not
-/// by itself prove the response stream finished, so a caller that needs the
-/// terminal drain observes either its control or the handler's release signal.
+/// by itself prove the response stream finished, and no control remains here to
+/// await the published terminal outcome, so this case records delivery only.
+/// The crate-internal test
+/// `dropping_the_last_control_publishes_a_clean_terminal_outcome_after_the_drain`
+/// observes that outcome through a terminal receiver that retains no control.
 async fn finish_request(mut client: HeldClient, release: &Notify) -> TestResult {
     release.notify_one();
     let frame = next_frame(&mut client).await?;
@@ -256,12 +231,7 @@ async fn finish_request(mut client: HeldClient, release: &Notify) -> TestResult 
 async fn stop_releases_listener_before_the_request_finishes() -> TestResult {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let app_released = Arc::new(Notify::new());
-    let app = held_app(
-        Arc::clone(&started),
-        Arc::clone(&release),
-        Arc::clone(&app_released),
-    )?;
+    let app = held_app(Arc::clone(&started), Arc::clone(&release))?;
     let listener = unused_listener()?;
     let server = WireframeServer::from_app(app)
         .workers(1)
@@ -295,12 +265,7 @@ async fn stop_releases_listener_before_the_request_finishes() -> TestResult {
 async fn dropping_the_last_control_releases_listener_before_the_request_finishes() -> TestResult {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let app_released = Arc::new(Notify::new());
-    let app = held_app(
-        Arc::clone(&started),
-        Arc::clone(&release),
-        Arc::clone(&app_released),
-    )?;
+    let app = held_app(Arc::clone(&started), Arc::clone(&release))?;
     let listener = unused_listener()?;
     let server = WireframeServer::from_app(app)
         .workers(1)
@@ -313,25 +278,7 @@ async fn dropping_the_last_control_releases_listener_before_the_request_finishes
     let client = park_request(addr, &started).await?;
     drop(control);
     assert_released_while_request_in_flight(addr).await?;
-
-    // The application template is still owned while the request is parked, so
-    // the release signal cannot have fired yet: it reports the terminal drain,
-    // not the listener release.
-    ensure(
-        timeout(NOT_YET, app_released.notified()).await.is_err(),
-        "the server released its application before the in-flight request finished",
-    )?;
-
-    finish_request(client, &release).await?;
-
-    // The supervisor keeps its own template until its tracker wait completes,
-    // so this observes the terminal drain without retaining a control.
-    timeout(FRAME_TIMEOUT, app_released.notified())
-        .await
-        .map_err(|_| {
-            TestError::Msg("the server did not release its application after the drain".into())
-        })?;
-    Ok(())
+    finish_request(client, &release).await
 }
 
 /// Resolving `run_with_shutdown`'s future releases the listener first.
@@ -339,12 +286,7 @@ async fn dropping_the_last_control_releases_listener_before_the_request_finishes
 async fn resolved_shutdown_future_releases_listener_before_the_request_finishes() -> TestResult {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let app_released = Arc::new(Notify::new());
-    let app = held_app(
-        Arc::clone(&started),
-        Arc::clone(&release),
-        Arc::clone(&app_released),
-    )?;
+    let app = held_app(Arc::clone(&started), Arc::clone(&release))?;
     let listener = unused_listener()?;
     let server = WireframeServer::from_app(app)
         .workers(1)

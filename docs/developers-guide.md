@@ -1165,9 +1165,12 @@ response can still be abandoned by the stop.
 
 After the tracker wait, `run_with_shutdown` releases the supervisor's
 `Arc<PreparedApp>`, so the prepared application cannot outlive the drain. A
-test with no control left to await can therefore observe terminal completion
-from a registered handler's `Drop`; `tests/server_listener_release.rs` uses
-that signal for the final-control-drop case.
+test that must observe the terminal outcome with no control left to await uses
+`ServerShutdown::terminal_receiver`, a test-only seam that clones the terminal
+watch channel without retaining the control. Dropping the final control still
+requests shutdown, and the receiver reports the published outcome;
+`src/server/runtime/server/observation_tests.rs` covers the final-control-drop
+case that way.
 
 The `Send`, `Sync`, and `Unpin` auto traits on `ServerShutdown` are pinned by a
 compile-time assertion beside the type definition, as are `Send` and `Sync` on
