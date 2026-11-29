@@ -1163,6 +1163,12 @@ graceful drain is otherwise unchanged: the tracker wait and `drained()` still
 cover in-flight work, though a request that had not started producing a
 response can still be abandoned by the stop.
 
+After the tracker wait, `run_with_shutdown` releases the supervisor's
+`Arc<PreparedApp>`, so the prepared application cannot outlive the drain. A
+test with no control left to await can therefore observe terminal completion
+from a registered handler's `Drop`; `tests/server_listener_release.rs` uses
+that signal for the final-control-drop case.
+
 The `Send`, `Sync`, and `Unpin` auto traits on `ServerShutdown` are pinned by a
 compile-time assertion beside the type definition, as are `Send` and `Sync` on
 `ServerError`. Callers move the control across tasks and share it by reference,
