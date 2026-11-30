@@ -1,0 +1,189 @@
+//! End-to-end coverage for the concurrent-assembly cap on the server path.
+//!
+//! The state-level tests prove the cap itself. These cases prove the wiring:
+//! a cap configured on `WireframeApp` reaches the connection's assembly state,
+//! the documented default applies when no override is configured, and a
+//! rejected key never dispatches while the admitted keys still complete.
+
+#![forbid(unsafe_code)]
+
+use std::{error::Error, io, num::NonZeroUsize, sync::Arc, time::Duration};
+
+use futures::SinkExt;
+use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
+use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use wireframe::{
+    app::{Envelope, Handler, WireframeApp},
+    message_assembler::{FrameSequence, MessageKey},
+    serializer::{BincodeSerializer, Serializer},
+    test_helpers::{self, TestAssembler},
+};
+
+const ROUTE_ID: u32 = 91;
+const CORRELATION_ID: Option<u64> = Some(23);
+const BUFFER_CAPACITY: usize = 512;
+const RECEIVE_TIMEOUT: Duration = Duration::from_secs(2);
+const QUIET_TIMEOUT: Duration = Duration::from_millis(200);
+/// The cap documented for the server path in the users' guide.
+const DOCUMENTED_DEFAULT_CAP: u64 = 64;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
+
+/// One in-memory connection plus the payloads its handler dispatched.
+struct Harness {
+    client: Framed<DuplexStream, LengthDelimitedCodec>,
+    received: mpsc::UnboundedReceiver<Vec<u8>>,
+    server: JoinHandle<io::Result<()>>,
+}
+
+/// Build the application, optionally cap it, and attach a duplex client.
+async fn start(cap: Option<NonZeroUsize>) -> TestResult<Harness> {
+    let (tx, received) = mpsc::unbounded_channel();
+    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope| {
+        let sender = tx.clone();
+        let payload = envelope.payload_bytes().to_vec();
+        Box::pin(async move {
+            let _sent = sender.send(payload);
+        })
+    });
+
+    let mut app: WireframeApp = WireframeApp::new()?
+        .buffer_capacity(BUFFER_CAPACITY)
+        .with_message_assembler(TestAssembler)
+        .route(ROUTE_ID, handler)?;
+    if let Some(limit) = cap {
+        app = app.max_concurrent_assemblies(limit);
+    }
+
+    let codec = app.length_codec();
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let client = Framed::new(client_stream, codec);
+    let prepared = app.prepare().await?;
+    let server =
+        tokio::spawn(async move { prepared.handle_connection_result(server_stream).await });
+    Ok(Harness {
+        client,
+        received,
+        server,
+    })
+}
+
+/// Serialize and send one assembly payload.
+async fn send_assembly(harness: &mut Harness, payload: Vec<u8>) -> io::Result<()> {
+    let envelope = Envelope::new(ROUTE_ID, CORRELATION_ID, payload);
+    let frame = BincodeSerializer
+        .serialize(&envelope)
+        .map_err(io::Error::other)?;
+    harness.client.send(bytes::Bytes::from(frame)).await?;
+    Ok(())
+}
+
+/// Send a non-final first frame carrying `body`.
+async fn send_first(harness: &mut Harness, key: u64, body: &[u8]) -> io::Result<()> {
+    let payload = test_helpers::first_frame_payload(MessageKey::from(key), body, false, None)
+        .map_err(io::Error::other)?;
+    send_assembly(harness, payload).await
+}
+
+/// Send a final continuation carrying `body`.
+async fn send_final(harness: &mut Harness, key: u64, body: &[u8]) -> io::Result<()> {
+    let payload = test_helpers::continuation_frame_payload(
+        MessageKey::from(key),
+        FrameSequence::from(1),
+        body,
+        true,
+    )
+    .map_err(io::Error::other)?;
+    send_assembly(harness, payload).await
+}
+
+/// Collect up to `count` dispatched payloads, stopping at the first quiet gap.
+async fn receive(harness: &mut Harness, count: usize) -> Vec<Vec<u8>> {
+    let mut payloads = Vec::new();
+    for _ in 0..count {
+        match tokio::time::timeout(RECEIVE_TIMEOUT, harness.received.recv()).await {
+            Ok(Some(payload)) => payloads.push(payload),
+            _ => break,
+        }
+    }
+    payloads
+}
+
+/// Assert that no further payload arrives within the quiet window.
+async fn assert_quiet(harness: &mut Harness) -> TestResult {
+    if tokio::time::timeout(QUIET_TIMEOUT, harness.received.recv())
+        .await
+        .is_ok()
+    {
+        return Err("an over-cap message was dispatched".into());
+    }
+    Ok(())
+}
+
+/// Close the client and wait for the server connection to finish cleanly.
+async fn finish(harness: Harness) -> TestResult {
+    drop(harness.client);
+    harness.server.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn configured_cap_limits_assemblies_on_the_connection_path() -> TestResult {
+    let cap = NonZeroUsize::new(2).ok_or("cap must be non-zero")?;
+    let mut harness = start(Some(cap)).await?;
+
+    for (key, body) in [(1_u64, b"a".as_slice()), (2, b"bb"), (3, b"ccc")] {
+        send_first(&mut harness, key, body).await?;
+    }
+    for key in 1_u64..=3 {
+        send_final(&mut harness, key, b"").await?;
+    }
+
+    let mut dispatched = receive(&mut harness, 3).await;
+    dispatched.sort();
+    let expected = vec![b"a".to_vec(), b"bb".to_vec()];
+    if dispatched != expected {
+        return Err(format!(
+            "only the two admitted keys may complete, got {dispatched:?}; an uncapped or ignored \
+             override would dispatch ccc"
+        )
+        .into());
+    }
+    assert_quiet(&mut harness).await?;
+    finish(harness).await
+}
+
+#[tokio::test]
+async fn documented_default_cap_limits_assemblies_on_the_connection_path() -> TestResult {
+    let mut harness = start(None).await?;
+
+    for key in 1..=DOCUMENTED_DEFAULT_CAP {
+        let body = [u8::try_from(key).map_err(|_| io::Error::other("test key fits in u8"))?];
+        send_first(&mut harness, key, &body).await?;
+    }
+    let over_cap = DOCUMENTED_DEFAULT_CAP + 1;
+    let body = [u8::try_from(over_cap).map_err(|_| io::Error::other("test key fits in u8"))?];
+    send_first(&mut harness, over_cap, &body).await?;
+    for key in 1..=over_cap {
+        send_final(&mut harness, key, b"").await?;
+    }
+
+    let capacity = usize::try_from(DOCUMENTED_DEFAULT_CAP)
+        .map_err(|_| io::Error::other("default cap fits in usize"))?;
+    let mut dispatched = receive(&mut harness, capacity + 1).await;
+    dispatched.sort();
+    let mut expected = Vec::new();
+    for key in 1..=DOCUMENTED_DEFAULT_CAP {
+        expected.push(vec![
+            u8::try_from(key).map_err(|_| io::Error::other("test key fits in u8"))?,
+        ]);
+    }
+    if dispatched != expected {
+        return Err(format!(
+            "the server path must apply the documented default cap; got {dispatched:?}"
+        )
+        .into());
+    }
+    assert_quiet(&mut harness).await?;
+    finish(harness).await
+}

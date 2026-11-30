@@ -13,9 +13,74 @@ use super::{
     process_assembly_frame,
 };
 use crate::{
-    message_assembler::{MessageAssemblyState, MessageKey},
+    app::builder_defaults::DEFAULT_MAX_CONCURRENT_ASSEMBLIES,
+    message_assembler::{
+        EnvelopeRouting,
+        FirstFrameHeader,
+        FirstFrameInput,
+        MessageAssemblyError,
+        MessageAssemblyState,
+        MessageKey,
+    },
     test_helpers,
 };
+
+/// Submit an empty, non-final first frame for `key`.
+fn submit_empty(
+    state: &mut MessageAssemblyState,
+    key: u64,
+) -> Result<Option<crate::message_assembler::AssembledMessage>, MessageAssemblyError> {
+    let header = FirstFrameHeader {
+        message_key: MessageKey(key),
+        metadata_len: 0,
+        body_len: 0,
+        total_body_len: None,
+        is_last: false,
+    };
+    let input = FirstFrameInput::new(&header, EnvelopeRouting::default(), vec![], b"")
+        .expect("valid first-frame input");
+    state.accept_first_frame(input)
+}
+
+/// The inbound state builder forwards an explicitly configured cap.
+#[rstest]
+fn new_message_assembly_state_forwards_the_configured_cap() {
+    let cap = NonZeroUsize::new(2).expect("the cap is non-zero");
+    let mut state = super::super::assembly::new_message_assembly_state(None, 1024, None, Some(cap));
+    submit_empty(&mut state, 1).expect("first admitted");
+    submit_empty(&mut state, 2).expect("second admitted");
+    let err = submit_empty(&mut state, 3).expect_err("third exceeds the configured cap");
+    assert_eq!(
+        err,
+        MessageAssemblyError::TooManyConcurrentAssemblies {
+            key: MessageKey(3),
+            attempted: 3,
+            limit: cap,
+        },
+        "the configured cap must be forwarded, not replaced by the default"
+    );
+}
+
+/// The inbound state builder applies the documented default when uncapped.
+#[rstest]
+fn new_message_assembly_state_defaults_to_the_documented_cap() {
+    let mut state = super::super::assembly::new_message_assembly_state(None, 1024, None, None);
+    for key in 1..=DEFAULT_MAX_CONCURRENT_ASSEMBLIES as u64 {
+        submit_empty(&mut state, key).expect("default cap admits every documented slot");
+    }
+    let over_cap = DEFAULT_MAX_CONCURRENT_ASSEMBLIES as u64 + 1;
+    let err = submit_empty(&mut state, over_cap).expect_err("the default cap rejects the next key");
+    assert_eq!(
+        err,
+        MessageAssemblyError::TooManyConcurrentAssemblies {
+            key: MessageKey(over_cap),
+            attempted: DEFAULT_MAX_CONCURRENT_ASSEMBLIES + 1,
+            limit: NonZeroUsize::new(DEFAULT_MAX_CONCURRENT_ASSEMBLIES)
+                .expect("the default cap is non-zero"),
+        },
+        "the default cap of {DEFAULT_MAX_CONCURRENT_ASSEMBLIES} must apply on the server path"
+    );
+}
 
 /// A first frame beyond the concurrent-assembly cap is recorded against the
 /// deserialization-failure budget without disturbing admitted assemblies.

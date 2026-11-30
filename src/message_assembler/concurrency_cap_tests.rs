@@ -33,6 +33,23 @@ fn non_zero(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).expect("test limit must be non-zero")
 }
 
+/// State capped at one assembly with a per-message size limit of `max`.
+fn capped_state_with_max(max: usize) -> MessageAssemblyState {
+    MessageAssemblyState::new(non_zero(max), Duration::from_secs(30))
+        .with_max_concurrent_assemblies(Some(nz!(1)))
+}
+
+/// Submit a first frame built from `header` and `body`.
+fn submit_header(
+    state: &mut MessageAssemblyState,
+    header: &crate::message_assembler::FirstFrameHeader,
+    body: &[u8],
+) -> Result<Option<crate::message_assembler::AssembledMessage>, MessageAssemblyError> {
+    let input = FirstFrameInput::new(header, EnvelopeRouting::default(), vec![], body)
+        .expect("valid first-frame input");
+    state.accept_first_frame(input)
+}
+
 #[rstest]
 fn cap_admits_limit_then_rejects_the_next_key() {
     let mut state = capped_state(2);
@@ -127,6 +144,89 @@ fn purge_frees_cap_capacity() {
 
     submit_first(&mut state, 3, b"", false).expect("purged capacity is reusable");
     submit_first(&mut state, 4, b"", false).expect("both slots are reusable");
+}
+
+#[rstest]
+fn cap_does_not_mask_buffered_size_or_declaration_errors() {
+    let mut size_limited = capped_state_with_max(4);
+    submit_first(&mut size_limited, 1, b"", false).expect("cap is full");
+    let oversized = first_header(2, 5, false);
+    let size_err = submit_header(&mut size_limited, &oversized, &[0_u8; 5])
+        .expect_err("size limit rejects before the cap");
+    assert!(
+        matches!(size_err, MessageAssemblyError::MessageTooLarge { .. }),
+        "expected MessageTooLarge, got {size_err:?}"
+    );
+
+    let mut state = capped_state(1);
+    submit_first(&mut state, 1, b"", false).expect("cap is full");
+    let under_declared = crate::message_assembler::test_helpers::first_header_with_total(2, 2, 1);
+    let decl_err = submit_header(&mut state, &under_declared, &[0_u8; 2])
+        .expect_err("declaration check rejects before the cap");
+    assert!(
+        matches!(
+            decl_err,
+            MessageAssemblyError::DeclaredTotalTooSmall {
+                key: MessageKey(2),
+                ..
+            }
+        ),
+        "expected DeclaredTotalTooSmall, got {decl_err:?}"
+    );
+}
+
+#[rstest]
+fn cap_does_not_mask_streaming_size_or_declaration_errors() {
+    let mut size_limited = capped_state_with_max(4);
+    let full_header = first_header(1, 0, false);
+    let full_input = FirstFrameInput::new(&full_header, EnvelopeRouting::default(), vec![], b"")
+        .expect("valid streaming first frame");
+    size_limited
+        .accept_streaming_first_frame(full_input)
+        .expect("cap is full");
+
+    let oversized = first_header(2, 5, false);
+    let oversized_input =
+        FirstFrameInput::new(&oversized, EnvelopeRouting::default(), vec![], &[0_u8; 5])
+            .expect("valid streaming first frame");
+    let size_err = size_limited
+        .accept_streaming_first_frame(oversized_input)
+        .expect_err("size limit rejects before the cap");
+    assert!(
+        matches!(size_err, MessageAssemblyError::MessageTooLarge { .. }),
+        "expected MessageTooLarge, got {size_err:?}"
+    );
+
+    let mut state = capped_state(1);
+    let decl_full_header = first_header(1, 0, false);
+    let decl_full_input =
+        FirstFrameInput::new(&decl_full_header, EnvelopeRouting::default(), vec![], b"")
+            .expect("valid streaming first frame");
+    state
+        .accept_streaming_first_frame(decl_full_input)
+        .expect("cap is full");
+
+    let under_declared = crate::message_assembler::test_helpers::first_header_with_total(2, 2, 1);
+    let decl_input = FirstFrameInput::new(
+        &under_declared,
+        EnvelopeRouting::default(),
+        vec![],
+        &[0_u8; 2],
+    )
+    .expect("valid streaming first frame");
+    let decl_err = state
+        .accept_streaming_first_frame(decl_input)
+        .expect_err("declaration check rejects before the cap");
+    assert!(
+        matches!(
+            decl_err,
+            MessageAssemblyError::DeclaredTotalTooSmall {
+                key: MessageKey(2),
+                ..
+            }
+        ),
+        "expected DeclaredTotalTooSmall, got {decl_err:?}"
+    );
 }
 
 #[rstest]
