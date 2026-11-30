@@ -1874,9 +1874,6 @@ acceptance.
 
 Evidence gaps, recorded rather than claimed:
 
-- The pre-delegation pair characterization result was not recorded: the
-  characterization case was written after the delegation, so it has never run
-  against the old pair implementation.
 - The ten consecutive full `make test` runs from the flakiness check were not
   performed; they are tracked by
   [#998](https://github.com/leynos/wireframe/issues/998). Each full run takes
@@ -1945,12 +1942,14 @@ Reductions made during the work, all validated by the gates:
 **Tolerance breach, escalated 2026-11-26 and accepted 2026-11-29.** Measured
 against the merged prerequisite squash `57d4e556`, the delivered diff added
 2,361 net Rust and feature-file lines across 27 files (excluding this plan),
-above both the `Code` tolerance of 1,500 and the 26-file tolerance. After the
-branch was rebased onto `main` at `e709b61b`, the same comparison reads 2,438
-net code lines, 277 net Markdown lines, and 34 changed files excluding the
-plan; the increase is the added trybuild fixtures, their snapshots, and the
-migration-guide signpost. The operator accepted both breaches on 2026-11-29 and
-approved deferring the ten-run flakiness check to
+above both the `Code` tolerance of 1,500 and the 26-file tolerance. Those
+figures are historical: they describe the `57d4e556`-to-head comparison at the
+time of the escalation. Against the later merge base `e709b61b` (after the
+branch was rebased onto `main`), the comparison reads 2,438 net code lines, 277
+net Markdown lines, and 34 changed files excluding the plan; the increase is
+the added trybuild fixtures, their snapshots, and the migration-guide signpost.
+The operator accepted both breaches on 2026-11-29 and approved deferring the
+ten-run flakiness check to
 [#998](https://github.com/leynos/wireframe/issues/998), which also recommends a
 scheduled repeated run so the signal is maintained rather than recreated by
 hand. The documentation is 249 net lines after excluding this plan, within its
