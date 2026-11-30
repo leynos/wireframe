@@ -9,7 +9,7 @@ proceeds.
 Status: COMPLETE — every decision accepted, including D23 option 1 on
 2026-11-24. Implementation authorized on 2026-11-25. PRE-1
 ([#974](https://github.com/leynos/wireframe/issues/974)), the server change
-D23 selects, merged on 2026-11-26 as
+D23 selects, merged on 2026-11-29 as
 [#977](https://github.com/leynos/wireframe/pull/977) (squash `57d4e556`), and
 this branch is based on `main`. The code-size tolerance breach was accepted by
 the operator on 2026-11-29, and the deferred ten-run flakiness check is tracked
@@ -172,7 +172,7 @@ touches this surface, so there is no further history to draw on.
 - [x] (2026-11-25) EP-M0 baseline recorded on the rebased tree: `make
       check-fmt`, `make lint`, `make typecheck` and `make test` are green on
       `dcce5481` (see `Artefacts and notes`).
-- [x] (2026-11-26) PRE-1 merged to `main` as `57d4e556`; #977 was approved and
+- [x] (2026-11-29) PRE-1 merged to `main` as `57d4e556`; #977 was approved and
       clean, with every check green and its one review finding fixed and
       resolved. This branch is rebased onto that squash.
 - [x] (2026-11-29) Operator accepted the code-size and file-count breach and
@@ -468,7 +468,7 @@ waits on the tracker when every loop ends unexpectedly. Its regression suite
 `tests/server_listener_release.rs` covers `stop()`, dropping the last control,
 and a resolved `run_with_shutdown` future, each with a response parked
 mid-stream; all three fail without the change. It merged to `main` as
-`57d4e556` on 2026-11-26, so the harness is developed against the
+`57d4e556` on 2026-11-29, so the harness is developed against the
 released-listener behaviour rather than against a promise of it.
 
 - Change: in `PreparedServerRuntime::run_with_shutdown`
@@ -1794,9 +1794,48 @@ Assessment-driven evidence, 2026-11-26:
 - INV-8 control: removing both pair error re-wraps made
   `startup_mapping_rewraps_only_server_errors` and
   `shutdown_mapping_separates_the_panic_class` fail.
-- INV-7 has no mutant transcript: a seeded shared-listener fault cannot be
-  expressed through the public API without fabricating addresses. Its
-  non-vacuity is the distinct-address assertion plus the generated selector.
+- INV-3 runtime control: returning the configured bound after a timeout made
+  `shutdown_bound_is_reported::case_1` fail, so the 50 ms runtime assertion is
+  non-vacuous as well as the pure-function enumeration.
+- INV-6 control: the named idle-peer witness,
+  `named_idle_peer_witness_leaves_ nothing_behind`, holds a peer open across
+  the drain and requires it to close; it failed under the INV-7 address control
+  below, and an injected refusal for idle peers made
+  `connect_schedules_leave_nothing_behind` fail. The property itself only
+  varies the schedule, so the witness, not generation, is the guarantee that
+  the graceful path runs.
+- INV-7 control: making `local_addr` return a fixed address made
+  `parallel_handles_are_independent` and
+  `connect_schedules_leave_nothing_behind` fail, so the distinct-address
+  assertion is non-vacuous. A seeded shared listener through `try_clone` is not
+  expressible without fabricating addresses, so this control stands in for it.
+- Pre-delegation pair characterization: the pair in-flight case was run against
+  the pre-delegation `client_pair.rs` (from `45428ed1^`); all six pair tests
+  passed there too. It is therefore a characterization of behaviour the old
+  implementation already had, not a new guarantee introduced by the delegation.
+
+**Evidence-requirement amendment, approved 2026-11-30.** The reviewer asked for
+the full set of per-invariant transcripts, the INV-5 classification counts, and
+a red-test transcript for every new case. Rather than claim them, this plan
+narrows those requirements as follows, because the work above shows the
+equivalent evidence exists in another form:
+
+- the exhaustive enumerations over closed domains carry their own non-vacuity
+  through the visited-count assertions and the six recorded mutant controls, so
+  a separate mutant transcript per case is not required;
+- the INV-5 classification is fully described by the property's generators
+  (uniform `Shutdown`/`CancelledShutdown` over traces of `0..=5`, uniform
+  `Shutdown`/`Drop` terminal, 16 cases), and the control record names which
+  witnesses pass and why, so per-class counts are not required;
+- the red evidence is the recorded negative controls rather than a transcript
+  of every case failing before implementation, because Stage B0's stubs and the
+  controls together show the same thing;
+- the ten-run flakiness check is deferred to
+  [#998](https://github.com/leynos/wireframe/issues/998).
+
+The operator approved this amendment on 2026-11-30 alongside the tolerance
+acceptance.
+
 - Cancelled startup: `cancelled_preparing_startup_releases_listener` blocks
   `WireframeApp` preparation in a public middleware transform with a known
   listener, polls the startup future once, drops it without crossing the
@@ -1896,7 +1935,7 @@ outcome check on every trace step, a panicking-factory regression, and the
 single-definition macro). The work is implemented and verified; the breach is
 recorded here rather than being silently absorbed.
 
-The plan is `COMPLETE`. PRE-1 merged to `main` on 2026-11-26, the delivered
+The plan is `COMPLETE`. PRE-1 merged to `main` on 2026-11-29, the delivered
 branch carries the code, tests, documentation, RFC amendment, and roadmap tick,
 the operator accepted the tolerance breaches, and the one deferred evidence
 item, the ten consecutive full-suite runs, is tracked by

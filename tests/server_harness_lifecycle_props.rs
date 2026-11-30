@@ -280,6 +280,10 @@ async fn exercise_connect_schedule(schedule: Vec<bool>) -> TestCaseResult {
         .map_err(|error| TestCaseError::fail(format!("shutdown failed: {error}")))?;
     prop_assert_eq!(handle.shutdown_outcome(), Some(ShutdownOutcome::Completed));
     assert_refused(addr).await?;
+
+    // The named idle-peer witness is what guarantees the graceful path with a
+    // peer held open across the drain is exercised; this property only varies
+    // the schedule.
     drop(open_peers);
     Ok(())
 }
