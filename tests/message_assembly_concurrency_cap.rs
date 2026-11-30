@@ -78,21 +78,30 @@ async fn send_assembly(harness: &mut Harness, payload: Vec<u8>) -> io::Result<()
     Ok(())
 }
 
-/// Send a non-final first frame carrying `body`.
-async fn send_first(harness: &mut Harness, key: u64, body: &[u8]) -> io::Result<()> {
-    let payload = test_helpers::first_frame_payload(MessageKey::from(key), body, false, None)
-        .map_err(io::Error::other)?;
-    send_assembly(harness, payload).await
+/// One assembly frame to send for a message key.
+enum Frame<'a> {
+    /// A non-final first frame.
+    First { key: u64, body: &'a [u8] },
+    /// A final continuation.
+    Final { key: u64, body: &'a [u8] },
 }
 
-/// Send a final continuation carrying `body`.
-async fn send_final(harness: &mut Harness, key: u64, body: &[u8]) -> io::Result<()> {
-    let payload = test_helpers::continuation_frame_payload(
-        MessageKey::from(key),
-        FrameSequence::from(1),
-        body,
-        true,
-    )
+/// Build and send one assembly frame.
+async fn send_frame(harness: &mut Harness, frame: Frame<'_>) -> io::Result<()> {
+    let key = match frame {
+        Frame::First { key, .. } | Frame::Final { key, .. } => key,
+    };
+    let payload = match frame {
+        Frame::First { body, .. } => {
+            test_helpers::first_frame_payload(MessageKey::from(key), body, false, None)
+        }
+        Frame::Final { body, .. } => test_helpers::continuation_frame_payload(
+            MessageKey::from(key),
+            FrameSequence::from(1),
+            body,
+            true,
+        ),
+    }
     .map_err(io::Error::other)?;
     send_assembly(harness, payload).await
 }
@@ -133,10 +142,10 @@ async fn configured_cap_limits_assemblies_on_the_connection_path() -> TestResult
     let mut harness = start(Some(cap)).await?;
 
     for (key, body) in [(1_u64, b"a".as_slice()), (2, b"bb"), (3, b"ccc")] {
-        send_first(&mut harness, key, body).await?;
+        send_frame(&mut harness, Frame::First { key, body }).await?;
     }
     for key in 1_u64..=3 {
-        send_final(&mut harness, key, b"").await?;
+        send_frame(&mut harness, Frame::Final { key, body: b"" }).await?;
     }
 
     let mut dispatched = receive(&mut harness, 3).await;
@@ -159,13 +168,20 @@ async fn documented_default_cap_limits_assemblies_on_the_connection_path() -> Te
 
     for key in 1..=DOCUMENTED_DEFAULT_CAP {
         let body = [u8::try_from(key).map_err(|_| io::Error::other("test key fits in u8"))?];
-        send_first(&mut harness, key, &body).await?;
+        send_frame(&mut harness, Frame::First { key, body: &body }).await?;
     }
     let over_cap = DOCUMENTED_DEFAULT_CAP + 1;
     let body = [u8::try_from(over_cap).map_err(|_| io::Error::other("test key fits in u8"))?];
-    send_first(&mut harness, over_cap, &body).await?;
+    send_frame(
+        &mut harness,
+        Frame::First {
+            key: over_cap,
+            body: &body,
+        },
+    )
+    .await?;
     for key in 1..=over_cap {
-        send_final(&mut harness, key, b"").await?;
+        send_frame(&mut harness, Frame::Final { key, body: b"" }).await?;
     }
 
     let capacity = usize::try_from(DOCUMENTED_DEFAULT_CAP)
