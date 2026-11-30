@@ -14,19 +14,26 @@ mod parsing;
 #[path = "tested_examples/tests.rs"]
 mod tests;
 
+#[path = "tested_examples/types.rs"]
+pub(crate) mod types;
+
 use parsing::{
     Fence,
     SourceLine,
     advance_open_example,
+    container_diagnostic,
     fence_info,
     fence_source,
+    is_hidden_fence,
     is_marker_like,
     opening_fence,
+    opening_list_column,
     parse_marker,
-    reject_list_container_example,
     scan_top_level_line,
     valid_identifier,
 };
+use types::OpenExample;
+pub use types::{ParsedDocument, PublishedDocument};
 
 const USER_DOCUMENTS: &[(&str, &str)] = &[
     ("docs/api.md", include_str!("../../docs/api.md")),
@@ -121,60 +128,6 @@ pub struct TestedExample {
     pub source: String,
     /// One-based line containing the opening fence.
     pub start_line: usize,
-}
-
-/// A published Markdown document split into the lines scanned for examples.
-///
-/// Grouping the path with its lines keeps the parser helpers from threading a
-/// bare path and a bare line slice through every call, and gives diagnostics a
-/// single source for the document name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublishedDocument<'a> {
-    path: &'a str,
-    lines: Vec<&'a str>,
-}
-
-impl<'a> PublishedDocument<'a> {
-    /// Split `text` into the lines scanned for tested examples.
-    pub fn new(path: &'a str, text: &'a str) -> Self {
-        Self {
-            path,
-            lines: text.lines().collect(),
-        }
-    }
-
-    fn path(&self) -> &'a str { self.path }
-
-    fn line(&self, index: usize) -> Option<&'a str> { self.lines.get(index).copied() }
-
-    fn lines(&self) -> &[&'a str] { &self.lines }
-
-    fn line_count(&self) -> usize { self.lines.len() }
-}
-
-/// A document's examples together with the identifiers it claimed.
-///
-/// Returning the claims instead of writing them into a caller-owned set keeps
-/// parsing a query, so a rejected document leaves no partial identifier behind.
-#[derive(Debug, Default)]
-pub struct ParsedDocument {
-    /// Examples in the order they appear in the document.
-    pub examples: Vec<TestedExample>,
-    /// Identifier and one-based marker line for each claimed example.
-    pub identifiers: Vec<(String, usize)>,
-}
-
-/// An example whose opening fence has been read but not yet closed.
-#[derive(Debug)]
-struct OpenExample {
-    /// The fence that opened the example, used to detect its close.
-    fence: Fence,
-    /// Stable identifier written in the preceding marker comment.
-    id: String,
-    /// Language named by the first token of the fence info string.
-    language: String,
-    /// One-based line containing the opening fence.
-    start_line: usize,
 }
 
 /// Repository-relative paths of every document the shared loader scans.
@@ -273,8 +226,11 @@ fn validate_marker_line(document: &PublishedDocument<'_>, index: usize) -> Resul
         .line(index + 1)
         .ok_or_else(|| format!("{path}:{line_number}: tested-example marker has no fence"))?;
     if opening_fence(SourceLine::new(next_line)).is_none() {
-        // Report a hidden fence on its own line with the container remedy.
-        reject_list_container_example(document, index + 1)?;
+        // Only a hidden fence takes the container remedy here; a hidden marker
+        // keeps its own adjacency diagnostic.
+        if is_hidden_fence(document, index + 1) {
+            return Err(container_diagnostic(document.path(), index + 2));
+        }
         return Err(format!(
             "{path}:{line_number}: tested-example marker must immediately precede a fence"
         ));
@@ -309,6 +265,7 @@ fn parse_open_example(
         id,
         language,
         start_line: line_number,
+        list_column: opening_list_column(line),
     }))
 }
 

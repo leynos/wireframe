@@ -3042,6 +3042,14 @@ state. It therefore also rejects an indented code block whose first content
 looks like a fence or a marker; write such an example as a marked fenced block
 instead.
 
+A fenced example opened inside a list item ends at the first later block that
+dedents below the item's content column, because CommonMark ends the item there
+and the block cannot outlive it. A contained example that reaches that boundary
+without its closing fence is reported as unterminated, so it cannot swallow the
+rest of the document and hide a later fence. Blank lines carry no indentation
+of their own, so a contained example keeps them and published examples indented
+inside a list item still load.
+
 The gates are proved on the shipped documents, not only on a fixture. The
 workflow contract `the_rustdoc_gate_runs_shipped_documents` in
 `tests/workflow_contracts/tested_documentation_doctest_test.py` copies the

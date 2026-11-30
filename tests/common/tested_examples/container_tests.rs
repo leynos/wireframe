@@ -118,6 +118,108 @@ fn list_continuations_and_example_bodies_keep_their_source() {
     assert_eq!(nested.identifiers, vec![("guide-001".to_owned(), 1)]);
 }
 
+/// An example inside a list item cannot outlive the item.
+///
+/// CommonMark ends the item at the first later block that dedents below the
+/// item's content column, so the fenced block inside it ends there too. Before
+/// this rule the open example swallowed the rest of the document and the later
+/// list-contained fence was never scanned.
+#[test]
+fn a_list_contained_example_ends_at_the_item_boundary() {
+    let source = concat!(
+        "- first\n",
+        "\n",
+        "  <!-- tested-example: sample-001 -->\n",
+        "  ```text\n",
+        "  text\n",
+        "outside\n",
+        "\n",
+        "1. An example:\n",
+        "\n",
+        "    ```rust\n",
+        "    fn main() {}\n",
+        "    ```\n",
+    );
+
+    let error = parse(source).expect_err("the contained example cannot stay open");
+
+    assert_eq!(
+        error,
+        "guide.md:4: tested example `sample-001` has an unterminated fence"
+    );
+}
+
+/// A published-style example indented inside a list item still loads.
+///
+/// Real guides carry list-contained examples with blank lines in their bodies,
+/// so the boundary is the dedent, not the blank line itself.
+#[test]
+fn a_list_indented_example_keeps_its_blank_lines() {
+    let source = concat!(
+        "1. An example:\n\n",
+        "  <!-- tested-example: guide-001 -->\n",
+        "  ```rust\n",
+        "  fn first() {}\n",
+        "\n",
+        "  fn second() {}\n",
+        "  ```\n",
+        "\n",
+        "After the list.\n",
+    );
+
+    let parsed = parse(source).expect("a list-contained example with blank lines loads");
+
+    assert_eq!(
+        parsed
+            .examples
+            .first()
+            .map(|example| example.source.as_str()),
+        Some("  fn first() {}\n\n  fn second() {}\n")
+    );
+}
+
+/// A valid marker followed by a hidden marker keeps the marker diagnostic.
+#[test]
+fn a_hidden_marker_after_a_marker_reports_the_marker_adjacency() {
+    let source = concat!(
+        "<!-- tested-example: guide-001 -->\n",
+        "    <!-- tested-example: guide-002 -->\n",
+    );
+
+    let error = parse(source).expect_err("the second marker cannot attach to a fence");
+
+    assert_eq!(
+        error,
+        "guide.md:1: tested-example marker must immediately precede a fence"
+    );
+}
+
+/// A two-digit ordered marker is a list marker like any other.
+#[test]
+fn a_two_digit_ordered_continuation_is_rejected() {
+    let source = concat!(
+        "Prose.\n\n",
+        "10. An example:\n\n",
+        "    ```rust\n",
+        "    fn main() {}\n",
+        "    ```\n",
+    );
+
+    let error = parse(source).expect_err("a two-digit item hides its fence");
+
+    assert_eq!(error, format!("guide.md:5: {CONTAINER_REMEDY}"));
+}
+
+/// A quote marker indented by four spaces is still a hidden container.
+#[test]
+fn an_indented_quote_marker_hides_the_fence_after_it() {
+    let source = "Prose.\n\n    > ```rust\n";
+
+    let error = parse(source).expect_err("the indented quote hides the fence");
+
+    assert_eq!(error, format!("guide.md:3: {CONTAINER_REMEDY}"));
+}
+
 /// Strategies for the prefixes the loader treats as a list container.
 fn container_prefix() -> impl Strategy<Value = String> {
     prop_oneof![
