@@ -1884,11 +1884,12 @@ Evidence gaps, recorded rather than claimed:
 
 ### Budget accounting
 
-Measured with `git diff --numstat 57d4e556 HEAD` against the merged
-prerequisite squash, excluding this plan: **2,361 net Rust and feature-file
-lines across 27 files**, and 249 net Markdown lines. The plan estimated about
-1,250 code lines and 22 files; the tolerance was 1,500 lines and 26 files.
-Where the budget went:
+Measured with `git diff --numstat 57d4e556 1e8e022f` — the historical head at
+which the budget was taken — excluding this plan: **2,361 net Rust and
+feature-file lines across 27 files**, and 249 net Markdown lines. The table
+below is historical for that comparison; the larger current-base figures are
+recorded under the tolerance note. The plan estimated about 1,250 code lines
+and 22 files; the tolerance was 1,500 lines and 26 files. Where the budget went:
 
 <!-- markdownlint-disable MD013 -->
 
@@ -1952,14 +1953,15 @@ The operator accepted both breaches on 2026-11-29 and approved deferring the
 ten-run flakiness check to
 [#998](https://github.com/leynos/wireframe/issues/998), which also recommends a
 scheduled repeated run so the signal is maintained rather than recreated by
-hand. The documentation is 249 net lines after excluding this plan, within its
-450 budget. The overage is concentrated in the integration, behavioural, and
-property tests and in the harness's exhaustive unit tests: the plan's estimate
-of about 1,250 code lines assumed fewer cases and did not price the
-assessment-driven strengthening (bounded polling, streamed in-flight cases, the
-outcome check on every trace step, a panicking-factory regression, and the
-single-definition macro). The work is implemented and verified; the breach is
-recorded here rather than being silently absorbed.
+hand. The documentation was 249 net lines after excluding this plan, within its
+450 budget, in the historical `57d4e556`-to-`1e8e022f` comparison. The overage
+is concentrated in the integration, behavioural, and property tests and in the
+harness's exhaustive unit tests: the plan's estimate of about 1,250 code lines
+assumed fewer cases and did not price the assessment-driven strengthening
+(bounded polling, streamed in-flight cases, the outcome check on every trace
+step, a panicking-factory regression, and the single-definition macro). The
+work is implemented and verified; the breach is recorded here rather than being
+silently absorbed.
 
 The plan is `COMPLETE`. PRE-1 merged to `main` on 2026-11-29, the delivered
 branch carries the code, tests, documentation, RFC amendment, and roadmap tick,
