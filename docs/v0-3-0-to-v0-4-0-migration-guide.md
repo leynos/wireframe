@@ -477,6 +477,34 @@ use wireframe_testing::{
 Both borrow the application, so one builder instance can be reused across calls
 while the duplex buffer size is set explicitly.
 
+### Start a real server with the lifecycle harness
+
+Tests that start a real server and only need the server side can now use the
+protocol-agnostic lifecycle harness instead of the pair helper. It accepts any
+configured but unbound `WireframeServer` and returns a
+`RunningWireframeServer`; the pair helper remains available for tests that also
+need its default client.
+
+<!-- tested-example: v0-3-0-to-v0-4-0-migration-guide-026 -->
+```rust,no_run
+use wireframe::{app::WireframeApp, server::WireframeServer};
+use wireframe_testing::{TestResult, spawn_wireframe_server};
+
+async fn example() -> TestResult<()> {
+    let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() }).workers(1);
+    let mut running = spawn_wireframe_server(server).await?;
+    assert!(running.local_addr().ip().is_loopback());
+    running.shutdown().await?;
+    Ok(())
+}
+```
+
+The helper reserves the server's `ready_signal`, and dropping the handle is a
+synchronous shutdown request rather than a wait; call `shutdown().await` when
+the terminal outcome matters. `ServerHarnessOptions` bounds readiness and the
+drain, and `ShutdownOutcome` reports `Completed`, `AbnormalTermination`, or
+`TimedOut`.
+
 ## Benchmark allocation counting
 
 `wireframe_testing::benchmark_alloc_support::CountingAllocator` has been

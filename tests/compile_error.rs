@@ -47,6 +47,9 @@ fn compile_tests() {
     t.pass("tests/ui/server_shutdown_auto_traits.rs");
     t.pass("tests/ui/server_task_guard_join.rs");
     t.compile_fail("tests/ui/server_task_guard_is_must_use.rs");
+    t.pass("tests/ui/server_harness_exports.rs");
+    t.compile_fail("tests/ui/running_server_handle_is_must_use.rs");
+    t.compile_fail("tests/ui/shutdown_outcome_is_non_exhaustive.rs");
     // Trybuild forwards this build's features to the fixture, so the pool
     // accessors only exist here when `test-support` is enabled. `make test`
     // runs with `--all-features`, which is where this case gets its coverage.
