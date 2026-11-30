@@ -1757,11 +1757,11 @@ What changed against the plan's estimates: the integration cases were split
 across `server_harness_lifecycle.rs` and `server_harness_in_flight.rs` exactly
 as the plan permitted, and the pure-function tests live in `outcome.rs` rather
 than a sibling file because they fit the budget. `client_pair.rs` shrank from
-387 to 307 lines, with its error mapping and cancellation tests in sibling
-modules. EP-M0's "PRE-1 landed on `main`" is the main unmet item: PRE-1 is
-delivered as prerequisite PR #977, which this branch is based on, but this
-assignment carries no merge authority. The residual evidence gaps recorded
-below are the other unmet items, and the code-size breach is an open escalation.
+387 to 310 lines, with its error mapping and cancellation tests in sibling
+modules. PRE-1 merged to `main` as `57d4e556` on 2026-11-29, and this branch is
+based on `main`. The operator accepted the code-size and file-count breaches on
+2026-11-29. The residual evidence gaps recorded below remain, with the ten-run
+check deferred to [#998](https://github.com/leynos/wireframe/issues/998).
 
 Two lessons. First, `mapsplice replace` rewrote unrelated headings in
 `docs/roadmap.md` by escaping their parentheses; per its own skill guidance
@@ -1808,8 +1808,9 @@ Assessment-driven evidence, 2026-11-26:
   non-vacuous as well as the pure-function enumeration.
 - INV-6 control: the named idle-peer witness,
   `named_idle_peer_witness_leaves_ nothing_behind`, holds a peer open across
-  the drain and requires it to close; it failed under the INV-7 address control
-  below, and an injected refusal for idle peers made
+  the drain and requires the drain to report `Completed` and the address to
+  refuse new connections; it does not check that the peer observed its own
+  connection closing. An injected refusal for idle peers made
   `connect_schedules_leave_nothing_behind` fail. The property itself only
   varies the schedule, so the witness, not generation, is the guarantee that
   the graceful path runs.
@@ -1841,6 +1842,20 @@ equivalent evidence exists in another form:
   controls together show the same thing;
 - the ten-run flakiness check is deferred to
   [#998](https://github.com/leynos/wireframe/issues/998).
+
+The amendment replaces three specific requirements explicitly, rather than only
+narrowing transcript volume:
+
+- INV-5's "every witness fails" becomes "every witness whose terminal action
+  issues a shutdown fails"; the empty-trace `Drop` witness passes by design,
+  because dropping the handle requests shutdown without `stop()`;
+- INV-6's "a generated case is asserted to hold an idle peer open" becomes the
+  named idle-peer witness, which holds one open across the drain and requires
+  the drain and refusal, because cross-case generation claims are not
+  expressible inside a single proptest case;
+- INV-7's "shared listener via `try_clone`" control becomes the fixed-address
+  control, which fails the distinct-address assertion the shared listener would
+  violate, because the public API cannot be handed a fabricated shared address.
 
 The operator approved this amendment on 2026-11-30 alongside the tolerance
 acceptance.
@@ -1928,11 +1943,14 @@ Reductions made during the work, all validated by the gates:
   which removed the weakest documentation evidence at a cost of a few lines.
 
 **Tolerance breach, escalated 2026-11-26 and accepted 2026-11-29.** Measured
-against the merged prerequisite squash `57d4e556`, the delivered diff adds
+against the merged prerequisite squash `57d4e556`, the delivered diff added
 2,361 net Rust and feature-file lines across 27 files (excluding this plan),
-above both the `Code` tolerance of 1,500 and the 26-file tolerance. The
-operator accepted both breaches on 2026-11-29 and approved deferring the
-ten-run flakiness check to
+above both the `Code` tolerance of 1,500 and the 26-file tolerance. After the
+branch was rebased onto `main` at `e709b61b`, the same comparison reads 2,438
+net code lines, 277 net Markdown lines, and 34 changed files excluding the
+plan; the increase is the added trybuild fixtures, their snapshots, and the
+migration-guide signpost. The operator accepted both breaches on 2026-11-29 and
+approved deferring the ten-run flakiness check to
 [#998](https://github.com/leynos/wireframe/issues/998), which also recommends a
 scheduled repeated run so the signal is maintained rather than recreated by
 hand. The documentation is 249 net lines after excluding this plan, within its
