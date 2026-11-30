@@ -64,6 +64,8 @@ mod frames;
 
 mod framing;
 
+mod inbound_frames;
+
 mod peer_watch;
 
 mod push_service;
