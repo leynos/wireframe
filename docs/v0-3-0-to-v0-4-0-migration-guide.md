@@ -485,7 +485,7 @@ configured but unbound `WireframeServer` and returns a
 `RunningWireframeServer`; the pair helper remains available for tests that also
 need its default client.
 
-<!-- tested-example: v0-3-0-to-v0-4-0-migration-guide-026 -->
+<!-- tested-example: v0-3-0-to-v0-4-0-migration-guide-029 -->
 ```rust,no_run
 use wireframe::{app::WireframeApp, server::WireframeServer};
 use wireframe_testing::{TestResult, spawn_wireframe_server};
