@@ -28,6 +28,7 @@ Table 1 classifies each change, so you can skip what does not apply.
 | Review if enabled  | Preambles, or none                             | [Deadlines and empty preambles](#preambles-have-a-deadline)                                        |
 | Review if enabled  | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                                    |
 | Review if enabled  | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                                 |
+| Review if enabled  | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)                         |
 | Review if enabled  | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                                |
 | Review if enabled  | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                                         |
 | Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                              |
@@ -417,12 +418,45 @@ returns the bytes consumed, and `read_preamble` still returns leftovers. The new
 
 ### Declared body lengths are binding
 
-`FirstFrameHeader::total_body_len` was a hint; it is now a commitment. A
-message whose body does not match its declared total is rejected, counted as a
-deserialization failure, and never reaches a handler. If your totals were only
-advisory, set the field to `None`, which keeps the old behaviour. See
+`FirstFrameHeader::total_body_len` was a hint. It is now a commitment to the
+exact body length. A mismatch counts as a deserialization failure. On buffered
+routes, rejection happens before dispatch. A declaration failure on a live
+streaming continuation terminates the body after earlier chunks may have
+reached the handler. The runtime logs a terminal error whose delivery times out
+or finds the receiver gone.
+
+Set the field to `None` to opt out of the equality requirement when the
+protocol supplies advisory totals. The per-message cap still applies. See
 [ADR 015](adrs/adr-0015-declared-total-body-length-is-authoritative.md) for the
 decision.
+
+### The per-message size cap counts retained metadata
+
+Measure a logical message as its first-frame metadata plus its accumulated
+body. Previously, buffered continuations counted only body bytes. A message
+that passed the first-frame check could therefore grow past the cap as later
+frames arrived. Such a continuation now reports `MessageTooLarge`. See
+[ADR 002](adrs/adr-0002-streaming-requests-and-shared-message-assembly.md).
+
+The effective limit is the smaller of the fragmentation `max_message_size` and
+`bytes_per_message`. Check both when raising the limit. To keep the current
+limit, reduce the total body size or the metadata block. Changing frame sizes
+leaves the total unchanged.
+
+`MessageTooLarge::attempted` now reports the metadata-inclusive total. A sum
+that overflows `usize` is rejected even when the configured limit is
+`usize::MAX`. On the first frame, the cap uses the larger of the actual body
+length and the declaration. Declaration errors still take precedence there. On
+a continuation that exceeds both the cap and the declared total,
+`MessageTooLarge` takes precedence over `DeclaredTotalExceeded`.
+
+For a live streaming body, a rejected continuation terminates the stream. The
+handler may have received or consumed earlier chunks, and delivery of the
+terminal error can time out or find the receiver gone. When another body owns
+the streaming slot, the connection assembles the message as a buffered one. A
+cap violation in that case can reject it before its handler starts. Streaming
+continuations already counted metadata. The change to live streaming admission
+concerns the first-frame check and overflow handling.
 
 ### Fragments count towards budgets
 

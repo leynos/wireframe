@@ -1309,11 +1309,16 @@ assembler enforces it:
   before its bytes are buffered.
 - `DeclaredTotalMismatch`: the completed body is not the declared length.
 
-A rejected continuation or completion also removes its partial assembly. A
-buffered handler never receives the mismatched message. A streaming handler can
-have read earlier chunks and receives a body error for the mismatch. An exact
-total helps reject an oversized message early. Leave it as `None` to opt out.
-The decision is recorded in
+A rejected continuation or completion removes its partial assembly. Buffered
+routes reject the message before dispatch. A live streaming handler may have
+read earlier chunks before the mismatch terminates the body. Delivery of the
+terminal error can time out or find the receiver gone.
+
+An exact total helps reject an oversized message early. Leaving the field as
+`None` opts out of the equality check. The metadata-inclusive size cap still
+applies. On a continuation that exceeds both the cap and the declared total,
+`MessageTooLarge` takes precedence over `DeclaredTotalExceeded`. The decision
+is recorded in
 [ADR 015](adrs/adr-0015-declared-total-body-length-is-authoritative.md).
 
 ### Streaming request body consumption
@@ -1325,8 +1330,10 @@ the handler `RequestParts` and a `RequestBodyStream`. Install a
 requests. With no assembler, the envelope payload arrives as one chunk and the
 metadata is empty.
 
-This handler acknowledges an upload only after it reads the complete body. It
-uses `futures::StreamExt` from the `futures` crate.
+This handler consumes the body and withholds a reply if it receives an error.
+It uses `futures::StreamExt` from the `futures` crate. Applications that
+acknowledge complete uploads should verify the expected length or content
+according to their protocol before replying.
 
 <!-- tested-example: guide-streaming-request-handler -->
 ```rust
@@ -1376,11 +1383,12 @@ connection with `InvalidData`.
 
 Before each chunk is delivered, assembly checks sequence, message size and any
 declared body total. A duplicate or a gap leaves the partial assembly available
-for recovery. A terminal mismatch fails the body with `InvalidData`. Expiry or
-a chunk that cannot be admitted for 30 seconds fails with `TimedOut`, a peer
-that closes mid-body causes `UnexpectedEof`, and a decode failure uses the
-decoder's error kind. Dropping the stream early causes the remaining frames to
-be validated and discarded, preserving framing for later requests. Exceeding
+for recovery. The runtime attempts to deliver `InvalidData` for a terminal
+mismatch, `TimedOut` for expiry or a 30-second chunk admission stall,
+`UnexpectedEof` for a peer close mid-body, and the decoder's error kind for a
+decode failure. If error delivery times out or the receiver is gone, the
+runtime logs the outcome. Dropping the stream early causes the remaining frames
+to be validated and discarded, preserving framing for later requests. Exceeding
 the connection's hard memory cap closes it and drops the handler.
 
 Queued chunks count towards the connection's memory budgets. When the budget or
@@ -1472,6 +1480,15 @@ live streaming body.
 3. **Hard cap.** Above 100% of that cap, the connection closes with
    `InvalidData`. The total can exceed the cap even when each contributing
    layer stays within its own limit.
+
+The per-message limit counts first-frame metadata plus the accumulated body
+across all frames. On the first frame, a larger `total_body_len` declaration
+takes the place of the actual body length in that calculation. The runtime
+validates the declaration first. A contradiction reports
+`DeclaredTotalTooSmall` or `DeclaredTotalMismatch` even when the frame also
+exceeds the cap. Once the declaration is valid, the runtime rejects an
+oversized first frame with `MessageTooLarge` before buffering it. The cap also
+applies to every continuation.
 
 ## Protocol hooks
 
