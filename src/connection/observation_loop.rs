@@ -92,3 +92,136 @@ where
         }
     }
 }
+
+#[cfg(all(test, not(loom)))]
+mod tests {
+    //! Availability as `compute_availability` computes it, in both states.
+    //!
+    //! This sits beside the private method rather than under
+    //! `connection::tests`, because the method is private to this module and
+    //! its visibility is deliberately unchanged. The gate cases in
+    //! `connection::tests::availability` prove the shutdown rule; these prove
+    //! that the loop's own computation reports the queue lanes and the output
+    //! source from the actor it was given, rather than a constant.
+
+    use tokio_util::sync::CancellationToken;
+
+    use super::super::{
+        ConnectionActor,
+        output::{AvailableOutput, EventAvailability},
+        state::ActorState,
+    };
+    use crate::{NoProtocolError, push::PushQueues, response::FrameStream};
+
+    /// Assert the queue flags the gate is expected to compute.
+    ///
+    /// Taking booleans rather than the actor keeps this helper infallible, so
+    /// every fallible setup call stays in a test body where the repository's
+    /// `expect_used` allowance applies.
+    fn assert_lanes(availability: EventAvailability, high: bool, low: bool) -> bool {
+        assert_eq!(
+            availability.high, high,
+            "the high-priority lane flag must match the actor's lane"
+        );
+        assert_eq!(
+            availability.low, low,
+            "the low-priority lane flag must match the actor's lane"
+        );
+        true
+    }
+
+    /// An installed response is pollable while active and suppressed on shutdown.
+    #[test]
+    fn compute_availability_reports_the_live_sources() {
+        let (queues, handle) = PushQueues::<u8>::builder()
+            .high_capacity(1)
+            .low_capacity(1)
+            .unlimited()
+            .build()
+            .expect("push queues should build");
+        let mut actor: ConnectionActor<u8, NoProtocolError> =
+            ConnectionActor::new(queues, handle, None, CancellationToken::new());
+        let stream: FrameStream<u8, NoProtocolError> = Box::pin(futures::stream::pending());
+        actor
+            .set_response(Some(stream))
+            .expect("response output should install");
+        let mut state = ActorState::new(true, false);
+
+        let active = actor.compute_availability(&state);
+        assert!(assert_lanes(active, true, true), "lanes are open");
+        assert!(
+            matches!(active.output, AvailableOutput::Response),
+            "an installed response must be pollable while active"
+        );
+
+        state.start_shutdown();
+        let shutting_down = actor.compute_availability(&state);
+        assert!(
+            assert_lanes(shutting_down, true, true),
+            "shutdown leaves the lanes open"
+        );
+        assert!(
+            matches!(shutting_down.output, AvailableOutput::None),
+            "shutdown must suppress the installed response"
+        );
+    }
+
+    /// A closed lane is reported unpollable, so the flags are not a constant.
+    #[test]
+    fn compute_availability_reports_a_closed_lane() {
+        let (queues, handle) = PushQueues::<u8>::builder()
+            .high_capacity(1)
+            .low_capacity(1)
+            .unlimited()
+            .build()
+            .expect("push queues should build");
+        let mut actor: ConnectionActor<u8, NoProtocolError> =
+            ConnectionActor::new(queues, handle, None, CancellationToken::new());
+        actor.low_rx = None;
+        let state = ActorState::new(false, false);
+
+        let availability = actor.compute_availability(&state);
+        assert!(assert_lanes(availability, true, false), "only high is open");
+        assert!(
+            matches!(availability.output, AvailableOutput::None),
+            "no output source is installed"
+        );
+    }
+
+    /// A multi-packet source is pollable while active and suppressed on shutdown.
+    #[test]
+    fn compute_availability_suppresses_a_multi_packet_output() {
+        let (queues, handle) = PushQueues::<u8>::builder()
+            .high_capacity(1)
+            .low_capacity(1)
+            .unlimited()
+            .build()
+            .expect("push queues should build");
+        let mut actor: ConnectionActor<u8, NoProtocolError> =
+            ConnectionActor::new(queues, handle, None, CancellationToken::new());
+        let (tx, rx) = tokio::sync::mpsc::channel::<u8>(1);
+        actor
+            .set_multi_packet(Some(rx))
+            .expect("multi-packet output should install");
+        // Held for the whole case: the receiver closes when the sender drops.
+        let _keep_alive = tx;
+        let mut state = ActorState::new(false, true);
+
+        assert!(
+            matches!(
+                actor.compute_availability(&state).output,
+                AvailableOutput::MultiPacket
+            ),
+            "an installed multi-packet channel must be pollable while active"
+        );
+
+        state.start_shutdown();
+        assert!(
+            matches!(
+                actor.compute_availability(&state).output,
+                AvailableOutput::None
+            ),
+            "shutdown must suppress the installed multi-packet channel"
+        );
+    }
+}
