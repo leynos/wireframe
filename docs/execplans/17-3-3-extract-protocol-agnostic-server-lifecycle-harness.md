@@ -522,7 +522,14 @@ RFC sections deliberately not discharged here:
 
 - §5.4 (`spawn_wireframe_server_and_connect`) and §7.1's two connector bullets
   go to 17.3.4, because both presuppose the connector.
-- §7.2 (protocol-generic proof) and §7.3 (`trybuild`) go to 17.3.4.
+- §7.2 (protocol-generic proof) goes to 17.3.4.
+- §7.3 (`trybuild`): the harness's own compile-time contracts are now covered
+  by `tests/compile_error.rs` (`tests/ui/server_harness_exports.rs` as a pass
+  case; `running_server_handle_is_must_use.rs` and
+  `shutdown_outcome_is_non_exhaustive.rs` as compile-fail cases with their
+  snapshots). The connector's trybuild coverage, including the retained pair
+  helpers' inferred types, still goes to 17.3.4 because that helper does not
+  exist yet.
 - §7.4 (companion-crate gates, issue #578) was discharged by 17.3.5 in
   `531d05cf`.
 
@@ -1597,9 +1604,11 @@ true.
 
 - Decision (D1): scope to RFC §5.2, §5.3, §5.5, §5.6, §6, §7.1 except its
   connector bullets, and §7.5. The connector, the protocol-generic proof, and
-  `trybuild` go to 17.3.4. Known cost: RFC §5.5 has the pair call the connector
-  helper, so 17.3.4 rewrites `spawn_wireframe_pair`'s body again and re-runs
-  INV-8. Date/Author: 2026-08-23, planning agent. Accepted 2026-11-22.
+  protocol-generic proof go to 17.3.4; the harness's own `trybuild` coverage
+  was added here, and only the connector's cases wait. Known cost: RFC §5.5 has
+  the pair call the connector helper, so 17.3.4 rewrites
+  `spawn_wireframe_pair`'s body again and re-runs INV-8. Date/Author:
+  2026-08-23, planning agent. Accepted 2026-11-22.
 
 - Decision (D2): introduce a public `ServerHarnessOptions`, resolving RFC §11
   question 1 in the affirmative, now with two fields. Rationale: without an
