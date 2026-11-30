@@ -243,7 +243,12 @@ impl StreamingAssembly {
             Err(error) => return Err(self.continuity_failure(error)),
         };
 
-        let admitted = self.accumulated.saturating_add(self.metadata_len);
+        // Metadata is retained for the life of the assembly, so the cap counts
+        // it alongside the body. Saturating rather than wrapping is defensive:
+        // both operands are bounded by bytes actually retained, so the sum can
+        // reach `usize::MAX` only for a message that size. `check_size_limit`
+        // still reports an overflow in its own addition.
+        let admitted = self.metadata_len.saturating_add(self.accumulated);
         if let Err(error) = check_size_limit(max_message_size, key, admitted, body.len()) {
             return Err(StreamingFailure::new(key, error, true));
         }
