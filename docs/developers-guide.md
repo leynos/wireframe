@@ -2368,9 +2368,9 @@ every third-party action and reusable workflow, not only to
 (`actions`, `github` and `advanced-security` are trusted) must be a full commit
 hash, so a mutable tag fails review instead of waiting for the default-setup
 CodeQL run after merge. The rule mirrors CodeQL's `actions/unpinned-tag` query,
-which reported alert 13 against the `delayed-pr-comment.yml` lane. The pin
-carries its release in a comment, as in `# v3.0.1`, so a Dependabot bump stays
-reviewable.
+which reported alert 13 against the `delayed-pr-comment.yml` lane before that
+lane moved to the shared reusable workflow. Commenting a pin with its release,
+as the Markdown lint action does above, keeps a Dependabot bump reviewable.
 
 ## Development builds
 
