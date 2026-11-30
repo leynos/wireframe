@@ -1893,23 +1893,24 @@ and 22 files; the tolerance was 1,500 lines and 26 files. Where the budget went:
 
 <!-- markdownlint-disable MD013 -->
 
-| Area                                                                                                                           | Net lines | Plan budget | Notes                                                                                                                                                                                                      |
-| ------------------------------------------------------------------------------------------------------------------------------ | --------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `wireframe_testing/src/server_harness/`                                                                                        | 747       | 790         | Five files including their in-module unit tests; `lifecycle.rs` is 311 against 220 because every private item needs docs and the two entry points share one macro.                                         |
-| Pair library (`client_pair.rs` net −77, plus `client_pair_errors.rs` 106, `client_pair_cancellation_tests.rs` 82, `lib.rs` 13) | 124       | −130        | The delegation removed 166 lines of lifecycle machinery; the extracted error mapping and pair-cancellation test add most of it back as focused, separately tested units.                                   |
-| Root integration tests (lifecycle 260, in-flight 300, properties 395, pair 134, regressions 8)                                 | 1,097     | 680         | Nine cases became twelve instances plus witnesses; bounded polling, streamed in-flight variants, per-step outcome checks, and the panicking-factory and cancellation regressions were added during review. |
-| BDD (feature 27, world 239, steps 83, scenarios 49, registrations 3)                                                           | 401       | 230         | The world owns a runtime, the recorded address, start/stop results, and its own `Drop`, as the pair world does.                                                                                            |
+| Area                                                                                                                               | Net lines | Plan budget | Notes                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------------- | --------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wireframe_testing/src/server_harness/`                                                                                            | 747       | 790         | Five files including their in-module unit tests; `lifecycle.rs` is 311 against 220 because every private item needs docs and the two entry points share one macro.                                         |
+| Pair library (`client_pair.rs` net −77, plus `client_pair_errors.rs` 106, `client_pair_cancellation_tests.rs` 82, `lib.rs` 13)     | 124       | −130        | The delegation removed 166 lines of lifecycle machinery; the extracted error mapping and pair-cancellation test add most of it back as focused, separately tested units.                                   |
+| Root integration tests (lifecycle 260, in-flight 300, properties 395, pair 134; the 8-line regression trace is outside this total) | 1,089     | 680         | Nine cases became twelve instances plus witnesses; bounded polling, streamed in-flight variants, per-step outcome checks, and the panicking-factory and cancellation regressions were added during review. |
+| BDD (feature 27, world 239, steps 83, scenarios 49, registrations 3)                                                               | 401       | 230         | The world owns a runtime, the recorded address, start/stop results, and its own `Drop`, as the pair world does.                                                                                            |
 
 <!-- markdownlint-enable MD013 -->
 
 The overage is almost entirely test and requirement evidence, not production
-surface: 1,498 of the 2,361 lines are integration/BDD tests and the committed
-regression trace, and the harness library itself is 127 lines under its
-estimate. Two rounds of review added about 500 lines of that evidence: bounded
-refusal probing, streamed in-flight cases, a per-step outcome check in the
-trace property, a tighter retry bound, cancellation coverage at both the
-harness and pair layers, the pair's join-error shape with an abort-on-drop
-guard, and the panicking-factory regression.
+surface: 1,490 of the 2,361 lines are integration and BDD tests, the committed
+`.proptest-regressions` trace adds 8 lines outside the Rust/feature total, and
+the harness library itself is 127 lines under its estimate. Two rounds of
+review added about 500 lines of that evidence: bounded refusal probing,
+streamed in-flight cases, a per-step outcome check in the trace property, a
+tighter retry bound, cancellation coverage at both the harness and pair layers,
+the pair's join-error shape with an abort-on-drop guard, and the
+panicking-factory regression.
 
 ### Line-count and duplication reduction
 
