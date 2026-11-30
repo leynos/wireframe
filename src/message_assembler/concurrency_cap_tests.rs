@@ -13,11 +13,13 @@ use rstest::rstest;
 
 use super::{submit_first, submit_first_at};
 use crate::message_assembler::{
+    EnvelopeRouting,
+    FirstFrameInput,
     MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES,
     MessageAssemblyError,
     MessageAssemblyState,
     MessageKey,
-    test_helpers::continuation_header,
+    test_helpers::{continuation_header, first_header},
 };
 
 /// State capped at `cap` concurrent assemblies with no aggregate budgets.
@@ -125,6 +127,46 @@ fn purge_frees_cap_capacity() {
 
     submit_first(&mut state, 3, b"", false).expect("purged capacity is reusable");
     submit_first(&mut state, 4, b"", false).expect("both slots are reusable");
+}
+
+#[rstest]
+fn cap_counts_buffered_and_streaming_assemblies_together() {
+    let mut state = capped_state(1);
+    let header = first_header(1, 0, false);
+    let input = FirstFrameInput::new(&header, EnvelopeRouting::default(), vec![], b"")
+        .expect("valid streaming first frame");
+    state
+        .accept_streaming_first_frame(input)
+        .expect("streaming first frame uses the only slot");
+
+    let err = submit_first(&mut state, 2, b"", false).expect_err("buffered entry shares the cap");
+    assert_eq!(
+        err,
+        MessageAssemblyError::TooManyConcurrentAssemblies {
+            key: MessageKey(2),
+            attempted: 2,
+            limit: non_zero(1),
+        },
+        "the streaming partial counts towards the cap"
+    );
+
+    let header3 = first_header(3, 0, false);
+    let input3 = FirstFrameInput::new(&header3, EnvelopeRouting::default(), vec![], b"")
+        .expect("valid streaming first frame");
+    let streaming_err = state
+        .accept_streaming_first_frame(input3)
+        .expect_err("a second streaming partial shares the same cap");
+    assert!(
+        matches!(
+            streaming_err,
+            MessageAssemblyError::TooManyConcurrentAssemblies {
+                key: MessageKey(3),
+                attempted: 2,
+                ..
+            }
+        ),
+        "streaming admission is capped too, got {streaming_err:?}"
+    );
 }
 
 #[rstest]

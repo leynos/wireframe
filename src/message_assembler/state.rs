@@ -158,42 +158,6 @@ impl MessageAssemblyState {
         }
     }
 
-    /// Cap the number of assemblies that may be in flight at once.
-    ///
-    /// The cap counts buffered and streaming assemblies together and is
-    /// checked only when a first frame would start a new one. `None` leaves the
-    /// count uncapped, the default for [`Self::new`] and [`Self::with_budgets`].
-    #[must_use]
-    pub const fn with_max_concurrent_assemblies(mut self, limit: Option<NonZeroUsize>) -> Self {
-        self.max_concurrent_assemblies = limit;
-        self
-    }
-
-    /// Reject a first frame that would exceed the concurrent-assembly cap.
-    ///
-    /// Single-frame messages never reach this check because they retain no
-    /// partial state; a duplicate key has already been rejected by its caller.
-    pub(super) fn assert_within_concurrent_limit(
-        &self,
-        key: MessageKey,
-    ) -> Result<(), MessageAssemblyError> {
-        if let Some(limit) = self.max_concurrent_assemblies {
-            let attempted = self
-                .assemblies
-                .len()
-                .saturating_add(self.streaming_assemblies.len())
-                .saturating_add(1);
-            if attempted > limit.get() {
-                return Err(MessageAssemblyError::TooManyConcurrentAssemblies {
-                    key,
-                    attempted,
-                    limit,
-                });
-            }
-        }
-        Ok(())
-    }
-
     /// Process a first frame, starting a new assembly.
     ///
     /// Returns `Ok(Some(msg))` if the first frame is also the last (single-
@@ -439,25 +403,10 @@ impl MessageAssemblyState {
             .extend_from_slice(purged.streaming());
         purged.buffered().to_vec()
     }
-
-    /// Total payload and metadata bytes retained across all buffered assemblies.
-    ///
-    /// Read from the running total, never recomputed by scanning. Streaming
-    /// assemblies retain no payload and are excluded.
-    #[must_use]
-    pub const fn total_buffered_bytes(&self) -> usize { self.assemblies.total_buffered_bytes() }
-
-    /// Bytes charged against the aggregate budgets.
-    ///
-    /// [`Self::total_buffered_bytes`] plus a fixed per-entry charge, so a
-    /// buffered assembly carrying no payload is not free.
-    #[must_use]
-    pub fn total_charged_bytes(&self) -> usize { self.assemblies.total_charged_bytes() }
-
-    /// Number of buffered partial assemblies currently retained.
-    #[must_use]
-    pub fn buffered_count(&self) -> usize { self.assemblies.len() }
 }
+
+#[path = "state_accessors.rs"]
+mod accessors;
 
 #[cfg(test)]
 #[path = "state_test_support.rs"]

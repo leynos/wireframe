@@ -1,22 +1,18 @@
 //! Shared frame and stream processing for prepared application routes.
 //!
 //! [`process_stream`] prepares the framed transport, assembly state, push
-//! queues, and response actor for one connection, then hands the reader, sink,
-//! and actor to [`stream_dispatch::run`]. [`decode_and_assemble`] turns a raw frame
-//! into a [`FrameOutcome`] by decoding its envelope in
-//! [`parse_envelope`](super::dispatch::parse_envelope), reassembling fragments,
-//! and applying protocol-level assembly against the route tables carried by
-//! [`StreamProcessingContext`].
+//! queues, and response actor, then hands the reader, sink, and actor to
+//! [`stream_dispatch::run`]. [`decode_and_assemble`] turns a raw frame into a
+//! [`FrameOutcome`] by decoding its envelope, reassembling fragments, and
+//! applying protocol-level assembly.
 //!
 //! The streaming loop reaches this module through
 //! [`stream_frame::dispatch_frame`](super::stream_frame::dispatch_frame), which
 //! calls [`decode_and_assemble`] for every inbound frame.
 //!
 //! Push queues and the stop token arrive through [`StreamProcessingContext`]:
-//! the queue template the actor clones into these lanes, the server shutdown
-//! token, from which the loop derives a child token so its own exit cancels
-//! only this connection, the [`SessionRegistry`](crate::session::SessionRegistry)
-//! the actor registers with, and the peer address diagnostics report.
+//! the queue template, the connection's child shutdown token, the
+//! [`SessionRegistry`](crate::session::SessionRegistry), and the peer address.
 
 use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
 
