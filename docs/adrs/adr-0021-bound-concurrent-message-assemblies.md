@@ -87,7 +87,8 @@ Option A is adopted.
 ### Per-entry charge
 
 `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` is 64 bytes. The charged total is the
-retained payload and metadata plus one fixed charge per live assembly:
+retained payload and metadata plus one fixed charge per live buffered assembly;
+streaming partials retain no payload and are excluded:
 
 ```text
 total_charged_bytes = total_buffered_bytes + buffered_count × 64
