@@ -21,17 +21,15 @@ use parsing::{
     SourceLine,
     advance_open_example,
     container_diagnostic,
-    dedents_below,
     enclosing_column,
     fence_info,
     fence_source,
     is_hidden_fence,
     is_marker_like,
     opening_fence,
-    opening_list_item,
     parse_marker,
     scan_top_level_line,
-    starts_block,
+    track_list_items,
     valid_identifier,
 };
 use types::{ListItem, OpenExample};
@@ -195,6 +193,8 @@ pub fn parse_document(
                 parsed
                     .examples
                     .push(finish_example(document, &active, index)?);
+                // A closed example is a block boundary for the next line.
+                after_blank = true;
             } else {
                 open = Some(active);
             }
@@ -217,32 +217,6 @@ pub fn parse_document(
     }
 
     Ok(parsed)
-}
-
-/// Carry the open list items across a top-level line.
-///
-/// A marker replaces every item nested at least as deeply, so a sibling list
-/// starts fresh; a dedent ends items after a blank line or at a new block.
-fn track_list_items(items: &mut Vec<ListItem>, line: SourceLine<'_>, after_blank: bool) {
-    if let Some(item) = opening_list_item(line) {
-        while items
-            .last()
-            .is_some_and(|open| open.marker_indent >= item.marker_indent)
-        {
-            items.pop();
-        }
-        items.push(item);
-        return;
-    }
-    if !after_blank && !starts_block(line) {
-        return;
-    }
-    while items
-        .last()
-        .is_some_and(|open| dedents_below(line, open.content_column))
-    {
-        items.pop();
-    }
 }
 
 /// Build the diagnostic for an example whose fence never closed.

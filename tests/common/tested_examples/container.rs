@@ -269,11 +269,29 @@ pub(crate) fn enclosing_column(items: &[ListItem], line: SourceLine<'_>) -> Opti
 /// new block and therefore ends the item.
 pub(crate) fn starts_block(line: SourceLine<'_>) -> bool {
     let text = line.text().trim_start();
-    text.starts_with('#')
+    is_atx_heading(text)
         || text.starts_with("```")
         || text.starts_with("~~~")
         || text.starts_with('>')
+        || text.starts_with("<!--")
         || is_thematic_break(text)
+}
+
+/// Return whether `text` is an ATX heading.
+///
+/// A heading is one to six `#` characters followed by whitespace or the end of
+/// the line, so `#tag` is ordinary paragraph text and stays a lazy
+/// continuation of an open item.
+fn is_atx_heading(text: &str) -> bool {
+    let hashes = text
+        .chars()
+        .take_while(|character| *character == '#')
+        .count();
+    (1..=6).contains(&hashes)
+        && text
+            .chars()
+            .nth(hashes)
+            .is_none_or(|character| matches!(character, ' ' | '\t'))
 }
 
 /// Return whether a non-blank `line` is indented less than `column` characters.
@@ -288,3 +306,33 @@ pub(crate) fn dedents_below(line: SourceLine<'_>, column: usize) -> bool {
 
 /// Return the leading whitespace width of `line`, counting a tab as four.
 fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text()) }
+
+/// Carry the open list items across a top-level line.
+///
+/// A marker replaces every item nested at least as deeply, so a sibling list
+/// starts fresh; a dedent ends items after a blank line or at a new block.
+pub(crate) fn track_list_items(items: &mut Vec<ListItem>, line: SourceLine<'_>, after_blank: bool) {
+    if let Some(item) = opening_list_item(line) {
+        // A marker cannot interrupt a paragraph; only a block start can.
+        if !after_blank && items.is_empty() {
+            return;
+        }
+        while items
+            .last()
+            .is_some_and(|open| open.marker_indent >= item.marker_indent)
+        {
+            items.pop();
+        }
+        items.push(item);
+        return;
+    }
+    if !after_blank && !starts_block(line) {
+        return;
+    }
+    while items
+        .last()
+        .is_some_and(|open| dedents_below(line, open.content_column))
+    {
+        items.pop();
+    }
+}

@@ -10,6 +10,9 @@ use rstest::rstest;
 
 use super::parse;
 
+#[path = "boundary_tests.rs"]
+mod boundary;
+
 /// Diagnostic shared by every container-hidden example.
 const CONTAINER_REMEDY: &str = concat!(
     "tested examples inside a list item or indented block are not scanned; ",
@@ -199,7 +202,7 @@ enum AcceptedShape {
 /// Accepted shapes still load exactly one example.
 ///
 /// A thematic break opens no item, and padding beyond four spaces keeps the
-/// item's content at column two; both leave the marked fence scanned.
+/// item content at column two, so both leave the marked fence scanned.
 #[rstest]
 #[case::thematic_break(AcceptedShape::ThematicBreak)]
 #[case::wide_padding(AcceptedShape::WidePadding)]
@@ -252,74 +255,6 @@ fn accepted_container_shapes_load_one_example(#[case] shape: AcceptedShape) {
     let parsed = parse(source).expect("the fence is an accepted example");
 
     assert_eq!(parsed.examples.len(), 1);
-}
-
-/// Which shape of a contained example a boundary case exercises.
-#[derive(Clone, Copy)]
-enum BoundaryCase {
-    /// A closing fence that dedents below the item.
-    DedentedClose,
-    /// A nested item whose inner column must not linger.
-    NestedItem,
-    /// A nested item whose inner column dedents with no blank line.
-    NestedItemNoBlank,
-    /// A marker whose padding widens the content column.
-    PaddedColumn,
-}
-
-/// A contained example ends where its list item ends.
-///
-/// CommonMark ends the item at a dedent, so a contained example that reaches
-/// the boundary without its closing fence is unterminated. Each case pins one
-/// edge of that rule.
-#[rstest]
-#[case::dedented_close(BoundaryCase::DedentedClose, 4)]
-#[case::nested_item(BoundaryCase::NestedItem, 6)]
-#[case::nested_item_no_blank(BoundaryCase::NestedItemNoBlank, 4)]
-#[case::padded_column(BoundaryCase::PaddedColumn, 4)]
-fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[case] line: usize) {
-    let source = match case {
-        BoundaryCase::DedentedClose => concat!(
-            "- item\n",
-            "\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```rust\n",
-            "  fn body() {}\n",
-            "```\n",
-        ),
-        BoundaryCase::NestedItem => concat!(
-            "- outer\n",
-            "\n",
-            "  - inner\n",
-            "\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```rust\n",
-            "  fn body() {}\n",
-            "outside\n",
-        ),
-        BoundaryCase::NestedItemNoBlank => concat!(
-            "- outer\n",
-            "  - inner\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```rust\n",
-            "  fn body() {}\n",
-            "outside\n",
-        ),
-        BoundaryCase::PaddedColumn => concat!(
-            "-  item\n",
-            "\n",
-            "   <!-- tested-example: guide-001 -->\n",
-            "   ```rust\n",
-            "  fn body() {}\n",
-        ),
-    };
-
-    let error = parse(source).expect_err("the item boundary ends the example");
-
-    assert_eq!(
-        error,
-        format!("guide.md:{line}: tested example `guide-001` has an unterminated fence")
-    );
 }
 
 /// A valid marker followed by a hidden marker keeps the marker diagnostic.
