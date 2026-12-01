@@ -33,9 +33,12 @@ See
 ## Message assembly concurrency and entry charges
 
 `MessageAssemblyState` now caps the number of assemblies that may be in flight
-at once and charges each one a fixed 64-byte overhead against the aggregate
-budgets. The server path defaults to 64 concurrent assemblies per connection.
-Raise or lower it on the builder; `NonZeroUsize::MAX` is effectively unbounded:
+at once and charges each buffered partial a fixed 64-byte overhead against the
+aggregate budgets. Streaming partials are excluded from the byte budgets by
+design, and single-frame messages bypass the assembly budget check entirely;
+the cap, however, counts buffered and streaming partials together. The server
+path defaults to 64 concurrent assemblies per connection. Raise or lower it on
+the builder; `NonZeroUsize::MAX` is effectively unbounded:
 
 <!-- tested-example: v0-3-0-to-v0-4-0-migration-guide-029 -->
 ```rust

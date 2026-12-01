@@ -137,8 +137,9 @@ assembly expires when `now.saturating_duration_since(started_at) >= timeout`.
 - `MessageAssemblyError` gains a variant, which is a compile-time break for
   exhaustive downstream matches, consistent with ADR 015.
 - A configuration whose per-connection or in-flight budget is smaller than
-  64 bytes can no longer admit any assembly; the derived defaults in
-  `default_memory_budgets` are far above that floor.
+  64 bytes can no longer admit any buffered partial; single-frame messages and
+  streaming partials bypass the assembly budget check, so they are unaffected.
+  The derived defaults in `default_memory_budgets` are far above that floor.
 - A continuation whose header length disagrees with its payload still retains
   its partial, as before the cap. That is deliberate compatibility behaviour: a
   peer can already hold a cap slot by not sending a continuation, so retention

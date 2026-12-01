@@ -180,6 +180,39 @@ fn streaming_deadline_index_tracks_insert_remove_and_purge() {
 }
 
 #[test]
+fn first_frame_admission_purges_expired_entries_and_reuses_headroom() {
+    let timeout = Duration::from_secs(30);
+    let budget = 2 * MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES + 20;
+    let mut state =
+        MessageAssemblyState::with_budgets(size(1024), timeout, Some(size(budget)), None);
+    let base = Instant::now();
+
+    // Two ten-byte entries fill the budget exactly. Key 2 starts at the base
+    // time, so it is expired by the next admission 31 seconds later.
+    start_at(&mut state, 2, b"0123456789", base);
+    start_at(&mut state, 1, b"0123456789", base + Duration::from_secs(20));
+    assert_eq!(
+        state.total_charged_bytes(),
+        2 * MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES + 20,
+        "both entries fill the budget exactly"
+    );
+
+    // Without the automatic purge this third entry would be refused: its 74
+    // charged bytes cannot fit alongside two full entries.
+    start_at(&mut state, 3, b"0123456789", base + Duration::from_secs(31));
+    assert_eq!(
+        state.buffered_count(),
+        2,
+        "the expired entry is purged and the new one admitted"
+    );
+    assert_eq!(
+        state.total_charged_bytes(),
+        2 * MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES + 20,
+        "the new entry takes exactly the purged entry's headroom"
+    );
+}
+
+#[test]
 fn same_key_is_reusable_after_expiry() {
     let mut state = MessageAssemblyState::new(size(1024), Duration::from_secs(30));
     let base = Instant::now();
@@ -197,4 +230,23 @@ fn same_key_is_reusable_after_expiry() {
         "the same key starts a fresh assembly"
     );
     assert_eq!(state.buffered_count(), 1, "only the fresh assembly exists");
+
+    // The replacement carries its own deadline: a sweep before it expires
+    // leaves the new assembly alone, so the index did not retain the old
+    // deadline for the reused key.
+    let early = state.purge_expired_at(base + Duration::from_secs(60));
+    assert!(early.is_empty(), "the replacement has not expired yet");
+    assert_eq!(state.buffered_count(), 1, "the replacement survives");
+    assert_eq!(
+        state.total_buffered_bytes(),
+        3,
+        "the replacement still holds its payload"
+    );
+
+    let late = state.purge_expired_at(base + Duration::from_secs(61));
+    assert_eq!(
+        late,
+        vec![MessageKey(7)],
+        "the replacement expires on its own deadline"
+    );
 }
