@@ -224,6 +224,21 @@ fn is_thematic_break(text: &str) -> bool {
     count >= 3
 }
 
+/// Return the innermost open item column that still contains `line`.
+///
+/// A fence can dedent below an inner item while staying inside the item that
+/// contains it, so the innermost column at or above the line's indentation is
+/// the item the block belongs to. `None` means the line is outside every open
+/// item.
+pub(crate) fn enclosing_column(columns: &[usize], line: SourceLine<'_>) -> Option<usize> {
+    let indentation = indentation_width(line);
+    columns
+        .iter()
+        .rev()
+        .copied()
+        .find(|column| indentation >= *column)
+}
+
 /// Return whether a non-blank `line` is indented less than `column` characters.
 ///
 /// That dedent is the container boundary: CommonMark ends a list item at the

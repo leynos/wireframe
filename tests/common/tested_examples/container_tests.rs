@@ -235,6 +235,8 @@ enum BoundaryCase {
     DedentedClose,
     /// A nested item whose inner column must not linger.
     NestedItem,
+    /// A nested item whose inner column dedents with no blank line.
+    NestedItemNoBlank,
     /// A marker whose padding widens the content column.
     PaddedColumn,
 }
@@ -247,6 +249,7 @@ enum BoundaryCase {
 #[rstest]
 #[case::dedented_close(BoundaryCase::DedentedClose, 4)]
 #[case::nested_item(BoundaryCase::NestedItem, 6)]
+#[case::nested_item_no_blank(BoundaryCase::NestedItemNoBlank, 4)]
 #[case::padded_column(BoundaryCase::PaddedColumn, 4)]
 fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[case] line: usize) {
     let source = match case {
@@ -263,6 +266,14 @@ fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[ca
             "\n",
             "  - inner\n",
             "\n",
+            "  <!-- tested-example: guide-001 -->\n",
+            "  ```rust\n",
+            "  fn body() {}\n",
+            "outside\n",
+        ),
+        BoundaryCase::NestedItemNoBlank => concat!(
+            "- outer\n",
+            "  - inner\n",
             "  <!-- tested-example: guide-001 -->\n",
             "  ```rust\n",
             "  fn body() {}\n",

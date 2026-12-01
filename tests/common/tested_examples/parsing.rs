@@ -15,6 +15,7 @@ mod container;
 pub(super) use container::{
     container_diagnostic,
     dedents_below,
+    enclosing_column,
     is_hidden_fence,
     is_marker_like,
     opening_list_column,

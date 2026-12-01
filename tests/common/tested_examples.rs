@@ -22,6 +22,7 @@ use parsing::{
     advance_open_example,
     container_diagnostic,
     dedents_below,
+    enclosing_column,
     fence_info,
     fence_source,
     is_hidden_fence,
@@ -206,11 +207,7 @@ pub fn parse_document(
         after_blank = line.trim().is_empty();
         open = scan_top_level_line(document, index, known, &mut parsed)?;
         if let Some(active) = open.as_mut() {
-            let fence_line = SourceLine::new(line);
-            active.list_column = list_columns
-                .last()
-                .copied()
-                .filter(|column| !dedents_below(fence_line, *column));
+            active.list_column = enclosing_column(&list_columns, SourceLine::new(line));
         }
     }
 
