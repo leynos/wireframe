@@ -16,10 +16,10 @@ All notable changes to this project will be documented in this file.
   [users' guide](docs/users-guide.md#streaming-request-body-consumption).
   ([#876](https://github.com/leynos/wireframe/issues/876))
 
-- Release the server listener when the last accept loop exits. The port closes
-  even while in-flight connection tasks are draining. A successful
-  `ServerShutdown::drained()` still confirms that these tasks have finished.
-  ([#974](https://github.com/leynos/wireframe/issues/974))
+- Release the server listener when the last accept loop exits. New connections
+  can be refused while in-flight tasks are still draining after a shutdown
+  request. A successful `ServerShutdown::drained()` confirms that those tasks
+  have finished. ([#974](https://github.com/leynos/wireframe/issues/974))
 
 - Publish the runtime-ownership decisions as accepted architecture records.
   [ADR 011](docs/adrs/adr-0011-runtime-ownership-and-task-lifetime-boundaries.md)
@@ -36,6 +36,7 @@ All notable changes to this project will be documented in this file.
   [runtime-ownership baselines](docs/runtime-ownership-baselines.md) record the
   factory, middleware-transform, scheduler-spawn, and allocation evidence.
   ([#649](https://github.com/leynos/wireframe/issues/649))
+
 - Add `wireframe_testing::server_harness`, a protocol-agnostic lifecycle
   harness. It accepts a fully configured but unbound `WireframeServer` of any
   serializer, codec, preamble, and worker count, binds a reserved loopback
@@ -47,13 +48,6 @@ All notable changes to this project will be documented in this file.
   synchronous shutdown request rather than a wait. `spawn_wireframe_pair` and
   `spawn_wireframe_pair_default` now delegate to the harness with unbounded
   waits; their reachable failure variants and message shapes are unchanged.
-
-- Release the server's listener when its accept loops exit rather than after
-  in-flight requests drain. After a stop request, dropping the last
-  `ServerShutdown`, or resolving a `run_with_shutdown` future, the address now
-  refuses new connections while a request is still in flight; `drained()` still
-  waits for that request. A handler that never returns therefore no longer pins
-  the port. See the ADR 0014 addendum of 2026-11-25.
 
 - Publish the workspace from a version tag, through crates.io Trusted
   Publishing and lading, with archive digest checks before upload and

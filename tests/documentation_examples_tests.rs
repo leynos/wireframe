@@ -119,6 +119,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "migration-protocol-hooks-before",
     "migration-reassembler-new",
     "migration-server-from-app",
+    "migration-server-lifecycle-harness",
     "migration-streaming-request-route",
     "readme-dependencies",
     "readme-first-server",

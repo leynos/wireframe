@@ -1724,6 +1724,16 @@ work may be interrupted before a reply is written.
 - **Queued pushes** may be discarded. See
   [closing and shutdown](#pushes-closing-and-shutdown).
 
+For a test that needs a real server with your protocol configuration, pass a
+configured, unbound `WireframeServer` to
+`wireframe_testing::spawn_wireframe_server`. The returned
+`RunningWireframeServer` provides the bound address through `local_addr()`. The
+helper installs its own `ready_signal`, so leave that setting unset. Dropping
+the handle requests shutdown synchronously. Await `shutdown()` to observe the
+drain within its configured timeout. See the
+[server lifecycle harness](wireframe-testing-crate.md#protocol-agnostic-server-lifecycle-harness)
+for listener and timeout options.
+
 ### Limits at a glance
 
 Table 6 summarizes the server's defaults.

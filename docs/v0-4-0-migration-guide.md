@@ -701,6 +701,9 @@ These features are opt-in:
 - **`WireframeServer::spawn`** runs the server in the background and returns a
   cloneable `ServerShutdown` with `stop()` and `drained()`. See
   [Running servers](users-guide.md#running-servers).
+- **`wireframe_testing::spawn_wireframe_server`** starts a real test server
+  under your protocol configuration. See
+  [the lifecycle harness](#start-a-test-server-with-the-lifecycle-harness).
 - **`benchmark_alloc_support`** in `wireframe_testing` measures allocations. See
   [Counting allocations](users-guide.md#counting-allocations).
 - **`drive_with_frame_with_capacity_mut` and
@@ -746,6 +749,35 @@ required checks in the handler when migrating a route that relied on
 middleware. See
 [streaming request body consumption](users-guide.md#streaming-request-body-consumption)
 for error handling, replies and back-pressure.
+
+### Start a test server with the lifecycle harness
+
+If you need a real loopback server under your own protocol configuration, pass
+a configured, unbound `WireframeServer` to `spawn_wireframe_server`. It waits
+until the server is ready and returns a handle with the bound address. Keep
+using `spawn_wireframe_pair` when you also want its default test client.
+
+<!-- tested-example: migration-server-lifecycle-harness -->
+```rust,no_run
+use wireframe::{app::WireframeApp, server::WireframeServer};
+use wireframe_testing::{TestResult, spawn_wireframe_server};
+
+async fn example() -> TestResult<()> {
+    let server =
+        WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+            .workers(1);
+    let mut running = spawn_wireframe_server(server).await?;
+    assert!(running.local_addr().ip().is_loopback());
+    running.shutdown().await?;
+    Ok(())
+}
+```
+
+Leave `ready_signal` unset because the helper installs its own sender. Dropping
+the handle asks the server to stop. Call `shutdown().await` to wait for the
+drain, and use `shutdown_outcome()` to inspect the recorded result.
+`ServerHarnessOptions` controls the bounds for readiness and shutdown. See the
+[server lifecycle harness](wireframe-testing-crate.md#protocol-agnostic-server-lifecycle-harness).
 
 ### Copied-byte counters
 
