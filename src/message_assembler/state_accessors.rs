@@ -16,6 +16,55 @@ impl MessageAssemblyState {
     /// The cap counts buffered and streaming assemblies together and is
     /// checked only when a first frame would start a new one. `None` leaves the
     /// count uncapped, the default for [`Self::new`] and [`Self::with_budgets`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, time::Duration};
+    ///
+    /// use wireframe::message_assembler::{
+    ///     EnvelopeRouting,
+    ///     FirstFrameHeader,
+    ///     FirstFrameInput,
+    ///     MessageAssemblyError,
+    ///     MessageAssemblyState,
+    ///     MessageKey,
+    /// };
+    ///
+    /// let cap = NonZeroUsize::new(1).expect("non-zero cap");
+    /// let mut state = MessageAssemblyState::new(
+    ///     NonZeroUsize::new(1024).expect("non-zero size"),
+    ///     Duration::from_secs(30),
+    /// )
+    /// .with_max_concurrent_assemblies(Some(cap));
+    ///
+    /// let header = FirstFrameHeader {
+    ///     message_key: MessageKey(1),
+    ///     metadata_len: 0,
+    ///     body_len: 0,
+    ///     total_body_len: None,
+    ///     is_last: false,
+    /// };
+    /// let input = FirstFrameInput::new(&header, EnvelopeRouting::default(), vec![], b"")
+    ///     .expect("header lengths match");
+    /// state
+    ///     .accept_first_frame(input)
+    ///     .expect("first assembly fits");
+    ///
+    /// let second = FirstFrameHeader {
+    ///     message_key: MessageKey(2),
+    ///     ..header
+    /// };
+    /// let input = FirstFrameInput::new(&second, EnvelopeRouting::default(), vec![], b"")
+    ///     .expect("header lengths match");
+    /// let error = state
+    ///     .accept_first_frame(input)
+    ///     .expect_err("the cap rejects a second assembly");
+    /// assert!(matches!(
+    ///     error,
+    ///     MessageAssemblyError::TooManyConcurrentAssemblies { .. }
+    /// ));
+    /// ```
     #[must_use]
     pub const fn with_max_concurrent_assemblies(mut self, limit: Option<NonZeroUsize>) -> Self {
         self.max_concurrent_assemblies = limit;
@@ -58,6 +107,44 @@ impl MessageAssemblyState {
     ///
     /// [`Self::total_buffered_bytes`] plus a fixed per-entry charge, so a
     /// buffered assembly carrying no payload is not free.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, time::Duration};
+    ///
+    /// use wireframe::message_assembler::{
+    ///     EnvelopeRouting,
+    ///     FirstFrameHeader,
+    ///     FirstFrameInput,
+    ///     MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES,
+    ///     MessageAssemblyState,
+    ///     MessageKey,
+    /// };
+    ///
+    /// let mut state = MessageAssemblyState::new(
+    ///     NonZeroUsize::new(1024).expect("non-zero size"),
+    ///     Duration::from_secs(30),
+    /// );
+    /// let header = FirstFrameHeader {
+    ///     message_key: MessageKey(1),
+    ///     metadata_len: 0,
+    ///     body_len: 0,
+    ///     total_body_len: None,
+    ///     is_last: false,
+    /// };
+    /// let input = FirstFrameInput::new(&header, EnvelopeRouting::default(), vec![], b"")
+    ///     .expect("header lengths match");
+    /// state
+    ///     .accept_first_frame(input)
+    ///     .expect("empty assembly is admitted");
+    ///
+    /// assert_eq!(state.total_buffered_bytes(), 0);
+    /// assert_eq!(
+    ///     state.total_charged_bytes(),
+    ///     MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES
+    /// );
+    /// ```
     #[must_use]
     pub fn total_charged_bytes(&self) -> usize { self.assemblies.total_charged_bytes() }
 

@@ -70,12 +70,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Aggregate-budget errors now report charged `attempted` values: retained payload
-plus one overhead per live assembly, with a new first frame also charged one
-overhead for the entry it would create. A budget must exceed 64 bytes to admit
-any multi-frame assembly, and a frame that exactly filled a budget in an
-earlier release may now exceed it. `total_buffered_bytes` still reports exact
-payload bytes; use `total_charged_bytes` when comparing against a configured
-budget.
+plus one overhead per live buffered assembly, with a new first frame also
+charged one overhead for the entry it would create. A 64-byte budget admits an
+empty multi-frame first frame; metadata and body bytes require a larger budget.
+A frame that exactly filled a budget in an earlier release may now exceed it.
+`total_buffered_bytes` still reports exact payload bytes; use
+`total_charged_bytes` when comparing against a configured budget.
 
 A first frame beyond the cap fails with the new
 `MessageAssemblyError::TooManyConcurrentAssemblies`, which carries the key, the

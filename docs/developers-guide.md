@@ -1545,7 +1545,9 @@ rather than rescanning, and an idle purge inspects one index entry rather than
 every assembly. `MessageAssemblyState` exposes two totals:
 `total_buffered_bytes` is the exact payload and metadata retained, while
 `total_charged_bytes` adds `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64) per
-live assembly. Admission and memory-pressure checks use the charged total so an
+live buffered assembly; streaming partials are excluded from that charge. The
+concurrent-assembly cap, by contrast, counts buffered and streaming assemblies
+together. Admission and memory-pressure checks use the charged total so an
 empty assembly is not free; the public payload total keeps its previous meaning.
 
 The concurrent-assembly cap is checked after the duplicate-key, declared-total,

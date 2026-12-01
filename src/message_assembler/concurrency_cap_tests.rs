@@ -50,6 +50,17 @@ fn submit_header(
     state.accept_first_frame(input)
 }
 
+/// Submit a streaming first frame built from `header` and `body`.
+fn submit_streaming_header(
+    state: &mut MessageAssemblyState,
+    header: &crate::message_assembler::FirstFrameHeader,
+    body: &[u8],
+) -> Result<(), MessageAssemblyError> {
+    let input = FirstFrameInput::new(header, EnvelopeRouting::default(), vec![], body)
+        .expect("valid streaming first-frame input");
+    state.accept_streaming_first_frame(input).map(|_| ())
+}
+
 #[rstest]
 fn cap_admits_limit_then_rejects_the_next_key() {
     let mut state = capped_state(2);
@@ -179,18 +190,10 @@ fn cap_does_not_mask_buffered_size_or_declaration_errors() {
 fn cap_does_not_mask_streaming_size_or_declaration_errors() {
     let mut size_limited = capped_state_with_max(4);
     let full_header = first_header(1, 0, false);
-    let full_input = FirstFrameInput::new(&full_header, EnvelopeRouting::default(), vec![], b"")
-        .expect("valid streaming first frame");
-    size_limited
-        .accept_streaming_first_frame(full_input)
-        .expect("cap is full");
+    submit_streaming_header(&mut size_limited, &full_header, b"").expect("cap is full");
 
     let oversized = first_header(2, 5, false);
-    let oversized_input =
-        FirstFrameInput::new(&oversized, EnvelopeRouting::default(), vec![], &[0_u8; 5])
-            .expect("valid streaming first frame");
-    let size_err = size_limited
-        .accept_streaming_first_frame(oversized_input)
+    let size_err = submit_streaming_header(&mut size_limited, &oversized, &[0_u8; 5])
         .expect_err("size limit rejects before the cap");
     assert!(
         matches!(size_err, MessageAssemblyError::MessageTooLarge { .. }),
@@ -199,23 +202,10 @@ fn cap_does_not_mask_streaming_size_or_declaration_errors() {
 
     let mut state = capped_state(1);
     let decl_full_header = first_header(1, 0, false);
-    let decl_full_input =
-        FirstFrameInput::new(&decl_full_header, EnvelopeRouting::default(), vec![], b"")
-            .expect("valid streaming first frame");
-    state
-        .accept_streaming_first_frame(decl_full_input)
-        .expect("cap is full");
+    submit_streaming_header(&mut state, &decl_full_header, b"").expect("cap is full");
 
     let under_declared = crate::message_assembler::test_helpers::first_header_with_total(2, 2, 1);
-    let decl_input = FirstFrameInput::new(
-        &under_declared,
-        EnvelopeRouting::default(),
-        vec![],
-        &[0_u8; 2],
-    )
-    .expect("valid streaming first frame");
-    let decl_err = state
-        .accept_streaming_first_frame(decl_input)
+    let decl_err = submit_streaming_header(&mut state, &under_declared, &[0_u8; 2])
         .expect_err("declaration check rejects before the cap");
     assert!(
         matches!(
@@ -233,10 +223,7 @@ fn cap_does_not_mask_streaming_size_or_declaration_errors() {
 fn cap_counts_buffered_and_streaming_assemblies_together() {
     let mut state = capped_state(1);
     let header = first_header(1, 0, false);
-    let input = FirstFrameInput::new(&header, EnvelopeRouting::default(), vec![], b"")
-        .expect("valid streaming first frame");
-    state
-        .accept_streaming_first_frame(input)
+    submit_streaming_header(&mut state, &header, b"")
         .expect("streaming first frame uses the only slot");
 
     let err = submit_first(&mut state, 2, b"", false).expect_err("buffered entry shares the cap");
@@ -251,10 +238,7 @@ fn cap_counts_buffered_and_streaming_assemblies_together() {
     );
 
     let header3 = first_header(3, 0, false);
-    let input3 = FirstFrameInput::new(&header3, EnvelopeRouting::default(), vec![], b"")
-        .expect("valid streaming first frame");
-    let streaming_err = state
-        .accept_streaming_first_frame(input3)
+    let streaming_err = submit_streaming_header(&mut state, &header3, b"")
         .expect_err("a second streaming partial shares the same cap");
     assert!(
         matches!(
