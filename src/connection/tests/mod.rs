@@ -1,10 +1,14 @@
 //! Unit tests for connection actor scheduling and response installation.
 
+mod availability;
+
 mod completion;
 
 mod grace;
 
 mod grace_warning;
+
+pub(super) mod installed_output;
 
 mod push_ordering;
 

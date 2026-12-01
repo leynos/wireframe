@@ -92,3 +92,106 @@ where
         }
     }
 }
+
+#[cfg(all(test, not(loom)))]
+mod tests {
+    //! Availability as `compute_availability` computes it, in both states.
+    //!
+    //! This sits beside the private method rather than under
+    //! `connection::tests`, because the method is private to this module and
+    //! its visibility is deliberately unchanged. The gate cases in
+    //! `connection::tests::availability` prove the shutdown rule; these prove
+    //! that the loop's own computation reports the queue lanes and the output
+    //! source from the actor it was given, rather than a constant.
+
+    use rstest::rstest;
+    use tokio_util::sync::CancellationToken;
+
+    use super::super::{
+        ConnectionActor,
+        output::{AvailableOutput, EventAvailability},
+        state::ActorState,
+        tests::installed_output::InstalledOutput,
+    };
+    use crate::{NoProtocolError, push::PushQueues};
+
+    /// Assert the queue flags the gate is expected to compute.
+    ///
+    /// Taking booleans rather than the actor keeps this helper infallible, so
+    /// every fallible setup call stays in a test body where the repository's
+    /// `expect_used` allowance applies.
+    fn assert_lanes(availability: EventAvailability, high: bool, low: bool) {
+        assert_eq!(
+            availability.high, high,
+            "the high-priority lane flag must match the actor's lane"
+        );
+        assert_eq!(
+            availability.low, low,
+            "the low-priority lane flag must match the actor's lane"
+        );
+    }
+
+    /// An installed source is pollable while active and suppressed on shutdown.
+    #[rstest]
+    #[case::response(InstalledOutput::Response)]
+    #[case::multi_packet(InstalledOutput::MultiPacket)]
+    #[test]
+    fn compute_availability_reports_and_suppresses_the_installed_output(
+        #[case] installed: InstalledOutput,
+    ) {
+        let (queues, handle) = PushQueues::<u8>::builder()
+            .high_capacity(1)
+            .low_capacity(1)
+            .unlimited()
+            .build()
+            .expect("push queues should build");
+        let mut actor: ConnectionActor<u8, NoProtocolError> =
+            ConnectionActor::new(queues, handle, None, CancellationToken::new());
+        let mut keep_alive = Vec::new();
+        installed
+            .install_pending(&mut actor, &mut keep_alive)
+            .expect("output should install");
+        let mut state = installed.actor_state();
+
+        let active = actor.compute_availability(&state);
+        assert_lanes(active, true, true);
+        assert!(
+            active.output == installed.available(),
+            "the installed {installed:?} output must be pollable while active"
+        );
+
+        state.start_shutdown();
+        let shutting_down = actor.compute_availability(&state);
+        assert_lanes(shutting_down, true, true);
+        assert!(
+            matches!(shutting_down.output, AvailableOutput::None),
+            "shutdown must suppress the installed {installed:?} output"
+        );
+        assert!(
+            installed.is_retained(&actor),
+            "shutdown must retain the installed {installed:?} output for cleanup"
+        );
+    }
+
+    /// A closed lane is reported unpollable, so the flags are not a constant.
+    #[test]
+    fn compute_availability_reports_a_closed_lane() {
+        let (queues, handle) = PushQueues::<u8>::builder()
+            .high_capacity(1)
+            .low_capacity(1)
+            .unlimited()
+            .build()
+            .expect("push queues should build");
+        let mut actor: ConnectionActor<u8, NoProtocolError> =
+            ConnectionActor::new(queues, handle, None, CancellationToken::new());
+        actor.low_rx = None;
+        let state = ActorState::new(false, false);
+
+        let availability = actor.compute_availability(&state);
+        assert_lanes(availability, true, false);
+        assert!(
+            matches!(availability.output, AvailableOutput::None),
+            "no output source is installed"
+        );
+    }
+}
