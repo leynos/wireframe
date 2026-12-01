@@ -11,10 +11,13 @@ Run these tests with ``make test-workflow-contracts``.
 
 from __future__ import annotations
 
+import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import typing as typ
 from pathlib import Path
 
@@ -202,10 +205,10 @@ def test_the_smoke_fails_when_the_consumer_does_not_build(tmp_path: Path) -> Non
     assert "consumer smoke: wireframe" not in result.output
 
 
-def _dry_run(target: str) -> str:
-    """Return the commands ``target`` would run."""
+def _dry_run(target: str, *variables: str) -> str:
+    """Return the commands ``target`` would run with ``variables`` set."""
     return subprocess.run(
-        ["make", "--no-print-directory", "--dry-run", target],
+        ["make", "--no-print-directory", "--dry-run", target, *variables],
         cwd=REPOSITORY_ROOT,
         capture_output=True,
         text=True,
@@ -222,8 +225,71 @@ def test_the_tool_is_installed_from_the_lock_without_running_it() -> None:
 
 def test_the_upload_runs_only_what_was_installed() -> None:
     """``publish-crates`` cannot sync, while ``publish-check`` stays locked."""
-    upload = _dry_run("publish-crates")
+    upload = _dry_run("publish-crates", "EXPECTED_DIGESTS=/candidate/digests")
     assert "--project tools/lading --no-sync lading publish" in upload
     assert "--locked lading" not in upload
     rehearsal = _dry_run("publish-check")
     assert "--project tools/lading --locked lading publish" in rehearsal
+
+
+@pytest.mark.parametrize(
+    ("lading_status", "companion", "expected_error"),
+    [
+        pytest.param(0, "verified", "", id="verified"),
+        pytest.param(7, "verified", "digest mismatch", id="lading-refuses-digest"),
+        pytest.param(0, "mismatch", "rehearsal did not verify", id="report-refused"),
+    ],
+)
+def test_the_rehearsal_checks_exit_status_and_report(
+    tmp_path: Path, lading_status: int, companion: str, expected_error: str
+) -> None:
+    """A mismatch from lading or from its printed report fails CI."""
+    workflow = RELEASE.with_name("release-package.yml")
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["package"]["steps"]
+    (command,) = (step["run"] for step in steps if "make publish-check" in step.get("run", ""))
+
+    candidate = tmp_path / "release-candidate"
+    candidate.mkdir()
+    crates = ["wireframe", "wireframe_testing"]
+    record = {
+        "commit": "a" * 40,
+        "tag": "",
+        "crates": [
+            {"name": name, "version": "1.0.0", "sha256": byte * 64}
+            for name, byte in zip(crates, "ab", strict=True)
+        ],
+    }
+    (candidate / "candidate.json").write_text(json.dumps(record), encoding="utf-8")
+
+    calls = tmp_path / "calls"
+    _stand_in(tmp_path, "uv", calls, f'shift 4; exec {shlex.quote(sys.executable)} "$@"')
+    first = "- wireframe 1.0.0: verified (dry-run publish archive matches)"
+    second = f"- wireframe_testing 1.0.0: {companion} (dry-run publish archive matches)"
+    report = ("Archive checks against expected-digests:", first, second)
+    print_report = "printf '%s\\n' " + " ".join(shlex.quote(line) for line in report)
+    _stand_in(
+        tmp_path,
+        "make",
+        calls,
+        f"{print_report}\nprintf '%s\\n' 'digest mismatch' >&2\nexit {lading_status}"
+        if lading_status
+        else print_report,
+    )
+
+    completed = subprocess.run(
+        ["bash", "-c", command],
+        cwd=REPOSITORY_ROOT,
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "RUNNER_TEMP": str(tmp_path),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    if expected_error:
+        assert completed.returncode != 0
+        assert expected_error in completed.stderr
+    else:
+        assert completed.returncode == 0, completed.stderr

@@ -90,7 +90,21 @@ jobs:
           # CI runs the suite on this change. A workstation is where the
           # pre-flight earns its time.
           LADING_SKIP_PREFLIGHT: "true"
-        run: make publish-check
+        # lading checks the archives it packages against the candidate.
+        # During a fresh release rehearsal, `wireframe_testing` can be
+        # unverified while its workspace dependency is unpublished.
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.14 \
+            scripts/release/release_workspace_cli.py digests \
+            --candidate "$RUNNER_TEMP/release-candidate/candidate.json" \
+            --output "$RUNNER_TEMP/expected-digests"
+          make publish-check EXPECTED_DIGESTS="$RUNNER_TEMP/expected-digests" \
+            | tee "$RUNNER_TEMP/lading-rehearsal.txt"
+          uv run --no-project --python 3.14 \
+            scripts/release/release_workspace_cli.py check-rehearsal \
+            --candidate "$RUNNER_TEMP/release-candidate/candidate.json" \
+            --report "$RUNNER_TEMP/lading-rehearsal.txt"
       - name: Retain the candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

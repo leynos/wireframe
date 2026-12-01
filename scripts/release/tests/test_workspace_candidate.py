@@ -18,6 +18,7 @@ from workspace_candidate import (
     Expectation,
     archive_commit,
     check_candidate,
+    expected_digests,
     publish_order,
     read_candidate,
     record_candidate,
@@ -282,3 +283,13 @@ def test_a_manifest_without_a_package_version_is_refused(
 
     with pytest.raises(CandidateError, match=r"Cargo\.toml"):
         workspace_version(tmp_path)
+
+
+def test_the_expected_digests_list_every_crate_in_sha256sum_format() -> None:
+    """One ``<digest>  <archive>`` line per crate, in the recorded order."""
+    crates = tuple(
+        CrateArchive(name, VERSION, hashlib.sha256(name.encode()).hexdigest())
+        for name in CRATES
+    )
+    lines = expected_digests(Candidate(COMMIT, "", crates)).splitlines()
+    assert lines == [f"{crate.sha256}  {crate.filename}" for crate in crates]

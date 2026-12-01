@@ -4,6 +4,8 @@
 - ``check`` requires archives to match a record, before anything is published.
 - ``survey`` asks crates.io about every crate and says whether to publish.
 - ``verify`` downloads the published archives and compares their digests.
+- ``digests`` writes the candidate's digests for lading.
+- ``check-rehearsal`` requires an acceptable lading outcome for each crate.
 
 No command takes a credential: lading publishes, in a step of its own.
 Behavioural coverage lives in
@@ -22,6 +24,7 @@ import time
 import crates_io_registry_http
 import crates_io_transport_cli
 import crates_io_transport_http
+import rehearsal_report
 import release_crates_io_adapter
 import release_reconcile_crates
 import release_registry_response
@@ -225,7 +228,7 @@ def _observe_download(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the parser for the four commands."""
+    """Build the parser for the workspace release commands."""
     parser = argparse.ArgumentParser(prog="release_workspace_cli")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, summary in (
@@ -233,6 +236,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("check", "require archives to match a record"),
         ("survey", "decide whether crates.io permits the release"),
         ("verify", "compare the published archives with a record"),
+        ("digests", "write a record's digests for lading's --expect-digests"),
+        ("check-rehearsal", "check lading's archive summary against the candidate"),
     ):
         command = commands.add_parser(name, help=summary)
         command.add_argument("--candidate", required=True, type=pathlib.Path)
@@ -248,6 +253,10 @@ def build_parser() -> argparse.ArgumentParser:
             )
         if name == "survey":
             command.add_argument("--github-output", required=True, type=pathlib.Path)
+        if name == "digests":
+            command.add_argument("--output", required=True, type=pathlib.Path)
+        if name == "check-rehearsal":
+            command.add_argument("--report", required=True, type=pathlib.Path)
     return parser
 
 
@@ -271,6 +280,12 @@ def _run(arguments: argparse.Namespace, registry: Registry) -> None:
             arguments.package_directory,
             Expectation(arguments.commit, arguments.tag),
         )
+    elif arguments.command == "digests":
+        text = workspace_candidate.expected_digests(candidate)
+        arguments.output.write_text(text, encoding="utf-8")
+    elif arguments.command == "check-rehearsal":
+        report = arguments.report.read_text(encoding="utf-8")
+        rehearsal_report.check_rehearsal_report(candidate, report)
     elif arguments.command == "survey":
         _run_survey(candidate, registry, arguments.github_output)
     else:
@@ -321,6 +336,7 @@ def main(argv: list[str] | None = None, *, registry: Registry | None = None) -> 
     except (
         CandidateError,
         SurveyError,
+        UnicodeError,
         verify_crates_io_bytes.VerificationError,
         OSError,
     ) as error:

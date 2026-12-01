@@ -51,8 +51,8 @@ _Table 1: Comparison of publication routes._
 
 ## Decision outcome
 
-Publish with lading, and close the gap that repackaging leaves by proving the
-bytes on both sides of the upload.
+Publish with lading and check the candidate's digests before and after Cargo
+uploads each crate.
 
 1. `release-package.yml` packages both crates, records each archive's digest
    and commit, surveys crates.io, and rehearses the publication. It is reusable
@@ -63,11 +63,11 @@ bytes on both sides of the upload.
 3. `require-main` requires a commit on `main`. Every later job needs it, so a
    run in which every crate is already published still cannot verify or
    announce a commit that is not on `main`.
-4. `publish-crates-io` packages the crates again, and requires the recorded
-   digests. Only then does it exchange its identity for a token, and only the
-   step that runs lading receives it. The job is declared in `release.yml`
-   itself and names the `crates-io` environment, because crates.io identifies a
-   publisher by both.
+4. `publish-crates-io` packages the crates again and requires the recorded
+   digests. It writes those digests for `lading publish --expect-digests`
+   before exchanging its identity for a token. Only the lading step receives
+   the token. crates.io identifies a publisher by workflow and environment, so
+   the job is declared in `release.yml` and names `crates-io`.
 5. `verify-crates-io` downloads what crates.io serves, requires the recorded
    digests, and builds a consumer on the minimum Rust version. It holds no
    credential.
@@ -94,9 +94,11 @@ _Table 2: What the release process adapts from each project._
   dependencies are fixed by `Cargo.lock` and `tools/lading/uv.lock`, the token
   is short-lived, and crates.io limits it to the crates that trust this
   workflow. Netsuke's uploader avoids this exposure.
-- lading skips a version that crates.io reports as already published, without
-  comparing it. The survey compares it first, and verification compares it
-  afterwards.
+- lading checks each staged archive before invoking Cargo's publish command.
+  Cargo packages again for upload. lading checks the resulting file after Cargo
+  returns, so a difference in that second package is detected after upload. On
+  a resumed release, lading checks an existing version against the candidate
+  before skipping it.
 - The environment and the trusted publishers are account settings that this
   repository cannot hold. GitHub creates a missing environment without any
   protection, so it must be configured before the first tag.

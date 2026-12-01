@@ -90,6 +90,14 @@ jobs:
             --package-directory target/package \
             --commit "$GITHUB_SHA" \
             --tag "$GITHUB_REF_NAME"
+      # lading compares each staged archive against this list before invoking
+      # Cargo's upload, then checks the archive produced by Cargo during upload.
+      - name: Write the expected digests
+        run: >-
+          uv run --no-project --python 3.14
+          scripts/release/release_workspace_cli.py digests
+          --candidate "$RUNNER_TEMP/release-candidate/candidate.json"
+          --output "$RUNNER_TEMP/expected-digests"
       # Installed before the token exists, so the publishing step downloads
       # nothing that could read it.
       - name: Install the release tool
@@ -100,7 +108,7 @@ jobs:
       - name: Publish the workspace with lading
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: make publish-crates
+        run: make publish-crates EXPECTED_DIGESTS="$RUNNER_TEMP/expected-digests"
 
   verify-crates-io:
     # Runs when publication succeeded, or when every crate was already there, so

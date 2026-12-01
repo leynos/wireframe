@@ -166,6 +166,7 @@ def test_the_credential_exists_only_around_the_upload() -> None:
         _position(job, fragment)
         for fragment in (
             "release_workspace_cli.py check",
+            "release_workspace_cli.py digests",
             "make install-lading",
             "crates-io-auth-action",
             "make publish-crates",
@@ -258,17 +259,58 @@ def test_a_tag_is_compared_with_every_published_manifest() -> None:
     assert names == set(order)
 
 
-def test_the_upload_runs_the_installed_tool_live() -> None:
-    """The target publishes from a clean tree, and installs nothing."""
-    command = subprocess.run(
-        ["make", "--no-print-directory", "--dry-run", "publish-crates"],
+def _make_dry_run(*arguments: str) -> subprocess.CompletedProcess[str]:
+    """Return what ``make --dry-run`` would do, without checking its status."""
+    return subprocess.run(
+        ["make", "--no-print-directory", "--dry-run", *arguments],
         cwd=REPOSITORY_ROOT,
         capture_output=True,
         text=True,
-        check=True,
-    ).stdout
-    for argument in ("--no-sync", "--live", "--forbid-dirty", "--skip-preflight"):
-        assert argument in command
+        check=False,
+    )
+
+
+def test_the_upload_runs_the_installed_tool_live() -> None:
+    """The target publishes from a clean tree, installs nothing, and checks bytes."""
+    result = _make_dry_run("publish-crates", "EXPECTED_DIGESTS=/candidate/digests")
+    assert result.returncode == 0, result.stderr
+    for argument in (
+        "--no-sync",
+        "--live",
+        "--forbid-dirty",
+        "--skip-preflight",
+        '--expect-digests "/candidate/digests"',
+    ):
+        assert argument in result.stdout
+
+
+def test_an_upload_without_the_candidate_digests_is_refused() -> None:
+    """``publish-crates`` stops before lading starts when no digests are given."""
+    result = _make_dry_run("publish-crates")
+    assert result.returncode != 0
+    assert "EXPECTED_DIGESTS" in result.stderr
+    assert "lading" not in result.stdout
+
+
+def test_lading_checks_the_bytes_the_candidate_fixed() -> None:
+    """Both lading runs receive digests written from the checked record.
+
+    The publishing job writes them after its check and before the token
+    exists, and the upload reads that same file. The rehearsal writes them
+    from the record it has just made.
+    """
+    digests = '--output "$RUNNER_TEMP/expected-digests"'
+    passed = 'EXPECTED_DIGESTS="$RUNNER_TEMP/expected-digests"'
+    publisher = _job(RELEASE, "publish-crates-io")
+    writer = publisher["steps"][_position(publisher, "release_workspace_cli.py digests")]
+    assert '--candidate "$RUNNER_TEMP/release-candidate/candidate.json"' in writer["run"]
+    assert digests in writer["run"]
+    upload = publisher["steps"][_position(publisher, "make publish-crates")]
+    assert upload["run"] == f"make publish-crates {passed}"
+    rehearsal = _job(PACKAGE, "package")
+    command = rehearsal["steps"][_position(rehearsal, "make publish-check")]["run"]
+    assert command.index("release_workspace_cli.py digests") < command.index(passed)
+    assert digests in command
 
 
 class _Gh(typ.NamedTuple):

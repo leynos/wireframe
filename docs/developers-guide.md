@@ -1900,10 +1900,11 @@ deliberately tightens, is described under
 ### Release tooling
 
 The release targets need [uv](https://docs.astral.sh/uv/), which supplies
-Python 3.14 for lading. `tools/lading/pyproject.toml` pins lading to exactly
-`0.4.0b1`, and `tools/lading/uv.lock` hashes it and everything it imports, so
-`make publish-check` runs the same bytes on every machine. The Makefile runs
-lading with `--locked`, which refuses a lock that no longer matches the pin.
+Python 3.14 for lading. `tools/lading/pyproject.toml` pins the lading commit
+that provides `publish --expect-digests` until the next beta ships.
+`tools/lading/uv.lock` records that commit and hashes its registry
+dependencies. The Makefile runs lading with `--locked`, which refuses a lock
+that no longer matches the pin.
 
 `package-crates`, `publish-check` and `publish-crates` all set `RUSTFLAGS` to
 `RELEASE_RUSTFLAGS`, a blank but non-empty value by default. It displaces the
@@ -1918,10 +1919,10 @@ Two further targets exist for `release.yml` alone:
   before exchanging its identity for a token, so nothing is downloaded while
   the token exists. A developer has no reason to run it: `make publish-check`
   installs the tool itself.
-- `make publish-crates` runs that installed tool as
-  `lading publish --live --forbid-dirty --skip-preflight`. `release.yml` calls
-  it as the publishing job's last step, after the token exchange. Never run it
-  by hand: it uploads to crates.io, and an upload cannot be undone.
+- `make publish-crates` runs the installed lading in live mode, rejects dirty
+  worktrees, skips lading's pre-flight, and requires `EXPECTED_DIGESTS` for
+  `--expect-digests`. `release.yml` calls it after the token exchange. The
+  target uploads to crates.io and is reserved for the release workflow.
 
 The two targets reach lading differently. `LADING`, which `publish-check` uses,
 is `uv run --locked`, so it installs the locked tool when it is missing.
@@ -2158,7 +2159,9 @@ release. It validates that:
 - `make package-crates` packages the crates in the publish order with
   `--locked`, and `make publish-check` runs the locked tool without `--live`;
 - both targets set a blank, non-empty `RUSTFLAGS`;
-- the lading pin is exact and every locked package is hashed; and
+- the lading Git dependency is pinned to a full commit and every registry
+  dependency is hash-locked;
+- staging retains `.git` for Cargo's file selection and commit provenance; and
 - patches are stripped per crate, the pre-flight runs the unit tests only, and
   no key in `[preflight]` configures a skip for every run.
 
@@ -2412,12 +2415,14 @@ The workflows call four of Wireframe's own tools in `scripts/release`:
 - `github-release.sh` creates the GitHub release from the retained archives,
   in the `github-release` job.
 
-| Subcommand | Job                                   | Step                                              |
-| ---------- | ------------------------------------- | ------------------------------------------------- |
-| `record`   | `package`, in `release-package.yml`   | Describe the packaged archives and retain them    |
-| `survey`   | `package`, in `release-package.yml`   | Decide whether to publish, from crates.io's state |
-| `check`    | `publish-crates-io`, in `release.yml` | Require a rebuilt candidate to match the record   |
-| `verify`   | `verify-crates-io`, in `release.yml`  | Compare the published archives with the record    |
+| Subcommand        | Job                                   | Step                                              |
+| ----------------- | ------------------------------------- | ------------------------------------------------- |
+| `record`          | `package`, in `release-package.yml`   | Describe the packaged archives and retain them    |
+| `survey`          | `package`, in `release-package.yml`   | Decide whether to publish, from crates.io's state |
+| `check`           | `publish-crates-io`, in `release.yml` | Require a rebuilt candidate to match the record   |
+| `digests`         | `package` and `publish-crates-io`     | Write candidate digests for lading                |
+| `check-rehearsal` | `package`, in `release-package.yml`   | Check the rehearsal's per-crate outcomes          |
+| `verify`          | `verify-crates-io`, in `release.yml`  | Compare the published archives with the record    |
 
 *Table 1: `release_workspace_cli.py` subcommands and the jobs that run them.*
 

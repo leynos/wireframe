@@ -1,5 +1,6 @@
 """Specify the workspace release commands against a scripted registry."""
 
+import hashlib
 import itertools
 import json
 import time
@@ -337,3 +338,26 @@ def test_the_survey_command_reports_an_unreadable_crate(
     assert f"{CRATES[1]}: unreadable registry answer" in capsys.readouterr().err, (
         "the command boundary must report the observation's reason"
     )
+
+
+def test_the_digests_command_lists_the_recorded_archives(release: Release) -> None:
+    """lading receives each retained archive's real digest, in publish order."""
+    release.record(TAG)
+    output = release.root / "expected-digests"
+    arguments = ["digests", "--candidate", str(release.candidate)]
+    assert main([*arguments, "--output", str(output)]) == EXIT_OK
+    expected = [
+        f"{hashlib.sha256((release.packages / name).read_bytes()).hexdigest()}  {name}"
+        for name in (f"{crate}-{VERSION}.crate" for crate in CRATES)
+    ]
+    assert output.read_text(encoding="utf-8").splitlines() == expected
+
+
+def test_the_digests_command_refuses_a_malformed_record(release: Release) -> None:
+    """Nothing is written when the record cannot be read."""
+    release.candidate.parent.mkdir(parents=True)
+    release.candidate.write_text("{}", encoding="utf-8")
+    output = release.root / "expected-digests"
+    arguments = ["digests", "--candidate", str(release.candidate)]
+    assert main([*arguments, "--output", str(output)]) == EXIT_REFUSED
+    assert not output.exists()

@@ -94,6 +94,9 @@ PUBLISHED_CRATES ?= wireframe wireframe_testing
 # name a linker that a release runner does not install. Archive bytes do not
 # depend on it.
 RELEASE_RUSTFLAGS ?= $(empty) $(empty)
+# A `sha256sum`-format list of the archives a release may upload, written by
+# `release_workspace_cli.py digests` for lading's staged archive checks.
+EXPECTED_DIGESTS ?=
 
 # The CV-005 CodeScene contracts live in shared-actions and run from a full
 # commit, so a fix is a pin bump. `.github/cv005.toml` holds this repository's
@@ -185,9 +188,11 @@ install-lading: ## Install the locked release tool without running it
 
 # For `release.yml`, which has already tested the commit and obtained a
 # short-lived token. `--no-sync` keeps the step from downloading anything while
-# the token is in its environment.
+# the token is in its environment, and an upload without the candidate's
+# digests is refused before lading starts.
 publish-crates: ## Publish the workspace to crates.io (release workflow only)
-	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING_INSTALLED) publish --workspace-root . --live --forbid-dirty --skip-preflight
+	$(if $(strip $(EXPECTED_DIGESTS)),,$(error publish-crates needs EXPECTED_DIGESTS, the candidate's archive digests))
+	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING_INSTALLED) publish --workspace-root . --live --forbid-dirty --skip-preflight --expect-digests "$(EXPECTED_DIGESTS)"
 
 # Python 3.14 matches the release workflow. Doctests run too, so each module's
 # examples stay true.
@@ -199,7 +204,7 @@ test-release-scripts: ## Test the scripts that authorize and verify a release
 # Resolves the sibling crate from crates.io, as a release does, so it needs a
 # workspace version that is not published yet. See docs/releasing-crates.md.
 publish-check: ## Rehearse the release with lading, without uploading anything
-	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING) publish --workspace-root .
+	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING) publish --workspace-root .$(if $(strip $(EXPECTED_DIGESTS)), --expect-digests "$(EXPECTED_DIGESTS)")
 
 test-pool-no-metrics: ## Check the pool builds without metrics
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) check --lib --no-default-features --features pool,serializer-bincode $(BUILD_JOBS)

@@ -15,11 +15,16 @@ publishable crates and their dependencies.
 ## Tooling
 
 [lading](https://github.com/leynos/lading) packages and publishes the
-workspace. It is pinned to v0.4.0-beta1 by `tools/lading/pyproject.toml`, and
-`tools/lading/uv.lock` hashes it together with everything it imports, so every
-run uses the same bytes. To move the pin, edit `pyproject.toml`, run
-`uv lock --project tools/lading`, and commit both files. lading needs
-[uv](https://docs.astral.sh/uv/), which supplies Python 3.14.
+workspace. Until the next lading beta, `tools/lading/pyproject.toml` pins the
+lading commit that provides `publish --expect-digests`. The lockfile records
+that commit and the hashes of its registry dependencies. To move the pin, edit
+`pyproject.toml`, run `uv lock --project tools/lading`, and commit both files.
+lading needs [uv](https://docs.astral.sh/uv/), which supplies Python 3.14.
+
+`lading.toml` sets `publish.stage_exclude = []` to retain `.git` while staging.
+Cargo uses Git to select package files and record the source commit, so the
+standalone package and lading's staged package use the same inputs. A local
+digest rehearsal needs a standalone clone with a `.git` directory.
 
 ## Preparing a release
 
@@ -66,7 +71,11 @@ The `Release` workflow then runs these jobs:
 2. `require-main` checks that the tagged commit is on `main`. Every later job
    needs it.
 3. `publish-crates-io` waits for the `crates-io` environment's approval,
-   reproduces the recorded archives, and publishes them with lading.
+   reproduces the recorded archives, and gives their digests to lading. Before
+   Cargo can publish each crate, lading checks the archive built in its staging
+   tree. lading also checks the archive that Cargo produced during the upload.
+   A difference found at that point fails the run after Cargo has already
+   uploaded it.
 4. `verify-crates-io` compares what crates.io serves with the record, and
    builds a consumer from crates.io.
 5. `github-release` creates the GitHub release, and attaches both archives and
@@ -126,5 +135,8 @@ the same commit.
 Continuous integration runs both targets. `release-dry-run.yml` calls
 `release-package.yml` for every pull request. It runs `make package-crates` on
 a fresh checkout and fails unless both archives are recorded for that commit.
-It runs `make publish-check` only when the workspace version is unpublished, so
-the rehearsal is skipped until the version bump.
+It runs `make publish-check` only when the registry survey finds a release to
+rehearse. The rehearsal uses the candidate's digests, then requires a reported
+outcome for both crates. On a fresh release, `wireframe` must verify and
+`wireframe_testing` may be reported as unverified while its dependency is still
+unpublished.

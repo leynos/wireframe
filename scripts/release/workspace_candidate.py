@@ -327,6 +327,21 @@ def write_candidate(candidate: Candidate, path: pathlib.Path) -> None:
     path.write_text(record + "\n", encoding="utf-8")
 
 
+def expected_digests(candidate: Candidate) -> str:
+    """Render the record in ``sha256sum`` format, for ``--expect-digests``.
+
+    lading compares its staged archives with these digests before running
+    Cargo's publish command.
+
+    Examples
+    --------
+    >>> crate = CrateArchive("wireframe", "1.0.0", "ab" * 32)
+    >>> print(expected_digests(Candidate("c" * 40, "", (crate,))), end="")
+    abababababababababababababababababababababababababababababababab  wireframe-1.0.0.crate
+    """
+    return "".join(f"{crate.sha256}  {crate.filename}\n" for crate in candidate.crates)
+
+
 def read_candidate(path: pathlib.Path) -> Candidate:
     """Read a record written by :func:`write_candidate`.
 
