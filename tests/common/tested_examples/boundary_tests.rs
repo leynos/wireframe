@@ -21,74 +21,109 @@ enum BoundaryCase {
     HashTagContinuation,
     /// A non-empty bullet may interrupt a paragraph.
     BulletInterruptsParagraph,
+    /// An autolink is paragraph text, not an HTML block that ends the item.
+    AutolinkContinuation,
     /// A marker whose padding widens the content column.
     PaddedColumn,
 }
 
+const DEDENTED_CLOSE: &str = concat!(
+    "- item\n",
+    "\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```rust\n",
+    "  fn body() {}\n",
+    "```\n",
+);
+
+const NESTED_ITEM: &str = concat!(
+    "- outer\n",
+    "\n",
+    "  - inner\n",
+    "\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```rust\n",
+    "  fn body() {}\n",
+    "outside\n",
+);
+
+const NESTED_ITEM_NO_BLANK: &str = concat!(
+    "- outer\n",
+    "  - inner\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```rust\n",
+    "  fn body() {}\n",
+    "outside\n",
+);
+
+const HASH_TAG_CONTINUATION: &str = concat!(
+    "- item\n",
+    "#tag\n",
+    "\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```text\n",
+    "body\n",
+    "```\n",
+);
+
+const BULLET_INTERRUPTS_PARAGRAPH: &str = concat!(
+    "Intro\n",
+    "- first\n",
+    "\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```text\n",
+    "  text\n",
+    "outside\n",
+    "\n",
+    "1. An example:\n",
+    "\n",
+    "    ```rust\n",
+    "    fn main() { let x: u8 = \"wrong\"; }\n",
+    "    ```\n",
+    "\n",
+    "```rust\n",
+    "fn main() { let y: u8 = \"wrong\"; }\n",
+    "```\n",
+);
+
+const AUTOLINK_CONTINUATION: &str = concat!(
+    "- first\n",
+    "<https://example.com>\n",
+    "\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```text\n",
+    "  text\n",
+    "outside\n",
+    "\n",
+    "1. An example:\n",
+    "\n",
+    "    ```rust\n",
+    "    fn main() { let x: u8 = \"wrong\"; }\n",
+    "    ```\n",
+    "\n",
+    "```rust\n",
+    "fn main() { let y: u8 = \"wrong\"; }\n",
+    "```\n",
+);
+
+const PADDED_COLUMN: &str = concat!(
+    "-  item\n",
+    "\n",
+    "   <!-- tested-example: guide-001 -->\n",
+    "   ```rust\n",
+    "  fn body() {}\n",
+);
+
 /// Return the fixture source for a boundary case.
 fn boundary_source(case: BoundaryCase) -> &'static str {
     match case {
-        BoundaryCase::DedentedClose => concat!(
-            "- item\n",
-            "\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```rust\n",
-            "  fn body() {}\n",
-            "```\n",
-        ),
-        BoundaryCase::NestedItem => concat!(
-            "- outer\n",
-            "\n",
-            "  - inner\n",
-            "\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```rust\n",
-            "  fn body() {}\n",
-            "outside\n",
-        ),
-        BoundaryCase::NestedItemNoBlank => concat!(
-            "- outer\n",
-            "  - inner\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```rust\n",
-            "  fn body() {}\n",
-            "outside\n",
-        ),
-        BoundaryCase::HashTagContinuation => concat!(
-            "- item\n",
-            "#tag\n",
-            "\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```text\n",
-            "body\n",
-            "```\n",
-        ),
-        BoundaryCase::BulletInterruptsParagraph => concat!(
-            "Intro\n",
-            "- first\n",
-            "\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```text\n",
-            "  text\n",
-            "outside\n",
-            "\n",
-            "1. An example:\n",
-            "\n",
-            "    ```rust\n",
-            "    fn main() { let x: u8 = \"wrong\"; }\n",
-            "    ```\n",
-            "\n",
-            "```rust\n",
-            "fn main() { let y: u8 = \"wrong\"; }\n",
-            "```\n",
-        ),
-        BoundaryCase::PaddedColumn => concat!(
-            "-  item\n",
-            "\n",
-            "   <!-- tested-example: guide-001 -->\n",
-            "   ```rust\n",
-            "  fn body() {}\n",
-        ),
+        BoundaryCase::DedentedClose => DEDENTED_CLOSE,
+        BoundaryCase::NestedItem => NESTED_ITEM,
+        BoundaryCase::NestedItemNoBlank => NESTED_ITEM_NO_BLANK,
+        BoundaryCase::HashTagContinuation => HASH_TAG_CONTINUATION,
+        BoundaryCase::BulletInterruptsParagraph => BULLET_INTERRUPTS_PARAGRAPH,
+        BoundaryCase::AutolinkContinuation => AUTOLINK_CONTINUATION,
+        BoundaryCase::PaddedColumn => PADDED_COLUMN,
     }
 }
 
@@ -102,6 +137,7 @@ fn boundary_source(case: BoundaryCase) -> &'static str {
 #[case::nested_item_no_blank(BoundaryCase::NestedItemNoBlank, 4)]
 #[case::hash_tag_continuation(BoundaryCase::HashTagContinuation, 5)]
 #[case::bullet_interrupts_paragraph(BoundaryCase::BulletInterruptsParagraph, 5)]
+#[case::autolink_continuation(BoundaryCase::AutolinkContinuation, 5)]
 #[case::padded_column(BoundaryCase::PaddedColumn, 4)]
 fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[case] line: usize) {
     let source = boundary_source(case);

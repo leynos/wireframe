@@ -27,9 +27,10 @@ struct ContainerPrefix<'a> {
 /// Reject an example hidden behind a list marker or an indentation run.
 ///
 /// A four-space indent is a list continuation only while an item is open, and
-/// the walk deliberately does not track that state, so the rule fails closed:
-/// any prefix that could be a container rejects example syntax unless the
-/// indentation is small enough for a top-level fence. An indented code block
+/// this prefix rule does not use the walk's item state to tell the two apart,
+/// so it fails closed: any prefix that could be a container rejects example
+/// syntax unless the indentation is small enough for a top-level fence. An
+/// indented code block
 /// whose first content looks like a fence or marker is therefore rejected too;
 /// the diagnostic names the line and tells the author how to recover.
 pub(crate) fn reject_list_container_example(
@@ -267,8 +268,8 @@ pub(crate) fn enclosing_column(items: &[ListItem], line: SourceLine<'_>) -> Opti
 
 /// Return whether `line` opens a list that can interrupt an open paragraph.
 ///
-/// CommonMark lets only a non-empty ordered list starting at 1 interrupt a
-/// paragraph; a bullet list needs a blank line first.
+/// CommonMark lets a non-empty bullet list, or a non-empty ordered list
+/// starting at 1, interrupt a paragraph; an empty item never does.
 pub(crate) fn interrupts_paragraph(line: SourceLine<'_>) -> bool {
     if is_thematic_break(line.text()) {
         return false;
@@ -296,16 +297,17 @@ pub(crate) fn interrupts_paragraph(line: SourceLine<'_>) -> bool {
 
 /// Return whether `line` starts a block that ends a lazy paragraph continuation.
 ///
-/// CommonMark keeps an unindented text line in an open item as a lazy
-/// continuation of its paragraph, but a heading, fence, quote or break starts a
-/// new block and therefore ends the item.
+/// CommonMark keeps an unindented line in an open item as a lazy continuation
+/// of its paragraph, including inline HTML and autolinks, so only a heading,
+/// fence, quote or break ends the item. Raw HTML is deliberately excluded:
+/// treating it as a boundary would let an autolink drop the item and hide a
+/// later fence, while keeping the item errs toward rejecting a fence instead.
 pub(crate) fn starts_block(line: SourceLine<'_>) -> bool {
     let text = line.text().trim_start();
     is_atx_heading(text)
         || text.starts_with("```")
         || text.starts_with("~~~")
         || text.starts_with('>')
-        || text.starts_with('<')
         || is_thematic_break(text)
 }
 
