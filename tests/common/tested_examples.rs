@@ -185,7 +185,7 @@ pub fn parse_document(
 ) -> Result<ParsedDocument, String> {
     let mut parsed = ParsedDocument::default();
     let mut open: Option<OpenExample> = None;
-    let mut list_column: Option<usize> = None;
+    let mut list_columns: Vec<usize> = Vec::new();
 
     for index in 0..document.line_count() {
         if let Some(active) = open.take() {
@@ -202,11 +202,14 @@ pub fn parse_document(
         let Some(line) = document.line(index) else {
             continue;
         };
-        list_column = track_list_column(list_column, SourceLine::new(line));
+        track_list_columns(&mut list_columns, SourceLine::new(line));
         open = scan_top_level_line(document, index, known, &mut parsed)?;
         if let Some(active) = open.as_mut() {
             let fence_line = SourceLine::new(line);
-            active.list_column = list_column.filter(|column| !dedents_below(fence_line, *column));
+            active.list_column = list_columns
+                .last()
+                .copied()
+                .filter(|column| !dedents_below(fence_line, *column));
         }
     }
 
@@ -217,16 +220,26 @@ pub fn parse_document(
     Ok(parsed)
 }
 
-/// Carry the open list item's content column across a top-level line.
+/// Carry the open list items' content columns across a top-level line.
 ///
-/// A list marker starts or replaces the item; any later non-blank line that
-/// dedents below its content column ends it. A fence directly below the item
-/// therefore inherits the column and cannot outlive the item.
-fn track_list_column(current: Option<usize>, line: SourceLine<'_>) -> Option<usize> {
+/// A list marker pushes its item, replacing any open item indented at least as
+/// far; a later non-blank line that dedents below the innermost item pops that
+/// item and every item it contained. A fence directly below the innermost item
+/// therefore inherits its column and cannot outlive it.
+fn track_list_columns(columns: &mut Vec<usize>, line: SourceLine<'_>) {
     if let Some(column) = opening_list_column(line) {
-        return Some(column);
+        while columns.last().is_some_and(|open| *open >= column) {
+            columns.pop();
+        }
+        columns.push(column);
+        return;
     }
-    current.filter(|column| !dedents_below(line, *column))
+    while columns
+        .last()
+        .is_some_and(|open| dedents_below(line, *open))
+    {
+        columns.pop();
+    }
 }
 
 /// Build the diagnostic for an example whose fence never closed.

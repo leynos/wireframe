@@ -97,21 +97,18 @@ pub(super) fn advance_open_example(
     let Some(line) = document.line(index) else {
         return Ok(false);
     };
-    if is_closing_fence(SourceLine::new(line), active.fence) {
-        return Ok(true);
-    }
     let is_boundary = active
         .list_column
         .is_some_and(|column| dedents_below(SourceLine::new(line), column));
-    if !is_boundary {
-        return Ok(false);
+    if is_boundary {
+        return Err(format!(
+            "{}:{}: tested example `{}` has an unterminated fence",
+            document.path(),
+            active.start_line,
+            active.id
+        ));
     }
-    Err(format!(
-        "{}:{}: tested example `{}` has an unterminated fence",
-        document.path(),
-        active.start_line,
-        active.id
-    ))
+    Ok(is_closing_fence(SourceLine::new(line), active.fence))
 }
 
 /// Reject a hidden example and record the one a top-level line opens.

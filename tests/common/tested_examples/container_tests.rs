@@ -183,6 +183,96 @@ fn a_list_indented_example_keeps_its_blank_lines() {
     );
 }
 
+/// A thematic break outranks a list marker, so it opens no item.
+///
+/// `- - -` is three dashes with spaces, which CommonMark renders as a break
+/// rather than nested items. Treating it as an item would give a later
+/// top-level fence a fictitious content column.
+#[test]
+fn a_thematic_break_does_not_open_a_list_item() {
+    let source = concat!(
+        "- - -\n",
+        "\n",
+        "<!-- tested-example: guide-001 -->\n",
+        "```rust\n",
+        "fn body() {}\n",
+        "\n",
+        "fn more() {}\n",
+        "```\n",
+    );
+
+    let parsed = parse(source).expect("a break does not end the example");
+
+    assert_eq!(parsed.examples.len(), 1);
+}
+
+/// A closing fence indented less than the item ends the block, not the fence.
+///
+/// CommonMark ends the item at the dedent, so the block has no closing fence
+/// and the example is unterminated rather than silently closed.
+#[test]
+fn a_dedented_closing_fence_does_not_close_a_contained_example() {
+    let source = concat!(
+        "- item\n",
+        "\n",
+        "  <!-- tested-example: guide-001 -->\n",
+        "  ```rust\n",
+        "  fn body() {}\n",
+        "```\n",
+    );
+
+    let error = parse(source).expect_err("the dedent ends the item");
+
+    assert_eq!(
+        error,
+        "guide.md:4: tested example `guide-001` has an unterminated fence"
+    );
+}
+
+/// A nested item is tracked as a stack, so its inner column does not linger.
+#[test]
+fn a_nested_item_ends_when_its_outer_item_ends() {
+    let source = concat!(
+        "- outer\n",
+        "\n",
+        "  - inner\n",
+        "\n",
+        "  <!-- tested-example: guide-001 -->\n",
+        "  ```rust\n",
+        "  fn body() {}\n",
+        "outside\n",
+    );
+
+    let error = parse(source).expect_err("both items end at the dedent");
+
+    assert_eq!(
+        error,
+        "guide.md:6: tested example `guide-001` has an unterminated fence"
+    );
+}
+
+/// The content column includes the marker's padding.
+///
+/// For `-  item` the content starts at column 3, not column 2, so a body line
+/// at column 2 is outside the item and ends the example.
+#[test]
+fn the_item_column_includes_the_marker_padding() {
+    let source = concat!(
+        "-  item\n",
+        "\n",
+        "   <!-- tested-example: guide-001 -->\n",
+        "   ```rust\n",
+        "  fn body() {}\n",
+    );
+
+    let error = parse(source).expect_err("the body line is outside the item");
+
+    assert_eq!(
+        error,
+        "guide.md:4: tested example `guide-001` has an unterminated fence"
+    );
+}
+
 /// A valid marker followed by a hidden marker keeps the marker diagnostic.
 #[test]
 fn a_hidden_marker_after_a_marker_reports_the_marker_adjacency() {

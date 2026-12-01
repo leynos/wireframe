@@ -162,14 +162,60 @@ fn is_item_terminator(character: Option<char>) -> bool {
 
 /// Return the content column of the list item that `line` opens.
 ///
-/// CommonMark gives an item's content the column one space past its marker,
-/// measured from the start of the line carrying the marker. A continuation line
-/// returns `None`, because it belongs to the item already open.
+/// CommonMark gives an item's content the column just past its marker's
+/// padding, measured from the start of the line carrying the marker. A
+/// continuation line returns `None`, because it belongs to the item already
+/// open, and a thematic break returns `None` because it outranks a marker.
 pub(crate) fn opening_list_column(line: SourceLine<'_>) -> Option<usize> {
+    if is_thematic_break(line.text()) {
+        return None;
+    }
     let indentation = indentation_width(line);
     let marker = line.text().get(indentation..)?;
     let length = list_marker_length(marker)?;
-    Some(indentation + length + 1)
+    let padding = marker_padding(marker.get(length..)?);
+    Some(indentation + length + padding)
+}
+
+/// Return the width of the space run after a list marker, clamped to 1..=4.
+///
+/// CommonMark gives the item's content column from one to four spaces past the
+/// marker; more than four means the content is an indented code block, so the
+/// column stays at four.
+fn marker_padding(remainder: &str) -> usize {
+    let mut width = 0;
+    for character in remainder.chars() {
+        match character {
+            ' ' => width += 1,
+            '\t' => width += 4,
+            _ => break,
+        }
+    }
+    width.clamp(1, 4)
+}
+
+/// Return whether `text` is a thematic break.
+///
+/// A break is at least three `-`, `*` or `_` characters with only spaces or
+/// tabs between them. CommonMark gives it precedence over a list marker, so
+/// `- - -` starts a break rather than a nested item.
+fn is_thematic_break(text: &str) -> bool {
+    let mut symbol = None;
+    let mut count = 0;
+    for character in text.chars() {
+        match character {
+            ' ' | '\t' => {}
+            '-' | '*' | '_' => {
+                if symbol.is_some_and(|seen| seen != character) {
+                    return false;
+                }
+                symbol = Some(character);
+                count += 1;
+            }
+            _ => return false,
+        }
+    }
+    count >= 3
 }
 
 /// Return whether a non-blank `line` is indented less than `column` characters.
