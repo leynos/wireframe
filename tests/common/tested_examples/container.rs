@@ -190,6 +190,9 @@ pub(crate) fn opening_list_item(line: SourceLine<'_>) -> Option<ListItem> {
 /// four columns means the content is an indented code block inside the item,
 /// whose content starts one column past the marker.
 fn padded_column(remainder: &str, marker_end: usize) -> usize {
+    if remainder.trim().is_empty() {
+        return marker_end + 1;
+    }
     let mut column = marker_end;
     for character in remainder.chars() {
         match character {
@@ -262,6 +265,28 @@ pub(crate) fn enclosing_column(items: &[ListItem], line: SourceLine<'_>) -> Opti
         .find(|column| indentation >= *column)
 }
 
+/// Return whether `line` opens a list that can interrupt an open paragraph.
+///
+/// CommonMark lets only a non-empty ordered list starting at 1 interrupt a
+/// paragraph; a bullet list needs a blank line first.
+pub(crate) fn interrupts_paragraph(line: SourceLine<'_>) -> bool {
+    if is_thematic_break(line.text()) {
+        return false;
+    }
+    let indentation = indentation_width(line);
+    let Some(marker) = line.text().get(indentation..) else {
+        return false;
+    };
+    let Some(length) = list_marker_length(marker) else {
+        return false;
+    };
+    let digits = length.saturating_sub(1);
+    let number = marker.get(..digits).unwrap_or_default();
+    let delimiter = marker.get(digits..length).unwrap_or_default();
+    let content = marker.get(length..).unwrap_or_default();
+    number == "1" && matches!(delimiter, "." | ")") && !content.trim().is_empty()
+}
+
 /// Return whether `line` starts a block that ends a lazy paragraph continuation.
 ///
 /// CommonMark keeps an unindented text line in an open item as a lazy
@@ -273,7 +298,7 @@ pub(crate) fn starts_block(line: SourceLine<'_>) -> bool {
         || text.starts_with("```")
         || text.starts_with("~~~")
         || text.starts_with('>')
-        || text.starts_with("<!--")
+        || text.starts_with('<')
         || is_thematic_break(text)
 }
 
@@ -313,8 +338,8 @@ fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text(
 /// starts fresh; a dedent ends items after a blank line or at a new block.
 pub(crate) fn track_list_items(items: &mut Vec<ListItem>, line: SourceLine<'_>, after_blank: bool) {
     if let Some(item) = opening_list_item(line) {
-        // A marker cannot interrupt a paragraph; only a block start can.
-        if !after_blank && items.is_empty() {
+        // A marker cannot interrupt a paragraph unless an ordered list at 1.
+        if !after_blank && items.is_empty() && !interrupts_paragraph(line) {
             return;
         }
         while items
