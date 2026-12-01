@@ -284,7 +284,7 @@ impl super::MessageAssemblyState {
     }
 
     /// Sweep both deadline indexes and return the newly evicted records.
-    fn purge_expired_internal(
+    pub(super) fn purge_expired_internal(
         &mut self,
         now: Instant,
     ) -> (Vec<MessageKey>, Vec<StreamingAssemblyId>) {

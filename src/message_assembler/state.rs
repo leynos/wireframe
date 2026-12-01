@@ -164,10 +164,13 @@ impl MessageAssemblyState {
     /// the next [`Self::purge_expired_detailed_at`] still reports it. Callers
     /// that mix the two APIs therefore do not lose the notification.
     pub fn purge_expired_at(&mut self, now: Instant) -> Vec<MessageKey> {
-        let purged = self.purge_expired_detailed_at(now);
-        self.deferred_streaming_evictions
-            .extend_from_slice(purged.streaming());
-        purged.buffered().to_vec()
+        // Re-defer only the streaming evictions this sweep produced. Going
+        // through the detailed purge would drain and copy the whole deferred
+        // backlog on every call, which a direct caller could turn into
+        // quadratic work.
+        let (buffered, streaming) = self.purge_expired_internal(now);
+        self.deferred_streaming_evictions.extend(streaming);
+        buffered
     }
 }
 
