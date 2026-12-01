@@ -164,6 +164,10 @@ mod tests {
             matches!(shutting_down.output, AvailableOutput::None),
             "shutdown must suppress the installed response"
         );
+        assert!(
+            actor.active_output.is_response(),
+            "shutdown must retain the installed response for cleanup"
+        );
     }
 
     /// A closed lane is reported unpollable, so the flags are not a constant.
@@ -207,21 +211,26 @@ mod tests {
         let _keep_alive = tx;
         let mut state = ActorState::new(false, true);
 
+        let active = actor.compute_availability(&state);
+        assert!(assert_lanes(active, true, true), "lanes are open");
         assert!(
-            matches!(
-                actor.compute_availability(&state).output,
-                AvailableOutput::MultiPacket
-            ),
+            matches!(active.output, AvailableOutput::MultiPacket),
             "an installed multi-packet channel must be pollable while active"
         );
 
         state.start_shutdown();
+        let shutting_down = actor.compute_availability(&state);
         assert!(
-            matches!(
-                actor.compute_availability(&state).output,
-                AvailableOutput::None
-            ),
+            assert_lanes(shutting_down, true, true),
+            "shutdown leaves the lanes open"
+        );
+        assert!(
+            matches!(shutting_down.output, AvailableOutput::None),
             "shutdown must suppress the installed multi-packet channel"
+        );
+        assert!(
+            actor.active_output.is_multi_packet(),
+            "shutdown must retain the installed multi-packet channel for cleanup"
         );
     }
 }
