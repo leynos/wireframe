@@ -1,0 +1,380 @@
+# Compose a running server with a caller-supplied connector (17.3.4)
+
+Status: DRAFT. Implementation requires explicit user approval.
+
+Branch: `17-3-4-caller-supplied-asynchronous-connector`.
+
+## Purpose and scope
+
+A downstream protocol author can already start a fully configured server and
+obtain its ready loopback address. Today they must arrange cleanup themselves
+if their login handshake fails. After this change they can write:
+
+```rust,ignore
+let (mut server, mut client) =
+    spawn_wireframe_server_and_connect(configured_server, ProtocolClient::login).await?;
+client.exchange_request().await?;
+client.logout().await?;
+server.shutdown().await?;
+```
+
+Here the downstream crate defines the client, login and logout. The new
+function belongs to the companion crate `wireframe_testing`. The built-in
+`WireframePair` continues to serve callers using the default client.
+[Roadmap 17.3.3](../roadmap.md) supplied the running handle. This plan covers
+17.3.4 through public, compile-time and real network evidence.
+
+## Context and conformance basis
+
+The baseline is `d6f9e463`.
+[RFC 0001](../rfcs/rfc-0001-protocol-agnostic-test-harness-lifecycle.md)
+§§5.4–5.6, 6, 7.1–7.3 and its November revision govern this work. Read the
+revision with the original text: the server owns its supervisor. Explicit
+shutdown requests a stop and awaits its drain. The listener can disappear while
+a connection is still finishing a response. The
+[17.3.3 plan](17-3-3-extract-protocol-agnostic-server-lifecycle-harness.md)
+records the accepted lifecycle decisions and Table 1 of pair compatibility
+cases. No separate terms of reference govern this item.
+
+`wireframe_testing/src/server_harness/lifecycle.rs` implements
+`spawn_wireframe_server` for a configured, unbound server. It reserves a
+listener, installs readiness signalling and starts the server. Its companion
+`handle.rs` owns exactly one shutdown control, exposes `local_addr()` and
+applies the handle's drain timeout in `shutdown(&mut self)`. Dropping the
+control requests stop synchronously. In `wireframe_testing/src/client_pair.rs`,
+`start_pair` binds a supplied listener before spawning guarded startup, maps
+startup errors, configures the client and awaits its connection.
+`client_pair_errors.rs` preserves historical failure variants and messages. The
+pair sets both timeouts to unbounded and closes the client before draining. The
+new helper uses the ordinary lifecycle defaults (five seconds for readiness and
+drain). The connector owns its connection timeout.
+
+Consult the [client design](../wireframe-client-design.md) and
+[companion crate architecture](../wireframe-testing-crate.md) for ownership.
+Use the
+[fragmentation design](../generic-message-fragmentation-and-re-assembly-design.md)
+and [streaming design](../multi-packet-and-streaming-responses-design.md) to
+distinguish message framing from the parked response used as a drain witness.
+Apply the
+[capability maturity criteria](../the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md)
+through downstream evidence and the
+[production resilience guide](../hardening-wireframe-a-guide-to-production-resilience.md)
+through bounded waits and retained errors.
+
+## Verification plan
+
+Define the contract before choosing the implementation. Consider a single
+invocation with one server value and one connector. Startup yields either a
+failure or sole ownership of a ready handle at address A. A connector given A
+yields a client or a primary failure P. Explicit shutdown of that handle yields
+completed drain or secondary failure Q. These outcomes determine the following
+observable obligations.
+
+1. **Admission (RFC §§5.3–5.4, M1).** Startup failure returns the original
+   lifecycle error and calls the connector zero times. After readiness call it
+   once with exactly A. A fallible factory and an invocation counter exercise
+   the first branch. A successful exchange, counter and equality with the
+   returned handle's address exercise the second. Use an owned move-only
+   capture to require one-shot callable support.
+2. **Transfer (§§5.4, 7.2, M1–M2).** Success transfers both the same live
+   server and the actual value produced by the connector. Closing a client with
+   protocol-specific semantics belongs to its owner. Verify this with a typed
+   acknowledgement, a framed reply and explicit client teardown followed by
+   server shutdown. Replacing the custom codec with the default must break the
+   wire-level assertion.
+3. **Failure ordering (§§5.4, 7.1, M1).** On P, request stop and await the
+   shutdown result before resolving the helper. A successful drain returns P
+   with its variant and payload intact. A failed drain returns diagnostics
+   identifying connect/P first and shutdown/Q second. Timeout means the wait
+   reached its bound; in-flight work may still exist. Exercise both branches
+   with a real server as described in M1. Match the typed single error and
+   inspect both ordered causes in the combined error. Dropping the handle in
+   place of awaiting shutdown must fail the parked-response test. Swapping the
+   causes or losing either must fail the dual-error case.
+4. **Interrupted caller (§5.3 revision, M1).** Dropping the owned future while
+   connecting drops its handle and requests stop. Publish the ready address
+   through a oneshot, park the connector, drop the owning pinned box and
+   observe listener release within the existing helper's bound. No async
+   destructor or completion diagnostic is available to a caller that cancels.
+5. **Compatibility (§§5.5, 7.3, M1–M2).** Pair startup, error mapping, close
+   order and inferred type survive the delegation. Retain the existing
+   cancellation, factory failure, pair integration and behavioural cases.
+   Compile both old calls and an unconstrained protocol client. A bound server
+   must fail at the lifecycle argument. Discharge this with the normal
+   companion UI suite and its positive control described in M2.
+
+The representation relation is ownership: before transfer the future owns the
+sole handle, after transfer the caller does. A completed error contains neither
+handle nor client. Readiness, supervisor stop/drain semantics, Tokio polling a
+driven future, and a working OS loopback interface are the external premises.
+Separate listener and response observations test the distinction between stop
+and drain. A timeout is a finite observation, not a liveness proof under
+arbitrary scheduler starvation.
+
+The case split above exhausts the new decisions for completed calls. Rust
+ownership and typestate enforce the move and binding constraints. There is no
+independent algebraic kernel, unbounded induction claim or new state machine to
+prove with Verus or Kani. A model that postulates drain would assume the very
+effect under test. Retain the existing generated lifecycle traces in
+`tests/server_harness_lifecycle_props.rs` for repeated shutdown and
+concurrency. Use deterministic integration witnesses for the new connector
+branches. Reopen proof selection before implementation continues if the design
+acquires policy over a range of states. Specify its premises, semantic lemmas
+and executable refinement first. For an unbounded pure obligation, require zero
+verification errors from `make run-verus VERUS_PROOF_FILE=path/to/proof.rs` on
+the approved proof entrypoint. The current `make verus` is a stub. Never use
+speculative trusted bodies or assumed conclusions.
+
+## Constraints and interfaces
+
+Expose one additive function in `server_harness/connector.rs`, re-exported
+through `server_harness/mod.rs` and the non-Loom surface of
+`wireframe_testing/src/lib.rs`. Its first argument is
+`WireframeServer<F, T, Unbound, Ser, Ctx, E, Codec>`. Copy the existing
+`spawn_wireframe_server` bounds exactly, including the envelope serialization
+bounds, `T: Preamble` and `E: Packet + 'static`. Its second argument is
+`Connect: FnOnce(SocketAddr) -> Fut`, where
+`Fut: Future<Output = TestResult<C>>`. Return
+`TestResult<(RunningWireframeServer, C)>`. Poll the future inline. The
+connector, future and client need no additional lifetime, thread-safety,
+cloning, debugging or teardown bounds. The caller supplies an unbound server
+and leaves readiness signalling to the harness.
+
+Keep pair signatures, startup panic translation, abort-on-cancel guard,
+one-worker setup, unbounded waits and the existing public error enum intact.
+Use existing test dependencies and, where needed, the authorized `googletest`
+and `pretty_assertions` as dev-dependencies. Keep protocol fixtures in tests.
+Follow the repository's 400-line source limit, Rust minimum version and feature
+gates. No protocol crate dependency is needed.
+
+## Plan of work and milestones
+
+### M1. Implement ready-server composition and failure cleanup
+
+After approval, capture the baseline gates below. Add the smallest failing
+public test for the missing function before writing it. In
+`wireframe_testing/src/server_harness/connector.rs`, call
+`spawn_wireframe_server(server).await?`, then pass the ready handle to one
+private operation shared with `start_pair`. This operation calls the closure
+with `local_addr()`, awaits it, and transfers the tuple on success. On failure,
+await `handle.shutdown()` once. Preserve the two error values until the caller
+selects its error mapping. The generic API returns P unchanged on clean drain
+and a contextual `TestError::Msg` containing P and Q on dual failure. The pair
+keeps its original client error, including on dual failure. Keep bind errors
+outside the pair startup-error mapper. Keep startup and its guard where they
+are and delegate the ready-handle portion only. Pin the two dual-failure
+projections with parameterized `rstest` cases.
+
+Reuse `tests/server_harness_in_flight.rs`'s parked two-frame response. Have the
+connector read frame one, transfer the live peer to the driver through a
+oneshot, and fail with a distinguishable typed sentinel. Pin the actual helper
+future in the driver and race it against listener release, failing on early
+return. Once the listener refuses connections while the response is parked,
+poll that same future directly and require pending. Polling a spawned task
+handle would allow scheduler delay to mask an early return. Release the stream,
+observe frame two, close the peer, and require the original error within a
+bounded outer deadline. For the dual case, drive the same private operation
+with a real handle configured using `spawn_wireframe_server_with_options` and a
+short drain bound. Hold the response through expiry, inspect both causes, then
+release the fixture and finish its peer. Keep the watchdog longer than the
+drain timeout. Synchronize by events, with timeouts only to bound failure.
+Exercise early startup failure and cancellation as specified above.
+
+Run the new focused integration target, the companion unit tests and the
+existing pair targets before the milestone gates. Confirm negative controls
+against the production branch logic locally and restore the correct code. M1
+ends with one working public entrypoint and passing compatibility tests.
+
+### M2. Exercise the API from downstream Rust and pin its types
+
+Use the root integration crate as a downstream consumer, importing only public
+library APIs. Reuse `tests/common/tagging_codec.rs::TaggingCodec` on the
+server: its request framing accepts ordinary length-delimited input and its
+response carries an extra tag. Reuse the typed handshake patterns in
+`tests/fixtures/client_preamble/`. Configure a typed server preamble with a
+success hook that acknowledges the observed version. Inside the supplied
+closure call `WireframeClientBuilder::new().with_preamble(...)` (changes the
+builder type), read and validate the acknowledgement, and install an
+`after_receive` hook that records and strips the actual response tag before
+decoding. Return a caller-defined protocol client with its own request and
+close methods. Exercise a routed request with a distinguishable reply and
+assert the version, acknowledgement, tag and decoded reply. Bound every
+handshake and I/O step. A default-codec substitution must fail even if the
+payload decoder happens to accept trailing bytes.
+
+Add fallible fixtures, steps and scenario bindings alongside their
+`client_pair_harness` counterparts in `tests/{fixtures,steps,scenarios}/`,
+registered through the existing BDD module tree. Reuse the protocol exchange
+and failure setup across test layers. Use `googletest` for typed conditions and
+diagnostic substrings and `pretty_assertions` for structured expected versus
+observed protocol values. Suggested executable scenarios for
+`tests/features/server_connector.feature`:
+
+```gherkin
+Feature: Connect a protocol client to a ready server
+  Scenario: A versioned client exchanges a tagged reply
+    Given a loopback server with a typed login hook and a tagging codec
+    When the caller's connector logs in and sends a framed request
+    Then the client observes the negotiated version and the tagged routed reply
+    And the caller can close the client and drain the server
+
+  Scenario: A connector rejects the handshake
+    Given a ready server whose handshake the client will reject
+    When the connector reports its handshake error
+    Then the caller receives the original connector failure
+    And the captured server address refuses new connections
+```
+
+Add `wireframe_testing/tests/connector_ui.rs` under the normal non-Loom
+configuration, following `tests/compile_error.rs` and the companion
+`loom_api_surface.rs` fixture layout. In pass cases type-check async bodies
+with empty `main` functions. Let each retained helper infer its result before
+passing it to a function accepting exactly `WireframePair`. Pin an arbitrary
+non-Clone client holding a borrowed value and an `Rc`, with a move-only closure
+and a future retaining its non-Send capture across an await. Pass the resulting
+tuple to a function expecting that exact client and handle. The pass binaries
+execute, so keep sockets out of `main`. For the negative case bind an otherwise
+valid server and pass it to the new function. Remove only the bind step in a
+local positive control. Review the generated adjacent `.stderr` on the pinned
+compiler. Minimize the fixture until the full normalized output isolates the
+Bound/Unbound mismatch. Trybuild compares the full output; deleting diagnostic
+lines by hand breaks the test. See the
+[upstream trybuild workflow](https://docs.rs/trybuild/).
+
+Add the companion target to `make test-ui`; preserve its existing normal and
+Loom cases. Confirm discovery through `make test-wireframe-testing` and
+`make test-bdd`, including both new scenario names. Run `make test-ui` and the
+milestone gates. M2 ends with runtime and compile-time downstream evidence. The
+checked-in trybuild diagnostic is the required snapshot. No multiformat output
+contract calls for an additional insta snapshot.
+
+### M3. Document the contract and close the roadmap entry
+
+Add a compilable connector example and a failure-cleanup description to
+[the users' guide](../users-guide.md). Explain ready-handle composition,
+cancellation, dual errors and use of the shared operation in the companion
+crate architecture and client design. Correct the pair lifecycle description
+where it still describes an abortable server task. Record the settled error
+decision against RFC §11 in its revision notes. If implementation requires a
+substantive architectural departure, obtain approval, record an ADR following
+the [documentation style guide](../documentation-style-guide.md), and link it
+from the design. Document the public-fixture reuse strategy, focused UI command
+and diagnostic refresh in [the developers' guide](../developers-guide.md). Link
+rustdoc examples to the public entrypoint and run `make test-doc`. Only after
+M1–M3 evidence is complete mark **17.3.4** done in the roadmap, retain the
+surrounding entries, rerun the gates and record the commit and terminal results
+here.
+
+## Concrete steps, acceptance and recovery
+
+Work from the repository root. Read `AGENTS.md`. Navigate with Leta
+(`leta workspace add "$PWD"`) and CodeGraph. Consult the Leta, Rust Router,
+Rust verification, Kani, Verus and ExecPlans skills when revisiting boundary or
+proof decisions. Use Firecrawl for upstream documentation questions. Use these
+guides to build the fixtures:
+
+- [Share setup with rstest fixtures](../rust-testing-with-rstest-fixtures.md).
+- [Inject dependencies into tests](../reliable-testing-in-rust-via-dependency-injection.md).
+- [Bind behavioural scenarios](../rstest-bdd-users-guide.md).
+- [Keep executable examples concise](../rust-doctest-dry-guide.md).
+
+For baseline and each approved implementation milestone, run relevant focused
+suites before and after the change, then run the following gates serially. Use
+the shared Cargo cache and compile admission. Capture complete logs, for
+example with this Bash loop. Each command must exit zero:
+
+```bash
+set -eo pipefail
+branch=$(git branch --show-current)
+for gate in check-fmt lint test; do
+    make "$gate" 2>&1 | tee "/tmp/$gate-wireframe-$branch.out"
+done
+```
+
+After documentation edits run `make fmt` first, then include
+`make markdownlint` and `make nixie` in the sequential gates. Inspect the diff
+for formatter spillover. For local red/green iteration use
+`cargo test -p wireframe_testing --test connector_ui`, the affected root
+integration target and `make test-bdd`. Retain existing lifecycle property
+tests in the workspace gate. At each plateau record failures that proved the
+tests sensitive, the final commands, results and any design changes. Commit the
+green milestone as a rollback point. Repair from the preceding green plateau if
+necessary. Regenerate only a reviewed UI fixture on a compiler change. Retain
+the working failure and log until it is understood.
+
+## Tolerances
+
+Measure from the approved implementation base (record its SHA before M1). Use
+the following after staging intended files so additions are visible:
+
+```bash
+git diff --numstat "$base" -- . ':(exclude)docs/execplans/**'
+git diff --name-only "$base" -- . ':(exclude)docs/execplans/**' | wc -l
+```
+
+Budget 25 files, 1,000 net code lines, 40 net configuration lines and 220 net
+documentation lines. Sum additions minus deletions separately: manifests and
+lockfile are configuration, Markdown is documentation, all other files
+(including Gherkin, UI stderr and Make rules) are code. The predecessor
+exceeded its 1,500-line and 26-file limits when lifecycle and property fixtures
+grew. Here the core reuses that implementation. The allowance includes roughly
+150 lines for core and pair, 350 for network and timing fixtures, 260 for BDD,
+140 for UI and 100 contingency. Configuration covers dev-dependencies and
+documentation covers the two guides, component design, RFC revision and
+roadmap. Record and seek approval for a breached budget, a new public option,
+changed pair contract, root runtime change or new runtime dependency. Retain a
+failing negative control if its repair requires changing an approved
+obligation. Waiting for compiler admission consumes no retry.
+
+## Risks
+
+- High impact, plausible: listener release alone falsely passes a drop-only
+  implementation. Use the parked response and pending observation in M1.
+- High impact, plausible: routing pair startup through the default public
+  entrypoint changes timeouts or error variants. Share only ready-server
+  composition and preserve the existing startup tests.
+- Moderate impact, plausible: unrelated diagnostics obscure the typestate
+  error. Start with a compiling witness and introduce one invalid argument.
+
+## Progress
+
+- [x] Surveyed the landed prerequisite, test targets and RFC revision.
+- [x] Reviewed the design with the architecture, alternatives, types,
+  reliability, performance and maintainability panel.
+- [ ] Obtain explicit user approval before beginning M1.
+- [ ] M1. Deliver the connector and compatible pair composition.
+- [ ] M2. Validate protocol-generic use and compile-time contracts.
+- [ ] M3. Publish usage and architecture guidance and mark 17.3.4 done.
+
+## Surprises and discoveries
+
+The companion already depends on trybuild and already participates in the
+workspace test and doctest gates. Its existing dedicated UI target tests
+exports under Loom; the connector needs a normal-build target. The pair retains
+a guarded startup task for panic translation even though the running handle
+itself owns a shutdown control.
+
+## Decision log
+
+- D1 (planning review). Await the existing bounded drain and keep the typed
+  primary error until the API boundary. The pair's historical error contract
+  motivates a separate projection for a dual failure. Record both causes for
+  the generic caller.
+- D2 (planning review). Use the existing tagging codec, an observed tag and a
+  typed acknowledgement. This exercises the wire path without duplicating a
+  downstream protocol implementation or requiring an arbitrary-codec setter on
+  the default client builder.
+- D3 (planning review). Distinguish cancellation, graceful completion and
+  timeout using public network effects. Solver models would require trusted
+  assumptions about the network and runtime effects under test.
+
+## Outcomes and retrospective
+
+The draft identifies one public function and three implementation milestones.
+Approval, executable evidence and roadmap completion remain pending. Update
+this section and the decision log after each milestone, including any
+differences from the RFC and their disposition.
+
+Revision (2 December 2026): initial approval draft, incorporating the Wyvern
+survey and community review of ownership, drain evidence, diagnostic
+compatibility and the downstream protocol fixture.
