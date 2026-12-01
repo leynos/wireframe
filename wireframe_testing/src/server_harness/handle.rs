@@ -1,4 +1,15 @@
-//! The running-server handle.
+//! The running-server handle returned by the harness.
+//!
+//! [`RunningWireframeServer`] is the non-generic, caller-facing value the
+//! spawn helpers return. It owns the bound address captured before the server
+//! started, exactly one [`ServerShutdown`] control, the timeout policy, and the
+//! record of the most recent shutdown outcome.
+//!
+//! The handle deliberately has no `Drop` implementation. Dropping it drops its
+//! only control, whose own guard cancels the supervisor, so a dropped handle
+//! requests shutdown synchronously and behaves identically inside and outside
+//! a runtime. An explicit [`RunningWireframeServer::shutdown`] is the path that
+//! waits for the drain and reports its typed outcome.
 
 use std::{fmt, net::SocketAddr};
 

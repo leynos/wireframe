@@ -267,3 +267,33 @@ async fn panicking_factory_reports_a_startup_failure() -> TestResult {
     }
     Ok(())
 }
+
+/// A factory error keeps the pair's historical startup message.
+///
+/// The harness reports a typed `ServerError::FactoryBuild`; the pair must
+/// re-wrap only that second half of startup, so existing callers keep seeing
+/// the `server failed to start: ...` message they match today.
+#[rstest]
+#[tokio::test]
+async fn factory_error_reports_the_pair_startup_message() -> TestResult {
+    let factory = || -> Result<wireframe::app::WireframeApp, std::io::Error> {
+        Err(std::io::Error::other("factory refused by the test"))
+    };
+
+    let error = spawn_wireframe_pair_default(factory)
+        .await
+        .err()
+        .ok_or("a failing factory must fail the pair startup")?;
+    match error {
+        TestError::Msg(message) => {
+            if !message.starts_with("server failed to start: ") {
+                return Err(format!("unexpected startup prefix: {message}").into());
+            }
+            if !message.contains("factory refused by the test") {
+                return Err(format!("the factory error was not preserved: {message}").into());
+            }
+        }
+        other => return Err(format!("expected a message failure, got {other:?}").into()),
+    }
+    Ok(())
+}
