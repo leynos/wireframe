@@ -199,6 +199,8 @@ enum AcceptedShape {
     HeadingEndsList,
     /// An ordered marker at 2 that cannot interrupt a paragraph.
     OrderedCannotInterrupt,
+    /// A lone `=` with no paragraph above it is text, not a Setext underline.
+    LoneEqualsIsText,
 }
 
 /// Accepted shapes still load exactly one example.
@@ -211,6 +213,7 @@ enum AcceptedShape {
 #[case::sibling_list(AcceptedShape::SiblingList)]
 #[case::heading_ends_list(AcceptedShape::HeadingEndsList)]
 #[case::ordered_cannot_interrupt(AcceptedShape::OrderedCannotInterrupt)]
+#[case::lone_equals_is_text(AcceptedShape::LoneEqualsIsText)]
 fn accepted_container_shapes_load_one_example(#[case] shape: AcceptedShape) {
     let source = match shape {
         AcceptedShape::ThematicBreak => concat!(
@@ -247,6 +250,15 @@ fn accepted_container_shapes_load_one_example(#[case] shape: AcceptedShape) {
             "Intro\n",
             "2. item\n",
             "3. item\n",
+            "\n",
+            "   <!-- tested-example: guide-001 -->\n",
+            "   ```rust\n",
+            "fn main() {}\n",
+            "```\n",
+        ),
+        AcceptedShape::LoneEqualsIsText => concat!(
+            "=\n",
+            "2. item\n",
             "\n",
             "   <!-- tested-example: guide-001 -->\n",
             "   ```rust\n",

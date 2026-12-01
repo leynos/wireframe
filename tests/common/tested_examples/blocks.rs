@@ -49,7 +49,6 @@ pub(crate) fn interrupts_paragraph(line: SourceLine<'_>) -> bool {
 pub(crate) fn starts_block(line: SourceLine<'_>) -> bool {
     let text = line.text().trim_start();
     is_atx_heading(text)
-        || is_setext_underline(text)
         || text.starts_with("```")
         || text.starts_with("~~~")
         || text.starts_with('>')
@@ -93,6 +92,12 @@ pub(crate) fn next_paragraph_state(
     items: &[ListItem],
 ) -> bool {
     if line.text().trim().is_empty() {
+        return false;
+    }
+    // A Setext underline turns an open paragraph into a heading, so the
+    // paragraph is no longer open. Without an open paragraph the same run of
+    // `=` is ordinary text.
+    if paragraph_open && is_setext_underline(line.text().trim_start()) {
         return false;
     }
     if starts_block(line) {

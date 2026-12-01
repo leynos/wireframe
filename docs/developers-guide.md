@@ -3046,10 +3046,12 @@ instead.
 A fenced example opened inside a list item ends at the first later block that
 dedents below the item's content column, because CommonMark ends the item there
 and the block cannot outlive it. A contained example that reaches that boundary
-without its closing fence is reported as unterminated, so it cannot swallow the
-rest of the document and hide a later fence. Blank lines carry no indentation
-of their own, so a contained example keeps them and published examples indented
-inside a list item still load.
+without its closing fence is reported as unterminated. This is an approximation
+of the container rules, not a CommonMark parser: it narrows the chance that a
+contained example swallows later content, but it does not guarantee it for
+every container shape. Blank lines carry no indentation of their own, so a
+contained example keeps them and published examples indented inside a list item
+still load.
 
 The gates are proved on the shipped documents, not only on a fixture. The
 workflow contract `the_rustdoc_gate_runs_shipped_documents` in
