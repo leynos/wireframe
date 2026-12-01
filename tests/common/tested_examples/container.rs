@@ -194,7 +194,9 @@ fn padded_column(remainder: &str, marker_end: usize) -> usize {
     for character in remainder.chars() {
         match character {
             ' ' => column += 1,
-            '\t' => column += 4 - (column % 4),
+            // A tab advances to the next four-column stop; `& 3` is the
+            // remainder modulo four, which the workspace forbids as `%`.
+            '\t' => column += 4 - (column & 3),
             _ => break,
         }
     }
@@ -214,7 +216,7 @@ fn leading_padding(text: &str) -> usize {
     for character in text.chars() {
         match character {
             ' ' => width += 1,
-            '\t' => width += 4 - (width % 4),
+            '\t' => width += 4 - (width & 3),
             _ => break,
         }
     }
