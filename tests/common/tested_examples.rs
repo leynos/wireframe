@@ -1,9 +1,8 @@
 //! Shared parser for marked examples in published user-facing documents.
 //!
 //! The parser walks a document once, pairing every `tested-example` marker with
-//! the fence that follows it. Parsing is a query: it reports the identifiers a
-//! document claims instead of writing them into caller-owned state, so a
-//! document that fails validation cannot leave a partial claim behind.
+//! the fence that follows it. Parsing reports claimed identifiers rather than
+//! writing them into caller-owned state, so a rejection leaves no partial claim.
 
 use std::collections::HashSet;
 
@@ -186,6 +185,7 @@ pub fn parse_document(
     let mut parsed = ParsedDocument::default();
     let mut open: Option<OpenExample> = None;
     let mut list_columns: Vec<usize> = Vec::new();
+    let mut after_blank = true;
 
     for index in 0..document.line_count() {
         if let Some(active) = open.take() {
@@ -202,7 +202,8 @@ pub fn parse_document(
         let Some(line) = document.line(index) else {
             continue;
         };
-        track_list_columns(&mut list_columns, SourceLine::new(line));
+        track_list_columns(&mut list_columns, SourceLine::new(line), after_blank);
+        after_blank = line.trim().is_empty();
         open = scan_top_level_line(document, index, known, &mut parsed)?;
         if let Some(active) = open.as_mut() {
             let fence_line = SourceLine::new(line);
@@ -222,16 +223,17 @@ pub fn parse_document(
 
 /// Carry the open list items' content columns across a top-level line.
 ///
-/// A list marker pushes its item, replacing any open item indented at least as
-/// far; a later non-blank line that dedents below the innermost item pops that
-/// item and every item it contained. A fence directly below the innermost item
-/// therefore inherits its column and cannot outlive it.
-fn track_list_columns(columns: &mut Vec<usize>, line: SourceLine<'_>) {
+/// A marker pushes its item; a dedent ends it only after a blank line, because
+/// CommonMark keeps an unindented paragraph line as a lazy continuation.
+fn track_list_columns(columns: &mut Vec<usize>, line: SourceLine<'_>, after_blank: bool) {
     if let Some(column) = opening_list_column(line) {
         while columns.last().is_some_and(|open| *open >= column) {
             columns.pop();
         }
         columns.push(column);
+        return;
+    }
+    if !after_blank {
         return;
     }
     while columns

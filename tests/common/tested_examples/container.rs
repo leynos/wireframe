@@ -177,21 +177,27 @@ pub(crate) fn opening_list_column(line: SourceLine<'_>) -> Option<usize> {
     Some(indentation + length + padding)
 }
 
-/// Return the width of the space run after a list marker, clamped to 1..=4.
+/// Return the width of the space run after a list marker.
 ///
 /// CommonMark gives the item's content column from one to four spaces past the
-/// marker; more than four means the content is an indented code block, so the
-/// column stays at four.
+/// marker. More than four means the content is an indented code block inside
+/// the item, whose content starts one space past the marker.
 fn marker_padding(remainder: &str) -> usize {
+    let width = leading_padding(remainder);
+    if width > 4 { 1 } else { width.max(1) }
+}
+
+/// Return the width of a leading space or tab run, counting a tab as four.
+fn leading_padding(text: &str) -> usize {
     let mut width = 0;
-    for character in remainder.chars() {
+    for character in text.chars() {
         match character {
             ' ' => width += 1,
             '\t' => width += 4,
             _ => break,
         }
     }
-    width.clamp(1, 4)
+    width
 }
 
 /// Return whether `text` is a thematic break.
@@ -229,14 +235,4 @@ pub(crate) fn dedents_below(line: SourceLine<'_>, column: usize) -> bool {
 }
 
 /// Return the leading whitespace width of `line`, counting a tab as four.
-fn indentation_width(line: SourceLine<'_>) -> usize {
-    let mut width = 0;
-    for character in line.text().chars() {
-        match character {
-            ' ' => width += 1,
-            '\t' => width += 4,
-            _ => break,
-        }
-    }
-    width
-}
+fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text()) }

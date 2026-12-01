@@ -183,93 +183,105 @@ fn a_list_indented_example_keeps_its_blank_lines() {
     );
 }
 
-/// A thematic break outranks a list marker, so it opens no item.
-///
-/// `- - -` is three dashes with spaces, which CommonMark renders as a break
-/// rather than nested items. Treating it as an item would give a later
-/// top-level fence a fictitious content column.
-#[test]
-fn a_thematic_break_does_not_open_a_list_item() {
-    let source = concat!(
-        "- - -\n",
-        "\n",
-        "<!-- tested-example: guide-001 -->\n",
-        "```rust\n",
-        "fn body() {}\n",
-        "\n",
-        "fn more() {}\n",
-        "```\n",
-    );
+/// Which accepted shape a positive case exercises.
+#[derive(Clone, Copy)]
+enum AcceptedShape {
+    /// A thematic break that outranks a list marker.
+    ThematicBreak,
+    /// Marker padding beyond four spaces, which CommonMark reads as code.
+    WidePadding,
+}
 
-    let parsed = parse(source).expect("a break does not end the example");
+/// Accepted shapes still load exactly one example.
+///
+/// A thematic break opens no item, and padding beyond four spaces keeps the
+/// item's content at column two; both leave the marked fence scanned.
+#[rstest]
+#[case::thematic_break(AcceptedShape::ThematicBreak)]
+#[case::wide_padding(AcceptedShape::WidePadding)]
+fn accepted_container_shapes_load_one_example(#[case] shape: AcceptedShape) {
+    let source = match shape {
+        AcceptedShape::ThematicBreak => concat!(
+            "- - -\n",
+            "\n",
+            "<!-- tested-example: guide-001 -->\n",
+            "```rust\n",
+            "fn body() {}\n",
+            "\n",
+            "fn more() {}\n",
+            "```\n",
+        ),
+        AcceptedShape::WidePadding => concat!(
+            "-     item\n",
+            "\n",
+            "  <!-- tested-example: guide-001 -->\n",
+            "  ```rust\n",
+            "  fn body() {}\n",
+            "  ```\n",
+            "\n",
+            "after\n",
+        ),
+    };
+
+    let parsed = parse(source).expect("the fence is an accepted example");
 
     assert_eq!(parsed.examples.len(), 1);
 }
 
-/// A closing fence indented less than the item ends the block, not the fence.
-///
-/// CommonMark ends the item at the dedent, so the block has no closing fence
-/// and the example is unterminated rather than silently closed.
-#[test]
-fn a_dedented_closing_fence_does_not_close_a_contained_example() {
-    let source = concat!(
-        "- item\n",
-        "\n",
-        "  <!-- tested-example: guide-001 -->\n",
-        "  ```rust\n",
-        "  fn body() {}\n",
-        "```\n",
-    );
-
-    let error = parse(source).expect_err("the dedent ends the item");
-
-    assert_eq!(
-        error,
-        "guide.md:4: tested example `guide-001` has an unterminated fence"
-    );
+/// Which shape of a contained example a boundary case exercises.
+#[derive(Clone, Copy)]
+enum BoundaryCase {
+    /// A closing fence that dedents below the item.
+    DedentedClose,
+    /// A nested item whose inner column must not linger.
+    NestedItem,
+    /// A marker whose padding widens the content column.
+    PaddedColumn,
 }
 
-/// A nested item is tracked as a stack, so its inner column does not linger.
-#[test]
-fn a_nested_item_ends_when_its_outer_item_ends() {
-    let source = concat!(
-        "- outer\n",
-        "\n",
-        "  - inner\n",
-        "\n",
-        "  <!-- tested-example: guide-001 -->\n",
-        "  ```rust\n",
-        "  fn body() {}\n",
-        "outside\n",
-    );
-
-    let error = parse(source).expect_err("both items end at the dedent");
-
-    assert_eq!(
-        error,
-        "guide.md:6: tested example `guide-001` has an unterminated fence"
-    );
-}
-
-/// The content column includes the marker's padding.
+/// A contained example ends where its list item ends.
 ///
-/// For `-  item` the content starts at column 3, not column 2, so a body line
-/// at column 2 is outside the item and ends the example.
-#[test]
-fn the_item_column_includes_the_marker_padding() {
-    let source = concat!(
-        "-  item\n",
-        "\n",
-        "   <!-- tested-example: guide-001 -->\n",
-        "   ```rust\n",
-        "  fn body() {}\n",
-    );
+/// CommonMark ends the item at a dedent, so a contained example that reaches
+/// the boundary without its closing fence is unterminated. Each case pins one
+/// edge of that rule.
+#[rstest]
+#[case::dedented_close(BoundaryCase::DedentedClose, 4)]
+#[case::nested_item(BoundaryCase::NestedItem, 6)]
+#[case::padded_column(BoundaryCase::PaddedColumn, 4)]
+fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[case] line: usize) {
+    let source = match case {
+        BoundaryCase::DedentedClose => concat!(
+            "- item\n",
+            "\n",
+            "  <!-- tested-example: guide-001 -->\n",
+            "  ```rust\n",
+            "  fn body() {}\n",
+            "```\n",
+        ),
+        BoundaryCase::NestedItem => concat!(
+            "- outer\n",
+            "\n",
+            "  - inner\n",
+            "\n",
+            "  <!-- tested-example: guide-001 -->\n",
+            "  ```rust\n",
+            "  fn body() {}\n",
+            "outside\n",
+        ),
+        BoundaryCase::PaddedColumn => concat!(
+            "-  item\n",
+            "\n",
+            "   <!-- tested-example: guide-001 -->\n",
+            "   ```rust\n",
+            "  fn body() {}\n",
+        ),
+    };
 
-    let error = parse(source).expect_err("the body line is outside the item");
+    let error = parse(source).expect_err("the item boundary ends the example");
 
     assert_eq!(
         error,
-        "guide.md:4: tested example `guide-001` has an unterminated fence"
+        format!("guide.md:{line}: tested example `guide-001` has an unterminated fence")
     );
 }
 
