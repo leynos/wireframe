@@ -198,8 +198,12 @@ impl MessageAssemblyState {
 
         let key = header.message_key;
 
-        // Validate header body_len matches actual payload
+        // Validate header body_len matches actual payload. The error is
+        // unrecoverable, so release the buffered assembly before returning:
+        // otherwise a malformed continuation would keep its cap slot and its
+        // retained bytes until the timeout.
         if header.body_len != body.len() {
+            self.assemblies.take(key);
             return Err(MessageAssemblyError::Series(
                 MessageSeriesError::ContinuationBodyLengthMismatch {
                     key,

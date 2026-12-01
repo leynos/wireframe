@@ -19,6 +19,7 @@ use crate::message_assembler::{
     MessageAssemblyError,
     MessageAssemblyState,
     MessageKey,
+    MessageSeriesError,
     test_helpers::{continuation_header, first_header},
 };
 
@@ -141,6 +142,35 @@ fn rejected_continuation_frees_cap_capacity() {
     assert_eq!(state.buffered_count(), 0, "offending assembly is freed");
 
     submit_first(&mut state, 2, b"", false).expect("freed capacity is reusable");
+}
+
+#[rstest]
+fn body_length_mismatch_frees_cap_capacity() {
+    let mut state = capped_state(1);
+    submit_first(&mut state, 1, b"ab", false).expect("first assembly fills the cap");
+
+    // The header claims three body bytes but the frame carries two.
+    let cont = continuation_header(1, 1, 3, true);
+    let err = state
+        .accept_continuation_frame(&cont, b"cd")
+        .expect_err("the mismatch is unrecoverable");
+    assert!(
+        matches!(
+            err,
+            MessageAssemblyError::Series(MessageSeriesError::ContinuationBodyLengthMismatch {
+                key: MessageKey(1),
+                ..
+            })
+        ),
+        "expected ContinuationBodyLengthMismatch, got {err:?}"
+    );
+    assert_eq!(
+        state.buffered_count(),
+        0,
+        "the malformed assembly is released"
+    );
+
+    submit_first(&mut state, 2, b"", false).expect("the cap slot is immediately reusable");
 }
 
 #[rstest]
