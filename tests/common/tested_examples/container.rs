@@ -281,10 +281,17 @@ pub(crate) fn interrupts_paragraph(line: SourceLine<'_>) -> bool {
         return false;
     };
     let digits = length.saturating_sub(1);
+    let content = marker.get(length..).unwrap_or_default();
+    if content.trim().is_empty() {
+        return false;
+    }
+    let first = marker.chars().next().unwrap_or(' ');
+    if matches!(first, '-' | '+' | '*') {
+        return true;
+    }
     let number = marker.get(..digits).unwrap_or_default();
     let delimiter = marker.get(digits..length).unwrap_or_default();
-    let content = marker.get(length..).unwrap_or_default();
-    number == "1" && matches!(delimiter, "." | ")") && !content.trim().is_empty()
+    number == "1" && matches!(delimiter, "." | ")")
 }
 
 /// Return whether `line` starts a block that ends a lazy paragraph continuation.

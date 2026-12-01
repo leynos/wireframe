@@ -19,22 +19,15 @@ enum BoundaryCase {
     NestedItemNoBlank,
     /// A `#tag` line is paragraph text, not a heading that ends the item.
     HashTagContinuation,
+    /// A non-empty bullet may interrupt a paragraph.
+    BulletInterruptsParagraph,
     /// A marker whose padding widens the content column.
     PaddedColumn,
 }
 
-/// A contained example ends where its list item ends.
-///
-/// CommonMark ends the item at a dedent, so an example reaching the boundary
-/// without its closing fence is unterminated.
-#[rstest]
-#[case::dedented_close(BoundaryCase::DedentedClose, 4)]
-#[case::nested_item(BoundaryCase::NestedItem, 6)]
-#[case::nested_item_no_blank(BoundaryCase::NestedItemNoBlank, 4)]
-#[case::hash_tag_continuation(BoundaryCase::HashTagContinuation, 5)]
-#[case::padded_column(BoundaryCase::PaddedColumn, 4)]
-fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[case] line: usize) {
-    let source = match case {
+/// Return the fixture source for a boundary case.
+fn boundary_source(case: BoundaryCase) -> &'static str {
+    match case {
         BoundaryCase::DedentedClose => concat!(
             "- item\n",
             "\n",
@@ -70,6 +63,25 @@ fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[ca
             "body\n",
             "```\n",
         ),
+        BoundaryCase::BulletInterruptsParagraph => concat!(
+            "Intro\n",
+            "- first\n",
+            "\n",
+            "  <!-- tested-example: guide-001 -->\n",
+            "  ```text\n",
+            "  text\n",
+            "outside\n",
+            "\n",
+            "1. An example:\n",
+            "\n",
+            "    ```rust\n",
+            "    fn main() { let x: u8 = \"wrong\"; }\n",
+            "    ```\n",
+            "\n",
+            "```rust\n",
+            "fn main() { let y: u8 = \"wrong\"; }\n",
+            "```\n",
+        ),
         BoundaryCase::PaddedColumn => concat!(
             "-  item\n",
             "\n",
@@ -77,7 +89,22 @@ fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[ca
             "   ```rust\n",
             "  fn body() {}\n",
         ),
-    };
+    }
+}
+
+/// A contained example ends where its list item ends.
+///
+/// CommonMark ends the item at a dedent, so an example reaching the boundary
+/// without its closing fence is unterminated.
+#[rstest]
+#[case::dedented_close(BoundaryCase::DedentedClose, 4)]
+#[case::nested_item(BoundaryCase::NestedItem, 6)]
+#[case::nested_item_no_blank(BoundaryCase::NestedItemNoBlank, 4)]
+#[case::hash_tag_continuation(BoundaryCase::HashTagContinuation, 5)]
+#[case::bullet_interrupts_paragraph(BoundaryCase::BulletInterruptsParagraph, 5)]
+#[case::padded_column(BoundaryCase::PaddedColumn, 4)]
+fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[case] line: usize) {
+    let source = boundary_source(case);
 
     let error = parse(source).expect_err("the item boundary ends the example");
 

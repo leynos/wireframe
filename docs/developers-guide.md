@@ -3037,8 +3037,9 @@ same line is scanned, including inside a list item. Outside an open example,
 the loader rejects a fence-looking or marker-looking line preceded by a
 list-item marker, a tab or four or more spaces, and reports the document path,
 the line and a remedy. The rule fails closed because a four-space indent is a
-list continuation only while an item is open, and the walk does not track that
-state. It therefore also rejects an indented code block whose first content
+list continuation only while an item is open, and the fail-closed prefix rule
+does not use the walk's item state to tell a continuation from an indented code
+block. It therefore also rejects an indented code block whose first content
 looks like a fence or a marker; write such an example as a marked fenced block
 instead.
 
