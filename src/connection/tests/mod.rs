@@ -8,6 +8,8 @@ mod grace;
 
 mod grace_warning;
 
+pub(super) mod installed_output;
+
 mod push_ordering;
 
 mod shutdown_drain;

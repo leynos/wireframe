@@ -14,26 +14,21 @@
 //! observation loop with a source that is ready to poll, so a wrongly armed arm
 //! returns its own event instead of the shutdown one.
 
-use std::error::Error;
-
 use rstest::{fixture, rstest};
-use tokio::{
-    sync::mpsc,
-    time::{Duration, timeout},
-};
+use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::super::{
-    ConnectionActor,
-    ConnectionStateError,
-    event::{Event, EventWatch},
-    output::AvailableOutput,
-    state::ActorState,
+use super::{
+    super::{
+        ConnectionActor,
+        event::{Event, EventWatch},
+        output::AvailableOutput,
+    },
+    installed_output::InstalledOutput,
 };
 use crate::{
     NoProtocolError,
     push::{PushConfigError, PushQueues},
-    response::{FrameStream, WireframeError},
 };
 
 /// Upper bound on one observation-loop wait.
@@ -42,98 +37,6 @@ use crate::{
 /// loop returns at once. The bound exists so a regression fails the test rather
 /// than hanging the test binary, as the original mutant did.
 const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Output source installed for one shutdown-suppression case.
-#[derive(Clone, Copy, Debug)]
-enum InstalledOutput {
-    /// A streaming response.
-    Response,
-    /// A multi-packet channel whose sender stays open.
-    MultiPacket,
-}
-
-impl InstalledOutput {
-    /// Availability the gate must report while the actor is active.
-    const fn available(self) -> AvailableOutput {
-        match self {
-            Self::Response => AvailableOutput::Response,
-            Self::MultiPacket => AvailableOutput::MultiPacket,
-        }
-    }
-
-    /// Failure message for the post-shutdown suppression assertion.
-    const fn suppression_message(self) -> &'static str {
-        match self {
-            Self::Response => "shutdown should suppress the installed response output",
-            Self::MultiPacket => "shutdown should suppress the installed multi-packet output",
-        }
-    }
-
-    /// Build the actor state matching the installed source.
-    fn actor_state(self) -> ActorState {
-        match self {
-            Self::Response => ActorState::new(true, false),
-            Self::MultiPacket => ActorState::new(false, true),
-        }
-    }
-
-    /// Whether the actor still retains the installed source.
-    const fn is_retained(self, actor: &ConnectionActor<u8, NoProtocolError>) -> bool {
-        match self {
-            Self::Response => actor.active_output.is_response(),
-            Self::MultiPacket => actor.active_output.is_multi_packet(),
-        }
-    }
-
-    /// Install a source that never produces, for the gate cases.
-    ///
-    /// `keep_alive` retains the multi-packet sender, because a bounded
-    /// channel's receiver stays open only while its sender lives.
-    fn install_pending(
-        self,
-        actor: &mut ConnectionActor<u8, NoProtocolError>,
-        keep_alive: &mut Vec<mpsc::Sender<u8>>,
-    ) -> Result<(), ConnectionStateError> {
-        match self {
-            Self::Response => {
-                let stream: FrameStream<u8, NoProtocolError> = Box::pin(futures::stream::pending());
-                actor.set_response(Some(stream))
-            }
-            Self::MultiPacket => {
-                let (tx, rx) = mpsc::channel::<u8>(1);
-                keep_alive.push(tx);
-                actor.set_multi_packet(Some(rx))
-            }
-        }
-    }
-
-    /// Install a source that is ready to poll, for the observation cases.
-    ///
-    /// An unsuppressed arm must return this source's event, so the loop proves
-    /// the shutdown transition was applied rather than the source being idle.
-    /// The send is fallible, so the helper propagates the error rather than
-    /// panicking; the repository denies `expect_used` outside test bodies.
-    fn install_ready(
-        self,
-        actor: &mut ConnectionActor<u8, NoProtocolError>,
-    ) -> Result<(), Box<dyn Error>> {
-        match self {
-            Self::Response => {
-                let frames = vec![Ok::<u8, WireframeError<NoProtocolError>>(7)];
-                actor.set_response(Some(Box::pin(futures::stream::iter(frames))))?;
-            }
-            Self::MultiPacket => {
-                let (tx, rx) = mpsc::channel::<u8>(1);
-                // Dropping the sender closes the channel with the frame still
-                // queued, so the first poll yields it and the next ends.
-                tx.try_send(7)?;
-                drop(tx);
-                actor.set_multi_packet(Some(rx))?;
-            }
-        }
-        Ok(())
-    }
-}
 
 /// Build an actor with open, empty push lanes and no active output.
 ///
@@ -236,11 +139,9 @@ fn shutdown_suppresses_the_installed_output(
 ///
 /// This covers the wiring the gate cases cannot. The shutdown arm is guarded by
 /// the actor being active, so once shutdown is in force and the push lanes are
-/// closed the loop has nothing left to wait on and returns [`Event::Idle`].
-/// What matters is what it must *not* return: a suppressed source yields no
-/// [`Event::Response`] or [`Event::MultiPacket`]. A lost
-/// `state.is_shutting_down()` would keep that arm armed and return the ready
-/// item instead, which is the hang class issue #622 reports.
+/// closed the loop has nothing left to wait on and returns [`Event::Idle`]. A
+/// lost `state.is_shutting_down()` would keep the output arm armed and return
+/// the ready item instead, which is the hang class issue #622 reports.
 #[rstest]
 #[case::response(InstalledOutput::Response)]
 #[case::multi_packet(InstalledOutput::MultiPacket)]
@@ -272,7 +173,7 @@ async fn shutdown_stops_the_loop_observing_a_ready_output(
     .expect("a suppressed output must not make the loop wait on it");
 
     assert!(
-        !matches!(event, Event::Response(_) | Event::MultiPacket(_)),
-        "shutdown must stop the loop observing the ready {installed:?} output; got {event:?}"
+        matches!(event, Event::Idle),
+        "shutdown must leave the loop idle with the ready {installed:?} output; got {event:?}"
     );
 }
