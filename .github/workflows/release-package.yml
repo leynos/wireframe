@@ -48,13 +48,13 @@ jobs:
       # has no tag to compare.
       - name: Check the tag against the manifests
         if: inputs.release-tag != ''
-        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@cbc5d33fe54bbde50f5eee818d5a8113866a8730
+        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
         with:
           manifests: |
             Cargo.toml
             wireframe_testing/Cargo.toml
       - name: Setup Rust
-        uses: leynos/shared-actions/.github/actions/setup-rust@cbc5d33fe54bbde50f5eee818d5a8113866a8730
+        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       - name: Setup uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
