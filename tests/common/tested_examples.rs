@@ -28,12 +28,13 @@ use parsing::{
     is_hidden_fence,
     is_marker_like,
     opening_fence,
-    opening_list_column,
+    opening_list_item,
     parse_marker,
     scan_top_level_line,
+    starts_block,
     valid_identifier,
 };
-use types::OpenExample;
+use types::{ListItem, OpenExample};
 pub use types::{ParsedDocument, PublishedDocument};
 
 const USER_DOCUMENTS: &[(&str, &str)] = &[
@@ -185,7 +186,7 @@ pub fn parse_document(
 ) -> Result<ParsedDocument, String> {
     let mut parsed = ParsedDocument::default();
     let mut open: Option<OpenExample> = None;
-    let mut list_columns: Vec<usize> = Vec::new();
+    let mut list_items: Vec<ListItem> = Vec::new();
     let mut after_blank = true;
 
     for index in 0..document.line_count() {
@@ -203,11 +204,11 @@ pub fn parse_document(
         let Some(line) = document.line(index) else {
             continue;
         };
-        track_list_columns(&mut list_columns, SourceLine::new(line), after_blank);
+        track_list_items(&mut list_items, SourceLine::new(line), after_blank);
         after_blank = line.trim().is_empty();
         open = scan_top_level_line(document, index, known, &mut parsed)?;
         if let Some(active) = open.as_mut() {
-            active.list_column = enclosing_column(&list_columns, SourceLine::new(line));
+            active.list_column = enclosing_column(&list_items, SourceLine::new(line));
         }
     }
 
@@ -218,26 +219,29 @@ pub fn parse_document(
     Ok(parsed)
 }
 
-/// Carry the open list items' content columns across a top-level line.
+/// Carry the open list items across a top-level line.
 ///
-/// A marker pushes its item; a dedent ends it only after a blank line, because
-/// CommonMark keeps an unindented paragraph line as a lazy continuation.
-fn track_list_columns(columns: &mut Vec<usize>, line: SourceLine<'_>, after_blank: bool) {
-    if let Some(column) = opening_list_column(line) {
-        while columns.last().is_some_and(|open| *open >= column) {
-            columns.pop();
+/// A marker replaces every item nested at least as deeply, so a sibling list
+/// starts fresh; a dedent ends items after a blank line or at a new block.
+fn track_list_items(items: &mut Vec<ListItem>, line: SourceLine<'_>, after_blank: bool) {
+    if let Some(item) = opening_list_item(line) {
+        while items
+            .last()
+            .is_some_and(|open| open.marker_indent >= item.marker_indent)
+        {
+            items.pop();
         }
-        columns.push(column);
+        items.push(item);
         return;
     }
-    if !after_blank {
+    if !after_blank && !starts_block(line) {
         return;
     }
-    while columns
+    while items
         .last()
-        .is_some_and(|open| dedents_below(line, *open))
+        .is_some_and(|open| dedents_below(line, open.content_column))
     {
-        columns.pop();
+        items.pop();
     }
 }
 
@@ -310,7 +314,7 @@ fn parse_open_example(
         id,
         language,
         start_line: line_number,
-        list_column: opening_list_column(SourceLine::new(line)),
+        list_column: None,
     }))
 }
 

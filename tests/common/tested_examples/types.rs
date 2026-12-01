@@ -65,3 +65,12 @@ pub(crate) struct OpenExample {
     /// this column, so it cannot swallow the rest of the document.
     pub(crate) list_column: Option<usize>,
 }
+
+/// One open list item, as the walk tracks it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ListItem {
+    /// Column of the item's marker, which fixes its nesting level.
+    pub(crate) marker_indent: usize,
+    /// Column where the item's content starts.
+    pub(crate) content_column: usize,
+}

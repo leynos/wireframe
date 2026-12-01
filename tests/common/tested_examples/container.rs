@@ -7,7 +7,10 @@
 //! ends. The second question keeps such an example from outliving its item and
 //! swallowing the rest of the document.
 
-use super::{super::types::PublishedDocument, SourceLine};
+use super::{
+    super::types::{ListItem, PublishedDocument},
+    SourceLine,
+};
 
 /// What remains of a line once its container prefixes are removed.
 ///
@@ -160,40 +163,58 @@ fn is_item_terminator(character: Option<char>) -> bool {
     matches!(character, None | Some(' ' | '\t'))
 }
 
-/// Return the content column of the list item that `line` opens.
+/// Return the list item that `line` opens.
 ///
 /// CommonMark gives an item's content the column just past its marker's
-/// padding, measured from the start of the line carrying the marker. A
-/// continuation line returns `None`, because it belongs to the item already
-/// open, and a thematic break returns `None` because it outranks a marker.
-pub(crate) fn opening_list_column(line: SourceLine<'_>) -> Option<usize> {
+/// padding, measured from the line carrying the marker; the marker column
+/// fixes the item's nesting level. A continuation line returns `None`, and a
+/// thematic break returns `None` because it outranks a marker.
+pub(crate) fn opening_list_item(line: SourceLine<'_>) -> Option<ListItem> {
     if is_thematic_break(line.text()) {
         return None;
     }
-    let indentation = indentation_width(line);
-    let marker = line.text().get(indentation..)?;
+    let marker_indent = indentation_width(line);
+    let marker = line.text().get(marker_indent..)?;
     let length = list_marker_length(marker)?;
-    let padding = marker_padding(marker.get(length..)?);
-    Some(indentation + length + padding)
+    let marker_end = marker_indent + length;
+    Some(ListItem {
+        marker_indent,
+        content_column: padded_column(marker.get(length..)?, marker_end),
+    })
 }
 
-/// Return the width of the space run after a list marker.
+/// Return the content column that follows a list marker.
 ///
-/// CommonMark gives the item's content column from one to four spaces past the
-/// marker. More than four means the content is an indented code block inside
-/// the item, whose content starts one space past the marker.
-fn marker_padding(remainder: &str) -> usize {
-    let width = leading_padding(remainder);
-    if width > 4 { 1 } else { width.max(1) }
+/// The padding after the marker runs from one to four columns, with a tab
+/// advancing to the next four-column tab stop from the marker's end. More than
+/// four columns means the content is an indented code block inside the item,
+/// whose content starts one column past the marker.
+fn padded_column(remainder: &str, marker_end: usize) -> usize {
+    let mut column = marker_end;
+    for character in remainder.chars() {
+        match character {
+            ' ' => column += 1,
+            '\t' => column += 4 - (column % 4),
+            _ => break,
+        }
+    }
+    if column - marker_end > 4 {
+        marker_end + 1
+    } else {
+        column.max(marker_end + 1)
+    }
 }
 
-/// Return the width of a leading space or tab run, counting a tab as four.
+/// Return the visual width of a leading space or tab run.
+///
+/// A tab advances to the next four-column tab stop, as CommonMark measures it,
+/// rather than adding a flat four columns.
 fn leading_padding(text: &str) -> usize {
     let mut width = 0;
     for character in text.chars() {
         match character {
             ' ' => width += 1,
-            '\t' => width += 4,
+            '\t' => width += 4 - (width % 4),
             _ => break,
         }
     }
@@ -230,13 +251,27 @@ fn is_thematic_break(text: &str) -> bool {
 /// contains it, so the innermost column at or above the line's indentation is
 /// the item the block belongs to. `None` means the line is outside every open
 /// item.
-pub(crate) fn enclosing_column(columns: &[usize], line: SourceLine<'_>) -> Option<usize> {
+pub(crate) fn enclosing_column(items: &[ListItem], line: SourceLine<'_>) -> Option<usize> {
     let indentation = indentation_width(line);
-    columns
+    items
         .iter()
         .rev()
-        .copied()
+        .map(|item| item.content_column)
         .find(|column| indentation >= *column)
+}
+
+/// Return whether `line` starts a block that ends a lazy paragraph continuation.
+///
+/// CommonMark keeps an unindented text line in an open item as a lazy
+/// continuation of its paragraph, but a heading, fence, quote or break starts a
+/// new block and therefore ends the item.
+pub(crate) fn starts_block(line: SourceLine<'_>) -> bool {
+    let text = line.text().trim_start();
+    text.starts_with('#')
+        || text.starts_with("```")
+        || text.starts_with("~~~")
+        || text.starts_with('>')
+        || is_thematic_break(text)
 }
 
 /// Return whether a non-blank `line` is indented less than `column` characters.

@@ -18,8 +18,9 @@ pub(super) use container::{
     enclosing_column,
     is_hidden_fence,
     is_marker_like,
-    opening_list_column,
+    opening_list_item,
     reject_list_container_example,
+    starts_block,
 };
 
 use super::{

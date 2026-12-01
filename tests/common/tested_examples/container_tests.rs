@@ -161,7 +161,7 @@ fn a_list_contained_example_ends_at_the_item_boundary() {
 #[test]
 fn a_list_indented_example_keeps_its_blank_lines() {
     let source = concat!(
-        "1. An example:\n\n",
+        "- An example:\n\n",
         "  <!-- tested-example: guide-001 -->\n",
         "  ```rust\n",
         "  fn first() {}\n",
@@ -190,6 +190,10 @@ enum AcceptedShape {
     ThematicBreak,
     /// Marker padding beyond four spaces, which CommonMark reads as code.
     WidePadding,
+    /// A sibling list whose marker replaces the previous item.
+    SiblingList,
+    /// An ATX heading that ends the list before the fence.
+    HeadingEndsList,
 }
 
 /// Accepted shapes still load exactly one example.
@@ -199,6 +203,8 @@ enum AcceptedShape {
 #[rstest]
 #[case::thematic_break(AcceptedShape::ThematicBreak)]
 #[case::wide_padding(AcceptedShape::WidePadding)]
+#[case::sibling_list(AcceptedShape::SiblingList)]
+#[case::heading_ends_list(AcceptedShape::HeadingEndsList)]
 fn accepted_container_shapes_load_one_example(#[case] shape: AcceptedShape) {
     let source = match shape {
         AcceptedShape::ThematicBreak => concat!(
@@ -209,6 +215,26 @@ fn accepted_container_shapes_load_one_example(#[case] shape: AcceptedShape) {
             "fn body() {}\n",
             "\n",
             "fn more() {}\n",
+            "```\n",
+        ),
+        AcceptedShape::SiblingList => concat!(
+            "- first\n",
+            "\n",
+            "1. second\n",
+            "\n",
+            "  <!-- tested-example: guide-001 -->\n",
+            "  ```text\n",
+            "body\n",
+            "```\n",
+        ),
+        AcceptedShape::HeadingEndsList => concat!(
+            "- item\n",
+            "\n",
+            "# Heading\n",
+            "\n",
+            "<!-- tested-example: guide-001 -->\n",
+            "```text\n",
+            "body\n",
             "```\n",
         ),
         AcceptedShape::WidePadding => concat!(
