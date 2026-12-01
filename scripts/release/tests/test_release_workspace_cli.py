@@ -20,6 +20,7 @@ from release_workspace_cli import (
     observe_state,
     plan_publication,
     plan_rehearsal,
+    verify_published,
 )
 from workspace_candidate import read_candidate
 from workspace_candidate_support import COMMIT, CRATES, VERSION, write_release
@@ -118,8 +119,12 @@ def test_only_the_recorded_archives_are_retained(release: Release) -> None:
 def test_an_unpublished_release_is_published(release: Release) -> None:
     """Every crate is absent, so the run publishes the recorded version."""
     assert release.record(TAG) == EXIT_OK
+    before = set(release.root.rglob("*"))
+
     result, outputs = release.survey(absent(), absent())
+
     assert (result, outputs) == (EXIT_OK, f"action=publish\nversion={VERSION}\n")
+    assert set(release.root.rglob("*")) - before == {release.root / "github-output"}
 
 
 def test_an_interrupted_release_resumes(release: Release) -> None:
@@ -197,6 +202,25 @@ def test_published_bytes_that_match_are_verified(release: Release) -> None:
         for crate in read_candidate(release.candidate).crates
     ]
     assert release.verify(*archives) == EXIT_OK
+
+
+def test_verification_yields_each_archive_without_reporting_success(
+    release: Release, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The caller owns the scratch directory and success reporting."""
+    release.record(TAG)
+    candidate = read_candidate(release.candidate)
+    replies = [
+        FakeResponse(200, (release.packages / crate.filename).read_bytes())
+        for crate in candidate.crates
+    ]
+    registry = Registry(FakeOpener(*replies), lambda _delay: None, FakeClock())
+    scratch = release.root / "verify-scratch"
+    scratch.mkdir()
+    capsys.readouterr()
+
+    assert tuple(verify_published(candidate, registry, scratch)) == candidate.crates
+    assert capsys.readouterr().out == "", "the verifier must leave reporting to the caller"
 
 
 def test_verification_reads_only_the_injected_clock(

@@ -2,7 +2,7 @@
 
 - ``record`` describes the packaged archives, and retains them beside the record.
 - ``check`` requires archives to match a record, before anything is published.
-- ``survey`` asks crates.io about every crate and says whether to publish.
+- ``survey`` asks crates.io about every crate and writes the workflow decision.
 - ``verify`` downloads the published archives and compares their digests.
 - ``digests`` writes the candidate's digests for lading.
 - ``check-rehearsal`` requires an acceptable lading outcome for each crate.
@@ -178,8 +178,15 @@ def survey(candidate: Candidate, registry: Registry) -> dict[str, CrateState]:
     return {crate.name: observe_state(crate, registry) for crate in candidate.crates}
 
 
-def verify_published(candidate: Candidate, registry: Registry) -> None:
-    """Download every crate and require the recorded digests.
+def verify_published(
+    candidate: Candidate, registry: Registry, scratch: pathlib.Path
+) -> cabc.Iterator[CrateArchive]:
+    """Download each crate into scratch and verify its recorded digest.
+
+    Yields
+    ------
+    CrateArchive
+        Each verified crate, in candidate order.
 
     Raises
     ------
@@ -187,17 +194,15 @@ def verify_published(candidate: Candidate, registry: Registry) -> None:
         If a download fails or records no status, or an archive is absent,
         unavailable, or different.
     """
-    with tempfile.TemporaryDirectory() as scratch:
-        for crate in candidate.crates:
-            observation = _observe_download(crate, registry, pathlib.Path(scratch))
-            verify_crates_io_bytes.verify_observation(
-                observation=observation,
-                crate=crate.name,
-                version=crate.version,
-                expected_sha256=crate.sha256,
-            )
-            print(f"{crate.filename}: published bytes match {crate.sha256}")
-
+    for crate in candidate.crates:
+        observation = _observe_download(crate, registry, scratch)
+        verify_crates_io_bytes.verify_observation(
+            observation=observation,
+            crate=crate.name,
+            version=crate.version,
+            expected_sha256=crate.sha256,
+        )
+        yield crate
 
 def _observe_download(
     crate: CrateArchive, registry: Registry, scratch: pathlib.Path
@@ -240,7 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
     for name, summary in (
         ("record", "describe the packaged archives"),
         ("check", "require archives to match a record"),
-        ("survey", "decide whether crates.io permits the release"),
+        ("survey", "check crates.io and write the decision to --github-output"),
         ("verify", "compare the published archives with a record"),
         ("digests", "write a record's digests for lading's --expect-digests"),
         ("check-rehearsal", "check lading's archive summary against the candidate"),
@@ -295,7 +300,22 @@ def _run(arguments: argparse.Namespace, registry: Registry) -> None:
     elif arguments.command == "survey":
         _run_survey(candidate, registry, arguments.github_output)
     else:
-        verify_published(candidate, registry)
+        with tempfile.TemporaryDirectory() as scratch:
+            for crate in verify_published(candidate, registry, pathlib.Path(scratch)):
+                print(f"{crate.filename}: published bytes match {crate.sha256}")
+
+
+def _report_registry_failures(observed: cabc.Mapping[str, CrateState]) -> None:
+    """Explain crates whose registry state could not be determined."""
+    for name, crate_state in observed.items():
+        if crate_state.reason:
+            print(f"{name}: {crate_state.reason}", file=sys.stderr)
+
+
+def _write_action_output(path: pathlib.Path, *, action: str, version: str) -> None:
+    """Append the release decision to GitHub Actions' output file."""
+    with path.open("a", encoding="utf-8") as output:
+        output.write(f"action={action}\nversion={version}\n")
 
 
 def _run_survey(
@@ -309,16 +329,13 @@ def _run_survey(
         If observation fails or the registry refuses a tagged release.
     """
     observed = survey(candidate, registry)
-    for name, crate_state in observed.items():
-        if crate_state.reason:
-            print(f"{name}: {crate_state.reason}", file=sys.stderr)
+    _report_registry_failures(observed)
     states = {name: crate_state.state for name, crate_state in observed.items()}
     plan = plan_publication if candidate.tag else plan_rehearsal
     action = plan(states)
     logged = {name: state.value for name, state in states.items()}
     print(f"registry states: {logged}; action: {action}")
-    with github_output.open("a", encoding="utf-8") as output:
-        output.write(f"action={action}\nversion={candidate.version}\n")
+    _write_action_output(github_output, action=action, version=candidate.version)
 
 
 def main(argv: list[str] | None = None, *, registry: Registry | None = None) -> int:

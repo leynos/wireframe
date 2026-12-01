@@ -1,4 +1,9 @@
-"""Persist registry observations for the offline release checks."""
+"""Persist registry observations for the offline release checks.
+
+crates_io_transport_cli supplies response bodies, status codes and retry
+diagnostics. This adapter writes them to the caller's paths so offline
+policy can inspect the evidence without contacting crates.io.
+"""
 
 import json
 import typing as typ

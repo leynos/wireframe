@@ -1,4 +1,10 @@
-"""Check the per-crate archive outcomes from the pinned lading release tool."""
+"""Check every crate outcome reported by the pinned Lading release tool.
+
+The check-rehearsal command in release_workspace_cli passes the report and
+its workspace_candidate.Candidate to check_rehearsal_report. Invalid or
+missing outcomes become CandidateError before the workflow retains the
+candidate.
+"""
 
 from itertools import takewhile
 
