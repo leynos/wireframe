@@ -114,14 +114,16 @@ uncapped unless `with_max_concurrent_assemblies` is called.
 
 ### Incremental accounting and expiry
 
-A private `AssemblyTracker` owns the assembly map, the running payload total,
-and a `BTreeSet<(Instant, MessageKey)>` holding one deadline record per live
-partial. Every insert, append, take, and purge updates the map, the total, and
-the index as one step. Expiry reads the earliest record and removes entries
-while their age has reached the timeout, so an idle purge costs O(1) and a
-sweep costs time proportional to the number evicted. The expiry predicate is
-unchanged: an assembly expires when
-`now.saturating_duration_since(started_at) >= timeout`.
+A private `AssemblyTracker` owns the buffered assembly map, the running payload
+total, and a `BTreeSet<(Instant, MessageKey)>` holding one deadline record per
+live buffered partial. Streaming partials, which retain no payload, keep a
+separate `BTreeSet<(Instant, StreamingAssemblyId)>` deadline index. The same
+purge sweeps both indexes, so admission never scans either map. Every insert,
+append, take, and purge updates the map, the total, and the index as one step.
+Expiry reads the earliest record and removes entries while their age has
+reached the timeout, so an idle purge costs O(1) and a sweep costs time
+proportional to the number evicted. The expiry predicate is unchanged: an
+assembly expires when `now.saturating_duration_since(started_at) >= timeout`.
 
 ### Consequences
 
@@ -137,6 +139,10 @@ unchanged: an assembly expires when
 - A configuration whose per-connection or in-flight budget is smaller than
   64 bytes can no longer admit any assembly; the derived defaults in
   `default_memory_budgets` are far above that floor.
+- A continuation whose header length disagrees with its payload still retains
+  its partial, as before the cap. That is deliberate compatibility behaviour: a
+  peer can already hold a cap slot by not sending a continuation, so retention
+  adds no new flood vector.
 
 ## References
 

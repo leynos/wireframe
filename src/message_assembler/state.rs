@@ -5,7 +5,7 @@
 //! validates continuity, and tracks completion.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
@@ -95,6 +95,9 @@ pub struct MessageAssemblyState {
     /// partial carries a generation that lets a later notification name the
     /// instance it belongs to.
     pub(super) streaming_generation: u64,
+    /// One `(started_at, id)` record per live streaming assembly, ordered by
+    /// deadline so a purge visits only the expired prefix.
+    pub(super) streaming_expiries: BTreeSet<(Instant, StreamingAssemblyId)>,
     /// Streaming assemblies evicted by a purge that ran during admission.
     ///
     /// Admission purges expired state for self-maintenance, but the caller that
@@ -138,6 +141,7 @@ impl MessageAssemblyState {
             assemblies: AssemblyTracker::new(),
             streaming_assemblies: HashMap::new(),
             streaming_generation: 0,
+            streaming_expiries: BTreeSet::new(),
             deferred_streaming_evictions: Vec::new(),
             max_concurrent_assemblies: None,
             budgets: AggregateBudgets {

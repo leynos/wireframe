@@ -74,6 +74,10 @@ mod push_write;
 
 mod stream_actions;
 
+#[cfg(test)]
+#[path = "stream_charge_tests.rs"]
+mod stream_charge_tests;
+
 mod stream_active;
 
 mod stream_admission_watch;

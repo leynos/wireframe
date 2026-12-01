@@ -1542,8 +1542,11 @@ deadline index together. Every mutation goes through one of its helpers:
 
 Because the three values change together, `total_buffered_bytes` reads a field
 rather than rescanning, and an idle purge inspects one index entry rather than
-every assembly. `MessageAssemblyState` exposes two totals:
-`total_buffered_bytes` is the exact payload and metadata retained, while
+every assembly. Streaming partials keep their own
+`BTreeSet<(Instant, StreamingAssemblyId)>` index; registering or removing one
+updates it, and `purge_expired_detailed_at` sweeps both indexes while still
+reporting evictions deferred from admission. `MessageAssemblyState` exposes two
+totals: `total_buffered_bytes` is the exact payload and metadata retained, while
 `total_charged_bytes` adds `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64) per
 live buffered assembly; streaming partials are excluded from that charge. The
 concurrent-assembly cap, by contrast, counts buffered and streaming assemblies

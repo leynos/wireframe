@@ -127,6 +127,58 @@ fn continuation_acceptance_purges_expired_entries_and_reuses_headroom() {
     assert_eq!(state.total_buffered_bytes(), 0, "all payload is released");
 }
 
+/// Start a streaming first frame for `key` at `now`.
+fn start_streaming_at(state: &mut MessageAssemblyState, key: u64, now: Instant) {
+    let header = first_header(key, 0, false);
+    let input = FirstFrameInput::new(&header, EnvelopeRouting::default(), vec![], b"")
+        .expect("valid streaming first-frame input");
+    state
+        .accept_streaming_first_frame_at(input, now)
+        .expect("streaming first frame admitted");
+}
+
+#[test]
+fn streaming_deadline_index_tracks_insert_remove_and_purge() {
+    let mut state = MessageAssemblyState::new(size(1024), Duration::from_secs(30));
+    let base = Instant::now();
+    start_streaming_at(&mut state, 1, base);
+    start_streaming_at(&mut state, 2, base);
+    assert_eq!(
+        state.streaming_count(),
+        2,
+        "two streaming partials are tracked"
+    );
+    assert_eq!(
+        state.indexed_streaming_deadlines(),
+        2,
+        "each streaming partial has one deadline record"
+    );
+
+    let final_chunk = continuation_header(1, 1, 0, true);
+    state
+        .accept_streaming_continuation_at(&final_chunk, b"", base + Duration::from_secs(1))
+        .expect("the final chunk completes key 1");
+    assert_eq!(state.streaming_count(), 1, "completion removes key 1");
+    assert_eq!(
+        state.indexed_streaming_deadlines(),
+        1,
+        "completion removes its deadline record"
+    );
+
+    let purged = state.purge_expired_detailed_at(base + Duration::from_secs(31));
+    assert_eq!(
+        purged.streaming().len(),
+        1,
+        "the expired partial is reported"
+    );
+    assert_eq!(state.streaming_count(), 0, "the expired partial is removed");
+    assert_eq!(
+        state.indexed_streaming_deadlines(),
+        0,
+        "the expired deadline record is removed"
+    );
+}
+
 #[test]
 fn same_key_is_reusable_after_expiry() {
     let mut state = MessageAssemblyState::new(size(1024), Duration::from_secs(30));

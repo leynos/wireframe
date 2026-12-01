@@ -139,16 +139,22 @@ impl ChunkBudget {
     {
         Self {
             other_retained: retained_outside_queue(
-                handles
-                    .assembly
-                    .as_ref()
-                    .map_or(0, MessageAssemblyState::total_buffered_bytes),
+                assembly_retained_bytes(handles.assembly.as_ref()),
                 handles.pipeline.fragmentation_buffered_bytes(),
                 parked,
             ),
             limit: frame_handling::active_aggregate_limit_bytes(handles.ctx.effective_budgets),
         }
     }
+}
+
+/// Bytes the assembly state retains against the aggregate limit.
+///
+/// A chunk is admitted against the same charged total that memory pressure
+/// enforces, so the fixed per-entry overhead is counted here too. Measuring
+/// payload bytes alone would admit a chunk that the next pressure check aborts.
+pub(super) fn assembly_retained_bytes(state: Option<&MessageAssemblyState>) -> usize {
+    state.map_or(0, MessageAssemblyState::total_charged_bytes)
 }
 
 /// Sum the bytes assembly, fragmentation, and parked messages retain.

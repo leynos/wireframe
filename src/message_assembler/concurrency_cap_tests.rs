@@ -145,15 +145,15 @@ fn rejected_continuation_frees_cap_capacity() {
 }
 
 #[rstest]
-fn body_length_mismatch_frees_cap_capacity() {
+fn body_length_mismatch_retains_the_assembly_for_retry() {
     let mut state = capped_state(1);
     submit_first(&mut state, 1, b"ab", false).expect("first assembly fills the cap");
 
     // The header claims three body bytes but the frame carries two.
-    let cont = continuation_header(1, 1, 3, true);
+    let mismatch = continuation_header(1, 1, 3, true);
     let err = state
-        .accept_continuation_frame(&cont, b"cd")
-        .expect_err("the mismatch is unrecoverable");
+        .accept_continuation_frame(&mismatch, b"cd")
+        .expect_err("the mismatch is reported");
     assert!(
         matches!(
             err,
@@ -166,11 +166,20 @@ fn body_length_mismatch_frees_cap_capacity() {
     );
     assert_eq!(
         state.buffered_count(),
-        0,
-        "the malformed assembly is released"
+        1,
+        "the malformed continuation retains the assembly, as before the cap"
     );
 
-    submit_first(&mut state, 2, b"", false).expect("the cap slot is immediately reusable");
+    // A retry with a consistent length completes the original assembly.
+    let valid = continuation_header(1, 2, 2, true);
+    let message = state
+        .accept_continuation_frame(&valid, b"cd")
+        .expect("the retry is admitted")
+        .expect("the retry completes the message");
+    assert_eq!(message.body(), b"abcd", "the retried body is assembled");
+    assert_eq!(state.buffered_count(), 0, "completion releases the slot");
+
+    submit_first(&mut state, 2, b"", false).expect("the freed slot is reusable");
 }
 
 #[rstest]

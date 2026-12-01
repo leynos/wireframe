@@ -33,7 +33,7 @@ use super::{
 /// instance it was raised for. Matching on the key alone would let a
 /// notification raised for an expired assembly act on the replacement that
 /// reused the key.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct StreamingAssemblyId {
     /// Key the assembly is registered under.
     key: MessageKey,

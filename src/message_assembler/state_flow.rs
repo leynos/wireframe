@@ -210,12 +210,12 @@ impl MessageAssemblyState {
 
         let key = header.message_key;
 
-        // Validate header body_len matches actual payload. The error is
-        // unrecoverable, so release the buffered assembly before returning:
-        // otherwise a malformed continuation would keep its cap slot and its
-        // retained bytes until the timeout.
+        // Validate header body_len matches actual payload. The assembly is
+        // deliberately retained: that is the pre-cap behaviour, and a direct
+        // caller may retry with a valid continuation. A peer can already hold
+        // a cap slot by not sending a continuation, so retention adds no new
+        // flood vector.
         if header.body_len != body.len() {
-            self.assemblies.take(key);
             return Err(MessageAssemblyError::Series(
                 MessageSeriesError::ContinuationBodyLengthMismatch {
                     key,
