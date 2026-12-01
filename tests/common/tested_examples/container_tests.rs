@@ -122,7 +122,7 @@ fn list_continuations_and_example_bodies_keep_their_source() {
 ///
 /// CommonMark ends the item at the first later block that dedents below the
 /// item's content column, so the fenced block inside it ends there too. The
-/// document ends with a matching ```text fence, which would close the example
+/// document ends with a matching `text` fence, which would close the example
 /// if the boundary were not detected, so only boundary detection can produce
 /// this diagnostic.
 #[test]
