@@ -187,66 +187,79 @@ fn purge_frees_cap_capacity() {
     submit_first(&mut state, 4, b"", false).expect("both slots are reusable");
 }
 
-#[rstest]
-fn cap_does_not_mask_buffered_size_or_declaration_errors() {
-    let mut size_limited = capped_state_with_max(4);
-    submit_first(&mut size_limited, 1, b"", false).expect("cap is full");
-    let oversized = first_header(2, 5, false);
-    let size_err = submit_header(&mut size_limited, &oversized, &[0_u8; 5])
-        .expect_err("size limit rejects before the cap");
-    assert!(
-        matches!(size_err, MessageAssemblyError::MessageTooLarge { .. }),
-        "expected MessageTooLarge, got {size_err:?}"
-    );
+/// Which first-frame entry point a precedence case exercises.
+#[derive(Clone, Copy, Debug)]
+enum AdmissionPath {
+    /// Buffered assembly admission.
+    Buffered,
+    /// Immediate streaming admission.
+    Streaming,
+}
 
-    let mut state = capped_state(1);
-    submit_first(&mut state, 1, b"", false).expect("cap is full");
-    let under_declared = crate::message_assembler::test_helpers::first_header_with_total(2, 2, 1);
-    let decl_err = submit_header(&mut state, &under_declared, &[0_u8; 2])
-        .expect_err("declaration check rejects before the cap");
-    assert!(
-        matches!(
-            decl_err,
-            MessageAssemblyError::DeclaredTotalTooSmall {
-                key: MessageKey(2),
-                ..
-            }
-        ),
-        "expected DeclaredTotalTooSmall, got {decl_err:?}"
-    );
+/// Which admission error must win over the cap.
+#[derive(Clone, Copy, Debug)]
+enum PrecedenceCase {
+    /// The per-message size limit.
+    Size,
+    /// The declared-total validation.
+    DeclaredTotal,
+}
+
+/// Submit a non-final first frame through the named entry point.
+fn submit_path(
+    state: &mut MessageAssemblyState,
+    path: AdmissionPath,
+    header: &crate::message_assembler::FirstFrameHeader,
+    body: &[u8],
+) -> Result<Option<crate::message_assembler::AssembledMessage>, MessageAssemblyError> {
+    match path {
+        AdmissionPath::Buffered => submit_header(state, header, body),
+        AdmissionPath::Streaming => submit_streaming_header(state, header, body).map(|()| None),
+    }
 }
 
 #[rstest]
-fn cap_does_not_mask_streaming_size_or_declaration_errors() {
-    let mut size_limited = capped_state_with_max(4);
-    let full_header = first_header(1, 0, false);
-    submit_streaming_header(&mut size_limited, &full_header, b"").expect("cap is full");
-
-    let oversized = first_header(2, 5, false);
-    let size_err = submit_streaming_header(&mut size_limited, &oversized, &[0_u8; 5])
-        .expect_err("size limit rejects before the cap");
-    assert!(
-        matches!(size_err, MessageAssemblyError::MessageTooLarge { .. }),
-        "expected MessageTooLarge, got {size_err:?}"
-    );
-
-    let mut state = capped_state(1);
-    let decl_full_header = first_header(1, 0, false);
-    submit_streaming_header(&mut state, &decl_full_header, b"").expect("cap is full");
-
-    let under_declared = crate::message_assembler::test_helpers::first_header_with_total(2, 2, 1);
-    let decl_err = submit_streaming_header(&mut state, &under_declared, &[0_u8; 2])
-        .expect_err("declaration check rejects before the cap");
-    assert!(
-        matches!(
-            decl_err,
-            MessageAssemblyError::DeclaredTotalTooSmall {
-                key: MessageKey(2),
-                ..
-            }
+#[case(AdmissionPath::Buffered, PrecedenceCase::Size)]
+#[case(AdmissionPath::Buffered, PrecedenceCase::DeclaredTotal)]
+#[case(AdmissionPath::Streaming, PrecedenceCase::Size)]
+#[case(AdmissionPath::Streaming, PrecedenceCase::DeclaredTotal)]
+fn cap_does_not_mask_admission_errors(
+    #[case] path: AdmissionPath,
+    #[case] scenario: PrecedenceCase,
+) {
+    let (mut state, filling, offending, body) = match scenario {
+        PrecedenceCase::Size => (
+            capped_state_with_max(4),
+            first_header(1, 0, false),
+            first_header(2, 5, false),
+            vec![0_u8; 5],
         ),
-        "expected DeclaredTotalTooSmall, got {decl_err:?}"
-    );
+        PrecedenceCase::DeclaredTotal => (
+            capped_state(1),
+            first_header(1, 0, false),
+            crate::message_assembler::test_helpers::first_header_with_total(2, 2, 1),
+            vec![0_u8; 2],
+        ),
+    };
+    submit_path(&mut state, path, &filling, b"").expect("cap is full");
+    let err = submit_path(&mut state, path, &offending, &body)
+        .expect_err("the earlier check wins over the cap");
+    match scenario {
+        PrecedenceCase::Size => assert!(
+            matches!(err, MessageAssemblyError::MessageTooLarge { .. }),
+            "{path:?} expected MessageTooLarge, got {err:?}"
+        ),
+        PrecedenceCase::DeclaredTotal => assert!(
+            matches!(
+                err,
+                MessageAssemblyError::DeclaredTotalTooSmall {
+                    key: MessageKey(2),
+                    ..
+                }
+            ),
+            "{path:?} expected DeclaredTotalTooSmall, got {err:?}"
+        ),
+    }
 }
 
 #[rstest]

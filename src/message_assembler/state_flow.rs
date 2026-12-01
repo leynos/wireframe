@@ -39,8 +39,14 @@ impl MessageAssemblyState {
     /// for this key is already in progress,
     /// [`MessageAssemblyError::MessageTooLarge`] if the retained metadata plus
     /// the larger of the frame's body and its declared total exceeds the
-    /// configured limit, or a declared-total error when the declaration is
-    /// unsatisfiable or not honoured.
+    /// configured limit, a declared-total error when the declaration is
+    /// unsatisfiable or not honoured,
+    /// [`MessageAssemblyError::TooManyConcurrentAssemblies`] when a valid
+    /// partial would exceed the concurrent-assembly cap, or
+    /// [`MessageAssemblyError::ConnectionBudgetExceeded`] or
+    /// [`MessageAssemblyError::InFlightBudgetExceeded`] when a buffered partial
+    /// would exceed the applicable byte budget. A single-frame message never
+    /// consumes a cap slot or a byte budget.
     pub fn accept_first_frame(
         &mut self,
         input: FirstFrameInput<'_>,
@@ -57,8 +63,14 @@ impl MessageAssemblyState {
     /// for this key is already in progress,
     /// [`MessageAssemblyError::MessageTooLarge`] if the retained metadata plus
     /// the larger of the frame's body and its declared total exceeds the
-    /// configured limit, or a declared-total error when the declaration is
-    /// unsatisfiable or not honoured.
+    /// configured limit, a declared-total error when the declaration is
+    /// unsatisfiable or not honoured,
+    /// [`MessageAssemblyError::TooManyConcurrentAssemblies`] when a valid
+    /// partial would exceed the concurrent-assembly cap, or
+    /// [`MessageAssemblyError::ConnectionBudgetExceeded`] or
+    /// [`MessageAssemblyError::InFlightBudgetExceeded`] when a buffered partial
+    /// would exceed the applicable byte budget. A single-frame message never
+    /// consumes a cap slot or a byte budget.
     pub fn accept_first_frame_at(
         &mut self,
         input: FirstFrameInput<'_>,
