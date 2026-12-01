@@ -104,6 +104,10 @@ mod tests {
     //! that the loop's own computation reports the queue lanes and the output
     //! source from the actor it was given, rather than a constant.
 
+    use std::error::Error;
+
+    use rstest::rstest;
+    use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
 
     use super::super::{
@@ -112,6 +116,64 @@ mod tests {
         state::ActorState,
     };
     use crate::{NoProtocolError, push::PushQueues, response::FrameStream};
+
+    /// Output source installed for one direct-availability case.
+    #[derive(Clone, Copy, Debug)]
+    enum InstalledOutput {
+        /// A streaming response that never yields.
+        Response,
+        /// A multi-packet channel whose sender stays alive.
+        MultiPacket,
+    }
+
+    impl InstalledOutput {
+        /// Install the case's source, returning any sender that must stay alive.
+        ///
+        /// The caller holds the sender: a bounded channel's receiver closes when
+        /// its sender drops, so only the shutdown rule may suppress it.
+        fn install(
+            self,
+            actor: &mut ConnectionActor<u8, NoProtocolError>,
+        ) -> Result<Option<mpsc::Sender<u8>>, Box<dyn Error>> {
+            match self {
+                Self::Response => {
+                    let stream: FrameStream<u8, NoProtocolError> =
+                        Box::pin(futures::stream::pending());
+                    actor.set_response(Some(stream))?;
+                    Ok(None)
+                }
+                Self::MultiPacket => {
+                    let (tx, rx) = mpsc::channel::<u8>(1);
+                    actor.set_multi_packet(Some(rx))?;
+                    Ok(Some(tx))
+                }
+            }
+        }
+
+        /// State matching the installed source.
+        fn state(self) -> ActorState {
+            match self {
+                Self::Response => ActorState::new(true, false),
+                Self::MultiPacket => ActorState::new(false, true),
+            }
+        }
+
+        /// Availability the active actor must report for this source.
+        const fn available_when_active(self) -> AvailableOutput {
+            match self {
+                Self::Response => AvailableOutput::Response,
+                Self::MultiPacket => AvailableOutput::MultiPacket,
+            }
+        }
+
+        /// Whether the actor still retains this source.
+        const fn is_retained(self, actor: &ConnectionActor<u8, NoProtocolError>) -> bool {
+            match self {
+                Self::Response => actor.active_output.is_response(),
+                Self::MultiPacket => actor.active_output.is_multi_packet(),
+            }
+        }
+    }
 
     /// Assert the queue flags the gate is expected to compute.
     ///
@@ -130,9 +192,14 @@ mod tests {
         true
     }
 
-    /// An installed response is pollable while active and suppressed on shutdown.
+    /// An installed source is pollable while active and suppressed on shutdown.
+    #[rstest]
+    #[case::response(InstalledOutput::Response)]
+    #[case::multi_packet(InstalledOutput::MultiPacket)]
     #[test]
-    fn compute_availability_reports_the_live_sources() {
+    fn compute_availability_reports_and_suppresses_the_installed_output(
+        #[case] installed: InstalledOutput,
+    ) {
         let (queues, handle) = PushQueues::<u8>::builder()
             .high_capacity(1)
             .low_capacity(1)
@@ -141,17 +208,16 @@ mod tests {
             .expect("push queues should build");
         let mut actor: ConnectionActor<u8, NoProtocolError> =
             ConnectionActor::new(queues, handle, None, CancellationToken::new());
-        let stream: FrameStream<u8, NoProtocolError> = Box::pin(futures::stream::pending());
-        actor
-            .set_response(Some(stream))
-            .expect("response output should install");
-        let mut state = ActorState::new(true, false);
+        let _keep_alive = installed
+            .install(&mut actor)
+            .expect("output should install");
+        let mut state = installed.state();
 
         let active = actor.compute_availability(&state);
         assert!(assert_lanes(active, true, true), "lanes are open");
         assert!(
-            matches!(active.output, AvailableOutput::Response),
-            "an installed response must be pollable while active"
+            active.output == installed.available_when_active(),
+            "the installed {installed:?} output must be pollable while active"
         );
 
         state.start_shutdown();
@@ -162,11 +228,11 @@ mod tests {
         );
         assert!(
             matches!(shutting_down.output, AvailableOutput::None),
-            "shutdown must suppress the installed response"
+            "shutdown must suppress the installed {installed:?} output"
         );
         assert!(
-            actor.active_output.is_response(),
-            "shutdown must retain the installed response for cleanup"
+            installed.is_retained(&actor),
+            "shutdown must retain the installed {installed:?} output for cleanup"
         );
     }
 
@@ -189,48 +255,6 @@ mod tests {
         assert!(
             matches!(availability.output, AvailableOutput::None),
             "no output source is installed"
-        );
-    }
-
-    /// A multi-packet source is pollable while active and suppressed on shutdown.
-    #[test]
-    fn compute_availability_suppresses_a_multi_packet_output() {
-        let (queues, handle) = PushQueues::<u8>::builder()
-            .high_capacity(1)
-            .low_capacity(1)
-            .unlimited()
-            .build()
-            .expect("push queues should build");
-        let mut actor: ConnectionActor<u8, NoProtocolError> =
-            ConnectionActor::new(queues, handle, None, CancellationToken::new());
-        let (tx, rx) = tokio::sync::mpsc::channel::<u8>(1);
-        actor
-            .set_multi_packet(Some(rx))
-            .expect("multi-packet output should install");
-        // Held for the whole case: the receiver closes when the sender drops.
-        let _keep_alive = tx;
-        let mut state = ActorState::new(false, true);
-
-        let active = actor.compute_availability(&state);
-        assert!(assert_lanes(active, true, true), "lanes are open");
-        assert!(
-            matches!(active.output, AvailableOutput::MultiPacket),
-            "an installed multi-packet channel must be pollable while active"
-        );
-
-        state.start_shutdown();
-        let shutting_down = actor.compute_availability(&state);
-        assert!(
-            assert_lanes(shutting_down, true, true),
-            "shutdown leaves the lanes open"
-        );
-        assert!(
-            matches!(shutting_down.output, AvailableOutput::None),
-            "shutdown must suppress the installed multi-packet channel"
-        );
-        assert!(
-            actor.active_output.is_multi_packet(),
-            "shutdown must retain the installed multi-packet channel for cleanup"
         );
     }
 }
