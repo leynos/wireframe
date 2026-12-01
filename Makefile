@@ -187,9 +187,10 @@ install-lading: ## Install the locked release tool without running it
 	$(UV_ENV) $(UV) sync --python 3.14 --project tools/lading --locked
 
 # For `release.yml`, which has already tested the commit and obtained a
-# short-lived token. `--no-sync` keeps the step from downloading anything while
-# the token is in its environment, and an upload without the candidate's
-# digests is refused before lading starts.
+# short-lived token. `--no-sync` keeps uv from syncing Lading's environment.
+# Cargo can fetch dependencies and run build scripts while the token is
+# present. An upload without the candidate digests is refused before Lading
+# starts.
 publish-crates: ## Publish the workspace to crates.io (release workflow only)
 	$(if $(strip $(EXPECTED_DIGESTS)),,$(error publish-crates needs EXPECTED_DIGESTS, the candidate's archive digests))
 	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING_INSTALLED) publish --workspace-root . --live --forbid-dirty --skip-preflight --expect-digests "$(EXPECTED_DIGESTS)"

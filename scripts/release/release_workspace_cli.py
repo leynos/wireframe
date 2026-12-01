@@ -146,7 +146,12 @@ def plan_rehearsal(states: cabc.Mapping[str, RegistryState]) -> str:
 
     A pull request usually carries the last published version with newer
     content, which is a conflict a release would refuse. There is no release to
-    rehearse then, so the answer is ``skip`` rather than an error.
+    rehearse then. A known conflict or yanked version returns ``skip``.
+
+    Raises
+    ------
+    SurveyError
+        If the state of any crate could not be determined.
 
     Examples
     --------
@@ -155,10 +160,11 @@ def plan_rehearsal(states: cabc.Mapping[str, RegistryState]) -> str:
     >>> plan_rehearsal({"a": RegistryState.ABSENT, "b": RegistryState.ABSENT})
     'publish'
     """
-    try:
-        return plan_publication(states)
-    except SurveyError:
+    observed = set(states.values())
+    known_refusals = {RegistryState.CONFLICT, RegistryState.YANKED}
+    if known_refusals & observed and RegistryState.INDETERMINATE not in observed:
         return SKIP
+    return plan_publication(states)
 
 
 def survey(candidate: Candidate, registry: Registry) -> dict[str, CrateState]:
@@ -300,7 +306,7 @@ def _run_survey(
     Raises
     ------
     SurveyError
-        If the run is tagged and the registry does not permit the release.
+        If observation fails or the registry refuses a tagged release.
     """
     observed = survey(candidate, registry)
     for name, crate_state in observed.items():

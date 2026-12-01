@@ -1,8 +1,8 @@
 """Capture registry HTTP responses and retry archive downloads.
 
-Request construction and redirect-target validation belong to
-``crates_io_registry_http``; this module owns response capture, archive
-polling, and retry diagnostics.
+This module prepares the version probe URL, captures responses, and
+polls for archives. Request validation and redirect checks are delegated
+to ``crates_io_registry_http``.
 """
 
 import dataclasses

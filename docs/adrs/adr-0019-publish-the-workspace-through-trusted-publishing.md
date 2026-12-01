@@ -73,10 +73,9 @@ uploads each crate.
    credential.
 6. `github-release` announces the release last, with the archives attached.
 
-An archive that Cargo packages twice from one commit with one toolchain is
-byte-identical, and `wireframe_testing` embeds the digest of the `wireframe`
-archive it resolved. The candidate therefore fixes both crates before either is
-uploaded.
+The candidate records each crate archive's own digest. The release workflow
+rebuilds both archives and checks them against the candidate before uploading
+either crate.
 
 Table 2 records what was taken from each project.
 
@@ -104,7 +103,8 @@ _Table 2: What the release process adapts from each project._
   protection, so it must be configured before the first tag.
 - While the workspace carries a published version, the lading rehearsal is
   skipped, because Cargo would resolve `wireframe` to that older release.
-  Packaging is still checked.
+  Packaging is still checked. An unreadable or unreachable registry fails the
+  rehearsal survey.
 
 ## Verification
 

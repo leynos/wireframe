@@ -183,6 +183,30 @@ def test_a_malformed_record_is_refused(tmp_path: pathlib.Path, contents: str) ->
         read_candidate(path)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("name", None),
+        ("version", 1),
+        ("sha256", None),
+        ("sha256", "a" * 63),
+        ("sha256", "z" * 64),
+    ],
+)
+def test_a_record_with_malformed_crate_fields_is_refused(
+    tmp_path: pathlib.Path, field: str, value: object
+) -> None:
+    """Reject malformed input before constructing a candidate or checking files."""
+    crate: dict[str, object] = {"name": CRATES[0], "version": VERSION, "sha256": "a" * 64}
+    crate[field] = value
+    path = tmp_path / "candidate.json"
+    record = {"commit": COMMIT, "tag": TAGGED.tag, "crates": [crate]}
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.raises(CandidateError, match="not a candidate record"):
+        read_candidate(path)
+
+
 def test_a_record_without_crates_is_refused(tmp_path: pathlib.Path) -> None:
     """An empty release would verify vacuously."""
     path = tmp_path / "candidate.json"

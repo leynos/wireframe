@@ -24,6 +24,7 @@ import release_digest
 import release_digest_files
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+_SHA256 = re.compile(r"[0-9A-Fa-f]{64}")
 _VCS_INFO = ".cargo_vcs_info.json"
 
 #: What a damaged ``.crate`` can raise while it is opened, decompressed, or its
@@ -342,23 +343,34 @@ def expected_digests(candidate: Candidate) -> str:
     return "".join(f"{crate.sha256}  {crate.filename}\n" for crate in candidate.crates)
 
 
+def _decode_crate(entry: object) -> CrateArchive:
+    """Read one candidate entry with a hexadecimal SHA-256 digest."""
+    match entry:
+        case {"name": str(name), "version": str(version), "sha256": str(digest)}:
+            if len(entry) == 3 and _SHA256.fullmatch(digest):
+                return CrateArchive(name, version, digest)
+    raise ValueError("invalid candidate crate entry")
+
+
 def read_candidate(path: pathlib.Path) -> Candidate:
     """Read a record written by :func:`write_candidate`.
 
     Raises
     ------
     CandidateError
-        If the file is not a candidate record naming at least one crate, or the
-        crates do not share one version.
+        If the input is malformed, has no crates or names different versions.
     """
+    message = f"{path.name} is not a candidate record"
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
-        crates = tuple(CrateArchive(**crate) for crate in record["crates"])
-        candidate = Candidate(record["commit"], record["tag"], crates)
-    except (KeyError, TypeError, UnicodeError, json.JSONDecodeError) as error:
-        message = f"{path.name} is not a candidate record"
+        match record:
+            case {"commit": str(commit), "tag": str(tag), "crates": list(entries)}:
+                crates = tuple(_decode_crate(crate) for crate in entries)
+            case _:
+                raise ValueError("invalid candidate envelope")
+    except ValueError as error:
         raise CandidateError(message) from error
     if not crates:
         message = f"{path.name} names no crates"
         raise CandidateError(message)
-    return candidate
+    return Candidate(commit, tag, crates)

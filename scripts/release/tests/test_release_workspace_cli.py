@@ -172,15 +172,19 @@ def test_a_rehearsal_of_a_published_version_is_skipped(release: Release) -> None
 @pytest.mark.parametrize(
     "states", list(itertools.product(RegistryState, repeat=2))
 )
-def test_the_plans_agree_except_on_refusal(
+def test_the_plans_agree_except_on_known_version_conflicts(
     states: tuple[RegistryState, RegistryState],
 ) -> None:
-    """A rehearsal differs from a release only where a release would refuse."""
+    """Only an observed conflict or yank may skip a rehearsal."""
     named = dict(zip(CRATES, states, strict=True))
     if any(state in REFUSED_STATES for state in states):
         with pytest.raises(SurveyError):
             plan_publication(named)
-        assert plan_rehearsal(named) == "skip"
+        if RegistryState.INDETERMINATE in states:
+            with pytest.raises(SurveyError):
+                plan_rehearsal(named)
+        else:
+            assert plan_rehearsal(named) == "skip"
     else:
         assert plan_rehearsal(named) == plan_publication(named)
 
@@ -326,15 +330,17 @@ def test_observation_returns_its_reason_instead_of_printing_it(
     assert reason in observed.reason, "return why the state is unknown"
 
 
+@pytest.mark.parametrize("tag", [TAG, ""], ids=["release", "rehearsal"])
 def test_the_survey_command_reports_an_unreadable_crate(
-    release: Release, capsys: pytest.CaptureFixture[str]
+    release: Release, capsys: pytest.CaptureFixture[str], tag: str
 ) -> None:
-    """The survey command prints the reason observation returned."""
-    release.record(TAG)
+    """The survey reports observation failures and refuses either mode."""
+    release.record(tag)
 
-    result, _ = release.survey(absent(), FakeResponse(200, b"[]"))
+    result, outputs = release.survey(absent(), FakeResponse(200, b"[]"))
 
-    assert result == EXIT_REFUSED, "an unreadable crate refuses the release"
+    assert result == EXIT_REFUSED, "an unreadable crate must fail the survey"
+    assert not outputs, "a failed survey must publish no action"
     assert f"{CRATES[1]}: unreadable registry answer" in capsys.readouterr().err, (
         "the command boundary must report the observation's reason"
     )

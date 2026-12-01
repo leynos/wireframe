@@ -136,7 +136,7 @@ Continuous integration runs both targets. `release-dry-run.yml` calls
 `release-package.yml` for every pull request. It runs `make package-crates` on
 a fresh checkout and fails unless both archives are recorded for that commit.
 It runs `make publish-check` only when the registry survey finds a release to
-rehearse. The rehearsal uses the candidate's digests, then requires a reported
-outcome for both crates. On a fresh release, `wireframe` must verify and
-`wireframe_testing` may be reported as unverified while its dependency is still
-unpublished.
+rehearse. An unreadable or unreachable registry fails the survey. The rehearsal
+uses the candidate's digests and requires a reported outcome for both crates.
+On a fresh release, `wireframe` must verify and `wireframe_testing` may be
+reported as unverified while its dependency is still unpublished.
