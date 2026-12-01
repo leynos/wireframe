@@ -1940,15 +1940,22 @@ each package while the upload credential is present.
 ### Release verification scripts
 
 `scripts/release` holds the modules that observe crates.io and check what a
-release published. They come from `leynos/netsuke`;
+release published. Wireframe owns `workspace_candidate`,
+`release_workspace_cli` and `rehearsal_report`. The remaining Python modules
+come from `leynos/netsuke`.
 [ADR 020](adrs/adr-0020-import-netsukes-release-verification-modules.md)
-records why they were imported, what was left out, and why they need Python
-3.14, and [the scripts' README](../scripts/release/README.md) records the
-source commit. No module takes a registry credential: lading uploads, and the
-scripts only read.
+explains the import boundary and Python 3.14 requirement. The scripts' README
+records the source commit. Lading handles registry authentication and upload.
+The verification modules check the candidate and published archives. See
+[the scripts' README](../scripts/release/README.md).
 
 Each module owns one boundary, and only the transport modules touch the network:
 
+- `rehearsal_report` checks Lading's archive summary against the release
+  candidate. The first crate must be verified or already published and
+  identical. A later crate may be unverified when its unpublished workspace
+  dependency prevents Cargo from packaging it. The checker rejects missing,
+  repeated or unexpected outcomes.
 - `crates_io_registry_http` builds requests and refuses any URL that is not
   HTTPS on `crates.io` or `static.crates.io`, or that carries userinfo, an
   explicit port, or a fragment. Its opener rechecks every redirect target
@@ -2403,13 +2410,15 @@ procedure.
 
 ### Release tools
 
-The workflows call four of Wireframe's own tools in `scripts/release`:
+Wireframe maintains five release tools in `scripts/release`.
 
 - `workspace_candidate.py` is the library behind the command-line tool. It
   describes the packaged archives as a candidate, stores that record, and
   checks archives against it.
 - `release_workspace_cli.py` is the command-line tool the jobs run. It has one
   subcommand per step of the release (Table 1).
+- `rehearsal_report.py` checks the rehearsal's per-crate outcomes against
+  the candidate. The `check-rehearsal` subcommand calls it.
 - `consumer-smoke.sh` builds a throwaway crate against the published version,
   as a user would, in the `verify-crates-io` job.
 - `github-release.sh` creates the GitHub release from the retained archives,
@@ -2426,11 +2435,9 @@ The workflows call four of Wireframe's own tools in `scripts/release`:
 
 *Table 1: `release_workspace_cli.py` subcommands and the jobs that run them.*
 
-The other modules come from Netsuke. They are described under
-[Release verification scripts](#release-verification-scripts), [ADR 020](adrs/adr-0020-import-netsukes-release-verification-modules.md)
-records why they were imported and what was left out, and
-[the scripts' README](../scripts/release/README.md) records the commit they
-were taken from.
+The `workspace_candidate`, `release_workspace_cli` and `rehearsal_report`
+modules and both shell scripts are Wireframe-owned. The remaining modules come
+from Netsuke. See [Release verification scripts](#release-verification-scripts).
 
 Dependabot does not watch `tools/lading`, so move its pin by hand.
 
