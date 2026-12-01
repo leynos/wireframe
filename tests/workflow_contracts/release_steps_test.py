@@ -17,7 +17,6 @@ import shlex
 import shutil
 import stat
 import subprocess
-import sys
 import typing as typ
 from pathlib import Path
 
@@ -262,7 +261,11 @@ def test_the_rehearsal_checks_exit_status_and_report(
     (candidate / "candidate.json").write_text(json.dumps(record), encoding="utf-8")
 
     calls = tmp_path / "calls"
-    _stand_in(tmp_path, "uv", calls, f'shift 4; exec {shlex.quote(sys.executable)} "$@"')
+    # Keep uv's interpreter selection. The workflow contracts can run on
+    # Python 3.13 while the release commands request Python 3.14.
+    uv = shutil.which("uv")
+    assert uv is not None, "running this workflow contract requires uv"
+    _stand_in(tmp_path, "uv", calls, f'exec {shlex.quote(uv)} "$@"')
     first = "- wireframe 1.0.0: verified (dry-run publish archive matches)"
     second = f"- wireframe_testing 1.0.0: {companion} (dry-run publish archive matches)"
     report = ("Archive checks against expected-digests:", first, second)
