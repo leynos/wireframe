@@ -82,7 +82,7 @@ pub(crate) fn is_marker_like(line: SourceLine<'_>) -> bool {
 /// Containers nest in any order before a block, so each pass measures the
 /// whitespace run, then removes one quote or list marker and repeats. The
 /// optional space after a quote marker is not measured as content indentation.
-fn strip_container_prefix<'a>(line: SourceLine<'a>) -> ContainerPrefix<'a> {
+fn strip_container_prefix(line: SourceLine<'_>) -> ContainerPrefix<'_> {
     let mut remainder = line.text();
     let mut hides_example = false;
     loop {
