@@ -552,8 +552,9 @@ RFC sections deliberately not discharged here:
 - **AXIOM-4**: binding `"localhost:0"` yields a free ephemeral loopback port,
   and `bind_existing_listener` keeps the same socket.
 - **AXIOM-5**: `spawn()` requires an entered Tokio runtime because it calls
-  `tokio::spawn`; the spawn helpers are `async` and therefore always run inside
-  one.
+  `tokio::spawn`. The helpers are `async`, but that alone does not supply one:
+  a caller can poll the returned future on another executor, in which case
+  `spawn()` fails unless a Tokio runtime is entered for the poll.
 - **AXIOM-7** (supplied by PRE-1, not true at `10809b0d`): once shutdown is
   requested, the listener is released when the accept loops exit, whether or
   not a request is still in flight. Evidence:
@@ -1382,10 +1383,20 @@ queueing, not a hang.
 Flakiness check, once at the end of EP-M2, using the full suite:
 
 ```bash
+status=0
 for i in $(seq 1 10); do
-  set -o pipefail && make test 2>&1 | tee "${LOG_PREFIX}-full-run-${i}.log" | tail -3
+  set -o pipefail
+  make test 2>&1 | tee "${LOG_PREFIX}-full-run-${i}.log" | tail -3
+  run_status=${PIPESTATUS[0]}
+  if (( run_status != 0 )); then
+    status=1
+  fi
 done
+exit "$status"
 ```
+
+Every run is kept, and any failing run makes the loop fail even when a later
+run passes, so an intermittent failure cannot hide behind a green tenth run.
 
 Documentation gates at EP-M4:
 

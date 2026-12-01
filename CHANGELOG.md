@@ -31,7 +31,6 @@ All notable changes to this project will be documented in this file.
   [runtime-ownership baselines](docs/runtime-ownership-baselines.md) record the
   factory, middleware-transform, scheduler-spawn, and allocation evidence.
   ([#649](https://github.com/leynos/wireframe/issues/649))
-||||||| parent of d152c60f (Document the protocol-agnostic lifecycle harness)
 - Add `wireframe_testing::server_harness`, a protocol-agnostic lifecycle
   harness. It accepts a fully configured but unbound `WireframeServer` of any
   serializer, codec, preamble, and worker count, binds a reserved loopback

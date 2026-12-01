@@ -624,8 +624,8 @@ drain's current state without adding a wait. `Drop` is a synchronous shutdown
 request: it drops the only control, whose own guard cancels the supervisor, and
 it behaves identically inside and outside a runtime with no detached cleanup. A
 failed readiness wait stops the server and awaits its drain before returning,
-because a live server never drains unasked; a cleanliness failure that also
-fails to clean up is reported as one message naming both causes.
+because a live server never drains unasked; a readiness timeout that also fails
+to clean up is reported as one message naming both causes.
 
 ### §5.5 — existing pair compatibility
 
