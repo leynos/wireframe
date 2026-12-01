@@ -22,6 +22,7 @@ use parsing::{
     SourceLine,
     advance_open_example,
     container_diagnostic,
+    dedents_below,
     fence_info,
     fence_source,
     is_hidden_fence,
@@ -184,26 +185,58 @@ pub fn parse_document(
 ) -> Result<ParsedDocument, String> {
     let mut parsed = ParsedDocument::default();
     let mut open: Option<OpenExample> = None;
+    let mut list_column: Option<usize> = None;
 
     for index in 0..document.line_count() {
         if let Some(active) = open.take() {
-            open = advance_open_example(document, active, index, &mut parsed)?;
+            if advance_open_example(document, &active, index)? {
+                parsed
+                    .examples
+                    .push(finish_example(document, &active, index)?);
+            } else {
+                open = Some(active);
+            }
             continue;
         }
 
+        let Some(line) = document.line(index) else {
+            continue;
+        };
+        list_column = track_list_column(list_column, SourceLine::new(line));
         open = scan_top_level_line(document, index, known, &mut parsed)?;
+        if let Some(active) = open.as_mut() {
+            let fence_line = SourceLine::new(line);
+            active.list_column = list_column.filter(|column| !dedents_below(fence_line, *column));
+        }
     }
 
     if let Some(active) = open {
-        return Err(format!(
-            "{}:{}: tested example `{}` has an unterminated fence",
-            document.path(),
-            active.start_line,
-            active.id
-        ));
+        return Err(unterminated_error(document, &active));
     }
 
     Ok(parsed)
+}
+
+/// Carry the open list item's content column across a top-level line.
+///
+/// A list marker starts or replaces the item; any later non-blank line that
+/// dedents below its content column ends it. A fence directly below the item
+/// therefore inherits the column and cannot outlive the item.
+fn track_list_column(current: Option<usize>, line: SourceLine<'_>) -> Option<usize> {
+    if let Some(column) = opening_list_column(line) {
+        return Some(column);
+    }
+    current.filter(|column| !dedents_below(line, *column))
+}
+
+/// Build the diagnostic for an example whose fence never closed.
+fn unterminated_error(document: &PublishedDocument<'_>, active: &OpenExample) -> String {
+    format!(
+        "{}:{}: tested example `{}` has an unterminated fence",
+        document.path(),
+        active.start_line,
+        active.id
+    )
 }
 
 /// Reject a marker comment that is malformed or not attached to a fence.

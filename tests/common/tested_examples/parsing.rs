@@ -22,7 +22,6 @@ pub(super) use container::{
 };
 
 use super::{
-    finish_example,
     parse_open_example,
     types::{OpenExample, ParsedDocument, PublishedDocument},
     validate_marker_line,
@@ -83,28 +82,36 @@ pub(super) fn opening_fence(line: SourceLine<'_>) -> Option<Fence> {
     (length >= 3).then_some(Fence { marker, length })
 }
 
-/// Close `active` when the line at `index` carries its closing fence.
+/// Report whether the line at `index` closes `active`, or fails on its boundary.
 ///
-/// Keeping this branch out of the walk avoids nested conditionals.
+/// A closing fence ends the example. A line that dedents below the enclosing
+/// list item's content column ends the item, and therefore the block, without a
+/// closing fence; that is an error rather than a silent success, so a contained
+/// example cannot absorb later content. Keeping this branch out of the walk
+/// also keeps the walk free of nested conditionals.
 pub(super) fn advance_open_example(
     document: &PublishedDocument<'_>,
-    active: OpenExample,
+    active: &OpenExample,
     index: usize,
-    parsed: &mut ParsedDocument,
-) -> Result<Option<OpenExample>, String> {
+) -> Result<bool, String> {
     let Some(line) = document.line(index) else {
-        return Ok(Some(active));
+        return Ok(false);
     };
+    if is_closing_fence(SourceLine::new(line), active.fence) {
+        return Ok(true);
+    }
     let is_boundary = active
         .list_column
         .is_some_and(|column| dedents_below(SourceLine::new(line), column));
-    if !is_closing_fence(SourceLine::new(line), active.fence) && !is_boundary {
-        return Ok(Some(active));
+    if !is_boundary {
+        return Ok(false);
     }
-    parsed
-        .examples
-        .push(finish_example(document, &active, index)?);
-    Ok(None)
+    Err(format!(
+        "{}:{}: tested example `{}` has an unterminated fence",
+        document.path(),
+        active.start_line,
+        active.id
+    ))
 }
 
 /// Reject a hidden example and record the one a top-level line opens.

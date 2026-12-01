@@ -121,9 +121,10 @@ fn list_continuations_and_example_bodies_keep_their_source() {
 /// An example inside a list item cannot outlive the item.
 ///
 /// CommonMark ends the item at the first later block that dedents below the
-/// item's content column, so the fenced block inside it ends there too. Before
-/// this rule the open example swallowed the rest of the document and the later
-/// list-contained fence was never scanned.
+/// item's content column, so the fenced block inside it ends there too. The
+/// document ends with a matching ```text fence, which would close the example
+/// if the boundary were not detected, so only boundary detection can produce
+/// this diagnostic.
 #[test]
 fn a_list_contained_example_ends_at_the_item_boundary() {
     let source = concat!(
@@ -139,6 +140,10 @@ fn a_list_contained_example_ends_at_the_item_boundary() {
         "    ```rust\n",
         "    fn main() {}\n",
         "    ```\n",
+        "\n",
+        "```text\n",
+        "more\n",
+        "```\n",
     );
 
     let error = parse(source).expect_err("the contained example cannot stay open");
