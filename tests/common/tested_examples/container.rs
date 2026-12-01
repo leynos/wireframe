@@ -16,7 +16,7 @@ use super::{
 mod blocks;
 
 use blocks::interrupts_paragraph;
-pub(crate) use blocks::{continues_paragraph, starts_block};
+pub(crate) use blocks::{next_paragraph_state, starts_block};
 
 /// What remains of a line once its container prefixes are removed.
 ///
@@ -315,7 +315,11 @@ fn open_item(
 }
 
 /// Return whether a marker may start an item at this line.
-fn may_start_item(items: &[ListItem], line: SourceLine<'_>, paragraph_open: bool) -> bool {
+pub(crate) fn may_start_item(
+    items: &[ListItem],
+    line: SourceLine<'_>,
+    paragraph_open: bool,
+) -> bool {
     if !paragraph_open {
         return true;
     }

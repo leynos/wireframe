@@ -5,10 +5,12 @@
 //! predicates answer that narrow question for the loader's line walk.
 
 use super::{
+    ListItem,
     SourceLine,
     indentation_width,
     is_thematic_break,
     list_marker_length,
+    may_start_item,
     opening_list_item,
 };
 
@@ -47,10 +49,20 @@ pub(crate) fn interrupts_paragraph(line: SourceLine<'_>) -> bool {
 pub(crate) fn starts_block(line: SourceLine<'_>) -> bool {
     let text = line.text().trim_start();
     is_atx_heading(text)
+        || is_setext_underline(text)
         || text.starts_with("```")
         || text.starts_with("~~~")
         || text.starts_with('>')
         || is_thematic_break(text)
+}
+
+/// Return whether `text` is a Setext heading underline.
+///
+/// A run of `=` under a paragraph turns it into a heading, so the paragraph is
+/// no longer open. A `-` underline is already a thematic break.
+fn is_setext_underline(text: &str) -> bool {
+    let trimmed = text.trim_end();
+    !trimmed.is_empty() && trimmed.chars().all(|character| character == '=')
 }
 
 /// Return whether `text` is an ATX heading.
@@ -70,9 +82,24 @@ fn is_atx_heading(text: &str) -> bool {
             .is_none_or(|character| matches!(character, ' ' | '\t'))
 }
 
-/// Return whether `line` continues an open paragraph.
+/// Return the paragraph state that follows `line`.
 ///
-/// A blank line, a block start or a list marker ends the paragraph.
-pub(crate) fn continues_paragraph(line: SourceLine<'_>) -> bool {
-    !line.text().trim().is_empty() && !starts_block(line) && opening_list_item(line).is_none()
+/// A blank line or a block start ends the paragraph. A list marker ends it
+/// only when the marker actually starts an item; one that cannot interrupt the
+/// paragraph is ordinary text and keeps it open.
+pub(crate) fn next_paragraph_state(
+    line: SourceLine<'_>,
+    paragraph_open: bool,
+    items: &[ListItem],
+) -> bool {
+    if line.text().trim().is_empty() {
+        return false;
+    }
+    if starts_block(line) {
+        return false;
+    }
+    match opening_list_item(line) {
+        Some(_) => !may_start_item(items, line, paragraph_open),
+        None => true,
+    }
 }

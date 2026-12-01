@@ -21,12 +21,12 @@ use parsing::{
     SourceLine,
     advance_open_example,
     container_diagnostic,
-    continues_paragraph,
     enclosing_column,
     fence_info,
     fence_source,
     is_hidden_fence,
     is_marker_like,
+    next_paragraph_state,
     opening_fence,
     parse_marker,
     scan_top_level_line,
@@ -213,7 +213,7 @@ pub fn parse_document(
             paragraph_open,
         );
         after_blank = line.trim().is_empty();
-        paragraph_open = continues_paragraph(SourceLine::new(line));
+        paragraph_open = next_paragraph_state(SourceLine::new(line), paragraph_open, &list_items);
         open = scan_top_level_line(document, index, known, &mut parsed)?;
         if let Some(active) = open.as_mut() {
             active.list_column = enclosing_column(&list_items, SourceLine::new(line));
