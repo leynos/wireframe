@@ -215,7 +215,7 @@ fn validate_marker_line(document: &PublishedDocument<'_>, index: usize) -> Resul
     let Some(line) = document.line(index) else {
         return Ok(());
     };
-    if !is_marker_like(line) {
+    if !is_marker_like(SourceLine::new(line)) {
         return Ok(());
     }
     let path = document.path();
@@ -265,7 +265,7 @@ fn parse_open_example(
         id,
         language,
         start_line: line_number,
-        list_column: opening_list_column(line),
+        list_column: opening_list_column(SourceLine::new(line)),
     }))
 }
 

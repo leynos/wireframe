@@ -36,11 +36,11 @@ pub(crate) fn reject_list_container_example(
     let Some(line) = document.line(index) else {
         return Ok(());
     };
-    let prefix = strip_container_prefix(line);
+    let prefix = strip_container_prefix(SourceLine::new(line));
     if !prefix.hides_example {
         return Ok(());
     }
-    if !is_marker_like(prefix.content)
+    if !is_marker_like(SourceLine::new(prefix.content))
         && super::opening_fence(SourceLine::new(prefix.content)).is_none()
     {
         return Ok(());
@@ -56,7 +56,7 @@ pub(crate) fn is_hidden_fence(document: &PublishedDocument<'_>, index: usize) ->
     let Some(line) = document.line(index) else {
         return false;
     };
-    let prefix = strip_container_prefix(line);
+    let prefix = strip_container_prefix(SourceLine::new(line));
     prefix.hides_example && super::opening_fence(SourceLine::new(prefix.content)).is_some()
 }
 
@@ -72,9 +72,9 @@ pub(crate) fn container_diagnostic(path: &str, line_number: usize) -> String {
     )
 }
 
-/// Return whether `text` begins with a tested-example marker comment.
-pub(crate) fn is_marker_like(text: &str) -> bool {
-    text.trim_start().starts_with("<!-- tested-example")
+/// Return whether `line` begins with a tested-example marker comment.
+pub(crate) fn is_marker_like(line: SourceLine<'_>) -> bool {
+    line.text().trim_start().starts_with("<!-- tested-example")
 }
 
 /// Strip interleaved quote markers, list markers and indentation from `line`.
@@ -82,8 +82,8 @@ pub(crate) fn is_marker_like(text: &str) -> bool {
 /// Containers nest in any order before a block, so each pass measures the
 /// whitespace run, then removes one quote or list marker and repeats. The
 /// optional space after a quote marker is not measured as content indentation.
-fn strip_container_prefix(line: &str) -> ContainerPrefix<'_> {
-    let mut remainder = line;
+fn strip_container_prefix<'a>(line: SourceLine<'a>) -> ContainerPrefix<'a> {
+    let mut remainder = line.text();
     let mut hides_example = false;
     loop {
         let (unindented, is_indented) = strip_indentation(remainder);
@@ -165,9 +165,9 @@ fn is_item_terminator(character: Option<char>) -> bool {
 /// CommonMark gives an item's content the column one space past its marker,
 /// measured from the start of the line carrying the marker. A continuation line
 /// returns `None`, because it belongs to the item already open.
-pub(crate) fn opening_list_column(line: &str) -> Option<usize> {
+pub(crate) fn opening_list_column(line: SourceLine<'_>) -> Option<usize> {
     let indentation = indentation_width(line);
-    let marker = line.get(indentation..)?;
+    let marker = line.text().get(indentation..)?;
     let length = list_marker_length(marker)?;
     Some(indentation + length + 1)
 }
@@ -178,14 +178,14 @@ pub(crate) fn opening_list_column(line: &str) -> Option<usize> {
 /// first later block not indented to the item's content column, and a fenced
 /// block inside the item cannot outlive it. Blank lines carry no indentation of
 /// their own, so they are never a boundary and a contained example keeps them.
-pub(crate) fn dedents_below(line: &str, column: usize) -> bool {
-    !line.trim().is_empty() && indentation_width(line) < column
+pub(crate) fn dedents_below(line: SourceLine<'_>, column: usize) -> bool {
+    !line.text().trim().is_empty() && indentation_width(line) < column
 }
 
 /// Return the leading whitespace width of `line`, counting a tab as four.
-fn indentation_width(line: &str) -> usize {
+fn indentation_width(line: SourceLine<'_>) -> usize {
     let mut width = 0;
-    for character in line.chars() {
+    for character in line.text().chars() {
         match character {
             ' ' => width += 1,
             '\t' => width += 4,

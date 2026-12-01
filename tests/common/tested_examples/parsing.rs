@@ -97,7 +97,7 @@ pub(super) fn advance_open_example(
     };
     let is_boundary = active
         .list_column
-        .is_some_and(|column| dedents_below(line, column));
+        .is_some_and(|column| dedents_below(SourceLine::new(line), column));
     if !is_closing_fence(SourceLine::new(line), active.fence) && !is_boundary {
         return Ok(Some(active));
     }
@@ -223,7 +223,9 @@ pub(super) fn reject_block_quote_example(
     else {
         return Ok(());
     };
-    if !is_marker_like(content) && opening_fence(SourceLine::new(content)).is_none() {
+    if !is_marker_like(SourceLine::new(content))
+        && opening_fence(SourceLine::new(content)).is_none()
+    {
         return Ok(());
     }
     Err(format!(
