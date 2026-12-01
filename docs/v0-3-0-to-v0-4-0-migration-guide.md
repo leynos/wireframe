@@ -40,7 +40,7 @@ the cap, however, counts buffered and streaming partials together. The server
 path defaults to 64 concurrent assemblies per connection. Raise or lower it on
 the builder; `NonZeroUsize::MAX` is effectively unbounded:
 
-<!-- tested-example: v0-3-0-to-v0-4-0-migration-guide-029 -->
+<!-- tested-example: v0-3-0-to-v0-4-0-migration-guide-030 -->
 ```rust
 use std::num::NonZeroUsize;
 use wireframe::{app::WireframeApp, serializer::BincodeSerializer};
@@ -56,7 +56,7 @@ A directly constructed `MessageAssemblyState::new` or
 `MessageAssemblyState::with_budgets` remains uncapped, preserving its previous
 behaviour, unless `with_max_concurrent_assemblies` is called:
 
-<!-- tested-example: v0-3-0-to-v0-4-0-migration-guide-030 -->
+<!-- tested-example: v0-3-0-to-v0-4-0-migration-guide-031 -->
 ```rust
 use std::{num::NonZeroUsize, time::Duration};
 use wireframe::message_assembler::MessageAssemblyState;
