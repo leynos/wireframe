@@ -236,6 +236,26 @@ async fn drop_with_request_in_flight_releases_listener() -> TestResult {
     Ok(())
 }
 
+/// Assert a pair startup failure is a message with both required texts.
+///
+/// The pair re-wraps only the second half of startup, so a caller's error is
+/// always `TestError::Msg`; the prefix identifies the stage and the second
+/// string is the diagnostic the original failure carried.
+fn ensure_startup_message(error: TestError, prefix: &str, diagnostic: &str) -> TestResult {
+    match error {
+        TestError::Msg(message) => {
+            if !message.starts_with(prefix) {
+                return Err(format!("unexpected startup prefix: {message}").into());
+            }
+            if !message.contains(diagnostic) {
+                return Err(format!("the startup diagnostic was not preserved: {message}").into());
+            }
+        }
+        other => return Err(format!("expected a message failure, got {other:?}").into()),
+    }
+    Ok(())
+}
+
 /// A panicking factory keeps the pair's historical startup failure shape.
 ///
 /// Before the delegation the pair started the server in a task, so a factory
@@ -254,18 +274,11 @@ async fn panicking_factory_reports_a_startup_failure() -> TestResult {
         .await
         .err()
         .ok_or("a panicking factory must fail the pair startup")?;
-    match error {
-        TestError::Msg(message) => {
-            if !message.starts_with("server task failed to start: task ") {
-                return Err(format!("unexpected startup prefix: {message}").into());
-            }
-            if !message.contains("panicked with message \"factory refused by the test\"") {
-                return Err(format!("the join error text was not preserved: {message}").into());
-            }
-        }
-        other => return Err(format!("expected a message failure, got {other:?}").into()),
-    }
-    Ok(())
+    ensure_startup_message(
+        error,
+        "server task failed to start: task ",
+        "panicked with message \"factory refused by the test\"",
+    )
 }
 
 /// A factory error keeps the pair's historical startup message.
@@ -284,16 +297,9 @@ async fn factory_error_reports_the_pair_startup_message() -> TestResult {
         .await
         .err()
         .ok_or("a failing factory must fail the pair startup")?;
-    match error {
-        TestError::Msg(message) => {
-            if !message.starts_with("server failed to start: ") {
-                return Err(format!("unexpected startup prefix: {message}").into());
-            }
-            if !message.contains("factory refused by the test") {
-                return Err(format!("the factory error was not preserved: {message}").into());
-            }
-        }
-        other => return Err(format!("expected a message failure, got {other:?}").into()),
-    }
-    Ok(())
+    ensure_startup_message(
+        error,
+        "server failed to start: ",
+        "factory refused by the test",
+    )
 }
