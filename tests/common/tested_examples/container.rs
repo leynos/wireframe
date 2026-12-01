@@ -12,6 +12,12 @@ use super::{
     SourceLine,
 };
 
+#[path = "blocks.rs"]
+mod blocks;
+
+use blocks::interrupts_paragraph;
+pub(crate) use blocks::{continues_paragraph, starts_block};
+
 /// What remains of a line once its container prefixes are removed.
 ///
 /// The loader walks top-level blocks only, so a fence reached through a list
@@ -186,10 +192,8 @@ pub(crate) fn opening_list_item(line: SourceLine<'_>) -> Option<ListItem> {
 
 /// Return the content column that follows a list marker.
 ///
-/// The padding after the marker runs from one to four columns, with a tab
-/// advancing to the next four-column tab stop from the marker's end. More than
-/// four columns means the content is an indented code block inside the item,
-/// whose content starts one column past the marker.
+/// Padding runs from one to four columns, with a tab advancing to the next
+/// four-column stop; more than four means an indented code block at column one.
 fn padded_column(remainder: &str, marker_end: usize) -> usize {
     if remainder.trim().is_empty() {
         return marker_end + 1;
@@ -266,68 +270,6 @@ pub(crate) fn enclosing_column(items: &[ListItem], line: SourceLine<'_>) -> Opti
         .find(|column| indentation >= *column)
 }
 
-/// Return whether `line` opens a list that can interrupt an open paragraph.
-///
-/// CommonMark lets a non-empty bullet list, or a non-empty ordered list
-/// starting at 1, interrupt a paragraph; an empty item never does.
-pub(crate) fn interrupts_paragraph(line: SourceLine<'_>) -> bool {
-    if is_thematic_break(line.text()) {
-        return false;
-    }
-    let indentation = indentation_width(line);
-    let Some(marker) = line.text().get(indentation..) else {
-        return false;
-    };
-    let Some(length) = list_marker_length(marker) else {
-        return false;
-    };
-    let digits = length.saturating_sub(1);
-    let content = marker.get(length..).unwrap_or_default();
-    if content.trim().is_empty() {
-        return false;
-    }
-    let first = marker.chars().next().unwrap_or(' ');
-    if matches!(first, '-' | '+' | '*') {
-        return true;
-    }
-    let number = marker.get(..digits).unwrap_or_default();
-    let delimiter = marker.get(digits..length).unwrap_or_default();
-    number == "1" && matches!(delimiter, "." | ")")
-}
-
-/// Return whether `line` starts a block that ends a lazy paragraph continuation.
-///
-/// CommonMark keeps an unindented line in an open item as a lazy continuation
-/// of its paragraph, including inline HTML and autolinks, so only a heading,
-/// fence, quote or break ends the item. Raw HTML is deliberately excluded:
-/// treating it as a boundary would let an autolink drop the item and hide a
-/// later fence, while keeping the item errs toward rejecting a fence instead.
-pub(crate) fn starts_block(line: SourceLine<'_>) -> bool {
-    let text = line.text().trim_start();
-    is_atx_heading(text)
-        || text.starts_with("```")
-        || text.starts_with("~~~")
-        || text.starts_with('>')
-        || is_thematic_break(text)
-}
-
-/// Return whether `text` is an ATX heading.
-///
-/// A heading is one to six `#` characters followed by whitespace or the end of
-/// the line, so `#tag` is ordinary paragraph text and stays a lazy
-/// continuation of an open item.
-fn is_atx_heading(text: &str) -> bool {
-    let hashes = text
-        .chars()
-        .take_while(|character| *character == '#')
-        .count();
-    (1..=6).contains(&hashes)
-        && text
-            .chars()
-            .nth(hashes)
-            .is_none_or(|character| matches!(character, ' ' | '\t'))
-}
-
 /// Return whether a non-blank `line` is indented less than `column` characters.
 ///
 /// That dedent is the container boundary: CommonMark ends a list item at the
@@ -345,9 +287,14 @@ fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text(
 ///
 /// A marker replaces every item nested at least as deeply, so a sibling list
 /// starts fresh; a dedent ends items after a blank line or at a new block.
-pub(crate) fn track_list_items(items: &mut Vec<ListItem>, line: SourceLine<'_>, after_blank: bool) {
+pub(crate) fn track_list_items(
+    items: &mut Vec<ListItem>,
+    line: SourceLine<'_>,
+    after_blank: bool,
+    paragraph_open: bool,
+) {
     match opening_list_item(line) {
-        Some(item) => open_item(items, item, line, after_blank),
+        Some(item) => open_item(items, item, line, paragraph_open),
         None => close_items(items, line, after_blank),
     }
 }
@@ -356,18 +303,26 @@ pub(crate) fn track_list_items(items: &mut Vec<ListItem>, line: SourceLine<'_>, 
 ///
 /// A marker starts an item only after a blank line, inside an open list, or
 /// when it is the non-empty ordered list that may interrupt a paragraph.
-fn open_item(items: &mut Vec<ListItem>, item: ListItem, line: SourceLine<'_>, after_blank: bool) {
-    if after_blank {
+fn open_item(
+    items: &mut Vec<ListItem>,
+    item: ListItem,
+    line: SourceLine<'_>,
+    paragraph_open: bool,
+) {
+    if may_start_item(items, line, paragraph_open) {
         push_item(items, item);
-        return;
+    }
+}
+
+/// Return whether a marker may start an item at this line.
+fn may_start_item(items: &[ListItem], line: SourceLine<'_>, paragraph_open: bool) -> bool {
+    if !paragraph_open {
+        return true;
     }
     if !items.is_empty() {
-        push_item(items, item);
-        return;
+        return true;
     }
-    if interrupts_paragraph(line) {
-        push_item(items, item);
-    }
+    interrupts_paragraph(line)
 }
 
 /// Push `item`, popping siblings nested at least as deeply.

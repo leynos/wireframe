@@ -23,6 +23,8 @@ enum BoundaryCase {
     BulletInterruptsParagraph,
     /// An autolink is paragraph text, not an HTML block that ends the item.
     AutolinkContinuation,
+    /// After a heading, an ordered list may start above 1.
+    OrderedAfterHeading,
     /// A marker whose padding widens the content column.
     PaddedColumn,
 }
@@ -114,6 +116,26 @@ const PADDED_COLUMN: &str = concat!(
     "  fn body() {}\n",
 );
 
+const ORDERED_AFTER_HEADING: &str = concat!(
+    "# Heading\n",
+    "2. An item:\n",
+    "\n",
+    "   <!-- tested-example: guide-001 -->\n",
+    "   ```text\n",
+    "   text\n",
+    "outside\n",
+    "\n",
+    "1. An example:\n",
+    "\n",
+    "    ```rust\n",
+    "    fn main() { let x: u8 = \"wrong\"; }\n",
+    "    ```\n",
+    "\n",
+    "```rust\n",
+    "fn main() { let y: u8 = \"wrong\"; }\n",
+    "```\n",
+);
+
 /// Return the fixture source for a boundary case.
 fn boundary_source(case: BoundaryCase) -> &'static str {
     match case {
@@ -123,6 +145,7 @@ fn boundary_source(case: BoundaryCase) -> &'static str {
         BoundaryCase::HashTagContinuation => HASH_TAG_CONTINUATION,
         BoundaryCase::BulletInterruptsParagraph => BULLET_INTERRUPTS_PARAGRAPH,
         BoundaryCase::AutolinkContinuation => AUTOLINK_CONTINUATION,
+        BoundaryCase::OrderedAfterHeading => ORDERED_AFTER_HEADING,
         BoundaryCase::PaddedColumn => PADDED_COLUMN,
     }
 }
@@ -138,6 +161,7 @@ fn boundary_source(case: BoundaryCase) -> &'static str {
 #[case::hash_tag_continuation(BoundaryCase::HashTagContinuation, 5)]
 #[case::bullet_interrupts_paragraph(BoundaryCase::BulletInterruptsParagraph, 5)]
 #[case::autolink_continuation(BoundaryCase::AutolinkContinuation, 5)]
+#[case::ordered_after_heading(BoundaryCase::OrderedAfterHeading, 5)]
 #[case::padded_column(BoundaryCase::PaddedColumn, 4)]
 fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[case] line: usize) {
     let source = boundary_source(case);

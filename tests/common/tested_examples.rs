@@ -21,6 +21,7 @@ use parsing::{
     SourceLine,
     advance_open_example,
     container_diagnostic,
+    continues_paragraph,
     enclosing_column,
     fence_info,
     fence_source,
@@ -186,6 +187,7 @@ pub fn parse_document(
     let mut open: Option<OpenExample> = None;
     let mut list_items: Vec<ListItem> = Vec::new();
     let mut after_blank = true;
+    let mut paragraph_open = false;
 
     for index in 0..document.line_count() {
         if let Some(active) = open.take() {
@@ -204,8 +206,14 @@ pub fn parse_document(
         let Some(line) = document.line(index) else {
             continue;
         };
-        track_list_items(&mut list_items, SourceLine::new(line), after_blank);
+        track_list_items(
+            &mut list_items,
+            SourceLine::new(line),
+            after_blank,
+            paragraph_open,
+        );
         after_blank = line.trim().is_empty();
+        paragraph_open = continues_paragraph(SourceLine::new(line));
         open = scan_top_level_line(document, index, known, &mut parsed)?;
         if let Some(active) = open.as_mut() {
             active.list_column = enclosing_column(&list_items, SourceLine::new(line));

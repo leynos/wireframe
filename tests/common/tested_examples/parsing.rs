@@ -14,6 +14,7 @@ mod container;
 
 pub(super) use container::{
     container_diagnostic,
+    continues_paragraph,
     dedents_below,
     enclosing_column,
     is_hidden_fence,
