@@ -337,20 +337,45 @@ fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text(
 /// A marker replaces every item nested at least as deeply, so a sibling list
 /// starts fresh; a dedent ends items after a blank line or at a new block.
 pub(crate) fn track_list_items(items: &mut Vec<ListItem>, line: SourceLine<'_>, after_blank: bool) {
-    if let Some(item) = opening_list_item(line) {
-        // A marker cannot interrupt a paragraph unless an ordered list at 1.
-        if !after_blank && items.is_empty() && !interrupts_paragraph(line) {
-            return;
-        }
-        while items
-            .last()
-            .is_some_and(|open| open.marker_indent >= item.marker_indent)
-        {
-            items.pop();
-        }
-        items.push(item);
+    match opening_list_item(line) {
+        Some(item) => open_item(items, item, line, after_blank),
+        None => close_items(items, line, after_blank),
+    }
+}
+
+/// Push a freshly opened item, replacing any sibling at least as deep.
+///
+/// A marker starts an item only after a blank line, inside an open list, or
+/// when it is the non-empty ordered list that may interrupt a paragraph.
+fn open_item(items: &mut Vec<ListItem>, item: ListItem, line: SourceLine<'_>, after_blank: bool) {
+    if after_blank {
+        push_item(items, item);
         return;
     }
+    if !items.is_empty() {
+        push_item(items, item);
+        return;
+    }
+    if interrupts_paragraph(line) {
+        push_item(items, item);
+    }
+}
+
+/// Push `item`, popping siblings nested at least as deeply.
+fn push_item(items: &mut Vec<ListItem>, item: ListItem) {
+    while items
+        .last()
+        .is_some_and(|open| open.marker_indent >= item.marker_indent)
+    {
+        items.pop();
+    }
+    items.push(item);
+}
+
+/// Pop every item that the line dedents out of.
+///
+/// Only a blank line or a new block ends a lazy paragraph continuation.
+fn close_items(items: &mut Vec<ListItem>, line: SourceLine<'_>, after_blank: bool) {
     if !after_blank && !starts_block(line) {
         return;
     }
