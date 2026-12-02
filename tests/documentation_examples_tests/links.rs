@@ -4,7 +4,7 @@
 //! relative link must name a file in this repository and, where it carries a
 //! fragment, a heading in that file.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, io};
 
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
@@ -140,8 +140,8 @@ struct FileLookup<'a> {
 /// no `#login` anchor. A link without a fragment only needs the file to exist.
 fn link_problem(
     link: RelativeLink<'_>,
-    lookup: impl FnOnce(FileLookup<'_>) -> Option<String>,
-) -> Option<&'static str> {
+    lookup: impl FnOnce(FileLookup<'_>) -> io::Result<Option<String>>,
+) -> io::Result<Option<&'static str>> {
     let (path, fragment) = link.target.split_once('#').unwrap_or((link.target, ""));
     let resolved = if path.is_empty() {
         link.source.as_str().to_owned()
@@ -152,7 +152,7 @@ fn link_problem(
         path: Utf8Path::new(&resolved),
         needs_headings: !fragment.is_empty(),
     };
-    match lookup(request) {
+    let problem = match lookup(request)? {
         None => Some("no file"),
         Some(contents)
             if !fragment.is_empty()
@@ -161,18 +161,23 @@ fn link_problem(
             Some("no heading")
         }
         Some(_) => None,
-    }
+    };
+    Ok(problem)
 }
 
-/// Read a target document only when its headings are needed.
-fn lookup_file(root: &Dir, request: FileLookup<'_>) -> Option<String> {
-    if request.needs_headings {
-        return root
-            .read_to_string(request.path)
-            .ok()
-            .or_else(|| root.exists(request.path).then(String::new));
+/// Read headings on demand, distinguishing an absent file from other failures.
+/// For example, an invalid UTF-8 document reports its read error.
+fn lookup_file(root: &Dir, request: FileLookup<'_>) -> io::Result<Option<String>> {
+    let read = if request.needs_headings {
+        root.read_to_string(request.path)
+    } else {
+        root.metadata(request.path).map(|_| String::new())
+    };
+    match read {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
-    root.exists(request.path).then(String::new)
 }
 
 /// Report unresolved local destinations from one published document.
@@ -180,7 +185,7 @@ fn lookup_file(root: &Dir, request: FileLookup<'_>) -> Option<String> {
 fn broken_links(
     source: &Utf8Path,
     document: MarkdownDocument<'_>,
-    lookup: impl Fn(FileLookup<'_>) -> Option<String>,
+    lookup: impl Fn(FileLookup<'_>) -> io::Result<Option<String>>,
 ) -> Vec<String> {
     document
         .link_targets()
@@ -191,7 +196,10 @@ fn broken_links(
                 source,
                 target: &target,
             };
-            link_problem(link, &lookup).map(|problem| format!("{source}: {target} ({problem})"))
+            match link_problem(link, &lookup) {
+                Ok(problem) => problem.map(|reason| format!("{source}: {target} ({reason})")),
+                Err(error) => Some(format!("{source}: {target} (read failed: {error})")),
+            }
         })
         .collect()
 }
@@ -223,7 +231,7 @@ fn the_document_link_checker_collects_missing_files_and_headings() {
         "[valid](../guide.md#present)\n",
     ));
     let broken = broken_links(Utf8Path::new("docs/nested/start.md"), document, |request| {
-        (request.path == Utf8Path::new("docs/guide.md")).then(|| "# Present".to_owned())
+        Ok((request.path == Utf8Path::new("docs/guide.md")).then(|| "# Present".to_owned()))
     });
     assert_eq!(
         broken,
@@ -231,6 +239,21 @@ fn the_document_link_checker_collects_missing_files_and_headings() {
             "docs/nested/start.md: ../absent.md (no file)",
             "docs/nested/start.md: ../guide.md#absent (no heading)",
         ],
+    );
+}
+
+/// A target that exists but cannot be read must retain the I/O diagnosis.
+#[test]
+fn the_document_link_checker_reports_target_read_errors() {
+    let root = Dir::open_ambient_dir(env!("CARGO_MANIFEST_DIR"), ambient_authority())
+        .expect("the repository root should open");
+    let document = MarkdownDocument("[heading in a directory](docs#absent)");
+    let broken = broken_links(Utf8Path::new("README.md"), document, |request| {
+        lookup_file(&root, request)
+    });
+    assert!(
+        matches!(broken.as_slice(), [message] if message.starts_with("README.md: docs#absent (read failed:")),
+        "unexpected link diagnostics: {broken:?}"
     );
 }
 
@@ -268,8 +291,10 @@ fn link_validation_checks_the_resolved_fixture(
         target,
     };
     let problem = link_problem(link, |request| {
-        (request.path == Utf8Path::new("docs/guide.md")).then(|| "# Notes\n# Notes\n".to_owned())
-    });
+        Ok((request.path == Utf8Path::new("docs/guide.md"))
+            .then(|| "# Notes\n# Notes\n".to_owned()))
+    })
+    .expect("fixture lookup should succeed");
     assert_eq!(problem, expected);
 }
 
