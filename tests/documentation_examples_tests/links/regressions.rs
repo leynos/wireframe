@@ -106,6 +106,39 @@ fn inline_code_cannot_hide_links_across_block_boundaries(#[case] boundary: &str)
 }
 
 #[rstest]
+#[case::opening_list_line("- Text `[literal](ignored.md)\n  continued` [real](missing.md)")]
+#[case::tab_after_marker("-\tText `[literal](ignored.md)\n    continued` [real](missing.md)")]
+#[case::non_interrupting_marker("Text `[literal](ignored.md)\n2. continuation` [real](missing.md)")]
+fn a_list_item_can_start_a_paragraph_with_inline_code(#[case] contents: &str) {
+    let broken = broken_links(
+        Utf8Path::new("README.md"),
+        MarkdownDocument(contents),
+        |_| Ok(None),
+    );
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+}
+
+#[rstest]
+#[case::sibling_item("- Text `[real](missing.md)\n- another item`.\n")]
+#[case::item_heading("- ## Heading `[real](missing.md)\n  Text`.\n")]
+fn list_item_blocks_do_not_share_inline_code_spans(#[case] contents: &str) {
+    let broken = broken_links(
+        Utf8Path::new("README.md"),
+        MarkdownDocument(contents),
+        |_| Ok(None),
+    );
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+}
+
+#[test]
+fn a_list_item_can_open_with_a_fence() {
+    let document =
+        MarkdownDocument("- ```text\n  [hidden](ignored.md)\n  ```\n  [real](missing.md)\n");
+    let broken = broken_links(Utf8Path::new("README.md"), document, |_| Ok(None));
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+}
+
+#[rstest]
 #[case::closed("    ````\n")]
 #[case::dedented("")]
 fn four_space_list_fences_leave_post_list_links_and_headings_visible(#[case] closing: &str) {

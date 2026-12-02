@@ -137,7 +137,9 @@ fn strip_indentation(text: &str) -> (&str, bool) {
 }
 
 /// Remove one list-item marker, leaving its required whitespace in place.
-fn list_item_content(text: &str) -> Option<&str> { text.get(list_marker_length(text)?..) }
+pub(crate) fn list_item_content(text: &str) -> Option<&str> {
+    text.get(list_marker_length(text)?..)
+}
 
 /// Return the byte length of a leading list-item marker.
 ///
@@ -197,16 +199,7 @@ fn padded_column(remainder: &str, marker_end: usize) -> usize {
     if remainder.trim().is_empty() {
         return marker_end + 1;
     }
-    let mut column = marker_end;
-    for character in remainder.chars() {
-        match character {
-            ' ' => column += 1,
-            // A tab advances to the next four-column stop; `& 3` is the
-            // remainder modulo four, which the workspace forbids as `%`.
-            '\t' => column += 4 - (column & 3),
-            _ => break,
-        }
-    }
+    let column = leading_padding(remainder, marker_end);
     if column - marker_end > 4 {
         marker_end + 1
     } else {
@@ -214,20 +207,19 @@ fn padded_column(remainder: &str, marker_end: usize) -> usize {
     }
 }
 
-/// Return the visual width of a leading space or tab run.
+/// Return the visual column after a space or tab run starting at `column`.
 ///
 /// A tab advances to the next four-column tab stop, as CommonMark measures it,
 /// rather than adding a flat four columns.
-fn leading_padding(text: &str) -> usize {
-    let mut width = 0;
+pub(crate) fn leading_padding(text: &str, mut column: usize) -> usize {
     for character in text.chars() {
         match character {
-            ' ' => width += 1,
-            '\t' => width += 4 - (width & 3),
+            ' ' => column += 1,
+            '\t' => column += 4 - (column & 3),
             _ => break,
         }
     }
-    width
+    column
 }
 
 /// Return whether `text` is a thematic break.
@@ -280,7 +272,7 @@ pub(crate) fn dedents_below(line: SourceLine<'_>, column: usize) -> bool {
 }
 
 /// Return the leading whitespace width of `line`, counting a tab as four.
-pub(crate) fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text()) }
+pub(crate) fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text(), 0) }
 
 /// Carry the open list items across a top-level line.
 ///

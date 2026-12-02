@@ -7,7 +7,13 @@ use crate::tested_examples::{
     parsing::{
         Fence,
         SourceLine,
-        container::indentation_width,
+        container::{
+            indentation_width,
+            leading_padding,
+            list_item_content,
+            may_start_item,
+            opening_list_item,
+        },
         dedents_below,
         enclosing_column,
         is_closing_fence,
@@ -23,6 +29,14 @@ use crate::tested_examples::{
 struct FencedBlock {
     delimiter: Fence,
     list_column: Option<usize>,
+}
+
+/// State changes that determine whether a line may share an inline code span.
+enum LineKind {
+    Fenced,
+    Block,
+    NewParagraph,
+    ParagraphText,
 }
 
 /// Carry the fences and list items that are open at the next line.
@@ -47,30 +61,60 @@ impl FenceWalk {
     /// Classify one line, taking into account the block that contains it.
     /// For example, a fence inside a list stops at the first item dedent.
     pub(super) fn is_prose(&mut self, line: &str) -> bool {
-        let source = SourceLine::new(line);
+        !matches!(self.classify_line(SourceLine::new(line)), LineKind::Fenced)
+    }
+
+    /// Update the walk and report how this line relates to the surrounding prose.
+    fn classify_line(&mut self, source: SourceLine<'_>) -> LineKind {
         if let Some(block) = self.fence.filter(|block| block.contains(source)) {
             let content = at_list_content(source, block.list_column);
             self.fence = (!is_closing_fence(content, block.delimiter)).then_some(block);
-            return false;
+            return LineKind::Fenced;
         }
 
+        let new_item = opening_list_item(source)
+            .filter(|_| may_start_item(&self.list_items, source, self.paragraph_open));
         track_list_items(
             &mut self.list_items,
             source,
             self.after_blank,
             self.paragraph_open,
         );
-        let list_column = enclosing_column(&self.list_items, source);
-        self.fence =
-            opening_fence(at_list_content(source, list_column)).map(|delimiter| FencedBlock {
-                delimiter,
-                list_column,
-            });
+        let list_column = new_item
+            .map(|item| item.content_column)
+            .or_else(|| enclosing_column(&self.list_items, source));
+        let item_content = new_item.and_then(|item| list_item_inline_content(source, item));
+        let fence_line = item_content.unwrap_or_else(|| at_list_content(source, list_column));
+        self.fence = opening_fence(fence_line).map(|delimiter| FencedBlock {
+            delimiter,
+            list_column,
+        });
         // A fence is a block boundary even when a dedent closes it implicitly.
-        self.after_blank = self.fence.is_some() || line.trim().is_empty();
-        self.paragraph_open = self.fence.is_none()
-            && next_paragraph_state(source, self.paragraph_open, &self.list_items);
-        self.fence.is_none()
+        self.after_blank = self.fence.is_some() || source.text().trim().is_empty();
+        if self.fence.is_some() {
+            self.paragraph_open = false;
+            return LineKind::Fenced;
+        }
+        self.classify_prose(source, new_item.is_some(), item_content)
+    }
+
+    /// Start fresh on an actual item marker, even when the prior item has text.
+    fn classify_prose(
+        &mut self,
+        source: SourceLine<'_>,
+        starts_item: bool,
+        item_content: Option<SourceLine<'_>>,
+    ) -> LineKind {
+        self.paragraph_open = if starts_item {
+            item_content.is_some_and(|content| next_paragraph_state(content, false, &[]))
+        } else {
+            next_paragraph_state(source, self.paragraph_open, &self.list_items)
+        };
+        match (self.paragraph_open, starts_item) {
+            (false, _) => LineKind::Block,
+            (true, true) => LineKind::NewParagraph,
+            (true, false) => LineKind::ParagraphText,
+        }
     }
 }
 
@@ -96,6 +140,16 @@ fn at_list_content(line: SourceLine<'_>, list_column: Option<usize>) -> SourceLi
     line
 }
 
+/// Read the first block after a list marker, respecting its visual padding.
+/// For example, `- Text` begins a paragraph, while five spaces start code.
+fn list_item_inline_content(line: SourceLine<'_>, item: ListItem) -> Option<SourceLine<'_>> {
+    let marker = line.text().get(item.marker_indent..)?;
+    let content = list_item_content(marker)?;
+    let marker_end = item.marker_indent + (marker.len() - content.len());
+    (leading_padding(content, marker_end) == item.content_column)
+        .then(|| SourceLine::new(content.trim_start_matches([' ', '\t'])))
+}
+
 /// Remove fenced blocks and inline code from the prose of a document.
 /// For example, matching backticks can span two lines of the same paragraph.
 pub(super) fn without_code(markdown: &str) -> String {
@@ -103,18 +157,21 @@ pub(super) fn without_code(markdown: &str) -> String {
     let mut prose = String::new();
     let mut paragraph = String::new();
     for line in markdown.lines() {
-        let is_prose = walk.is_prose(line);
-        if walk.paragraph_open {
-            paragraph.push_str(line);
-            paragraph.push('\n');
-            continue;
+        let kind = walk.classify_line(SourceLine::new(line));
+        if !matches!(kind, LineKind::ParagraphText) {
+            append_without_code_spans(&paragraph, &mut prose);
+            paragraph.clear();
         }
-
-        append_without_code_spans(&paragraph, &mut prose);
-        paragraph.clear();
-        if is_prose {
-            append_without_code_spans(line, &mut prose);
-            prose.push('\n');
+        match kind {
+            LineKind::NewParagraph | LineKind::ParagraphText => {
+                paragraph.push_str(line);
+                paragraph.push('\n');
+            }
+            LineKind::Block => {
+                append_without_code_spans(line, &mut prose);
+                prose.push('\n');
+            }
+            LineKind::Fenced => {}
         }
     }
     append_without_code_spans(&paragraph, &mut prose);
