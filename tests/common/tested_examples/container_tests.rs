@@ -201,12 +201,104 @@ enum AcceptedShape {
     OrderedCannotInterrupt,
     /// A lone `=` with no paragraph above it is text, not a Setext underline.
     LoneEqualsIsText,
+    /// An HTML block after a list item ends the item before the fence.
+    HtmlBlockEndsList,
 }
 
 /// Accepted shapes still load exactly one example.
 ///
 /// A thematic break opens no item, and padding beyond four spaces keeps the
 /// item content at column two, so both leave the marked fence scanned.
+const THEMATIC_BREAK: &str = concat!(
+    "- - -\n",
+    "\n",
+    "<!-- tested-example: guide-001 -->\n",
+    "```rust\n",
+    "fn body() {}\n",
+    "\n",
+    "fn more() {}\n",
+    "```\n",
+);
+
+const SIBLING_LIST: &str = concat!(
+    "- first\n",
+    "\n",
+    "1. second\n",
+    "\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```text\n",
+    "body\n",
+    "```\n",
+);
+
+const HEADING_ENDS_LIST: &str = concat!(
+    "- item\n",
+    "\n",
+    "# Heading\n",
+    "\n",
+    "<!-- tested-example: guide-001 -->\n",
+    "```text\n",
+    "body\n",
+    "```\n",
+);
+
+const ORDERED_CANNOT_INTERRUPT: &str = concat!(
+    "Intro\n",
+    "2. item\n",
+    "3. item\n",
+    "\n",
+    "   <!-- tested-example: guide-001 -->\n",
+    "   ```rust\n",
+    "fn main() {}\n",
+    "```\n",
+);
+
+const LONE_EQUALS_IS_TEXT: &str = concat!(
+    "=\n",
+    "2. item\n",
+    "\n",
+    "   <!-- tested-example: guide-001 -->\n",
+    "   ```rust\n",
+    "fn main() {}\n",
+    "```\n",
+);
+
+const HTML_BLOCK_ENDS_LIST: &str = concat!(
+    "- first\n",
+    "<div>\n",
+    "HTML block\n",
+    "</div>\n",
+    "\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```rust\n",
+    "fn main() {}\n",
+    "```\n",
+);
+
+const WIDE_PADDING: &str = concat!(
+    "-     item\n",
+    "\n",
+    "  <!-- tested-example: guide-001 -->\n",
+    "  ```rust\n",
+    "  fn body() {}\n",
+    "  ```\n",
+    "\n",
+    "after\n",
+);
+/// Return the accepted fixture source for a shape.
+fn accepted_source(shape: AcceptedShape) -> &'static str {
+    match shape {
+        AcceptedShape::ThematicBreak => THEMATIC_BREAK,
+        AcceptedShape::SiblingList => SIBLING_LIST,
+        AcceptedShape::HeadingEndsList => HEADING_ENDS_LIST,
+        AcceptedShape::OrderedCannotInterrupt => ORDERED_CANNOT_INTERRUPT,
+        AcceptedShape::LoneEqualsIsText => LONE_EQUALS_IS_TEXT,
+        AcceptedShape::HtmlBlockEndsList => HTML_BLOCK_ENDS_LIST,
+        AcceptedShape::WidePadding => WIDE_PADDING,
+    }
+}
+
+/// Accepted shapes load exactly one example.
 #[rstest]
 #[case::thematic_break(AcceptedShape::ThematicBreak)]
 #[case::wide_padding(AcceptedShape::WidePadding)]
@@ -214,70 +306,9 @@ enum AcceptedShape {
 #[case::heading_ends_list(AcceptedShape::HeadingEndsList)]
 #[case::ordered_cannot_interrupt(AcceptedShape::OrderedCannotInterrupt)]
 #[case::lone_equals_is_text(AcceptedShape::LoneEqualsIsText)]
+#[case::html_block_ends_list(AcceptedShape::HtmlBlockEndsList)]
 fn accepted_container_shapes_load_one_example(#[case] shape: AcceptedShape) {
-    let source = match shape {
-        AcceptedShape::ThematicBreak => concat!(
-            "- - -\n",
-            "\n",
-            "<!-- tested-example: guide-001 -->\n",
-            "```rust\n",
-            "fn body() {}\n",
-            "\n",
-            "fn more() {}\n",
-            "```\n",
-        ),
-        AcceptedShape::SiblingList => concat!(
-            "- first\n",
-            "\n",
-            "1. second\n",
-            "\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```text\n",
-            "body\n",
-            "```\n",
-        ),
-        AcceptedShape::HeadingEndsList => concat!(
-            "- item\n",
-            "\n",
-            "# Heading\n",
-            "\n",
-            "<!-- tested-example: guide-001 -->\n",
-            "```text\n",
-            "body\n",
-            "```\n",
-        ),
-        AcceptedShape::OrderedCannotInterrupt => concat!(
-            "Intro\n",
-            "2. item\n",
-            "3. item\n",
-            "\n",
-            "   <!-- tested-example: guide-001 -->\n",
-            "   ```rust\n",
-            "fn main() {}\n",
-            "```\n",
-        ),
-        AcceptedShape::LoneEqualsIsText => concat!(
-            "=\n",
-            "2. item\n",
-            "\n",
-            "   <!-- tested-example: guide-001 -->\n",
-            "   ```rust\n",
-            "fn main() {}\n",
-            "```\n",
-        ),
-        AcceptedShape::WidePadding => concat!(
-            "-     item\n",
-            "\n",
-            "  <!-- tested-example: guide-001 -->\n",
-            "  ```rust\n",
-            "  fn body() {}\n",
-            "  ```\n",
-            "\n",
-            "after\n",
-        ),
-    };
-
-    let parsed = parse(source).expect("the fence is an accepted example");
+    let parsed = parse(accepted_source(shape)).expect("the fence is an accepted example");
 
     assert_eq!(parsed.examples.len(), 1);
 }
