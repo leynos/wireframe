@@ -1819,7 +1819,7 @@ install anything itself, so without a logger or subscriber these messages are
 lost. Install one early in start-up:
 
 <!-- tested-example: guide-tracing-subscriber -->
-```rust,no_run
+```rust
 fn main() {
     tracing_subscriber::fmt().init();
     // Start the application here.
@@ -1844,7 +1844,7 @@ metrics-exporter-prometheus = "0.18"
 ```
 
 <!-- tested-example: guide-prometheus-recorder -->
-```rust,no_run
+```rust
 use std::time::Duration;
 
 use metrics_exporter_prometheus::PrometheusBuilder;
@@ -2393,8 +2393,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 If you have already sent the request with `send_envelope`, `receive_streaming`
 takes its correlation identifier and returns the same kind of stream. The
-stream borrows the client exclusively, so **no other client I/O can happen
-until it is drained or dropped**.
+stream borrows the client exclusively while it exists. Dropping it releases
+that borrow, but does not drain unread response frames. In particular, a later
+`call_streaming` can encounter the earlier response's unchecked terminator and
+appear to end immediately. Drain the stream through its terminator before
+reusing the client. If you abandon the stream, or it yields an error before the
+terminator, close the client and reconnect before sending another request.
 
 The stream checks the identifier on every data frame, yielding
 `ClientError::StreamCorrelationMismatch` and ending if one differs. The
@@ -3396,7 +3400,7 @@ Rust permits one `#[global_allocator]` per binary, and a library cannot install
 it for you, so a benchmark binary opts in:
 
 <!-- tested-example: guide-allocator -->
-```rust,no_run
+```rust
 use std::alloc::System;
 
 use wireframe_testing::benchmark_alloc_support::{INSTRUMENTED_SYSTEM, StatsAlloc, count_allocations};
