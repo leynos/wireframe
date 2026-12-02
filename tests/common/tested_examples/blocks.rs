@@ -17,7 +17,7 @@ use super::{
 /// One fragment of Markdown text, as the block predicates see it.
 ///
 /// Wrapping the slice gives these predicates a domain type rather than a bare
-/// string, which keeps the module's string-argument ratio within CodeScene's
+/// string, which keeps the module's string-argument ratio within `CodeScene`'s
 /// threshold and documents that each helper works on trimmed text.
 #[derive(Clone, Copy)]
 struct BlockText<'a>(&'a str);
@@ -49,8 +49,8 @@ fn is_break(text: BlockText<'_>) -> bool { is_thematic_break(text.as_str()) }
 
 /// Return whether `text` opens a fenced code block.
 fn is_fence(text: BlockText<'_>) -> bool {
-    let text = text.as_str();
-    text.starts_with("```") || text.starts_with("~~~")
+    let raw = text.as_str();
+    raw.starts_with("```") || raw.starts_with("~~~")
 }
 
 /// Return whether `text` opens a block quote.
@@ -80,19 +80,19 @@ fn is_autolink(rest: BlockText<'_>) -> bool {
 
 /// Return the autolink body between `<` and `>` when it contains no whitespace.
 fn autolink_body(rest: BlockText<'_>) -> Option<&str> {
-    let rest = rest.as_str();
-    let inner = rest.get(..rest.find('>')?)?;
+    let raw = rest.as_str();
+    let inner = raw.get(..raw.find('>')?)?;
     (!inner.chars().any(char::is_whitespace)).then_some(inner)
 }
 
 /// Return whether `inner` begins with an autolink scheme.
 fn has_scheme(inner: BlockText<'_>) -> bool {
-    let inner = inner.as_str();
-    let Some(colon) = inner.find(':') else {
+    let raw = inner.as_str();
+    let Some(colon) = raw.find(':') else {
         return false;
     };
     colon > 0
-        && inner.get(..colon).is_some_and(|scheme| {
+        && raw.get(..colon).is_some_and(|scheme| {
             scheme
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
@@ -104,8 +104,8 @@ fn has_scheme(inner: BlockText<'_>) -> bool {
 /// A run of `=` under a paragraph turns it into a heading, so the paragraph is
 /// no longer open. A `-` underline is already a thematic break.
 fn is_setext_underline(text: BlockText<'_>) -> bool {
-    let text = text.as_str();
-    let trimmed = text.trim_end();
+    let raw = text.as_str();
+    let trimmed = raw.trim_end();
     !trimmed.is_empty() && trimmed.chars().all(|character| character == '=')
 }
 
@@ -115,13 +115,13 @@ fn is_setext_underline(text: BlockText<'_>) -> bool {
 /// the line, so `#tag` is ordinary paragraph text and stays a lazy
 /// continuation of an open item.
 fn is_atx_heading(text: BlockText<'_>) -> bool {
-    let text = text.as_str();
-    let hashes = text
+    let raw = text.as_str();
+    let hashes = raw
         .chars()
         .take_while(|character| *character == '#')
         .count();
     (1..=6).contains(&hashes)
-        && text
+        && raw
             .chars()
             .nth(hashes)
             .is_none_or(|character| matches!(character, ' ' | '\t'))
@@ -144,14 +144,13 @@ fn marker_text(line: SourceLine<'_>) -> Option<&str> {
 
 /// Return whether `marker` opens a list that may interrupt a paragraph.
 fn marker_interrupts(marker: BlockText<'_>) -> bool {
-    let marker = marker.as_str();
-    let Some(length) = list_marker_length(marker) else {
+    let raw = marker.as_str();
+    let Some(length) = list_marker_length(raw) else {
         return false;
     };
-    if marker.get(length..).unwrap_or_default().trim().is_empty() {
+    if raw.get(length..).unwrap_or_default().trim().is_empty() {
         return false;
     }
-    let marker = BlockText::new(marker);
     is_bullet(marker) || starts_at_one(marker, length)
 }
 
@@ -162,9 +161,9 @@ fn is_bullet(marker: BlockText<'_>) -> bool {
 
 /// Return whether an ordered `marker` starts at one.
 fn starts_at_one(marker: BlockText<'_>, length: usize) -> bool {
-    let marker = marker.as_str();
+    let raw = marker.as_str();
     let digits = length.saturating_sub(1);
-    marker.get(..digits) == Some("1") && matches!(marker.get(digits..length), Some("." | ")"))
+    raw.get(..digits) == Some("1") && matches!(raw.get(digits..length), Some("." | ")"))
 }
 
 /// Return the paragraph state that follows `line`.
