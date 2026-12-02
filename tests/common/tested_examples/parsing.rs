@@ -7,7 +7,28 @@
 //! the parent free to walk the document and keeps both files within the
 //! repository's module size limit.
 
-use super::PublishedDocument;
+use std::collections::HashSet;
+
+#[path = "container.rs"]
+mod container;
+
+pub(super) use container::{
+    container_diagnostic,
+    dedents_below,
+    enclosing_column,
+    interrupts_paragraph,
+    is_hidden_fence,
+    is_marker_like,
+    next_paragraph_state,
+    reject_list_container_example,
+    track_list_items,
+};
+
+use super::{
+    parse_open_example,
+    types::{OpenExample, ParsedDocument, PublishedDocument},
+    validate_marker_line,
+};
 
 /// One line of published Markdown, as the parser sees it.
 ///
@@ -27,7 +48,7 @@ impl<'a> SourceLine<'a> {
 
 /// A fence marker and the number of characters it repeats.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Fence {
+pub(crate) struct Fence {
     /// The fence character, either a backtick or a tilde.
     pub(super) marker: char,
     /// How many marker characters the fence repeats.
@@ -62,6 +83,50 @@ pub(super) fn opening_fence(line: SourceLine<'_>) -> Option<Fence> {
         .take_while(|character| *character == marker)
         .count();
     (length >= 3).then_some(Fence { marker, length })
+}
+
+/// Report whether the line at `index` closes `active`, or fails on its boundary.
+///
+/// A closing fence ends the example. A line that dedents below the enclosing
+/// list item's content column ends the item, and therefore the block, without a
+/// closing fence; that is an error rather than a silent success, so a contained
+/// example cannot absorb later content. Keeping this branch out of the walk
+/// also keeps the walk free of nested conditionals.
+pub(super) fn advance_open_example(
+    document: &PublishedDocument<'_>,
+    active: &OpenExample,
+    index: usize,
+) -> Result<bool, String> {
+    let Some(line) = document.line(index) else {
+        return Ok(false);
+    };
+    let is_boundary = active
+        .list_column
+        .is_some_and(|column| dedents_below(SourceLine::new(line), column));
+    if is_boundary {
+        return Err(format!(
+            "{}:{}: tested example `{}` has an unterminated fence",
+            document.path(),
+            active.start_line,
+            active.id
+        ));
+    }
+    Ok(is_closing_fence(SourceLine::new(line), active.fence))
+}
+
+/// Reject a hidden example and record the one a top-level line opens.
+///
+/// Grouping the checks leaves the walk with one fallible call per line.
+pub(super) fn scan_top_level_line(
+    document: &PublishedDocument<'_>,
+    index: usize,
+    known: &HashSet<String>,
+    parsed: &mut ParsedDocument,
+) -> Result<Option<OpenExample>, String> {
+    reject_block_quote_example(document, index)?;
+    reject_list_container_example(document, index)?;
+    validate_marker_line(document, index)?;
+    parse_open_example(document, index, known, parsed)
 }
 
 /// Return whether `line` closes `fence`.
@@ -165,8 +230,9 @@ pub(super) fn reject_block_quote_example(
     else {
         return Ok(());
     };
-    let is_marker = content.trim_start().starts_with("<!-- tested-example");
-    if !is_marker && opening_fence(SourceLine::new(content)).is_none() {
+    if !is_marker_like(SourceLine::new(content))
+        && opening_fence(SourceLine::new(content)).is_none()
+    {
         return Ok(());
     }
     Err(format!(
@@ -177,6 +243,15 @@ pub(super) fn reject_block_quote_example(
         document.path(),
         index + 1
     ))
+}
+
+/// Remove one block-quote marker and its single optional following space.
+///
+/// Further spaces stay in the returned content so the caller measures them as
+/// quoted indentation rather than as part of the marker.
+pub(crate) fn quote_content(text: &str) -> Option<&str> {
+    let remainder = text.strip_prefix('>')?;
+    Some(remainder.strip_prefix(' ').unwrap_or(remainder))
 }
 
 /// Return the identifier from a `<!-- tested-example: id -->` comment.

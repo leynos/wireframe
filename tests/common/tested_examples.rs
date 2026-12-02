@@ -1,9 +1,8 @@
 //! Shared parser for marked examples in published user-facing documents.
 //!
 //! The parser walks a document once, pairing every `tested-example` marker with
-//! the fence that follows it. Parsing is a query: it reports the identifiers a
-//! document claims instead of writing them into caller-owned state, so a
-//! document that fails validation cannot leave a partial claim behind.
+//! the fence that follows it. Parsing reports claimed identifiers rather than
+//! writing them into caller-owned state, so a rejection leaves no partial claim.
 
 use std::collections::HashSet;
 
@@ -14,17 +13,28 @@ mod parsing;
 #[path = "tested_examples/tests.rs"]
 mod tests;
 
+#[path = "tested_examples/types.rs"]
+pub(crate) mod types;
+
 use parsing::{
     Fence,
     SourceLine,
+    advance_open_example,
+    container_diagnostic,
+    enclosing_column,
     fence_info,
     fence_source,
-    is_closing_fence,
+    is_hidden_fence,
+    is_marker_like,
+    next_paragraph_state,
     opening_fence,
     parse_marker,
-    reject_block_quote_example,
+    scan_top_level_line,
+    track_list_items,
     valid_identifier,
 };
+use types::{ListItem, OpenExample};
+pub use types::{ParsedDocument, PublishedDocument};
 
 const USER_DOCUMENTS: &[(&str, &str)] = &[
     ("docs/api.md", include_str!("../../docs/api.md")),
@@ -121,58 +131,6 @@ pub struct TestedExample {
     pub start_line: usize,
 }
 
-/// A published Markdown document split into the lines scanned for examples.
-///
-/// Grouping the path with its lines keeps the parser helpers from threading a
-/// bare path and a bare line slice through every call, and gives diagnostics a
-/// single source for the document name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PublishedDocument<'a> {
-    path: &'a str,
-    lines: Vec<&'a str>,
-}
-
-impl<'a> PublishedDocument<'a> {
-    /// Split `text` into the lines scanned for tested examples.
-    pub fn new(path: &'a str, text: &'a str) -> Self {
-        Self {
-            path,
-            lines: text.lines().collect(),
-        }
-    }
-
-    fn path(&self) -> &'a str { self.path }
-
-    fn line(&self, index: usize) -> Option<&'a str> { self.lines.get(index).copied() }
-
-    fn lines(&self) -> &[&'a str] { &self.lines }
-}
-
-/// A document's examples together with the identifiers it claimed.
-///
-/// Returning the claims instead of writing them into a caller-owned set keeps
-/// parsing a query, so a rejected document leaves no partial identifier behind.
-#[derive(Debug, Default)]
-pub struct ParsedDocument {
-    /// Examples in the order they appear in the document.
-    pub examples: Vec<TestedExample>,
-    /// Identifier and one-based marker line for each claimed example.
-    pub identifiers: Vec<(String, usize)>,
-}
-
-/// An example whose opening fence has been read but not yet closed.
-#[derive(Debug)]
-struct OpenExample {
-    /// The fence that opened the example, used to detect its close.
-    fence: Fence,
-    /// Stable identifier written in the preceding marker comment.
-    id: String,
-    /// Language named by the first token of the fence info string.
-    language: String,
-    /// One-based line containing the opening fence.
-    start_line: usize,
-}
-
 /// Repository-relative paths of every document the shared loader scans.
 #[cfg(test)]
 pub(crate) fn document_paths() -> impl Iterator<Item = &'static str> {
@@ -227,33 +185,56 @@ pub fn parse_document(
 ) -> Result<ParsedDocument, String> {
     let mut parsed = ParsedDocument::default();
     let mut open: Option<OpenExample> = None;
+    let mut list_items: Vec<ListItem> = Vec::new();
+    let mut after_blank = true;
+    let mut paragraph_open = false;
 
-    for (index, line) in document.lines().iter().copied().enumerate() {
-        if let Some(active) = open.as_ref() {
-            if is_closing_fence(SourceLine::new(line), active.fence) {
+    for index in 0..document.line_count() {
+        if let Some(active) = open.take() {
+            if advance_open_example(document, &active, index)? {
                 parsed
                     .examples
-                    .push(finish_example(document, active, index)?);
-                open = None;
+                    .push(finish_example(document, &active, index)?);
+                // A closed example is a block boundary for the next line.
+                after_blank = true;
+            } else {
+                open = Some(active);
             }
             continue;
         }
 
-        reject_block_quote_example(document, index)?;
-        validate_marker_line(document, index)?;
-        open = parse_open_example(document, index, known, &mut parsed)?;
+        let Some(line) = document.line(index) else {
+            continue;
+        };
+        track_list_items(
+            &mut list_items,
+            SourceLine::new(line),
+            after_blank,
+            paragraph_open,
+        );
+        after_blank = line.trim().is_empty();
+        paragraph_open = next_paragraph_state(SourceLine::new(line), paragraph_open, &list_items);
+        open = scan_top_level_line(document, index, known, &mut parsed)?;
+        if let Some(active) = open.as_mut() {
+            active.list_column = enclosing_column(&list_items, SourceLine::new(line));
+        }
     }
 
     if let Some(active) = open {
-        return Err(format!(
-            "{}:{}: tested example `{}` has an unterminated fence",
-            document.path(),
-            active.start_line,
-            active.id
-        ));
+        return Err(unterminated_error(document, &active));
     }
 
     Ok(parsed)
+}
+
+/// Build the diagnostic for an example whose fence never closed.
+fn unterminated_error(document: &PublishedDocument<'_>, active: &OpenExample) -> String {
+    format!(
+        "{}:{}: tested example `{}` has an unterminated fence",
+        document.path(),
+        active.start_line,
+        active.id
+    )
 }
 
 /// Reject a marker comment that is malformed or not attached to a fence.
@@ -265,7 +246,7 @@ fn validate_marker_line(document: &PublishedDocument<'_>, index: usize) -> Resul
     let Some(line) = document.line(index) else {
         return Ok(());
     };
-    if !line.trim_start().starts_with("<!-- tested-example") {
+    if !is_marker_like(SourceLine::new(line)) {
         return Ok(());
     }
     let path = document.path();
@@ -276,6 +257,11 @@ fn validate_marker_line(document: &PublishedDocument<'_>, index: usize) -> Resul
         .line(index + 1)
         .ok_or_else(|| format!("{path}:{line_number}: tested-example marker has no fence"))?;
     if opening_fence(SourceLine::new(next_line)).is_none() {
+        // Only a hidden fence takes the container remedy here; a hidden marker
+        // keeps its own adjacency diagnostic.
+        if is_hidden_fence(document, index + 1) {
+            return Err(container_diagnostic(document.path(), index + 2));
+        }
         return Err(format!(
             "{path}:{line_number}: tested-example marker must immediately precede a fence"
         ));
@@ -310,6 +296,7 @@ fn parse_open_example(
         id,
         language,
         start_line: line_number,
+        list_column: None,
     }))
 }
 
