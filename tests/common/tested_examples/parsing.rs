@@ -67,8 +67,9 @@ fn leading_spaces(text: &str) -> usize {
 /// Return the fence when `line` opens one.
 ///
 /// Markdown lets a fence be indented by up to three spaces while still opening
-/// a block, and requires at least three marker characters, so both rules are
-/// enforced here. For example, `   ~~~rust` opens a three-tilde fence.
+/// a block and requires at least three marker characters. Backtick fences also
+/// forbid backticks in the info string. For example, `   ~~~rust` opens a
+/// three-tilde fence.
 pub(crate) fn opening_fence(line: SourceLine<'_>) -> Option<Fence> {
     let text = line.text();
     let indentation = leading_spaces(text);
@@ -84,7 +85,8 @@ pub(crate) fn opening_fence(line: SourceLine<'_>) -> Option<Fence> {
         .chars()
         .take_while(|character| *character == marker)
         .count();
-    (length >= 3).then_some(Fence { marker, length })
+    let info = remainder.get(length..)?;
+    (length >= 3 && (marker != '`' || !info.contains('`'))).then_some(Fence { marker, length })
 }
 
 /// Report whether the line at `index` closes `active`, or fails on its boundary.

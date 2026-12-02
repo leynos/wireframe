@@ -5,6 +5,7 @@
 //! predicates answer that narrow question for the loader's line walk.
 
 use super::{
+    super::opening_fence,
     ListItem,
     SourceLine,
     indentation_width,
@@ -48,10 +49,7 @@ pub(crate) fn starts_block(line: SourceLine<'_>) -> bool {
 fn is_break(text: BlockText<'_>) -> bool { is_thematic_break(text.as_str()) }
 
 /// Return whether `text` opens a fenced code block.
-fn is_fence(text: BlockText<'_>) -> bool {
-    let raw = text.as_str();
-    raw.starts_with("```") || raw.starts_with("~~~")
-}
+fn is_fence(text: BlockText<'_>) -> bool { opening_fence(SourceLine::new(text.as_str())).is_some() }
 
 /// Return whether `text` opens a block quote.
 fn is_quote(text: BlockText<'_>) -> bool { text.as_str().starts_with('>') }

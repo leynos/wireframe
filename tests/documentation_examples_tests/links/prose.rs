@@ -141,11 +141,25 @@ impl<'a> BacktickRun<'a> {
         })
     }
 
-    /// Find the first complete run of the same width as this opener.
-    fn after_matching_run(&self) -> Option<&'a str> {
+    /// Append the prefix and any escaped backtick, returning the opener width.
+    fn append_opener_prefix(&self, prose: &mut String) -> usize {
+        prose.push_str(self.before);
+        let escapes = self
+            .before
+            .bytes()
+            .rev()
+            .take_while(|byte| *byte == b'\\')
+            .count()
+            & 1;
+        prose.extend(std::iter::repeat_n('`', escapes));
+        self.width - escapes
+    }
+
+    /// Find the first complete matching run. Backslashes in code are literal.
+    fn after_matching_run(&self, opener_width: usize) -> Option<&'a str> {
         let mut remaining = self.after;
         while let Some(candidate) = Self::first(remaining) {
-            if candidate.width == self.width {
+            if candidate.width == opener_width {
                 return Some(candidate.after);
             }
             remaining = candidate.after;
@@ -158,14 +172,17 @@ impl<'a> BacktickRun<'a> {
 /// For example, an unmatched backtick cannot hide a following Markdown link.
 fn append_without_code_spans(mut block: &str, prose: &mut String) {
     while let Some(run) = BacktickRun::first(block) {
-        prose.push_str(run.before);
-        if let Some(after_code) = run.after_matching_run() {
+        let opener_width = run.append_opener_prefix(prose);
+        block = run.after;
+        if opener_width == 0 {
+            continue;
+        }
+        if let Some(after_code) = run.after_matching_run(opener_width) {
             // Keep punctuation on opposite sides of a span from forming a token.
             prose.push(' ');
             block = after_code;
         } else {
-            prose.extend(std::iter::repeat_n('`', run.width));
-            block = run.after;
+            prose.extend(std::iter::repeat_n('`', opener_width));
         }
     }
     prose.push_str(block);

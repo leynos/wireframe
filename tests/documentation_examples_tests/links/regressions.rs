@@ -3,9 +3,10 @@
 use std::{cell::Cell, collections::HashSet};
 
 use camino::Utf8Path;
+use proptest::prelude::*;
 use rstest::rstest;
 
-use super::{MarkdownDocument, broken_links};
+use super::{MarkdownDocument, broken_links, resolve};
 
 #[rstest]
 #[case::root_from_docs("docs/start.md", "../README.md", None, 1)]
@@ -41,6 +42,7 @@ fn parent_segments_cannot_escape_the_checkout(
 #[case::single("`[example](ignored.md)`")]
 #[case::double("``[example](ignored.md) contains a single ` backtick``")]
 #[case::multiline("Text ``[literal](ignored.md)\ncontinued``.")]
+#[case::backtick_info_is_inline("Text ``[literal](ignored.md)\n```example```\ncontinued``.")]
 #[case::unmatched("An unmatched ` backtick appears here.")]
 #[case::mismatch("An unmatched `` run precedes `[example](ignored.md)`.")]
 fn matching_inline_runs_hide_code_but_keep_prose(#[case] preceding: &str) {
@@ -57,6 +59,35 @@ fn matching_inline_runs_hide_code_but_keep_prose(#[case] preceding: &str) {
             "README.md: reference.md (no file)"
         ]
     );
+}
+
+#[rstest]
+#[case::escaped_opener(r"\`[real](missing.md)`")]
+#[case::even_backslashes(r"\\`[literal](ignored.md)` [real](missing.md)")]
+#[case::unescaped_remainder(r"\``[literal](ignored.md)` [real](missing.md)")]
+#[case::raw_closer(r"`[literal](ignored.md)\` [real](missing.md)")]
+fn escapes_apply_only_to_inline_openers(#[case] contents: &str) {
+    let broken = broken_links(
+        Utf8Path::new("README.md"),
+        MarkdownDocument(contents),
+        |_| Ok(None),
+    );
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+}
+
+#[rstest]
+#[case::inline_backticks("```example```\n[real](missing.md)")]
+#[case::ordinary_backtick_fence("```text\n[hidden](ignored.md)\n```\n[real](missing.md)")]
+#[case::tilde_fence_with_backtick_info(
+    "~~~text `info`\n[hidden](ignored.md)\n~~~\n[real](missing.md)"
+)]
+fn fence_openers_require_valid_info_strings(#[case] contents: &str) {
+    let broken = broken_links(
+        Utf8Path::new("README.md"),
+        MarkdownDocument(contents),
+        |_| Ok(None),
+    );
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
 }
 
 #[rstest]
@@ -136,4 +167,72 @@ fn standalone_indentation_does_not_open_a_fence_that_swallows_prose(#[case] padd
         document.anchors(),
         HashSet::from(["visible-heading".to_owned()])
     );
+}
+
+proptest! {
+    #[test]
+    fn relative_paths_are_in_bounds_at_every_prefix(
+        directories in prop::collection::vec("[a-z]{1,6}", 0..6),
+        segments in prop::collection::vec(prop_oneof![
+            "[a-z]{1,6}",
+            Just(".".to_owned()),
+            Just("..".to_owned()),
+            Just(String::new()),
+        ], 0..18),
+    ) {
+        let source = Utf8Path::new(&directories.join("/")).join("start.md");
+        let target = segments.join("/");
+        let source_depth = isize::try_from(directories.len()).expect("fixture depth fits in isize");
+        // A named segment adds one level, a parent removes one, and dot and
+        // empty segments keep the current depth. Even a later recovery cannot
+        // excuse a prefix that has already left the checkout.
+        let prefix_depths: Vec<_> = segments.iter().scan(source_depth, |depth, segment| {
+            *depth += match segment.as_str() {
+                ".." => -1,
+                "." | "" => 0,
+                _ => 1,
+            };
+            Some(*depth)
+        }).collect();
+        let in_bounds = prefix_depths.iter().all(|depth| *depth >= 0);
+
+        let resolved = resolve(&source, &target);
+        prop_assert_eq!(resolved.is_some(), in_bounds, "{} from {}", target, source);
+        if let Some(normalized) = resolved {
+            let expected_depth = prefix_depths.last().copied().unwrap_or(source_depth);
+            let parts = normalized.split('/').filter(|part| !part.is_empty()).count();
+            prop_assert_eq!(isize::try_from(parts).ok(), Some(expected_depth));
+            prop_assert!(Utf8Path::new(&normalized).is_relative());
+            let has_only_names = normalized.split('/').all(|part|
+                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_lowercase())
+            );
+            prop_assert!(normalized.is_empty() || has_only_names);
+        }
+    }
+
+    #[test]
+    fn colliding_heading_bases_each_add_one_unique_anchor(
+        headings in prop::collection::vec(prop_oneof![
+            Just("notes".to_owned()),
+            (1_u8..6).prop_map(|suffix| format!("notes-{suffix}")),
+        ], 1..25),
+    ) {
+        let mut contents = String::new();
+        let mut previous = HashSet::new();
+        for (index, heading) in headings.iter().enumerate() {
+            contents.push_str("## ");
+            contents.push_str(heading);
+            contents.push('\n');
+            let anchors = MarkdownDocument(&contents).anchors();
+
+            prop_assert_eq!(anchors.len(), index + 1);
+            prop_assert!(previous.is_subset(&anchors));
+            if !previous.contains(heading) {
+                // A generated suffix can already occupy a later heading's
+                // base. Only an unclaimed base must be assigned unchanged.
+                prop_assert!(anchors.contains(heading));
+            }
+            previous = anchors;
+        }
+    }
 }
