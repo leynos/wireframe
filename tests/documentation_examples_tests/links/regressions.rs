@@ -6,7 +6,7 @@ use camino::Utf8Path;
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::{MarkdownDocument, broken_links, resolve};
+use super::{MarkdownDocument, RelativeLink, broken_links, resolve};
 
 fn assert_only_the_real_link_is_missing(document: MarkdownDocument<'_>) {
     let broken = broken_links(Utf8Path::new("README.md"), document, |_| Ok(None));
@@ -14,31 +14,33 @@ fn assert_only_the_real_link_is_missing(document: MarkdownDocument<'_>) {
 }
 
 #[rstest]
-#[case::root_from_docs("docs/start.md", "../README.md", None, 1)]
-#[case::root_from_nested("docs/tutorial/start.md", "../../README.md", None, 1)]
+#[case::root_from_docs(
+    RelativeLink { source: Utf8Path::new("docs/start.md"), target: "../README.md" },
+    None,
+    1
+)]
+#[case::root_from_nested(
+    RelativeLink { source: Utf8Path::new("docs/tutorial/start.md"), target: "../../README.md" },
+    None,
+    1
+)]
 #[case::above_root(
-    "docs/start.md",
-    "../../README.md",
+    RelativeLink { source: Utf8Path::new("docs/start.md"), target: "../../README.md" },
     Some("docs/start.md: ../../README.md (target escapes the repository root)"),
     0
 )]
 fn parent_segments_cannot_escape_the_checkout(
-    #[case] source: &str,
-    #[case] target: &str,
+    #[case] link: RelativeLink<'_>,
     #[case] diagnostic: Option<&str>,
     #[case] expected_lookups: usize,
 ) {
-    let contents = format!("[the README]({target})");
+    let contents = format!("[the README]({})", link.target);
     let lookups = Cell::new(0);
-    let broken = broken_links(
-        Utf8Path::new(source),
-        MarkdownDocument(&contents),
-        |request| {
-            assert_eq!(request.path, Utf8Path::new("README.md"));
-            lookups.set(lookups.get() + 1);
-            Ok(Some(String::new()))
-        },
-    );
+    let broken = broken_links(link.source, MarkdownDocument(&contents), |request| {
+        assert_eq!(request.path, Utf8Path::new("README.md"));
+        lookups.set(lookups.get() + 1);
+        Ok(Some(String::new()))
+    });
     assert_eq!(lookups.get(), expected_lookups);
     assert_eq!(broken, diagnostic.into_iter().collect::<Vec<_>>());
 }
