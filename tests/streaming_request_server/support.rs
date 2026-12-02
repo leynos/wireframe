@@ -9,6 +9,7 @@ use std::{
     future::Future,
     io,
     net::SocketAddr,
+    num::NonZeroUsize,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -24,6 +25,7 @@ use tokio::{
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{Envelope, MemoryBudgets, StreamingHandler, WireframeApp},
+    fragment::FragmentationConfig,
     request::{RequestBodyStream, RequestParts},
     serializer::{BincodeSerializer, Serializer},
     server::{ServerError, WireframeServer},
@@ -108,6 +110,8 @@ pub(crate) struct AppLimits {
     pub(crate) frame_budget: usize,
     /// Explicit connection budgets, overriding the frame-derived defaults.
     pub(crate) budgets: Option<MemoryBudgets>,
+    /// Assembly timeout, overriding the default derived from fragmentation.
+    pub(crate) reassembly_timeout: Option<Duration>,
 }
 
 /// Serve an application that routes each streamed body to its handler.
@@ -121,6 +125,7 @@ pub(crate) async fn serve_routes(
         AppLimits {
             frame_budget: BUFFER_CAPACITY,
             budgets: None,
+            reassembly_timeout: None,
         },
         routes,
     )
@@ -136,6 +141,14 @@ pub(crate) async fn serve_routes_within(
         let mut app: TestApp = WireframeApp::new()?.buffer_capacity(limits.frame_budget);
         if let Some(budgets) = limits.budgets {
             app = app.memory_budgets(budgets);
+        }
+        if let Some(timeout) = limits.reassembly_timeout {
+            let message_cap =
+                NonZeroUsize::new(1_048_576).ok_or("the message cap must be non-zero")?;
+            let config =
+                FragmentationConfig::for_frame_budget(limits.frame_budget, message_cap, timeout)
+                    .ok_or("the frame budget is too small for fragmentation")?;
+            app = app.fragmentation(Some(config));
         }
         app = app.with_message_assembler(test_helpers::TestAssembler);
         for (route, handler) in &routes {

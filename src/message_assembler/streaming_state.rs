@@ -275,12 +275,20 @@ impl super::MessageAssemblyState {
     /// consumer learns about each eviction exactly once.
     pub(super) fn purge_expired_reporting(&mut self, now: Instant) -> PurgedAssemblies {
         let (buffered, streaming) = self.purge_expired_internal(now);
+        let deferred = self.deferred_streaming_evictions.len();
         let mut report = PurgedAssemblies::default();
         report
             .streaming
             .append(&mut self.deferred_streaming_evictions);
         report.streaming.extend(streaming);
         report.buffered = buffered;
+        if !report.streaming.is_empty() {
+            tracing::debug!(
+                deferred,
+                newly_evicted = report.streaming.len().saturating_sub(deferred),
+                "streaming message assemblies expired"
+            );
+        }
         report
     }
 

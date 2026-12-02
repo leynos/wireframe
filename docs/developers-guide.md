@@ -1551,17 +1551,19 @@ Expiry is reported by `purge_expired`, `purge_expired_at`,
 `purge_expired_detailed`, and `purge_expired_detailed_at`, which all return
 `PurgedAssemblies`. That value reports evicted buffered keys and streaming
 identities separately, through its `buffered` and `streaming` accessors, and
-`is_empty` reports no eviction. Evicted streaming identities are delivered to
-the consumer exactly once, but not necessarily by the call that evicts them: a
-reporting purge returns both its own evictions and any identity an
-admission-time sweep deferred. An evicted streaming partial leaves a handler
-waiting on a body that will never complete, so only the connection loop can
-fail it, and the identity names the assembly it evicted even after its key has
-been reused.
+`is_empty` reports no eviction. A reporting purge returns each evicted
+streaming identity once, but not necessarily in the call that evicts it: the
+report also carries any identity an admission-time sweep deferred. Returning an
+identity is not the same as failing a body: the connection loop attempts that
+only when it owns a matching live identity, and the attempt can still fail if
+the receiver is gone or the write times out. An evicted streaming partial
+leaves a handler waiting on a body that will never complete, so only the
+connection loop can fail it, and the identity names the assembly it evicted
+even after its key has been reused.
 
 A continuation that arrives after its partial expired is a timeout, not a
-protocol violation. Admission re-checks expiry, and the frame path delivers
-`io::ErrorKind::TimedOut` to the body without counting the frame as a
+protocol violation. Admission re-checks expiry, and the frame path attempts to
+deliver `io::ErrorKind::TimedOut` to the body without counting the frame as a
 deserialization failure.
 
 ### Message assembly accounting and expiry
