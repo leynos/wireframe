@@ -1,8 +1,8 @@
 //! Test-only oracles for the running totals and expiry index.
 //!
-//! These live in a child module so [`MessageAssemblyState`] keeps its public
-//! surface and stays inside the repository's file-size budget. They compare the
-//! incrementally maintained values against full recomputations.
+//! These live in a child module so the state's public surface stays free of
+//! test-only reads. They compare the incrementally maintained values against
+//! full recomputations.
 
 use super::MessageAssemblyState;
 

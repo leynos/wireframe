@@ -117,13 +117,22 @@ uncapped unless `with_max_concurrent_assemblies` is called.
 A private `AssemblyTracker` owns the buffered assembly map, the running payload
 total, and a `BTreeSet<(Instant, MessageKey)>` holding one deadline record per
 live buffered partial. Streaming partials, which retain no payload, keep a
-separate `BTreeSet<(Instant, StreamingAssemblyId)>` deadline index. The same
-purge sweeps both indexes, so admission never scans either map. Every insert,
-append, take, and purge updates the map, the total, and the index as one step.
-Expiry reads the earliest record and removes entries while their age has
-reached the timeout, so an idle purge costs O(1) and a sweep costs time
-proportional to the number evicted. The expiry predicate is unchanged: an
-assembly expires when `now.saturating_duration_since(started_at) >= timeout`.
+separate `BTreeSet<(Instant, StreamingAssemblyId)>` deadline index. The
+reporting purge sweeps both indexes, so it never scans either map; admission
+sweeps only the buffered index, because it cannot deliver a streaming identity
+to the consumer waiting on that body. Every streaming eviction is therefore
+returned by the purge call that makes it. Every insert, append, take, and purge
+updates the map, the total, and the index as one step. Expiry reads the
+earliest record and removes entries while their age has reached the timeout, so
+an idle purge costs O(1) and a sweep costs time proportional to the number
+evicted. The expiry predicate is unchanged: an assembly expires when
+`now.saturating_duration_since(started_at) >= timeout`.
+
+One `MessageAssemblyState` owns both paths because the concurrency cap and the
+aggregate budgets are connection-wide: a split would need shared mutable access
+to the same counters, and separate owners could admit past the cap or charge
+the same bytes twice. The buffered and streaming paths stay in separate modules
+(`state_flow.rs` and `streaming_state.rs`) and share only the state's helpers.
 
 ### Consequences
 

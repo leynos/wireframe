@@ -24,9 +24,7 @@ use crate::message_assembler::{
     test_helpers::{continuation_header, first_header_with_total},
 };
 
-// =============================================================================
 // Helpers for parameterized budget-dimension tests
-// =============================================================================
 
 /// Which aggregate budget dimension a case exercises.
 ///
@@ -84,9 +82,7 @@ impl BudgetDimension {
     }
 }
 
-// =============================================================================
 // Parameterized budget enforcement (connection + in-flight)
-// =============================================================================
 
 #[rstest]
 #[case::connection(BudgetDimension::Connection)]
@@ -134,9 +130,7 @@ fn budget_rejects_continuation_exceeding_limit(#[case] dimension: BudgetDimensio
     assert_eq!(state.buffered_count(), 0, "partial assembly freed");
 }
 
-// =============================================================================
 // Connection-specific: partial assembly freed on violation
-// =============================================================================
 
 #[rstest]
 fn connection_budget_frees_partial_on_violation() {
@@ -168,9 +162,7 @@ fn connection_budget_frees_partial_on_violation() {
     assert_eq!(state.total_buffered_bytes(), 8, "survivor keeps its bytes");
 }
 
-// =============================================================================
 // Dual budget: tighter budget triggers first
-// =============================================================================
 
 #[rstest]
 fn dual_budget_in_flight_triggers_before_connection(
@@ -202,9 +194,7 @@ fn dual_budget_connection_triggers_when_in_flight_not_exceeded() {
     );
 }
 
-// =============================================================================
 // Backward compatibility: no budgets = no enforcement
-// =============================================================================
 
 #[rstest]
 fn no_budgets_allows_large_frames(#[from(unbounded_state)] mut state: MessageAssemblyState) {
@@ -215,9 +205,7 @@ fn no_budgets_allows_large_frames(#[from(unbounded_state)] mut state: MessageAss
     assert_eq!(state.total_buffered_bytes(), 1000, "all frames buffered");
 }
 
-// =============================================================================
 // Budget isolation: violation for one key does not affect others
-// =============================================================================
 
 #[rstest]
 fn budget_violation_does_not_affect_other_assemblies(
@@ -252,9 +240,7 @@ fn budget_violation_does_not_affect_other_assemblies(
     );
 }
 
-// =============================================================================
 // Headroom reclamation after purge
-// =============================================================================
 
 #[test]
 fn headroom_reclaimed_after_purge_allows_new_assembly() {
@@ -311,9 +297,7 @@ fn headroom_reclaimed_after_completion_allows_new_frame() {
     assert_eq!(state.total_buffered_bytes(), 20, "full headroom restored");
 }
 
-// =============================================================================
 // Single-frame messages bypass aggregate budgets
-// =============================================================================
 
 #[rstest]
 fn single_frame_message_not_subject_to_aggregate_budgets(
@@ -334,9 +318,7 @@ fn single_frame_message_not_subject_to_aggregate_budgets(
     assert_eq!(state.total_buffered_bytes(), 19, "single frame unbuffered");
 }
 
-// =============================================================================
 // Boundary-equality cases (`>` must not become `>=`)
-// =============================================================================
 
 /// A first frame whose body exactly fills the connection budget must be
 /// accepted; the guard is `new_total > limit`, so a `>=` mutant would wrongly
@@ -380,9 +362,7 @@ fn declared_total_at_size_limit_is_accepted() {
         .expect("declared exact total accepted");
 }
 
-// =============================================================================
 // Wall-clock purge (no-argument variant)
-// =============================================================================
 
 /// The no-argument `purge_expired()` reads the wall clock; with a zero timeout
 /// a buffered assembly is immediately expired, so it must return the evicted
@@ -394,7 +374,11 @@ fn wall_clock_purge_evicts_expired_assembly() {
     assert_eq!(state.buffered_count(), 1, "assembly buffered before purge");
 
     let evicted = state.purge_expired();
-    assert_eq!(evicted, vec![MessageKey(7)], "expired key is evicted");
+    assert_eq!(
+        evicted.buffered(),
+        &[MessageKey(7)][..],
+        "expired key is evicted"
+    );
     assert_eq!(state.buffered_count(), 0, "purge empties the buffer");
     assert_eq!(state.total_buffered_bytes(), 0, "purge releases bytes");
 }

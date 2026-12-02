@@ -16,7 +16,9 @@ All notable changes to this project will be documented in this file.
   payload bytes; `total_charged_bytes` reports the budget figure. A first frame
   beyond the cap fails with the new
   `MessageAssemblyError::TooManyConcurrentAssemblies`, which is a compile-time
-  break for exhaustive downstream matches. Directly constructed state remains
+  break for exhaustive downstream matches. `purge_expired` and
+  `purge_expired_at` now return `PurgedAssemblies`, reporting buffered keys and
+  streaming identities from the same call. Directly constructed state remains
   uncapped unless `with_max_concurrent_assemblies` is called. See
   [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md) and the
   [migration guide](docs/v0-3-0-to-v0-4-0-migration-guide.md#message-assembly-concurrency-and-entry-charges).

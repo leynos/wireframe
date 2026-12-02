@@ -514,7 +514,18 @@ per-message failures follow the counted deserialization failure policy. See
 [ADR 0002][adr-0002] for the connection memory-budget model.
 
 Fragment and message-assembly buffered bytes are summed for pressure decisions,
-including when message assembly is disabled.
+including when message assembly is disabled. Message assembly applies two
+further rules from [ADR 0021][adr-0021]:
+
+- Each buffered partial is charged a fixed
+  `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64 bytes) in aggregate admission and
+  pressure checks, through `total_charged_bytes()`, so an empty buffered
+  assembly is not free.
+- Streaming partials carry no entry charge but count towards the
+  concurrent-assembly cap. The server path defaults that cap to
+  `DEFAULT_MAX_CONCURRENT_ASSEMBLIES` (64) unless
+  `WireframeApp::max_concurrent_assemblies` overrides it; directly constructed
+  `MessageAssemblyState` values remain uncapped.
 
 Budget enforcement is shared across the full inbound assembly pipeline:
 
@@ -551,3 +562,4 @@ See [ADR 0002][adr-0002] for the complete budget configuration surface and
 failure mode semantics.
 
 [adr-0002]: adrs/adr-0002-streaming-requests-and-shared-message-assembly.md
+[adr-0021]: adrs/adr-0021-bound-concurrent-message-assemblies.md

@@ -1547,15 +1547,18 @@ aggregate assembly budgets. The streaming API is:
   untouched.
 - `streaming_count` reports the number of tracked streaming partials.
 
-Expiry is reported by `purge_expired_detailed` and `purge_expired_detailed_at`,
-which return `PurgedAssemblies`. That value reports evicted buffered keys and
-streaming identities separately, through its `buffered` and `streaming`
-accessors, and `is_empty` reports no eviction. An evicted streaming partial
-leaves a handler waiting on a body that will never complete, so only the
-connection loop can fail it, and the identity names the assembly it evicted
-even after its key has been reused. Admission purges through
-`purge_deferring_streaming`, which queues streaming evictions for the next
-detailed purge instead of dropping them.
+Expiry is reported by `purge_expired`, `purge_expired_at`,
+`purge_expired_detailed`, and `purge_expired_detailed_at`, which all return
+`PurgedAssemblies`. That value reports evicted buffered keys and streaming
+identities separately, through its `buffered` and `streaming` accessors, and
+`is_empty` reports no eviction. The purge that evicts a streaming partial
+returns its identity in the same call: an evicted streaming partial leaves a
+handler waiting on a body that will never complete, so only the connection loop
+can fail it, and the identity names the assembly it evicted even after its key
+has been reused. Admission sweeps only buffered entries through
+`purge_expired_buffered`, because it cannot deliver a streaming identity to
+that consumer; the connection loop's per-step reporting purge removes and
+reports expired streaming partials.
 
 ### Message assembly accounting and expiry
 
@@ -1575,9 +1578,10 @@ Because the three values change together, `total_buffered_bytes` reads a field
 rather than rescanning, and an idle purge inspects one index entry rather than
 every assembly. Streaming partials keep their own
 `BTreeSet<(Instant, StreamingAssemblyId)>` index; registering or removing one
-updates it, and `purge_expired_detailed_at` sweeps both indexes while still
-reporting evictions deferred from admission. `MessageAssemblyState` exposes two
-totals: `total_buffered_bytes` is the exact payload and metadata retained, while
+updates it, and the reporting purges sweep both indexes and return every
+eviction they make. Admission calls `purge_expired_buffered` instead, which
+touches only the buffered index. `MessageAssemblyState` exposes two totals:
+`total_buffered_bytes` is the exact payload and metadata retained, while
 `total_charged_bytes` adds `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64) per
 live buffered assembly; streaming partials are excluded from that charge. The
 concurrent-assembly cap, by contrast, counts buffered and streaming assemblies

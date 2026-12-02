@@ -268,7 +268,7 @@ fn state_purges_expired_assemblies() {
 
     // Advance time past timeout
     let future = now + Duration::from_secs(31);
-    let evicted = state.purge_expired_at(future);
+    let evicted = state.purge_expired_at(future).buffered().to_vec();
     assert_eq!(evicted, vec![MessageKey(1)], "evicted message keys");
     assert_eq!(state.buffered_count(), 0, "buffered message count");
 }

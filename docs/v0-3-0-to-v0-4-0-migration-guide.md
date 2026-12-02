@@ -81,6 +81,11 @@ A frame that exactly filled a budget in an earlier release may now exceed it.
 `total_buffered_bytes` still reports exact payload bytes; use
 `total_charged_bytes` when comparing against a configured budget.
 
+`purge_expired` and `purge_expired_at` now return `PurgedAssemblies` instead of
+`Vec<MessageKey>`; use `.buffered()` for the previous keys. The report also
+carries the streaming identities the same call evicted, and admission no longer
+removes streaming partials silently.
+
 A first frame beyond the cap fails with the new
 `MessageAssemblyError::TooManyConcurrentAssemblies`, which carries the key, the
 attempted count, and the limit. `MessageAssemblyError` is not

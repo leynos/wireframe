@@ -190,7 +190,11 @@ fn purge_frees_cap_capacity() {
     submit_first_at(&mut state, 2, b"", now).expect("second assembly");
 
     let evicted = state.purge_expired_at(now + Duration::from_secs(31));
-    assert_eq!(evicted.len(), 2, "both expired assemblies are evicted");
+    assert_eq!(
+        evicted.buffered().len(),
+        2,
+        "both expired assemblies are evicted"
+    );
 
     submit_first(&mut state, 3, b"", false).expect("purged capacity is reusable");
     submit_first(&mut state, 4, b"", false).expect("both slots are reusable");

@@ -36,6 +36,17 @@ pub struct PurgedAssemblies {
 }
 
 impl PurgedAssemblies {
+    /// Build a report from one explicit sweep.
+    pub(super) const fn from_parts(
+        buffered: Vec<MessageKey>,
+        streaming: Vec<StreamingAssemblyId>,
+    ) -> Self {
+        Self {
+            buffered,
+            streaming,
+        }
+    }
+
     /// Return the evicted buffered assembly keys.
     #[must_use]
     pub fn buffered(&self) -> &[MessageKey] { &self.buffered }
@@ -80,7 +91,7 @@ impl super::MessageAssemblyState {
         input: super::FirstFrameInput<'a>,
         now: Instant,
     ) -> Result<StreamingFirstFrame<'a>, MessageAssemblyError> {
-        self.purge_deferring_streaming(now);
+        self.purge_expired_buffered(now);
         let key = input.header.message_key;
 
         if self.assemblies.contains_key(key) || self.streaming_assemblies.contains_key(&key) {
@@ -156,7 +167,7 @@ impl super::MessageAssemblyState {
         body: &'a [u8],
         now: Instant,
     ) -> Result<StreamingContinuation<'a>, StreamingFailure> {
-        self.purge_deferring_streaming(now);
+        self.purge_expired_buffered(now);
         let key = header.message_key;
 
         if header.body_len != body.len() {
@@ -252,16 +263,14 @@ impl super::MessageAssemblyState {
     #[must_use]
     pub fn streaming_count(&self) -> usize { self.streaming_assemblies.len() }
 
-    /// Purge expired state during admission, deferring streaming evictions.
+    /// Sweep expired buffered assemblies during admission.
     ///
-    /// An evicted buffered assembly needs no notification, but an evicted
-    /// streaming assembly leaves a handler waiting on a body that will never
-    /// complete. Only the connection loop can fail that body, and it learns
-    /// about evictions from [`Self::purge_expired_detailed`], so evictions made
-    /// here are queued for the next call rather than dropped.
-    pub(super) fn purge_deferring_streaming(&mut self, now: Instant) {
-        let (_, streaming) = self.purge_expired_internal(now);
-        self.deferred_streaming_evictions.extend(streaming);
+    /// Admission cannot deliver a streaming identity to the consumer waiting
+    /// on that body, so it deliberately leaves streaming expiry to a reporting
+    /// purge. Buffered entries need no notification, and their eviction here
+    /// keeps the buffered maps and totals current between reporting purges.
+    pub(super) fn purge_expired_buffered(&mut self, now: Instant) {
+        let _evicted = self.assemblies.purge_expired_at(now, self.timeout);
     }
 
     /// Remove expired buffered and streaming assemblies.
@@ -271,16 +280,11 @@ impl super::MessageAssemblyState {
     }
 
     /// Remove expired assemblies using an explicit clock reading.
+    ///
+    /// This is the reporting form of [`Self::purge_expired_at`].
     #[must_use]
     pub fn purge_expired_detailed_at(&mut self, now: Instant) -> PurgedAssemblies {
-        let (buffered, streaming) = self.purge_expired_internal(now);
-        let mut purged = PurgedAssemblies::default();
-        purged
-            .streaming
-            .append(&mut self.deferred_streaming_evictions);
-        purged.streaming.extend(streaming);
-        purged.buffered = buffered;
-        purged
+        self.purge_expired_at(now)
     }
 
     /// Sweep both deadline indexes and return the newly evicted records.

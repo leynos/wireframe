@@ -1,9 +1,10 @@
 //! Configuration and accounting accessors for [`MessageAssemblyState`].
 //!
-//! These live in a child module so the state machine stays inside the
-//! repository's file-size budget. They read the buffered assembly tracker and
-//! the streaming map directly, keeping the two totals and the concurrent cap
-//! consistent with the state they describe.
+//! These live in a child module so configuration and accounting reads are
+//! defined beside the state they describe, apart from the admission decisions
+//! that mutate it. They read the buffered assembly tracker and the streaming
+//! map directly, keeping the two totals and the concurrent cap consistent with
+//! the state.
 
 use std::num::NonZeroUsize;
 

@@ -35,7 +35,12 @@ fn start_at(state: &mut MessageAssemblyState, key: u64, body: &[u8], now: Instan
 
 /// Collect evicted keys so assertions ignore the index's internal order.
 fn evicted_set(state: &mut MessageAssemblyState, now: Instant) -> BTreeSet<MessageKey> {
-    state.purge_expired_at(now).into_iter().collect()
+    state
+        .purge_expired_at(now)
+        .buffered()
+        .iter()
+        .copied()
+        .collect()
 }
 
 #[test]
@@ -101,8 +106,8 @@ fn zero_timeout_expires_assemblies_started_after_the_sweep() {
 
     let evicted = state.purge_expired_at(base);
     assert_eq!(
-        evicted,
-        vec![MessageKey(1)],
+        evicted.buffered(),
+        &[MessageKey(1)][..],
         "a zero timeout expires every assembly, including a future start"
     );
 }
@@ -293,7 +298,11 @@ fn same_key_is_reusable_after_expiry() {
     assert_eq!(state.total_buffered_bytes(), 3, "old assembly is buffered");
 
     let evicted = state.purge_expired_at(base + Duration::from_secs(31));
-    assert_eq!(evicted, vec![MessageKey(7)], "the old assembly expires");
+    assert_eq!(
+        evicted.buffered(),
+        &[MessageKey(7)][..],
+        "the old assembly expires"
+    );
     assert_eq!(state.total_buffered_bytes(), 0, "its payload is released");
 
     start_at(&mut state, 7, b"new", base + Duration::from_secs(31));
@@ -318,8 +327,8 @@ fn same_key_is_reusable_after_expiry() {
 
     let late = state.purge_expired_at(base + Duration::from_secs(61));
     assert_eq!(
-        late,
-        vec![MessageKey(7)],
+        late.buffered(),
+        &[MessageKey(7)][..],
         "the replacement expires on its own deadline"
     );
 }

@@ -2,9 +2,8 @@
 //!
 //! A streaming eviction is not just bookkeeping: a handler is waiting on a body
 //! that will never complete, and only the connection loop can fail it. These
-//! tests pin that every path which evicts a streaming assembly leaves the
-//! identity reachable by the next detailed purge, whichever public purge the
-//! caller used in between.
+//! tests pin that the purge call which evicts a streaming assembly returns its
+//! identity in that same call, and that admission never evicts one silently.
 
 use super::*;
 
@@ -36,7 +35,7 @@ fn expiry_reports_streaming_keys_separately() {
 }
 
 #[test]
-fn the_buffered_only_purge_still_reports_a_streaming_eviction_later() {
+fn the_evicting_purge_returns_the_streaming_identity() {
     let mut state = state_with_limit(1024);
     let key = MessageKey(9);
     let start = Instant::now();
@@ -44,68 +43,84 @@ fn the_buffered_only_purge_still_reports_a_streaming_eviction_later() {
 
     let now = start + TIMEOUT + Duration::from_secs(1);
     let evicted = state.purge_expired_at(now);
+    assert_eq!(
+        reported_keys(evicted.streaming()),
+        [key],
+        "the call that evicts the partial must return its identity"
+    );
     assert!(
-        evicted.is_empty(),
-        "the buffered-only signature reports no key"
+        evicted.buffered().is_empty(),
+        "no buffered assembly had expired"
     );
     assert_eq!(state.streaming_count(), 0, "the expired partial is gone");
-
-    let reported = state.purge_expired_detailed_at(now);
-    assert_eq!(
-        reported_keys(reported.streaming()),
-        [key],
-        "a later detailed purge must still tell the body consumer"
-    );
-}
-
-#[test]
-fn the_buffered_only_purge_keeps_an_already_deferred_eviction() {
-    let mut state = state_with_limit(1024);
-    let start = Instant::now();
-    let expired = first_header(1, 4, Some(8), false);
-    admit_first(&mut state, &expired, b"abcd", start);
-
-    let later = start + TIMEOUT + Duration::from_secs(1);
-    let unrelated = first_header(2, 2, Some(4), false);
-    admit_first(&mut state, &unrelated, b"xy", later);
-
-    let evicted = state.purge_expired_at(later);
-    assert!(evicted.is_empty(), "no buffered assembly had expired");
-
-    let reported = state.purge_expired_detailed_at(later);
-    assert_eq!(
-        reported_keys(reported.streaming()),
-        [MessageKey(1)],
-        "the deferred eviction must survive the buffered-only purge"
-    );
-}
-
-#[test]
-fn admission_defers_an_evicted_streaming_key_to_the_next_purge() {
-    let mut state = state_with_limit(1024);
-    let start = Instant::now();
-    let expired = first_header(1, 4, Some(8), false);
-    admit_first(&mut state, &expired, b"abcd", start);
-
-    // Admitting an unrelated message after the timeout purges the stalled one.
-    let later = start + TIMEOUT + Duration::from_secs(1);
-    let unrelated = first_header(2, 2, Some(4), false);
-    admit_first(&mut state, &unrelated, b"xy", later);
     assert!(
-        !state.is_streaming_key(MessageKey(1)),
-        "the stalled assembly should have been evicted during admission"
+        state.purge_expired_detailed_at(now).is_empty(),
+        "a reported eviction is not reported twice"
+    );
+}
+
+#[test]
+fn one_sweep_reports_buffered_and_streaming_evictions_together() {
+    let mut state = state_with_limit(1024);
+    let start = Instant::now();
+    admit_first(&mut state, &first_header(1, 0, None, false), b"", start);
+    let buffered_header = first_header(2, 2, None, false);
+    let buffered = FirstFrameInput::new(
+        &buffered_header,
+        EnvelopeRouting::default(),
+        Vec::new(),
+        b"xy",
+    )
+    .expect("valid buffered first frame");
+    state
+        .accept_first_frame_at(buffered, start)
+        .expect("buffered first frame admitted");
+
+    let evicted = state.purge_expired_at(start + TIMEOUT + Duration::from_secs(1));
+    assert_eq!(
+        evicted.buffered(),
+        &[MessageKey(2)][..],
+        "the buffered eviction is reported"
+    );
+    assert_eq!(
+        reported_keys(evicted.streaming()),
+        [MessageKey(1)],
+        "the streaming eviction is reported by the same sweep"
+    );
+}
+
+#[test]
+fn admission_leaves_streaming_expiry_to_the_reporting_purge() {
+    let mut state = state_with_limit(1024);
+    let start = Instant::now();
+    let expired = first_header(1, 4, Some(8), false);
+    admit_first(&mut state, &expired, b"abcd", start);
+
+    // Admitting an unrelated buffered message after the timeout sweeps only
+    // buffered entries, so the streaming partial outlives the admission even
+    // though it has expired.
+    let later = start + TIMEOUT + Duration::from_secs(1);
+    let unrelated = first_header(3, 2, Some(4), false);
+    let input = FirstFrameInput::new(&unrelated, EnvelopeRouting::default(), Vec::new(), b"xy")
+        .expect("valid buffered first frame");
+    state
+        .accept_first_frame_at(input, later)
+        .expect("buffered admission succeeds");
+    assert!(
+        state.is_streaming_key(MessageKey(1)),
+        "admission must not evict a streaming partial it cannot report"
     );
 
     let reported = state.purge_expired_detailed_at(later);
     assert_eq!(
         reported_keys(reported.streaming()),
         [MessageKey(1)],
-        "the body consumer must still be told its assembly expired"
+        "the reporting purge returns the identity it evicted"
     );
 
     let repeated = state.purge_expired_detailed_at(later);
     assert!(
         repeated.streaming().is_empty(),
-        "a deferred eviction should be reported once"
+        "an eviction is reported once"
     );
 }

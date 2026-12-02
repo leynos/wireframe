@@ -1,10 +1,10 @@
 //! Frame admission for [`MessageAssemblyState`].
 //!
-//! The first-frame and continuation entry points live here so the state
-//! machine's storage, constructors, and purge path stay within the module
-//! line budget. They mutate the buffered tracker and the streaming map
-//! through the state's own helpers, preserving one place where admission
-//! order is decided.
+//! The first-frame and continuation entry points live here, apart from the
+//! state's storage, constructors, and purge path. Admission order — duplicate,
+//! declaration, size, cap, then budget — is therefore decided in one place,
+//! and both entry points mutate the buffered tracker and the streaming map
+//! through the state's own helpers.
 
 use std::time::Instant;
 
@@ -76,7 +76,7 @@ impl MessageAssemblyState {
         input: FirstFrameInput<'_>,
         now: Instant,
     ) -> Result<Option<AssembledMessage>, MessageAssemblyError> {
-        self.purge_deferring_streaming(now);
+        self.purge_expired_buffered(now);
         let key = input.header.message_key;
 
         // Check for a duplicate first frame across both buffered and
@@ -206,7 +206,7 @@ impl MessageAssemblyState {
         body: &[u8],
         now: Instant,
     ) -> Result<Option<AssembledMessage>, MessageAssemblyError> {
-        self.purge_deferring_streaming(now);
+        self.purge_expired_buffered(now);
 
         let key = header.message_key;
 

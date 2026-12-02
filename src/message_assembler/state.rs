@@ -15,6 +15,7 @@ use super::{
     accounting::AssemblyTracker,
     budget::AggregateBudgets,
     streaming::{StreamingAssembly, StreamingAssemblyId},
+    streaming_state::PurgedAssemblies,
 };
 
 /// Stateful manager for multiple concurrent message assemblies.
@@ -98,13 +99,6 @@ pub struct MessageAssemblyState {
     /// One `(started_at, id)` record per live streaming assembly, ordered by
     /// deadline so a purge visits only the expired prefix.
     pub(super) streaming_expiries: BTreeSet<(Instant, StreamingAssemblyId)>,
-    /// Streaming assemblies evicted by a purge that ran during admission.
-    ///
-    /// Admission purges expired state for self-maintenance, but the caller that
-    /// can act on an eviction — the connection loop — only observes
-    /// [`Self::purge_expired_detailed`]. Evictions made on the admission path
-    /// are therefore retained here until that call reports them.
-    pub(super) deferred_streaming_evictions: Vec<StreamingAssemblyId>,
     /// Optional cap on the number of concurrently in-flight assemblies.
     pub(super) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Aggregate limits protecting connection and in-flight memory.
@@ -142,7 +136,6 @@ impl MessageAssemblyState {
             streaming_assemblies: HashMap::new(),
             streaming_generation: 0,
             streaming_expiries: BTreeSet::new(),
-            deferred_streaming_evictions: Vec::new(),
             max_concurrent_assemblies: None,
             budgets: AggregateBudgets {
                 connection: connection_budget,
@@ -153,24 +146,21 @@ impl MessageAssemblyState {
 
     /// Remove any partial assemblies that exceeded the configured timeout.
     ///
-    /// Returns the keys of evicted assemblies.
-    pub fn purge_expired(&mut self) -> Vec<MessageKey> { self.purge_expired_at(Instant::now()) }
+    /// Returns every eviction, buffered and streaming.
+    pub fn purge_expired(&mut self) -> PurgedAssemblies { self.purge_expired_at(Instant::now()) }
 
     /// Remove expired assemblies using an explicit clock reading.
     ///
-    /// Returns the keys of evicted buffered assemblies. A streaming eviction
-    /// cannot be reported through this signature, but its consumer is waiting
-    /// on a body that will never complete, so the identity stays deferred and
-    /// the next [`Self::purge_expired_detailed_at`] still reports it. Callers
-    /// that mix the two APIs therefore do not lose the notification.
-    pub fn purge_expired_at(&mut self, now: Instant) -> Vec<MessageKey> {
-        // Re-defer only the streaming evictions this sweep produced. Going
-        // through the detailed purge would drain and copy the whole deferred
-        // backlog on every call, which a direct caller could turn into
-        // quadratic work.
+    /// Returns every eviction this call made, buffered and streaming, so a
+    /// streaming partial is never removed without its identity being handed to
+    /// the caller that performed the removal.
+    ///
+    /// Admission sweeps only buffered entries: it cannot deliver a streaming
+    /// identity to the consumer waiting on that body, so streaming expiry is
+    /// left to a reporting purge.
+    pub fn purge_expired_at(&mut self, now: Instant) -> PurgedAssemblies {
         let (buffered, streaming) = self.purge_expired_internal(now);
-        self.deferred_streaming_evictions.extend(streaming);
-        buffered
+        PurgedAssemblies::from_parts(buffered, streaming)
     }
 }
 
