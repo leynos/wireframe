@@ -318,19 +318,19 @@ fn has_nixie_delimiters(example: &TestedExample) -> bool {
 }
 
 #[rstest]
-#[case::backticks("```mermaid", "```", true)]
-#[case::whitespace("``` mermaid ", "``` \t", true)]
-#[case::longer_closer("```mermaid", "````", false)]
-#[case::longer_pair("````mermaid", "````", false)]
-#[case::tildes("~~~mermaid", "~~~", false)]
-#[case::indented_opener(" ```mermaid", "```", false)]
-#[case::indented_closer("```mermaid", " ```", false)]
-#[case::attributes("```mermaid,ignore", "```", false)]
+#[case::backticks(("```mermaid", "```"), true)]
+#[case::whitespace(("``` mermaid ", "``` \t"), true)]
+#[case::longer_closer(("```mermaid", "````"), false)]
+#[case::longer_pair(("````mermaid", "````"), false)]
+#[case::tildes(("~~~mermaid", "~~~"), false)]
+#[case::indented_opener((" ```mermaid", "```"), false)]
+#[case::indented_closer(("```mermaid", " ```"), false)]
+#[case::attributes(("```mermaid,ignore", "```"), false)]
 fn mermaid_delimiters_must_be_visible_to_nixie(
-    #[case] opener: &str,
-    #[case] closer: &str,
+    #[case] delimiters: (&str, &str),
     #[case] supported: bool,
 ) {
+    let (opener, closer) = delimiters;
     let source = format!("<!-- tested-example: diagram -->\n{opener}\nflowchart TD\n{closer}\n");
     let examples = load_documents(&[("guide.md", &source)]).expect("valid marked fence");
     let example = examples.first().expect("the loader retained the diagram");

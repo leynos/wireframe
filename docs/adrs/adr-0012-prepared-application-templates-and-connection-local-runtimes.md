@@ -1147,8 +1147,10 @@ the migration guide:
 
 ## Addendum: 2026-12-02 — migration guide filename
 
-The release migration guide was renamed from `docs/v0-3-0-migration-guide.md` to
-`docs/v0-4-0-migration-guide.md`, following the repository's versioned guide
-naming convention. The original decision text above retains the filename in use
-when it was written; the current guide is linked from the repository contents
-and release documentation.
+The original decision text retains the filenames used when it was written. The
+two guides now follow the repository's versioned naming convention.
+
+- `docs/v0-2-0-to-v0-3-0-migration-guide.md` is now
+  [the v0.3.0 migration guide](../v0-3-0-migration-guide.md).
+- `docs/v0-3-0-to-v0-4-0-migration-guide.md` is now
+  [the v0.4.0 migration guide](../v0-4-0-migration-guide.md).

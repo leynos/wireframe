@@ -170,8 +170,8 @@ handle.
 | Enum                   | New variants                                                              | Add a wildcard arm?          |
 | ---------------------- | ------------------------------------------------------------------------- | ---------------------------- |
 | `ClientError`          | `PoolSaturated { limit }`, `PoolClosed`, `SchedulerFailed`                | Yes, now `#[non_exhaustive]` |
-| `MessageAssemblyError` | `DeclaredTotalTooSmall`, `DeclaredTotalExceeded`, `DeclaredTotalMismatch` | Your choice                  |
-| `ReassemblyError`      | `TooManyConcurrentPartials`, `AggregateBufferCapExceeded`                 | Your choice                  |
+| `MessageAssemblyError` | `DeclaredTotalTooSmall`, `DeclaredTotalExceeded`, `DeclaredTotalMismatch` | Application-defined          |
+| `ReassemblyError`      | `TooManyConcurrentPartials`, `AggregateBufferCapExceeded`                 | Application-defined          |
 | `PushError`            | `RateLimited`, `FrameTooLarge { size, max }`                              | Already required             |
 | `ServerError`          | `FactoryBuild`, `Prepare`, `AbnormalTermination`                          | Already required             |
 
