@@ -14,13 +14,15 @@ mod container;
 
 pub(super) use container::{
     container_diagnostic,
-    dedents_below,
-    enclosing_column,
     interrupts_paragraph,
     is_hidden_fence,
     is_marker_like,
-    next_paragraph_state,
     reject_list_container_example,
+};
+pub(crate) use container::{
+    dedents_below,
+    enclosing_column,
+    next_paragraph_state,
     track_list_items,
 };
 
@@ -43,7 +45,7 @@ impl<'a> SourceLine<'a> {
     /// Wrap `text` as one line of published Markdown.
     pub(crate) fn new(text: &'a str) -> Self { Self { text } }
 
-    fn text(&self) -> &'a str { self.text }
+    pub(crate) fn text(&self) -> &'a str { self.text }
 }
 
 /// A fence marker and the number of characters it repeats.

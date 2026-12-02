@@ -12,7 +12,13 @@ use proptest::prelude::*;
 use rstest::rstest;
 
 use super::{DOCUMENTS, read_document};
-use crate::tested_examples::parsing::{SourceLine, is_closing_fence, opening_fence};
+
+#[path = "links/prose.rs"]
+mod prose;
+#[path = "links/regressions.rs"]
+mod regressions;
+
+use self::prose::{FenceWalk, append_without_code_spans};
 
 /// Convert a Markdown heading to its GitHub anchor.
 fn github_anchor(heading: &str) -> String {
@@ -37,16 +43,8 @@ impl<'a> MarkdownDocument<'a> {
     /// A three-backtick line in a four-backtick block stays inside that block, so
     /// a heading after that inner line cannot become an anchor.
     fn prose_lines(self) -> impl Iterator<Item = &'a str> {
-        let mut fence = None;
-        self.0.lines().filter(move |line| {
-            let source = SourceLine::new(line);
-            if let Some(active) = fence {
-                fence = (!is_closing_fence(source, active)).then_some(active);
-                return false;
-            }
-            fence = opening_fence(source);
-            fence.is_none()
-        })
+        let mut walk = FenceWalk::new();
+        self.0.lines().filter(move |line| walk.is_prose(line))
     }
 
     /// Collect the anchors of every ATX heading outside fenced code.
@@ -63,7 +61,7 @@ impl<'a> MarkdownDocument<'a> {
     fn prose_without_code(self) -> String {
         let mut prose = String::new();
         for line in self.prose_lines() {
-            prose.extend(line.split('`').step_by(2));
+            append_without_code_spans(line, &mut prose);
             prose.push('\n');
         }
         prose
@@ -72,12 +70,13 @@ impl<'a> MarkdownDocument<'a> {
     /// Extract inline-link and reference-definition targets from Markdown.
     fn link_targets(self) -> Vec<String> {
         // A wrapped link splits across lines, so the text is matched as one string.
-        let prose = self.prose_without_code().replace('\n', " ");
-        let inline = prose.split("](").skip(1).filter_map(|tail| {
+        let prose = self.prose_without_code();
+        let unwrapped = prose.replace('\n', " ");
+        let inline = unwrapped.split("](").skip(1).filter_map(|tail| {
             let target = tail.split(')').next()?.split_whitespace().next()?;
             Some(target.to_owned())
         });
-        let definitions = self.prose_lines().filter_map(|line| {
+        let definitions = prose.lines().filter_map(|line| {
             let rest = line.strip_prefix('[')?;
             let (label, target) = rest.split_once("]: ")?;
             (!label.starts_with('^'))
@@ -104,20 +103,21 @@ fn is_external(target: &str) -> bool {
     target.starts_with("http://") || target.starts_with("https://") || target.starts_with("mailto:")
 }
 
-/// Resolve `target` against `source`, collapsing `..` segments.
-fn resolve(source: &Utf8Path, target: &str) -> String {
+/// Resolve `target` against `source`, rejecting a `..` above the repository root.
+/// For example, `../README.md` reaches `README.md` from `docs/start.md`.
+fn resolve(source: &Utf8Path, target: &str) -> Option<String> {
     let base = source.parent().unwrap_or_else(|| Utf8Path::new(""));
     let mut parts: Vec<&str> = base.iter().collect();
     for segment in target.split('/') {
         match segment {
             "." | "" => {}
             ".." => {
-                parts.pop();
+                parts.pop()?;
             }
             other => parts.push(other),
         }
     }
-    parts.join("/")
+    Some(parts.join("/"))
 }
 
 /// The document containing a relative Markdown link and its extracted target.
@@ -143,10 +143,13 @@ fn link_problem(
     lookup: impl FnOnce(FileLookup<'_>) -> io::Result<Option<String>>,
 ) -> io::Result<Option<&'static str>> {
     let (path, fragment) = link.target.split_once('#').unwrap_or((link.target, ""));
-    let resolved = if path.is_empty() {
-        link.source.as_str().to_owned()
+    let destination = if path.is_empty() {
+        Some(link.source.as_str().to_owned())
     } else {
         resolve(link.source, path)
+    };
+    let Some(resolved) = destination else {
+        return Ok(Some("target escapes the repository root"));
     };
     let request = FileLookup {
         path: Utf8Path::new(&resolved),
