@@ -1458,11 +1458,13 @@ is split across these modules in `src/message_assembler/`:
 - `streaming_state.rs` owns the streaming entry points and the streaming
   deadline index described below.
 
-`mod.rs` declares the public surface, the remaining modules hold the header,
-error, and streaming-partial types, and each module's tests sit beside it as
-`<module>_tests.rs` or `<module>/tests.rs`. The expiry, cap, and accounting
-properties live in `expiry_tests.rs`, `concurrency_cap_tests.rs`, and
-`accounting_property_tests.rs`.
+`mod.rs` declares the public surface. `header.rs` defines the first-frame and
+continuation header types, `error.rs` defines `MessageAssemblyError` and the
+series errors, `types.rs` holds the assembled-message and input types, and
+`streaming.rs` owns `StreamingAssembly` and `StreamingAssemblyId`. Each
+module's tests sit beside it as `<module>_tests.rs` or `<module>/tests.rs`; the
+expiry, cap, and accounting properties live in `expiry_tests.rs`,
+`concurrency_cap_tests.rs`, and `accounting_property_tests.rs`.
 
 The four enforcement points:
 
@@ -1474,14 +1476,18 @@ The four enforcement points:
 | Completing continuation | accumulated body differs from the declaration | `DeclaredTotalMismatch` |
 
 `validate_continuation` runs before the bytes are buffered, so a frame that
-would overshoot is never retained, even briefly. A rejected continuation or
-completion removes the partial assembly, so a failed message cannot linger
-under its key. The inbound adapter in `src/app/frame_handling/assembly.rs`
-translates the resulting `MessageAssemblyError` into
-`io::ErrorKind::InvalidData` through `DeserFailureTracker`; the domain never
-sees `io::Error`. `new_message_assembly_state` in that module builds one
-connection's state from the fragmentation settings, frame budget, and optional
-memory budgets. It takes the optional concurrent-assembly cap and resolves
+would overshoot is never retained, even briefly. A declared-total or size
+rejection removes the partial assembly, so a failed message cannot linger under
+its key. A continuation whose header length disagrees with its payload, and a
+recoverable continuity error such as a duplicate frame or sequence mismatch,
+instead retain the live partial so a direct state caller can retry; an
+unrecoverable continuity error removes it. The inbound adapter in
+`src/app/frame_handling/assembly.rs` translates the resulting
+`MessageAssemblyError` into `io::ErrorKind::InvalidData` through
+`DeserFailureTracker`; the domain never sees `io::Error`.
+`new_message_assembly_state` in that module builds one connection's state from
+the fragmentation settings, frame budget, and optional memory budgets. It takes
+the optional concurrent-assembly cap and resolves
 `DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when the cap is absent.
 
 #### Per-message admission accounting
