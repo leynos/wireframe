@@ -177,8 +177,12 @@ fn lookup_file(root: &Dir, request: FileLookup<'_>) -> Option<String> {
 
 /// Report unresolved local destinations from one published document.
 /// For example, a link to an absent heading reports its source and fragment.
-fn broken_links(root: &Dir, source: &Utf8Path) -> Vec<String> {
-    MarkdownDocument(&read_document(source.as_str()))
+fn broken_links(
+    source: &Utf8Path,
+    document: MarkdownDocument<'_>,
+    lookup: impl Fn(FileLookup<'_>) -> Option<String>,
+) -> Vec<String> {
+    document
         .link_targets()
         .into_iter()
         .filter(|target| !is_external(target))
@@ -187,8 +191,7 @@ fn broken_links(root: &Dir, source: &Utf8Path) -> Vec<String> {
                 source,
                 target: &target,
             };
-            link_problem(link, |request| lookup_file(root, request))
-                .map(|problem| format!("{source}: {target} ({problem})"))
+            link_problem(link, &lookup).map(|problem| format!("{source}: {target} ({problem})"))
         })
         .collect()
 }
@@ -199,9 +202,36 @@ fn relative_links_resolve_to_files_and_headings() {
         .expect("the repository root should open");
     let broken: Vec<_> = DOCUMENTS
         .iter()
-        .flat_map(|source| broken_links(&root, Utf8Path::new(source)))
+        .flat_map(|source| {
+            let document = read_document(source);
+            broken_links(
+                Utf8Path::new(source),
+                MarkdownDocument(&document),
+                |request| lookup_file(&root, request),
+            )
+        })
         .collect();
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
+}
+
+/// The collection path used for real documents must report both kinds of failure.
+#[test]
+fn the_document_link_checker_collects_missing_files_and_headings() {
+    let document = MarkdownDocument(concat!(
+        "[missing file](../absent.md)\n",
+        "[missing heading](../guide.md#absent)\n",
+        "[valid](../guide.md#present)\n",
+    ));
+    let broken = broken_links(Utf8Path::new("docs/nested/start.md"), document, |request| {
+        (request.path == Utf8Path::new("docs/guide.md")).then(|| "# Present".to_owned())
+    });
+    assert_eq!(
+        broken,
+        [
+            "docs/nested/start.md: ../absent.md (no file)",
+            "docs/nested/start.md: ../guide.md#absent (no heading)",
+        ],
+    );
 }
 
 #[rstest]

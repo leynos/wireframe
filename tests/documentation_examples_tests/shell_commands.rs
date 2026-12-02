@@ -117,7 +117,7 @@ mod end_to_end {
     //! runs this as its own bounded CI step.
 
     use std::{
-        io::Read,
+        io::{self, Read, Write},
         net::{SocketAddr, TcpStream},
         path::PathBuf,
         process::{Child, Command, ExitStatus, Stdio},
@@ -128,6 +128,8 @@ mod end_to_end {
     const ECHO_ADDRESS: &str = "127.0.0.1:7878";
     const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
     const POLL_INTERVAL: Duration = Duration::from_millis(50);
+    const STALLED_CLIENT_READY: &str = "stalled login fixture started\n";
+    const STALLED_CLIENT_FINISHED: &str = "stalled login fixture finished";
 
     /// Kill and reap the child on drop, including when an assertion unwinds.
     struct RunningChild(Child);
@@ -245,6 +247,58 @@ mod end_to_end {
                 .expect("the stderr reader should complete");
             (status, stdout, stderr)
         })
+    }
+
+    /// Run only in the child selected by the timeout regression.
+    #[test]
+    #[ignore = "subprocess fixture for the client timeout regression"]
+    fn stalled_client_fixture() -> io::Result<()> {
+        let mut signal = io::stderr().lock();
+        signal.write_all(STALLED_CLIENT_READY.as_bytes())?;
+        signal.flush()?;
+        // A finite stall leaves evidence if the parent fails to kill the child.
+        thread::sleep(Duration::from_secs(3));
+        signal.write_all(STALLED_CLIENT_FINISHED.as_bytes())?;
+        signal.flush()
+    }
+
+    /// The timeout path must stop a running client before it finishes by itself.
+    #[test]
+    fn a_stalled_client_times_out_and_is_cleaned_up() {
+        let test_binary = std::env::current_exe().expect("the test executable path is available");
+        let mut client = RunningChild(
+            Command::new(test_binary)
+                .args([
+                    "--ignored",
+                    "--nocapture",
+                    "--exact",
+                    "shell_commands::end_to_end::stalled_client_fixture",
+                ])
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("the stalled client fixture should start"),
+        );
+        // Start the deadline after the fixture has run, independent of spawn latency.
+        let mut ready = [0; STALLED_CLIENT_READY.len()];
+        client
+            .0
+            .stderr
+            .as_mut()
+            .expect("the fixture stderr is piped")
+            .read_exact(&mut ready)
+            .expect("the stalled fixture should announce readiness");
+        assert_eq!(ready.as_slice(), STALLED_CLIENT_READY.as_bytes());
+
+        let (exit_status, _, stderr_bytes) = capture_client(client, Instant::now() + POLL_INTERVAL);
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        assert!(exit_status.is_none(), "the stalled client should time out");
+        assert!(
+            !stderr.contains(STALLED_CLIENT_FINISHED),
+            "the timed-out client should be killed before finishing its stall"
+        );
     }
 
     /// The README's two-terminal walkthrough should succeed end to end.
