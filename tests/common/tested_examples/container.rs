@@ -15,8 +15,7 @@ use super::{
 #[path = "blocks.rs"]
 mod blocks;
 
-use blocks::interrupts_paragraph;
-pub(crate) use blocks::{next_paragraph_state, starts_block};
+pub(crate) use blocks::{interrupts_paragraph, next_paragraph_state, starts_block};
 
 /// What remains of a line once its container prefixes are removed.
 ///

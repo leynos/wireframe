@@ -8,6 +8,7 @@
 use proptest::prelude::*;
 use rstest::rstest;
 
+pub(super) use super::super::parsing::{SourceLine, interrupts_paragraph, next_paragraph_state};
 use super::parse;
 
 #[path = "boundary_tests.rs"]

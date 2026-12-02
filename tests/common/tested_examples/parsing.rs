@@ -16,6 +16,7 @@ pub(super) use container::{
     container_diagnostic,
     dedents_below,
     enclosing_column,
+    interrupts_paragraph,
     is_hidden_fence,
     is_marker_like,
     next_paragraph_state,

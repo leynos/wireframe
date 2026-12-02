@@ -4,9 +4,10 @@
 //! cannot outlive it. These cases pin the accepted shapes and the boundary
 //! diagnostics that keep a contained example from absorbing later content.
 
+use proptest::prelude::*;
 use rstest::rstest;
 
-use super::parse;
+use super::{SourceLine, interrupts_paragraph, next_paragraph_state, parse};
 
 /// Which contained-example boundary a case exercises.
 #[derive(Clone, Copy)]
@@ -197,4 +198,81 @@ fn a_contained_example_ends_where_its_item_ends(#[case] case: BoundaryCase, #[ca
         error,
         format!("guide.md:{line}: tested example `guide-001` has an unterminated fence")
     );
+}
+
+proptest! {
+    /// A fence inside a list item that dedents before its close never loads.
+    ///
+    /// The item column comes from the marker and its padding; the marker
+    /// comment and fence sit at that column. A body line below the column ends
+    /// the item, so the loader must report the container problem or the
+    /// unterminated fence rather than accept the document.
+    #[test]
+    fn a_contained_fence_that_dedents_fails_closed(
+        marker in prop_oneof![Just("-"), Just("+"), Just("*"), Just("1."), Just("1)")],
+        padding in 1usize..5,
+        body_indent in 0usize..6,
+        use_tilde in any::<bool>(),
+    ) {
+        let column = marker.len() + padding;
+        let fence_char = if use_tilde { '~' } else { '`' };
+        let fence = fence_char.to_string().repeat(3);
+        let indent = " ".repeat(column);
+        let marker_padding = " ".repeat(padding);
+        let body = format!("{}fn main() {{}}", " ".repeat(body_indent));
+        let source = format!(
+            "{marker}{marker_padding}item\n\n{indent}<!-- tested-example: guide-001 -->\n{indent}{fence}rust\n{body}\n"
+        );
+
+        let error = parse(&source).expect_err("a contained fence that dedents must fail");
+        prop_assert!(error.starts_with("guide.md:"), "unexpected diagnostic: {}", error);
+        prop_assert!(
+            error.contains("not scanned") || error.contains("has an unterminated fence"),
+            "unexpected diagnostic: {}",
+            error
+        );
+    }
+
+    /// A top-level fence after the item ends still loads.
+    #[test]
+    fn a_top_level_fence_after_a_list_item_dedent_loads(
+        marker in prop_oneof![Just("-"), Just("+"), Just("*"), Just("1.")],
+        padding in 1usize..5,
+        prose in "[A-Za-z][A-Za-z ]{0,20}",
+    ) {
+        let marker_padding = " ".repeat(padding);
+        let source = format!(
+            "{prose}\n\n{marker}{marker_padding}item\n\n<!-- tested-example: guide-001 -->\n```rust\nfn main() {{}}\n```\n"
+        );
+
+        prop_assert!(parse(&source).is_ok(), "top-level fence should load: {}", source);
+    }
+
+    /// A blank line, block start or Setext underline closes an open paragraph.
+    #[test]
+    fn paragraph_state_follows_block_boundaries(prose in "[A-Za-z][A-Za-z ]{0,20}") {
+        let heading = format!("# {}", prose);
+        prop_assert!(!next_paragraph_state(SourceLine::new(""), true, &[]));
+        prop_assert!(!next_paragraph_state(SourceLine::new(&heading), true, &[]));
+        prop_assert!(!next_paragraph_state(SourceLine::new("```"), true, &[]));
+        prop_assert!(!next_paragraph_state(SourceLine::new("> quote"), true, &[]));
+        prop_assert!(next_paragraph_state(SourceLine::new(prose.as_str()), true, &[]));
+    }
+
+    /// Only a non-empty bullet or an ordered list at 1 interrupts a paragraph.
+    #[test]
+    fn only_non_empty_bullets_or_one_interrupt(
+        space in " {0,3}",
+        bullet in prop_oneof![Just('-'), Just('+'), Just('*')],
+        text in "[A-Za-z]{1,10}",
+    ) {
+        let bullet_item = format!("{}{} {}", space, bullet, text);
+        let one_item = format!("{}1. {}", space, text);
+        let two_item = format!("{}2. {}", space, text);
+        let empty_item = format!("{}{} ", space, bullet);
+        prop_assert!(interrupts_paragraph(SourceLine::new(&bullet_item)));
+        prop_assert!(interrupts_paragraph(SourceLine::new(&one_item)));
+        prop_assert!(!interrupts_paragraph(SourceLine::new(&two_item)));
+        prop_assert!(!interrupts_paragraph(SourceLine::new(&empty_item)));
+    }
 }
