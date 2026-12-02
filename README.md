@@ -13,7 +13,7 @@ Wireframe is a Tokio library for building servers and clients that speak custom
 binary protocols. You describe your messages, routes, and framing; it handles
 connections, length limits, reassembly, correlation, and shutdown.
 
-Website: <https://github.com/leynos/wireframe#readme>
+Website: <https://df12.studio/wireframe>
 
 ______________________________________________________________________
 
