@@ -8,6 +8,11 @@ use rstest::rstest;
 
 use super::{MarkdownDocument, broken_links, resolve};
 
+fn assert_only_the_real_link_is_missing(document: MarkdownDocument<'_>) {
+    let broken = broken_links(Utf8Path::new("README.md"), document, |_| Ok(None));
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+}
+
 #[rstest]
 #[case::root_from_docs("docs/start.md", "../README.md", None, 1)]
 #[case::root_from_nested("docs/tutorial/start.md", "../../README.md", None, 1)]
@@ -62,32 +67,24 @@ fn matching_inline_runs_hide_code_but_keep_prose(#[case] preceding: &str) {
 }
 
 #[rstest]
-#[case::escaped_opener(r"\`[real](missing.md)`")]
-#[case::even_backslashes(r"\\`[literal](ignored.md)` [real](missing.md)")]
-#[case::unescaped_remainder(r"\``[literal](ignored.md)` [real](missing.md)")]
-#[case::raw_closer(r"`[literal](ignored.md)\` [real](missing.md)")]
-fn escapes_apply_only_to_inline_openers(#[case] contents: &str) {
-    let broken = broken_links(
-        Utf8Path::new("README.md"),
-        MarkdownDocument(contents),
-        |_| Ok(None),
-    );
-    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+#[case::escaped_opener(MarkdownDocument(r"\`[real](missing.md)`"))]
+#[case::even_backslashes(MarkdownDocument(r"\\`[literal](ignored.md)` [real](missing.md)"))]
+#[case::unescaped_remainder(MarkdownDocument(r"\``[literal](ignored.md)` [real](missing.md)"))]
+#[case::raw_closer(MarkdownDocument(r"`[literal](ignored.md)\` [real](missing.md)"))]
+fn escapes_apply_only_to_inline_openers(#[case] document: MarkdownDocument<'_>) {
+    assert_only_the_real_link_is_missing(document);
 }
 
 #[rstest]
-#[case::inline_backticks("```example```\n[real](missing.md)")]
-#[case::ordinary_backtick_fence("```text\n[hidden](ignored.md)\n```\n[real](missing.md)")]
-#[case::tilde_fence_with_backtick_info(
+#[case::inline_backticks(MarkdownDocument("```example```\n[real](missing.md)"))]
+#[case::ordinary_backtick_fence(MarkdownDocument(
+    "```text\n[hidden](ignored.md)\n```\n[real](missing.md)"
+))]
+#[case::tilde_fence_with_backtick_info(MarkdownDocument(
     "~~~text `info`\n[hidden](ignored.md)\n~~~\n[real](missing.md)"
-)]
-fn fence_openers_require_valid_info_strings(#[case] contents: &str) {
-    let broken = broken_links(
-        Utf8Path::new("README.md"),
-        MarkdownDocument(contents),
-        |_| Ok(None),
-    );
-    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+))]
+fn fence_openers_require_valid_info_strings(#[case] document: MarkdownDocument<'_>) {
+    assert_only_the_real_link_is_missing(document);
 }
 
 #[rstest]
@@ -106,28 +103,24 @@ fn inline_code_cannot_hide_links_across_block_boundaries(#[case] boundary: &str)
 }
 
 #[rstest]
-#[case::opening_list_line("- Text `[literal](ignored.md)\n  continued` [real](missing.md)")]
-#[case::tab_after_marker("-\tText `[literal](ignored.md)\n    continued` [real](missing.md)")]
-#[case::non_interrupting_marker("Text `[literal](ignored.md)\n2. continuation` [real](missing.md)")]
-fn a_list_item_can_start_a_paragraph_with_inline_code(#[case] contents: &str) {
-    let broken = broken_links(
-        Utf8Path::new("README.md"),
-        MarkdownDocument(contents),
-        |_| Ok(None),
-    );
-    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+#[case::opening_list_line(MarkdownDocument(
+    "- Text `[literal](ignored.md)\n  continued` [real](missing.md)"
+))]
+#[case::tab_after_marker(MarkdownDocument(
+    "-\tText `[literal](ignored.md)\n    continued` [real](missing.md)"
+))]
+#[case::non_interrupting_marker(MarkdownDocument(
+    "Text `[literal](ignored.md)\n2. continuation` [real](missing.md)"
+))]
+fn a_list_item_can_start_a_paragraph_with_inline_code(#[case] document: MarkdownDocument<'_>) {
+    assert_only_the_real_link_is_missing(document);
 }
 
 #[rstest]
-#[case::sibling_item("- Text `[real](missing.md)\n- another item`.\n")]
-#[case::item_heading("- ## Heading `[real](missing.md)\n  Text`.\n")]
-fn list_item_blocks_do_not_share_inline_code_spans(#[case] contents: &str) {
-    let broken = broken_links(
-        Utf8Path::new("README.md"),
-        MarkdownDocument(contents),
-        |_| Ok(None),
-    );
-    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+#[case::sibling_item(MarkdownDocument("- Text `[real](missing.md)\n- another item`.\n"))]
+#[case::item_heading(MarkdownDocument("- ## Heading `[real](missing.md)\n  Text`.\n"))]
+fn list_item_blocks_do_not_share_inline_code_spans(#[case] document: MarkdownDocument<'_>) {
+    assert_only_the_real_link_is_missing(document);
 }
 
 #[test]
