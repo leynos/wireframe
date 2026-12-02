@@ -141,6 +141,10 @@ fn an_expired_streaming_continuation_is_rejected() {
         "the expired partial is gone, so the continuation is missing its first frame"
     );
     assert!(failure.is_terminal(), "the handler's stream must be closed");
+    assert!(
+        failure.is_expired(),
+        "the failure must report the expiry outcome, not a protocol violation"
+    );
     assert!(!state.is_streaming_key(MessageKey(1)));
 
     let reported = state.purge_expired_detailed_at(later);

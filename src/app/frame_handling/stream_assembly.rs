@@ -7,6 +7,10 @@
 
 use std::io;
 
+#[cfg(test)]
+#[path = "stream_assembly_tests.rs"]
+mod tests;
+
 use bytes::Bytes;
 
 use super::assembly::FrameOutcome;
@@ -107,6 +111,10 @@ pub(super) fn accept_streaming_continuation(
             is_last,
         }),
         Ok(StreamingContinuation::Discarded { .. }) => Ok(FrameOutcome::Discarded),
+        Err(failure) if failure.is_expired() => Ok(FrameOutcome::StreamFailed {
+            key: header.message_key,
+            error: io::Error::new(io::ErrorKind::TimedOut, failure.to_string()),
+        }),
         Err(failure) => {
             failures.record(
                 correlation_id,

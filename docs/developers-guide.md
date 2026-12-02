@@ -1551,14 +1551,18 @@ Expiry is reported by `purge_expired`, `purge_expired_at`,
 `purge_expired_detailed`, and `purge_expired_detailed_at`, which all return
 `PurgedAssemblies`. That value reports evicted buffered keys and streaming
 identities separately, through its `buffered` and `streaming` accessors, and
-`is_empty` reports no eviction. The purge that evicts a streaming partial
-returns its identity in the same call: an evicted streaming partial leaves a
-handler waiting on a body that will never complete, so only the connection loop
-can fail it, and the identity names the assembly it evicted even after its key
-has been reused. Admission enforces the timeout for both indexes, but it cannot
-deliver a streaming identity to that consumer, so the identities it evicts are
-queued and returned by the next reporting purge. Each notification is delivered
-exactly once.
+`is_empty` reports no eviction. Evicted streaming identities are delivered to
+the consumer exactly once, but not necessarily by the call that evicts them: a
+reporting purge returns both its own evictions and any identity an
+admission-time sweep deferred. An evicted streaming partial leaves a handler
+waiting on a body that will never complete, so only the connection loop can
+fail it, and the identity names the assembly it evicted even after its key has
+been reused.
+
+A continuation that arrives after its partial expired is a timeout, not a
+protocol violation. Admission re-checks expiry, and the frame path delivers
+`io::ErrorKind::TimedOut` to the body without counting the frame as a
+deserialization failure.
 
 ### Message assembly accounting and expiry
 

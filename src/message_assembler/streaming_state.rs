@@ -156,7 +156,7 @@ impl super::MessageAssemblyState {
         body: &'a [u8],
         now: Instant,
     ) -> Result<StreamingContinuation<'a>, StreamingFailure> {
-        self.purge_deferring_streaming(now);
+        let evicted = self.purge_deferring_streaming(now);
         let key = header.message_key;
 
         if header.body_len != body.len() {
@@ -172,11 +172,15 @@ impl super::MessageAssemblyState {
         }
 
         let Some(partial) = self.streaming_assemblies.get_mut(&key) else {
-            return Err(StreamingFailure::new(
-                key,
-                MessageAssemblyError::Series(MessageSeriesError::MissingFirstFrame { key }),
-                true,
-            ));
+            let source =
+                MessageAssemblyError::Series(MessageSeriesError::MissingFirstFrame { key });
+            // A key this admission sweep evicted expired; reporting it as a
+            // protocol violation would deliver the wrong outcome to the body.
+            return Err(if evicted.iter().any(|id| id.key() == key) {
+                StreamingFailure::new_expired(key, source, true)
+            } else {
+                StreamingFailure::new(key, source, true)
+            });
         };
 
         let outcome = partial.accept_continuation(header, body, self.max_message_size);
@@ -258,9 +262,11 @@ impl super::MessageAssemblyState {
     /// both indexes here. It cannot hand the identity to the consumer waiting
     /// on that body — only the connection loop can fail the body — so the
     /// identity is queued for the next reporting purge rather than dropped.
-    pub(super) fn purge_deferring_streaming(&mut self, now: Instant) {
+    pub(super) fn purge_deferring_streaming(&mut self, now: Instant) -> Vec<StreamingAssemblyId> {
         let (_, streaming) = self.purge_expired_internal(now);
-        self.deferred_streaming_evictions.extend(streaming);
+        self.deferred_streaming_evictions
+            .extend(streaming.iter().copied());
+        streaming
     }
 
     /// Sweep both indexes and report every eviction, including deferred ones.
