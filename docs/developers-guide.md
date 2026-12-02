@@ -996,6 +996,10 @@ The loop's own boundaries are worth knowing when reading or extending it:
 - `src/app/inbound_handler/frames.rs` — `InboundFrames` holds the buffered item
   and the timeout state, and `InboundExpiry` is the view a write uses to purge
   it.
+- `src/app/inbound_handler/inbound_frames.rs` — `BoundState` names the
+  per-connection inputs, including the concurrent-assembly cap, and
+  `build_inbound_frames` is the constructor `process_stream` calls to build
+  `InboundFrames` together with its assembly state.
 - `src/app/inbound_handler/dispatch.rs` — `parse_envelope` and `handle_frame`
   turn a decoded frame into middleware work.
 - `src/app/inbound_handler/stream_dispatch.rs` — `Connection::step` resolves
@@ -1427,7 +1431,7 @@ decision tree stays flat and readable during future refactors.
 
 `FirstFrameHeader::total_body_len` is authoritative, following ADR 015. The
 contract is enforced in domain code so every adapter inherits it, and the work
-is split across four modules in `src/message_assembler/`:
+is split across these modules in `src/message_assembler/`:
 
 - `validation.rs` holds the pure checks. `validate_first_frame`,
   `validate_continuation`, and `validate_completion` take lengths and return a
@@ -1436,11 +1440,29 @@ is split across four modules in `src/message_assembler/`:
 - `partial.rs` owns an in-flight `PartialAssembly`. It keeps the completion
   check next to the buffered bytes it compares, so the accumulated length and
   the declaration are read together.
-- `state.rs` owns admission and routing. It stops growing past its module size
-  budget by delegating the length arithmetic to `validation`.
 - `budget.rs` holds `ContinuationLimits`, which bundles the per-message cap
   with the aggregate `AggregateBudgets` so a caller cannot pair the cap with
   the wrong budgets.
+- `accounting.rs` owns `AssemblyTracker`: the buffered map, the running
+  payload total, and the buffered deadline index.
+- `state.rs` keeps the state machine's storage, constructors, purge path, and
+  module wiring; it does not own admission.
+- `state_flow.rs` owns frame admission. `accept_first_frame_at` and
+  `accept_continuation_frame_at` live there, so the duplicate, size,
+  declared-total, cap, and budget checks are decided in one place.
+- `state_accessors.rs` holds the configuration and accounting accessors,
+  including `with_max_concurrent_assemblies`, `total_charged_bytes`, and
+  `buffered_count`.
+- `state_test_support.rs` is the `cfg(test)` view used to compare the running
+  totals and indexes against full recomputations.
+- `streaming_state.rs` owns the streaming entry points and the streaming
+  deadline index described below.
+
+`mod.rs` declares the public surface, the remaining modules hold the header,
+error, and streaming-partial types, and each module's tests sit beside it as
+`<module>_tests.rs` or `<module>/tests.rs`. The expiry, cap, and accounting
+properties live in `expiry_tests.rs`, `concurrency_cap_tests.rs`, and
+`accounting_property_tests.rs`.
 
 The four enforcement points:
 
@@ -1457,7 +1479,10 @@ completion removes the partial assembly, so a failed message cannot linger
 under its key. The inbound adapter in `src/app/frame_handling/assembly.rs`
 translates the resulting `MessageAssemblyError` into
 `io::ErrorKind::InvalidData` through `DeserFailureTracker`; the domain never
-sees `io::Error`.
+sees `io::Error`. `new_message_assembly_state` in that module builds one
+connection's state from the fragmentation settings, frame budget, and optional
+memory budgets. It takes the optional concurrent-assembly cap and resolves
+`DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when the cap is absent.
 
 #### Per-message admission accounting
 

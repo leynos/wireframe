@@ -127,13 +127,15 @@ assembly expires when `now.saturating_duration_since(started_at) >= timeout`.
 
 ### Consequences
 
-- Empty assemblies are no longer free, and the number of concurrent assemblies
-  is bounded on the default server path.
+- Empty buffered assemblies are no longer free, and the number of concurrent
+  assemblies is bounded on the default server path. Empty streaming partials
+  carry no entry charge, but they still count towards the cap.
 - Admission, continuation, completion, and pressure checks no longer scan the
   map.
-- A caller that relied on unbounded concurrency from `MessageAssemblyState`
-  must opt out explicitly with a larger cap; the direct constructors keep their
-  previous behaviour.
+- Direct `MessageAssemblyState` constructors remain uncapped, so a direct
+  caller keeps its previous behaviour and needs no opt-out. Server callers
+  receive the default cap of 64 and must raise it to allow more concurrent
+  assemblies on a connection.
 - `MessageAssemblyError` gains a variant, which is a compile-time break for
   exhaustive downstream matches, consistent with ADR 015.
 - A configuration whose per-connection or in-flight budget is smaller than

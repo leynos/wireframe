@@ -1,11 +1,12 @@
 //! Property tests for running byte totals and the expiry index.
 //!
 //! The example tests name the outcomes of insert, append, completion, and
-//! purge. These properties drive arbitrary interleavings of them and check the
-//! invariants that keep admission O(1): the running payload total always equals
-//! a full rescan, the charged total always equals that payload plus one fixed
-//! charge per live entry, and the deadline index always holds exactly one
-//! record per live entry.
+//! purge. These properties drive arbitrary interleavings of them, including
+//! streaming first frames and continuations, and check the invariants that keep
+//! admission O(1): the running payload total always equals a full rescan, the
+//! charged total always equals that payload plus one fixed charge per live
+//! buffered entry, and each deadline index holds exactly one record per live
+//! assembly it tracks.
 
 use std::{
     num::NonZeroUsize,
@@ -41,6 +42,15 @@ enum Operation {
     Continuation {
         key: u8,
         sequence: Option<u32>,
+        body_len: usize,
+        is_last: bool,
+        millis: u64,
+    },
+    /// Start a streaming assembly.
+    StreamingFirst { key: u8, millis: u64 },
+    /// Continue or complete an existing streaming assembly.
+    StreamingContinuation {
+        key: u8,
         body_len: usize,
         is_last: bool,
         millis: u64,
@@ -87,6 +97,16 @@ fn operation() -> impl Strategy<Value = Operation> {
                     millis,
                 },
             ),
+        2 => (0_u8..4, 0_u64..120_000)
+            .prop_map(|(key, millis)| Operation::StreamingFirst { key, millis }),
+        2 => (0_u8..4, 0_usize..8, any::<bool>(), 0_u64..120_000).prop_map(
+            |(key, body_len, is_last, millis)| Operation::StreamingContinuation {
+                key,
+                body_len,
+                is_last,
+                millis,
+            },
+        ),
         1 => (0_u64..120_000).prop_map(|millis| Operation::Purge { millis }),
     ]
 }
@@ -115,6 +135,27 @@ fn subject(
 /// Apply one operation at `base + millis`.
 fn apply(state: &mut MessageAssemblyState, base: Instant, operation: Operation) {
     match operation {
+        Operation::First { .. } | Operation::StreamingFirst { .. } => {
+            apply_first(state, base, operation);
+        }
+        Operation::Continuation { .. } | Operation::StreamingContinuation { .. } => {
+            apply_continuation(state, base, operation);
+        }
+        Operation::Purge { millis } => {
+            state.purge_expired_at(instant(base, millis));
+        }
+    }
+}
+
+/// The clock reading an operation names.
+fn instant(base: Instant, millis: u64) -> Instant { base + Duration::from_millis(millis) }
+
+/// Admit a first frame, on whichever path the operation names.
+///
+/// The buffered path ignores a header that contradicts its body; the streaming
+/// path always starts with an empty first chunk.
+fn apply_first(state: &mut MessageAssemblyState, base: Instant, operation: Operation) {
+    let (key, body_len, metadata_len, is_last, declared, millis, is_streaming) = match operation {
         Operation::First {
             key,
             body_len,
@@ -122,46 +163,76 @@ fn apply(state: &mut MessageAssemblyState, base: Instant, operation: Operation) 
             is_last,
             declared,
             millis,
-        } => {
-            let body = vec![0_u8; body_len];
-            let metadata = vec![0_u8; metadata_len];
-            let header = FirstFrameHeader {
-                message_key: MessageKey::from(u64::from(key)),
-                metadata_len,
-                body_len,
-                total_body_len: declared,
-                is_last,
-            };
-            let Ok(input) =
-                FirstFrameInput::new(&header, EnvelopeRouting::default(), metadata, &body)
-            else {
-                return;
-            };
-            let _outcome = state.accept_first_frame_at(input, base + Duration::from_millis(millis));
-        }
+        } => (
+            key,
+            body_len,
+            metadata_len,
+            is_last,
+            declared,
+            millis,
+            false,
+        ),
+        Operation::StreamingFirst { key, millis } => (key, 0, 0, false, None, millis, true),
+        _ => return,
+    };
+    let body = vec![0_u8; body_len];
+    let metadata = vec![0_u8; metadata_len];
+    let header = FirstFrameHeader {
+        message_key: MessageKey::from(u64::from(key)),
+        metadata_len,
+        body_len,
+        total_body_len: declared,
+        is_last,
+    };
+    let Ok(input) = FirstFrameInput::new(&header, EnvelopeRouting::default(), metadata, &body)
+    else {
+        return;
+    };
+    let at = instant(base, millis);
+    if is_streaming {
+        let _outcome = state.accept_streaming_first_frame_at(input, at);
+    } else {
+        let _outcome = state.accept_first_frame_at(input, at);
+    }
+}
+
+/// Continue or complete an assembly, on whichever path the operation names.
+fn apply_continuation(state: &mut MessageAssemblyState, base: Instant, operation: Operation) {
+    let (key, sequence, body_len, is_last, millis, is_streaming) = match operation {
         Operation::Continuation {
             key,
             sequence,
             body_len,
             is_last,
             millis,
-        } => {
-            let body = vec![0_u8; body_len];
-            let header = ContinuationFrameHeader {
-                message_key: MessageKey::from(u64::from(key)),
-                sequence: sequence.map(FrameSequence),
-                body_len,
-                is_last,
-            };
-            let _outcome = state.accept_continuation_frame_at(
-                &header,
-                &body,
-                base + Duration::from_millis(millis),
-            );
-        }
-        Operation::Purge { millis } => {
-            state.purge_expired_at(base + Duration::from_millis(millis));
-        }
+        } => (
+            key,
+            sequence.map(FrameSequence),
+            body_len,
+            is_last,
+            millis,
+            false,
+        ),
+        Operation::StreamingContinuation {
+            key,
+            body_len,
+            is_last,
+            millis,
+        } => (key, None, body_len, is_last, millis, true),
+        _ => return,
+    };
+    let body = vec![0_u8; body_len];
+    let header = ContinuationFrameHeader {
+        message_key: MessageKey::from(u64::from(key)),
+        sequence,
+        body_len,
+        is_last,
+    };
+    let at = instant(base, millis);
+    if is_streaming {
+        let _outcome = state.accept_streaming_continuation_at(&header, &body, at);
+    } else {
+        let _outcome = state.accept_continuation_frame_at(&header, &body, at);
     }
 }
 
@@ -188,6 +259,11 @@ fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> 
         state.indexed_deadlines(),
         state.buffered_count(),
         "the expiry index must hold one record per live assembly"
+    );
+    prop_assert_eq!(
+        state.indexed_streaming_deadlines(),
+        state.streaming_count(),
+        "the streaming index must hold one record per live streaming assembly"
     );
     Ok(())
 }

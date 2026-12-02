@@ -85,6 +85,14 @@ fn purge_follows_start_times_not_insertion_order() {
     assert_eq!(state.buffered_count(), 2, "the younger assemblies survive");
 }
 
+/// A zero timeout is deliberately pinned: it is not a "disabled" sentinel.
+///
+/// The expiry predicate is the saturated age
+/// `now.saturating_duration_since(start) >= timeout`, unchanged from before
+/// the index. A zero timeout therefore expires every assembly, including one
+/// whose start lies after the sweep, because a negative age saturates to zero.
+/// Pinning that here keeps the shared predicate honest instead of adding a
+/// special case for future start times.
 #[test]
 fn zero_timeout_expires_assemblies_started_after_the_sweep() {
     let mut state = MessageAssemblyState::new(size(1024), Duration::ZERO);
@@ -97,6 +105,34 @@ fn zero_timeout_expires_assemblies_started_after_the_sweep() {
         vec![MessageKey(1)],
         "a zero timeout expires every assembly, including a future start"
     );
+}
+
+#[test]
+fn a_sweep_before_a_non_zero_deadline_retains_the_assembly() {
+    let mut state = MessageAssemblyState::new(size(1024), Duration::from_secs(30));
+    let base = Instant::now();
+    start_at(&mut state, 1, b"", base + Duration::from_secs(10));
+
+    assert!(
+        state.purge_expired_at(base).is_empty(),
+        "a future start cannot have expired under a non-zero timeout"
+    );
+    assert_eq!(state.buffered_count(), 1, "the assembly is retained");
+}
+
+#[test]
+fn a_same_instant_deadline_tie_evicts_every_tied_key() {
+    let mut state = MessageAssemblyState::new(size(1024), Duration::from_secs(30));
+    let base = Instant::now();
+    start_at(&mut state, 1, b"", base);
+    start_at(&mut state, 2, b"", base);
+
+    assert_eq!(
+        evicted_set(&mut state, base + Duration::from_secs(30)),
+        BTreeSet::from([MessageKey(1), MessageKey(2)]),
+        "one sweep removes every key sharing a deadline"
+    );
+    assert_eq!(state.buffered_count(), 0, "no tied entry survives");
 }
 
 #[test]
@@ -176,6 +212,43 @@ fn streaming_deadline_index_tracks_insert_remove_and_purge() {
         state.indexed_streaming_deadlines(),
         0,
         "the expired deadline record is removed"
+    );
+}
+
+/// Streaming partials add no charge, even beside a buffered partial.
+///
+/// The charged total covers buffered payload plus one fixed charge per
+/// buffered entry. A streaming partial retains no payload and carries no entry
+/// charge, though it still occupies a cap slot; its chunks are metered through
+/// the connection queue when they are admitted.
+#[test]
+fn streaming_partials_are_excluded_from_the_charged_totals() {
+    let mut state = MessageAssemblyState::with_budgets(
+        size(1024),
+        Duration::from_secs(30),
+        Some(size(4096)),
+        None,
+    );
+    let base = Instant::now();
+    start_at(&mut state, 1, b"body", base);
+    start_streaming_at(&mut state, 2, base);
+
+    // A delivered chunk changes neither total: the streaming partial records
+    // ordering and byte counts, not payload.
+    let chunk = continuation_header(2, 1, 4, false);
+    state
+        .accept_streaming_continuation_at(&chunk, b"data", base + Duration::from_secs(1))
+        .expect("the streaming chunk is admitted");
+
+    assert_eq!(
+        state.total_buffered_bytes(),
+        b"body".len(),
+        "only the buffered partial's payload is counted"
+    );
+    assert_eq!(
+        state.total_charged_bytes(),
+        MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES + b"body".len(),
+        "the streaming partial adds no entry charge"
     );
 }
 
