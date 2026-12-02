@@ -28,16 +28,14 @@ pub type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub const REMOVED_MARKER: &str = "<!-- tested-example: guide-dependencies -->\n";
 
 /// Marker and opening fence the list-container scenario moves into a list item.
-pub const LIST_EXAMPLE: &str = concat!(
-    "<!-- tested-example: users-guide-001 -->\n",
-    "```rust,ignore\n",
-);
+pub const LIST_EXAMPLE: &str =
+    concat!("<!-- tested-example: guide-dependencies -->\n", "```toml\n",);
 
 /// The same example as a four-space list continuation.
 const LIST_CONTAINED_EXAMPLE: &str = concat!(
     "1. An example:\n\n",
-    "    <!-- tested-example: users-guide-001 -->\n",
-    "    ```rust,ignore\n",
+    "    <!-- tested-example: guide-dependencies -->\n",
+    "    ```toml\n",
 );
 
 /// The shipped document whose marker the malformed scenario removes.
