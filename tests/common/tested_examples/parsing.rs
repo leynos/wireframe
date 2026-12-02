@@ -10,17 +10,19 @@
 use std::collections::HashSet;
 
 #[path = "container.rs"]
-mod container;
+pub(crate) mod container;
 
 pub(super) use container::{
     container_diagnostic,
-    dedents_below,
-    enclosing_column,
     interrupts_paragraph,
     is_hidden_fence,
     is_marker_like,
-    next_paragraph_state,
     reject_list_container_example,
+};
+pub(crate) use container::{
+    dedents_below,
+    enclosing_column,
+    next_paragraph_state,
     track_list_items,
 };
 
@@ -35,19 +37,19 @@ use super::{
 /// The parser's unit is a source line rather than a bare string, so wrapping it
 /// gives the line-oriented helpers a type instead of an unstructured `&str`.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct SourceLine<'a> {
+pub(crate) struct SourceLine<'a> {
     text: &'a str,
 }
 
 impl<'a> SourceLine<'a> {
     /// Wrap `text` as one line of published Markdown.
-    pub(super) fn new(text: &'a str) -> Self { Self { text } }
+    pub(crate) fn new(text: &'a str) -> Self { Self { text } }
 
-    fn text(&self) -> &'a str { self.text }
+    pub(crate) fn text(&self) -> &'a str { self.text }
 }
 
 /// A fence marker and the number of characters it repeats.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fence {
     /// The fence character, either a backtick or a tilde.
     pub(super) marker: char,
@@ -65,9 +67,10 @@ fn leading_spaces(text: &str) -> usize {
 /// Return the fence when `line` opens one.
 ///
 /// Markdown lets a fence be indented by up to three spaces while still opening
-/// a block, and requires at least three marker characters, so both rules are
-/// enforced here rather than at each call site.
-pub(super) fn opening_fence(line: SourceLine<'_>) -> Option<Fence> {
+/// a block and requires at least three marker characters. Backtick fences also
+/// forbid backticks in the info string. For example, `   ~~~rust` opens a
+/// three-tilde fence.
+pub(crate) fn opening_fence(line: SourceLine<'_>) -> Option<Fence> {
     let text = line.text();
     let indentation = leading_spaces(text);
     if indentation > 3 {
@@ -82,7 +85,8 @@ pub(super) fn opening_fence(line: SourceLine<'_>) -> Option<Fence> {
         .chars()
         .take_while(|character| *character == marker)
         .count();
-    (length >= 3).then_some(Fence { marker, length })
+    let info = remainder.get(length..)?;
+    (length >= 3 && (marker != '`' || !info.contains('`'))).then_some(Fence { marker, length })
 }
 
 /// Report whether the line at `index` closes `active`, or fails on its boundary.
@@ -132,9 +136,9 @@ pub(super) fn scan_top_level_line(
 /// Return whether `line` closes `fence`.
 ///
 /// A closing fence repeats at least as many marker characters as the opener and
-/// carries no info string, so a shorter run inside the body is not mistaken for
-/// the close.
-pub(super) fn is_closing_fence(line: SourceLine<'_>, fence: Fence) -> bool {
+/// carries no info string. For example, `~~~~` closes `~~~rust`, while a second
+/// `~~~rust` in the body leaves the fence open.
+pub(crate) fn is_closing_fence(line: SourceLine<'_>, fence: Fence) -> bool {
     let text = line.text();
     let indentation = leading_spaces(text);
     if indentation > 3 {

@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 #[path = "tested_examples/parsing.rs"]
-mod parsing;
+pub(crate) mod parsing;
 
 #[cfg(test)]
 #[path = "tested_examples/tests.rs"]
@@ -37,6 +37,7 @@ use types::{ListItem, OpenExample};
 pub use types::{ParsedDocument, PublishedDocument};
 
 const USER_DOCUMENTS: &[(&str, &str)] = &[
+    ("README.md", include_str!("../../README.md")),
     ("docs/api.md", include_str!("../../docs/api.md")),
     (
         "docs/developers-guide.md",
@@ -47,16 +48,16 @@ const USER_DOCUMENTS: &[(&str, &str)] = &[
         include_str!("../../docs/users-guide.md"),
     ),
     (
-        "docs/v0-1-0-to-v0-2-0-migration-guide.md",
-        include_str!("../../docs/v0-1-0-to-v0-2-0-migration-guide.md"),
+        "docs/v0-2-0-migration-guide.md",
+        include_str!("../../docs/v0-2-0-migration-guide.md"),
     ),
     (
-        "docs/v0-2-0-to-v0-3-0-migration-guide.md",
-        include_str!("../../docs/v0-2-0-to-v0-3-0-migration-guide.md"),
+        "docs/v0-3-0-migration-guide.md",
+        include_str!("../../docs/v0-3-0-migration-guide.md"),
     ),
     (
-        "docs/v0-3-0-to-v0-4-0-migration-guide.md",
-        include_str!("../../docs/v0-3-0-to-v0-4-0-migration-guide.md"),
+        "docs/v0-4-0-migration-guide.md",
+        include_str!("../../docs/v0-4-0-migration-guide.md"),
     ),
     (
         "docs/rstest-bdd-v0-6-0-migration-guide.md",
@@ -129,28 +130,16 @@ pub struct TestedExample {
     pub source: String,
     /// One-based line containing the opening fence.
     pub start_line: usize,
+    /// Exact opening line, including indentation and language attributes.
+    pub(crate) opening_fence: String,
+    /// Exact closing line, including indentation and the actual marker run.
+    pub(crate) closing_fence: String,
 }
 
 /// Repository-relative paths of every document the shared loader scans.
 #[cfg(test)]
 pub(crate) fn document_paths() -> impl Iterator<Item = &'static str> {
     USER_DOCUMENTS.iter().map(|(path, _)| *path)
-}
-
-/// Repository-relative paths named by the Rustdoc module list.
-///
-/// The list lives in `src/tested_documentation.rs` as `include_str!`
-/// attributes, so reading it at compile time keeps the two inventories
-/// comparable without a second hand-maintained copy.
-#[cfg(test)]
-fn rustdoc_document_paths() -> impl Iterator<Item = &'static str> {
-    include_str!("../../src/tested_documentation.rs")
-        .lines()
-        .filter_map(|line| {
-            line.trim()
-                .strip_prefix("#[doc = include_str!(\"../")?
-                .strip_suffix("\")]")
-        })
 }
 
 /// Load examples from an explicit document list, sharing identifiers.
@@ -365,7 +354,12 @@ fn finish_example(
     active: &OpenExample,
     closing_line: usize,
 ) -> Result<TestedExample, String> {
-    let Some(source) = fence_source(document, active.start_line, closing_line) else {
+    let delimiters = document
+        .line(active.start_line - 1)
+        .zip(document.line(closing_line));
+    let Some((source, (opening_fence, closing_fence))) =
+        fence_source(document, active.start_line, closing_line).zip(delimiters)
+    else {
         return Err(format!(
             "{}:{}: invalid tested-example fence boundaries",
             document.path(),
@@ -378,5 +372,7 @@ fn finish_example(
         language: active.language.clone(),
         source,
         start_line: active.start_line,
+        opening_fence: opening_fence.to_owned(),
+        closing_fence: closing_fence.to_owned(),
     })
 }

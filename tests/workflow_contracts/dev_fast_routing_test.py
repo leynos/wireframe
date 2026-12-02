@@ -30,7 +30,7 @@ LINKER_ARGUMENT = "-Clink-arg=-fuse-ld=mold"
 CALLER_RUSTFLAGS = "-Cdebuginfo=1"
 RUSTDOC_CONTRACT_FLAGS = "--cfg docsrs -D warnings -D rustdoc-contract"
 WARNING_DENYING_TARGETS = frozenset(
-    {"test", "test-bdd", "test-doc", "lint", "typecheck", "dev-test"}
+    {"test", "test-bdd", "test-doc", "test-documentation-contracts", "lint", "typecheck", "dev-test"}
 )
 
 
@@ -151,7 +151,8 @@ def _assert_linux_linker(target: str, cargo_lines: list[str]) -> None:
 def _assert_debug_routing(target: str, lines: list[str]) -> None:
     """Require every Cargo invocation in a debug target to select dev-fast."""
     cargo_lines = _cargo_lines(lines)
-    expected_count = 2 if target == "lint" else 1
+    two_command_targets = {"lint", "test", "dev-test", "test-documentation-contracts"}
+    expected_count = 2 if target in two_command_targets else 1
     assert len(cargo_lines) == expected_count, (
         f"{target} should produce exactly {expected_count} probe-cargo "
         f"invocations, found {len(cargo_lines)}"
@@ -215,6 +216,7 @@ def _step_named(steps: list[dict[str, object]], name: str) -> dict[str, object]:
         pytest.param("test", id="make_test"),
         pytest.param("test-bdd", id="make_test_bdd"),
         pytest.param("test-doc", id="make_test_doc"),
+        pytest.param("test-documentation-contracts", id="make_test_documentation_contracts"),
         pytest.param("lint", id="make_lint"),
         pytest.param("typecheck", id="make_typecheck"),
         pytest.param("dev-build", id="make_dev_build"),

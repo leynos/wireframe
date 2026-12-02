@@ -228,3 +228,10 @@ Revision notes:
   normalization and conceptual model documentation.
 - 2026-02-20: Marked complete after glossary, docs/rustdoc updates, migration
   mapping updates, and full quality-gate validation.
+
+## Addendum: 2026-12-02 — migration guide filename
+
+References to `docs/v0-1-0-to-v0-2-0-migration-guide.md` above record the
+filename in use when the plan was completed. The current filename is
+`docs/v0-2-0-migration-guide.md`, following the repository's versioned guide
+naming convention.

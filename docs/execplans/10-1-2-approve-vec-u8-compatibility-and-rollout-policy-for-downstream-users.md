@@ -1129,3 +1129,10 @@ Initial draft created on 2026-06-04. It turns the user request and roadmap item
 `10.1.2` into a reviewable, approval-gated ExecPlan. The plan resolves nothing
 in ADR 009 until the user explicitly approves the proposed answers in
 `Decision log`. No runtime implementation is authorized by this draft.
+
+## Addendum: 2026-12-02 — migration guide filename
+
+References to `docs/v0-2-0-to-v0-3-0-migration-guide.md` above name the guide
+as it existed when this plan was completed. It is now
+`docs/v0-3-0-migration-guide.md`, following the repository's versioned guide
+naming convention.

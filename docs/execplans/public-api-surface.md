@@ -227,3 +227,10 @@ Expected interface shape:
 
 Revision note: Initial draft created on 2026-02-18 to plan public API surface
 simplification, test-surface privacy, and migration documentation.
+
+## Addendum: 2026-12-02 — migration guide filename
+
+The plan's references to `docs/v0-1-0-to-v0-2-0-migration-guide.md` record the
+filename in use when the plan was completed. The current filename is
+`docs/v0-2-0-migration-guide.md`, following the repository's versioned guide
+naming convention.
