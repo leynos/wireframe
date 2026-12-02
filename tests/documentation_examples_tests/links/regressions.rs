@@ -40,6 +40,7 @@ fn parent_segments_cannot_escape_the_checkout(
 #[rstest]
 #[case::single("`[example](ignored.md)`")]
 #[case::double("``[example](ignored.md) contains a single ` backtick``")]
+#[case::multiline("Text ``[literal](ignored.md)\ncontinued``.")]
 #[case::unmatched("An unmatched ` backtick appears here.")]
 #[case::mismatch("An unmatched `` run precedes `[example](ignored.md)`.")]
 fn matching_inline_runs_hide_code_but_keep_prose(#[case] preceding: &str) {
@@ -56,6 +57,21 @@ fn matching_inline_runs_hide_code_but_keep_prose(#[case] preceding: &str) {
             "README.md: reference.md (no file)"
         ]
     );
+}
+
+#[rstest]
+#[case::blank_line("\n")]
+#[case::heading("## Next section\n")]
+#[case::list_item("- Next item\n")]
+#[case::fenced_block("```text\n[hidden](ignored.md)\n```\n")]
+fn inline_code_cannot_hide_links_across_block_boundaries(#[case] boundary: &str) {
+    let contents = format!("An unmatched `` before [real](missing.md).\n{boundary}Text ``.\n");
+    let broken = broken_links(
+        Utf8Path::new("README.md"),
+        MarkdownDocument(&contents),
+        |_| Ok(None),
+    );
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
 }
 
 #[rstest]
@@ -84,10 +100,36 @@ fn four_space_list_fences_leave_post_list_links_and_headings_visible(#[case] clo
     );
 }
 
+#[rstest]
+#[case::one_tab("\t")]
+#[case::space_then_tab(" \t")]
+#[case::extra_relative_padding("\t   ")]
+fn list_fence_padding_uses_visual_tab_stops(#[case] padding: &str) {
+    let contents = format!(
+        "10. An item\n\n{padding}```text\n\t[hidden](ignored.md)\n{padding}```\n\t[real](missing.\
+         md)\n",
+    );
+    let broken = broken_links(
+        Utf8Path::new("README.md"),
+        MarkdownDocument(&contents),
+        |_| Ok(None),
+    );
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+}
+
 #[test]
-fn standalone_indentation_does_not_open_a_fence_that_swallows_prose() {
-    let document =
-        MarkdownDocument("    ```markdown\n\n## Visible heading\n[visible](missing.md)\n");
+fn overindented_list_padding_is_not_a_fence_delimiter() {
+    let document = MarkdownDocument("10. An item\n\n\t\t```text\n\t[real](missing.md)\n");
+    let broken = broken_links(Utf8Path::new("README.md"), document, |_| Ok(None));
+    assert_eq!(broken, ["README.md: missing.md (no file)"]);
+}
+
+#[rstest]
+#[case::spaces("    ")]
+#[case::tab("\t")]
+fn standalone_indentation_does_not_open_a_fence_that_swallows_prose(#[case] padding: &str) {
+    let contents = format!("{padding}```markdown\n\n## Visible heading\n[visible](missing.md)\n");
+    let document = MarkdownDocument(&contents);
     let broken = broken_links(Utf8Path::new("README.md"), document, |_| Ok(None));
     assert_eq!(broken, ["README.md: missing.md (no file)"]);
     assert_eq!(

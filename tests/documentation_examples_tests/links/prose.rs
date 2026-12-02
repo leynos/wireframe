@@ -7,6 +7,7 @@ use crate::tested_examples::{
     parsing::{
         Fence,
         SourceLine,
+        container::indentation_width,
         dedents_below,
         enclosing_column,
         is_closing_fence,
@@ -87,12 +88,37 @@ fn at_list_content(line: SourceLine<'_>, list_column: Option<usize>) -> SourceLi
     let Some(column) = list_column else {
         return line;
     };
-    let text = line.text();
-    let content = text
-        .split_at_checked(column)
-        .filter(|(prefix, _)| prefix.bytes().all(|byte| byte == b' '))
-        .map_or(text, |(_, suffix)| suffix);
-    SourceLine::new(content)
+    if indentation_width(line).saturating_sub(column) <= 3 {
+        // The fence predicates accept up to three relative columns. Drop the
+        // valid padding after checking its visual width, including tab stops.
+        return SourceLine::new(line.text().trim_start_matches([' ', '\t']));
+    }
+    line
+}
+
+/// Remove fenced blocks and inline code from the prose of a document.
+/// For example, matching backticks can span two lines of the same paragraph.
+pub(super) fn without_code(markdown: &str) -> String {
+    let mut walk = FenceWalk::new();
+    let mut prose = String::new();
+    let mut paragraph = String::new();
+    for line in markdown.lines() {
+        let is_prose = walk.is_prose(line);
+        if walk.paragraph_open {
+            paragraph.push_str(line);
+            paragraph.push('\n');
+            continue;
+        }
+
+        append_without_code_spans(&paragraph, &mut prose);
+        paragraph.clear();
+        if is_prose {
+            append_without_code_spans(line, &mut prose);
+            prose.push('\n');
+        }
+    }
+    append_without_code_spans(&paragraph, &mut prose);
+    prose
 }
 
 /// One maximal backtick run, with the text on both sides.
@@ -128,19 +154,19 @@ impl<'a> BacktickRun<'a> {
     }
 }
 
-/// Append the line's prose, retaining every unmatched delimiter and its text.
+/// Append the block's prose, retaining every unmatched delimiter and its text.
 /// For example, an unmatched backtick cannot hide a following Markdown link.
-pub(super) fn append_without_code_spans(mut line: &str, prose: &mut String) {
-    while let Some(run) = BacktickRun::first(line) {
+fn append_without_code_spans(mut block: &str, prose: &mut String) {
+    while let Some(run) = BacktickRun::first(block) {
         prose.push_str(run.before);
         if let Some(after_code) = run.after_matching_run() {
             // Keep punctuation on opposite sides of a span from forming a token.
             prose.push(' ');
-            line = after_code;
+            block = after_code;
         } else {
             prose.extend(std::iter::repeat_n('`', run.width));
-            line = run.after;
+            block = run.after;
         }
     }
-    prose.push_str(line);
+    prose.push_str(block);
 }

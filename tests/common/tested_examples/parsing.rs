@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 #[path = "container.rs"]
-mod container;
+pub(crate) mod container;
 
 pub(super) use container::{
     container_diagnostic,

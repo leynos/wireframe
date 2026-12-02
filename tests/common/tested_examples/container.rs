@@ -280,7 +280,7 @@ pub(crate) fn dedents_below(line: SourceLine<'_>, column: usize) -> bool {
 }
 
 /// Return the leading whitespace width of `line`, counting a tab as four.
-fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text()) }
+pub(crate) fn indentation_width(line: SourceLine<'_>) -> usize { leading_padding(line.text()) }
 
 /// Carry the open list items across a top-level line.
 ///

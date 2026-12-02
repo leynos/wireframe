@@ -18,7 +18,7 @@ mod prose;
 #[path = "links/regressions.rs"]
 mod regressions;
 
-use self::prose::{FenceWalk, append_without_code_spans};
+use self::prose::{FenceWalk, without_code};
 
 /// Convert a Markdown heading to its GitHub anchor.
 fn github_anchor(heading: &str) -> String {
@@ -57,20 +57,10 @@ impl<'a> MarkdownDocument<'a> {
         used
     }
 
-    /// Remove fenced code and inline code, which may contain link-like text.
-    fn prose_without_code(self) -> String {
-        let mut prose = String::new();
-        for line in self.prose_lines() {
-            append_without_code_spans(line, &mut prose);
-            prose.push('\n');
-        }
-        prose
-    }
-
     /// Extract inline-link and reference-definition targets from Markdown.
     fn link_targets(self) -> Vec<String> {
         // A wrapped link splits across lines, so the text is matched as one string.
-        let prose = self.prose_without_code();
+        let prose = without_code(self.0);
         let unwrapped = prose.replace('\n', " ");
         let inline = unwrapped.split("](").skip(1).filter_map(|tail| {
             let target = tail.split(')').next()?.split_whitespace().next()?;
