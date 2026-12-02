@@ -27,57 +27,77 @@ fn github_anchor(heading: &str) -> String {
         .collect()
 }
 
-/// Yield the lines outside fenced code, using the tested-example delimiter rules.
-///
-/// A three-backtick line in a four-backtick block stays inside that block, so
-/// a heading after that inner line cannot become an anchor.
-fn prose_lines(contents: &str) -> impl Iterator<Item = &str> {
-    let mut fence = None;
-    contents.lines().filter(move |line| {
-        let source = SourceLine::new(line);
-        if let Some(active) = fence {
-            if is_closing_fence(source, active) {
-                fence = None;
+/// Borrow Markdown for heading, prose and link queries over the same document.
+#[derive(Clone, Copy)]
+struct MarkdownDocument<'a>(&'a str);
+
+impl<'a> MarkdownDocument<'a> {
+    /// Yield the lines outside fenced code, using the tested-example delimiter rules.
+    ///
+    /// A three-backtick line in a four-backtick block stays inside that block, so
+    /// a heading after that inner line cannot become an anchor.
+    fn prose_lines(self) -> impl Iterator<Item = &'a str> {
+        let mut fence = None;
+        self.0.lines().filter(move |line| {
+            let source = SourceLine::new(line);
+            if let Some(active) = fence {
+                fence = (!is_closing_fence(source, active)).then_some(active);
+                return false;
             }
-            return false;
-        }
-        fence = opening_fence(source);
-        fence.is_none()
-    })
-}
-
-/// Collect the anchors of every ATX heading outside fenced code.
-fn anchors(contents: &str) -> HashSet<String> {
-    prose_lines(contents)
-        .filter(|line| line.starts_with('#'))
-        .map(|line| github_anchor(line.trim_start_matches('#').trim()))
-        .collect()
-}
-
-/// Remove fenced code and inline code, which may contain link-like text.
-fn prose_without_code(contents: &str) -> String {
-    let mut prose = String::new();
-    for line in prose_lines(contents) {
-        prose.extend(line.split('`').step_by(2));
-        prose.push('\n');
+            fence = opening_fence(source);
+            fence.is_none()
+        })
     }
-    prose
+
+    /// Collect the anchors of every ATX heading outside fenced code.
+    fn anchors(self) -> HashSet<String> {
+        let mut used = HashSet::new();
+        for line in self.prose_lines().filter(|line| line.starts_with('#')) {
+            let base = github_anchor(line.trim_start_matches('#').trim());
+            reserve_anchor(&mut used, &base);
+        }
+        used
+    }
+
+    /// Remove fenced code and inline code, which may contain link-like text.
+    fn prose_without_code(self) -> String {
+        let mut prose = String::new();
+        for line in self.prose_lines() {
+            prose.extend(line.split('`').step_by(2));
+            prose.push('\n');
+        }
+        prose
+    }
+
+    /// Extract inline-link and reference-definition targets from Markdown.
+    fn link_targets(self) -> Vec<String> {
+        // A wrapped link splits across lines, so the text is matched as one string.
+        let prose = self.prose_without_code().replace('\n', " ");
+        let inline = prose.split("](").skip(1).filter_map(|tail| {
+            let target = tail.split(')').next()?.split_whitespace().next()?;
+            Some(target.to_owned())
+        });
+        let definitions = self.prose_lines().filter_map(|line| {
+            let rest = line.strip_prefix('[')?;
+            let (label, target) = rest.split_once("]: ")?;
+            (!label.starts_with('^'))
+                .then(|| target.split_whitespace().next().map(str::to_owned))?
+        });
+        inline.chain(definitions).collect()
+    }
 }
 
-/// Extract inline-link and reference-definition targets from Markdown.
-fn link_targets(contents: &str) -> Vec<String> {
-    // A wrapped link splits across lines, so the text is matched as one string.
-    let prose = prose_without_code(contents).replace('\n', " ");
-    let inline = prose.split("](").skip(1).filter_map(|tail| {
-        let target = tail.split(')').next()?.split_whitespace().next()?;
-        Some(target.to_owned())
-    });
-    let definitions = prose_lines(contents).filter_map(|line| {
-        let rest = line.strip_prefix('[')?;
-        let (label, target) = rest.split_once("]: ")?;
-        (!label.starts_with('^')).then(|| target.split_whitespace().next().map(str::to_owned))?
-    });
-    inline.chain(definitions).collect()
+/// Reserve the next unused anchor for this heading.
+///
+/// If `notes-1` already exists, a second `notes` heading must use `notes-2`.
+fn reserve_anchor(used: &mut HashSet<String>, base: &str) {
+    if used.insert(base.to_owned()) {
+        return;
+    }
+    let mut suffix = 1;
+    while !used.insert(format!("{base}-{suffix}")) {
+        suffix += 1;
+    }
 }
 
 fn is_external(target: &str) -> bool {
@@ -85,10 +105,8 @@ fn is_external(target: &str) -> bool {
 }
 
 /// Resolve `target` against `source`, collapsing `..` segments.
-fn resolve(source: &str, target: &str) -> String {
-    let base = Utf8Path::new(source)
-        .parent()
-        .unwrap_or_else(|| Utf8Path::new(""));
+fn resolve(source: &Utf8Path, target: &str) -> String {
+    let base = source.parent().unwrap_or_else(|| Utf8Path::new(""));
     let mut parts: Vec<&str> = base.iter().collect();
     for segment in target.split('/') {
         match segment {
@@ -102,35 +120,87 @@ fn resolve(source: &str, target: &str) -> String {
     parts.join("/")
 }
 
+/// The document containing a relative Markdown link and its extracted target.
+#[derive(Clone, Copy)]
+struct RelativeLink<'a> {
+    source: &'a Utf8Path,
+    target: &'a str,
+}
+
+/// The target path and whether its heading inventory must be read.
+#[derive(Clone, Copy)]
+struct FileLookup<'a> {
+    path: &'a Utf8Path,
+    needs_headings: bool,
+}
+
+/// Diagnose missing link destinations using an injected file lookup.
+///
+/// For example, `../guide.md#login` is broken when `guide.md` exists but has
+/// no `#login` anchor. A link without a fragment only needs the file to exist.
+fn link_problem(
+    link: RelativeLink<'_>,
+    lookup: impl FnOnce(FileLookup<'_>) -> Option<String>,
+) -> Option<&'static str> {
+    let (path, fragment) = link.target.split_once('#').unwrap_or((link.target, ""));
+    let resolved = if path.is_empty() {
+        link.source.as_str().to_owned()
+    } else {
+        resolve(link.source, path)
+    };
+    let request = FileLookup {
+        path: Utf8Path::new(&resolved),
+        needs_headings: !fragment.is_empty(),
+    };
+    match lookup(request) {
+        None => Some("no file"),
+        Some(contents)
+            if !fragment.is_empty()
+                && !MarkdownDocument(&contents).anchors().contains(fragment) =>
+        {
+            Some("no heading")
+        }
+        Some(_) => None,
+    }
+}
+
+/// Read a target document only when its headings are needed.
+fn lookup_file(root: &Dir, request: FileLookup<'_>) -> Option<String> {
+    if request.needs_headings {
+        return root
+            .read_to_string(request.path)
+            .ok()
+            .or_else(|| root.exists(request.path).then(String::new));
+    }
+    root.exists(request.path).then(String::new)
+}
+
+/// Report unresolved local destinations from one published document.
+/// For example, a link to an absent heading reports its source and fragment.
+fn broken_links(root: &Dir, source: &Utf8Path) -> Vec<String> {
+    MarkdownDocument(&read_document(source.as_str()))
+        .link_targets()
+        .into_iter()
+        .filter(|target| !is_external(target))
+        .filter_map(|target| {
+            let link = RelativeLink {
+                source,
+                target: &target,
+            };
+            link_problem(link, |request| lookup_file(root, request))
+                .map(|problem| format!("{source}: {target} ({problem})"))
+        })
+        .collect()
+}
+
 #[test]
 fn relative_links_resolve_to_files_and_headings() {
     let root = Dir::open_ambient_dir(env!("CARGO_MANIFEST_DIR"), ambient_authority())
         .expect("the repository root should open");
-    let mut broken = Vec::new();
-    for &source in DOCUMENTS {
-        for target in link_targets(&read_document(source)) {
-            if is_external(&target) {
-                continue;
-            }
-            let (path, fragment) = target.split_once('#').unwrap_or((&target, ""));
-            let resolved = if path.is_empty() {
-                source.to_owned()
-            } else {
-                resolve(source, path)
-            };
-            if !root.exists(&resolved) {
-                broken.push(format!("{source}: {target} (no file)"));
-                continue;
-            }
-            if fragment.is_empty() {
-                continue;
-            }
-            let target_text = root.read_to_string(&resolved).unwrap_or_default();
-            if !anchors(&target_text).contains(fragment) {
-                broken.push(format!("{source}: {target} (no heading)"));
-            }
-        }
-    }
+    let broken: Vec<_> = DOCUMENTS
+        .iter()
+        .flat_map(|source| broken_links(&root, Utf8Path::new(source)))
+        .collect();
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
 }
 
@@ -140,6 +210,37 @@ fn relative_links_resolve_to_files_and_headings() {
 #[case("Read 1 KiB - fast", "read-1-kib---fast")]
 fn anchors_follow_github_rules(#[case] heading: &str, #[case] expected: &str) {
     assert_eq!(github_anchor(heading), expected);
+}
+
+#[test]
+fn duplicate_anchors_do_not_replace_an_existing_suffix() {
+    let contents = "## Notes-1\n## Notes\n## Notes\n## Notes-1\n## Notes\n";
+    let expected = ["notes-1", "notes", "notes-2", "notes-1-1", "notes-3"].map(str::to_owned);
+    assert_eq!(
+        MarkdownDocument(contents).anchors(),
+        HashSet::from(expected)
+    );
+}
+
+#[rstest]
+#[case::missing_file("../missing.md", Some("no file"))]
+#[case::missing_file_with_anchor("../missing.md#notes", Some("no file"))]
+#[case::missing_heading("../guide.md#absent", Some("no heading"))]
+#[case::existing_heading("../guide.md#notes", None)]
+#[case::duplicate_heading("../guide.md#notes-1", None)]
+#[case::existing_file_without_anchor("../guide.md", None)]
+fn link_validation_checks_the_resolved_fixture(
+    #[case] target: &str,
+    #[case] expected: Option<&str>,
+) {
+    let link = RelativeLink {
+        source: Utf8Path::new("docs/tutorial/start.md"),
+        target,
+    };
+    let problem = link_problem(link, |request| {
+        (request.path == Utf8Path::new("docs/guide.md")).then(|| "# Notes\n# Notes\n".to_owned())
+    });
+    assert_eq!(problem, expected);
 }
 
 #[test]
@@ -154,7 +255,7 @@ fn wrapped_links_and_reference_definitions_are_collected() {
         "[fenced-ref]: not-a-link.md\n",
         "```\n",
     );
-    let targets = link_targets(contents);
+    let targets = MarkdownDocument(contents).link_targets();
     assert_eq!(targets, ["docs/a.md#b", "docs/c.md"]);
 }
 
@@ -183,7 +284,7 @@ proptest! {
             inner = inner,
         );
 
-        prop_assert_eq!(anchors(&contents), HashSet::from(["visible-heading".to_owned()]));
-        prop_assert_eq!(link_targets(&contents), ["visible.md", "reference.md"]);
+        prop_assert_eq!(MarkdownDocument(&contents).anchors(), HashSet::from(["visible-heading".to_owned()]));
+        prop_assert_eq!(MarkdownDocument(&contents).link_targets(), ["visible.md", "reference.md"]);
     }
 }

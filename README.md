@@ -55,8 +55,8 @@ cd hello-wireframe
 
 Once the alpha is available on crates.io, add these lines to `Cargo.toml`. Pin
 the exact version during the alpha because interfaces may change from one alpha
-to the next. To try the examples before publication, run
-`make test-documentation-contracts` from this repository's checkout.
+to the next. To run this quick start before publication, run `make test-doc` at
+the root of the alpha source checkout.
 
 <!-- tested-example: readme-dependencies -->
 ```toml

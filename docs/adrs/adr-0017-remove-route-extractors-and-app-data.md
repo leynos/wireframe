@@ -276,4 +276,10 @@ lane omits through its `loom_api_surface` fixture.
 - [ADR 005: serializer abstraction](adr-0005-serializer-abstraction-beyond-bincode.md)
 - [ADR 012: prepared application templates and connection-local runtimes](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
 - [RFC 0003: native message adapter boundary](../rfcs/rfc-0003-native-message-adapter-boundary.md)
-- [v0.3.0 to v0.4.0 migration guide](../v0-4-0-migration-guide.md)
+- [v0.3.0 to v0.4.0 migration guide](../v0-3-0-to-v0-4-0-migration-guide.md)
+
+## Addendum: 2026-12-02 — migration guide filename
+
+The current [v0.4.0 migration guide](../v0-4-0-migration-guide.md) follows the
+repository's versioned naming convention. The original reference still resolves
+through a forwarding page.

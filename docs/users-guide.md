@@ -621,7 +621,11 @@ first, then configure the rest.
 ### Writing a `FrameCodec`
 
 A codec supplies a frame type and a Tokio decoder and encoder. This one uses
-two bytes of length and four bytes of tag:
+two bytes of length and four bytes of tag. The example imports `Bytes` and
+Tokio's codec traits directly, so add `bytes = "1.10.1"` and
+`tokio-util = { version = "0.7.16", features = ["codec"] }` as direct
+dependencies. These version requirements match this workspace's manifest and
+allow compatible minor and patch updates.
 
 <!-- tested-example: guide-frame-codec -->
 ```rust
@@ -676,12 +680,17 @@ impl Decoder for TagDecoder {
     }
 }
 
-struct TagEncoder;
+struct TagEncoder {
+    max_frame_length: usize,
+}
 
 impl Encoder<TaggedFrame> for TagEncoder {
     type Error = io::Error;
 
     fn encode(&mut self, frame: TaggedFrame, dst: &mut BytesMut) -> io::Result<()> {
+        if frame.payload.len() > self.max_frame_length {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame too large"));
+        }
         let len = u16::try_from(frame.payload.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "payload too large"))?;
         dst.reserve(HEADER_LEN + frame.payload.len());
@@ -703,7 +712,11 @@ impl FrameCodec for TagCodec {
         }
     }
 
-    fn encoder(&self) -> TagEncoder { TagEncoder }
+    fn encoder(&self) -> TagEncoder {
+        TagEncoder {
+            max_frame_length: self.max_frame_length,
+        }
+    }
 
     fn frame_payload(frame: &TaggedFrame) -> &[u8] { &frame.payload }
 
@@ -725,6 +738,30 @@ fn main() -> wireframe::Result<()> {
         .with_codec(codec)
         .route(1, echo)?;
     assert_eq!(app.codec().max_frame_length(), 4096);
+
+    let mut encoder = app.codec().encoder();
+    let mut encoded = BytesMut::new();
+    encoder
+        .encode(
+            TaggedFrame {
+                tag: 0,
+                payload: Bytes::from(vec![0; 4096]),
+            },
+            &mut encoded,
+        )
+        .map_err(wireframe::WireframeError::from_io)?;
+    assert_eq!(encoded.len(), HEADER_LEN + 4096);
+
+    let error = encoder
+        .encode(
+            TaggedFrame {
+                tag: 0,
+                payload: Bytes::from(vec![0; 4097]),
+            },
+            &mut BytesMut::new(),
+        )
+        .expect_err("the encoder rejects payloads beyond its configured limit");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     Ok(())
 }
 ```
@@ -736,7 +773,7 @@ When you write a codec, keep these rules in mind:
 - `correlation_id` is for protocols that store it outside the payload. Wireframe
   uses it only when the deserialized envelope lacks an identifier.
 - `max_frame_length` sizes buffers and derives budgets and fragmentation
-  defaults, but **your decoder must enforce the limit**.
+  defaults. Both decoder and encoder must enforce the limit.
 - Wireframe clones the codec per connection, so make sure `Clone` produces
   independent state if the codec holds any, such as sequence counters.
 
@@ -775,7 +812,7 @@ left over to the codec:
 use std::time::Duration;
 
 use futures::FutureExt;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wireframe::{app::WireframeApp, client::WireframeClient, server::WireframeServer};
 
 #[derive(bincode::Encode, bincode::BorrowDecode, Debug, Clone, PartialEq)]
@@ -816,6 +853,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_preamble(Hello {
             magic: MAGIC,
             version: 3,
+        })
+        .on_preamble_success(|_hello, stream| {
+            async move {
+                let mut acknowledgement = [0];
+                stream.read_exact(&mut acknowledgement).await?;
+                if acknowledgement[0] != 1 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionRefused,
+                        "server rejected preamble",
+                    ));
+                }
+                Ok(Vec::new())
+            }
+            .boxed()
         })
         .connect(address)
         .await?;

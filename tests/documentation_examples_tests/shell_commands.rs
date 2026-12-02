@@ -4,6 +4,8 @@
 //! command against the manifest, and run the example pair the README promises
 //! the way a reader would: the server first, then the client against it.
 
+use rstest::rstest;
+
 use super::{load_documented_examples, parsed_manifest};
 
 /// Setup commands that have nothing in this repository to check them against,
@@ -16,22 +18,22 @@ const RECOGNIZED_COMMANDS: &[&str] = &[
     "cd wireframe",
 ];
 
-/// Check one documented `cargo run --example` against the manifest.
-fn assert_example_command_matches_manifest(id: &str, line: &str, manifest: &toml::Table) {
+/// Validate the example name and required features against the manifest.
+fn check_example_command(line: &str, manifest: &toml::Table) -> Result<(), String> {
     let Some(name) = line
         .strip_prefix("cargo run --example ")
         .and_then(|rest| rest.strip_suffix(" --features examples"))
     else {
-        panic!("{id} should use `--features examples`: {line}");
+        return Err(format!("should use `--features examples`: {line}"));
     };
     let Some(declared) = manifest
         .get("example")
         .and_then(toml::Value::as_array)
-        .expect("Cargo.toml should declare examples")
-        .iter()
+        .into_iter()
+        .flatten()
         .find(|entry| entry.get("name").and_then(toml::Value::as_str) == Some(name))
     else {
-        panic!("{id} names undeclared example '{name}'");
+        return Err(format!("names undeclared example '{name}'"));
     };
     let required: Vec<_> = declared
         .get("required-features")
@@ -40,11 +42,23 @@ fn assert_example_command_matches_manifest(id: &str, line: &str, manifest: &toml
         .flatten()
         .filter_map(toml::Value::as_str)
         .collect();
-    assert_eq!(
-        required,
-        ["examples"],
-        "{id}: --features should match the manifest"
-    );
+    if required != ["examples"] {
+        return Err(format!(
+            "example '{name}' has different required features in Cargo.toml"
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a documented shell command against the recognized forms.
+fn check_command(line: &str, manifest: &toml::Table) -> Result<(), String> {
+    if line.starts_with("cargo run --example") {
+        return check_example_command(line, manifest);
+    }
+    if !RECOGNIZED_COMMANDS.contains(&line) {
+        return Err(format!("uses unrecognized command `{line}`"));
+    }
+    Ok(())
 }
 
 /// Every documented command is one this suite understands.
@@ -57,17 +71,41 @@ fn documented_commands_are_recognized_and_match_the_repository() {
     let examples = load_documented_examples();
     for example in examples.iter().filter(|example| example.language == "bash") {
         for line in example.source.lines() {
-            if line.starts_with("cargo run --example") {
-                assert_example_command_matches_manifest(&example.id, line, &manifest);
-            } else {
-                assert!(
-                    RECOGNIZED_COMMANDS.contains(&line),
-                    "{} uses unrecognized command `{line}`",
-                    example.id
-                );
-            }
+            check_command(line, &manifest)
+                .unwrap_or_else(|reason| panic!("{} {reason}", example.id));
         }
     }
+}
+
+/// Invalid commands must fail through the same validator the real documents use.
+#[rstest]
+#[case::unrecognized("cargo publish", "uses unrecognized command `cargo publish`")]
+#[case::unenabled_example(
+    "cargo run --example echo",
+    "should use `--features examples`: cargo run --example echo"
+)]
+#[case::undeclared_example(
+    "cargo run --example missing --features examples",
+    "names undeclared example 'missing'"
+)]
+#[case::feature_mismatch(
+    "cargo run --example metrics_echo --features examples",
+    "example 'metrics_echo' has different required features in Cargo.toml"
+)]
+fn invalid_documented_commands_are_rejected(#[case] line: &str, #[case] reason: &str) {
+    let manifest = toml::from_str(
+        r#"
+[[example]]
+name = "echo"
+required-features = ["examples"]
+
+[[example]]
+name = "metrics_echo"
+required-features = ["examples", "metrics"]
+"#,
+    )
+    .expect("the fixture manifest should parse");
+    assert_eq!(check_command(line, &manifest), Err(reason.to_owned()));
 }
 
 #[cfg(feature = "examples")]
@@ -79,17 +117,19 @@ mod end_to_end {
     //! runs this as its own bounded CI step.
 
     use std::{
+        io::Read,
         net::{SocketAddr, TcpStream},
         path::PathBuf,
-        process::{Child, Command, Stdio},
+        process::{Child, Command, ExitStatus, Stdio},
         thread,
         time::{Duration, Instant},
     };
 
     const ECHO_ADDRESS: &str = "127.0.0.1:7878";
+    const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
+    const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-    /// Kills the wrapped child on drop, so a failed assertion cannot leak a server
-    /// that would hold the port for later runs.
+    /// Kill and reap the child on drop, including when an assertion unwinds.
     struct RunningChild(Child);
 
     impl Drop for RunningChild {
@@ -156,9 +196,55 @@ mod end_to_end {
             if TcpStream::connect(address).is_ok() {
                 return;
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(POLL_INTERVAL);
         }
         panic!("echo server did not listen on {address} within 30 seconds");
+    }
+
+    /// Poll until the client exits or the deadline requires killing it.
+    fn wait_for_client(mut client: RunningChild, deadline: Instant) -> Option<ExitStatus> {
+        loop {
+            if let Some(status) = client.0.try_wait().expect("client status is readable") {
+                return Some(status);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            thread::sleep(remaining.min(POLL_INTERVAL));
+        }
+    }
+
+    /// Drain one captured stream so a full pipe cannot stall the client.
+    fn drain_client_output(mut stream: impl Read) -> Vec<u8> {
+        let mut output = Vec::new();
+        stream
+            .read_to_end(&mut output)
+            .expect("client output is readable");
+        output
+    }
+
+    /// Capture both streams until the client exits or is killed on timeout.
+    fn capture_client(
+        mut client: RunningChild,
+        deadline: Instant,
+    ) -> (Option<ExitStatus>, Vec<u8>, Vec<u8>) {
+        let stdout_pipe = client.0.stdout.take().expect("client stdout is piped");
+        let stderr_pipe = client.0.stderr.take().expect("client stderr is piped");
+        thread::scope(move |scope| {
+            let guarded_client = client;
+            let stdout_reader = scope.spawn(move || drain_client_output(stdout_pipe));
+            let stderr_reader = scope.spawn(move || drain_client_output(stderr_pipe));
+            // The wait owns the child, so it is reaped before the readers join.
+            let status = wait_for_client(guarded_client, deadline);
+            let stdout = stdout_reader
+                .join()
+                .expect("the stdout reader should complete");
+            let stderr = stderr_reader
+                .join()
+                .expect("the stderr reader should complete");
+            (status, stdout, stderr)
+        })
     }
 
     /// The README's two-terminal walkthrough should succeed end to end.
@@ -172,21 +258,34 @@ mod end_to_end {
         );
         wait_until_listening(address, &mut server.0);
 
-        let client = spawn_example("client_echo_login")
-            .env("RUST_LOG", "info")
-            .output()
-            .expect("the client example should run");
-        let output = String::from_utf8_lossy(&client.stdout);
+        let deadline = Instant::now() + CLIENT_TIMEOUT;
+        let client = RunningChild(
+            spawn_example("client_echo_login")
+                .env("RUST_LOG", "info")
+                .spawn()
+                .expect("the client example should start"),
+        );
+        let (exit_status, stdout_bytes, stderr_bytes) = capture_client(client, deadline);
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&stdout_bytes),
+            String::from_utf8_lossy(&stderr_bytes),
+        );
+        let Some(status) = exit_status else {
+            panic!(
+                "client_echo_login did not finish against {address} within \
+                 {CLIENT_TIMEOUT:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+        };
         assert!(
-            client.status.success(),
-            "client_echo_login failed\nstdout:\n{output}\nstderr:\n{}",
-            String::from_utf8_lossy(&client.stderr)
+            status.success(),
+            "client_echo_login failed with {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
         assert!(
-            output.lines().any(
+            stdout.lines().any(
                 |line| line.contains("decoded login acknowledgement") && line.contains("guest")
             ),
-            "client_echo_login should decode the guest acknowledgement\n{output}"
+            "client_echo_login should decode the guest \
+             acknowledgement\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     }
 }
