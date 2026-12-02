@@ -1597,8 +1597,9 @@ configured timeout; `purge_expired` reads the current clock and
 `purge_expired_at` takes an explicit reading. Expired entries release their
 payload and per-entry charge, and their keys may be reused immediately. Both
 methods return `PurgedAssemblies`, which reports evicted buffered keys and
-streaming identities separately: a streaming partial is only removed by a purge
-that returns its identity, so a waiting body consumer is never left unaware.
+streaming identities separately. Admission also enforces the timeout, and a
+streaming identity it evicts is returned by the next purge, so a waiting body
+consumer is told exactly once.
 
 ## Protocol hooks
 

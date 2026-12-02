@@ -76,7 +76,7 @@ impl MessageAssemblyState {
         input: FirstFrameInput<'_>,
         now: Instant,
     ) -> Result<Option<AssembledMessage>, MessageAssemblyError> {
-        self.purge_expired_buffered(now);
+        self.purge_deferring_streaming(now);
         let key = input.header.message_key;
 
         // Check for a duplicate first frame across both buffered and
@@ -206,7 +206,7 @@ impl MessageAssemblyState {
         body: &[u8],
         now: Instant,
     ) -> Result<Option<AssembledMessage>, MessageAssemblyError> {
-        self.purge_expired_buffered(now);
+        self.purge_deferring_streaming(now);
 
         let key = header.message_key;
 

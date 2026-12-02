@@ -214,10 +214,9 @@ fn is_retryable(error: MessageAssemblyError) -> bool {
 
 `purge_expired` and `purge_expired_at` return `PurgedAssemblies` instead of
 `Vec<MessageKey>`. Call `.buffered()` for the keys the previous signature
-returned, or `.streaming()` for the streaming identities the same call evicted.
-A streaming partial is only removed by a purge that returns its identity, so a
-waiting body consumer is never left unaware. See
-[ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
+returned, or `.streaming()` for the streaming identities it reports, including
+those an admission-time sweep evicted. A waiting body consumer is told exactly
+once. See [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 ### The default protocol error changed
 

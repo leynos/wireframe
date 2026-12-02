@@ -99,6 +99,13 @@ pub struct MessageAssemblyState {
     /// One `(started_at, id)` record per live streaming assembly, ordered by
     /// deadline so a purge visits only the expired prefix.
     pub(super) streaming_expiries: BTreeSet<(Instant, StreamingAssemblyId)>,
+    /// Streaming assemblies evicted by a purge that ran during admission.
+    ///
+    /// Admission enforces the timeout for its own state, but only a reporting
+    /// purge can hand a streaming identity to the connection loop. Evictions
+    /// made on the admission path are retained here and returned by the next
+    /// reporting purge, so each identity is delivered exactly once.
+    pub(super) deferred_streaming_evictions: Vec<StreamingAssemblyId>,
     /// Optional cap on the number of concurrently in-flight assemblies.
     pub(super) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Aggregate limits protecting connection and in-flight memory.
@@ -136,6 +143,7 @@ impl MessageAssemblyState {
             streaming_assemblies: HashMap::new(),
             streaming_generation: 0,
             streaming_expiries: BTreeSet::new(),
+            deferred_streaming_evictions: Vec::new(),
             max_concurrent_assemblies: None,
             budgets: AggregateBudgets {
                 connection: connection_budget,
@@ -151,16 +159,14 @@ impl MessageAssemblyState {
 
     /// Remove expired assemblies using an explicit clock reading.
     ///
-    /// Returns every eviction this call made, buffered and streaming, so a
-    /// streaming partial is never removed without its identity being handed to
-    /// the caller that performed the removal.
+    /// Returns every eviction this call reports: those made by this sweep and
+    /// any streaming identity deferred by a purge that ran during admission.
     ///
-    /// Admission sweeps only buffered entries: it cannot deliver a streaming
-    /// identity to the consumer waiting on that body, so streaming expiry is
-    /// left to a reporting purge.
+    /// Admission enforces the timeout for its own state but cannot hand a
+    /// streaming identity to the connection loop, so it defers the identity to
+    /// the next reporting purge.
     pub fn purge_expired_at(&mut self, now: Instant) -> PurgedAssemblies {
-        let (buffered, streaming) = self.purge_expired_internal(now);
-        PurgedAssemblies::from_parts(buffered, streaming)
+        self.purge_expired_reporting(now)
     }
 }
 

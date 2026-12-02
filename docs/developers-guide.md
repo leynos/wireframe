@@ -1555,10 +1555,10 @@ identities separately, through its `buffered` and `streaming` accessors, and
 returns its identity in the same call: an evicted streaming partial leaves a
 handler waiting on a body that will never complete, so only the connection loop
 can fail it, and the identity names the assembly it evicted even after its key
-has been reused. Admission sweeps only buffered entries through
-`purge_expired_buffered`, because it cannot deliver a streaming identity to
-that consumer; the connection loop's per-step reporting purge removes and
-reports expired streaming partials.
+has been reused. Admission enforces the timeout for both indexes, but it cannot
+deliver a streaming identity to that consumer, so the identities it evicts are
+queued and returned by the next reporting purge. Each notification is delivered
+exactly once.
 
 ### Message assembly accounting and expiry
 
@@ -1579,14 +1579,14 @@ rather than rescanning, and an idle purge inspects one index entry rather than
 every assembly. Streaming partials keep their own
 `BTreeSet<(Instant, StreamingAssemblyId)>` index; registering or removing one
 updates it, and the reporting purges sweep both indexes and return every
-eviction they make. Admission calls `purge_expired_buffered` instead, which
-touches only the buffered index. `MessageAssemblyState` exposes two totals:
-`total_buffered_bytes` is the exact payload and metadata retained, while
-`total_charged_bytes` adds `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64) per
-live buffered assembly; streaming partials are excluded from that charge. The
-concurrent-assembly cap, by contrast, counts buffered and streaming assemblies
-together. Admission and memory-pressure checks use the charged total so an
-empty assembly is not free; the public payload total keeps its previous meaning.
+eviction they report, including identities deferred by an admission-time sweep.
+`MessageAssemblyState` exposes two totals: `total_buffered_bytes` is the exact
+payload and metadata retained, while `total_charged_bytes` adds
+`MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64) per live buffered assembly;
+streaming partials are excluded from that charge. The concurrent-assembly cap,
+by contrast, counts buffered and streaming assemblies together. Admission and
+memory-pressure checks use the charged total so an empty assembly is not free;
+the public payload total keeps its previous meaning.
 
 The concurrent-assembly cap is checked after the duplicate-key, declared-total,
 and size-limit checks, and after the single-frame return, so those outcomes
