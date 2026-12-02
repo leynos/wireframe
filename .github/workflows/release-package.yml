@@ -44,15 +44,18 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      # Both published crates must carry the version the tag names. A rehearsal
-      # has no tag to compare.
-      - name: Check the tag against the manifests
-        if: inputs.release-tag != ''
+      # The pinned action reads its manifests environment input as one path.
+      # Check each file separately and exercise both checks in the rehearsal.
+      - name: Check the wireframe manifest
         uses: leynos/shared-actions/.github/actions/ensure-cargo-version@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
         with:
-          manifests: |
-            Cargo.toml
-            wireframe_testing/Cargo.toml
+          manifests: Cargo.toml
+          check-tag: ${{ inputs.release-tag != '' }}
+      - name: Check the wireframe_testing manifest
+        uses: leynos/shared-actions/.github/actions/ensure-cargo-version@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        with:
+          manifests: wireframe_testing/Cargo.toml
+          check-tag: ${{ inputs.release-tag != '' }}
       - name: Setup Rust
         uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       - name: Setup uv

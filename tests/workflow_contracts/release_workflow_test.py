@@ -247,16 +247,23 @@ def test_the_packaging_workflow_surveys_before_it_rehearses() -> None:
 
 
 def test_a_tag_is_compared_with_every_published_manifest() -> None:
-    """Both crates must carry the tag's version."""
+    """Exercise one manifest path per action in releases and rehearsals."""
     job = _job(PACKAGE, "package")
-    step = job["steps"][_position(job, "ensure-cargo-version")]
-    assert step["if"] == "inputs.release-tag != ''"
+    package_step = _position(job, "make package-crates")
+    checks = [
+        (index, step)
+        for index, step in enumerate(job["steps"])
+        if "ensure-cargo-version" in step.get("uses", "")
+    ]
     order = tomllib.loads((REPOSITORY_ROOT / "lading.toml").read_text())["publish"]["order"]
-    names = {
-        tomllib.loads((REPOSITORY_ROOT / path).read_text())["package"]["name"]
-        for path in step["with"]["manifests"].split()
-    }
-    assert names == set(order)
+    names = []
+    for index, step in checks:
+        assert index < package_step
+        assert "if" not in step
+        assert step["with"]["check-tag"] == "${{ inputs.release-tag != '' }}"
+        manifest = REPOSITORY_ROOT / step["with"]["manifests"]
+        names.append(tomllib.loads(manifest.read_text())["package"]["name"])
+    assert names == order
 
 
 def _make_dry_run(*arguments: str) -> subprocess.CompletedProcess[str]:
