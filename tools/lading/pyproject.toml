@@ -1,13 +1,13 @@
 # The release tooling's one pin. `make publish-check` and the release workflow
-# both run lading from this project with `--locked`, so every transitive
-# dependency is hash-checked too. That matters most in the publishing job, where
-# these packages run beside a short-lived crates.io token.
+# both use this lock. The temporary Git dependency names a full commit
+# until the next lading beta, and registry dependencies are hash-locked.
+# The publishing job runs these packages with a short-lived crates.io token.
 [project]
 name = "wireframe-release-tools"
 version = "0.0.0"
 description = "Locked release tooling for the Wireframe workspace."
 requires-python = ">=3.14"
-dependencies = ["lading==0.4.0b1"]
+dependencies = ["lading @ git+https://github.com/leynos/lading@a6877a59f9d59afe0560cee92437edc29ac08c55"]
 
 [tool.uv]
 package = false

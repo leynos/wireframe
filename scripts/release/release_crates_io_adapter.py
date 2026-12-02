@@ -1,8 +1,8 @@
 """Translate crates.io download responses at their API boundary.
 
 This adapter owns the public download URL, required request headers, download
-status mapping, absence-body signature, and file hashing. It is the I/O
-boundary: it reads the saved archive from disk. The verifier receives only
+status mapping, absence-body signature, and hashing. It handles in-memory
+responses and archives saved to disk. The verifier receives only
 :class:`verify_crates_io_bytes.DownloadObservation`; it never reads a path or
 interprets transport values.
 
@@ -10,6 +10,7 @@ Behavioural coverage lives in
 ``scripts/release/tests/test_release_crates_io_adapter.py``.
 """
 
+import io
 import typing as typ
 
 import release_digest_files
@@ -95,7 +96,23 @@ def observe_download_file(status: int, archive: pathlib.Path) -> DownloadObserva
     """
     if status != SUCCESS_STATUS:
         return DownloadObservation(_classify_download(status, b""))
-    return _read_download_body(archive)
+    with archive.open("rb") as body:
+        return _observe_stream(body)
+
+
+def observe_download_bytes(status: int, body: bytes) -> DownloadObservation:
+    """Classify an in-memory download and hash it when an archive is present.
+
+    Examples
+    --------
+    >>> observe_download_bytes(200, b"<?xml error").availability.value
+    'absent'
+    >>> observe_download_bytes(503, b"").availability.value
+    'indeterminate'
+    """
+    if status != SUCCESS_STATUS:
+        return DownloadObservation(_classify_download(status, b""))
+    return _observe_stream(io.BytesIO(body))
 
 
 def _classify_download(status: int, prefix: bytes) -> DownloadAvailability:
@@ -121,26 +138,18 @@ def _classify_download(status: int, prefix: bytes) -> DownloadAvailability:
     return DownloadAvailability.PRESENT
 
 
-def _read_download_body(archive: pathlib.Path) -> DownloadObservation:
-    """Classify a saved 200 body and hash the bytes if an archive is present.
+def _observe_stream(body: typ.BinaryIO) -> DownloadObservation:
+    """Classify a 200 response and hash its bytes if an archive is present.
 
     Examples
     --------
-    >>> import tempfile
-    >>> from pathlib import Path
-    >>> with tempfile.TemporaryDirectory() as tmp:
-    ...     archive = Path(tmp) / "sample.crate"
-    ...     _ = archive.write_bytes(b"wireframe")
-    ...     _read_download_body(archive).sha256
+    >>> _observe_stream(io.BytesIO(b"wireframe")).sha256
     '96f3aab252e6597318e3b52d4a4cfb5a857ee8ff7cae5f3f22440f00f9eb3a88'
     """
-    with archive.open("rb") as body:
-        prefix = body.read(len(S3_ERROR_PREFIX))
-        availability = _classify_download(SUCCESS_STATUS, prefix)
-        if availability is DownloadAvailability.PRESENT:
-            # Rewind the same file so hashing and classification use the
-            # same archive even if a writer replaces its path.
-            body.seek(0)
-            digest = release_digest_files.digest_of_stream(body)
-            return DownloadObservation(availability, digest)
+    prefix = body.read(len(S3_ERROR_PREFIX))
+    availability = _classify_download(SUCCESS_STATUS, prefix)
+    if availability is DownloadAvailability.PRESENT:
+        # Rewind the same stream so classification and hashing use one body.
+        body.seek(0)
+        return DownloadObservation(availability, release_digest_files.digest_of_stream(body))
     return DownloadObservation(availability)

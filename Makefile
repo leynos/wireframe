@@ -3,6 +3,7 @@
 .PHONY: bench-codec bench-runtime-ownership bench build dev-build dev-test release lint fmt check-fmt markdownlint nixie typecheck
 .PHONY: spelling
 .PHONY: test-msrv package-crates publish-check test-release-scripts
+.PHONY: install-lading publish-crates
 # Kept off the build/test line above so that unrelated edits to that long line
 # cannot collide with the lint targets during a stack restack.
 .PHONY: lint-doc lint-clippy lint-whitaker
@@ -86,12 +87,16 @@ UV_ENV = UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools
 # lading is pinned once, in `tools/lading`, whose lock hashes it and everything
 # it imports. `--locked` refuses a lock that no longer matches the project.
 LADING ?= $(UV_ENV) $(UV) run --python 3.14 --project tools/lading --locked lading
+LADING_INSTALLED ?= $(UV_ENV) $(UV) run --python 3.14 --project tools/lading --no-sync lading
 # The crates published to crates.io, in `lading.toml` order.
 PUBLISHED_CRATES ?= wireframe wireframe_testing
 # A non-empty blank value displaces the `rustflags` in `.cargo/config.toml`, which
 # name a linker that a release runner does not install. Archive bytes do not
 # depend on it.
 RELEASE_RUSTFLAGS ?= $(empty) $(empty)
+# A `sha256sum`-format list of the archives a release may upload, written by
+# `release_workspace_cli.py digests` for lading's staged archive checks.
+EXPECTED_DIGESTS ?=
 
 # The CV-005 CodeScene contracts live in shared-actions and run from a full
 # commit, so a fix is a pin bump. `.github/cv005.toml` holds this repository's
@@ -178,6 +183,18 @@ test-msrv: ## Check the workspace and a fresh consumer on the minimum Rust versi
 package-crates: ## Package and verify every published crate from a clean checkout
 	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(CARGO) package --locked $(addprefix -p ,$(PUBLISHED_CRATES))
 
+install-lading: ## Install the locked release tool without running it
+	$(UV_ENV) $(UV) sync --python 3.14 --project tools/lading --locked
+
+# For `release.yml`, which has already tested the commit and obtained a
+# short-lived token. `--no-sync` keeps uv from syncing Lading's environment.
+# Cargo can fetch dependencies and run build scripts while the token is
+# present. An upload without the candidate digests is refused before Lading
+# starts.
+publish-crates: ## Publish the workspace to crates.io (release workflow only)
+	$(if $(strip $(EXPECTED_DIGESTS)),,$(error publish-crates needs EXPECTED_DIGESTS, the candidate's archive digests))
+	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING_INSTALLED) publish --workspace-root . --live --forbid-dirty --skip-preflight --expect-digests "$(EXPECTED_DIGESTS)"
+
 # Python 3.14 matches the release workflow. Doctests run too, so each module's
 # examples stay true.
 test-release-scripts: ## Test the scripts that authorize and verify a release
@@ -188,7 +205,7 @@ test-release-scripts: ## Test the scripts that authorize and verify a release
 # Resolves the sibling crate from crates.io, as a release does, so it needs a
 # workspace version that is not published yet. See docs/releasing-crates.md.
 publish-check: ## Rehearse the release with lading, without uploading anything
-	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING) publish --workspace-root .
+	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING) publish --workspace-root .$(if $(strip $(EXPECTED_DIGESTS)), --expect-digests "$(EXPECTED_DIGESTS)")
 
 test-pool-no-metrics: ## Check the pool builds without metrics
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) check --lib --no-default-features --features pool,serializer-bincode $(BUILD_JOBS)

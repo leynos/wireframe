@@ -8,6 +8,8 @@
 # workspace's publishable crates and their dependency order.
 order = ["wireframe", "wireframe_testing"]
 strip_patches = "per-crate"
+# Cargo uses Git to select package files and record the source commit.
+stage_exclude = []
 
 [bump]
 # Internal crates are never published and keep their own placeholder versions.

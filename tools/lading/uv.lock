@@ -52,17 +52,13 @@ wheels = [
 [[package]]
 name = "lading"
 version = "0.4.0b1"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/leynos/lading?rev=a6877a59f9d59afe0560cee92437edc29ac08c55#a6877a59f9d59afe0560cee92437edc29ac08c55" }
 dependencies = [
     { name = "cuprum" },
     { name = "cyclopts" },
     { name = "markdown-it-py" },
     { name = "msgspec" },
     { name = "tomlkit" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/52/fd/e4c43cb7dd3dddc69b01d23a766e25a7d6913c4ea79e8e4bf2ee2820c446/lading-0.4.0b1.tar.gz", hash = "sha256:4a4118e94ee55741a1aa897e3286759c379541e7e216ec83f22bb3569cd6a6f3", size = 125872, upload-time = "2026-11-25T00:59:52.346Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/3c/53/50d17a6caafb5bb82636247a530a4ccc444e207508199651b74915e69aa1/lading-0.4.0b1-py3-none-any.whl", hash = "sha256:e8a3a67996ce158406a85df3db9be9bc421d5b6ee6ee8125e96f7a79f1714455", size = 144571, upload-time = "2026-11-25T00:59:51.154Z" },
 ]
 
 [[package]]
@@ -188,4 +184,4 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "lading", specifier = "==0.4.0b1" }]
+requires-dist = [{ name = "lading", git = "https://github.com/leynos/lading?rev=a6877a59f9d59afe0560cee92437edc29ac08c55" }]

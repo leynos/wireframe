@@ -50,10 +50,15 @@ All notable changes to this project will be documented in this file.
   waits for that request. A handler that never returns therefore no longer pins
   the port. See the ADR 0014 addendum of 2026-11-25.
 
+- Publish the workspace from a version tag, through crates.io Trusted
+  Publishing and lading, with archive digest checks before upload and
+  verification against the bytes served by crates.io. See
+  [ADR 019](docs/adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md).
+
 - Import the registry-observation and byte-verification scripts from
   `leynos/netsuke`, with their tests, under `scripts/release`.
 
-- Package and rehearse workspace releases with lading v0.4.0-beta1, through
+- Package and rehearse workspace releases with lading through
   `make package-crates` and `make publish-check`. See
   [Releasing the Wireframe crates](docs/releasing-crates.md).
 

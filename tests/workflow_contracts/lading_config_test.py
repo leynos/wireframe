@@ -21,7 +21,8 @@ import pytest
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 LADING_CONFIG = REPOSITORY_ROOT / "lading.toml"
 TOOL_PROJECT = REPOSITORY_ROOT / "tools" / "lading"
-EXACT_LADING = re.compile(r"lading==\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")
+LADING_GIT_URL = "https://github.com/leynos/lading"
+LADING_COMMIT_PIN = re.compile(rf"lading @ git\+{re.escape(LADING_GIT_URL)}@([0-9a-f]{{40}})")
 
 
 def _load(path: Path) -> dict[str, object]:
@@ -116,16 +117,19 @@ def test_the_rehearsal_uses_the_locked_tool_and_uploads_nothing() -> None:
 
 
 def test_the_tool_pin_is_exact_and_hash_locked() -> None:
-    """The project names one lading release and the lock hashes every package."""
+    """Lock lading to one Git commit and hash its registry dependencies."""
     (requirement,) = _load(TOOL_PROJECT / "pyproject.toml")["project"]["dependencies"]
-    assert EXACT_LADING.fullmatch(requirement), f"{requirement} is not an exact pin"
+    # The next published lading beta can restore an exact registry pin.
+    match = LADING_COMMIT_PIN.fullmatch(requirement)
+    assert match, f"{requirement} must name a full lading commit"
+    commit = match[1]
     locked = _load(TOOL_PROJECT / "uv.lock")["package"]
-    versions = {package["name"]: package["version"] for package in locked}
-    assert requirement == f"lading=={versions['lading']}"
+    (lading,) = (package for package in locked if package["name"] == "lading")
+    assert lading["source"] == {"git": f"{LADING_GIT_URL}?rev={commit}#{commit}"}
     for package in locked:
-        if "registry" not in package["source"]:
-            assert package["name"] == "wireframe-release-tools"
+        if package["name"] in {"lading", "wireframe-release-tools"}:
             continue
+        assert "registry" in package["source"], f"{package['name']} must come from a registry"
         files = [*package.get("wheels", []), *([package["sdist"]] if "sdist" in package else [])]
         assert files and all(entry["hash"].startswith("sha256:") for entry in files), (
             f"{package['name']} is not hash-locked"
@@ -145,6 +149,11 @@ def test_the_bump_excludes_exactly_the_unpublished_crates() -> None:
 def test_patches_are_stripped_per_crate() -> None:
     """Each crate is published without the workspace's local patches."""
     assert _load(LADING_CONFIG)["publish"]["strip_patches"] == "per-crate"
+
+
+def test_release_staging_keeps_git_provenance() -> None:
+    """Preserve the Git-based file selection and commit in Cargo archives."""
+    assert _load(LADING_CONFIG)["publish"]["stage_exclude"] == []
 
 
 def test_the_preflight_runs_the_unit_tests_only() -> None:

@@ -13,12 +13,10 @@ import http.client
 import pathlib
 import sys
 import time
-import urllib.parse
 
 import crates_io_registry_http
 import crates_io_transport_http
 import crates_io_transport_records
-import release_crates_io_adapter
 from crates_io_transport_http import Opener, Sleeper
 
 EXIT_OK = 0
@@ -27,12 +25,6 @@ EXIT_USAGE = 64
 #: A local write failed while saving a registry observation or report.
 #: The value is ``EX_IOERR`` from ``sysexits.h``.
 EXIT_RECORD_ERROR = 74
-
-REQUEST_TIMEOUT_SECONDS = 30.0
-DOWNLOAD_ATTEMPTS = 12
-DOWNLOAD_DELAY_SECONDS = 10.0
-REGISTRY_API = "https://crates.io/api/v1"
-
 
 type MonotonicClock = cabc.Callable[[], int]
 
@@ -70,13 +62,6 @@ class DownloadRequest:
     report_path: pathlib.Path | None = None
 
 
-def _probe_url(crate: str, version: str) -> str:
-    """Build a URL for one encoded crate version observation."""
-    encoded_crate = urllib.parse.quote(crate, safe="-_")
-    encoded_version = urllib.parse.quote(version, safe="-._")
-    return f"{REGISTRY_API}/crates/{encoded_crate}/{encoded_version}"
-
-
 def probe(request_data: ProbeRequest) -> int:
     """Record one probe and fail closed without an HTTP status.
 
@@ -95,13 +80,9 @@ def probe(request_data: ProbeRequest) -> int:
         ``EXIT_OK``, ``EXIT_TRANSPORT_ERROR`` when the registry gave no HTTP
         status, or ``EXIT_RECORD_ERROR`` when the response could not be saved.
     """
-    request = crates_io_registry_http.build_request(
-        _probe_url(request_data.crate, request_data.version),
-        headers=release_crates_io_adapter.required_headers(),
-    )
     try:
-        status, body = crates_io_transport_http.request_bytes(
-            request_data.opener, request, timeout=REQUEST_TIMEOUT_SECONDS
+        status, body = crates_io_transport_http.probe_response(
+            request_data.opener, request_data.crate, request_data.version
         )
     except (OSError, http.client.HTTPException) as error:
         print(f"crates.io probe returned no HTTP status: {error}", file=sys.stderr)
@@ -140,25 +121,15 @@ def download(request_data: DownloadRequest) -> int:
     the offline verifier to reject. A deterministic transport failure, such as
     a rejected redirect target, ends the budget after its first attempt.
     """
-    request = crates_io_registry_http.build_request(
-        release_crates_io_adapter.download_url(
-            request_data.crate, request_data.version
-        ),
-        headers=release_crates_io_adapter.required_headers(),
-    )
     result = crates_io_transport_http.DownloadPollResult(
         response=None, attempts=0, status_class="unknown", last_error=None
     )
     started_ns = request_data.monotonic_clock_ns()
     try:
-        result = crates_io_transport_http.poll_archive(
+        result = crates_io_transport_http.poll_published_archive(
             request_data.opener,
-            request,
-            crates_io_transport_http.DownloadPollPolicy(
-                attempts=DOWNLOAD_ATTEMPTS,
-                delay_seconds=DOWNLOAD_DELAY_SECONDS,
-                timeout_seconds=REQUEST_TIMEOUT_SECONDS,
-            ),
+            request_data.crate,
+            request_data.version,
             request_data.sleeper,
         )
         if result.last_error is not None and result.response is None:
