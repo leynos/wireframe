@@ -11,13 +11,24 @@ use super::{
     load_documents,
     load_published_examples,
     parse_document,
-    rustdoc_document_paths,
+    parsing::{Fence, SourceLine, is_closing_fence, opening_fence},
 };
 
 #[path = "container_tests.rs"]
 mod container;
 
 const SAMPLE: &str = "Prose.\n\n<!-- tested-example: guide-001 -->\n```rust\nfn main() {}\n```\n";
+
+/// Repository-relative paths from the Rustdoc module's `include_str!` list.
+fn rustdoc_document_paths() -> impl Iterator<Item = &'static str> {
+    include_str!("../../../src/tested_documentation.rs")
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("#[doc = include_str!(\"../")?
+                .strip_suffix("\")]")
+        })
+}
 
 /// Parse `source` as `guide.md` with no identifiers claimed by earlier documents.
 fn parse(source: &str) -> Result<super::ParsedDocument, String> {
@@ -211,6 +222,42 @@ fn quoted_markdown_inside_an_example_is_extracted_verbatim() {
 
 proptest! {
     #[test]
+    fn a_closer_requires_the_same_marker_sufficient_length_and_no_info_string(
+        opener_marker in prop_oneof![Just('`'), Just('~')],
+        opener_length in 3usize..40,
+        repeats in 0usize..40,
+        opposite_marker in any::<bool>(),
+        opener_indent in 0usize..4,
+        closer_indent in 0usize..6,
+        suffix in prop_oneof!["[ \t]{0,4}", "[ \t]{0,4}[a-z]{1,8}"],
+    ) {
+        let opener_text = format!(
+            "{}{}rust",
+            " ".repeat(opener_indent),
+            opener_marker.to_string().repeat(opener_length),
+        );
+        let opener = opening_fence(SourceLine::new(&opener_text));
+        let expected_opener = Fence { marker: opener_marker, length: opener_length };
+        prop_assert_eq!(opener, Some(expected_opener));
+
+        let marker = match (opener_marker, opposite_marker) {
+            ('`', true) => '~',
+            ('~', true) => '`',
+            (marker, _) => marker,
+        };
+        let closer_text = format!(
+            "{}{}{suffix}",
+            " ".repeat(closer_indent),
+            marker.to_string().repeat(repeats),
+        );
+        let should_close = closer_indent <= 3
+            && !opposite_marker
+            && repeats >= opener_length
+            && suffix.trim().is_empty();
+        prop_assert_eq!(is_closing_fence(SourceLine::new(&closer_text), expected_opener), should_close);
+    }
+
+    #[test]
     fn marked_fences_round_trip_their_source(
         body in prop::collection::vec("[A-Za-z0-9 ._/-]{0,30}", 0..5),
         fence_length in 3usize..6,
@@ -233,6 +280,8 @@ proptest! {
         prop_assert_eq!(&example.id, "sample-001");
         prop_assert_eq!(&example.source, &format!("{interior}\n"));
         prop_assert_eq!(example.start_line, 2);
+        prop_assert_eq!(&example.opening_fence, &format!("{padding}{fence}rust"));
+        prop_assert_eq!(&example.closing_fence, &format!("{padding}{fence}"));
         prop_assert_eq!(parsed.identifiers, vec![("sample-001".to_owned(), 1)]);
     }
 

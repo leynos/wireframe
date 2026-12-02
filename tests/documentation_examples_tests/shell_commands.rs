@@ -173,13 +173,20 @@ mod end_to_end {
         wait_until_listening(address, &mut server.0);
 
         let client = spawn_example("client_echo_login")
+            .env("RUST_LOG", "info")
             .output()
             .expect("the client example should run");
+        let output = String::from_utf8_lossy(&client.stdout);
         assert!(
             client.status.success(),
-            "client_echo_login failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&client.stdout),
+            "client_echo_login failed\nstdout:\n{output}\nstderr:\n{}",
             String::from_utf8_lossy(&client.stderr)
+        );
+        assert!(
+            output.lines().any(
+                |line| line.contains("decoded login acknowledgement") && line.contains("guest")
+            ),
+            "client_echo_login should decode the guest acknowledgement\n{output}"
         );
     }
 }

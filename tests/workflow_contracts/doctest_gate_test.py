@@ -1,10 +1,11 @@
-"""Hold CI to running doctests, and to failing when they fail.
+"""Require CI to run the documentation gates and propagate their failures.
 
 ``make test`` selects ``--all-targets``, which excludes doctests, and
 cargo-nextest cannot run them, so one workflow step is all that stands between
 a documented example and silent rot (#578). A workflow can keep that step and
-still lose the gate, through a condition, ``continue-on-error``, or a recipe
-that swallows the exit status, so each of those is checked here.
+still lose the gate through a job or step condition, ``continue-on-error``, or
+a recipe that swallows the exit status. The documentation contract recipe must
+propagate failures from both the example build and the test run.
 
 The end-to-end check runs the workflow step's own command, extracted from
 ``ci.yml``, against a scratch crate whose doctest always fails. The scratch
@@ -51,35 +52,45 @@ pub fn documented_example() {}
 """
 
 
-def _build_test_steps() -> list[dict[str, object]]:
-    """Return the ``build-test`` job's steps."""
+def _build_test_job() -> dict[str, object]:
+    """Return the job that runs the documentation gates."""
     workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["build-test"]["steps"]
-    return list(steps)
+    return workflow["jobs"]["build-test"]
 
 
 def _steps_running(command: str) -> list[dict[str, object]]:
     """Return every ``build-test`` step that runs ``command``."""
-    return [step for step in _build_test_steps() if step.get("run") == command]
+    steps = _build_test_job()["steps"]
+    assert isinstance(steps, list), "build-test must define a list of steps"
+    return [step for step in steps if step.get("run") == command]
 
 
-def _stand_in_cargo(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a stand-in ``cargo`` that records its arguments and fails."""
+def _stand_in_cargo(tmp_path: Path, failing_stage: str) -> tuple[Path, Path]:
+    """Record each Cargo invocation and fail only the selected subcommand."""
     record = tmp_path / "cargo-arguments"
     cargo = tmp_path / "cargo"
     cargo.write_text(
-        f'#!/bin/sh\nprintf \'%s\\n\' "$@" > "{record}"\nexit {FAILING_EXIT_STATUS}\n',
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$@\" >> {shlex.quote(str(record))}\n"
+        "for argument do\n"
+        f'    if [ "$argument" = {shlex.quote(failing_stage)} ]; then\n'
+        f"        exit {FAILING_EXIT_STATUS}\n"
+        "    fi\n"
+        "done\n"
+        "exit 0\n",
         encoding="utf-8",
     )
     cargo.chmod(cargo.stat().st_mode | stat.S_IXUSR)
     return cargo, record
 
 
-def _run_recipe_with_failing_cargo(tmp_path: Path) -> tuple[int, list[str]]:
-    """Run ``make test-doc`` on a failing ``cargo``; return status and arguments."""
-    cargo, record = _stand_in_cargo(tmp_path)
+def _run_recipe_with_failing_cargo(
+    tmp_path: Path, target: str, failing_stage: str
+) -> tuple[int, list[str]]:
+    """Run the Make target and return its status and recorded Cargo arguments."""
+    cargo, record = _stand_in_cargo(tmp_path, failing_stage)
     completed = subprocess.run(
-        ["make", "--no-print-directory", "test-doc", f"CARGO={cargo}"],
+        ["make", "--no-print-directory", target, f"CARGO={cargo}"],
         cwd=REPOSITORY_ROOT,
         env=os.environ.copy(),
         capture_output=True,
@@ -151,6 +162,13 @@ def test_build_test_runs_each_gate_unconditionally(command: str) -> None:
     assert not step.get("continue-on-error"), f"a `{command}` failure must fail the job"
 
 
+def test_build_test_job_is_unconditional() -> None:
+    """Job settings must allow the gates to run and fail the workflow."""
+    job = _build_test_job()
+    assert "if" not in job, "build-test must run for every event"
+    assert not job.get("continue-on-error"), "a build-test failure must fail the workflow"
+
+
 @pytest.mark.parametrize(
     ("target", "test_args"),
     [
@@ -175,10 +193,30 @@ def test_documentation_contracts_build_the_examples_they_run(
     assert dry_run.index(build) < dry_run.index(test_args)
 
 
-def test_a_failing_doctest_run_fails_the_make_target(tmp_path: Path) -> None:
-    """The recipe propagates cargo's failure instead of swallowing it."""
-    status, _ = _run_recipe_with_failing_cargo(tmp_path)
-    assert status != 0, "`make test-doc` must fail when cargo fails"
+@pytest.mark.parametrize(
+    ("target", "failing_stage", "expected_stages"),
+    [
+        pytest.param("test-doc", "test", ["test"], id="doctests"),
+        pytest.param(
+            "test-documentation-contracts", "build", ["build"], id="example-build"
+        ),
+        pytest.param(
+            "test-documentation-contracts",
+            "test",
+            ["build", "test"],
+            id="documentation-contracts",
+        ),
+    ],
+)
+def test_a_failing_cargo_stage_fails_the_make_target(
+    tmp_path: Path, target: str, failing_stage: str, expected_stages: list[str]
+) -> None:
+    """Make must reach the selected failing stage and stop there."""
+    status, arguments = _run_recipe_with_failing_cargo(tmp_path, target, failing_stage)
+    assert [argument for argument in arguments if argument in {"build", "test"}] == (
+        expected_stages
+    )
+    assert status != 0, f"`make {target}` must fail when `cargo {failing_stage}` fails"
 
 
 def test_a_real_failing_doctest_fails_the_workflow_step(tmp_path: Path) -> None:
@@ -190,7 +228,7 @@ def test_a_real_failing_doctest_fails_the_workflow_step(tmp_path: Path) -> None:
 
 def test_the_make_target_covers_every_workspace_doctest(tmp_path: Path) -> None:
     """The recipe selects doctests across the workspace with every feature on."""
-    _, arguments = _run_recipe_with_failing_cargo(tmp_path)
+    _, arguments = _run_recipe_with_failing_cargo(tmp_path, "test-doc", "test")
     for required in ("test", "--workspace", "--doc", "--all-features"):
         assert required in arguments, f"`make test-doc` must pass {required}"
     assert "--exclude" not in arguments, "no crate may be left out of the gate"

@@ -8,9 +8,11 @@ use std::collections::HashSet;
 
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
+use proptest::prelude::*;
 use rstest::rstest;
 
 use super::{DOCUMENTS, read_document};
+use crate::tested_examples::parsing::{SourceLine, is_closing_fence, opening_fence};
 
 /// Convert a Markdown heading to its GitHub anchor.
 fn github_anchor(heading: &str) -> String {
@@ -25,32 +27,39 @@ fn github_anchor(heading: &str) -> String {
         .collect()
 }
 
+/// Yield the lines outside fenced code, using the tested-example delimiter rules.
+///
+/// A three-backtick line in a four-backtick block stays inside that block, so
+/// a heading after that inner line cannot become an anchor.
+fn prose_lines(contents: &str) -> impl Iterator<Item = &str> {
+    let mut fence = None;
+    contents.lines().filter(move |line| {
+        let source = SourceLine::new(line);
+        if let Some(active) = fence {
+            if is_closing_fence(source, active) {
+                fence = None;
+            }
+            return false;
+        }
+        fence = opening_fence(source);
+        fence.is_none()
+    })
+}
+
 /// Collect the anchors of every ATX heading outside fenced code.
 fn anchors(contents: &str) -> HashSet<String> {
-    let mut in_fence = false;
-    let mut found = HashSet::new();
-    for line in contents.lines() {
-        if line.starts_with("```") || line.starts_with("~~~") {
-            in_fence = !in_fence;
-        } else if !in_fence && line.starts_with('#') {
-            found.insert(github_anchor(line.trim_start_matches('#').trim()));
-        }
-    }
-    found
+    prose_lines(contents)
+        .filter(|line| line.starts_with('#'))
+        .map(|line| github_anchor(line.trim_start_matches('#').trim()))
+        .collect()
 }
 
 /// Remove fenced code and inline code, which may contain link-like text.
 fn prose_without_code(contents: &str) -> String {
-    let mut in_fence = false;
     let mut prose = String::new();
-    for line in contents.lines() {
-        if line.starts_with("```") || line.starts_with("~~~") {
-            in_fence = !in_fence;
-        } else if !in_fence {
-            let segments = line.split('`').step_by(2);
-            prose.extend(segments);
-            prose.push('\n');
-        }
+    for line in prose_lines(contents) {
+        prose.extend(line.split('`').step_by(2));
+        prose.push('\n');
     }
     prose
 }
@@ -63,7 +72,7 @@ fn link_targets(contents: &str) -> Vec<String> {
         let target = tail.split(')').next()?.split_whitespace().next()?;
         Some(target.to_owned())
     });
-    let definitions = contents.lines().filter_map(|line| {
+    let definitions = prose_lines(contents).filter_map(|line| {
         let rest = line.strip_prefix('[')?;
         let (label, target) = rest.split_once("]: ")?;
         (!label.starts_with('^')).then(|| target.split_whitespace().next().map(str::to_owned))?
@@ -142,8 +151,39 @@ fn wrapped_links_and_reference_definitions_are_collected() {
         "[^1]: docs/footnote.md\n",
         "```text\n",
         "[fenced](not-a-link.md)\n",
+        "[fenced-ref]: not-a-link.md\n",
         "```\n",
     );
     let targets = link_targets(contents);
     assert_eq!(targets, ["docs/a.md#b", "docs/c.md"]);
+}
+
+proptest! {
+    #[test]
+    fn a_nested_shorter_fence_keeps_later_headings_and_links_visible(
+        marker in prop_oneof![Just('`'), Just('~')],
+        inner_length in 3usize..20,
+        extra_width in 1usize..20,
+        indent in 0usize..4,
+    ) {
+        let padding = " ".repeat(indent);
+        let outer = marker.to_string().repeat(inner_length + extra_width);
+        let inner = marker.to_string().repeat(inner_length);
+        let contents = format!(
+            concat!(
+                "{padding}{outer}markdown\n",
+                "{padding}{inner}rust\nfn main() {{}}\n",
+                "# Hidden heading\n[hidden](hidden.md)\n[hidden-ref]: hidden.md\n",
+                "{padding}{inner}\n",
+                "{padding}{outer}\n",
+                "# Visible heading\n[visible](visible.md)\n[visible-ref]: reference.md\n",
+            ),
+            padding = padding,
+            outer = outer,
+            inner = inner,
+        );
+
+        prop_assert_eq!(anchors(&contents), HashSet::from(["visible-heading".to_owned()]));
+        prop_assert_eq!(link_targets(&contents), ["visible.md", "reference.md"]);
+    }
 }

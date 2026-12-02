@@ -13,7 +13,7 @@ Wireframe is a Tokio library for building servers and clients that speak custom
 binary protocols. You describe your messages, routes, and framing; it handles
 connections, length limits, reassembly, correlation, and shutdown.
 
-Website: <https://df12.studio/wireframe>
+Website: <https://github.com/leynos/wireframe#readme>
 
 ______________________________________________________________________
 
@@ -53,8 +53,10 @@ cargo new hello-wireframe
 cd hello-wireframe
 ```
 
-Then add these lines to `Cargo.toml`. Pin the exact version during the alpha,
-because one alpha may change what the last one offered.
+Once the alpha is available on crates.io, add these lines to `Cargo.toml`. Pin
+the exact version during the alpha because interfaces may change from one alpha
+to the next. To try the examples before publication, run
+`make test-documentation-contracts` from this repository's checkout.
 
 <!-- tested-example: readme-dependencies -->
 ```toml

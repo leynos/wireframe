@@ -1833,6 +1833,11 @@ Use the Makefile targets as the contributor entrypoint for routine validation:
   Rust tests pass.
 - `make test` runs the main automated test suite with warnings treated as
   errors.
+- `make test-doc` runs the workspace doctests with all features. The required
+  `build-test` CI job runs it as a blocking step.
+- `make test-documentation-contracts` validates marked examples and their
+  documented contracts. The required `build-test` CI job runs it as a blocking
+  step.
 - `make test-wireframe-testing` runs only the `wireframe_testing` companion
   crate's tests
   (`cargo test -p wireframe_testing --all-targets --all-features`). `make test`

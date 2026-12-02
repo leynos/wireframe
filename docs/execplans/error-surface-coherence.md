@@ -132,7 +132,7 @@ Likely touched files:
 - `src/codec/error.rs`
 - `src/fragment/error.rs`
 - `docs/users-guide.md`
-- `docs/v0-2-0-migration-guide.md`
+- `docs/v0-1-0-to-v0-2-0-migration-guide.md`
 
 ## Plan of work
 
@@ -227,3 +227,10 @@ Target interface sketch at completion:
 
 Revision note: Initial draft created on 2026-02-18 to plan consolidation of all
 public error paths into one canonical type.
+
+## Addendum: 2026-12-02 — migration guide filename
+
+The plan's reference to `docs/v0-1-0-to-v0-2-0-migration-guide.md` records the
+filename in use when the plan was completed. The current filename is
+`docs/v0-2-0-migration-guide.md`, following the repository's versioned guide
+naming convention.

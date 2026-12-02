@@ -296,7 +296,45 @@ fn every_fence_language_has_a_validator() {
             example.document,
             example.language
         );
+        assert!(
+            example.language != "mermaid" || has_nixie_delimiters(&example),
+            "{} in {} needs unindented three-backtick delimiters and plain 'mermaid' for Nixie",
+            example.id,
+            example.document
+        );
     }
+}
+
+/// Check that Nixie 1.1's three-backtick scanner can see both fence lines.
+///
+/// The loader also recognizes, for example, a three-backtick Mermaid fence
+/// closed by four backticks. Nixie can miss that example.
+fn has_nixie_delimiters(example: &TestedExample) -> bool {
+    example
+        .opening_fence
+        .strip_prefix("```")
+        .is_some_and(|info| info.trim() == "mermaid")
+        && example.closing_fence.trim_end_matches([' ', '\t']) == "```"
+}
+
+#[rstest]
+#[case::backticks("```mermaid", "```", true)]
+#[case::whitespace("``` mermaid ", "``` \t", true)]
+#[case::longer_closer("```mermaid", "````", false)]
+#[case::longer_pair("````mermaid", "````", false)]
+#[case::tildes("~~~mermaid", "~~~", false)]
+#[case::indented_opener(" ```mermaid", "```", false)]
+#[case::indented_closer("```mermaid", " ```", false)]
+#[case::attributes("```mermaid,ignore", "```", false)]
+fn mermaid_delimiters_must_be_visible_to_nixie(
+    #[case] opener: &str,
+    #[case] closer: &str,
+    #[case] supported: bool,
+) {
+    let source = format!("<!-- tested-example: diagram -->\n{opener}\nflowchart TD\n{closer}\n");
+    let examples = load_documents(&[("guide.md", &source)]).expect("valid marked fence");
+    let example = examples.first().expect("the loader retained the diagram");
+    assert_eq!(has_nixie_delimiters(example), supported);
 }
 
 #[test]
@@ -307,8 +345,6 @@ fn the_readme_links_the_badge_and_the_home_page_in_the_manifest() {
         .and_then(|package| package.get("homepage"))
         .and_then(toml::Value::as_str)
         .expect("Cargo.toml should declare a homepage");
-    assert_eq!(homepage, "https://df12.studio/wireframe");
-
     let readme = read_document("README.md");
     assert!(readme.contains(&format!("Website: <{homepage}>")));
     assert!(

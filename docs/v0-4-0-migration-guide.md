@@ -3,49 +3,49 @@
 ## Who should read this
 
 This guide is for applications moving from Wireframe v0.3.0 to v0.4.0-alpha1.
-Most need a handful of small edits. The changes most likely to surprise you are
-the ones that still compile, so please read
+Most need a handful of small edits. The changes most likely to surprise
+application maintainers are the ones that still compile, so read
 [Check behaviour that changes silently](#3-check-behaviour-that-changes-silently)
-even if your build is already green.
+even when the build is already green.
 
 ## Impact at a glance
 
-Table 1 classifies each change, so you can skip what does not apply.
+Table 1 classifies each change, so inapplicable changes can be skipped.
 
-| Priority           | Area                                           | What to do                                                                                         |
-| ------------------ | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Required           | Dependencies and Rust 1.95                     | [Update your dependencies](#1-update-your-dependencies)                                            |
-| Required if called | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                                      |
-| Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                                   |
-| Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                               |
-| Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                                   |
-| Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                                          |
-| Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                                 |
-| Required if called | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)                         |
-| Required if called | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                             |
-| Required if called | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                                   |
-| Review if enabled  | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                                        |
-| Review if enabled  | Preambles, or none                             | [Deadlines and empty preambles](#preambles-have-a-deadline)                                        |
-| Review if enabled  | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                                    |
-| Review if enabled  | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                                 |
-| Review if enabled  | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)                         |
-| Review if enabled  | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                                |
-| Review if enabled  | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                                         |
-| Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                              |
-| Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                                   |
-| Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                                     |
-| Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                                    |
-| Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-you-may-need-to-declare) |
-| Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                                      |
-| Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                                          |
+| Priority           | Area                                           | What to do                                                                            |
+| ------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Required           | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                         |
+| Required if called | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                         |
+| Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                      |
+| Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                  |
+| Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                      |
+| Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                             |
+| Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                    |
+| Required if called | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)            |
+| Required if called | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                |
+| Required if called | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                      |
+| Review if enabled  | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                           |
+| Review if enabled  | Preambles, or none                             | [Deadlines and empty preambles](#preambles-have-a-deadline)                           |
+| Review if enabled  | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                       |
+| Review if enabled  | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                    |
+| Review if enabled  | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)            |
+| Review if enabled  | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                   |
+| Review if enabled  | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                            |
+| Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                 |
+| Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                      |
+| Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                        |
+| Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                       |
+| Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare) |
+| Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                         |
+| Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                             |
 
 _Table 1: Obligations when moving from v0.3.0 to v0.4.0._
 
-## 1. Update your dependencies
+## 1. Update dependencies
 
 Use Rust 1.95 or newer, which both crates now declare as their minimum. Pin the
 exact version during the alpha, and keep the companion test crate in step if
-you use it:
+when the companion crate is used:
 
 <!-- tested-example: migration-dependencies -->
 ```toml
@@ -76,11 +76,11 @@ decision. Table 2 says what to use instead.
 | -------------------------------------- | ----------------------------------------------------------- |
 | `FromMessageRequest`, `MessageRequest` | A function that decodes the envelope                        |
 | `Payload`                              | `Envelope::payload_bytes`                                   |
-| `Message<T>`                           | `T::from_bytes`, or your serializer's decoder               |
+| `Message<T>`                           | `T::from_bytes`, or the serializer's decoder                |
 | `SharedState<T>`, `app_data`           | An `Arc<T>` captured by the handler                         |
 | `ConnectionInfo`                       | `ConnectionContext::peer_addr`, in protocol hooks only      |
 | `StreamingBody`                        | `streaming_route` and, for `AsyncRead`, `RequestBodyReader` |
-| `ExtractError`                         | An error type of your own                                   |
+| `ExtractError`                         | An application-defined error type                           |
 
 _Table 2: Replacements for the removed items._
 
@@ -155,8 +155,8 @@ let reassembler = Reassembler::new(
 assert_eq!(reassembler.buffered_len(), 0);
 ```
 
-If you use `FragmentationConfig::for_frame_budget` or `enable_fragmentation()`,
-there is nothing to edit, but limits now apply. They allow at most
+Applications using `FragmentationConfig::for_frame_budget` or
+`enable_fragmentation()` need no edit, but limits now apply. They allow at most
 `min(frame_budget, 64)` partial messages, and buffer the larger of
 `frame_budget × 64` and `max_message_size` bytes. A connection exceeding either
 aggregate cap closes immediately. Per-message size violations are still counted
@@ -178,8 +178,8 @@ handle.
 _Table 3: Error variants added since v0.3.0._
 
 For example, `ClientError` needs a wildcard arm. This is also a good moment to
-decide how your application treats a saturated pool, which is temporary and
-says nothing about the health of any socket:
+decide how the application treats a saturated pool, which is temporary and says
+nothing about the health of any socket:
 
 <!-- tested-example: migration-client-error-match -->
 ```rust
@@ -285,9 +285,9 @@ fn assembler(app: &WireframeApp) -> Option<&dyn MessageAssembler> {
 }
 ```
 
-If an assembler must outlive the application, keep your own `Arc`, and install
-a small type that forwards to it. Handlers are still shared through the `Arc`
-you register. Connections no longer need the serializer to be `Clone`.
+If an assembler must outlive the application, keep a separate `Arc`, and
+install a small type that forwards to it. Handlers are still shared through the
+`Arc` registered. Connections no longer need the serializer to be `Clone`.
 
 ### Connection contexts and serializers
 
@@ -307,7 +307,7 @@ In `wireframe_testing`, `decode_frames`, `decode_frames_with_max`, and
 
 ## 3. Check behaviour that changes silently
 
-These changes still compile, so check each one that applies to you.
+These changes still compile, so check each one that applies.
 
 ### The application factory runs once
 
@@ -317,7 +317,7 @@ and shares one immutable application across every worker and connection.
 Failures surface from the run as `ServerError::FactoryBuild` or
 `ServerError::Prepare`.
 
-If your factory created per-connection state, it now creates one shared copy.
+If the factory created per-connection state, it now creates one shared copy.
 Move that state to `on_connection_setup`. If the application is already built,
 `WireframeServer::from_app` is the clearer way to say so:
 
@@ -356,13 +356,13 @@ fn main() {
 
 The server now bounds the preamble read with `DEFAULT_PREAMBLE_TIMEOUT`, which
 is 10 seconds. Before, a peer that connected and sent nothing kept a task alive
-indefinitely. The deadline covers only the read, not your callbacks or message
+indefinitely. The deadline covers only the read, not callbacks or message
 handling.
 
-A preamble that encodes to no bytes, including the default `()` when you never
-configured one, now reads nothing at all. The server used to wait for a first
-byte; it now goes straight to your application, which may speak first. Two
-kinds of protocol need attention:
+A preamble that encodes to no bytes, including the default `()` when no
+preamble is configured one, now reads nothing at all. The server used to wait
+for a first byte; it now goes straight to the application, which may speak
+first. Two kinds of protocol need attention:
 
 - **Slow handshakes.** Set a larger bound with `preamble_timeout`.
 - **Server-speaks-first protocols with a preamble.** Disabling the deadline does
@@ -394,7 +394,7 @@ the availability risk it was added to close.
 A preamble success callback that returns an error now **closes the
 connection**. Before, the error was logged and the connection carried on. Write
 any rejection message before returning the error, and do not return `Err` for a
-condition you consider non-fatal.
+condition considered non-fatal by the application.
 
 ### Decoding is bounded and exact
 
@@ -402,7 +402,7 @@ The bundled bincode decoders now limit the work a peer can demand with a
 declared container length. `Message::from_bytes`, `BincodeSerializer`,
 reassembled messages, and the Serde bridge share a 16 MiB budget
 (`MAX_FRAME_LENGTH`), and preamble decoding has its own 1 KiB budget. Custom
-decoders and resource needs specific to your types still need their own
+decoders and resource needs specific to application types still need their own
 validation.
 
 An inbound `Envelope` frame must now contain exactly one value, so **trailing
@@ -463,7 +463,7 @@ concerns the first-frame check and overflow handling.
 Bytes retained by fragment reassembly now count towards memory-budget read
 pacing and hard-cap aborts, even with message assembly disabled. A workload
 that fragments heavily may start pacing or closing where it did not before, so
-review your `memory_budgets` values under realistic load.
+review `memory_budgets` values under realistic load.
 
 ### Protocol hooks see handler responses
 
@@ -477,14 +477,15 @@ frame is serialized and wrapped and before it is encoded:
 serialize -> FrameCodec::wrap_payload -> before_send -> codec encode -> socket
 ```
 
-If your hook marks or edits frames, it now affects ordinary replies as well.
-Its output must stay within the codec's `max_frame_length`. The default codec
+Hooks that mark or edit frames, it now affects ordinary replies as well. Its
+output must stay within the codec's `max_frame_length`. The default codec
 rejects an oversized frame, which fails the send, while a custom encoder must
 enforce the limit itself. The direct helpers `send_response`,
 `send_response_framed`, and `send_response_framed_with_codec` still bypass the
 hook.
 
-The other hooks now fire too, so look for code of yours that stood in for them:
+The other hooks now fire too, so remove any code that previously stood in for
+them:
 
 - **`on_connection_setup`** runs once, before the first frame is read, with a
   handle for pushing frames to that connection.
@@ -526,10 +527,10 @@ Server connections now have push queues, and register themselves with the
 application's `SessionRegistry`.
 
 - **Identifiers come from the registry.** They start at 1 and are never reused.
-  Address a connection by the one it publishes, not one you chose.
+  Address a connection by the one it publishes, by the identifier it publishes.
 - **`insert` refuses to replace a live entry**, and returns `false`. Call
-  `remove` first if you mean to replace one, or keep your own entries in a
-  separate registry.
+  `remove` first to replace an entry, or keep separate entries in a separate
+  registry.
 - **`try_push` obeys the rate limit.** It used to bypass it, and now returns
   `PushError::RateLimited` when there is room but no permit.
 - **The awaited pushes reserve capacity first**, and then wait for a permit. The
@@ -595,10 +596,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   frame has the `error_type` of `framing`, so an alert on `io` must match that
   too.
 
-### Dependencies you may need to declare
+### Dependencies to declare
 
-Wireframe no longer brings these along at run time. Declare them yourself if
-you were relying on feature unification to provide them:
+Wireframe no longer brings these along at run time. Declare them directly when
+feature unification previously provided them indirectly:
 
 - **`metrics-exporter-prometheus`** is now only a development dependency.
 - **`tracing-subscriber`** was never a part of Wireframe's API, and is now only
@@ -617,7 +618,7 @@ See [Observability](users-guide.md#observability) for how to install them.
 ### Smaller changes
 
 - Dead-letter queue warnings no longer include frame contents, which matters if
-  you scrape those logs.
+  logs are scraped.
 - `SendError`'s message now begins `serialization error:`, not
   `serialisation error:`. The prefixes are a stable contract from this release.
 - Dropping a `run_with_shutdown` future now cancels the accept loops and
@@ -628,8 +629,8 @@ See [Observability](users-guide.md#observability) for how to install them.
 
 `WireframeApp::handle_connection` and `WireframeApp::handle_connection_result`
 are deprecated, which fails builds using `-D warnings`. They rebuild the
-middleware chain for every connection. If you accept streams yourself, prepare
-the application once and reuse the result:
+middleware chain for every connection. Applications that accept streams
+directly should prepare the application once and reuse the result:
 
 <!-- tested-example: migration-prepared-app -->
 ```rust
@@ -680,7 +681,7 @@ async fn drive() -> Result<(), Box<dyn std::error::Error>> {
 
 `WireframeApp::with_push_dlq` is deprecated too. Its sink received serialized
 payloads, and nothing is sent to it now, which a warning says when it is
-configured. Put a `dlq` sender on the template you give to `with_push_queues`,
+configured. Put a `dlq` sender on the template passed to `with_push_queues`,
 and dropped frames arrive as codec frames.
 
 ## 5. Adopt what is new
@@ -702,14 +703,14 @@ These features are opt-in:
   cloneable `ServerShutdown` with `stop()` and `drained()`. See
   [Running servers](users-guide.md#running-servers).
 - **`wireframe_testing::spawn_wireframe_server`** starts a real test server
-  under your protocol configuration. See
+  under the protocol configuration. See
   [the lifecycle harness](#start-a-test-server-with-the-lifecycle-harness).
 - **`benchmark_alloc_support`** in `wireframe_testing` measures allocations. See
   [Counting allocations](users-guide.md#counting-allocations).
 - **`drive_with_frame_with_capacity_mut` and
   `drive_with_frames_with_capacity_mut`** are now exported from the
   `wireframe_testing` crate root. See
-  [Testing your protocol](users-guide.md#testing-your-protocol).
+  [Testing a protocol](users-guide.md#testing-your-protocol).
 - **More `const fn`s** across configuration. See
   [Compile-time configuration](users-guide.md#compile-time-configuration).
 
@@ -752,10 +753,10 @@ for error handling, replies and back-pressure.
 
 ### Start a test server with the lifecycle harness
 
-If you need a real loopback server under your own protocol configuration, pass
-a configured, unbound `WireframeServer` to `spawn_wireframe_server`. It waits
+For a real loopback server under a custom protocol configuration, pass a
+configured, unbound `WireframeServer` to `spawn_wireframe_server`. It waits
 until the server is ready and returns a handle with the bound address. Keep
-using `spawn_wireframe_pair` when you also want its default test client.
+using `spawn_wireframe_pair` when the default test client is also needed.
 
 <!-- tested-example: migration-server-lifecycle-harness -->
 ```rust,no_run
@@ -781,10 +782,11 @@ drain, and use `shutdown_outcome()` to inspect the recorded result.
 
 ### Copied-byte counters
 
-`wireframe::benchmark_counters` is new since v0.3.0, so this concerns you only
-if you followed development builds. `CopiedBytes` gained a `deserialized`
-field, for the copy made when an inbound frame becomes an envelope, and
-`record_deserialized` records it. A literal that names every field must add it:
+`wireframe::benchmark_counters` is new since v0.3.0, so this concerns only
+applications that used development builds. `CopiedBytes` gained a
+`deserialized` field, for the copy made when an inbound frame becomes an
+envelope, and `record_deserialized` records it. A literal that names every
+field must add it:
 
 Before:
 
@@ -845,7 +847,7 @@ tracks the staged plan.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
 - [ ] Update dashboards, alerts, and log scraping.
-- [ ] Declare exporter and subscriber dependencies you used indirectly.
+- [ ] Declare exporter and subscriber dependencies used indirectly.
 - [ ] Move off the deprecated methods.
 
 ## Common errors and fixes
@@ -870,8 +872,8 @@ tracks the staged plan.
 - **Error:** `client pool waiter limit exceeded (64)`
   - **Fix:** raise [`max_waiters`](#client-pool-behaviour), or shed load.
 
-## If you get stuck
+## Troubleshooting
 
 If a change is not covered here, or a step does not work as described, please
 [open an issue](https://github.com/leynos/wireframe/issues) with the v0.3.0
-code you are moving from. A gap in this guide is a bug in this guide.
+code being upgraded from. A gap in this guide is a bug in this guide.
