@@ -21,7 +21,7 @@ All notable changes to this project will be documented in this file.
   streaming identities from the same call. Directly constructed state remains
   uncapped unless `with_max_concurrent_assemblies` is called. See
   [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md) and the
-  [migration guide](docs/v0-3-0-to-v0-4-0-migration-guide.md#message-assembly-concurrency-and-entry-charges).
+  [migration guide](docs/v0-4-0-migration-guide.md#message-assembly-caps-and-charges-partials).
   ([#830](https://github.com/leynos/wireframe/issues/830))
 
 - Deliver streaming request bodies to route handlers. A route registered with

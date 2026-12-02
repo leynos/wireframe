@@ -1592,8 +1592,8 @@ let state = MessageAssemblyState::new(
 let _ = state;
 ```
 
-An assembly expires once the time elapsed since its first frame is at least
-the configured timeout; `purge_expired` reads the current clock and
+An assembly expires once the time elapsed since its first frame is at least the
+configured timeout; `purge_expired` reads the current clock and
 `purge_expired_at` takes an explicit reading. Expired entries release their
 payload and per-entry charge, and their keys may be reused immediately. Both
 methods return `PurgedAssemblies`, which reports evicted buffered keys and

@@ -167,13 +167,13 @@ as deserialization failures.
 Exhaustive matches on these enums will stop compiling. Table 3 lists what to
 handle.
 
-| Enum                   | New variants                                                              | Add a wildcard arm?          |
-| ---------------------- | ------------------------------------------------------------------------- | ---------------------------- |
-| `ClientError`          | `PoolSaturated { limit }`, `PoolClosed`, `SchedulerFailed`                | Yes, now `#[non_exhaustive]` |
-| `MessageAssemblyError` | `DeclaredTotalTooSmall`, `DeclaredTotalExceeded`, `DeclaredTotalMismatch` | Application-defined          |
-| `ReassemblyError`      | `TooManyConcurrentPartials`, `AggregateBufferCapExceeded`                 | Application-defined          |
-| `PushError`            | `RateLimited`, `FrameTooLarge { size, max }`                              | Already required             |
-| `ServerError`          | `FactoryBuild`, `Prepare`, `AbnormalTermination`                          | Already required             |
+| Enum                   | New variants                                                                                             | Add a wildcard arm?          |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `ClientError`          | `PoolSaturated { limit }`, `PoolClosed`, `SchedulerFailed`                                               | Yes, now `#[non_exhaustive]` |
+| `MessageAssemblyError` | `TooManyConcurrentAssemblies`, `DeclaredTotalTooSmall`, `DeclaredTotalExceeded`, `DeclaredTotalMismatch` | Application-defined          |
+| `ReassemblyError`      | `TooManyConcurrentPartials`, `AggregateBufferCapExceeded`                                                | Application-defined          |
+| `PushError`            | `RateLimited`, `FrameTooLarge { size, max }`                                                             | Already required             |
+| `ServerError`          | `FactoryBuild`, `Prepare`, `AbnormalTermination`                                                         | Already required             |
 
 _Table 3: Error variants added since v0.3.0._
 
@@ -201,13 +201,23 @@ use wireframe::message_assembler::MessageAssemblyError;
 
 fn is_retryable(error: MessageAssemblyError) -> bool {
     match error {
-        MessageAssemblyError::DeclaredTotalTooSmall { .. }
+        MessageAssemblyError::TooManyConcurrentAssemblies { .. }
+        | MessageAssemblyError::DeclaredTotalTooSmall { .. }
         | MessageAssemblyError::DeclaredTotalExceeded { .. }
         | MessageAssemblyError::DeclaredTotalMismatch { .. } => false,
         _ => true,
     }
 }
 ```
+
+### Purge results now report streaming evictions
+
+`purge_expired` and `purge_expired_at` return `PurgedAssemblies` instead of
+`Vec<MessageKey>`. Call `.buffered()` for the keys the previous signature
+returned, or `.streaming()` for the streaming identities the same call evicted.
+A streaming partial is only removed by a purge that returns its identity, so a
+waiting body consumer is never left unaware. See
+[ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 ### The default protocol error changed
 
@@ -457,6 +467,60 @@ the streaming slot, the connection assembles the message as a buffered one. A
 cap violation in that case can reject it before its handler starts. Streaming
 continuations already counted metadata. The change to live streaming admission
 concerns the first-frame check and overflow handling.
+
+### Message assembly caps and charges partials
+
+`MessageAssemblyState` now caps how many assemblies may be in flight and
+charges each buffered partial a fixed `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES`
+(64 bytes) against the aggregate budgets. An empty buffered assembly therefore
+still consumes budget, and a frame that exactly filled a budget in an earlier
+release may now exceed it. `total_buffered_bytes` still reports exact payload
+bytes; `total_charged_bytes` reports the budget figure, and admission and
+memory-pressure decisions use it. Aggregate-budget errors report charged
+`attempted` values.
+
+Streaming partials are excluded from the entry charge, but their body chunks
+remain subject to the aggregate byte budgets through the connection queue, and
+single-frame messages bypass the assembly budget check. The cap counts buffered
+and streaming partials together, and the server path defaults to 64 concurrent
+assemblies per connection. Raise or lower it on the builder;
+`NonZeroUsize::MAX` is effectively unbounded:
+
+<!-- tested-example: migration-max-concurrent-assemblies -->
+```rust
+use std::num::NonZeroUsize;
+
+use wireframe::{app::WireframeApp, serializer::BincodeSerializer};
+
+let cap = NonZeroUsize::new(16).expect("non-zero");
+let _app = WireframeApp::<BincodeSerializer>::new()
+    .expect("builder")
+    .max_concurrent_assemblies(cap);
+```
+
+A directly constructed `MessageAssemblyState::new` or `with_budgets` remains
+uncapped, preserving its previous behaviour, unless
+`with_max_concurrent_assemblies` is called:
+
+<!-- tested-example: migration-state-max-concurrent-assemblies -->
+```rust
+use std::{num::NonZeroUsize, time::Duration};
+
+use wireframe::message_assembler::MessageAssemblyState;
+
+let state = MessageAssemblyState::new(
+    NonZeroUsize::new(1024).expect("message size must be non-zero"),
+    Duration::from_secs(30),
+)
+.with_max_concurrent_assemblies(Some(NonZeroUsize::new(16).expect("cap must be non-zero")));
+let _ = state;
+```
+
+A first frame beyond the cap fails with
+`MessageAssemblyError::TooManyConcurrentAssemblies`, which carries the key, the
+attempted count, and the limit, and is reported through the inbound
+deserialization-failure policy. See
+[ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 ### Fragments count towards budgets
 
