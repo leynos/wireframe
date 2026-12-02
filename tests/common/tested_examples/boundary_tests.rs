@@ -251,7 +251,7 @@ proptest! {
     /// A blank line, block start or Setext underline closes an open paragraph.
     #[test]
     fn paragraph_state_follows_block_boundaries(prose in "[A-Za-z][A-Za-z ]{0,20}") {
-        let heading = format!("# {}", prose);
+        let heading = format!("# {prose}");
         prop_assert!(!next_paragraph_state(SourceLine::new(""), true, &[]));
         prop_assert!(!next_paragraph_state(SourceLine::new(&heading), true, &[]));
         prop_assert!(!next_paragraph_state(SourceLine::new("```"), true, &[]));
@@ -266,10 +266,10 @@ proptest! {
         bullet in prop_oneof![Just('-'), Just('+'), Just('*')],
         text in "[A-Za-z]{1,10}",
     ) {
-        let bullet_item = format!("{}{} {}", space, bullet, text);
-        let one_item = format!("{}1. {}", space, text);
-        let two_item = format!("{}2. {}", space, text);
-        let empty_item = format!("{}{} ", space, bullet);
+        let bullet_item = format!("{space}{bullet} {text}");
+        let one_item = format!("{space}1. {text}");
+        let two_item = format!("{space}2. {text}");
+        let empty_item = format!("{space}{bullet} ");
         prop_assert!(interrupts_paragraph(SourceLine::new(&bullet_item)));
         prop_assert!(interrupts_paragraph(SourceLine::new(&one_item)));
         prop_assert!(!interrupts_paragraph(SourceLine::new(&two_item)));
