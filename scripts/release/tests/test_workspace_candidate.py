@@ -5,7 +5,10 @@ import gzip
 import hashlib
 import io
 import json
+import pathlib
+import string
 import tarfile
+import tempfile
 import typing as typ
 
 import pytest
@@ -38,10 +41,12 @@ from workspace_candidate_support import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    import pathlib
 
 TAGGED = Expectation(COMMIT, f"v{VERSION}")
 REHEARSAL = Expectation(COMMIT, "")
+HEX_DIGITS = frozenset(string.hexdigits)
+VERSION_STRINGS = st.from_regex(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", fullmatch=True)
+DIGESTS = st.text(alphabet=string.hexdigits, min_size=64, max_size=64)
 
 
 def test_the_record_names_every_crate_in_publish_order(tmp_path: pathlib.Path) -> None:
@@ -169,6 +174,61 @@ def test_a_record_with_mixed_versions_is_refused(tmp_path: pathlib.Path) -> None
 
     with pytest.raises(CandidateError, match="names different crate versions"):
         check_candidate(read_candidate(path), packages, TAGGED)
+
+
+@given(versions=st.lists(VERSION_STRINGS, min_size=2, max_size=8, unique=True))
+def test_generated_mixed_version_records_are_refused(versions: list[str]) -> None:
+    """Vary the crate count and versions, with the conflict after a matching pair."""
+    record = {
+        "commit": COMMIT,
+        "tag": "",
+        "crates": [
+            {"name": f"crate-{index}", "version": version, "sha256": "0" * 64}
+            for index, version in enumerate([versions[0], *versions])
+        ],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory) / "candidate.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with pytest.raises(CandidateError, match="names different crate versions"):
+            read_candidate(path)
+
+
+@given(
+    digest=st.one_of(
+        st.text(max_size=96),
+        st.text(alphabet=string.hexdigits + "GZ", min_size=63, max_size=65),
+    ).filter(lambda value: len(value) != 64 or bool(set(value) - HEX_DIGITS)),
+)
+def test_generated_invalid_digests_are_refused(digest: str) -> None:
+    """A digest outside the 64-character hexadecimal format is invalid."""
+    malformed = Candidate(COMMIT, "", (CrateArchive(CRATES[0], VERSION, digest),))
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory) / "candidate.json"
+        write_candidate(malformed, path)
+        with pytest.raises(CandidateError, match="not a candidate record"):
+            read_candidate(path)
+
+
+@given(
+    version=VERSION_STRINGS,
+    digests=st.lists(DIGESTS, min_size=1, max_size=8),
+    commit=st.binary(min_size=20, max_size=20).map(bytes.hex),
+    tagged=st.booleans(),
+)
+def test_generated_candidates_round_trip(
+    version: str, digests: list[str], commit: str, tagged: bool
+) -> None:
+    """Valid same-version records preserve their crate order, identities and digests."""
+    crates = tuple(
+        CrateArchive(f"crate-{index}", version, digest)
+        for index, digest in enumerate(digests)
+    )
+    candidate = Candidate(commit, f"v{version}" if tagged else "", crates)
+    with tempfile.TemporaryDirectory() as directory:
+        path = pathlib.Path(directory) / "candidate.json"
+        write_candidate(candidate, path)
+        assert read_candidate(path) == candidate
 
 
 @pytest.mark.parametrize(

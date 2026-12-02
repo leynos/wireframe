@@ -12,13 +12,12 @@ import crates_io_registry_http
 import pytest
 from crates_io_registry_http import RegistryUrlError
 from crates_io_transport_cli import (
-    DOWNLOAD_ATTEMPTS,
     EXIT_OK,
     EXIT_USAGE,
-    REQUEST_TIMEOUT_SECONDS,
     TransportTiming,
     main,
 )
+from crates_io_transport_http import DOWNLOAD_ATTEMPTS, REQUEST_TIMEOUT_SECONDS
 from crates_io_transport_support import (
     CRATE_NAME,
     VERSION,

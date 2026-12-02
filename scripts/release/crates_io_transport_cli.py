@@ -17,7 +17,6 @@ import time
 import crates_io_registry_http
 import crates_io_transport_http
 import crates_io_transport_records
-import release_crates_io_adapter
 from crates_io_transport_http import Opener, Sleeper
 
 EXIT_OK = 0
@@ -26,11 +25,6 @@ EXIT_USAGE = 64
 #: A local write failed while saving a registry observation or report.
 #: The value is ``EX_IOERR`` from ``sysexits.h``.
 EXIT_RECORD_ERROR = 74
-
-REQUEST_TIMEOUT_SECONDS = 30.0
-DOWNLOAD_ATTEMPTS = 12
-DOWNLOAD_DELAY_SECONDS = 10.0
-
 
 type MonotonicClock = cabc.Callable[[], int]
 
@@ -127,25 +121,15 @@ def download(request_data: DownloadRequest) -> int:
     the offline verifier to reject. A deterministic transport failure, such as
     a rejected redirect target, ends the budget after its first attempt.
     """
-    request = crates_io_registry_http.build_request(
-        release_crates_io_adapter.download_url(
-            request_data.crate, request_data.version
-        ),
-        headers=release_crates_io_adapter.required_headers(),
-    )
     result = crates_io_transport_http.DownloadPollResult(
         response=None, attempts=0, status_class="unknown", last_error=None
     )
     started_ns = request_data.monotonic_clock_ns()
     try:
-        result = crates_io_transport_http.poll_archive(
+        result = crates_io_transport_http.poll_published_archive(
             request_data.opener,
-            request,
-            crates_io_transport_http.DownloadPollPolicy(
-                attempts=DOWNLOAD_ATTEMPTS,
-                delay_seconds=DOWNLOAD_DELAY_SECONDS,
-                timeout_seconds=REQUEST_TIMEOUT_SECONDS,
-            ),
+            request_data.crate,
+            request_data.version,
             request_data.sleeper,
         )
         if result.last_error is not None and result.response is None:

@@ -14,228 +14,31 @@ Behavioural coverage lives in
 
 import argparse
 import collections.abc as cabc
-import dataclasses
-import http.client
+import functools
 import pathlib
 import sys
-import tempfile
 import time
 
 import crates_io_registry_http
-import crates_io_transport_cli
-import crates_io_transport_http
 import rehearsal_report
-import release_crates_io_adapter
-import release_reconcile_crates
-import release_registry_response
 import verify_crates_io_bytes
 import workspace_candidate
-from release_reconcile_crates import RegistryState
-from workspace_candidate import Candidate, CandidateError, CrateArchive, Expectation
+from release_workspace_policy import (
+    SurveyError,
+    plan_publication,
+    plan_rehearsal,
+    verify_published,
+)
+from release_workspace_registry import CrateState, Registry, observe_download, survey
+from workspace_candidate import Candidate, CandidateError, Expectation
 
 EXIT_OK = 0
 EXIT_REFUSED = 1
 
-PUBLISH = "publish"
-SKIP = "skip"
-
-
-class SurveyError(RuntimeError):
-    """Report a registry state that does not permit the release."""
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class Registry:
-    """Carry the network, delay, and clock boundaries the commands use.
-
-    ``monotonic_clock_ns`` times each download against its budget, so a test
-    can drive verification without reading the real clock.
-    """
-
-    opener: cabc.Callable[..., crates_io_registry_http.HttpResponse]
-    sleeper: cabc.Callable[[float], None]
-    monotonic_clock_ns: cabc.Callable[[], int]
-
 
 def _live_registry() -> Registry:
-    """Return the allowlisted opener, a real delay, and the monotonic clock."""
-    return Registry(
-        crates_io_registry_http.default_opener, time.sleep, time.monotonic_ns
-    )
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class CrateState:
-    """Carry what crates.io holds for one crate, and why when it is unknown.
-
-    ``reason`` is empty unless the registry could not be read; the command
-    boundary reports it, so observation itself writes nothing.
-    """
-
-    state: RegistryState
-    reason: str = ""
-
-
-def observe_state(crate: CrateArchive, registry: Registry) -> CrateState:
-    """Classify what crates.io holds for one crate.
-
-    An unreachable registry and an unreadable answer are both indeterminate,
-    never absent, so neither can be mistaken for permission to publish. The
-    returned reason says which it was.
-    """
-    try:
-        status, body = crates_io_transport_http.probe_response(
-            registry.opener, crate.name, crate.version
-        )
-    except (OSError, http.client.HTTPException) as error:
-        reason = f"the registry probe failed: {error}"
-        return CrateState(RegistryState.INDETERMINATE, reason)
-    try:
-        observation = release_registry_response.observe_registry_response(
-            status, body.decode("utf-8")
-        )
-    except (UnicodeError, release_registry_response.RegistryResponseError) as error:
-        reason = f"unreadable registry answer: {error}"
-        return CrateState(RegistryState.INDETERMINATE, reason)
-    return CrateState(
-        release_reconcile_crates.classify_registry_state(
-            observation, version=crate.version, intended_sha256=crate.sha256
-        )
-    )
-
-
-def plan_publication(states: cabc.Mapping[str, RegistryState]) -> str:
-    """Return whether a workspace still has a crate to publish.
-
-    Parameters
-    ----------
-    states
-        Registry state of every crate, by name.
-
-    Returns
-    -------
-    str
-        ``publish`` when any crate is absent, so an interrupted release
-        resumes, or ``skip`` when every crate is already published.
-
-    Raises
-    ------
-    SurveyError
-        If any crate conflicts, is yanked, or could not be observed.
-
-    Examples
-    --------
-    >>> plan_publication({"a": RegistryState.IDENTICAL, "b": RegistryState.ABSENT})
-    'publish'
-    >>> plan_publication({"a": RegistryState.IDENTICAL})
-    'skip'
-    """
-    refused = {
-        name: state.value
-        for name, state in states.items()
-        if release_reconcile_crates.plan_crates_action(state) == "fail"
-    }
-    if refused:
-        message = f"the registry does not permit this release: {refused}"
-        raise SurveyError(message)
-    return PUBLISH if RegistryState.ABSENT in states.values() else SKIP
-
-
-def plan_rehearsal(states: cabc.Mapping[str, RegistryState]) -> str:
-    """Return whether a release of this workspace can be rehearsed.
-
-    A pull request usually carries the last published version with newer
-    content, which is a conflict a release would refuse. There is no release to
-    rehearse then. A known conflict or yanked version returns ``skip``.
-
-    Raises
-    ------
-    SurveyError
-        If the state of any crate could not be determined.
-
-    Examples
-    --------
-    >>> plan_rehearsal({"a": RegistryState.CONFLICT, "b": RegistryState.CONFLICT})
-    'skip'
-    >>> plan_rehearsal({"a": RegistryState.ABSENT, "b": RegistryState.ABSENT})
-    'publish'
-    """
-    observed = set(states.values())
-    known_refusals = {RegistryState.CONFLICT, RegistryState.YANKED}
-    if known_refusals & observed and RegistryState.INDETERMINATE not in observed:
-        return SKIP
-    return plan_publication(states)
-
-
-def survey(candidate: Candidate, registry: Registry) -> dict[str, CrateState]:
-    """Observe what crates.io holds for every crate in the candidate.
-
-    Returns
-    -------
-    dict[str, CrateState]
-        Each crate's state, and the reason for any that could not be read.
-    """
-    return {crate.name: observe_state(crate, registry) for crate in candidate.crates}
-
-
-def verify_published(
-    candidate: Candidate, registry: Registry, scratch: pathlib.Path
-) -> cabc.Iterator[CrateArchive]:
-    """Download each crate into scratch and verify its recorded digest.
-
-    Yields
-    ------
-    CrateArchive
-        Each verified crate, in candidate order.
-
-    Raises
-    ------
-    verify_crates_io_bytes.VerificationError
-        If a download fails or records no status, or an archive is absent,
-        unavailable, or different.
-    """
-    for crate in candidate.crates:
-        observation = _observe_download(crate, registry, scratch)
-        verify_crates_io_bytes.verify_observation(
-            observation=observation,
-            crate=crate.name,
-            version=crate.version,
-            expected_sha256=crate.sha256,
-        )
-        yield crate
-
-def _observe_download(
-    crate: CrateArchive, registry: Registry, scratch: pathlib.Path
-) -> verify_crates_io_bytes.DownloadObservation:
-    """Download one archive into ``scratch`` and observe what arrived.
-
-    Raises
-    ------
-    verify_crates_io_bytes.VerificationError
-        If the download command fails, or leaves a status that is not a number.
-    """
-    archive = scratch / crate.filename
-    status_path = scratch / f"{crate.filename}.status"
-    result = crates_io_transport_cli.download(
-        crates_io_transport_cli.DownloadRequest(
-            crate=crate.name,
-            version=crate.version,
-            archive_path=archive,
-            status_path=status_path,
-            opener=registry.opener,
-            sleeper=registry.sleeper,
-            monotonic_clock_ns=registry.monotonic_clock_ns,
-        )
-    )
-    if result != crates_io_transport_cli.EXIT_OK:
-        message = f"{crate.filename}: the download failed with exit code {result}"
-        raise verify_crates_io_bytes.VerificationError(message)
-    try:
-        status = int(status_path.read_text(encoding="ascii"))
-    except ValueError as error:
-        message = f"{crate.filename}: the download recorded no HTTP status"
-        raise verify_crates_io_bytes.VerificationError(message) from error
-    return release_crates_io_adapter.observe_download_file(status, archive)
+    """Return the allowlisted HTTP opener and real retry delay."""
+    return Registry(crates_io_registry_http.default_opener, time.sleep)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -300,9 +103,9 @@ def _run(arguments: argparse.Namespace, registry: Registry) -> None:
     elif arguments.command == "survey":
         _run_survey(candidate, registry, arguments.github_output)
     else:
-        with tempfile.TemporaryDirectory() as scratch:
-            for crate in verify_published(candidate, registry, pathlib.Path(scratch)):
-                print(f"{crate.filename}: published bytes match {crate.sha256}")
+        download = functools.partial(observe_download, registry=registry)
+        for crate in verify_published(candidate, download):
+            print(f"{crate.filename}: published bytes match {crate.sha256}")
 
 
 def _report_registry_failures(observed: cabc.Mapping[str, CrateState]) -> None:

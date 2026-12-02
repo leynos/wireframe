@@ -2,9 +2,11 @@
 
 These modules record a release candidate, observe crates.io, and check what a
 release published. `workspace_candidate`, `release_workspace_cli`,
-`rehearsal_report`, and the shell scripts are Wireframe's own. The rest are
-imported from [`leynos/netsuke`](https://github.com/leynos/netsuke) at commit
-`56d1e0a224cec931eed9b55948b5f112113aba69`, and share its licence.
+`release_workspace_policy`, `release_workspace_registry`, `rehearsal_report`,
+and the shell scripts are Wireframe's own. The rest originate from
+[`leynos/netsuke`](https://github.com/leynos/netsuke) at commit
+`56d1e0a224cec931eed9b55948b5f112113aba69` and share its licence. The workspace
+CLI uses the shared archive polling and response classification directly.
 
 | Module                                                   | Role                                                        |
 | -------------------------------------------------------- | ----------------------------------------------------------- |
@@ -16,6 +18,8 @@ imported from [`leynos/netsuke`](https://github.com/leynos/netsuke) at commit
 | `release_digest`, `release_digest_files`                 | Hash files and compare digests                              |
 | `workspace_candidate`                                    | Record the packaged archives and bind them to a commit      |
 | `release_workspace_cli`                                  | Run the recorded, surveyed, and verified steps of a release |
+| `release_workspace_registry`                             | Read version and archive observations from crates.io        |
+| `release_workspace_policy`                               | Plan publication or rehearsal and check archive identity    |
 | `rehearsal_report`                                       | Check lading's archive outcomes for every candidate crate   |
 | `consumer-smoke.sh`, `github-release.sh`                 | Build a consumer from crates.io, and announce the release   |
 

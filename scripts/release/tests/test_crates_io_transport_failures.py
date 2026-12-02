@@ -9,13 +9,13 @@ import urllib.request
 import pytest
 from crates_io_registry_http import RegistryUrlError, _AllowlistedRequestHandler
 from crates_io_transport_cli import (
-    DOWNLOAD_ATTEMPTS,
     EXIT_OK,
     EXIT_RECORD_ERROR,
     EXIT_TRANSPORT_ERROR,
     TransportTiming,
     main,
 )
+from crates_io_transport_http import DOWNLOAD_ATTEMPTS
 from crates_io_transport_support import (
     FakeOpener,
     FakeResponse,

@@ -22,6 +22,9 @@ HTTP_SERVER_ERROR_MIN = 500
 HTTP_INFORMATIONAL_STATUS_MIN = 100
 HTTP_STATUS_LIMIT = 600
 PROBE_TIMEOUT_SECONDS = 30.0
+REQUEST_TIMEOUT_SECONDS = 30.0
+DOWNLOAD_ATTEMPTS = 12
+DOWNLOAD_DELAY_SECONDS = 10.0
 REGISTRY_API = "https://crates.io/api/v1"
 
 type Opener = cabc.Callable[..., crates_io_registry_http.HttpResponse]
@@ -259,3 +262,28 @@ def poll_archive(
         if attempt + 1 < policy.attempts:
             sleeper(policy.delay_seconds)
     return DownloadPollResult(last_response, attempts, status_class, last_error)
+
+
+
+def poll_published_archive(
+    opener: Opener, crate: str, version: str, sleeper: Sleeper
+) -> DownloadPollResult:
+    """Poll the public archive endpoint with the release retry budget.
+
+    A successful response provides the status and body. When no HTTP response
+    was received, the caller can report the last transport error.
+    """
+    request = crates_io_registry_http.build_request(
+        release_crates_io_adapter.download_url(crate, version),
+        headers=release_crates_io_adapter.required_headers(),
+    )
+    return poll_archive(
+        opener,
+        request,
+        DownloadPollPolicy(
+            attempts=DOWNLOAD_ATTEMPTS,
+            delay_seconds=DOWNLOAD_DELAY_SECONDS,
+            timeout_seconds=REQUEST_TIMEOUT_SECONDS,
+        ),
+        sleeper,
+    )

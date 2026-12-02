@@ -3,26 +3,27 @@
 import hashlib
 import itertools
 import json
-import time
 import typing as typ
 import urllib.error
 
-import crates_io_transport_cli
 import pytest
+from crates_io_transport_http import DOWNLOAD_ATTEMPTS
 from crates_io_transport_support import FakeOpener, FakeResponse, missing_response
 from release_reconcile_crates import RegistryState
-from release_workspace_cli import (
-    EXIT_OK,
-    EXIT_REFUSED,
-    Registry,
+from release_workspace_cli import EXIT_OK, EXIT_REFUSED, main
+from release_workspace_policy import (
     SurveyError,
-    main,
-    observe_state,
     plan_publication,
     plan_rehearsal,
     verify_published,
 )
-from workspace_candidate import read_candidate
+from release_workspace_registry import Registry, observe_state
+from verify_crates_io_bytes import (
+    ArchiveAbsentError,
+    DownloadAvailability,
+    DownloadObservation,
+)
+from workspace_candidate import CrateArchive, read_candidate
 from workspace_candidate_support import COMMIT, CRATES, VERSION, write_release
 
 if typ.TYPE_CHECKING:
@@ -34,19 +35,6 @@ REFUSED_STATES = (
     RegistryState.YANKED,
     RegistryState.INDETERMINATE,
 )
-
-
-class FakeClock:
-    """Advance one millisecond per reading, and count the readings."""
-
-    def __init__(self) -> None:
-        """Start before the first reading."""
-        self.readings = 0
-
-    def __call__(self) -> int:
-        """Return the next reading in nanoseconds."""
-        self.readings += 1
-        return self.readings * 1_000_000
 
 
 class Release(typ.NamedTuple):
@@ -72,19 +60,15 @@ class Release(typ.NamedTuple):
     def survey(self, *outcomes: FakeResponse | BaseException) -> tuple[int, str]:
         """Survey a scripted registry, returning the exit code and outputs."""
         output = self.root / "github-output"
-        registry = Registry(FakeOpener(*outcomes), lambda _delay: None, FakeClock())
+        registry = Registry(FakeOpener(*outcomes), lambda _delay: None)
         arguments = ["survey", "--candidate", str(self.candidate)]
         arguments += ["--github-output", str(output)]
         result = main(arguments, registry=registry)
         return result, output.read_text() if output.exists() else ""
 
-    def verify(
-        self, *outcomes: FakeResponse | BaseException, clock: FakeClock | None = None
-    ) -> int:
+    def verify(self, *outcomes: FakeResponse | BaseException) -> int:
         """Verify against a scripted registry, returning the exit code."""
-        registry = Registry(
-            FakeOpener(*outcomes), lambda _delay: None, clock or FakeClock()
-        )
+        registry = Registry(FakeOpener(*outcomes), lambda _delay: None)
         return main(["verify", "--candidate", str(self.candidate)], registry=registry)
 
 
@@ -207,40 +191,29 @@ def test_published_bytes_that_match_are_verified(release: Release) -> None:
 def test_verification_yields_each_archive_without_reporting_success(
     release: Release, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The caller owns the scratch directory and success reporting."""
+    """Verification consumes typed observations and leaves output to its caller."""
     release.record(TAG)
     candidate = read_candidate(release.candidate)
-    replies = [
-        FakeResponse(200, (release.packages / crate.filename).read_bytes())
-        for crate in candidate.crates
-    ]
-    registry = Registry(FakeOpener(*replies), lambda _delay: None, FakeClock())
-    scratch = release.root / "verify-scratch"
-    scratch.mkdir()
-    capsys.readouterr()
 
-    assert tuple(verify_published(candidate, registry, scratch)) == candidate.crates
+    def matched(crate: CrateArchive) -> DownloadObservation:
+        """Return the matching observation for the requested crate."""
+        return DownloadObservation(DownloadAvailability.PRESENT, crate.sha256)
+
+    assert tuple(verify_published(candidate, matched)) == candidate.crates
     assert capsys.readouterr().out == "", "the verifier must leave reporting to the caller"
 
 
-def test_verification_reads_only_the_injected_clock(
-    release: Release, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Download budgets are timed by the registry's clock, not the real one."""
+def test_verification_stops_when_an_archive_is_absent(release: Release) -> None:
+    """An absent archive must never be yielded as verified."""
     release.record(TAG)
-    archives = [
-        FakeResponse(200, (release.packages / crate.filename).read_bytes())
-        for crate in read_candidate(release.candidate).crates
-    ]
+    candidate = read_candidate(release.candidate)
 
-    def real_clock() -> int:
-        """Fail the test if verification reads the real clock."""
-        pytest.fail("verification read the real monotonic clock")
+    def absent_observation(_crate: CrateArchive) -> DownloadObservation:
+        """Report that the requested archive does not exist."""
+        return DownloadObservation(DownloadAvailability.ABSENT)
 
-    monkeypatch.setattr(time, "monotonic_ns", real_clock)
-    clock = FakeClock()
-    assert release.verify(*archives, clock=clock) == EXIT_OK
-    assert clock.readings > 0
+    with pytest.raises(ArchiveAbsentError, match=candidate.crates[0].name):
+        next(verify_published(candidate, absent_observation))
 
 
 @pytest.mark.parametrize(
@@ -248,6 +221,7 @@ def test_verification_reads_only_the_injected_clock(
     [
         pytest.param(FakeResponse(200, b"different"), id="different-bytes"),
         pytest.param(FakeResponse(422, b""), id="unusable-status"),
+        pytest.param(FakeResponse(200, b"<?xml absent"), id="absent-key"),
     ],
 )
 def test_published_bytes_that_differ_fail_verification(
@@ -276,56 +250,18 @@ def test_a_tag_for_another_version_records_nothing(release: Release) -> None:
     assert not release.candidate.exists()
 
 
-def _stub_download(
-    monkeypatch: pytest.MonkeyPatch, release: Release, *, status: str, result: int
+def test_verification_refuses_a_download_without_an_http_response(
+    release: Release, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Replace the download with one that leaves the recorded bytes behind."""
-
-    def download(request: crates_io_transport_cli.DownloadRequest) -> int:
-        """Write the candidate's own archive and ``status``, then return ``result``."""
-        retained = release.packages / request.archive_path.name
-        request.archive_path.write_bytes(retained.read_bytes())
-        request.status_path.write_text(status, encoding="ascii")
-        return result
-
-    monkeypatch.setattr(crates_io_transport_cli, "download", download)
-
-
-def test_a_failed_download_refuses_verification_by_its_result(
-    release: Release,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A failing download is refused even when it left matching bytes behind."""
+    """Exhausting the download budget reports the transport failure."""
     release.record(TAG)
-    _stub_download(
-        monkeypatch,
-        release,
-        status="200\n",
-        result=crates_io_transport_cli.EXIT_TRANSPORT_ERROR,
-    )
+    offline = [urllib.error.URLError("offline") for _ in range(DOWNLOAD_ATTEMPTS)]
 
-    assert release.verify() == EXIT_REFUSED, "a failed download must not verify"
-    assert "the download failed with exit code" in capsys.readouterr().err, (
-        "name the failed download, not a digest mismatch"
-    )
-
-
-def test_a_download_without_a_numeric_status_is_refused(
-    release: Release,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A status file that is not a number is a refusal, not a traceback."""
-    release.record(TAG)
-    _stub_download(
-        monkeypatch, release, status="garbage\n", result=crates_io_transport_cli.EXIT_OK
-    )
-
-    assert release.verify() == EXIT_REFUSED, "an unreadable status must not verify"
-    assert "recorded no HTTP status" in capsys.readouterr().err, (
-        "name the unreadable status"
-    )
+    assert release.verify(*offline) == EXIT_REFUSED
+    captured = capsys.readouterr()
+    assert "download returned no HTTP response" in captured.err
+    assert "offline" in captured.err
+    assert captured.out == ""
 
 
 @pytest.mark.parametrize(
@@ -345,7 +281,7 @@ def test_observation_returns_its_reason_instead_of_printing_it(
     release.record(TAG)
     crate = read_candidate(release.candidate).crates[0]
     _ = capsys.readouterr()
-    registry = Registry(FakeOpener(outcome), lambda _delay: None, FakeClock())
+    registry = Registry(FakeOpener(outcome), lambda _delay: None)
 
     observed = observe_state(crate, registry)
 
