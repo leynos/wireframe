@@ -171,6 +171,55 @@ fn standalone_indentation_does_not_open_a_fence_that_swallows_prose(#[case] padd
 
 proptest! {
     #[test]
+    fn matching_raw_runs_hide_links_after_applying_opener_escape_parity(
+        opening_width in 1usize..9,
+        closing_width in 1usize..9,
+        opener_backslashes in 0usize..8,
+        closer_backslashes in 0usize..8,
+    ) {
+        let contents = format!(
+            "Text {before}{open}[literal](ignored.md){inside}{close} and [real](missing.md).\n",
+            before = "\\".repeat(opener_backslashes),
+            open = "`".repeat(opening_width),
+            inside = "\\".repeat(closer_backslashes),
+            close = "`".repeat(closing_width),
+        );
+        let broken = broken_links(Utf8Path::new("README.md"), MarkdownDocument(&contents), |_| {
+            Ok(None)
+        });
+
+        // Only an odd number of backslashes removes a character from the
+        // opening delimiter. Before a closing delimiter they are literal.
+        let escaped = opener_backslashes & 1;
+        if opening_width == closing_width + escaped {
+            prop_assert_eq!(broken, ["README.md: missing.md (no file)"]);
+        } else {
+            prop_assert_eq!(broken, ["README.md: ignored.md (no file)", "README.md: missing.md (no file)"]);
+        }
+    }
+
+    #[test]
+    fn list_fences_accept_the_same_padding_in_tabs_and_spaces(
+        before_tab in 0usize..4,
+        after_tab in 0usize..4,
+    ) {
+        // A tab after zero to three spaces reaches column four, the content
+        // column after the ordered marker. Additional spaces are relative.
+        let tab_padding = format!("{}\t{}", " ".repeat(before_tab), " ".repeat(after_tab));
+        let space_padding = " ".repeat(4 + after_tab);
+        for padding in [tab_padding, space_padding] {
+            let contents = format!(concat!(
+                "10. An item\n\n{padding}```text\n    [hidden](ignored.md)\n",
+                "{padding}```\n    [real](missing.md)\n",
+            ), padding = padding);
+            let broken = broken_links(Utf8Path::new("README.md"), MarkdownDocument(&contents), |_| {
+                Ok(None)
+            });
+            prop_assert_eq!(broken, ["README.md: missing.md (no file)"]);
+        }
+    }
+
+    #[test]
     fn relative_paths_are_in_bounds_at_every_prefix(
         directories in prop::collection::vec("[a-z]{1,6}", 0..6),
         segments in prop::collection::vec(prop_oneof![
