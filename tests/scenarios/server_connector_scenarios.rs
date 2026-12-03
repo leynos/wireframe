@@ -1,4 +1,11 @@
-//! Scenario tests for caller-supplied connector behaviour.
+//! Scenario bindings for the caller-supplied connector feature.
+//!
+//! Each `#[scenario]` function joins one Gherkin scenario in
+//! `tests/features/server_connector.feature` to the steps in
+//! `tests/steps/server_connector_steps.rs`, which drive the
+//! `ServerConnectorWorld` fixture. This module is the behavioural layer over
+//! the public `spawn_wireframe_server_and_connect` helper; the integration and
+//! unit tests cover the same contract without Gherkin.
 
 use rstest_bdd_macros::scenario;
 use wireframe_testing::TestError;

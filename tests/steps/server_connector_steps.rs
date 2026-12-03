@@ -1,4 +1,11 @@
-//! Step definitions for caller-supplied connector behavioural tests.
+//! Step definitions for the caller-supplied connector feature.
+//!
+//! Each step maps one Given, When or Then line in
+//! `tests/features/server_connector.feature` onto the `ServerConnectorWorld`
+//! fixture, which owns the server, the connector and its observations. The
+//! `#[scenario]` bindings in `tests/scenarios/server_connector_scenarios.rs`
+//! register these steps; they are fallible so a failed step reports the harness
+//! error rather than panicking inside the scenario runner.
 
 use rstest_bdd_macros::{given, then, when};
 

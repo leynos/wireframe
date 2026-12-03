@@ -1983,16 +1983,29 @@ upstream in `bytes_to_u64`, which is why the helper validates the range before
 copying and reports an error when the prefix width falls outside the supported
 set.
 
-### `ServerShutdownHandle`
+### The pair's ready-handle boundary
 
-`ServerShutdownHandle` in `wireframe_testing::client_pair` is a type alias for
-the tuple `(oneshot::Sender<()>, JoinHandle<Result<(), ServerError>>)` that
-`PendingServer` stores between server start-up and explicit shutdown. Naming
-the alias keeps `PendingServer`'s field types readable and makes
-`PendingServer::take` return a self-documenting `Option<ServerShutdownHandle>`
-instead of an opaque inline tuple. Tests that call `WireframePair::shutdown()`
-do not interact with this type directly; it is an internal implementation
-detail of the pair harness.
+`wireframe_testing::client_pair` keeps only the default-client façade over the
+shared server lifecycle. `spawn_wireframe_pair` binds a reserved listener,
+starts the server through `server_harness`, waits for readiness with the pair's
+unbounded historical waits, and then hands the running handle to the private
+`connect_ready` operation with the default client's `builder.connect` as the
+connector. A connect failure stops the server, awaits its drain and projects
+the failure with `ConnectFailure::into_primary`, so the pair returns the
+client's own error even when the drain also fails. The pair owns no abortable
+server task: dropping it drops the running handle, whose `ServerShutdown`
+control requests shutdown synchronously, and the listener is released once the
+accept loops exit.
+
+The private `start_pair_with` seam exists so tests can inject the connection
+step and a drain bound; production always passes the default client's
+`connect`. Its tests stage a parked request and either hold the drain open or
+force a zero drain bound, which proves the pair awaits the drain and keeps the
+primary error. `wireframe_testing/src/server_harness/` owns the generic
+`spawn_wireframe_server_and_connect` entry point that shares `connect_ready`;
+see
+[the companion crate guide](wireframe-testing-crate.md#ready-server-composition)
+for its public contract.
 
 ## Vocabulary normalization outcome (2026-02-20)
 
