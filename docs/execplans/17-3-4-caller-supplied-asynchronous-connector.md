@@ -349,7 +349,24 @@ obligation. Waiting for compiler admission consumes no retry.
       The completed `make test` attempt reported 116 `test result: ok` suites
       and no failures; an earlier attempt stopped by the harness budget was
       superseded on the warm build.
-- [ ] M1. Deliver the connector and compatible pair composition.
+- [x] (2026-12-03) M1. Ready-server composition and failure cleanup:
+      `spawn_wireframe_server_and_connect` and the shared `connect_ready`
+      operation are implemented; `start_pair` delegates the ready-handle
+      portion and keeps its startup guard, unbounded waits and error mapping.
+      Focused evidence: `cargo test --test server_connector` (four cases),
+      `cargo test -p wireframe_testing --lib server_harness::connector`
+      (seven projection and real dual-failure cases), `cargo test --test
+      client_pair_harness --test server_harness_lifecycle` (seven plus seven),
+      `cargo test --test server_harness_in_flight` (six), and the pair
+      cancellation case. Focused Clippy on the companion and root test
+      targets is clean. Negative controls: a drop-only cleanup fails with
+      "the helper returned before the response was parked", and swapped causes
+      fail both ordering cases and the real dual-failure case.
+      M1 gates on the working tree were green: `make check-fmt`, `make lint`
+      (rustdoc, Clippy, Whitaker, interrogate, yamllint and actionlint),
+      `make typecheck`, `make test` (117 `test result: ok` suites, no
+      `FAILED`), `make test-doc` (116 passed, 0 failed), `make markdownlint`
+      and `make nixie`; logs live under `/tmp/m1-<gate>-...out`.
 - [ ] M2. Validate protocol-generic use and compile-time contracts.
 - [ ] M3. Publish usage and architecture guidance and mark 17.3.4 done.
 
@@ -360,6 +377,12 @@ workspace test and doctest gates. Its existing dedicated UI target tests
 exports under Loom; the connector needs a normal-build target. The pair retains
 a guarded startup task for panic translation even though the running handle
 itself owns a shutdown control.
+
+The first `assert_dual_failure` shape tripped CodeScene's Bumpy Road rule at
+two conditional constructs. Splitting it into single-condition helpers restored
+a 10.00 file health score without a suppression. The workspace's deny-level
+`shadow_reuse` lint also required distinct bindings for cloned `Arc`s, the
+running handle returned by `connect_ready`, and the connector closure's address.
 
 ## Decision log
 
@@ -374,6 +397,15 @@ itself owns a shutdown control.
 - D3 (planning review). Distinguish cancellation, graceful completion and
   timeout using public network effects. Solver models would require trusted
   assumptions about the network and runtime effects under test.
+- D4 (implementation). The shared ready-handle operation returns an
+  unprojected `ConnectFailure { primary, shutdown }`. The generic helper maps a
+  clean drain to `primary` and a dual failure to
+  `TestError::Msg("connector failed: <P>; server shutdown also failed: <Q>")`;
+  the default-client pair maps to `primary` only. This implements D1 without a
+  new error variant.
+- D5 (implementation, reuse). The parked two-frame response moved from
+  `tests/server_harness_in_flight.rs` to `tests/common/parked_response.rs`, so
+  `tests/server_connector.rs` reuses it rather than copying it.
 
 ## Outcomes and retrospective
 
