@@ -589,31 +589,29 @@ construction.
 
 ### Lifecycle
 
-The harness reserves the TCP listener through `unused_listener()` before
-spawning the server, eliminating address-race flakiness. The server is bound
-through `WireframeServer::bind_existing_listener` and runs with a one-shot
-shutdown channel. If the client connection fails after the server has started,
-the server task is torn down before the error is returned. A `Drop`
-implementation sends the shutdown signal and joins the server task with a
-bounded timeout, aborting it only if it has not finished by then, as a safety
-net if explicit shutdown is skipped.
+The pair delegates the server lifecycle to `server_harness`. It reserves the
+TCP listener through `unused_listener()` before spawning the server,
+eliminating address-race flakiness, waits for readiness, and then runs the
+default client's connection through the same ready-handle operation the
+caller-supplied connector uses. If the client connection fails after the server
+has started, the pair stops the server and awaits its drain before returning
+the client's own error; a cleanup failure cannot replace that error.
+`WireframePair` owns no abortable server task: dropping it drops the running
+handle, whose `ServerShutdown` control requests shutdown synchronously and
+releases the listener once the accept loops exit.
 
 `shutdown()` returns `TestResult` rather than panicking or discarding server
-failures because a swallowed `JoinError` or `ServerError` would let a broken
-server pass a test silently. Converting both into `TestError` lets callers
-propagate the failure with `?` and attributes it to the assertion that
-exercised it, rather than to an unrelated later failure or a hang.
+failures because a swallowed `ServerError` would let a broken server pass a
+test silently. Converting it into `TestError` lets callers propagate the
+failure with `?` and attributes it to the assertion that exercised it, rather
+than to an unrelated later failure or a hang.
 
-The join-versus-abort decision balances two risks: joining an unbounded task
-could hang the test if the server never notices the shutdown signal, whereas
-aborting unconditionally would discard a result the test might otherwise
-observe. `shutdown()` therefore sends the shutdown signal first, giving the
-server's accept or serve loop a reason to end, and then joins the task without
-a timeout, so its `TestResult` is always observed on the explicit path. `Drop`
-is a safety net for scenarios that skip or are interrupted before calling
-`shutdown()`: it also signals shutdown, but bounds the join with a short
-timeout and aborts only if the task has not finished by then, because `Drop`
-cannot await indefinitely.
+The explicit shutdown path closes the client first, then requests the
+non-blocking stop and awaits the handle's unbounded drain, so the server's
+`TestResult` is always observed. Dropping the pair is the interruption path: it
+requests shutdown without waiting, because `Drop` cannot await, and the
+listener is released once the accept loops exit even if a request is still in
+flight.
 
 ### Usage
 
@@ -660,6 +658,10 @@ downstream crate that speaks its own protocol can use it.
   caller reserved, so the test knows the address before the server starts.
 - `spawn_wireframe_server_with_options(server, listener, options)` — the shared
   form, taking an optional listener and a `ServerHarnessOptions` policy.
+- `spawn_wireframe_server_and_connect(server, connector)` — starts the server,
+  passes the ready address to the connector once, and returns the running
+  handle with the connector's client; a failed connector drains the server
+  before its error is returned.
 - `RunningWireframeServer::local_addr()` — the address captured before binding.
 - `RunningWireframeServer::shutdown().await` — issues the non-blocking stop,
   then awaits the drain under the configured bound.
@@ -724,6 +726,41 @@ async fn example() -> TestResult<()> {
 }
 ```
 
+### Ready-server composition
+
+`spawn_wireframe_server_and_connect(server, connector)` is the connector
+counterpart of `spawn_wireframe_server`. It starts the configured server,
+passes the ready address to `connector` once, and returns the running handle
+with the connector's client:
+
+<!-- tested-example: wireframe-testing-crate-030 -->
+```rust,no_run
+use wireframe::{app::WireframeApp, server::WireframeServer};
+use wireframe_testing::{TestResult, spawn_wireframe_server_and_connect};
+
+async fn example() -> TestResult<()> {
+    let (mut running, peer) = spawn_wireframe_server_and_connect(
+        WireframeServer::new(|| -> WireframeApp { WireframeApp::default() }),
+        |addr| async move { Ok(tokio::net::TcpStream::connect(addr).await?) },
+    )
+    .await?;
+    drop(peer);
+    running.shutdown().await?;
+    Ok(())
+}
+```
+
+The connector is `FnOnce(SocketAddr) -> Future<Output = TestResult<C>>`, and
+`C` carries no `'static`, `Send`, `Clone`, `Debug`, or teardown bound. The
+ready-handle half of the operation is shared with the default-client pair,
+which keeps its own client error even when the cleanup also fails. The generic
+helper returns the connector's error unchanged after a clean drain, and a
+contextual `TestError::Msg` naming both causes, connector first, when the drain
+fails. Cancelling the helper future while the connector is running drops the
+only `RunningWireframeServer` control, which requests shutdown synchronously;
+the listener is released when the accept loops exit, without waiting for the
+connector or any in-flight request.
+
 ### Harness rationale
 
 The pair harness cannot serve a downstream protocol: it builds the server for
@@ -741,15 +778,17 @@ together, without parsing text.
 
 <!-- markdownlint-disable MD013 -->
 
-| Operation  | Variant                                         | Stage                           |
-| ---------- | ----------------------------------------------- | ------------------------------- |
-| `spawn_*`  | `TestError::Io`                                 | listener reservation or address |
-| `spawn_*`  | `TestError::Server(ServerError::Bind(_))`       | bind                            |
-| `spawn_*`  | `TestError::Server(FactoryBuild or Prepare)`    | application startup             |
-| `spawn_*`  | `TestError::Timeout(_)`                         | readiness                       |
-| `spawn_*`  | `TestError::Msg(_)`                             | readiness, with cleanup failure |
-| `shutdown` | `TestError::Timeout(_)`                         | drain bound                     |
-| `shutdown` | `TestError::Server(AbnormalTermination { .. })` | server termination              |
+| Operation             | Variant                                         | Stage                           |
+| --------------------- | ----------------------------------------------- | ------------------------------- |
+| `spawn_*`             | `TestError::Io`                                 | listener reservation or address |
+| `spawn_*`             | `TestError::Server(ServerError::Bind(_))`       | bind                            |
+| `spawn_*`             | `TestError::Server(FactoryBuild or Prepare)`    | application startup             |
+| `spawn_*`             | `TestError::Timeout(_)`                         | readiness                       |
+| `spawn_*`             | `TestError::Msg(_)`                             | readiness, with cleanup failure |
+| `shutdown`            | `TestError::Timeout(_)`                         | drain bound                     |
+| `shutdown`            | `TestError::Server(AbnormalTermination { .. })` | server termination              |
+| `spawn_*_and_connect` | connector's own variant                         | connect                         |
+| `spawn_*_and_connect` | `TestError::Msg(_)`                             | connect, with cleanup failure   |
 
 <!-- markdownlint-enable MD013 -->
 
