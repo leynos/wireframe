@@ -333,7 +333,7 @@ commands above (the earlier rebase base was `bfb3b1d8`; the pre-rebase
 implementation base was `9fee5ca4`):
 
 - files: 35 (budget 25)
-- code: +1,841 / -121 = net 1,720 (budget 1,000)
+- code: +1,865 / -121 = net 1,744 (budget 1,000)
 - configuration: net 0 (budget 40)
 - documentation: +245 / -69 = net 176 (budget 220)
 
@@ -344,11 +344,11 @@ required: the shared parked-response fixture and connector unit-test module,
 the tagged-codec behavioural world, the trybuild pass and compile-fail
 fixtures, the nextest policy and two contract updates the new nested compiler
 driver requires, the private pair seam with its two controlled-failure cases,
-the public-helper dual-failure case, and the repository-mandated rustdoc on all
-of it. No new public option, pair contract change, root runtime change or
-runtime dependency was introduced. Operator ratification of the breach is
-requested in the PR description; the interactive approval request could not be
-delivered in this session.
+the public-helper dual-failure case, the public-path preamble failure case, and
+the repository-mandated rustdoc on all of it. No new public option, pair
+contract change, root runtime change or runtime dependency was introduced.
+Operator ratification of the breach is requested in the PR description; the
+interactive approval request could not be delivered in this session.
 
 ## Risks
 
@@ -500,6 +500,20 @@ delivered in this session.
       hosted CI passed on it. This evidence paragraph is the only tracked
       change after the gated tree, and only the Markdown gates were re-run for
       it.
+- [x] (2026-12-03) ExecPlan completeness assessment, round 4 (CodeRabbit issue
+      comment 7383417800, Assessment-ID
+      `wf-17-3-4-ca08b02b-execplan-r4`, assessed head `ca08b02b`, base
+      `56b0ab58`). Verdict: no correctness defect in the connector or pair
+      implementation. Reconciled:
+      (1) the public-helper dual-failure test now asserts the exact combined
+      message, including the runtime's timeout diagnostic after the shutdown
+      marker, not only the marker;
+      (2) the pair test rationale is corrected, and a public-path case drives
+      the production `builder.connect` through `with_preamble(())` and a
+      failing `on_preamble_success`, which surfaces as
+      `ClientError::PreambleRead`;
+      (3) the tolerance outcome records the updated figures;
+      (4) operator ratification remains requested in the PR description.
 
 ## Surprises and discoveries
 
