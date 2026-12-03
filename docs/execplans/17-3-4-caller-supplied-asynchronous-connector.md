@@ -1,6 +1,6 @@
 # Compose a running server with a caller-supplied connector (17.3.4)
 
-Status: DRAFT. Implementation requires explicit user approval.
+Status: APPROVED. Implementation authorized on 3 December 2026.
 
 Branch: `17-3-4-caller-supplied-asynchronous-connector`.
 
@@ -341,7 +341,14 @@ obligation. Waiting for compiler admission consumes no retry.
 - [x] Surveyed the landed prerequisite, test targets and RFC revision.
 - [x] Reviewed the design with the architecture, alternatives, types,
   reliability, performance and maintainability panel.
-- [ ] Obtain explicit user approval before beginning M1.
+- [x] (2026-12-03) Explicit user approval obtained; implementation authorized.
+- [x] (2026-12-03) Baseline gates on `9fee5ca4` are green: `make check-fmt`,
+      `make lint`, `make markdownlint`, `make nixie`, `make test-doc` and
+      `make test` each exited 0. Logs:
+      `/tmp/baseline-<gate>-wireframe-17-3-4-caller-supplied-asynchronous-connector.out`.
+      The completed `make test` attempt reported 116 `test result: ok` suites
+      and no failures; an earlier attempt stopped by the harness budget was
+      superseded on the warm build.
 - [ ] M1. Deliver the connector and compatible pair composition.
 - [ ] M2. Validate protocol-generic use and compile-time contracts.
 - [ ] M3. Publish usage and architecture guidance and mark 17.3.4 done.
