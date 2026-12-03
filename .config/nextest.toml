@@ -25,10 +25,11 @@ slow-timeout = { period = "60s", terminate-after = 8, grace-period = "5s" }
 # `compile_tests` compiles every UI fixture through `trybuild`, which builds the
 # generated project and its dependencies inside the test's own deadline; measured
 # cold, that is 157 s of a 480 s allowance on an idle 32-core host, and a queued
-# compile pool spends the rest. `make prepare-nested-builds` runs each such
-# test's own target once, with no wall-clock cap, and the scripts below delegate
-# to its targets before any test starts, so the timed bodies find the generated
-# projects built. A kill timer on the wait for a compile slot cancels the run
+# compile pool spends the rest. The scripts below delegate to the Make targets
+# `prepare-compile-error` and `prepare-loom-api-surface`, which run each such
+# test's own target once, with no wall-clock cap, before any test starts, so
+# the timed bodies find the generated projects built (`make
+# prepare-nested-builds` warms only the `compile_tests` build). A kill timer on the wait for a compile slot cancels the run
 # with no test executed, so none of these scripts carries one: the run-wide
 # `global-timeout` is their only bound. Each takes the caller's environment
 # (flags, `CARGO_TARGET_DIR`). The compile-error target selects the repository's
