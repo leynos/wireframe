@@ -6,7 +6,7 @@
 //! drain. Together they prove the pair awaits the drain before returning and
 //! keeps the client's own error rather than a combined message.
 
-use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 
 use futures::poll;
 use tokio::{
@@ -17,6 +17,7 @@ use tokio::{
 };
 use wireframe::{
     app::{Envelope, Handler, WireframeApp},
+    client::ClientError,
     serializer::{BincodeSerializer, Serializer},
 };
 
@@ -96,7 +97,9 @@ async fn park_then_fail(
         .await
         .map_err(|_| TestError::Msg("the handler never received the request".to_owned()))?;
     drop(peer_tx.send(peer));
-    Err(TestError::Msg(SENTINEL.to_owned()))
+    Err(TestError::Client(ClientError::from(io::Error::other(
+        SENTINEL,
+    ))))
 }
 
 /// Stage one pair attempt with a parked, in-flight request.
@@ -173,9 +176,9 @@ async fn connect_failure_awaits_the_drain_and_keeps_the_client_error() -> TestRe
         .await
         .map_err(|_| TestError::Msg("the pair never resolved".to_owned()))?;
     match result {
-        Err(TestError::Msg(message)) if message == SENTINEL => Ok(()),
+        Err(TestError::Client(error)) if error.to_string().contains(SENTINEL) => Ok(()),
         other => Err(TestError::Msg(format!(
-            "expected the connector sentinel, got {other:?}"
+            "expected the connector client error, got {other:?}"
         ))),
     }
 }
@@ -205,9 +208,9 @@ async fn dual_failure_keeps_the_client_error() -> TestResult {
         .map_err(|_| TestError::Msg("the pair never resolved".to_owned()))?;
     drop(peer);
     match result {
-        Err(TestError::Msg(message)) if message == SENTINEL => Ok(()),
+        Err(TestError::Client(error)) if error.to_string().contains(SENTINEL) => Ok(()),
         other => Err(TestError::Msg(format!(
-            "expected the connector sentinel, got {other:?}"
+            "expected the connector client error, got {other:?}"
         ))),
     }
 }

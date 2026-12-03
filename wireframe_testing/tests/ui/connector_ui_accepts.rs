@@ -1,4 +1,12 @@
-//! Accept an arbitrary borrowed, non-`Send` client and pin the pair helpers.
+//! Compile-time case that must succeed for the connector UI harness.
+//!
+//! This `trybuild` pass fixture proves that
+//! `spawn_wireframe_server_and_connect` accepts a connector whose client is
+//! borrowed, non-`Clone` and non-`Send`, and that the retained pair helpers
+//! still infer `WireframePair`. `connector_ui_rejects_bound.rs` is its failing
+//! counterpart, which checks that an already-bound server is rejected at the
+//! typestate boundary. Both cases run through
+//! `wireframe_testing/tests/connector_ui.rs`.
 
 use std::{future, net::SocketAddr, rc::Rc};
 

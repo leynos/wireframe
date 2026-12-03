@@ -18,6 +18,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use futures::poll;
@@ -53,6 +54,12 @@ use wireframe_testing::{
 const SENTINEL: &str = "connector sentinel";
 /// Correlation identifier used by the successful exchange.
 const CORRELATION: u64 = 7;
+/// Slack above the helper's default five-second drain bound.
+const DUAL_DRAIN_STEP: Duration = Duration::from_secs(10);
+/// Prefix the combined message gives the connector cause.
+const CONNECTOR_PREFIX: &str = "connector failed: io error: ";
+/// Marker the combined message uses for the shutdown cause.
+const SHUTDOWN_MARKER: &str = "; server shutdown also failed: ";
 
 /// Fail the test when `condition` does not hold.
 fn ensure(condition: bool, message: impl Into<String>) -> TestResult {
@@ -214,4 +221,65 @@ async fn dropping_the_helper_while_connecting_stops_the_server() -> TestResult {
     };
     drop(helper);
     wait_for_listener_release(addr).await
+}
+
+/// Report whether a combined message puts the connector cause first.
+fn connector_cause_first(message: &str) -> bool {
+    let connector = message.find(CONNECTOR_PREFIX);
+    let shutdown = message.find(SHUTDOWN_MARKER);
+    match (connector, shutdown) {
+        (Some(connector_at), Some(shutdown_at)) => {
+            connector_at < shutdown_at
+                && message
+                    .get(connector_at..shutdown_at)
+                    .is_some_and(|between| between.contains(SENTINEL))
+        }
+        _ => false,
+    }
+}
+
+#[tokio::test]
+async fn public_helper_reports_a_timed_out_drain_after_the_connector_cause() -> TestResult {
+    let release = Arc::new(Notify::new());
+    let server = WireframeServer::from_app(held_app(Arc::clone(&release))?).workers(1);
+    let request = build_request()?;
+    let (peer_tx, peer_rx) = oneshot::channel();
+    let mut helper = Box::pin(spawn_wireframe_server_and_connect(
+        server,
+        move |addr| async move {
+            let peer = open_held_request(addr, &request).await?;
+            drop(peer_tx.send(peer));
+            Err::<(), TestError>(TestError::Io(io::Error::other(SENTINEL)))
+        },
+    ));
+
+    let peer = tokio::select! {
+        biased;
+        captured = peer_rx => captured.map_err(|_| {
+            TestError::Msg("the connector never parked its request".to_owned())
+        })?,
+        result = &mut helper => {
+            return Err(TestError::Msg(format!(
+                "the helper returned before the request was parked: {result:?}"
+            )));
+        }
+    };
+
+    let result = timeout(DUAL_DRAIN_STEP, helper).await.map_err(|_| {
+        TestError::Msg("the helper never returned after its drain bound".to_owned())
+    })?;
+    release.notify_one();
+    drop(peer);
+    let Err(TestError::Msg(message)) = &result else {
+        return Err(TestError::Msg(format!(
+            "expected the combined drain message, got {result:?}"
+        )));
+    };
+    if connector_cause_first(message) {
+        Ok(())
+    } else {
+        Err(TestError::Msg(format!(
+            "expected the connector cause before the shutdown cause, got {message}"
+        )))
+    }
 }
