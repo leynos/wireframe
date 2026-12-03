@@ -533,8 +533,11 @@ interactive approval request could not be delivered in this session.
       Make-target convention: the connector UI warm-up now runs
       `make prepare-connector-ui` with no kill timer, the connector test
       override remains 60 s x 8, and the resolved guide describes both.
-      Re-gating and re-publication follow on this base; the round-5 assessment
-      is superseded by the resulting candidate.
+      The exact gated candidate for this round is commit `f412e7a1` (tree
+      `cbb6137d`, base `ebca7a33`); the full 13-gate suite ran on that tree and
+      hosted CI passed on it. This evidence paragraph is the only tracked
+      change after the gated tree, and only the Markdown gates were re-run for
+      it.
 - [x] (2026-12-03) Formal CodeRabbit review (review 6174819437, submitted on
       the pre-rebase head `5b1c759a`) requested one change: the clean-drain
       projection cases asserted only the message, so an IO primary projected
