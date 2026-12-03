@@ -996,6 +996,10 @@ The loop's own boundaries are worth knowing when reading or extending it:
 - `src/app/inbound_handler/frames.rs` — `InboundFrames` holds the buffered item
   and the timeout state, and `InboundExpiry` is the view a write uses to purge
   it.
+- `src/app/inbound_handler/inbound_frames.rs` — `BoundState` names the
+  per-connection inputs, including the concurrent-assembly cap, and
+  `build_inbound_frames` is the constructor `process_stream` calls to build
+  `InboundFrames` together with its assembly state.
 - `src/app/inbound_handler/dispatch.rs` — `parse_envelope` and `handle_frame`
   turn a decoded frame into middleware work.
 - `src/app/inbound_handler/stream_dispatch.rs` — `Connection::step` resolves
@@ -1427,7 +1431,7 @@ decision tree stays flat and readable during future refactors.
 
 `FirstFrameHeader::total_body_len` is authoritative, following ADR 015. The
 contract is enforced in domain code so every adapter inherits it, and the work
-is split across four modules in `src/message_assembler/`:
+is split across these modules in `src/message_assembler/`:
 
 - `validation.rs` holds the pure checks. `validate_first_frame`,
   `validate_continuation`, and `validate_completion` take lengths and return a
@@ -1436,11 +1440,31 @@ is split across four modules in `src/message_assembler/`:
 - `partial.rs` owns an in-flight `PartialAssembly`. It keeps the completion
   check next to the buffered bytes it compares, so the accumulated length and
   the declaration are read together.
-- `state.rs` owns admission and routing. It stops growing past its module size
-  budget by delegating the length arithmetic to `validation`.
 - `budget.rs` holds `ContinuationLimits`, which bundles the per-message cap
   with the aggregate `AggregateBudgets` so a caller cannot pair the cap with
   the wrong budgets.
+- `accounting.rs` owns `AssemblyTracker`: the buffered map, the running
+  payload total, and the buffered deadline index.
+- `state.rs` keeps the state machine's storage, constructors, purge path, and
+  module wiring; it does not own admission.
+- `state_flow.rs` owns frame admission. `accept_first_frame_at` and
+  `accept_continuation_frame_at` live there, so the duplicate, size,
+  declared-total, cap, and budget checks are decided in one place.
+- `state_accessors.rs` holds the configuration and accounting accessors,
+  including `with_max_concurrent_assemblies`, `total_charged_bytes`, and
+  `buffered_count`.
+- `state_test_support.rs` is the `cfg(test)` view used to compare the running
+  totals and indexes against full recomputations.
+- `streaming_state.rs` owns the streaming entry points and the streaming
+  deadline index described below.
+
+`mod.rs` declares the public surface. `header.rs` defines the first-frame and
+continuation header types, `error.rs` defines `MessageAssemblyError` and the
+series errors, `types.rs` holds the assembled-message and input types, and
+`streaming.rs` owns `StreamingAssembly` and `StreamingAssemblyId`. Each
+module's tests sit beside it as `<module>_tests.rs` or `<module>/tests.rs`; the
+expiry, cap, and accounting properties live in `expiry_tests.rs`,
+`concurrency_cap_tests.rs`, and `accounting_property_tests.rs`.
 
 The four enforcement points:
 
@@ -1452,12 +1476,19 @@ The four enforcement points:
 | Completing continuation | accumulated body differs from the declaration | `DeclaredTotalMismatch` |
 
 `validate_continuation` runs before the bytes are buffered, so a frame that
-would overshoot is never retained, even briefly. A rejected continuation or
-completion removes the partial assembly, so a failed message cannot linger
-under its key. The inbound adapter in `src/app/frame_handling/assembly.rs`
-translates the resulting `MessageAssemblyError` into
-`io::ErrorKind::InvalidData` through `DeserFailureTracker`; the domain never
-sees `io::Error`.
+would overshoot is never retained, even briefly. A declared-total or size
+rejection removes the partial assembly, so a failed message cannot linger under
+its key. A continuation whose header length disagrees with its payload, and a
+recoverable continuity error such as a duplicate frame or sequence mismatch,
+instead retain the live partial so a direct state caller can retry; an
+unrecoverable continuity error removes it. The inbound adapter in
+`src/app/frame_handling/assembly.rs` translates the resulting
+`MessageAssemblyError` into `io::ErrorKind::InvalidData` through
+`DeserFailureTracker`; the domain never sees `io::Error`.
+`new_message_assembly_state` in that module builds one connection's state from
+the fragmentation settings, frame budget, and optional memory budgets. It takes
+the optional concurrent-assembly cap and resolves
+`DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when the cap is absent.
 
 #### Per-message admission accounting
 
@@ -1516,15 +1547,67 @@ aggregate assembly budgets. The streaming API is:
   untouched.
 - `streaming_count` reports the number of tracked streaming partials.
 
-Expiry is reported by `purge_expired_detailed` and `purge_expired_detailed_at`,
-which return `PurgedAssemblies`. That value reports evicted buffered keys and
-streaming identities separately, through its `buffered` and `streaming`
-accessors, and `is_empty` reports no eviction. An evicted streaming partial
+Expiry is reported by `purge_expired`, `purge_expired_at`,
+`purge_expired_detailed`, and `purge_expired_detailed_at`, which all return
+`PurgedAssemblies`. That value reports evicted buffered keys and streaming
+identities separately, through its `buffered` and `streaming` accessors, and
+`is_empty` reports no eviction. A reporting purge returns each evicted
+streaming identity once, but not necessarily in the call that evicts it: the
+report also carries any identity an admission-time sweep deferred. Returning an
+identity is not the same as failing a body: the connection loop attempts that
+only when it owns a matching live identity, and the attempt can still fail if
+the receiver is gone or the write times out. An evicted streaming partial
 leaves a handler waiting on a body that will never complete, so only the
 connection loop can fail it, and the identity names the assembly it evicted
-even after its key has been reused. Admission purges through
-`purge_deferring_streaming`, which queues streaming evictions for the next
-detailed purge instead of dropping them.
+even after its key has been reused.
+
+A continuation that arrives after its partial expired is a timeout, not a
+protocol violation. Admission re-checks expiry, and the frame path attempts to
+deliver `io::ErrorKind::TimedOut` to the body without counting the frame as a
+deserialization failure.
+
+### Message assembly accounting and expiry
+
+`src/message_assembler/accounting.rs` owns `AssemblyTracker`, which keeps the
+partial-assembly map, the exact retained-payload total, and a start-time
+deadline index together. Every mutation goes through one of its helpers:
+
+- `insert` adds a newly admitted first frame, charges its metadata and body,
+  and records its `(started_at, key)` deadline;
+- `append_body` adds an admitted continuation body and charges its bytes;
+- `take` removes an assembly, releasing its payload and its deadline record;
+  and
+- `purge_expired_at` removes the expired prefix of the deadline index and stops
+  at the first assembly still inside its timeout.
+
+Because the three values change together, `total_buffered_bytes` reads a field
+rather than rescanning, and an idle purge inspects one index entry rather than
+every assembly. Streaming partials keep their own
+`BTreeSet<(Instant, StreamingAssemblyId)>` index; registering or removing one
+updates it, and the reporting purges sweep both indexes and return every
+eviction they report, including identities deferred by an admission-time sweep.
+`MessageAssemblyState` exposes two totals: `total_buffered_bytes` is the exact
+payload and metadata retained, while `total_charged_bytes` adds
+`MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64) per live buffered assembly;
+streaming partials are excluded from that charge. The concurrent-assembly cap,
+by contrast, counts buffered and streaming assemblies together. Admission and
+memory-pressure checks use the charged total so an empty assembly is not free;
+the public payload total keeps its previous meaning.
+
+The concurrent-assembly cap is checked after the duplicate-key, declared-total,
+and size-limit checks, and after the single-frame return, so those outcomes
+keep their precedence. It counts buffered and streaming assemblies together:
+`accept_first_frame_at` checks it before buffering, and
+`accept_streaming_first_frame_at` checks it before inserting a streaming
+partial. A rejection produces
+`MessageAssemblyError::TooManyConcurrentAssemblies`. The server path resolves
+the configured cap or `DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when it builds a
+connection's state; the direct constructors stay uncapped.
+
+Test-only oracles keep the running state honest. `recompute_buffered_bytes`
+scans the map for the payload total, and `indexed_deadlines` reports the index
+length; the property tests in `accounting_property_tests.rs` require both to
+match the public totals after every generated operation.
 
 ### Inbound frame outcomes
 

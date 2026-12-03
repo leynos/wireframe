@@ -1541,6 +1541,66 @@ exceeds the cap. Once the declaration is valid, the runtime rejects an
 oversized first frame with `MessageTooLarge` before buffering it. The cap also
 applies to every continuation.
 
+Each buffered partial is also charged a fixed
+`MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64 bytes) against the aggregate
+budgets, so an assembly that retains no payload is not free. The charge counts
+towards per-frame admission and pressure; `total_buffered_bytes` still reports
+exact payload bytes, and `total_charged_bytes` reports the budget figure.
+Streaming partials carry no entry charge, though their body chunks are metered
+through the connection queue.
+
+#### Concurrent assembly cap
+
+The number of assemblies in flight at once is capped as well as their bytes.
+The server path defaults to 64 concurrent assemblies per connection. Override
+it on the builder:
+
+<!-- tested-example: guide-max-concurrent-assemblies -->
+```rust,no_run
+use std::num::NonZeroUsize;
+
+use wireframe::{app::WireframeApp, serializer::BincodeSerializer};
+
+let cap = NonZeroUsize::new(8).expect("non-zero");
+let _app = WireframeApp::<BincodeSerializer>::new()
+    .expect("builder")
+    .max_concurrent_assemblies(cap);
+```
+
+`NonZeroUsize::MAX` is effectively unbounded. A first frame that would start
+more than the cap allows is rejected with
+`MessageAssemblyError::TooManyConcurrentAssemblies`, which carries the key, the
+attempted count, and the limit. The rejection follows the inbound
+deserialization-failure policy. Duplicate keys report `DuplicateFirstFrame`
+before the cap is consulted, single-frame messages bypass the cap because they
+never buffer, and continuations for an admitted key are unaffected.
+
+Directly constructed `MessageAssemblyState` values remain uncapped. Opt in with
+the chained state method:
+
+<!-- tested-example: guide-state-max-concurrent-assemblies -->
+```rust
+use std::{num::NonZeroUsize, time::Duration};
+
+use wireframe::message_assembler::MessageAssemblyState;
+
+let state = MessageAssemblyState::new(
+    NonZeroUsize::new(1_048_576).expect("message size must be non-zero"),
+    Duration::from_secs(30),
+)
+.with_max_concurrent_assemblies(Some(NonZeroUsize::new(8).expect("cap must be non-zero")));
+let _ = state;
+```
+
+An assembly expires once the time elapsed since its first frame is at least the
+configured timeout; `purge_expired` reads the current clock and
+`purge_expired_at` takes an explicit reading. Expired entries release their
+payload and per-entry charge, and their keys may be reused immediately. Both
+methods return `PurgedAssemblies`, which reports evicted buffered keys and
+streaming identities separately. Admission also enforces the timeout, and a
+streaming identity it evicts is returned by the next purge, so a waiting body
+consumer is told exactly once.
+
 ## Protocol hooks
 
 `WireframeProtocol` gathers callbacks for a protocol. Install an implementation

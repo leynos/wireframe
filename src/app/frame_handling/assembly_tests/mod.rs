@@ -365,6 +365,7 @@ fn inbound_assembly_timeout_purges_partial_state(
     );
 }
 
+mod concurrency_cap;
 mod declared_total;
 mod metadata_cap;
 mod pass_through;

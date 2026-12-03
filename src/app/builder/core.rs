@@ -3,7 +3,7 @@
 //! [`WireframeApp`] holds the routes, streaming handlers, middleware and
 //! configuration the builder modules populate; see [`super::routing`].
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
 
 use tokio::sync::mpsc;
 
@@ -89,6 +89,11 @@ pub struct WireframeApp<
     pub(in crate::app) message_assembler: Option<Box<dyn MessageAssembler>>,
     /// Optional byte caps protecting message and connection memory usage.
     pub(in crate::app) memory_budgets: Option<MemoryBudgets>,
+    /// Optional cap on concurrently in-flight message assemblies.
+    ///
+    /// `None` means the application has not overridden the derived default of
+    /// `DEFAULT_MAX_CONCURRENT_ASSEMBLIES`.
+    pub(in crate::app) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Optional hook consulted when a decoder fails on a live connection.
     pub(in crate::app) recovery_hook: Option<Arc<dyn RecoveryPolicyHook>>,
     /// Global recovery settings such as the consecutive-drop limit.
@@ -122,6 +127,7 @@ where
             fragmentation: None,
             message_assembler: None,
             memory_budgets: None,
+            max_concurrent_assemblies: None,
             recovery_hook: None,
             recovery_config: RecoveryConfig::default(),
         }

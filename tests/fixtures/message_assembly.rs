@@ -263,7 +263,7 @@ impl MessageAssemblyWorld {
         let Some(now) = self.current_time else {
             return Err("time not set".into());
         };
-        self.evicted_keys = state.purge_expired_at(now);
+        self.evicted_keys = state.purge_expired_at(now).buffered().to_vec();
         Ok(())
     }
 

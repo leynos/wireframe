@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- **Breaking:** Bound concurrent message assemblies and charge their fixed
+  overhead. `MessageAssemblyState` caps in-flight assemblies at 64 by default
+  on the server path, configurable with
+  `WireframeApp::max_concurrent_assemblies`, and charges
+  `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64) per entry against the aggregate
+  connection and in-flight budgets, so an empty first frame no longer counts as
+  zero bytes. Admission, completion, and memory-pressure checks read running
+  totals instead of rescanning every assembly, and expiry walks a start-time
+  index rather than the whole map. `total_buffered_bytes` still reports exact
+  payload bytes; `total_charged_bytes` reports the budget figure. A first frame
+  beyond the cap fails with the new
+  `MessageAssemblyError::TooManyConcurrentAssemblies`, which is a compile-time
+  break for exhaustive downstream matches. `purge_expired` and
+  `purge_expired_at` now return `PurgedAssemblies`, reporting buffered keys and
+  streaming identities from the same call. Directly constructed state remains
+  uncapped unless `with_max_concurrent_assemblies` is called. See
+  [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md) and the
+  [migration guide](docs/v0-4-0-migration-guide.md#message-assembly-caps-and-charges-partials).
+  ([#830](https://github.com/leynos/wireframe/issues/830))
+
 - Deliver streaming request bodies to route handlers. A route registered with
   `WireframeApp::streaming_route` receives `RequestParts` and a
   `RequestBodyStream` while the message's frames are still arriving, under the
@@ -106,7 +126,6 @@ All notable changes to this project will be documented in this file.
   producer was told had succeeded stays observable. An end-to-end suite now
   proves each hook's firing and order through a real `WireframeServer`.
   ([#879](https://github.com/leynos/wireframe/issues/879))
-
 - **Breaking:** Remove the `wireframe::extractor` module, `AppDataStore`, and
   `WireframeApp::app_data`. No dispatch path invoked the extractor traits, so
   handlers could never receive `SharedState<T>`, `Message<T>`,

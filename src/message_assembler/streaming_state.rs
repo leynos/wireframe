@@ -83,7 +83,7 @@ impl super::MessageAssemblyState {
         self.purge_deferring_streaming(now);
         let key = input.header.message_key;
 
-        if self.assemblies.contains_key(&key) || self.streaming_assemblies.contains_key(&key) {
+        if self.assemblies.contains_key(key) || self.streaming_assemblies.contains_key(&key) {
             return Err(MessageAssemblyError::DuplicateFirstFrame { key });
         }
 
@@ -113,10 +113,11 @@ impl super::MessageAssemblyState {
         // evict or discard later.
         let mut assembly = None;
         if !is_last {
+            self.assert_within_concurrent_limit(key)?;
             self.streaming_generation = self.streaming_generation.wrapping_add(1);
             let id = StreamingAssemblyId::new(key, self.streaming_generation);
             let partial = StreamingAssembly::from_first_frame(id, &input, chunk.len(), now);
-            self.streaming_assemblies.insert(key, partial);
+            self.insert_streaming(key, partial);
             assembly = Some(id);
         }
         Ok(StreamingFirstFrame {
@@ -155,7 +156,7 @@ impl super::MessageAssemblyState {
         body: &'a [u8],
         now: Instant,
     ) -> Result<StreamingContinuation<'a>, StreamingFailure> {
-        self.purge_deferring_streaming(now);
+        let evicted = self.purge_deferring_streaming(now);
         let key = header.message_key;
 
         if header.body_len != body.len() {
@@ -171,11 +172,15 @@ impl super::MessageAssemblyState {
         }
 
         let Some(partial) = self.streaming_assemblies.get_mut(&key) else {
-            return Err(StreamingFailure::new(
-                key,
-                MessageAssemblyError::Series(MessageSeriesError::MissingFirstFrame { key }),
-                true,
-            ));
+            let source =
+                MessageAssemblyError::Series(MessageSeriesError::MissingFirstFrame { key });
+            // A key this admission sweep evicted expired; reporting it as a
+            // protocol violation would deliver the wrong outcome to the body.
+            return Err(if evicted.iter().any(|id| id.key() == key) {
+                StreamingFailure::new_expired(key, source, true)
+            } else {
+                StreamingFailure::new(key, source, true)
+            });
         };
 
         let outcome = partial.accept_continuation(header, body, self.max_message_size);
@@ -183,7 +188,7 @@ impl super::MessageAssemblyState {
             Ok(Some(chunk)) => {
                 let is_last = chunk.is_last;
                 if is_last {
-                    self.streaming_assemblies.remove(&key);
+                    self.remove_streaming(key);
                 }
                 Ok(StreamingContinuation::Chunk {
                     key,
@@ -194,13 +199,13 @@ impl super::MessageAssemblyState {
             Ok(None) => {
                 let complete = partial.is_complete();
                 if complete {
-                    self.streaming_assemblies.remove(&key);
+                    self.remove_streaming(key);
                 }
                 Ok(StreamingContinuation::Discarded { key })
             }
             Err(failure) => {
                 if failure.is_terminal() {
-                    self.streaming_assemblies.remove(&key);
+                    self.remove_streaming(key);
                 }
                 Err(failure)
             }
@@ -251,17 +256,40 @@ impl super::MessageAssemblyState {
     #[must_use]
     pub fn streaming_count(&self) -> usize { self.streaming_assemblies.len() }
 
-    /// Purge expired state during admission, deferring streaming evictions.
+    /// Enforce the timeout during admission, deferring streaming notifications.
     ///
-    /// An evicted buffered assembly needs no notification, but an evicted
-    /// streaming assembly leaves a handler waiting on a body that will never
-    /// complete. Only the connection loop can fail that body, and it learns
-    /// about evictions from [`Self::purge_expired_detailed`], so evictions made
-    /// here are queued for the next call rather than dropped.
-    pub(super) fn purge_deferring_streaming(&mut self, now: Instant) {
-        let purged = self.purge_expired_detailed_at(now);
+    /// Admission must not deliver an expired streaming partial, so it sweeps
+    /// both indexes here. It cannot hand the identity to the consumer waiting
+    /// on that body — only the connection loop can fail the body — so the
+    /// identity is queued for the next reporting purge rather than dropped.
+    pub(super) fn purge_deferring_streaming(&mut self, now: Instant) -> Vec<StreamingAssemblyId> {
+        let (_, streaming) = self.purge_expired_internal(now);
         self.deferred_streaming_evictions
-            .extend_from_slice(purged.streaming());
+            .extend(streaming.iter().copied());
+        streaming
+    }
+
+    /// Sweep both indexes and report every eviction, including deferred ones.
+    ///
+    /// Identities evicted during admission are returned here and cleared, so a
+    /// consumer learns about each eviction exactly once.
+    pub(super) fn purge_expired_reporting(&mut self, now: Instant) -> PurgedAssemblies {
+        let (buffered, streaming) = self.purge_expired_internal(now);
+        let deferred = self.deferred_streaming_evictions.len();
+        let mut report = PurgedAssemblies::default();
+        report
+            .streaming
+            .append(&mut self.deferred_streaming_evictions);
+        report.streaming.extend(streaming);
+        report.buffered = buffered;
+        if !report.streaming.is_empty() {
+            tracing::debug!(
+                deferred,
+                newly_evicted = report.streaming.len().saturating_sub(deferred),
+                "streaming message assemblies expired"
+            );
+        }
+        report
     }
 
     /// Remove expired buffered and streaming assemblies.
@@ -271,29 +299,58 @@ impl super::MessageAssemblyState {
     }
 
     /// Remove expired assemblies using an explicit clock reading.
+    ///
+    /// This is the reporting form of [`Self::purge_expired_at`].
     #[must_use]
     pub fn purge_expired_detailed_at(&mut self, now: Instant) -> PurgedAssemblies {
+        self.purge_expired_at(now)
+    }
+
+    /// Sweep both deadline indexes and return the newly evicted records.
+    pub(super) fn purge_expired_internal(
+        &mut self,
+        now: Instant,
+    ) -> (Vec<MessageKey>, Vec<StreamingAssemblyId>) {
         let timeout = self.timeout;
-        let mut purged = PurgedAssemblies::default();
-        purged
-            .streaming
-            .append(&mut self.deferred_streaming_evictions);
-
-        self.assemblies.retain(|key, partial| {
-            let expired = now.saturating_duration_since(partial.started_at) >= timeout;
-            if expired {
-                purged.buffered.push(*key);
+        let buffered = self.assemblies.purge_expired_at(now, timeout);
+        let mut streaming = Vec::new();
+        while let Some(&(started_at, id)) = self.streaming_expiries.first() {
+            if now.saturating_duration_since(started_at) < timeout {
+                break;
             }
-            !expired
-        });
-        self.streaming_assemblies.retain(|_key, partial| {
-            let expired = now.saturating_duration_since(partial.started_at) >= timeout;
-            if expired {
-                purged.streaming.push(partial.id());
+            self.streaming_expiries.remove(&(started_at, id));
+            let key = id.key();
+            // A replacement that reused the key has its own index record, so
+            // only the assembly this record names may be evicted.
+            if self
+                .streaming_assemblies
+                .get(&key)
+                .is_some_and(|partial| partial.id() == id)
+            {
+                self.streaming_assemblies.remove(&key);
+                streaming.push(id);
             }
-            !expired
-        });
+        }
+        (buffered, streaming)
+    }
 
-        purged
+    /// Register a streaming partial and its deadline record.
+    fn insert_streaming(&mut self, key: MessageKey, partial: StreamingAssembly) {
+        let started_at = partial.started_at;
+        let id = partial.id();
+        self.streaming_expiries.insert((started_at, id));
+        if let Some(previous) = self.streaming_assemblies.insert(key, partial) {
+            debug_assert!(false, "streaming assembly inserted for a live key");
+            self.streaming_expiries
+                .remove(&(previous.started_at, previous.id()));
+        }
+    }
+
+    /// Remove a streaming partial and its deadline record.
+    fn remove_streaming(&mut self, key: MessageKey) {
+        if let Some(partial) = self.streaming_assemblies.remove(&key) {
+            self.streaming_expiries
+                .remove(&(partial.started_at, partial.id()));
+        }
     }
 }

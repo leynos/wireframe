@@ -4,7 +4,7 @@
 //! a new builder value. These helpers centralize that reconstruction, so every
 //! type-changing method names only what it actually changes.
 
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use super::WireframeApp;
 use crate::{
@@ -20,8 +20,8 @@ use crate::{
 /// Groups the type-changing parameters for [`WireframeApp::rebuild_with_params`].
 ///
 /// Consolidates serializer, codec, protocol, fragmentation, message assembler,
-/// and memory budgets into a single value to keep the rebuild signature
-/// concise.
+/// memory budgets, and the concurrent-assembly cap into a single value to keep
+/// the rebuild signature concise.
 pub(super) struct RebuildParams<S2, F2: FrameCodec> {
     /// Serializer to carry into the rebuilt application type.
     pub(super) serializer: Box<S2>,
@@ -39,6 +39,8 @@ pub(super) struct RebuildParams<S2, F2: FrameCodec> {
     pub(super) message_assembler: Option<Box<dyn MessageAssembler>>,
     /// Memory limits retained across a type transition.
     pub(super) memory_budgets: Option<MemoryBudgets>,
+    /// Concurrent-assembly cap retained across a type transition.
+    pub(super) max_concurrent_assemblies: Option<NonZeroUsize>,
 }
 
 impl<S, C, E, F> WireframeApp<S, C, E, F>
@@ -50,7 +52,7 @@ where
 {
     /// Helper to rebuild the app when changing type parameters.
     ///
-    /// The `WireframeApp` builder carries 14 fields that must be moved together
+    /// The `WireframeApp` builder carries 15 fields that must be moved together
     /// when swapping serializer or codec types. Centralizing the reconstruction
     /// here keeps the transitions consistent and avoids repeating the same
     /// field list across each type-changing method. For smaller builders with
@@ -80,6 +82,7 @@ where
             fragmentation: params.fragmentation,
             message_assembler: params.message_assembler,
             memory_budgets: params.memory_budgets,
+            max_concurrent_assemblies: params.max_concurrent_assemblies,
             recovery_hook: self.recovery_hook,
             recovery_config: self.recovery_config,
         }
@@ -113,6 +116,7 @@ where
             fragmentation: self.fragmentation,
             message_assembler: self.message_assembler,
             memory_budgets: self.memory_budgets,
+            max_concurrent_assemblies: self.max_concurrent_assemblies,
             recovery_hook: self.recovery_hook,
             recovery_config: self.recovery_config,
         }

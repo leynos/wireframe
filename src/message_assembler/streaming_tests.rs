@@ -244,10 +244,10 @@ fn discard_mode_validates_without_delivering() {
     assert_eq!(state.streaming_count(), 0, "completion removes the partial");
 }
 
-/// A deferred eviction must not act on a replacement that reused its key.
+/// A reported eviction must not act on a replacement that reused its key.
 ///
 /// The key is free as soon as the expired partial is purged, so a replacement
-/// can be registered before the connection observes the deferred eviction. A
+/// can be registered before the connection acts on the reported eviction. A
 /// key-only match would then abandon the replacement's body.
 #[test]
 fn a_stale_eviction_leaves_a_replacement_assembly_alone() {
@@ -261,6 +261,15 @@ fn a_stale_eviction_leaves_a_replacement_assembly_alone() {
     );
 
     let later = start + TIMEOUT + Duration::from_secs(1);
+    let reported = state.purge_expired_detailed_at(later);
+    let expired = reported
+        .streaming()
+        .first()
+        .copied()
+        .expect("the expiry is reported");
+
+    // The purge freed the key, so a replacement can reuse it before the
+    // connection acts on the notification.
     let replacement = admit_first_tracked(
         &mut state,
         &first_header(7, 4, Some(8), false),
@@ -268,13 +277,6 @@ fn a_stale_eviction_leaves_a_replacement_assembly_alone() {
         later,
     )
     .expect("a multi-frame replacement registers a partial");
-
-    let reported = state.purge_expired_detailed_at(later);
-    let expired = reported
-        .streaming()
-        .first()
-        .copied()
-        .expect("the expiry is reported");
     assert_eq!(expired.key(), replacement.key(), "both use the same key");
     assert_ne!(
         expired, replacement,

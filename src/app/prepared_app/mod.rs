@@ -16,6 +16,7 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
+    num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -119,6 +120,8 @@ pub struct PreparedApp<
     pub(in crate::app) read_timeout_ms: u64,
     /// Optional byte caps protecting message and connection memory usage.
     pub(in crate::app) memory_budgets: Option<MemoryBudgets>,
+    /// Optional cap on concurrently in-flight message assemblies.
+    pub(in crate::app) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Optional hook consulted when a decoder fails on a live connection.
     pub(in crate::app) recovery_hook: Option<Arc<dyn RecoveryPolicyHook>>,
     /// Global recovery settings copied into each connection.
@@ -223,6 +226,7 @@ where
             message_assembler,
             read_timeout_ms,
             memory_budgets,
+            max_concurrent_assemblies,
             recovery_hook,
             recovery_config,
         } = self;
@@ -246,6 +250,7 @@ where
             fragmentation,
             read_timeout_ms,
             memory_budgets,
+            max_concurrent_assemblies,
             recovery_hook,
             recovery_config,
         })
@@ -365,6 +370,7 @@ where
                 fragmentation: self.fragmentation,
                 protocol_hooks: self.protocol_hooks(),
                 memory_budgets: self.memory_budgets,
+                max_concurrent_assemblies: self.max_concurrent_assemblies,
                 read_timeout_ms: self.read_timeout_ms,
                 push_queues: self.push_queues(),
                 session_registry: Arc::clone(&self.session_registry),

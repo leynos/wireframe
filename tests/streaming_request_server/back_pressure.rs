@@ -203,6 +203,7 @@ async fn a_stalled_handler_stops_the_connection_reading_further_frames() -> Test
         AppLimits {
             frame_budget: PRESSURE_FRAME_BUDGET,
             budgets: Some(pressure_budgets()?),
+            reassembly_timeout: None,
         },
         vec![(
             STREAM_ROUTE,
@@ -296,6 +297,7 @@ async fn a_server_shutdown_ends_a_connection_stalled_on_a_chunk_admission() -> T
         AppLimits {
             frame_budget: PRESSURE_FRAME_BUDGET,
             budgets: Some(pressure_budgets()?),
+            reassembly_timeout: None,
         },
         vec![(
             STREAM_ROUTE,

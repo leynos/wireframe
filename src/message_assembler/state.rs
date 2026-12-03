@@ -5,20 +5,17 @@
 //! validates continuity, and tracks completion.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{BTreeSet, HashMap},
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
 
 use super::{
-    ContinuationFrameHeader,
     MessageKey,
-    budget::{AggregateBudgets, ContinuationLimits, check_aggregate_budgets, check_size_limit},
-    error::{MessageAssemblyError, MessageSeriesError, MessageSeriesStatus},
-    partial::PartialAssembly,
+    accounting::AssemblyTracker,
+    budget::AggregateBudgets,
     streaming::{StreamingAssembly, StreamingAssemblyId},
-    types::{AssembledMessage, FirstFrameInput},
-    validation,
+    streaming_state::PurgedAssemblies,
 };
 
 /// Stateful manager for multiple concurrent message assemblies.
@@ -88,8 +85,8 @@ pub struct MessageAssemblyState {
     pub(super) max_message_size: NonZeroUsize,
     /// Age after which incomplete assemblies are removed.
     pub(super) timeout: Duration,
-    /// Active buffered assemblies keyed by protocol message key.
-    pub(super) assemblies: HashMap<MessageKey, PartialAssembly>,
+    /// Active buffered assemblies with their running byte total and deadline index.
+    pub(super) assemblies: AssemblyTracker,
     /// Streaming assemblies. These retain ordering state only, so they are
     /// deliberately excluded from aggregate budget accounting.
     pub(super) streaming_assemblies: HashMap<MessageKey, StreamingAssembly>,
@@ -99,13 +96,18 @@ pub struct MessageAssemblyState {
     /// partial carries a generation that lets a later notification name the
     /// instance it belongs to.
     pub(super) streaming_generation: u64,
+    /// One `(started_at, id)` record per live streaming assembly, ordered by
+    /// deadline so a purge visits only the expired prefix.
+    pub(super) streaming_expiries: BTreeSet<(Instant, StreamingAssemblyId)>,
     /// Streaming assemblies evicted by a purge that ran during admission.
     ///
-    /// Admission purges expired state for self-maintenance, but the caller that
-    /// can act on an eviction — the connection loop — only observes
-    /// [`Self::purge_expired_detailed`]. Evictions made on the admission path
-    /// are therefore retained here until that call reports them.
+    /// Admission enforces the timeout for its own state, but only a reporting
+    /// purge can hand a streaming identity to the connection loop. Evictions
+    /// made on the admission path are retained here and returned by the next
+    /// reporting purge, so each identity is delivered exactly once.
     pub(super) deferred_streaming_evictions: Vec<StreamingAssemblyId>,
+    /// Optional cap on the number of concurrently in-flight assemblies.
+    pub(super) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Aggregate limits protecting connection and in-flight memory.
     budgets: AggregateBudgets,
 }
@@ -137,263 +139,43 @@ impl MessageAssemblyState {
         Self {
             max_message_size,
             timeout,
-            assemblies: HashMap::new(),
+            assemblies: AssemblyTracker::new(),
             streaming_assemblies: HashMap::new(),
             streaming_generation: 0,
+            streaming_expiries: BTreeSet::new(),
             deferred_streaming_evictions: Vec::new(),
+            max_concurrent_assemblies: None,
             budgets: AggregateBudgets {
                 connection: connection_budget,
                 in_flight: in_flight_budget,
             },
         }
     }
-    /// Process a first frame, starting a new assembly.
-    ///
-    /// Returns `Ok(Some(msg))` if the first frame is also the last (single-
-    /// frame message), `Ok(None)` if assembly is in progress, or an error if
-    /// the key already has an active assembly or the frame exceeds the size
-    /// limit.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MessageAssemblyError::DuplicateFirstFrame`] if an assembly
-    /// for this key is already in progress,
-    /// [`MessageAssemblyError::MessageTooLarge`] if the retained metadata plus
-    /// the larger of the frame's body and its declared total exceeds the
-    /// configured limit, or a declared-total error when the declaration is
-    /// unsatisfiable or not honoured.
-    pub fn accept_first_frame(
-        &mut self,
-        input: FirstFrameInput<'_>,
-    ) -> Result<Option<AssembledMessage>, MessageAssemblyError> {
-        self.accept_first_frame_at(input, Instant::now())
-    }
-    /// Process a first frame with an explicit timestamp.
-    ///
-    /// See [`accept_first_frame`](Self::accept_first_frame) for details.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MessageAssemblyError::DuplicateFirstFrame`] if an assembly
-    /// for this key is already in progress,
-    /// [`MessageAssemblyError::MessageTooLarge`] if the retained metadata plus
-    /// the larger of the frame's body and its declared total exceeds the
-    /// configured limit, or a declared-total error when the declaration is
-    /// unsatisfiable or not honoured.
-    pub fn accept_first_frame_at(
-        &mut self,
-        input: FirstFrameInput<'_>,
-        now: Instant,
-    ) -> Result<Option<AssembledMessage>, MessageAssemblyError> {
-        self.purge_deferring_streaming(now);
-        let key = input.header.message_key;
-
-        // Check for a duplicate first frame across both buffered and
-        // streaming assemblies: a key belongs to exactly one message.
-        if self.assemblies.contains_key(&key) || self.streaming_assemblies.contains_key(&key) {
-            return Err(MessageAssemblyError::DuplicateFirstFrame { key });
-        }
-
-        // A declared total is a protocol commitment: reject declarations that
-        // the first frame already contradicts before consulting size limits.
-        validation::validate_first_frame(input.header, input.body.len())?;
-
-        // Validate message size. The cap counts what the assembly retains —
-        // metadata plus body — and a declared total may only tighten it: a
-        // larger declaration is counted in place of the actual body so that
-        // an undersized first frame cannot understate the message.
-        let counted_body_len = input
-            .header
-            .total_body_len
-            .unwrap_or(0)
-            .max(input.body.len());
-        check_size_limit(
-            self.max_message_size,
-            key,
-            input.metadata.len(),
-            counted_body_len,
-        )?;
-
-        // If this is a single-frame message, return immediately
-        if input.header.is_last {
-            return Ok(Some(AssembledMessage::new(
-                key,
-                input.routing,
-                input.metadata,
-                input.body.to_vec(),
-            )));
-        }
-
-        // Check aggregate budgets before buffering.  Single-frame messages
-        // are returned above and never counted.  The O(n) scan is gated on
-        // is_enabled() so the hot path stays O(1) when budgets are absent.
-        if self.budgets.is_enabled() {
-            let incoming_bytes = input.body.len().saturating_add(input.metadata.len());
-            check_aggregate_budgets(
-                key,
-                self.total_buffered_bytes(),
-                incoming_bytes,
-                &self.budgets,
-            )?;
-        }
-
-        // Start new assembly, preserving envelope routing metadata from the
-        // first frame so the completed message is dispatched correctly.
-        let partial = PartialAssembly::from_first_frame(input, now);
-        self.assemblies.insert(key, partial);
-
-        Ok(None)
-    }
-    /// Process a continuation frame.
-    ///
-    /// Returns `Ok(Some(msg))` if the message is now complete, `Ok(None)` if
-    /// more frames are expected, or an error if validation fails.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if no assembly exists for this key, if continuity
-    /// validation fails, or if the size limit would be exceeded. The limit
-    /// counts the retained first-frame metadata plus the body, so
-    /// [`MessageAssemblyError::MessageTooLarge`] takes precedence over the
-    /// declared-total checks when both would fire. Returns
-    /// [`MessageAssemblyError::DeclaredTotalExceeded`] when the frame would
-    /// carry the body past its declared total, or
-    /// [`MessageAssemblyError::DeclaredTotalMismatch`] when the completing
-    /// frame leaves the body short of the declaration.
-    pub fn accept_continuation_frame(
-        &mut self,
-        header: &ContinuationFrameHeader,
-        body: &[u8],
-    ) -> Result<Option<AssembledMessage>, MessageAssemblyError> {
-        self.accept_continuation_frame_at(header, body, Instant::now())
-    }
-    /// Whether a continuity error is unrecoverable and requires assembly removal.
-    ///
-    /// Unrecoverable errors (`KeyMismatch`, `SequenceOverflow`, etc.) indicate the
-    /// assembly is corrupted. Recoverable errors (`DuplicateFrame`, `SequenceMismatch`,
-    /// `SeriesComplete`) may be transient and the assembly is retained for recovery
-    /// or timeout-based cleanup.
-    const fn is_unrecoverable_continuity_error(error: &MessageSeriesError) -> bool {
-        matches!(
-            error,
-            MessageSeriesError::KeyMismatch { .. }
-                | MessageSeriesError::SequenceOverflow { .. }
-                | MessageSeriesError::MissingFirstFrame { .. }
-                | MessageSeriesError::MissingSequence { .. }
-                | MessageSeriesError::ContinuationBodyLengthMismatch { .. }
-        )
-    }
-
-    /// Process a continuation frame with an explicit timestamp.
-    ///
-    /// See [`accept_continuation_frame`](Self::accept_continuation_frame) for
-    /// details.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if no assembly exists for this key, if continuity
-    /// validation fails, or if the size limit would be exceeded. The limit
-    /// counts the retained first-frame metadata plus the body, so
-    /// [`MessageAssemblyError::MessageTooLarge`] takes precedence over the
-    /// declared-total checks when both would fire. Returns
-    /// [`MessageAssemblyError::DeclaredTotalExceeded`] when the frame would
-    /// carry the body past its declared total, or
-    /// [`MessageAssemblyError::DeclaredTotalMismatch`] when the completing
-    /// frame leaves the body short of the declaration.
-    pub fn accept_continuation_frame_at(
-        &mut self,
-        header: &ContinuationFrameHeader,
-        body: &[u8],
-        now: Instant,
-    ) -> Result<Option<AssembledMessage>, MessageAssemblyError> {
-        self.purge_deferring_streaming(now);
-
-        let key = header.message_key;
-
-        // Validate header body_len matches actual payload
-        if header.body_len != body.len() {
-            return Err(MessageAssemblyError::Series(
-                MessageSeriesError::ContinuationBodyLengthMismatch {
-                    key,
-                    header_len: header.body_len,
-                    actual_len: body.len(),
-                },
-            ));
-        }
-
-        // Snapshot budget state before the mutable entry borrow.  The O(n)
-        // scan is gated on is_enabled() so it's skipped when budgets are absent.
-        let limits = ContinuationLimits {
-            max_message_size: self.max_message_size,
-            budgets: self.budgets,
-        };
-        let buffered_total = if limits.budgets.is_enabled() {
-            self.total_buffered_bytes()
-        } else {
-            0
-        };
-
-        let Entry::Occupied(mut entry) = self.assemblies.entry(key) else {
-            return Err(MessageAssemblyError::Series(
-                MessageSeriesError::MissingFirstFrame { key },
-            ));
-        };
-
-        // Validate continuity
-        let status = match entry.get_mut().accept_continuation(header) {
-            Ok(s) => s,
-            Err(e) => {
-                if Self::is_unrecoverable_continuity_error(&e) {
-                    entry.remove();
-                }
-                return Err(MessageAssemblyError::Series(e));
-            }
-        };
-
-        let partial = entry.get_mut();
-        if let Err(e) = partial.admit_continuation(body.len(), buffered_total, limits) {
-            entry.remove();
-            return Err(e);
-        }
-        partial.push_body(body);
-
-        let MessageSeriesStatus::Complete = status else {
-            return Ok(None);
-        };
-        entry.remove().into_message()
-    }
 
     /// Remove any partial assemblies that exceeded the configured timeout.
     ///
-    /// Returns the keys of evicted assemblies.
-    pub fn purge_expired(&mut self) -> Vec<MessageKey> { self.purge_expired_at(Instant::now()) }
+    /// Returns every eviction, buffered and streaming.
+    pub fn purge_expired(&mut self) -> PurgedAssemblies { self.purge_expired_at(Instant::now()) }
 
     /// Remove expired assemblies using an explicit clock reading.
     ///
-    /// Returns the keys of evicted buffered assemblies. A streaming eviction
-    /// cannot be reported through this signature, but its consumer is waiting
-    /// on a body that will never complete, so the identity stays deferred and
-    /// the next [`Self::purge_expired_detailed_at`] still reports it. Callers
-    /// that mix the two APIs therefore do not lose the notification.
-    pub fn purge_expired_at(&mut self, now: Instant) -> Vec<MessageKey> {
-        let purged = self.purge_expired_detailed_at(now);
-        self.deferred_streaming_evictions
-            .extend_from_slice(purged.streaming());
-        purged.buffered().to_vec()
-    }
-
-    /// Total bytes buffered across all in-flight assemblies.
+    /// Returns every eviction this call reports: those made by this sweep and
+    /// any streaming identity deferred by a purge that ran during admission.
     ///
-    /// Includes both body and metadata bytes for each partial assembly.
-    #[must_use]
-    pub fn total_buffered_bytes(&self) -> usize {
-        self.assemblies
-            .values()
-            .map(PartialAssembly::buffered_bytes)
-            .sum()
+    /// Admission enforces the timeout for its own state but cannot hand a
+    /// streaming identity to the connection loop, so it defers the identity to
+    /// the next reporting purge.
+    pub fn purge_expired_at(&mut self, now: Instant) -> PurgedAssemblies {
+        self.purge_expired_reporting(now)
     }
-
-    /// Number of partial assemblies currently buffered.
-    #[must_use]
-    pub fn buffered_count(&self) -> usize { self.assemblies.len() }
 }
+
+#[path = "state_accessors.rs"]
+mod accessors;
+
+#[path = "state_flow.rs"]
+mod flow;
+
+#[cfg(test)]
+#[path = "state_test_support.rs"]
+mod test_support;

@@ -66,7 +66,10 @@ the largest bounded control envelope with the actual encoder, including
 identifier escaping and delimiter bytes. A sum of plausible integers alone does
 not prove that the reserved response fits. Bound extension/context data and
 both queued and running jobs; a byte cap cannot bound populations of zero-byte
-objects.
+objects. Message assembly partly realizes this: it combines a
+concurrent-assembly count cap with a fixed per-entry charge, so a population of
+empty partials meets a bound (see
+[ADR 0021](../adrs/adr-0021-bound-concurrent-message-assemblies.md)).
 
 ## Reservations, transfer, and retirement
 

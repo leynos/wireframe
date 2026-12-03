@@ -1,24 +1,20 @@
 //! Shared frame and stream processing for prepared application routes.
 //!
 //! [`process_stream`] prepares the framed transport, assembly state, push
-//! queues, and response actor for one connection, then hands the reader, sink,
-//! and actor to [`stream_dispatch::run`]. [`decode_and_assemble`] turns a raw frame
-//! into a [`FrameOutcome`] by decoding its envelope in
-//! [`parse_envelope`](super::dispatch::parse_envelope), reassembling fragments,
-//! and applying protocol-level assembly against the route tables carried by
-//! [`StreamProcessingContext`].
+//! queues, and response actor, then hands the reader, sink, and actor to
+//! [`stream_dispatch::run`]. [`decode_and_assemble`] turns a raw frame into a
+//! [`FrameOutcome`] by decoding its envelope, reassembling fragments, and
+//! applying protocol-level assembly.
 //!
 //! The streaming loop reaches this module through
 //! [`stream_frame::dispatch_frame`](super::stream_frame::dispatch_frame), which
 //! calls [`decode_and_assemble`] for every inbound frame.
 //!
 //! Push queues and the stop token arrive through [`StreamProcessingContext`]:
-//! the queue template the actor clones into these lanes, the server shutdown
-//! token, from which the loop derives a child token so its own exit cancels
-//! only this connection, the [`SessionRegistry`](crate::session::SessionRegistry)
-//! the actor registers with, and the peer address diagnostics report.
+//! the queue template, the connection's child shutdown token, the
+//! [`SessionRegistry`](crate::session::SessionRegistry), and the peer address.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -30,7 +26,6 @@ use super::{
         envelope::{Envelope, Packet},
         frame_handling::{self, FrameOutcome},
         memory_budgets::MemoryBudgets,
-        recovery_codec::DecodedItem,
     },
     MAX_DESER_FAILURES,
     actor::{
@@ -40,8 +35,8 @@ use super::{
         build_connection_actor,
     },
     dispatch::parse_envelope,
-    frames::InboundFrames,
     framing::{prepare_connection_framing, report_truncation},
+    inbound_frames::{BoundState, build_inbound_frames},
     recovery,
     stream_dispatch::{self, DispatchContext},
 };
@@ -83,6 +78,8 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ()>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
+    /// Optional cap on concurrently in-flight message assemblies.
+    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.
@@ -97,56 +94,6 @@ where
     pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
     /// Peer address of the accepted socket, when the server reported one.
     pub(crate) peer_addr: Option<SocketAddr>,
-}
-
-/// Inputs the inbound frame buffer is built from.
-struct BoundState<'a, F>
-where
-    F: FrameCodec,
-{
-    /// Fragmentation settings used to initialize the frame pipeline.
-    fragmentation: Option<crate::fragment::FragmentationConfig>,
-    /// Protocol hooks applied to every outbound frame on this connection.
-    protocol_hooks: ProtocolHooks<F::Frame, ()>,
-    /// Optional assembler consulted while handling frames.
-    message_assembler: Option<&'a dyn MessageAssembler>,
-    /// Largest frame the negotiated codec accepts.
-    requested_frame_length: usize,
-    /// Byte budgets the connection enforces while reading.
-    effective_budgets: MemoryBudgets,
-}
-
-/// Build the inbound buffer and its assembly state for one connection.
-fn build_inbound_frames<F>(
-    state: BoundState<'_, F>,
-) -> InboundFrames<DecodedItem<F::Frame>, F::Frame>
-where
-    F: FrameCodec,
-{
-    let BoundState {
-        fragmentation,
-        protocol_hooks,
-        message_assembler,
-        requested_frame_length,
-        effective_budgets,
-    } = state;
-    InboundFrames {
-        // A frame read while the previous one was still being handled, so the
-        // loop never polls the read half twice for one inbound frame.
-        pending: None,
-        pipeline: FramePipeline::with_hooks(fragmentation, protocol_hooks),
-        message_assembly: message_assembler.map(|_| {
-            frame_handling::new_message_assembly_state(
-                fragmentation,
-                requested_frame_length,
-                Some(effective_budgets),
-            )
-        }),
-        // Armed on the first silent read, so a fresh connection never starts by
-        // purging state it has not buffered.
-        read_deadline: None,
-        evicted_streams: Vec::new(),
-    }
 }
 
 /// Inputs the response actor is built from, other than its protocol hooks.
@@ -242,6 +189,7 @@ where
         message_assembler: connection.message_assembler,
         requested_frame_length,
         effective_budgets,
+        max_concurrent_assemblies: connection.max_concurrent_assemblies,
     });
     // Installing the value setup observed — rather than rebuilding an equal
     // one — means state setup leaves in the context carries into every later

@@ -33,7 +33,7 @@ use super::{
 /// instance it was raised for. Matching on the key alone would let a
 /// notification raised for an expired assembly act on the replacement that
 /// reused the key.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct StreamingAssemblyId {
     /// Key the assembly is registered under.
     key: MessageKey,
@@ -149,6 +149,8 @@ pub struct StreamingFailure {
     source: MessageAssemblyError,
     /// Whether the assembly was removed and the stream must be closed.
     terminal: bool,
+    /// Whether the assembly had expired before this continuation arrived.
+    expired: bool,
 }
 
 impl StreamingFailure {
@@ -158,6 +160,21 @@ impl StreamingFailure {
             key,
             source,
             terminal,
+            expired: false,
+        }
+    }
+
+    /// Create a failure for an assembly that expired before the frame arrived.
+    pub(super) const fn new_expired(
+        key: MessageKey,
+        source: MessageAssemblyError,
+        terminal: bool,
+    ) -> Self {
+        Self {
+            key,
+            source,
+            terminal,
+            expired: true,
         }
     }
 
@@ -168,6 +185,10 @@ impl StreamingFailure {
     /// Return whether the failure requires closing the handler's stream.
     #[must_use]
     pub const fn is_terminal(&self) -> bool { self.terminal }
+
+    /// Return whether the assembly had expired before this frame arrived.
+    #[must_use]
+    pub const fn is_expired(&self) -> bool { self.expired }
 
     /// Borrow the underlying assembly error.
     #[must_use]

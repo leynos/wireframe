@@ -26,6 +26,7 @@ mod tagging;
 
 mod back_pressure;
 mod delivery;
+mod expiry;
 mod middleware;
 mod parking;
 mod support;
