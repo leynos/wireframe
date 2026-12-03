@@ -51,15 +51,44 @@ type ParkedApp = WireframeApp<BincodeSerializer, (), Envelope>;
 /// Client stream used to read parked length-delimited frames.
 type ParkedPeer = Framed<TcpStream, LengthDelimitedCodec>;
 
+/// Error variant a projection case exercises.
+#[derive(Clone, Copy, Debug)]
+enum PrimaryKind {
+    /// Message-driven failure.
+    Message,
+    /// IO failure.
+    Io,
+}
+
+impl PrimaryKind {
+    /// Build a primary error of this kind carrying `text`.
+    fn primary(self, text: &str) -> TestError {
+        match self {
+            Self::Message => TestError::Msg(text.to_owned()),
+            Self::Io => TestError::Io(io::Error::other(text.to_owned())),
+        }
+    }
+
+    /// Report whether `error` keeps this kind's variant.
+    fn keeps(self, error: &TestError) -> bool {
+        matches!(
+            (self, error),
+            (Self::Message, TestError::Msg(_)) | (Self::Io, TestError::Io(_))
+        )
+    }
+}
+
 #[rstest]
-#[case::message(TestError::Msg(SENTINEL.to_owned()))]
-#[case::io(TestError::Io(io::Error::other(SENTINEL)))]
-fn a_clean_drain_returns_the_primary_error_unchanged(#[case] primary: TestError) {
+#[case::message(PrimaryKind::Message)]
+#[case::io(PrimaryKind::Io)]
+fn a_clean_drain_returns_the_primary_error_unchanged(#[case] kind: PrimaryKind) {
     let failure = ConnectFailure {
-        primary,
+        primary: kind.primary(SENTINEL),
         shutdown: None,
     };
-    match failure.into_test_error() {
+    let projected = failure.into_test_error();
+    assert!(kind.keeps(&projected), "variant unchanged: {projected:?}");
+    match &projected {
         TestError::Msg(message) => assert_eq!(message, SENTINEL, "message unchanged"),
         TestError::Io(error) => assert_eq!(error.to_string(), SENTINEL, "io unchanged"),
         other => panic!("unexpected projection: {other:?}"),

@@ -333,7 +333,7 @@ commands above (earlier rebase bases were `56b0ab58` and `bfb3b1d8`; the
 pre-rebase implementation base was `9fee5ca4`):
 
 - files: 35 (budget 25)
-- code: +1,865 / -121 = net 1,744 (budget 1,000)
+- code: +1,921 / -144 = net 1,777 (budget 1,000)
 - configuration: net 0 (budget 40)
 - documentation: +240 / -63 = net 177 (budget 220)
 
@@ -535,6 +535,14 @@ interactive approval request could not be delivered in this session.
       override remains 60 s x 8, and the resolved guide describes both.
       Re-gating and re-publication follow on this base; the round-5 assessment
       is superseded by the resulting candidate.
+- [x] (2026-12-03) Formal CodeRabbit review (review 6174819437, submitted on
+      the pre-rebase head `5b1c759a`) requested one change: the clean-drain
+      projection cases asserted only the message, so an IO primary projected
+      to `Msg(SENTINEL)` would have passed. The cases now carry a typed
+      `PrimaryKind` and require the projected variant to match the input kind,
+      keeping the message checks. Negative control: a projection that rewrites
+      the IO primary to `Msg(SENTINEL)` fails `case_2_io` while the message
+      case still passes.
 
 ## Surprises and discoveries
 
