@@ -169,7 +169,7 @@ prepare-compile-error: ## Warm the trybuild fixtures that compile_tests builds
 prepare-loom-api-surface: ## Warm the loom API-surface check (needs --cfg loom in the caller's flags)
 	$(CARGO) test --frozen -p wireframe_testing --test loom_api_surface --features runtime-benchmarks $(BUILD_JOBS)
 
-prepare-nested-builds: prepare-compile-error ## Warm every nested build a plain nextest run starts
+prepare-nested-builds: prepare-compile-error ## Warm the compile_tests build (not the other compile_error fixtures)
 
 test-wireframe-testing: ## Run the wireframe_testing companion crate's tests
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test -p wireframe_testing --all-targets --all-features $(BUILD_JOBS)

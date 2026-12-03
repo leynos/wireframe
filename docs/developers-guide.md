@@ -177,8 +177,7 @@ Three execution paths matter, and the tiers do not all bound the same one:
   the elapsed time and then terminates the test with a timeout result rather
   than arriving as a whole-run kill. Nextest setup scripts in the same file
   delegate to `make prepare-compile-error`, which runs `compile_tests`
-  (`cargo test --frozen --all-features --test compile_error -- --exact
-  compile_tests`)
+  (`cargo test --frozen --all-features --test compile_error -- --exact compile_tests`)
   once before any test of that binary starts, so the generated `trybuild`
   projects are built outside the test's deadline. The loom API-surface check
   delegates to `make prepare-loom-api-surface`, and the
@@ -186,15 +185,16 @@ Three execution paths matter, and the tiers do not all bound the same one:
   carries a kill timer: on a saturated host the wait for a compile slot can
   outlast any fixed allowance, and a timer on it cancels the run with no test
   executed. The 600 s `global-timeout` is their only bound.
-  `make prepare-nested-builds` warms the compile-error build by hand. The
-  scripts take the caller's environment. Their feature selections differ: the
-  compile-error target uses `--all-features`, as `make test` does, the loom
-  target `runtime-benchmarks`, as `make test-loom` does, and the metadata
-  script none. A nextest run that selects `compile_error` with other features
-  gets no benefit from the compile-error warm-up and still pays for its
-  all-features build, and a failure in that build fails the run. A run that
-  selects only another test of the `compile_error` binary still runs the
-  `compile_tests` fixtures in setup, for the same reason. The file opts in to
+  `make prepare-nested-builds` warms the `compile_tests` build by hand (the
+  other `compile_error` fixtures build in their own test). The scripts take the
+  caller's environment. Their feature selections differ: the compile-error
+  target uses `--all-features`, as `make test` does, the loom target
+  `runtime-benchmarks`, as `make test-loom` does, and the metadata script none.
+  A nextest run that selects `compile_error` with other features gets no
+  benefit from the compile-error warm-up and still pays for its all-features
+  build, and a failure in that build fails the run. A run that selects only
+  another test of the `compile_error` binary still runs the `compile_tests`
+  fixtures in setup, for the same reason. The file opts in to
   `experimental = ["setup-scripts"]` because the coverage action may install a
   nextest that still gates them. `make test` and `make test-ui` run plain
   `cargo test`, which has no setup scripts.
