@@ -223,21 +223,6 @@ async fn dropping_the_helper_while_connecting_stops_the_server() -> TestResult {
     wait_for_listener_release(addr).await
 }
 
-/// Report whether a combined message puts the connector cause first.
-fn connector_cause_first(message: &str) -> bool {
-    let connector = message.find(CONNECTOR_PREFIX);
-    let shutdown = message.find(SHUTDOWN_MARKER);
-    match (connector, shutdown) {
-        (Some(connector_at), Some(shutdown_at)) => {
-            connector_at < shutdown_at
-                && message
-                    .get(connector_at..shutdown_at)
-                    .is_some_and(|between| between.contains(SENTINEL))
-        }
-        _ => false,
-    }
-}
-
 #[tokio::test]
 async fn public_helper_reports_a_timed_out_drain_after_the_connector_cause() -> TestResult {
     let release = Arc::new(Notify::new());
@@ -275,11 +260,15 @@ async fn public_helper_reports_a_timed_out_drain_after_the_connector_cause() -> 
             "expected the combined drain message, got {result:?}"
         )));
     };
-    if connector_cause_first(message) {
+    let elapsed = timeout(Duration::ZERO, std::future::pending::<()>())
+        .await
+        .expect_err("a zero timeout must elapse");
+    let expected = format!("{CONNECTOR_PREFIX}{SENTINEL}{SHUTDOWN_MARKER}{elapsed}");
+    if *message == expected {
         Ok(())
     } else {
         Err(TestError::Msg(format!(
-            "expected the connector cause before the shutdown cause, got {message}"
+            "expected {expected:?}, got {message:?}"
         )))
     }
 }
