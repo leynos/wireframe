@@ -495,6 +495,11 @@ delivered in this session.
       variant rather than a synthetic message;
       (5) the tolerance outcome records the updated figures;
       (6) operator ratification remains requested in the PR description.
+      The exact gated candidate for this round is commit `9a5ba1f0` (tree
+      `4742bd0f`, base `56b0ab58`); the full 13-gate suite ran on that tree and
+      hosted CI passed on it. This evidence paragraph is the only tracked
+      change after the gated tree, and only the Markdown gates were re-run for
+      it.
 
 ## Surprises and discoveries
 
