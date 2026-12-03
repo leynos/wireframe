@@ -328,22 +328,25 @@ obligation. Waiting for compiler admission consumes no retry.
 
 ### Tolerance outcome (2026-12-03)
 
-Measured on the delivered tree against the rebase base `bfb3b1d8` with the
-commands above (the pre-rebase implementation base was `9fee5ca4`):
+Measured on the delivered tree against the rebased target `56b0ab58` with the
+commands above (the earlier rebase base was `bfb3b1d8`; the pre-rebase
+implementation base was `9fee5ca4`):
 
-- files: 33 (budget 25)
-- code: +1,477 / -119 = net 1,358 (budget 1,000)
+- files: 35 (budget 25)
+- code: +1,748 / -121 = net 1,627 (budget 1,000)
 - configuration: net 0 (budget 40)
-- documentation: +210 / -58 = net 152 (budget 220)
+- documentation: +222 / -59 = net 163 (budget 220)
 
 The file and code-line budgets are breached; the configuration and
-documentation budgets hold. The overage is the planned evidence set: the shared
-parked-response fixture and connector unit-test module, the tagged-codec
-behavioural world, the trybuild pass and compile-fail fixtures, the nextest
-policy and two contract updates the new nested compiler driver requires, and
-the repository-mandated rustdoc on all of it. No new public option, pair
+documentation budgets hold. The overage is the planned evidence set plus the
+pair-level connect-failure coverage the round-2 completeness assessment
+required: the shared parked-response fixture and connector unit-test module,
+the tagged-codec behavioural world, the trybuild pass and compile-fail
+fixtures, the nextest policy and two contract updates the new nested compiler
+driver requires, the private pair seam with its two controlled-failure cases,
+and the repository-mandated rustdoc on all of it. No new public option, pair
 contract change, root runtime change or runtime dependency was introduced.
-Operator ratification of the breach is requested through PR review; the
+Operator ratification of the breach is requested in the PR description; the
 interactive approval request could not be delivered in this session.
 
 ## Risks
@@ -452,6 +455,23 @@ interactive approval request could not be delivered in this session.
       The remaining finding, operator ratification of the tolerance breach, is
       requested in the PR description and remains the operator's decision.
       The assessment also noted that hosted checks passed at the assessed head.
+- [x] (2026-12-03) ExecPlan completeness assessment, round 2 (CodeRabbit issue
+      comment 7377928050, Assessment-ID
+      `wf-17-3-4-db3c8256-execplan-r2`, assessed head `db3c8256`, base
+      `56b0ab58`). Verdict: M1-M3 substantially implemented, with no
+      implementation correctness defect in the connector or pair paths.
+      Reconciled:
+      (1) the pair's connect-failure path now has pair-level coverage through
+      the private `start_pair_with` seam: one case proves the unbounded drain
+      is awaited before the client's error is returned, and one proves a dual
+      failure still returns the client's own error; the negative controls
+      (drop-only cleanup, combined-error projection) each fail their test;
+      (2) the users' guide now qualifies the connector-error sentence with the
+      clean-drain condition;
+      (3) the tolerance outcome above records the updated candidate counts
+      against `56b0ab58`;
+      (4) operator ratification of the breach remains requested in the PR
+      description and is the operator's decision.
 
 ## Surprises and discoveries
 
