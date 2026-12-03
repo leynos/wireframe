@@ -21,6 +21,13 @@ global-timeout = "10m"
 filter = 'package(=wireframe) & binary(=compile_error) & test(=compile_tests)'
 slow-timeout = { period = "60s", terminate-after = 8, grace-period = "5s" }
 
+[[profile.default.overrides]]
+# The companion's connector UI harness embeds its trybuild fixtures in the
+# test, so it needs the same finite allowance as the root compile-error
+# harness. 60s x 8 rather than 480s x 1 for the same SLOW-reporting reason.
+filter = 'package(=wireframe_testing) & binary(=connector_ui) & test(=connector_contracts)'
+slow-timeout = { period = "60s", terminate-after = 8, grace-period = "5s" }
+
 # Nested builds are prepared before the timed tests start (Concordat NC-010).
 # `compile_tests` compiles every UI fixture through `trybuild`, which builds the
 # generated project and its dependencies inside the test's own deadline; measured
@@ -50,6 +57,13 @@ slow-timeout = { period = "60s", terminate-after = 8, grace-period = "5s" }
 [scripts.setup.warm-compile-error]
 command = ["make", "prepare-compile-error"]
 
+# The connector UI harness builds its two fixtures inside the test. Warm its
+# generated project first, with the features `make test` selects, so the timed
+# body finds it built.
+[scripts.setup.warm-connector-ui]
+command = "cargo test --frozen --all-features -p wireframe_testing --test connector_ui -- --exact connector_contracts"
+slow-timeout = { period = "60s", terminate-after = 8, grace-period = "5s" }
+
 # Compiled only under `--cfg loom` (`make test-loom` sets it through
 # `CARGO_ENCODED_RUSTFLAGS`), so this runs only for a nextest invocation that
 # sets the same cfg.
@@ -67,6 +81,10 @@ command = "cargo --frozen metadata --no-deps --format-version 1"
 [[profile.default.scripts]]
 filter = 'binary_id(=wireframe::compile_error)'
 setup = "warm-compile-error"
+
+[[profile.default.scripts]]
+filter = 'binary_id(=wireframe_testing::connector_ui)'
+setup = "warm-connector-ui"
 
 [[profile.default.scripts]]
 filter = 'binary_id(=wireframe_testing::loom_api_surface)'

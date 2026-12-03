@@ -367,7 +367,33 @@ obligation. Waiting for compiler admission consumes no retry.
       `make typecheck`, `make test` (117 `test result: ok` suites, no
       `FAILED`), `make test-doc` (116 passed, 0 failed), `make markdownlint`
       and `make nixie`; logs live under `/tmp/m1-<gate>-...out`.
-- [ ] M2. Validate protocol-generic use and compile-time contracts.
+      The local CodeRabbit CLI review (0.9.7) of `9fee5ca4..ef704b64`
+      completed with zero findings and covered exactly the nine M1 paths.
+- [x] (2026-12-03) M2. Protocol-generic runtime and compile-time evidence:
+      `tests/features/server_connector.feature` binds two scenarios through
+      `tests/fixtures|steps|scenarios/server_connector*`. The success scenario
+      negotiates version 7 through a typed preamble, reads the connector's
+      acknowledgement, strips the tagging codec's `WRAP_TAG` in an
+      `after_receive` hook, and compares the echoed envelope; the rejection
+      scenario preserves the connector's sentinel and proves the captured
+      address is refused. `wireframe_testing/tests/connector_ui.rs`
+      pass-checks the retained pair inference and an arbitrary borrowed,
+      non-`Send` client, and compile-fail-checks a bound server on the pinned
+      compiler. Discovery: `make test-bdd` (266 passed), the focused
+      `cargo test -p wireframe_testing --test connector_ui` under default and
+      all features, and the workflow-contract suite. Negative controls: making
+      the codec behave like the default fails the success scenario's tag and
+      reply assertion; removing the bind makes the compile-fail fixture compile
+      ("Expected test case to fail to compile, but it succeeded.").
+      M2 gates on the working tree were green after one repair. The first
+      `make test-workflow-contracts` run found that the new companion trybuild
+      target had no nextest override. `.config/nextest.toml` gained the
+      `connector_ui` eight-minute override and its warm-up script, and the two
+      nextest contracts now pin both trybuild drivers; the re-run passed (535
+      tests). The other nine gates passed on the first run: `make check-fmt`,
+      `make lint`, `make typecheck`, `make test` (118 suites, no `FAILED`),
+      `make test-doc`, `make test-ui`, `make test-wireframe-testing`,
+      `make markdownlint` and `make nixie`.
 - [ ] M3. Publish usage and architecture guidance and mark 17.3.4 done.
 
 ## Surprises and discoveries
@@ -383,6 +409,17 @@ two conditional constructs. Splitting it into single-condition helpers restored
 a 10.00 file health score without a suppression. The workspace's deny-level
 `shadow_reuse` lint also required distinct bindings for cloned `Arc`s, the
 running handle returned by `connect_ready`, and the connector closure's address.
+
+The connector UI harness needs its own normal-build trybuild target because the
+existing companion target is gated under `cfg(loom)`; its crate-level
+`cfg(not(coverage))` gate also extends the coverage-guard contract's exact
+harness set. The workflow-contract suite additionally requires a nextest
+override for every non-Loom trybuild target, and its timeout contract pinned
+exactly one override; the new target therefore required both a policy entry and
+a contract update. The behavioural fixture's first shape constructed
+`tokio::time::timeout` before entering its runtime and panicked with "there is
+no reactor running"; the timeout now wraps the future inside the `block_on`
+closure.
 
 ## Decision log
 
@@ -406,6 +443,20 @@ running handle returned by `connect_ready`, and the connector closure's address.
 - D5 (implementation, reuse). The parked two-frame response moved from
   `tests/server_harness_in_flight.rs` to `tests/common/parked_response.rs`, so
   `tests/server_connector.rs` reuses it rather than copying it.
+- D6 (implementation, fixtures). The behavioural world defines a local
+  one-field `ConnectorAck` for the server's typed acknowledgement instead of
+  extending the shared `ServerAck`; `TestPreamble` is still reused from
+  `tests/fixtures/client_preamble/`, whose module stays untouched.
+- D7 (implementation, coverage gate). `wireframe_testing/tests/connector_ui.rs`
+  carries a crate-level `cfg(not(coverage))` gate, so the coverage-guard
+  contract's exact harness set gains that path, keeping the nested trybuild
+  driver out of the instrumented coverage run as for the root and Loom
+  harnesses.
+- D8 (implementation, nextest policy). The workflow-contract suite requires
+  every non-Loom trybuild target to have a nextest override, while the timeout
+  contract pinned exactly one override. `.config/nextest.toml` gains a
+  `connector_ui` override and warm-up script, and both nextest contracts are
+  updated so each trybuild driver keeps the same finite eight-minute budget.
 
 ## Outcomes and retrospective
 
