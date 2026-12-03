@@ -3849,13 +3849,14 @@ is not a `WireframeClient` at all. The helper adds no lifetime, `Send`,
 belongs to its owner, which then calls `shutdown().await` on the handle.
 
 If the connector fails, the helper stops the server and awaits its drain before
-returning the connector's error unchanged, so a rejected handshake cannot leak
-a supervisor. When the drain also fails, the returned `TestError::Msg` names
-the connector failure first and the shutdown failure second. A clean drain
-keeps the connector's own typed error, for example `TestError::Client`.
-Cancelling the helper future while the connector is still running drops the
-running handle, which requests shutdown without waiting; the listener is
-released once the accept loops exit.
+returning the connector's error unchanged. That wait is bounded by the server's
+configured shutdown timeout (five seconds for the default harness options); a
+timed-out drain leaves in-flight work to finish on its own, and the returned
+`TestError::Msg` names the connector failure first and the shutdown failure
+second. A clean drain keeps the connector's own typed error, for example
+`TestError::Client`. Cancelling the helper future while the connector is still
+running drops the running handle, which requests shutdown without waiting; the
+listener is released once the accept loops exit.
 
 ### Counting allocations
 

@@ -162,15 +162,16 @@ to it once. Success transfers the handle and the client together; the client's
 close or logout remains the owner's responsibility. The connector, its future,
 and the client carry no `'static`, `Send`, `Clone`, or teardown bound.
 
-A connector failure requests the handle's stop and awaits its configured drain
-before the helper resolves. A clean drain returns the connector's own error
-unchanged; a drain failure returns one contextual `TestError::Msg` that names
-the connector failure first and the shutdown failure second. The default-client
-pair shares this ready-handle operation but projects a dual failure to its
-historical client error, preserving the variant existing callers match.
-Cancelling the helper future while the connector runs drops the only
-`RunningWireframeServer` control, which requests shutdown synchronously; no
-detached cleanup task exists.
+A connector failure requests the handle's stop and awaits its configured drain,
+bounded by the shutdown timeout (five seconds by default), before the helper
+resolves. A clean drain returns the connector's own error unchanged; a failed
+or timed-out drain returns one contextual `TestError::Msg` that names the
+connector failure first and the shutdown failure second, and in-flight work may
+outlive the call. The default-client pair shares this ready-handle operation
+but projects a dual failure to its historical client error, preserving the
+variant existing callers match. Cancelling the helper future while the
+connector runs drops the only `RunningWireframeServer` control, which requests
+shutdown synchronously; no detached cleanup task exists.
 
 ### Implementation decisions
 

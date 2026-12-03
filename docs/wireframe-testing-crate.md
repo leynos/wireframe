@@ -661,7 +661,7 @@ downstream crate that speaks its own protocol can use it.
 - `spawn_wireframe_server_and_connect(server, connector)` — starts the server,
   passes the ready address to the connector once, and returns the running
   handle with the connector's client; a failed connector drains the server
-  before its error is returned.
+  under its configured shutdown timeout before its error is returned.
 - `RunningWireframeServer::local_addr()` — the address captured before binding.
 - `RunningWireframeServer::shutdown().await` — issues the non-blocking stop,
   then awaits the drain under the configured bound.
@@ -756,9 +756,10 @@ ready-handle half of the operation is shared with the default-client pair,
 which keeps its own client error even when the cleanup also fails. The generic
 helper returns the connector's error unchanged after a clean drain, and a
 contextual `TestError::Msg` naming both causes, connector first, when the drain
-fails. Cancelling the helper future while the connector is running drops the
-only `RunningWireframeServer` control, which requests shutdown synchronously;
-the listener is released when the accept loops exit, without waiting for the
+fails or exceeds the configured shutdown timeout (five seconds by default).
+Cancelling the helper future while the connector is running drops the only
+`RunningWireframeServer` control, which requests shutdown synchronously; the
+listener is released when the accept loops exit, without waiting for the
 connector or any in-flight request.
 
 ### Harness rationale

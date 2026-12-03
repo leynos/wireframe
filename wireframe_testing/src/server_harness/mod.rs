@@ -11,7 +11,8 @@
 //! [`spawn_wireframe_server_and_connect`] composes the same lifecycle with one
 //! caller-supplied asynchronous connector: it starts the server, passes the
 //! ready address to the connector once, and returns the handle with the
-//! connector's client. A failed connector stops the server and awaits its drain
+//! connector's client. A failed connector stops the server and awaits its
+//! drain, under the configured shutdown timeout (five seconds by default),
 //! before the helper resolves.
 //!
 //! The helpers take over the readiness signal: the harness must know when
