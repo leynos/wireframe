@@ -1,14 +1,16 @@
 //! Pair-level coverage for the connect-failure path.
 //!
-//! The public pair helper's connection step fails only on a socket error,
-//! which a test cannot make deterministic. These cases use the private seam to
-//! inject a controlled failure and, for the dual-failure case, a bounded
-//! drain. Together they prove the pair awaits the drain before returning and
-//! keeps the client's own error rather than a combined message.
+//! A deterministic connect failure through the public pair helper needs a
+//! controlled socket race or a failing preamble callback. These cases use the
+//! private seam to inject the failure and, for the dual-failure case, to bound
+//! the drain; one case also drives the production `builder.connect` path with
+//! a failing preamble callback. Together they prove the pair awaits the drain
+//! before returning and keeps the client's own error rather than a combined
+//! message.
 
 use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 
-use futures::poll;
+use futures::{FutureExt, poll};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
@@ -17,11 +19,11 @@ use tokio::{
 };
 use wireframe::{
     app::{Envelope, Handler, WireframeApp},
-    client::ClientError,
+    client::{ClientError, WireframeClientBuilder},
     serializer::{BincodeSerializer, Serializer},
 };
 
-use super::{PairClient, PairStart, WireframePair, start_pair_with};
+use super::{PairClient, PairStart, WireframePair, start_pair, start_pair_with};
 use crate::{
     ServerHarnessOptions,
     TestError,
@@ -36,6 +38,8 @@ const HELD_ROUTE: u32 = 63;
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Diagnostic the controlled connector reports.
 const SENTINEL: &str = "pair connect refused by the test";
+/// Diagnostic the failing preamble callback reports.
+const PREAMBLE_SENTINEL: &str = "preamble refused by the test";
 
 /// Raw client holding a parked request open.
 type HeldClient = TcpStream;
@@ -211,6 +215,37 @@ async fn dual_failure_keeps_the_client_error() -> TestResult {
         Err(TestError::Client(error)) if error.to_string().contains(SENTINEL) => Ok(()),
         other => Err(TestError::Msg(format!(
             "expected the connector client error, got {other:?}"
+        ))),
+    }
+}
+
+/// Configure a client whose preamble callback always fails.
+fn failing_preamble_builder(
+    builder: WireframeClientBuilder<BincodeSerializer, (), ()>,
+) -> WireframeClientBuilder<BincodeSerializer, (), ()> {
+    builder
+        .with_preamble(())
+        .on_preamble_success(|_preamble: &(), _stream| {
+            async move { Err(io::Error::other(PREAMBLE_SENTINEL)) }.boxed()
+        })
+}
+
+/// A real preamble failure through the pair path keeps the client error.
+#[tokio::test]
+async fn public_path_preamble_failure_returns_the_client_error() -> TestResult {
+    let listener = unused_listener()?;
+    let addr = listener.local_addr()?;
+    let result = start_pair(
+        || -> WireframeApp { WireframeApp::default() },
+        failing_preamble_builder,
+        listener,
+    )
+    .await;
+    wait_for_listener_release(addr).await?;
+    match result {
+        Err(TestError::Client(error)) if error.to_string().contains(PREAMBLE_SENTINEL) => Ok(()),
+        other => Err(TestError::Msg(format!(
+            "expected the preamble client error, got {other:?}"
         ))),
     }
 }

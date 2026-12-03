@@ -272,9 +272,9 @@ where
 /// Start a pair with an injected connection step and harness options.
 ///
 /// The production path passes the default client's `connect` and the pair's
-/// unbounded options. Tests use this seam to drive a controlled connection
-/// failure and a bounded drain, which the public helper cannot express because
-/// the default client only fails on socket errors.
+/// unbounded options. Tests use this seam to inject a recorded failure at the
+/// pair's call site and, for the dual-failure case, to bound the drain; a
+/// public-path preamble failure is covered separately.
 async fn start_pair_with<F, E, Codec, B, Connect, Fut>(
     start: PairStart<F>,
     configure_client: B,
