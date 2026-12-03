@@ -2,9 +2,10 @@
 
 `build-test` must run `make test-ui` unconditionally, after Rust and linker
 setup and with a finite budget, and it must not carry coverage instrumentation.
-The gate itself keeps both harnesses, `tests/compile_error.rs` and
+The gate itself keeps the root, connector, and Loom harnesses,
+`tests/compile_error.rs`, `wireframe_testing/tests/connector_ui.rs`, and
 `wireframe_testing/tests/loom_api_surface.rs`, and coverage opts out of exactly
-those two nested compiler drivers rather than the runtime suite around them.
+those nested compiler drivers rather than the runtime suite around them.
 
 The timeout ordering for the nextest policy and the coverage invocation lives
 in `nextest_timeout_test`; this module pins which of those paths CI actually
@@ -196,13 +197,16 @@ def test_ui_step_contract_rejects_missing_or_ineffective_gate(mutation: str) -> 
 
 UI_HARNESSES = frozenset({
     REPO_ROOT / "tests" / "compile_error.rs",
+    REPO_ROOT / "wireframe_testing" / "tests" / "connector_ui.rs",
     REPO_ROOT / "wireframe_testing" / "tests" / "loom_api_surface.rs",
 })
 
 
 def assert_coverage_guard_scope(guarded: set[Path]) -> None:
-    """Keep coverage exclusion restricted to both compiler-driving tests."""
-    assert guarded == UI_HARNESSES, "only the two UI harnesses need coverage guards"
+    """Keep coverage exclusion restricted to compiler-driving tests."""
+    assert guarded == UI_HARNESSES, (
+        "only the compiler-driving UI harnesses need coverage guards"
+    )
 
 
 def test_coverage_guards_only_compiler_driving_harnesses() -> None:

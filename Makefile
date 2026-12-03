@@ -192,6 +192,7 @@ test-documentation-contracts: ## Validate documented examples, commands and link
 
 test-ui: ## Run trybuild compile-time API tests
 	$(CARGO) test --test compile_error
+	$(CARGO) test -p wireframe_testing --test connector_ui
 	CARGO_ENCODED_RUSTFLAGS="--cfg=loom" $(CARGO) test -p wireframe_testing --test loom_api_surface --features runtime-benchmarks
 
 # Trybuild forwards the harness features to its fixture, and this workspace's
