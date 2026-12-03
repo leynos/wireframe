@@ -433,6 +433,8 @@ interactive approval request could not be delivered in this session.
       `make test-workflow-contracts` (601 passed),
       `make test-documentation-contracts` (155 passed), `make markdownlint`
       and `make nixie`; logs live under `/tmp/m3-<gate>-...out`.
+      The local CodeRabbit CLI review (0.9.7) of `15650a34..e67aa3ca`
+      completed with zero findings over the exact 11 M3 files.
 
 ## Surprises and discoveries
 
