@@ -3,55 +3,44 @@
 //! These are the cases that need PRE-1's listener release: while a response is
 //! in flight, the socket must already be closed once the accept loops exit, so
 //! a drop or a bounded shutdown is observable without waiting for the handler.
+//!
+//! The parked two-frame response itself lives in
+//! `tests/common/parked_response.rs`, shared with the connector integration
+//! target.
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
+#[path = "common/parked_response.rs"]
+mod parked_response;
+
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use futures::StreamExt;
+use parked_response::{
+    HeldClient,
+    STEP_TIMEOUT,
+    build_request,
+    held_app,
+    open_held_request,
+    release_handler,
+};
 use rstest::rstest;
 use tokio::{
-    io::AsyncWriteExt,
-    net::TcpStream,
     runtime::Builder,
     sync::Notify,
     time::{Instant, timeout},
 };
-use tokio_util::codec::Framed;
-use wireframe::{
-    app::{Envelope, ResponseHandler, WireframeApp},
-    codec::{FrameCodec, LengthDelimitedFrameCodec},
-    response::{FrameStream, Response},
-    serializer::{BincodeSerializer, Serializer},
-    server::WireframeServer,
-};
+use wireframe::server::WireframeServer;
 use wireframe_testing::{
     RunningWireframeServer,
     ServerHarnessOptions,
     ShutdownOutcome,
     TestError,
     TestResult,
-    encode_frame,
     spawn_wireframe_server,
     spawn_wireframe_server_with_options,
     wait_for_listener_release,
 };
 
-/// Application type used by the parked request.
-type TestApp = WireframeApp<BincodeSerializer, (), Envelope>;
-/// Client stream type for the length-delimited transport.
-type HeldClient = Framed<TcpStream, <LengthDelimitedFrameCodec as FrameCodec>::Decoder>;
-
-/// Route whose handler stalls after its first frame.
-const HELD_ROUTE: u32 = 63;
-/// First frame payload, sent before the handler parks.
-const FIRST: u8 = 5;
-/// Second frame payload, sent when the test releases the handler.
-const SECOND: u8 = 6;
-/// Maximum frame length used by the transport.
-const MAX_FRAME_LENGTH: usize = 2048;
-/// Upper bound for a frame or a shutdown that must complete.
-const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Window used to show that something did not wait.
 const NOT_YET: Duration = Duration::from_millis(100);
 /// Bound for a repeated shutdown after a timeout, as the plan specifies.
@@ -66,62 +55,10 @@ fn ensure(condition: bool, message: impl Into<String>) -> TestResult {
     }
 }
 
-/// Handle a request with a stream that stalls after its first frame.
-fn held_handler(started: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
-        let handler_started = Arc::clone(&started);
-        let handler_release = Arc::clone(&release);
-        Box::pin(async move {
-            let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
-                yield Envelope::new(HELD_ROUTE, None, vec![FIRST]);
-                handler_started.notify_one();
-                handler_release.notified().await;
-                yield Envelope::new(HELD_ROUTE, None, vec![SECOND]);
-            });
-            Response::Stream(stream)
-        })
-    })
-}
-
-/// Build the parked-request application.
-fn held_app(started: Arc<Notify>, release: Arc<Notify>) -> TestResult<TestApp> {
-    Ok(TestApp::default().route_response(HELD_ROUTE, held_handler(started, release))?)
-}
-
-/// Encode an empty request for the held route.
-fn build_request() -> TestResult<Vec<u8>> {
-    let encoded = BincodeSerializer.serialize(&Envelope::new(HELD_ROUTE, Some(7), Vec::new()))?;
-    let mut codec = TestApp::default().length_codec();
-    Ok(encode_frame(&mut codec, encoded)?)
-}
-
 /// Send the held request, waiting until its first frame has arrived.
 async fn park_request(addr: SocketAddr) -> TestResult<HeldClient> {
-    let mut client = Framed::new(
-        TcpStream::connect(addr).await?,
-        LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH).decoder(),
-    );
-    client.get_mut().write_all(&build_request()?).await?;
-    let frame = timeout(STEP_TIMEOUT, client.next())
-        .await
-        .map_err(|_| TestError::Msg("the parked request never produced a frame".into()))?
-        .transpose()
-        .map_err(|error| TestError::Msg(format!("read first frame: {error}")))?
-        .ok_or_else(|| TestError::Msg("the connection ended before its first frame".into()))?;
-    ensure(!frame.is_empty(), "the first frame carried no payload")?;
-    Ok(client)
-}
-
-/// Release the handler and require its second frame.
-async fn release_handler(mut client: HeldClient, release: &Notify) -> TestResult {
-    release.notify_one();
-    let frame = timeout(STEP_TIMEOUT, client.next())
-        .await
-        .map_err(|_| TestError::Msg("the parked request was never completed".into()))?
-        .transpose()
-        .map_err(|error| TestError::Msg(format!("read second frame: {error}")))?
-        .ok_or_else(|| TestError::Msg("the connection ended before its second frame".into()))?;
-    ensure(!frame.is_empty(), "the second frame carried no payload")
+    let request = build_request()?;
+    open_held_request(addr, &request).await
 }
 
 #[rstest]
@@ -129,9 +66,8 @@ async fn release_handler(mut client: HeldClient, release: &Notify) -> TestResult
 #[case(true)]
 #[tokio::test]
 async fn drop_inside_runtime_releases_listener(#[case] park_handlers: bool) -> TestResult {
-    let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let app = held_app(Arc::clone(&started), Arc::clone(&release))?;
+    let app = held_app(Arc::clone(&release))?;
     let server = WireframeServer::from_app(app).workers(1);
     let handle = spawn_wireframe_server(server).await?;
     let addr = handle.local_addr();
@@ -166,9 +102,8 @@ fn drop_outside_runtime_releases_listener(#[case] park_handlers: bool) -> TestRe
         .build()
         .map_err(|error| TestError::Msg(format!("runtime build failed: {error}")))?;
     let (handle, addr, client, release) = runtime.block_on(async {
-        let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let app = held_app(Arc::clone(&started), Arc::clone(&release))?;
+        let app = held_app(Arc::clone(&release))?;
         let server = WireframeServer::from_app(app).workers(1);
         let handle = spawn_wireframe_server(server).await?;
         let addr = handle.local_addr();
@@ -201,9 +136,8 @@ async fn shutdown_bound_is_reported(
     #[case] bound: Duration,
     #[case] expect_timeout: bool,
 ) -> TestResult {
-    let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let app = held_app(Arc::clone(&started), Arc::clone(&release))?;
+    let app = held_app(Arc::clone(&release))?;
     let server = WireframeServer::from_app(app).workers(1);
     let options = ServerHarnessOptions::default()
         .with_readiness_timeout(Some(STEP_TIMEOUT))

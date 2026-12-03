@@ -8,6 +8,12 @@
 //! so a downstream crate can exercise its own serializer, codec, preamble, and
 //! worker count without hand-rolling listener ownership.
 //!
+//! [`spawn_wireframe_server_and_connect`] composes the same lifecycle with one
+//! caller-supplied asynchronous connector: it starts the server, passes the
+//! ready address to the connector once, and returns the handle with the
+//! connector's client. A failed connector stops the server and awaits its drain
+//! before the helper resolves.
+//!
 //! The helpers take over the readiness signal: the harness must know when
 //! connection attempts are safe. `ready_signal` cannot be enforced, and the
 //! server exposes no accessor that would reveal a caller-set sender, so a
@@ -33,13 +39,14 @@
 //! }
 //! ```
 
+mod connector;
 mod handle;
 mod lifecycle;
 mod options;
 mod outcome;
 
-pub(crate) use self::lifecycle::{bind_with_readiness, start_bound};
 pub use self::{
+    connector::spawn_wireframe_server_and_connect,
     handle::RunningWireframeServer,
     lifecycle::{
         spawn_wireframe_server,
@@ -48,4 +55,8 @@ pub use self::{
     },
     options::ServerHarnessOptions,
     outcome::ShutdownOutcome,
+};
+pub(crate) use self::{
+    connector::{ConnectFailure, connect_ready},
+    lifecycle::{bind_with_readiness, start_bound},
 };
