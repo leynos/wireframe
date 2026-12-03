@@ -435,6 +435,23 @@ interactive approval request could not be delivered in this session.
       and `make nixie`; logs live under `/tmp/m3-<gate>-...out`.
       The local CodeRabbit CLI review (0.9.7) of `15650a34..e67aa3ca`
       completed with zero findings over the exact 11 M3 files.
+- [x] (2026-12-03) ExecPlan completeness assessment (CodeRabbit issue comment
+      7376412631, Assessment-ID `wf-17-3-4-ece3f0c9-execplan`, assessed head
+      `ece3f0c9`, base `bfb3b1d8`). Verdict: M1-M3 substantially implemented,
+      with no implementation correctness defect found in the connector or pair
+      paths. Reconciled:
+      (1) the cleanup guarantee now states the configured drain bound (five
+      seconds by default) and the timed-out outcome in the helper rustdoc, the
+      module rustdoc, the users' and testing-crate guides, the client design
+      and the RFC revision note;
+      (2) the rejection scenario now requires the connector's exact message, so
+      a combined connector-and-shutdown error cannot pass;
+      (3) the migration guide signposts the helper in "Adopt what is new" and
+      in the lifecycle-harness section;
+      (4) the exact tested candidate is recorded with the final gate evidence.
+      The remaining finding, operator ratification of the tolerance breach, is
+      requested in the PR description and remains the operator's decision.
+      The assessment also noted that hosted checks passed at the assessed head.
 
 ## Surprises and discoveries
 
@@ -501,6 +518,12 @@ retry then completed with no findings over the exact 17-file M2 diff.
   contract pinned exactly one override. `.config/nextest.toml` gains a
   `connector_ui` override and warm-up script, and both nextest contracts are
   updated so each trybuild driver keeps the same finite eight-minute budget.
+- D9 (assessment repair). The cleanup guarantee is documented as a bounded
+  drain, not an absolute one: the handle's configured shutdown timeout applies
+  (five seconds by default), a timed-out drain is a drain failure reported
+  second in the combined error, and in-flight work may outlive the call. The
+  rejection scenario asserts the connector's exact message so a combined
+  connector-and-shutdown error cannot satisfy it.
 
 ## Outcomes and retrospective
 

@@ -678,8 +678,9 @@ with `spawn_wireframe_server`, passes the ready address to one
 the running handle with `C`. The connector, its future, and the client carry no
 `'static`, `Send`, `Clone`, `Debug`, or teardown bound.
 
-On connector failure the helper awaits the handle's configured drain once. A
-clean drain returns the connector's error unchanged; a failed drain returns a
+On connector failure the helper awaits the handle's configured drain once,
+bounded by the shutdown timeout (five seconds by default). A clean drain
+returns the connector's error unchanged; a failed or timed-out drain returns a
 contextual `TestError::Msg` naming the connector failure first and the shutdown
 failure second. This settles §11 question 2. The default-client pair shares
 only the ready-handle operation, keeps its historical client error even when
