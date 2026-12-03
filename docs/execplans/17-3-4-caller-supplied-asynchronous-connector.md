@@ -326,6 +326,26 @@ changed pair contract, root runtime change or new runtime dependency. Retain a
 failing negative control if its repair requires changing an approved
 obligation. Waiting for compiler admission consumes no retry.
 
+### Tolerance outcome (2026-12-03)
+
+Measured on the delivered tree against the rebase base `bfb3b1d8` with the
+commands above (the pre-rebase implementation base was `9fee5ca4`):
+
+- files: 33 (budget 25)
+- code: +1,477 / -119 = net 1,358 (budget 1,000)
+- configuration: net 0 (budget 40)
+- documentation: +210 / -58 = net 152 (budget 220)
+
+The file and code-line budgets are breached; the configuration and
+documentation budgets hold. The overage is the planned evidence set: the shared
+parked-response fixture and connector unit-test module, the tagged-codec
+behavioural world, the trybuild pass and compile-fail fixtures, the nextest
+policy and two contract updates the new nested compiler driver requires, and
+the repository-mandated rustdoc on all of it. No new public option, pair
+contract change, root runtime change or runtime dependency was introduced.
+Operator ratification of the breach is requested through PR review; the
+interactive approval request could not be delivered in this session.
+
 ## Risks
 
 - High impact, plausible: listener release alone falsely passes a drop-only
@@ -394,7 +414,25 @@ obligation. Waiting for compiler admission consumes no retry.
       `make lint`, `make typecheck`, `make test` (118 suites, no `FAILED`),
       `make test-doc`, `make test-ui`, `make test-wireframe-testing`,
       `make markdownlint` and `make nixie`.
-- [ ] M3. Publish usage and architecture guidance and mark 17.3.4 done.
+      The local CodeRabbit CLI review (0.9.7) for M2 first hit the shared
+      account's review quota (`waitTime=43 minutes`); the documented backoff
+      sampled 72 minutes and the single retry completed (`review_completed`,
+      zero findings) over the exact 17-file M2 diff.
+- [x] (2026-12-03) M3. Documentation and roadmap closure: the users' guide
+      gains the caller-supplied connector contract and failure-cleanup
+      description; the companion architecture and client design describe the
+      ready-handle composition, cancellation and dual errors and correct the
+      pair lifecycle text that still described an abortable server task; the
+      developers' guide records the connector UI harness, the shared fixtures,
+      the snapshot refresh and the updated nextest allowances; RFC 0001 gains
+      the settled §11 decision in a dated revision note; and **17.3.4** is
+      checked in the roadmap. Final gates on the rebased candidate were green:
+      `make check-fmt`, `make lint`, `make typecheck`, `make test` (121
+      `test result: ok` suites, no `FAILED`), `make test-doc`,
+      `make test-ui`, `make test-wireframe-testing`,
+      `make test-workflow-contracts` (601 passed),
+      `make test-documentation-contracts` (155 passed), `make markdownlint`
+      and `make nixie`; logs live under `/tmp/m3-<gate>-...out`.
 
 ## Surprises and discoveries
 
@@ -420,6 +458,10 @@ a contract update. The behavioural fixture's first shape constructed
 `tokio::time::timeout` before entering its runtime and panicked with "there is
 no reactor running"; the timeout now wraps the future inside the `block_on`
 closure.
+
+The estate's local CodeRabbit CLI quota was exhausted during the M2 review
+(`waitTime` 43 minutes). The documented backoff sampled 72 minutes; the single
+retry then completed with no findings over the exact 17-file M2 diff.
 
 ## Decision log
 
@@ -460,10 +502,39 @@ closure.
 
 ## Outcomes and retrospective
 
-The draft identifies one public function and three implementation milestones.
-Approval, executable evidence and roadmap completion remain pending. Update
-this section and the decision log after each milestone, including any
-differences from the RFC and their disposition.
+Roadmap item 17.3.4 is delivered on branch
+`17-3-4-caller-supplied-asynchronous-connector` (PR #1005). M1 delivered
+`spawn_wireframe_server_and_connect` and the shared `connect_ready` operation,
+with the default-client pair delegating the ready-handle portion. M2 delivered
+the tagged-protocol behavioural scenarios and the companion compile-time
+contracts, plus the nextest coverage policy the new nested driver requires. M3
+delivered the consumer and contributor documentation and closed the roadmap
+entry.
+
+Acceptance mapping:
+
+- Admission: `tests/server_connector.rs` proves a failed startup calls the
+  connector zero times and a ready server passes exactly its address once.
+- Transfer: the success behavioural scenario negotiates the typed login,
+  records the acknowledgement and tag, and compares the echoed envelope; the
+  client closes before the server drains.
+- Failure ordering: the public parked-response case proves the helper awaits
+  the drain and returns the typed connector error; the companion dual case
+  proves the drain bound is reported second in the combined message.
+- Interruption: the cancellation case drops the pinned helper future and
+  observes listener release.
+- Compatibility: the pair integration, factory-failure, panic-translation and
+  cancellation suites stay green; the trybuild pass fixture pins
+  `WireframePair` inference and an arbitrary borrowed, non-`Send` client.
+
+Proof inventory: not applicable. No CrossHair, Kani, Verus, LemmaScript or
+comparable proof is introduced or materially changed; the obligations are
+ownership and network effects discharged by the runtime and compile-time cases
+above.
+
+Terminal evidence: the final rebased candidate's gates and the local CodeRabbit
+CLI review outcomes are recorded in the Progress section; hosted CI, CodeScene,
+the ExecPlan assessment and the merge belong to PR #1005.
 
 Revision (2 December 2026): initial approval draft, incorporating the Wyvern
 survey and community review of ownership, drain evidence, diagnostic

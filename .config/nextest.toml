@@ -33,27 +33,29 @@ slow-timeout = { period = "60s", terminate-after = 8, grace-period = "5s" }
 # generated project and its dependencies inside the test's own deadline; measured
 # cold, that is 157 s of a 480 s allowance on an idle 32-core host, and a queued
 # compile pool spends the rest. The scripts below delegate to the Make targets
-# `prepare-compile-error` and `prepare-loom-api-surface`, which run each such
-# test's own target once, with no wall-clock cap, before any test starts, so
-# the timed bodies find the generated projects built (`make
-# prepare-nested-builds` warms only the `compile_tests` build). A kill timer on the wait for a compile slot cancels the run
-# with no test executed, so none of these scripts carries one: the run-wide
-# `global-timeout` is their only bound. Each takes the caller's environment
-# (flags, `CARGO_TARGET_DIR`). The compile-error target selects the repository's
-# standard `--all-features`, which is what `make test` uses: `trybuild` reads
-# the test binary's features, so a nextest run that selects a different feature
-# set gets no benefit from it and still pays for its build, and a failure there
-# fails that run. The loom target selects `runtime-benchmarks`, as `make
-# test-loom` does, and the metadata script selects none. The compile-error
-# target runs only `compile_tests`, but it is selected by the whole binary, so a
-# run that selects only another test of the binary (`rstest_bdd_v06_contracts`)
-# still runs the `compile_tests` fixtures during setup, and a fixture failure
-# there stops the selected test. The selector cannot be narrowed to the test,
-# because the reader that credits a setup script understands unions of binary
-# selectors only. A failing test in a warm-up fails the script, and nextest then
-# reports that test's own output. Every command is `--frozen` (locked and
-# offline); `make test` fetches first. `make test` itself runs plain `cargo
-# test`, which has no setup scripts, so only a nextest run reaches these.
+# `prepare-compile-error`, `prepare-connector-ui` and
+# `prepare-loom-api-surface`, which run each such test's own target once, with
+# no wall-clock cap, before any test starts, so the timed bodies find the
+# generated projects built (`make prepare-nested-builds` warms only the
+# `compile_tests` build). A kill timer on the wait for a compile slot cancels
+# the run with no test executed, so none of these scripts carries one: the
+# run-wide `global-timeout` is their only bound. Each takes the caller's
+# environment (flags, `CARGO_TARGET_DIR`). The compile-error and connector
+# targets select the repository's standard `--all-features`, which is what
+# `make test` uses: `trybuild` reads the test binary's features, so a nextest
+# run that selects a different feature set gets no benefit from it and still
+# pays for its build, and a failure there fails that run. The loom target
+# selects `runtime-benchmarks`, as `make test-loom` does, and the metadata
+# script selects none. The compile-error target runs only `compile_tests`, but
+# it is selected by the whole binary, so a run that selects only another test
+# of the binary (`rstest_bdd_v06_contracts`) still runs the `compile_tests`
+# fixtures during setup, and a fixture failure there stops the selected test.
+# The selector cannot be narrowed to the test, because the reader that credits
+# a setup script understands unions of binary selectors only. A failing test in
+# a warm-up fails the script, and nextest then reports that test's own output.
+# Every command is `--frozen` (locked and offline); `make test` fetches first.
+# `make test` itself runs plain `cargo test`, which has no setup scripts, so
+# only a nextest run reaches these.
 [scripts.setup.warm-compile-error]
 command = ["make", "prepare-compile-error"]
 
@@ -61,8 +63,7 @@ command = ["make", "prepare-compile-error"]
 # generated project first, with the features `make test` selects, so the timed
 # body finds it built.
 [scripts.setup.warm-connector-ui]
-command = "cargo test --frozen --all-features -p wireframe_testing --test connector_ui -- --exact connector_contracts"
-slow-timeout = { period = "60s", terminate-after = 8, grace-period = "5s" }
+command = ["make", "prepare-connector-ui"]
 
 # Compiled only under `--cfg loom` (`make test-loom` sets it through
 # `CARGO_ENCODED_RUSTFLAGS`), so this runs only for a nextest invocation that

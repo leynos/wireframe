@@ -171,24 +171,26 @@ Three execution paths matter, and the tiers do not all bound the same one:
 
 - The **noncoverage nextest policy** is `.config/nextest.toml`. It applies
   whenever nextest runs without `cfg(coverage)`, such as a developer's local
-  `cargo nextest run`. There the 480 s override gives `compile_tests` a
-  reviewed deadline. The override is written as 60 s × 8 rather than 480 s × 1
-  because nextest prints a SLOW notice at each period, so an overrun reports
-  the elapsed time and then terminates the test with a timeout result rather
-  than arriving as a whole-run kill. Nextest setup scripts in the same file
-  delegate to `make prepare-compile-error`, which runs `compile_tests`
-  (`cargo test --frozen --all-features --test compile_error -- --exact compile_tests`)
+  `cargo nextest run`. There the 480 s overrides give `compile_tests` and
+  `connector_contracts` reviewed deadlines. Each override is written as 60 s ×
+  8 rather than 480 s × 1 because nextest prints a SLOW notice at each period,
+  so an overrun reports the elapsed time and then terminates the test with a
+  timeout result rather than arriving as a whole-run kill. Nextest setup
+  scripts in the same file delegate to `make prepare-compile-error`,
+  `make prepare-connector-ui` and `make prepare-loom-api-surface`, which run
+  each such test's own target (`cargo test --frozen --all-features --test
+  compile_error -- --exact compile_tests`; `cargo test --frozen --all-features
+  -p wireframe_testing --test connector_ui -- --exact connector_contracts`)
   once before any test of that binary starts, so the generated `trybuild`
-  projects are built outside the test's deadline. The loom API-surface check
-  delegates to `make prepare-loom-api-surface`, and the
+  projects are built outside the test's deadline. The
   `cargo metadata --no-deps` readers have a script too. None of the scripts
   carries a kill timer: on a saturated host the wait for a compile slot can
   outlast any fixed allowance, and a timer on it cancels the run with no test
   executed. The 600 s `global-timeout` is their only bound.
   `make prepare-nested-builds` warms the `compile_tests` build by hand (the
   other `compile_error` fixtures build in their own test). The scripts take the
-  caller's environment. Their feature selections differ: the compile-error
-  target uses `--all-features`, as `make test` does, the loom target
+  caller's environment. Their feature selections differ: the compile-error and
+  connector targets use `--all-features`, as `make test` does, the loom target
   `runtime-benchmarks`, as `make test-loom` does, and the metadata script none.
   A nextest run that selects `compile_error` with other features gets no
   benefit from the compile-error warm-up and still pays for its all-features
@@ -199,7 +201,8 @@ Three execution paths matter, and the tiers do not all bound the same one:
   nextest that still gates them. `make test` and `make test-ui` run plain
   `cargo test`, which has no setup scripts.
 - The **coverage invocation** runs `cargo llvm-cov nextest` in `build-test`,
-  and `cargo llvm-cov` sets `cfg(coverage)`. `tests/compile_error.rs` and
+  and `cargo llvm-cov` sets `cfg(coverage)`. `tests/compile_error.rs`,
+  `wireframe_testing/tests/connector_ui.rs` and
   `wireframe_testing/tests/loom_api_surface.rs` carry `#![cfg(not(coverage))]`,
   so those harnesses are compiled out: no compile test runs there. The 180 s
   default, 600 s `global-timeout` and 900 s `cargo-wait-timeout` bound the
@@ -3783,6 +3786,32 @@ pinned `rust-toolchain.toml`. Normal validation is `make test-ui`; a deliberate
 developer-only refresh uses
 `TRYBUILD=overwrite cargo test --test compile_error`. Review refreshed fixtures
 as maintenance changes, and never run the overwrite command in CI.
+
+#### Companion connector UI harness
+
+`wireframe_testing/tests/connector_ui.rs` runs the caller-supplied connector's
+compile-time contracts with `trybuild` under the normal non-Loom build. It
+pass-checks that `spawn_wireframe_server_and_connect` accepts a borrowed,
+non-`Clone`, non-`Send` client with a move-only connector, that the retained
+pair helpers still infer `WireframePair`, and it compile-fail-checks that an
+already-bound server is rejected at the typestate boundary. Its fixtures live in
+`wireframe_testing/tests/ui/`.
+
+Run the harness alone with
+`cargo test -p wireframe_testing --test connector_ui`. After a deliberate
+fixture change, refresh its snapshot with
+`TRYBUILD=overwrite cargo test -p wireframe_testing --test connector_ui` and
+review the regenerated `.stderr` against the pinned `rust-toolchain.toml`.
+`make test-ui` runs the harness alongside the root compile-error and Loom
+API-surface suites, and the coverage gate excludes it with the other nested
+compiler drivers.
+
+The runtime evidence reuses the shared fixtures rather than growing new ones.
+`tests/common/tagging_codec.rs` supplies the observable codec for the
+protocol-generic scenarios, and `tests/fixtures/client_preamble/` supplies the
+typed preamble. The parked two-frame response is shared from
+`tests/common/parked_response.rs` by the in-flight and connector integration
+targets.
 
 #### The const-API surface
 
