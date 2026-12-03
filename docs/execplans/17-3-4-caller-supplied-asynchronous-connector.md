@@ -328,14 +328,14 @@ obligation. Waiting for compiler admission consumes no retry.
 
 ### Tolerance outcome (2026-12-03)
 
-Measured on the delivered tree against the rebased target `56b0ab58` with the
-commands above (the earlier rebase base was `bfb3b1d8`; the pre-rebase
-implementation base was `9fee5ca4`):
+Measured on the delivered tree against the rebased target `ebca7a33` with the
+commands above (earlier rebase bases were `56b0ab58` and `bfb3b1d8`; the
+pre-rebase implementation base was `9fee5ca4`):
 
 - files: 35 (budget 25)
 - code: +1,865 / -121 = net 1,744 (budget 1,000)
 - configuration: net 0 (budget 40)
-- documentation: +245 / -69 = net 176 (budget 220)
+- documentation: +240 / -63 = net 177 (budget 220)
 
 The file and code-line budgets are breached; the configuration and
 documentation budgets hold. The overage is the planned evidence set plus the
@@ -519,6 +519,22 @@ interactive approval request could not be delivered in this session.
       hosted CI passed on it. This evidence paragraph is the only tracked
       change after the gated tree, and only the Markdown gates were re-run for
       it.
+- [x] (2026-12-03) ExecPlan completeness assessment, round 5 (CodeRabbit issue
+      comment 7385912037, Assessment-ID
+      `wf-17-3-4-5b1c759a-execplan-r5`, assessed head `5b1c759a`, base
+      `56b0ab58`). Verdict: M1-M3 implemented with no remaining in-scope
+      correctness defect or implementation omission; the round-4 gaps are
+      addressed. The saved Testing, Module-Level Documentation and Developer
+      Documentation checks report Passed. The only remaining decision is
+      operator ratification of the tolerance breach, submitted in the PR
+      description.
+- [x] (2026-12-03) Rebased onto `ebca7a33` after main's nextest warm-up change.
+      The `.config/nextest.toml` conflict was resolved by keeping main's
+      Make-target convention: the connector UI warm-up now runs
+      `make prepare-connector-ui` with no kill timer, the connector test
+      override remains 60 s x 8, and the resolved guide describes both.
+      Re-gating and re-publication follow on this base; the round-5 assessment
+      is superseded by the resulting candidate.
 
 ## Surprises and discoveries
 

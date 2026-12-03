@@ -178,8 +178,10 @@ Three execution paths matter, and the tiers do not all bound the same one:
   timeout result rather than arriving as a whole-run kill. Nextest setup
   scripts in the same file delegate to `make prepare-compile-error`,
   `make prepare-connector-ui` and `make prepare-loom-api-surface`, which run
-  each such test's own target (`cargo test --frozen --all-features --test
-  compile_error -- --exact compile_tests`; `cargo test --frozen --all-features
+  each such test's own target
+  (`cargo test --frozen --all-features --test
+  compile_error -- --exact compile_tests`;
+  `cargo test --frozen --all-features
   -p wireframe_testing --test connector_ui -- --exact connector_contracts`)
   once before any test of that binary starts, so the generated `trybuild`
   projects are built outside the test's deadline. The
