@@ -472,6 +472,11 @@ interactive approval request could not be delivered in this session.
       against `56b0ab58`;
       (4) operator ratification of the breach remains requested in the PR
       description and is the operator's decision.
+      The exact gated candidate for this round is commit `951afc42` (tree
+      `253679ab`, base `56b0ab58`); the full 13-gate suite ran on that tree and
+      hosted CI passed on it. This evidence paragraph is the only tracked
+      change after the gated tree, and only the Markdown gates were re-run for
+      it.
 
 ## Surprises and discoveries
 
