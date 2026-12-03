@@ -134,15 +134,37 @@ closure and a client-builder configuration closure. Callers that need no client
 customization can use `spawn_wireframe_pair_default` instead. The helper
 reserves a loopback listener via `unused_listener()`, binds the server through
 `WireframeServer::bind_existing_listener`, waits for a readiness signal, and
-connects a client. If the client connection fails, the server task is torn down
-before the error is returned so that no orphaned tasks or bound listeners leak
+connects a client. If the client connection fails, the pair stops the server
+and awaits its drain before returning the client's own typed error, so a
+cleanup failure cannot replace it and no orphaned task or bound listener leaks
 into subsequent tests. The returned `WireframePair` exposes the connected
-client through `client_mut()` and offers an explicit `shutdown().await` path. A
-defensive `Drop` implementation sends the shutdown signal and immediately
-aborts the server task if explicit shutdown was skipped.
+client through `client_mut()` and offers an explicit `shutdown().await` path.
+The pair owns no abortable server task: dropping it drops the running handle,
+whose `ServerShutdown` control requests shutdown synchronously, and the
+listener is released when the accept loops exit.
 
 Streaming responses still borrow the client exclusively through `client_mut()`,
 preserving Rust's ownership rules at the call site.
+
+### Caller-supplied connector composition
+
+Roadmap item `17.3.4` adds `spawn_wireframe_server_and_connect` to
+`wireframe_testing::server_harness`. It composes the running server with any
+protocol-specific client: the caller supplies a `FnOnce(SocketAddr)` returning
+a future that resolves to the client, and the helper passes the ready address
+to it once. Success transfers the handle and the client together; the client's
+close or logout remains the owner's responsibility. The connector, its future,
+and the client carry no `'static`, `Send`, `Clone`, or teardown bound.
+
+A connector failure requests the handle's stop and awaits its configured drain
+before the helper resolves. A clean drain returns the connector's own error
+unchanged; a drain failure returns one contextual `TestError::Msg` that names
+the connector failure first and the shutdown failure second. The default-client
+pair shares this ready-handle operation but projects a dual failure to its
+historical client error, preserving the variant existing callers match.
+Cancelling the helper future while the connector runs drops the only
+`RunningWireframeServer` control, which requests shutdown synchronously; no
+detached cleanup task exists.
 
 ### Implementation decisions
 
