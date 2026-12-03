@@ -54,9 +54,11 @@ use crate::{
     client_pair_errors::{map_pair_shutdown_error, map_pair_startup_error},
     integration_helpers::unused_listener,
     server_harness::{
+        ConnectFailure,
         RunningWireframeServer,
         ServerHarnessOptions,
         bind_with_readiness,
+        connect_ready,
         start_bound,
     },
 };
@@ -173,9 +175,9 @@ impl<T> Drop for AbortOnDrop<T> {
 /// [`WireframeClientBuilder`] and returns the configured builder — use this
 /// to set frame length, hooks, or other client-side options.
 ///
-/// If the client connection fails, the server handle is dropped before the
-/// error is returned, so the server is asked to stop and no listener leaks
-/// into subsequent tests.
+/// If the client connection fails, the server is stopped and its drain awaited
+/// before the client's own error is returned, so no listener leaks into
+/// subsequent tests.
 ///
 /// [`WireframeServer`]: wireframe::server::WireframeServer
 /// [`WireframeClient`]: wireframe::client::WireframeClient
@@ -260,13 +262,17 @@ where
     };
 
     let builder = configure_client(WireframeClientBuilder::new());
-    let client = builder.connect(addr).await?;
+    let (running, client) = connect_ready(running_server, move |ready| async move {
+        Ok::<_, TestError>(builder.connect(ready).await?)
+    })
+    .await
+    .map_err(ConnectFailure::into_primary)?;
 
     Ok(WireframePair {
         addr,
         running: Some(Running {
             client: Some(client),
-            server: running_server,
+            server: running,
         }),
     })
 }

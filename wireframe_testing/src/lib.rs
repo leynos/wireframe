@@ -134,6 +134,7 @@ pub use server_harness::{
     ServerHarnessOptions,
     ShutdownOutcome,
     spawn_wireframe_server,
+    spawn_wireframe_server_and_connect,
     spawn_wireframe_server_on,
     spawn_wireframe_server_with_options,
 };
