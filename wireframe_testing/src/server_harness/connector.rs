@@ -4,8 +4,10 @@
 //! exactly as [`spawn_wireframe_server`] does, then runs one caller-supplied
 //! asynchronous connector against the ready address. On success it transfers
 //! the running handle and the connector's value to the caller together. On
-//! failure it stops the server and awaits its drain before resolving, so a
-//! failed handshake cannot leak a supervisor or a bound listener.
+//! failure it stops the server and awaits its drain, bounded by the server's
+//! configured shutdown timeout (five seconds by default), before resolving. A
+//! timed-out drain returns a combined error, and work already in flight may
+//! outlive the call.
 //!
 //! The connector owns every protocol-specific step: it receives the loopback
 //! address and returns whatever client type the caller needs. The helper adds
@@ -55,10 +57,11 @@ use crate::{TestError, TestResult};
 /// # Errors
 ///
 /// Returns the startup error unchanged when the server cannot start, before
-/// the connector runs. If the connector fails and the server then drains
-/// cleanly, returns the connector's own error unchanged. If the drain also
-/// fails, returns [`TestError::Msg`] naming the connector failure first and
-/// the shutdown failure second.
+/// the connector runs. If the connector fails, the server is stopped and its
+/// drain awaited under the configured shutdown timeout (five seconds by
+/// default). A clean drain returns the connector's own error unchanged; a
+/// failed or timed-out drain returns [`TestError::Msg`] naming the connector
+/// failure first and the shutdown failure second.
 pub async fn spawn_wireframe_server_and_connect<F, T, Ser, Ctx, E, Codec, C, Connect, Fut>(
     server: WireframeServer<F, T, Unbound, Ser, Ctx, E, Codec>,
     connect: Connect,

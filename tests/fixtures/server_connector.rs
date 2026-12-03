@@ -11,7 +11,7 @@ use std::{
 
 use bytes::BytesMut;
 use futures::FutureExt;
-use googletest::prelude::{contains_substring, eq, verify_that};
+use googletest::prelude::{eq, verify_that};
 use rstest::fixture;
 use tokio::{net::TcpStream, time::timeout};
 use wireframe::{
@@ -252,7 +252,7 @@ impl ServerConnectorWorld {
                 self.failure
             )));
         };
-        verify_that!(message.as_str(), contains_substring(HANDSHAKE_REJECTED))
+        verify_that!(message.as_str(), eq(HANDSHAKE_REJECTED))
             .map_err(|failure| TestError::Msg(format!("handshake diagnostic: {failure}")))
     }
 

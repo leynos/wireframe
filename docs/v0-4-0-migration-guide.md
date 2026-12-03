@@ -768,6 +768,10 @@ These features are opt-in:
 - **`wireframe_testing::spawn_wireframe_server`** starts a real test server
   under the protocol configuration. See
   [the lifecycle harness](#start-a-test-server-with-the-lifecycle-harness).
+- **`wireframe_testing::spawn_wireframe_server_and_connect`** composes a ready
+  server with a caller-supplied asynchronous connector that speaks any
+  protocol. See
+  [A caller-supplied connector](users-guide.md#a-caller-supplied-connector).
 - **`benchmark_alloc_support`** in `wireframe_testing` measures allocations. See
   [Counting allocations](users-guide.md#counting-allocations).
 - **`drive_with_frame_with_capacity_mut` and
@@ -819,7 +823,10 @@ for error handling, replies and back-pressure.
 For a real loopback server under a custom protocol configuration, pass a
 configured, unbound `WireframeServer` to `spawn_wireframe_server`. It waits
 until the server is ready and returns a handle with the bound address. Keep
-using `spawn_wireframe_pair` when the default test client is also needed.
+using `spawn_wireframe_pair` when the default test client is also needed. When
+the test must speak a protocol of its own, `spawn_wireframe_server_and_connect`
+passes the ready address to a caller-supplied asynchronous connector and
+returns the running handle with that connector's client.
 
 <!-- tested-example: migration-server-lifecycle-harness -->
 ```rust,no_run
