@@ -333,9 +333,9 @@ commands above (the earlier rebase base was `bfb3b1d8`; the pre-rebase
 implementation base was `9fee5ca4`):
 
 - files: 35 (budget 25)
-- code: +1,748 / -121 = net 1,627 (budget 1,000)
+- code: +1,841 / -121 = net 1,720 (budget 1,000)
 - configuration: net 0 (budget 40)
-- documentation: +222 / -59 = net 163 (budget 220)
+- documentation: +245 / -69 = net 176 (budget 220)
 
 The file and code-line budgets are breached; the configuration and
 documentation budgets hold. The overage is the planned evidence set plus the
@@ -344,10 +344,11 @@ required: the shared parked-response fixture and connector unit-test module,
 the tagged-codec behavioural world, the trybuild pass and compile-fail
 fixtures, the nextest policy and two contract updates the new nested compiler
 driver requires, the private pair seam with its two controlled-failure cases,
-and the repository-mandated rustdoc on all of it. No new public option, pair
-contract change, root runtime change or runtime dependency was introduced.
-Operator ratification of the breach is requested in the PR description; the
-interactive approval request could not be delivered in this session.
+the public-helper dual-failure case, and the repository-mandated rustdoc on all
+of it. No new public option, pair contract change, root runtime change or
+runtime dependency was introduced. Operator ratification of the breach is
+requested in the PR description; the interactive approval request could not be
+delivered in this session.
 
 ## Risks
 
@@ -477,6 +478,23 @@ interactive approval request could not be delivered in this session.
       hosted CI passed on it. This evidence paragraph is the only tracked
       change after the gated tree, and only the Markdown gates were re-run for
       it.
+- [x] (2026-12-03) ExecPlan completeness assessment, round 3 (CodeRabbit issue
+      comment 7380942863, Assessment-ID
+      `wf-17-3-4-10749222-execplan-r3`, assessed head `10749222`, base
+      `56b0ab58`). Verdict: no correctness defect in the connector or pair
+      paths. Reconciled:
+      (1) `tests/server_connector.rs` now holds a parked request through the
+      public helper's default five-second drain and asserts that the combined
+      `TestError::Msg` names the connector cause before the shutdown cause;
+      replacing the public projection with `into_primary` fails that test;
+      (2) the scenario, step and UI pass-fixture modules now explain their
+      roles and their relationships to the behavioural and UI harnesses;
+      (3) the developers' guide replaces the stale `ServerShutdownHandle` text
+      with the pair's ready-handle boundary and the `start_pair_with` seam;
+      (4) the pair-level tests inject the production `TestError::Client`
+      variant rather than a synthetic message;
+      (5) the tolerance outcome records the updated figures;
+      (6) operator ratification remains requested in the PR description.
 
 ## Surprises and discoveries
 
