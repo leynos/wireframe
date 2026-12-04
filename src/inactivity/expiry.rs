@@ -3,9 +3,9 @@
 //! [`InactivityExpiry`] is what the connection hands to
 //! [`WireframeProtocol::on_inactivity_expired`](crate::hooks::WireframeProtocol::on_inactivity_expired),
 //! and [`InactivityDecision`] is the answer. Keeping the frames on the event
-//! rather than behind a push handle means they are written by the connection
-//! task before the decision takes effect, so a closing frame cannot race the
-//! close it announces.
+//! rather than behind a push handle means the connection task writes them
+//! itself, as part of acting on the decision, so a closing frame cannot race
+//! the close it announces.
 
 use std::time::Duration;
 
@@ -31,12 +31,14 @@ pub enum InactivityDecision {
     /// reported.
     #[default]
     Close,
-    /// Write the queued frames and start another full period.
+    /// Start another full period, then write the queued frames.
     ///
     /// The deadline expires again after another period without activity, which
-    /// suits a protocol that probes an idle peer before giving up on it.
+    /// suits a protocol that probes an idle peer before giving up on it. The
+    /// new period starts when the callback returns, before the frames are
+    /// written, so time spent writing to a slow peer counts towards it.
     Rearm,
-    /// Write the queued frames and leave the deadline disarmed.
+    /// Disarm the deadline, then write the queued frames.
     ///
     /// The deadline stays silent until activity arms it again, which suits a
     /// protocol whose expiry only changes status.
@@ -56,9 +58,12 @@ impl InactivityDecision {
 
 /// One expiry of a connection's inactivity deadline.
 ///
-/// The connection passes the event to the protocol's expiry callback. Frames
-/// queued here are written to that connection, in order, before the returned
-/// [`InactivityDecision`] takes effect.
+/// The connection passes the event to the protocol's expiry callback. The
+/// returned [`InactivityDecision`] is applied to the deadline as soon as the
+/// callback returns, and the frames queued here are then written to that
+/// connection, in order. A re-armed period therefore starts before the write,
+/// and a slow write counts towards it. A closing connection ends only after
+/// the frames it owes have been written.
 ///
 /// # Examples
 ///
@@ -77,7 +82,7 @@ impl InactivityDecision {
 pub struct InactivityExpiry<F> {
     /// Time since the deadline was last armed.
     idle_for: Duration,
-    /// Frames to write before the decision takes effect.
+    /// Frames to write once the decision has been applied to the deadline.
     frames: Vec<F>,
 }
 
