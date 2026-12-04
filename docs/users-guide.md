@@ -2083,8 +2083,9 @@ to a slow peer counts towards it.
 
 A close for inactivity is a normal completion: no error is logged or counted,
 and connection teardown runs once. A peer that has stopped reading cannot hold
-it up, because each closing write is abandoned after 30 seconds without
-progress. Without a protocol, an expired connection simply closes.
+it up: each closing frame has 30 seconds to be written, and a frame that takes
+longer is abandoned along with those behind it. Without a protocol, an expired
+connection simply closes.
 
 The deadline keeps running while a handler does, and an expiry waits for the
 handler to return. Under the default rule the end of the reply restarts the
