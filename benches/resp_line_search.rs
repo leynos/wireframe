@@ -1,10 +1,10 @@
 //! Criterion benchmark for the RESP example's bounded CRLF line search.
 //!
-//! Two workloads isolate the delimiter scan: a tiny simple-string frame and a
-//! maximum-length line at the example codec's 1024-byte bound. The timed
-//! region is [`parse_frame`] over a prebuilt [`BytesMut`]. Input construction
-//! is outside the measurement, while the owned `String` the parser builds and
-//! drops is inside it.
+//! Two workloads isolate the delimiter scan: `+OK\r\n` and a simple string
+//! whose encoded frame is exactly the example codec's 1024-byte limit. The
+//! timed region is [`parse_frame`] over a prebuilt [`BytesMut`]. Input
+//! construction is outside the measurement, while the owned `String` the
+//! parser builds and drops is inside it.
 //!
 //! The workload sizes include the `+` prefix and the closing CRLF, so the
 //! reported throughput describes the complete encoded frame rather than the
@@ -29,11 +29,11 @@ use resp_codec_impl::parse::parse_frame;
 /// Frame-size policy used by the example: 1024 bytes.
 const MAX_FRAME_LENGTH: usize = 1024;
 
-/// Payload length of the tiny workload, excluding its prefix and CRLF.
-const TINY_LINE_BYTES: usize = 2;
+/// Payload of the tiny workload; its encoded frame is `+OK\r\n`.
+const TINY_PAYLOAD: &[u8] = b"OK";
 
-/// Payload length of the maximum workload, exactly at the 1024-byte line cap.
-const MAX_LINE_BYTES: usize = MAX_FRAME_LENGTH;
+/// Payload length of the maximum workload; its encoded frame is 1024 bytes.
+const MAX_PAYLOAD_BYTES: usize = MAX_FRAME_LENGTH - 3;
 
 /// One benchmark workload and its prebuilt encoded frame.
 struct Workload {
@@ -44,11 +44,11 @@ struct Workload {
 }
 
 impl Workload {
-    /// Build a simple-string frame whose payload has `line_bytes` bytes.
-    fn simple_string(label: &'static str, line_bytes: usize) -> Self {
-        let mut encoded = BytesMut::with_capacity(line_bytes + 3);
+    /// Build a simple-string frame from an exact payload.
+    fn simple_string(label: &'static str, payload: &[u8]) -> Self {
+        let mut encoded = BytesMut::with_capacity(payload.len() + 3);
         encoded.put_u8(b'+');
-        encoded.resize(line_bytes + 1, b'a');
+        encoded.extend_from_slice(payload);
         encoded.extend_from_slice(b"\r\n");
         Self { label, encoded }
     }
@@ -57,11 +57,12 @@ impl Workload {
     fn encoded_len(&self) -> usize { self.encoded.len() }
 }
 
-/// Record parse timings for the tiny and maximum-length workloads.
+/// Record parse timings for the tiny and maximum-frame workloads.
 fn benchmark_line_search(c: &mut Criterion) {
+    let max_payload = vec![b'a'; MAX_PAYLOAD_BYTES];
     let workloads = [
-        Workload::simple_string("tiny", TINY_LINE_BYTES),
-        Workload::simple_string("max", MAX_LINE_BYTES),
+        Workload::simple_string("tiny", TINY_PAYLOAD),
+        Workload::simple_string("max", max_payload.as_slice()),
     ];
 
     let mut group = c.benchmark_group("resp/line_search");
