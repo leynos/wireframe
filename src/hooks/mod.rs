@@ -118,11 +118,15 @@ impl ConnectionContext {
 /// raised that way must be `Debug + Send + Sync + 'static`.
 ///
 /// The application carries the error between the two as an
-/// [`ErasedProtocolError`], so the handler and the protocol must agree on the
-/// type: an error of any other type is logged and does not reach the hook.
-/// The exception is a protocol that declares `ErasedProtocolError` as its
-/// `ProtocolError`. It receives every error, whatever type the handler
-/// raised, and inspects the value itself.
+/// [`ErasedProtocolError`], and matches on the value inside it: the hook runs
+/// when that underlying value has the protocol's `ProtocolError` type, and
+/// otherwise the mismatch is logged and the hook is skipped. Two cases follow
+/// from that rule:
+///
+/// - A protocol that declares `ErasedProtocolError` as its `ProtocolError` receives every error,
+///   whatever its underlying type, and inspects the value itself.
+/// - A handler that raises an `ErasedProtocolError` is matched on the value it wraps, because
+///   erasing an erased value does not nest it.
 pub trait WireframeProtocol: Send + Sync + 'static {
     /// Frame type written to the socket.
     type Frame: FrameLike;
@@ -132,7 +136,9 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// installed via [`crate::app::WireframeApp::with_protocol`], the type
     /// must be `'static`, and a `route_fallible_response` handler must raise
     /// this same type for [`handle_error`](Self::handle_error) to receive it.
-    /// Declare [`ErasedProtocolError`] to receive errors of every type.
+    /// A handler may also raise an [`ErasedProtocolError`] that wraps a value
+    /// of this type. Declare [`ErasedProtocolError`] here to receive errors
+    /// of every type.
     type ProtocolError;
 
     /// Called once when a new connection is established. The provided
@@ -197,9 +203,10 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// stops serving requests, whereas a directly driven
     /// [`ConnectionActor`][crate::connection::ConnectionActor] keeps running.
     /// On a server connection the value is the one a
-    /// `route_fallible_response` handler raised, provided the handler raised
-    /// this protocol's `ProtocolError` type. A protocol whose `ProtocolError`
-    /// is [`ErasedProtocolError`] receives the error whatever its type.
+    /// `route_fallible_response` handler raised, provided that value, or the
+    /// value inside an [`ErasedProtocolError`] the handler raised, has this
+    /// protocol's `ProtocolError` type. A protocol whose `ProtocolError` is
+    /// [`ErasedProtocolError`] receives the error whatever its type.
     ///
     /// ```rust
     /// use wireframe::hooks::{ConnectionContext, WireframeProtocol};

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::{StreamExt, stream};
 use proptest::prelude::*;
 use rstest::rstest;
+use tracing_test::traced_test;
 
 use super::{ErasedProtocol, ErasedProtocolError, erase_response_error};
 use crate::{
@@ -134,11 +135,12 @@ fn adapter_forwards_the_declared_error_type(#[case] error: QueryError) {
 }
 
 #[test]
+#[traced_test]
 fn adapter_withholds_an_undeclared_error_type() {
     let (adapter, received) = recording_adapter();
 
     adapter.handle_error(
-        ErasedProtocolError::new("not a query error"),
+        ErasedProtocolError::new("undeclared-value-7f3a"),
         &mut ConnectionContext::default(),
     );
 
@@ -146,6 +148,26 @@ fn adapter_withholds_an_undeclared_error_type() {
         recorded(&received).is_empty(),
         "the protocol must not be handed an error of a type it does not declare"
     );
+    assert!(
+        logs_contain("handle_error skipped"),
+        "the mismatch must be reported"
+    );
+    assert!(
+        !logs_contain("undeclared-value-7f3a"),
+        "the mismatch warning must name the types, never the error value"
+    );
+}
+
+#[test]
+fn adapter_matches_on_the_value_an_erased_handler_error_wraps() {
+    let (adapter, received) = recording_adapter();
+    // A handler whose error type is the erased type raises an already erased
+    // value; erasing it again at registration must not hide what it wraps.
+    let raised = ErasedProtocolError::new(ErasedProtocolError::new(QueryError::Cancelled));
+
+    adapter.handle_error(raised, &mut ConnectionContext::default());
+
+    assert_eq!(recorded(&received), vec![QueryError::Cancelled]);
 }
 
 /// Protocol that declares the erased type and so accepts every error.

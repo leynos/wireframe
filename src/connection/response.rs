@@ -62,7 +62,13 @@ where
                 produced = true;
             }
             Some(Err(WireframeError::Protocol(e))) => {
-                warn!("protocol error: error={e:?}");
+                // The error value is deliberately not logged: a typed
+                // protocol error may carry data that does not belong in a
+                // diagnostic. The hook receives the value and decides.
+                warn!(
+                    "protocol error ended a response: connection={:?}, peer={:?}, correlation={:?}",
+                    self.connection_id, self.peer_addr, self.response_correlation
+                );
                 match self.protocol.as_mut() {
                     Some(protocol) => protocol.handle_error(e),
                     // A prepared connection's actor owns no hooks, so the

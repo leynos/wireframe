@@ -90,13 +90,14 @@ where
     /// [`handle_error`](crate::hooks::WireframeProtocol::handle_error) hook
     /// receives the value, and the connection serves no further requests.
     ///
-    /// `PE` must be the protocol's
+    /// The raised value must have the protocol's
     /// [`ProtocolError`](crate::hooks::WireframeProtocol::ProtocolError) type.
     /// Routes and the protocol are registered independently, so a mismatch is
-    /// not a compile error: a mismatched error is logged and skips the hook.
-    /// A protocol that declares
-    /// [`ErasedProtocolError`](crate::hooks::ErasedProtocolError) receives
-    /// every error, whatever its type.
+    /// not a compile error: a mismatched error is logged by type name and
+    /// skips the hook. A handler whose `PE` is
+    /// [`ErasedProtocolError`](crate::hooks::ErasedProtocolError) is matched
+    /// on the value it wraps, and a protocol that declares that type receives
+    /// every error.
     ///
     /// # Examples
     ///

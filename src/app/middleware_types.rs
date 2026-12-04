@@ -43,7 +43,10 @@ pub type Handler<E> = Arc<dyn Fn(&E) -> Pin<Box<dyn Future<Output = ()> + Send>>
 /// [`WireframeError::Protocol`](crate::WireframeError::Protocol). It defaults
 /// to `()` for handlers that raise none. To reach
 /// [`WireframeProtocol::handle_error`](crate::hooks::WireframeProtocol::handle_error)
-/// it must be the installed protocol's `ProtocolError` type.
+/// the raised value must have the installed protocol's `ProtocolError` type.
+/// A handler whose `PE` is [`ErasedProtocolError`] is matched on the value it
+/// wraps, and a protocol that declares [`ErasedProtocolError`] receives every
+/// error.
 pub type ResponseHandler<E, PE = ()> = Arc<
     dyn for<'request> Fn(
             &'request E,

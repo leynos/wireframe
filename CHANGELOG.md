@@ -15,7 +15,9 @@ All notable changes to this project will be documented in this file.
   carries the error as the new `wireframe::hooks::ErasedProtocolError`, which
   `protocol()` and `protocol_hooks()` on `WireframeApp` and `PreparedApp` now
   name in their return types instead of `()`. A handler that raises a type the
-  protocol does not declare is logged as a warning and skips the hook. See
+  protocol does not declare is logged as a warning and skips the hook. The
+  connection actor's protocol error warning no longer formats the error value,
+  which may now be a typed value carrying application data. See
   [ADR 022](docs/adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md)
   and the
   [migration guide](docs/v0-4-0-migration-guide.md#protocol-errors-may-be-typed).

@@ -1758,7 +1758,13 @@ that raises an error with a test that raises it.
 
 A protocol that should receive every error, whatever its type, declares
 `type ProtocolError = ErasedProtocolError` and inspects the value with `is`,
-`downcast_ref`, or `downcast`.
+`downcast_ref`, or `downcast`. A handler may likewise raise an
+`ErasedProtocolError`; the hook then runs if the value it wraps has the
+protocol's type.
+
+Wireframe logs that a protocol error ended a reply, and the type names on a
+mismatch, but never the error value. Log the value in `handle_error` if it is
+safe to record.
 
 `route_response` is the same registration with the error fixed to `()`. Keep
 using it for replies that raise no typed error.

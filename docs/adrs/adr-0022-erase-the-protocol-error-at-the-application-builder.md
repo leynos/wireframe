@@ -141,9 +141,19 @@ the
 [streaming responses design](../multi-packet-and-streaming-responses-design.md)
 describes how a directly driven actor differs.
 
-A protocol that declares `ErasedProtocolError` as its own `ProtocolError`
-accepts every error. The adapter passes the erased value through untouched, and
-the protocol downcasts it itself.
+Matching is on the value inside the erased error, not on the handler's declared
+type. A protocol that declares `ErasedProtocolError` as its own `ProtocolError`
+accepts every error: the adapter passes the erased value through untouched, and
+the protocol downcasts it itself. Conversely, a handler whose error type is
+`ErasedProtocolError` is matched on the value it wraps, because erasure is
+idempotent.
+
+Neither warning carries the error value. The connection actor's warning that a
+protocol error ended a response names the connection, the peer, and the
+correlation identifier, and the adapter's mismatch warning adds the two type
+names. Before this decision the server path could carry only `()`, so the
+actor's warning formatted the value harmlessly; with typed errors it would have
+written arbitrary application data to the log.
 
 ### Consequences
 

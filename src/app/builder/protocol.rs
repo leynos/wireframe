@@ -42,9 +42,11 @@ where
     /// value before calling [`handle_error`](WireframeProtocol::handle_error).
     /// A [`route_fallible_response`](Self::route_fallible_response) handler
     /// raises the error from a streamed reply. The error must be
-    /// `Debug + Send + Sync + 'static`, and must be the protocol's own
-    /// `ProtocolError` type; an error of another type is logged and skips the
-    /// hook. A protocol that declares [`ErasedProtocolError`] itself
+    /// `Debug + Send + Sync + 'static`. The hook runs when the erased value
+    /// has the protocol's own `ProtocolError` type, whether the handler
+    /// raised that type directly or raised an [`ErasedProtocolError`] that
+    /// wraps it; a value of any other type is logged by type name and skips
+    /// the hook. A protocol that declares [`ErasedProtocolError`] itself
     /// receives every error.
     ///
     /// # Examples

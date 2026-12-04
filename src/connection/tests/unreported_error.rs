@@ -12,6 +12,7 @@ use std::{
 };
 
 use tokio_util::sync::CancellationToken;
+use wireframe_testing::logger;
 
 use crate::{
     app::Envelope,
@@ -31,6 +32,26 @@ use crate::{
 /// Typed protocol error raised by the response under test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RowTooLarge(usize);
+
+/// Payload standing in for data that must not reach a diagnostic.
+const SENSITIVE_SIZE: usize = 987_654_321;
+/// Correlation identifier no other test installs, used to find this test's
+/// own record in the process-global log.
+const CORRELATION: u64 = 1_024_001;
+
+/// Find this test's protocol error warning among the captured records.
+///
+/// The `log` crate is process-global, so the record is selected by the
+/// correlation identifier only this test installs.
+fn protocol_error_warning(log: &mut wireframe_testing::LoggerHandle) -> Option<String> {
+    let correlation_field = format!("correlation=Some({CORRELATION})");
+    std::iter::from_fn(|| log.pop())
+        .map(|record| record.args().to_owned())
+        .find(|message| {
+            message.contains("protocol error ended a response")
+                && message.contains(&correlation_field)
+        })
+}
 
 /// Sink that accepts and discards every frame.
 struct DiscardingSink;
@@ -76,15 +97,30 @@ async fn an_actor_without_hooks_keeps_the_error_for_one_collection() {
         None,
     );
 
+    let mut log = logger();
+    log.clear();
     let outcome = actor
-        .install_response(failing_response(RowTooLarge(9)), None, &mut DiscardingSink)
+        .install_response(
+            failing_response(RowTooLarge(SENSITIVE_SIZE)),
+            Some(CORRELATION),
+            &mut DiscardingSink,
+        )
         .await
         .expect("a protocol error is not a transport error");
 
     assert_eq!(outcome, ResponseOutcome::Failed);
+    // A typed protocol error may carry data that does not belong in a log,
+    // so the warning identifies the failed response and omits the value.
+    let warning = protocol_error_warning(&mut log).expect("the failed response must warn");
+    for leaked in ["987654321", "RowTooLarge"] {
+        assert!(
+            !warning.contains(leaked),
+            "the warning must not carry the error value; captured: {warning}"
+        );
+    }
     assert_eq!(
         actor.take_unreported_protocol_error(),
-        Some(RowTooLarge(9)),
+        Some(RowTooLarge(SENSITIVE_SIZE)),
         "the actor must keep the typed error it could not report"
     );
     assert_eq!(
