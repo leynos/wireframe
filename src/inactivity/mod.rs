@@ -95,41 +95,33 @@ impl ActivityRule {
     }
 }
 
-/// Completed messages whose reply has not yet ended.
+/// What the reply a connection is about to write answers.
 ///
 /// The end of a reply is activity only as the close of a completed message's
 /// cycle. A streaming handler may answer before its request body has finished
 /// arriving, and that reply must not re-arm the deadline: the peer has still
-/// completed nothing. The ledger therefore lets a reply count only while a
-/// completed message is owed one.
-///
-/// Replies are matched to completed messages by count rather than identity, so
-/// each completed message admits at most one reply.
-#[derive(Debug, Default)]
-pub(crate) struct ReplyLedger {
-    /// Completed messages still awaiting the end of a reply.
-    owed: usize,
+/// completed nothing. The path that forwards a reply therefore names its
+/// subject, so the reply is attributed to its own request rather than to
+/// whichever message completed most recently.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum ReplySubject {
+    /// A message that arrived in full, which is the ordinary case.
+    #[default]
+    CompletedMessage,
+    /// A streaming request whose body had not finished arriving.
+    UnfinishedMessage,
 }
 
-impl ReplyLedger {
-    /// Start with no completed message owed a reply.
-    pub(crate) const fn new() -> Self { Self { owed: 0 } }
-
-    /// Return whether `event` is an occurrence the deadline should hear about.
+impl ReplySubject {
+    /// Return whether `event` is activity when the reply answers this subject.
     ///
-    /// Inbound events always are; the end of a reply is only while a completed
-    /// message is owed one.
-    pub(crate) const fn admits(&self, event: ActivityEvent) -> bool {
-        !matches!(event, ActivityEvent::CommandEnded) || self.owed > 0
-    }
-
-    /// Account for `event` once it has been offered to the deadline.
-    pub(crate) const fn settle(&mut self, event: ActivityEvent) {
-        match event {
-            ActivityEvent::FrameDecoded => {}
-            ActivityEvent::MessageCompleted => self.owed = self.owed.saturating_add(1),
-            ActivityEvent::CommandEnded => self.owed = self.owed.saturating_sub(1),
-        }
+    /// Inbound events always are; the end of a reply is only when the reply
+    /// answers a completed message.
+    pub(crate) const fn admits(self, event: ActivityEvent) -> bool {
+        !matches!(
+            (self, event),
+            (Self::UnfinishedMessage, ActivityEvent::CommandEnded)
+        )
     }
 }
 

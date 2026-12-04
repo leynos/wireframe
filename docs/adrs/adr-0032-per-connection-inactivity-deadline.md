@@ -118,10 +118,10 @@ the period does not expire its connection the moment its reply is written. The
 deadline still runs while the handler does; it is re-armed when the cycle ends.
 A reply counts only as the end of a completed message's cycle. A streaming
 handler may answer before its request body has finished arriving, and that
-reply must not re-arm the deadline, so the connection keeps a count of
-completed messages still owed a reply and offers a reply's end to the deadline
-only while that count is positive. Replies are matched by count rather than
-identity, which bounds re-arming at two per completed message.
+reply must not re-arm the deadline. The path that forwards a streaming
+handler's reply therefore names what the reply answers, and the end of a reply
+to an unfinished request is not offered to the deadline. The attribution is by
+request, so such a reply cannot borrow the completion of another message.
 
 ### Delivery
 

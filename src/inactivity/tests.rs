@@ -16,7 +16,7 @@ use super::{
     InactivityConfig,
     InactivityHandle,
     InactivityTimer,
-    ReplyLedger,
+    ReplySubject,
 };
 
 /// Period used by the timed tests.
@@ -208,96 +208,19 @@ async fn a_disarmed_deadline_has_never_passed() {
     assert!(!timer.passed_by(Instant::now() + PERIOD * 10));
 }
 
-/// Offer `events` to a fresh ledger and report which of them it admitted.
-fn admitted(events: &[ActivityEvent]) -> Vec<bool> {
-    let mut ledger = ReplyLedger::default();
-    events
-        .iter()
-        .map(|event| {
-            let admits = ledger.admits(*event);
-            ledger.settle(*event);
-            admits
-        })
-        .collect()
-}
-
 #[rstest]
-#[case::a_reply_with_no_completed_message_is_not_activity(
-    &[ActivityEvent::CommandEnded],
-    &[false]
-)]
-#[case::the_reply_to_a_completed_message_is_activity(
-    &[ActivityEvent::MessageCompleted, ActivityEvent::CommandEnded],
-    &[true, true]
-)]
-#[case::a_completed_message_admits_only_one_reply(
-    &[
-        ActivityEvent::MessageCompleted,
-        ActivityEvent::CommandEnded,
-        ActivityEvent::CommandEnded,
-    ],
-    &[true, true, false]
-)]
-#[case::a_decoded_frame_does_not_earn_a_reply(
-    &[ActivityEvent::FrameDecoded, ActivityEvent::CommandEnded],
-    &[true, false]
-)]
-#[case::an_early_reply_does_not_spend_a_later_completion(
-    &[
-        ActivityEvent::CommandEnded,
-        ActivityEvent::MessageCompleted,
-        ActivityEvent::CommandEnded,
-    ],
-    &[false, true, true]
-)]
-fn the_ledger_admits_a_reply_only_for_a_completed_message(
-    #[case] events: &[ActivityEvent],
-    #[case] expected: &[bool],
+#[case::completed_frame(ReplySubject::CompletedMessage, ActivityEvent::FrameDecoded, true)]
+#[case::completed_message(ReplySubject::CompletedMessage, ActivityEvent::MessageCompleted, true)]
+#[case::completed_reply(ReplySubject::CompletedMessage, ActivityEvent::CommandEnded, true)]
+#[case::unfinished_frame(ReplySubject::UnfinishedMessage, ActivityEvent::FrameDecoded, true)]
+#[case::unfinished_message(ReplySubject::UnfinishedMessage, ActivityEvent::MessageCompleted, true)]
+#[case::unfinished_reply(ReplySubject::UnfinishedMessage, ActivityEvent::CommandEnded, false)]
+fn only_a_reply_to_an_unfinished_message_is_refused(
+    #[case] subject: ReplySubject,
+    #[case] event: ActivityEvent,
+    #[case] admits: bool,
 ) {
-    assert_eq!(admitted(events), expected);
-}
-
-/// Generate one occurrence a connection can offer its deadline.
-fn activity_event() -> impl Strategy<Value = ActivityEvent> {
-    prop_oneof![
-        Just(ActivityEvent::FrameDecoded),
-        Just(ActivityEvent::MessageCompleted),
-        Just(ActivityEvent::CommandEnded),
-    ]
-}
-
-/// Count the events of one kind that the ledger admitted.
-fn admitted_count(events: &[ActivityEvent], admitted: &[bool], kind: ActivityEvent) -> usize {
-    events
-        .iter()
-        .zip(admitted)
-        .filter(|(event, admits)| **event == kind && **admits)
-        .count()
-}
-
-proptest! {
-    /// Replies can never be admitted more often than messages were completed
-    /// before them, however the two are interleaved, and inbound events are
-    /// always admitted.
-    #[test]
-    fn admitted_replies_never_outnumber_completed_messages(
-        events in proptest::collection::vec(activity_event(), 0..64),
-    ) {
-        let admitted = admitted(&events);
-
-        for end in 0..=events.len() {
-            let seen = events.get(..end).unwrap_or_default();
-            let decided = admitted.get(..end).unwrap_or_default();
-            let replies = admitted_count(seen, decided, ActivityEvent::CommandEnded);
-            let completed = admitted_count(seen, decided, ActivityEvent::MessageCompleted);
-            prop_assert!(replies <= completed);
-        }
-        let inbound_refused = events
-            .iter()
-            .zip(&admitted)
-            .any(|(event, admits)| *event != ActivityEvent::CommandEnded && !admits);
-        prop_assert!(!inbound_refused);
-    }
+    assert_eq!(subject.admits(event), admits);
 }
 
 /// Touch a deadline after each gap and return when it then expired.
