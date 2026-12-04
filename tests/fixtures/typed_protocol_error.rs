@@ -47,8 +47,8 @@ pub struct QuotaExceeded {
     limit: u32,
 }
 
-/// Upper bound on the wait for one reply frame or for the disconnect.
-const STEP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Upper bound on the whole reply, from its first frame to the disconnect.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What the protocol's hooks observed for the failed reply.
 #[derive(Debug, Default)]
@@ -155,23 +155,15 @@ impl TypedProtocolErrorWorld {
         };
         let client = pair.client_mut()?;
         let mut stream = client.call_streaming::<StreamTestEnvelope>(request).await?;
-        self.frames_before_failure = 0;
-        self.stream_error = None;
-        loop {
-            // A server that neither ends the stream nor closes the connection
-            // must fail the scenario rather than hang it.
-            let next = timeout(STEP_TIMEOUT, stream.next())
-                .await
-                .map_err(|_| TestError::Msg("the reply stream stalled".into()))?;
-            match next {
-                Some(Ok(_frame)) => self.frames_before_failure += 1,
-                Some(Err(error)) => {
-                    self.stream_error = Some(error);
-                    return Ok(());
-                }
-                None => return Ok(()),
-            }
-        }
+        // One deadline covers the whole reply: a server that never closes the
+        // connection, or that keeps sending frames, must fail the scenario
+        // rather than hang it.
+        let (frames, error) = timeout(REPLY_TIMEOUT, read_until_stream_ends(&mut stream))
+            .await
+            .map_err(|_| TestError::Msg("the reply stream did not end in time".into()))?;
+        self.frames_before_failure = frames;
+        self.stream_error = error;
+        Ok(())
     }
 
     /// Stop the paired server and report how the server itself ended.
@@ -256,6 +248,23 @@ impl TypedProtocolErrorWorld {
         }
         Ok(())
     }
+}
+
+/// Count the frames a reply yields, and return the error that ended it.
+///
+/// A clean end returns no error, which means the server wrote a terminator.
+async fn read_until_stream_ends<S>(stream: &mut S) -> (usize, Option<ClientError>)
+where
+    S: futures::Stream<Item = Result<StreamTestEnvelope, ClientError>> + Unpin,
+{
+    let mut frames = 0;
+    while let Some(frame) = stream.next().await {
+        match frame {
+            Ok(_frame) => frames += 1,
+            Err(error) => return (frames, Some(error)),
+        }
+    }
+    (frames, None)
 }
 
 /// Build the application whose replies fail after one frame.
