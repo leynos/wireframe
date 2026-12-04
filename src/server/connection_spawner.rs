@@ -13,6 +13,7 @@ use crate::{
     codec::FrameCodec,
     connection::ActiveConnection,
     frame::FrameMetadata,
+    hooks::{ConnectionOrigin, DecodedPreamble},
     message::{DecodeWith, EncodeWith},
     preamble::{Preamble, read_preamble},
     rewind_stream::RewindStream,
@@ -116,23 +117,35 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
     } = task;
     let _connection = connection;
 
-    let Some(leftover) = complete_handshake(&mut stream, hooks, &shutdown, peer_addr).await else {
+    let Some((preamble, leftover)) =
+        complete_handshake(&mut stream, hooks, &shutdown, peer_addr).await
+    else {
         return;
     };
     let rewind_stream = RewindStream::new(leftover, stream);
-    handle_app_connection(&app, rewind_stream, shutdown, peer_addr).await;
+    // The accepted preamble moves into the connection here, so the context its
+    // protocol hooks observe owns it and no side channel has to outlive the
+    // handshake. It is dropped with the connection.
+    let origin = ConnectionOrigin {
+        peer_addr,
+        preamble: Some(DecodedPreamble::new(preamble)),
+    };
+    handle_app_connection(&app, rewind_stream, shutdown, origin).await;
 }
 
-/// Complete the preamble handshake, returning the bytes after the preamble.
+/// Complete the preamble handshake, returning the accepted preamble and the
+/// bytes after it.
 ///
 /// Returns `None` when a stop arrives or the handshake fails, in which case the
-/// task ends here and its gauge guard is released.
+/// task ends here and its gauge guard is released. The decoded preamble is a
+/// local of this function on each of those paths, so a rejected or abandoned
+/// handshake drops it before returning and nothing retains it.
 async fn complete_handshake<T>(
     stream: &mut TcpStream,
     hooks: PreambleHooks<T>,
     shutdown: &CancellationToken,
     peer_addr: Option<SocketAddr>,
-) -> Option<Vec<u8>>
+) -> Option<(T, Vec<u8>)>
 where
     T: Preamble,
 {
@@ -141,7 +154,7 @@ where
     unless_stopping(shutdown, success)
         .await?
         .ok()
-        .map(|()| leftover)
+        .map(|()| (preamble, leftover))
 }
 
 /// Read and validate the preamble, or report the failure to its hook.
@@ -191,7 +204,7 @@ async fn handle_app_connection<Ser, Ctx, E, Codec>(
     app: &PreparedApp<Ser, Ctx, E, Codec>,
     stream: RewindStream<TcpStream>,
     shutdown: CancellationToken,
-    peer_addr: Option<SocketAddr>,
+    origin: ConnectionOrigin,
 ) where
     Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
@@ -200,7 +213,7 @@ async fn handle_app_connection<Ser, Ctx, E, Codec>(
     Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     if let Err(error) = app
-        .handle_connection_with_shutdown(stream, shutdown, peer_addr)
+        .handle_connection_with_shutdown(stream, shutdown, origin)
         .await
     {
         warn!("connection task error: {error:?}");

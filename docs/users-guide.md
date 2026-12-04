@@ -899,6 +899,78 @@ Keep these in mind:
 The [preamble validator guide](preamble-validator.md) goes further, and
 [Client preamble exchange](#client-preamble-exchange) covers the other end.
 
+### Using the preamble after the handshake
+
+The server keeps a preamble that the success handler accepted, and gives it to
+the connection that follows. Read it from the `ConnectionContext` passed to each
+[protocol hook](#protocol-hooks), naming the type given to `with_preamble`:
+
+<!-- tested-example: guide-server-preamble-context -->
+```rust
+use bytes::Bytes;
+use wireframe::{
+    app::WireframeApp,
+    hooks::{ConnectionContext, WireframeProtocol},
+    server::WireframeServer,
+};
+
+#[derive(bincode::Encode, bincode::BorrowDecode)]
+struct Hello {
+    version: u16,
+}
+
+struct Versioned;
+
+impl WireframeProtocol for Versioned {
+    type Frame = Bytes;
+    type ProtocolError = ();
+
+    fn before_send(&self, frame: &mut Bytes, context: &mut ConnectionContext) {
+        // Each connection sees the preamble that its own peer sent.
+        let is_modern = context
+            .preamble::<Hello>()
+            .is_some_and(|hello| hello.version >= 2);
+        if is_modern {
+            let mut stamped = frame.to_vec();
+            stamped.push(0xff);
+            *frame = Bytes::from(stamped);
+        }
+    }
+}
+
+fn main() -> wireframe::Result<()> {
+    let app: WireframeApp = WireframeApp::new()?;
+    let app = app.with_protocol(Versioned);
+    let _server = WireframeServer::from_app(app).with_preamble::<Hello>();
+
+    // A context that did not come from a server has no preamble.
+    assert!(ConnectionContext::default().preamble::<Hello>().is_none());
+    Ok(())
+}
+```
+
+Keep these in mind:
+
+- **The preamble belongs to one connection.** It never passes through global
+  or task-local state, and it is dropped when that connection ends. A hook that
+  clones the `ConnectionContext` and keeps the clone keeps the preamble alive
+  until the last clone is dropped.
+- **A rejected handshake keeps nothing.** A preamble that fails to decode, or
+  that the success handler rejects, never reaches a context.
+- **`preamble` returns `None` for any other type**, and for a connection that a
+  server did not accept, such as a stream passed to
+  `PreparedApp::handle_connection_result`. Treat `None` as a configuration
+  error wherever the protocol requires a preamble.
+- **Only protocol hooks can read it today.** Route handlers and middleware
+  receive the message alone, and `on_connection_setup` on the application takes
+  no arguments. Issue [#1014](https://github.com/leynos/wireframe/issues/1014)
+  tracks giving them the connection's context.
+- **Wireframe does not interpret the value.** Any version, capability, or
+  sub-protocol field is your own.
+
+[ADR 022](adrs/adr-0022-carry-the-decoded-preamble-into-the-connection-context.md)
+records the design.
+
 ## Connection lifecycle and state
 
 ### Setup and teardown
@@ -1013,7 +1085,7 @@ fn main() -> wireframe::Result<()> {
 Handlers own their decoding. Use a shared function for validation, or
 middleware on buffered routes. Buffered handlers receive an envelope. Streaming
 handlers receive routing information and a body stream. Protocol hooks can
-access the peer's address through `ConnectionContext`.
+access the peer's address and the accepted preamble through `ConnectionContext`.
 
 ### Writing a response directly
 
@@ -1658,9 +1730,11 @@ codec rejects an oversized frame, which fails the send and ends the connection,
 whereas a custom codec must enforce the limit itself. The
 [direct response helpers](#writing-a-response-directly) bypass it.
 
-`ConnectionContext` belongs to one connection, and offers its `connection_id()`
-and `peer_addr()`. It cannot yet hold your own data, and state inside your
-`WireframeProtocol` value is shared by every connection, so key anything
+`ConnectionContext` belongs to one connection, and offers its
+`connection_id()`, its `peer_addr()`, and the
+[preamble the server accepted](#using-the-preamble-after-the-handshake). It
+cannot yet hold any other data of your own, and state inside your
+`WireframeProtocol` value is shared by every connection, so key anything else
 per-connection by the identifier.
 
 **`on_command_end` is not a cleanup guarantee.** It does not run for a reply
