@@ -35,6 +35,17 @@ All notable changes to this project will be documented in this file.
   [migration guide](docs/v0-4-0-migration-guide.md#message-assembly-caps-and-charges-partials).
   ([#830](https://github.com/leynos/wireframe/issues/830))
 
+- **Fixed:** Reject unrepresentable aggregate assembly totals instead of
+  saturating them into the configured limit. The charged total and the incoming
+  first-frame charge now use checked multiplication and addition, so a sum
+  beyond `usize::MAX` fails with the existing connection or in-flight budget
+  error and `attempted: usize::MAX`. Equality with a limit is still admitted,
+  the connection budget is still reported before the in-flight budget, and a
+  state with no aggregate budget now fails closed when its charged total cannot
+  be represented. A refused first frame leaves the buffered ledger unchanged.
+  See [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md)
+  ([#991](https://github.com/leynos/wireframe/issues/991), [#987](https://github.com/leynos/wireframe/issues/987)).
+
 - Deliver streaming request bodies to route handlers. A route registered with
   `WireframeApp::streaming_route` receives `RequestParts` and a
   `RequestBodyStream` while the message's frames are still arriving, under the
