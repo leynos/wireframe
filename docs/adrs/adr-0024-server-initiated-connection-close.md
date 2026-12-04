@@ -48,8 +48,9 @@ interim capability and answers the open question for it.
   close, a socket that another task is driving.
 - A graceful close must write output the connection had already accepted, and
   must still be bounded when a peer stops reading or a handler never returns.
-- An immediate close must complete within a bound whatever the connection is
-  doing.
+- An immediate close must stop the connection's work and release its
+  transport within a bound, whatever the connection is doing. A teardown
+  callback runs afterwards and is never cut short.
 - A requested close is a normal completion, not an error, and connection
   teardown must still run exactly once.
 - Which connection to close, what to send first, and why are application
@@ -118,10 +119,12 @@ because a connection that has stopped reading cannot complete them.
 `CloseMode::Immediate` cancels the connection's work and closes without writing
 anything further.
 
-The graceful deadline bounds the whole close. When it passes, the connection
-closes as if the request had been immediate. The drain itself carries no idle
-grace: the caller asked for the close and stated how long it may take, so a
-slow but reading peer keeps the whole deadline.
+The graceful deadline bounds the connection's work, up to the release of its
+transport. When it passes, the connection closes as if the request had been
+immediate. A teardown callback runs after the transport is released and is not
+bounded by the deadline. The drain itself carries no idle grace: the caller
+asked for the close and stated how long it may take, so a slow but reading peer
+keeps the whole deadline.
 
 ### The connection task performs the close
 
@@ -146,12 +149,12 @@ teardown runs exactly once
 
 ### Outcome is local transport evidence
 
-`close` resolves once the connection task has stopped and released its
-transport, and reports one of three outcomes. `Flushed` means every accepted
-frame was handed to the transport; `Abandoned` means the connection closed
-without that evidence; `AlreadyClosed` means there was no live connection, and
-is a reported no-op, not an error. None of them is a delivery receipt, which
-matches the evidence classes of RFC 0004.
+`close` resolves once the connection has stopped processing and released its
+transport, without waiting for a teardown callback, and reports one of three
+outcomes. `Flushed` means every accepted frame was handed to the transport;
+`Abandoned` means the connection closed without that evidence; `AlreadyClosed`
+means there was no live connection, and is a reported no-op, not an error. None
+of them is a delivery receipt, which matches the evidence classes of RFC 0004.
 
 A drop guard publishes the ending, so a clean return, an error, an unwinding
 panic, and a dropped connection future all release a waiting caller.

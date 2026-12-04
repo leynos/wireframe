@@ -174,11 +174,18 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error when the frame is not an encoded envelope.
+/// Returns an error when the frame is not exactly one encoded envelope.
 pub fn decode_reply(frame: &[u8]) -> TestResult<Vec<u8>> {
-    let (envelope, _) = BincodeSerializer
+    let (envelope, consumed) = BincodeSerializer
         .deserialize::<Envelope>(frame)
         .map_err(|error| format!("decode reply: {error}"))?;
+    if consumed != frame.len() {
+        return Err(format!(
+            "reply frame carries {} bytes, but its envelope ends after {consumed}",
+            frame.len()
+        )
+        .into());
+    }
     Ok(envelope.into_parts().into_payload())
 }
 

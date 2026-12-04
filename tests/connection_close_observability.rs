@@ -74,9 +74,12 @@ async fn reply_then_close() -> TestResult {
     let frame = timeout(EVENT_TIMEOUT, read_frame(&mut client))
         .await
         .map_err(|_| "no reply frame arrived in time")??;
-    let (reply, _) = BincodeSerializer
+    let (reply, consumed) = BincodeSerializer
         .deserialize::<Envelope>(&frame)
         .map_err(|error| format!("decode reply: {error}"))?;
+    if consumed != frame.len() {
+        return Err("the reply frame should hold exactly one envelope".into());
+    }
     if reply.into_parts().into_payload() != FAREWELL {
         return Err("the peer should read the handler's reply before the close".into());
     }
