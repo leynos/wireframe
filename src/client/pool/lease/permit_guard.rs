@@ -36,7 +36,7 @@ pub(super) struct ProtocolPermitGuard<'a> {
 
 impl<'a> ProtocolPermitGuard<'a> {
     /// Store the lease's locked permit slot and arm the cancellation guard.
-    pub(super) fn new(
+    pub(super) const fn new(
         permit: MutexGuard<'a, Option<OwnedSemaphorePermit>>,
         pending_responses: &'a AtomicUsize,
     ) -> Self {

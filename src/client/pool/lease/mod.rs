@@ -374,5 +374,5 @@ where
 }
 
 #[cfg(test)]
-#[path = "lease_tests.rs"]
+#[path = "../lease_tests.rs"]
 mod tests;
