@@ -102,3 +102,17 @@ Feature: Fragment metadata enforcement
     When fragment 1 for message 28 with 1 byte arrives marked final
     Then the reassembler outputs a payload of 5 bytes
     And the reassembler is buffering 0 messages
+
+  Scenario: Reassembler purges only expired messages on a staggered clock
+    Given a reassembler allowing 16 bytes with a 5-second reassembly timeout
+    When fragment 0 for message 33 with 2 bytes arrives marked non-final
+    And time advances by 3 seconds for reassembly
+    And fragment 0 for message 34 with 2 bytes arrives marked non-final
+    And time advances by 2 seconds for reassembly
+    And expired reassembly buffers are purged
+    Then message 33 is evicted
+    And the reassembler is buffering 1 message
+    When time advances by 3 seconds for reassembly
+    And expired reassembly buffers are purged
+    Then message 34 is evicted
+    And the reassembler is buffering 0 messages

@@ -4,11 +4,14 @@
 //! collecting fragment payloads keyed by [`MessageId`].
 //! It enforces ordering via [`FragmentSeries`], guards
 //! against unbounded allocation with a configurable cap, and purges stale partial
-//! assemblies after a fixed timeout. The helper is transport-agnostic so codecs and
-//! behavioural tests can reuse it without depending on socket types.
+//! assemblies after a fixed timeout. Expiry is driven by a start-time index, so a
+//! push inspects only the expired prefix rather than every buffered partial. The
+//! helper is transport-agnostic so codecs and behavioural tests can reuse it
+//! without depending on socket types.
 
 use std::{
     collections::{
+        BTreeSet,
         HashMap,
         hash_map::{Entry, OccupiedEntry},
     },
@@ -18,11 +21,14 @@ use std::{
 
 use bincode::error::DecodeError;
 
+use self::budget::{Bookkeeping, remove_indexed_partial};
 use super::{FragmentHeader, FragmentSeries, FragmentStatus, MessageId, ReassemblyError};
 use crate::message::Message;
 
 mod budget;
 mod first_fragment;
+#[cfg(test)]
+mod test_support;
 
 /// Owned state retained while a message's remaining fragments arrive.
 #[derive(Debug)]
@@ -119,6 +125,15 @@ pub struct Reassembler {
     timeout: Duration,
     /// In-flight buffers keyed by logical message identity.
     buffers: HashMap<MessageId, PartialMessage>,
+    /// Start time and identity of every buffered partial, ordered by start
+    /// time so an expiry sweep visits only the expired prefix.
+    expiry_index: BTreeSet<(Instant, u64)>,
+    /// Number of start-time comparisons made by expiry sweeps.
+    ///
+    /// This oracle exists only for regression tests that prove an unexpired
+    /// push does not scan the whole buffer map.
+    #[cfg(test)]
+    expiry_sweep_checks: usize,
 }
 
 impl Reassembler {
@@ -155,6 +170,9 @@ impl Reassembler {
             ),
             timeout,
             buffers: HashMap::new(),
+            expiry_index: BTreeSet::new(),
+            #[cfg(test)]
+            expiry_sweep_checks: 0,
         }
     }
 
@@ -179,12 +197,20 @@ impl Reassembler {
     /// Process a fragment using an explicit clock reading.
     ///
     /// Accepting an explicit `now` simplifies deterministic testing and allows
-    /// callers to co-ordinate eviction sweeps with their own timers.
+    /// callers to co-ordinate eviction sweeps with their own timers. Expired
+    /// partials are purged before the incoming fragment is examined, so a
+    /// previously timed-out identity can be admitted by the same call. The
+    /// timeout is anchored at each series' first fragment: accepted
+    /// continuations do not extend it.
     ///
     /// # Errors
     ///
     /// Returns [`ReassemblyError`] when the fragment violates ordering or
     /// exceeds the configured reassembly cap.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if the expiry index and buffer map disagree.
     pub fn push_at(
         &mut self,
         header: FragmentHeader,
@@ -195,14 +221,17 @@ impl Reassembler {
 
         let payload_bytes = payload.as_ref();
         let buffered_partials = self.buffers.len();
-        let budget = &mut self.budget;
+        let mut bookkeeping = Bookkeeping {
+            budget: &mut self.budget,
+            expiry_index: &mut self.expiry_index,
+        };
 
-        match self.buffers.entry(header.message_id()) {
+        let result = match self.buffers.entry(header.message_id()) {
             Entry::Occupied(occupied) => {
-                Self::push_existing_fragment(budget, occupied, header, payload_bytes)
+                Self::push_existing_fragment(&mut bookkeeping, occupied, header, payload_bytes)
             }
             Entry::Vacant(vacant) => first_fragment::push_first_fragment(
-                budget,
+                &mut bookkeeping,
                 buffered_partials,
                 vacant,
                 &FirstFragment {
@@ -211,7 +240,13 @@ impl Reassembler {
                     now,
                 },
             ),
-        }
+        };
+        debug_assert_eq!(
+            self.buffers.len(),
+            self.expiry_index.len(),
+            "expiry index must mirror the buffered partials"
+        );
+        result
     }
 
     /// Remove any partial messages that exceeded the configured timeout.
@@ -222,21 +257,50 @@ impl Reassembler {
     /// Remove any partial messages that exceeded the configured timeout using
     /// an explicit clock reading.
     ///
-    /// Returns the identifiers of messages that were evicted.
+    /// A partial expires once its age reaches the timeout, inclusive. Only the
+    /// expired prefix of the start-time index is visited, so a sweep does not
+    /// scan every live partial. Returns the identifiers of messages that were
+    /// evicted, in an unspecified order.
+    ///
+    /// # Panics
+    ///
+    /// In debug builds, if the expiry index and buffer map disagree.
     pub fn purge_expired_at(&mut self, now: Instant) -> Vec<MessageId> {
         let mut evicted = Vec::new();
         let timeout = self.timeout;
-        let budget = &mut self.budget;
 
-        self.buffers.retain(|message_id, partial| {
-            let expired = now.saturating_duration_since(partial.started_at()) >= timeout;
-            if expired {
-                evicted.push(*message_id);
-                budget.release_bytes(partial.len());
+        while let Some(&(started_at, raw_id)) = self.expiry_index.first() {
+            // The index is ordered by start time, so the first partial still
+            // inside its timeout proves every later record is live too.
+            #[cfg(test)]
+            {
+                self.expiry_sweep_checks += 1;
             }
-            !expired
-        });
+            let expired = now.saturating_duration_since(started_at) >= timeout;
+            if !expired {
+                break;
+            }
 
+            self.expiry_index.remove(&(started_at, raw_id));
+            let message_id = MessageId::new(raw_id);
+            let Entry::Occupied(occupied) = self.buffers.entry(message_id) else {
+                debug_assert!(false, "expiry index referenced a missing partial");
+                continue;
+            };
+            let partial = self.budget.remove_partial(occupied);
+            debug_assert_eq!(
+                partial.started_at(),
+                started_at,
+                "expiry index start time must match the buffered partial"
+            );
+            evicted.push(message_id);
+        }
+
+        debug_assert_eq!(
+            self.buffers.len(),
+            self.expiry_index.len(),
+            "expiry index must mirror the buffered partials"
+        );
         evicted
     }
 
@@ -261,33 +325,36 @@ impl Reassembler {
 
     /// Append an accepted payload and remove the entry when it completes.
     fn append_and_maybe_complete(
-        budget: &mut budget::ReassemblyBudget,
+        bookkeeping: &mut Bookkeeping<'_>,
         mut occupied: OccupiedEntry<'_, MessageId, PartialMessage>,
         payload: &[u8],
         completes: bool,
     ) -> Result<Option<ReassembledMessage>, ReassemblyError> {
         let message_id = *occupied.key();
         let Some(attempted) = occupied.get().len().checked_add(payload.len()) else {
-            let limit = budget.max_message_size();
-            budget.remove_partial(occupied);
+            let limit = bookkeeping.budget.max_message_size();
+            remove_indexed_partial(bookkeeping, occupied);
             return Err(ReassemblyError::MessageTooLarge {
                 message_id,
                 attempted: usize::MAX,
                 limit,
             });
         };
-        if let Err(err) = budget.assert_within_message_limit(message_id, attempted) {
-            budget.remove_partial(occupied);
+        if let Err(err) = bookkeeping
+            .budget
+            .assert_within_message_limit(message_id, attempted)
+        {
+            remove_indexed_partial(bookkeeping, occupied);
             return Err(err);
         }
-        if let Err(err) = budget.add_bytes(payload.len()) {
-            budget.remove_partial(occupied);
+        if let Err(err) = bookkeeping.budget.add_bytes(payload.len()) {
+            remove_indexed_partial(bookkeeping, occupied);
             return Err(err);
         }
 
         occupied.get_mut().push(payload);
         if completes {
-            let partial = budget.remove_partial(occupied);
+            let partial = remove_indexed_partial(bookkeeping, occupied);
             let buffer = partial.into_buffer();
             Ok(Some(ReassembledMessage::new(message_id, buffer)))
         } else {
@@ -297,7 +364,7 @@ impl Reassembler {
 
     /// Validate and append a fragment for an already-started series.
     fn push_existing_fragment(
-        budget: &mut budget::ReassemblyBudget,
+        bookkeeping: &mut Bookkeeping<'_>,
         mut occupied: OccupiedEntry<'_, MessageId, PartialMessage>,
         header: FragmentHeader,
         payload: &[u8],
@@ -310,14 +377,14 @@ impl Reassembler {
 
         match status {
             Ok(FragmentStatus::Incomplete) => {
-                Self::append_and_maybe_complete(budget, occupied, payload, false)
+                Self::append_and_maybe_complete(bookkeeping, occupied, payload, false)
             }
             Ok(FragmentStatus::Duplicate) => Ok(None),
             Ok(FragmentStatus::Complete) => {
-                Self::append_and_maybe_complete(budget, occupied, payload, true)
+                Self::append_and_maybe_complete(bookkeeping, occupied, payload, true)
             }
             Err(err) => {
-                budget.remove_partial(occupied);
+                remove_indexed_partial(bookkeeping, occupied);
                 Err(err)
             }
         }
