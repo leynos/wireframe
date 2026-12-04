@@ -125,49 +125,30 @@ fn a_fallback_coexists_with_registered_routes() {
     );
 }
 
-/// A codec change keeps the fallback.
+/// Builder rebuilds keep the fallback across every type-changing transition.
 #[test]
-fn replacing_the_codec_keeps_the_fallback() {
+fn builder_rebuilds_keep_the_fallback() {
     let app: WireframeApp = WireframeApp::new()
         .expect("the default application should build")
         .fallback(fallback_handler());
 
-    let replaced = app.with_codec(crate::codec::LengthDelimitedFrameCodec::new(4096));
-
+    let codec_app = app.with_codec(crate::codec::LengthDelimitedFrameCodec::new(4096));
     assert!(
-        replaced.fallback.is_some(),
+        codec_app.fallback.is_some(),
         "a codec change must not drop the fallback"
     );
-}
 
-/// A serializer change keeps the fallback.
-#[test]
-fn replacing_the_serializer_keeps_the_fallback() {
-    let app: WireframeApp = WireframeApp::new()
-        .expect("the default application should build")
-        .fallback(fallback_handler());
-
-    let replaced = app.serializer(crate::serializer::BincodeSerializer);
-
+    let serializer_app = codec_app.serializer(crate::serializer::BincodeSerializer);
     assert!(
-        replaced.fallback.is_some(),
+        serializer_app.fallback.is_some(),
         "a serializer change must not drop the fallback"
     );
-}
 
-/// Installing a connection setup hook keeps the fallback.
-#[test]
-fn replacing_the_connection_state_keeps_the_fallback() {
-    let app: WireframeApp = WireframeApp::new()
-        .expect("the default application should build")
-        .fallback(fallback_handler());
-
-    let replaced = app
+    let hooked_app = serializer_app
         .on_connection_setup(|| async {})
         .expect("the setup hook should register");
-
     assert!(
-        replaced.fallback.is_some(),
+        hooked_app.fallback.is_some(),
         "a connection-state change must not drop the fallback"
     );
 }

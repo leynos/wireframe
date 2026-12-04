@@ -31,7 +31,7 @@ use wireframe::{
     correlation::CorrelatableFrame,
     response::Response,
 };
-use wireframe_testing::{LoggerHandle, TestResult, logger};
+use wireframe_testing::{LoggerHandle, TestResult};
 
 use self::{
     support::{
@@ -205,10 +205,31 @@ async fn fallback_may_reply_with_several_frames() -> TestResult {
     Ok(())
 }
 
-/// An empty fallback reply writes nothing and the connection keeps serving.
+/// Which application answers an unmatched identifier in the silence cases.
+#[derive(Clone, Copy, Debug)]
+enum UnmatchedApp {
+    /// A registered fallback returns `Response::Empty`.
+    EmptyFallback,
+    /// No fallback is registered.
+    NoFallback,
+}
+
+/// An unmatched identifier is silent, and the connection keeps serving.
+#[rstest]
+#[case::empty_fallback(UnmatchedApp::EmptyFallback)]
+#[case::no_fallback(UnmatchedApp::NoFallback)]
 #[tokio::test]
-async fn empty_fallback_reply_is_silent_and_continues() -> TestResult {
-    let server = serve_with(control_and_fallback_factory(empty_fallback())).await?;
+async fn an_unmatched_identifier_is_silent_and_the_connection_continues(
+    #[case] app: UnmatchedApp,
+) -> TestResult {
+    let mut logger = LoggerHandle::new();
+    logger.clear();
+    let server = match app {
+        UnmatchedApp::EmptyFallback => {
+            serve_with(control_and_fallback_factory(empty_fallback())).await?
+        }
+        UnmatchedApp::NoFallback => serve_with(control_only_factory()).await?,
+    };
     let mut client = connect(server.address).await?;
 
     send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
@@ -218,8 +239,11 @@ async fn empty_fallback_reply_is_silent_and_continues() -> TestResult {
     close_client(&mut client).await?;
     finish_server(server).await?;
 
-    assert_silent(has_reply, "an empty fallback reply must write nothing");
+    assert_silent(has_reply, "an unmatched identifier must not be answered");
     assert_reply(&reply, CONTROL_ID, CORRELATION_ID, b"known");
+    if matches!(app, UnmatchedApp::NoFallback) {
+        assert_unknown_warning(&mut logger)?;
+    }
     Ok(())
 }
 
@@ -281,28 +305,4 @@ fn assert_middleware_exclusion(
         1,
         "only the registered route should be transformed during preparation"
     );
-}
-
-/// Without a fallback the unknown identifier is logged, dropped, and the
-/// connection continues.
-#[rstest]
-#[tokio::test]
-async fn without_a_fallback_the_unknown_identifier_is_logged_and_dropped(
-    mut logger: LoggerHandle,
-) -> TestResult {
-    logger.clear();
-    let server = serve_with(control_only_factory()).await?;
-    let mut client = connect(server.address).await?;
-
-    send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
-    let has_reply = reply_within(&mut client, SETTLE_WAIT).await?;
-    send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
-    let reply = read_envelope(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
-
-    assert_silent(has_reply, "a dropped identifier must not be answered");
-    assert_reply(&reply, CONTROL_ID, CORRELATION_ID, b"known");
-    assert_unknown_warning(&mut logger)?;
-    Ok(())
 }

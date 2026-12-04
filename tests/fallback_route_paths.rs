@@ -98,48 +98,50 @@ fn app_with_empty_fallback() -> TestResult<TestApp> {
         .fallback(fallback))
 }
 
-/// The fallback answers on the prepared and deprecated connection paths.
+/// The fallback answers, and an empty fallback is silent, on both paths.
 #[rstest]
 #[case::prepared(Path::Prepared)]
 #[case::deprecated(Path::Deprecated)]
 #[tokio::test]
-async fn both_connection_paths_answer_an_unregistered_identifier(#[case] path: Path) -> TestResult {
-    let frames = vec![request_frame(UNKNOWN_ID, b"ping")?];
-
-    let bytes = drive(app_with_replying_fallback()?, path, frames).await?;
-
-    let replies = decode_frames(&bytes)?;
-    let [frame] = replies.as_slice() else {
+async fn both_connection_paths_answer_unknown_identifiers(#[case] path: Path) -> TestResult {
+    let replies = drive_and_decode(
+        path,
+        app_with_replying_fallback()?,
+        vec![request_frame(UNKNOWN_ID, b"ping")?],
+    )
+    .await?;
+    let [reply] = replies.as_slice() else {
         return Err(format!("expected one reply frame, got {}", replies.len()).into());
     };
-    let reply = decode_envelope(frame)?;
-    assert_reply(&reply, UNKNOWN_ID, format!("seen:{UNKNOWN_ID}").as_bytes());
+    assert_reply(reply, UNKNOWN_ID, format!("seen:{UNKNOWN_ID}").as_bytes());
+
+    let silent_replies = drive_and_decode(
+        path,
+        app_with_empty_fallback()?,
+        vec![
+            request_frame(UNKNOWN_ID, b"ping")?,
+            request_frame(CONTROL_ID, b"ping")?,
+        ],
+    )
+    .await?;
+    let [control_reply] = silent_replies.as_slice() else {
+        return Err(format!("expected one reply frame, got {}", silent_replies.len()).into());
+    };
+    assert_reply(control_reply, CONTROL_ID, b"known");
     Ok(())
 }
 
-/// An empty fallback reply writes nothing, and the next request is answered,
-/// on both connection paths.
-#[rstest]
-#[case::prepared(Path::Prepared)]
-#[case::deprecated(Path::Deprecated)]
-#[tokio::test]
-async fn both_connection_paths_continue_after_an_empty_fallback_reply(
-    #[case] path: Path,
-) -> TestResult {
-    let frames = vec![
-        request_frame(UNKNOWN_ID, b"ping")?,
-        request_frame(CONTROL_ID, b"ping")?,
-    ];
-
-    let bytes = drive(app_with_empty_fallback()?, path, frames).await?;
-
-    let replies = decode_frames(&bytes)?;
-    let [frame] = replies.as_slice() else {
-        return Err(format!("expected one reply frame, got {}", replies.len()).into());
-    };
-    let reply = decode_envelope(frame)?;
-    assert_reply(&reply, CONTROL_ID, b"known");
-    Ok(())
+/// Drive one connection and decode every reply frame into its envelope.
+async fn drive_and_decode(
+    path: Path,
+    app: TestApp,
+    frames: Vec<Vec<u8>>,
+) -> TestResult<Vec<Envelope>> {
+    let bytes = drive(app, path, frames).await?;
+    decode_frames(&bytes)?
+        .iter()
+        .map(|frame| decode_envelope(frame))
+        .collect()
 }
 
 /// Assert a reply carried the expected identity and payload.

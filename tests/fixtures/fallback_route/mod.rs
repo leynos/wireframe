@@ -85,33 +85,17 @@ impl Default for FallbackWorld {
             .enable_all()
             .build()
         {
-            Ok(runtime) => Self::with_runtime(runtime),
-            Err(error) => {
-                let mut world = Self::with_runtime_placeholder();
-                world.runtime_error = Some(format!("failed to create runtime: {error}"));
-                world
-            }
+            Ok(runtime) => Self::new(Some(runtime), None),
+            Err(error) => Self::new(None, Some(format!("failed to create runtime: {error}"))),
         }
     }
 }
 
 impl FallbackWorld {
-    fn with_runtime(runtime: tokio::runtime::Runtime) -> Self {
+    fn new(runtime: Option<tokio::runtime::Runtime>, runtime_error: Option<String>) -> Self {
         Self {
-            runtime: Some(runtime),
-            runtime_error: None,
-            client: None,
-            server: None,
-            seen: Arc::new(Mutex::new(Vec::new())),
-            logger: None,
-            server_outcome: None,
-        }
-    }
-
-    fn with_runtime_placeholder() -> Self {
-        Self {
-            runtime: None,
-            runtime_error: None,
+            runtime,
+            runtime_error,
             client: None,
             server: None,
             seen: Arc::new(Mutex::new(Vec::new())),

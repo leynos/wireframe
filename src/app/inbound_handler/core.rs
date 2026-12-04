@@ -224,11 +224,8 @@ where
         wait: Duration::from_millis(connection.read_timeout_ms),
     })
     .await;
-    if let Err(error) = &outcome {
-        // The reader still holds what the peer abandoned; report it first.
-        report_truncation::<W, F>(&reader, &mut inbound.pipeline, error);
-    }
-    outcome
+    // The reader still holds what the peer abandoned; report it first.
+    outcome.inspect_err(|error| report_truncation::<W, F>(&reader, &mut inbound.pipeline, error))
 }
 
 /// Borrowed inputs for turning one raw frame into a dispatch outcome.
