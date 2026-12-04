@@ -4,7 +4,6 @@
 
 use futures::stream;
 use rstest::{fixture, rstest};
-use serial_test::serial;
 use tokio::{
     sync::oneshot,
     time::{self, Duration},
@@ -33,7 +32,6 @@ fn shutdown_token() -> CancellationToken {
 
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn strict_priority_order(
     queues: TestResult<(PushQueues<u8>, wireframe::push::PushHandle<u8>)>,
     shutdown_token: CancellationToken,
@@ -56,7 +54,6 @@ async fn strict_priority_order(
 
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn fairness_yields_low_after_burst(
     queues: TestResult<(PushQueues<u8>, wireframe::push::PushHandle<u8>)>,
     shutdown_token: CancellationToken,
@@ -134,7 +131,6 @@ async fn queue_frames(
 // Ensure the helper correctly handles edge cases without queued frames.
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn queue_frames_empty_input(
     queues: TestResult<(PushQueues<u8>, wireframe::push::PushHandle<u8>)>,
 ) -> TestResult {
@@ -165,7 +161,6 @@ async fn queue_frames_empty_input(
     Priority::High,
 ])]
 #[tokio::test]
-#[serial]
 async fn processes_all_priorities_in_order(
     #[case] order: Vec<Priority>,
     queues: TestResult<(PushQueues<u8>, wireframe::push::PushHandle<u8>)>,
@@ -197,7 +192,6 @@ async fn processes_all_priorities_in_order(
 
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn fairness_yields_low_with_time_slice(
     queues: TestResult<(PushQueues<u8>, wireframe::push::PushHandle<u8>)>,
     shutdown_token: CancellationToken,
