@@ -11,7 +11,7 @@ use futures::future::BoxFuture;
 use tokio::net::TcpStream;
 
 use crate::{
-    metrics::DecodeRejectionReason,
+    metrics::{DecodeRejectionReason, PreambleRejectionReason},
     preamble::{Preamble, PreambleDecoder, PreambleRejection, read_preamble_with_decoder},
 };
 
@@ -62,10 +62,29 @@ pub(super) trait PreambleStrategy<T>: Send + Sync {
     fn timed_out(&self) -> ErasedRejection;
 }
 
+/// Bounded metric destination distinguishing policy from decoding failures.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum RejectionCategory {
+    /// A consumer policy decision uses the semantic preamble counter.
+    Semantic(PreambleRejectionReason),
+    /// Framework decoding and transport failures use the decode counter.
+    Decode(DecodeRejectionReason),
+}
+
+impl RejectionCategory {
+    /// Return the fixed reason label used by metrics and structured logs.
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Semantic(reason) => reason.as_str(),
+            Self::Decode(reason) => reason.as_str(),
+        }
+    }
+}
+
 /// Type-erased failure operations that never recover a value by downcasting.
 pub(super) trait RejectionAction: fmt::Debug + Send + Sync {
     /// Fixed metric category, independent of consumer values.
-    fn category(&self) -> DecodeRejectionReason;
+    fn category(&self) -> RejectionCategory;
 
     /// Invoke only the handler paired with this rejection's decoder.
     fn handle<'a>(&'a self, stream: &'a mut TcpStream) -> BoxFuture<'a, io::Result<()>>;
@@ -144,14 +163,20 @@ impl<R> RejectionAction for TypedRejection<R>
 where
     R: fmt::Debug + Send + Sync + 'static,
 {
-    fn category(&self) -> DecodeRejectionReason {
+    fn category(&self) -> RejectionCategory {
         match &self.rejection {
-            PreambleRejection::Rejected(_) => DecodeRejectionReason::DecoderRejection,
-            PreambleRejection::LimitExceeded { .. } => DecodeRejectionReason::LimitExceeded,
+            PreambleRejection::Rejected(_) => {
+                RejectionCategory::Semantic(PreambleRejectionReason::DecoderRejection)
+            }
+            PreambleRejection::LimitExceeded { .. } => {
+                RejectionCategory::Decode(DecodeRejectionReason::LimitExceeded)
+            }
             PreambleRejection::Malformed(_)
             | PreambleRejection::TimedOut
             | PreambleRejection::Io { .. }
-            | PreambleRejection::InvalidDecoderOutput { .. } => DecodeRejectionReason::DecodeError,
+            | PreambleRejection::InvalidDecoderOutput { .. } => {
+                RejectionCategory::Decode(DecodeRejectionReason::DecodeError)
+            }
         }
     }
 

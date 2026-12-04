@@ -145,7 +145,7 @@ async fn repeated_registration_replaces_both_decoder_and_handler_after_binding()
         .workers(1)
         .with_preamble::<u8>()
         .with_preamble_decoder(
-            |_: &[u8]| PreambleDecodeStep::<u8, _>::Rejected(Reason::WrongMagic),
+            |_: &[u8]| PreambleDecodeStep::<u8, _>::Reject(Reason::WrongMagic),
             move |_, _| {
                 stale.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async { Ok(()) })

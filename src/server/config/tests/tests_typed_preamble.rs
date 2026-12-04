@@ -21,7 +21,7 @@ use crate::{
 fn rejecting_decoder(
     reason: &'static str,
 ) -> impl PreambleDecoder<TestPreamble, Rejection = &'static str> {
-    move |_bytes: &[u8]| PreambleDecodeStep::Rejected(reason)
+    move |_bytes: &[u8]| PreambleDecodeStep::Reject(reason)
 }
 
 /// Provide a no-op handler for typed rejection configuration tests.

@@ -52,9 +52,9 @@ pub(super) const OBSERVE: Duration = Duration::from_secs(5);
 pub(super) fn decode(bytes: &[u8]) -> PreambleDecodeStep<u8, Reason> {
     match bytes {
         [] | [4] => PreambleDecodeStep::NeedMore { additional: 1 },
-        [0, ..] => PreambleDecodeStep::Rejected(Reason::WrongMagic),
-        [1, ..] => PreambleDecodeStep::Rejected(Reason::UnsupportedVersion),
-        [2, ..] => PreambleDecodeStep::Rejected(Reason::MissingCapability),
+        [0, ..] => PreambleDecodeStep::Reject(Reason::WrongMagic),
+        [1, ..] => PreambleDecodeStep::Reject(Reason::UnsupportedVersion),
+        [2, ..] => PreambleDecodeStep::Reject(Reason::MissingCapability),
         [value, ..] => PreambleDecodeStep::Complete {
             value: *value,
             consumed: 1,

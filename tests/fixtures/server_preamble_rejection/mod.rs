@@ -62,9 +62,9 @@ pub fn server_preamble_rejection_world() -> ServerPreambleRejectionWorld {
 const fn decode(bytes: &[u8]) -> PreambleDecodeStep<u8, Reason> {
     match bytes {
         [] => PreambleDecodeStep::NeedMore { additional: 1 },
-        [0, ..] => PreambleDecodeStep::Rejected(Reason::WrongMagic),
-        [1, ..] => PreambleDecodeStep::Rejected(Reason::UnsupportedVersion),
-        [2, ..] => PreambleDecodeStep::Rejected(Reason::MissingCapability),
+        [0, ..] => PreambleDecodeStep::Reject(Reason::WrongMagic),
+        [1, ..] => PreambleDecodeStep::Reject(Reason::UnsupportedVersion),
+        [2, ..] => PreambleDecodeStep::Reject(Reason::MissingCapability),
         [value, ..] => PreambleDecodeStep::Complete {
             value: *value,
             consumed: 1,

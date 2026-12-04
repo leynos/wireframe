@@ -17,8 +17,12 @@ use super::MAX_PREAMBLE_LEN;
 /// request another bounded increment, finish at a byte boundary, or reject the
 /// peer. The framework owns all reads and retains bytes beyond `consumed` for
 /// application processing.
+///
+/// This enum is non-exhaustive. Downstream matches must retain a wildcard arm
+/// so future decoding outcomes can be added without breaking consumers.
 #[derive(Debug)]
 #[must_use]
+#[non_exhaustive]
 pub enum PreambleDecodeStep<T, R> {
     /// A complete preamble and the number of wire bytes it consumed.
     Complete {
@@ -33,7 +37,7 @@ pub enum PreambleDecodeStep<T, R> {
         additional: usize,
     },
     /// The consumer rejected the prefix for this reason.
-    Rejected(R),
+    Reject(R),
     /// Bincode could not decode the supplied encoding.
     ///
     /// A bincode [`DecodeError::LimitExceeded`] is classified separately as
@@ -66,7 +70,7 @@ impl<T, R> PreambleDecodeStep<T, R> {
     /// });
     /// assert!(matches!(
     ///     validated,
-    ///     PreambleDecodeStep::Rejected("unsupported version")
+    ///     PreambleDecodeStep::Reject("unsupported version")
     /// ));
     /// ```
     pub fn try_map<U, F>(self, map: F) -> PreambleDecodeStep<U, R>
@@ -79,10 +83,10 @@ impl<T, R> PreambleDecodeStep<T, R> {
                     value: mapped,
                     consumed,
                 },
-                Err(reason) => PreambleDecodeStep::Rejected(reason),
+                Err(reason) => PreambleDecodeStep::Reject(reason),
             },
             Self::NeedMore { additional } => PreambleDecodeStep::NeedMore { additional },
-            Self::Rejected(reason) => PreambleDecodeStep::Rejected(reason),
+            Self::Reject(reason) => PreambleDecodeStep::Reject(reason),
             Self::Malformed(error) => PreambleDecodeStep::Malformed(error),
         }
     }

@@ -35,7 +35,7 @@ async fn terminal_decoder_outcomes_do_not_read(#[case] malformed: bool) {
         if malformed {
             PreambleDecodeStep::<(), _>::Malformed(bincode::error::DecodeError::Other("bad"))
         } else {
-            PreambleDecodeStep::Rejected(Reason::WrongProtocol)
+            PreambleDecodeStep::Reject(Reason::WrongProtocol)
         }
     })
     .await

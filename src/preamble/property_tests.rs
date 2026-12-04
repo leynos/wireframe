@@ -163,7 +163,7 @@ proptest! {
                 prop_assert_eq!(mapped, u64::from(value));
                 prop_assert_eq!(boundary, consumed);
             }
-            PreambleDecodeStep::Rejected(actual) => {
+            PreambleDecodeStep::Reject(actual) => {
                 prop_assert!(!accept);
                 prop_assert_eq!(actual, reason);
             }
@@ -183,13 +183,13 @@ proptest! {
             Ok(u64::from(value))
         };
         let pending = PreambleDecodeStep::<u16, u32>::NeedMore { additional }.try_map(map);
-        let rejected = PreambleDecodeStep::<u16, u32>::Rejected(reason).try_map(map);
+        let rejected = PreambleDecodeStep::<u16, u32>::Reject(reason).try_map(map);
         let malformed = PreambleDecodeStep::<u16, u32>::Malformed(
             DecodeError::InvalidBooleanValue(invalid_boolean),
         ).try_map(map);
         prop_assert!(matches!(pending, PreambleDecodeStep::NeedMore { additional: n } if n == additional),
             "preserve the exact additional-byte request");
-        prop_assert!(matches!(rejected, PreambleDecodeStep::Rejected(r) if r == reason));
+        prop_assert!(matches!(rejected, PreambleDecodeStep::Reject(r) if r == reason));
         prop_assert!(matches!(malformed,
             PreambleDecodeStep::Malformed(DecodeError::InvalidBooleanValue(b)) if b == invalid_boolean));
         prop_assert_eq!(calls.get(), 0);

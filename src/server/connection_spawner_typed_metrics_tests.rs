@@ -25,6 +25,23 @@ use crate::{
 /// A captured counter sample and its fixed-label metric key.
 type MetricSample = (CompositeKey, Option<Unit>, Option<SharedString>, DebugValue);
 
+/// A complete expected metric destination and its fixed-label vocabulary.
+struct ExpectedRejectionMetric {
+    /// Counter selected for the rejection's semantic category.
+    counter: &'static str,
+    /// Decode failures carry a path; consumer rejections do not.
+    path: Option<&'static str>,
+    /// Framework-owned reason label, independent of consumer values.
+    reason: &'static str,
+}
+
+/// Shared destination for every consumer-defined rejection value.
+const CONSUMER_REJECTION_METRIC: ExpectedRejectionMetric = ExpectedRejectionMetric {
+    counter: crate::metrics::PREAMBLE_REJECTIONS,
+    path: None,
+    reason: "decoder_rejection",
+};
+
 /// Every callback records the counter deltas visible when it begins.
 type CallbackSamples = Arc<Mutex<Vec<Vec<MetricSample>>>>;
 
@@ -90,21 +107,23 @@ fn has_label(key: &CompositeKey, name: &str, value: &str) -> bool {
         .any(|label| label.key() == name && label.value() == value)
 }
 
-/// Match the complete fixed-label contract for a preamble rejection sample.
-fn matches_rejection(sample: &MetricSample, reason: &str) -> bool {
+/// Match a counter destination and its complete fixed-label contract.
+fn matches_rejection(sample: &MetricSample, expected: &ExpectedRejectionMetric) -> bool {
     let (key, ..) = sample;
-    key.key().name() == crate::metrics::DECODE_REJECTIONS
-        && key.key().labels().count() == 2
-        && has_label(key, "path", "preamble")
-        && has_label(key, "reason", reason)
+    key.key().name() == expected.counter
+        && key.key().labels().count() == 1 + usize::from(expected.path.is_some())
+        && expected
+            .path
+            .is_none_or(|value| has_label(key, "path", value))
+        && has_label(key, "reason", expected.reason)
 }
 
-/// Sum recorded callback deltas for one framework-selected reason.
-fn reason_total(observations: &[Vec<MetricSample>], reason: &str) -> u64 {
+/// Sum recorded callback deltas for one framework-selected counter and reason.
+fn reason_total(observations: &[Vec<MetricSample>], expected: &ExpectedRejectionMetric) -> u64 {
     observations
         .iter()
         .flatten()
-        .filter(|sample| matches_rejection(sample, reason))
+        .filter(|sample| matches_rejection(sample, expected))
         .map(counter_value)
         .sum()
 }
@@ -140,15 +159,30 @@ async fn typed_rejection_metrics_use_fixed_labels_and_precede_the_callback() {
         3,
         "consumer values must not create metric series"
     );
-    for (reason, count) in [
-        ("decoder_rejection", 2),
-        ("limit_exceeded", 2),
-        ("decode_error", 4),
+    for (expected, count) in [
+        (CONSUMER_REJECTION_METRIC, 2),
+        (
+            ExpectedRejectionMetric {
+                counter: crate::metrics::DECODE_REJECTIONS,
+                path: Some("preamble"),
+                reason: "limit_exceeded",
+            },
+            2,
+        ),
+        (
+            ExpectedRejectionMetric {
+                counter: crate::metrics::DECODE_REJECTIONS,
+                path: Some("preamble"),
+                reason: "decode_error",
+            },
+            4,
+        ),
     ] {
         assert_eq!(
-            reason_total(&captured, reason),
+            reason_total(&captured, &expected),
             count,
-            "classify typed rejections with the fixed label {reason}"
+            "classify typed rejections with the fixed label {}",
+            expected.reason,
         );
     }
     drop(client);
@@ -175,17 +209,9 @@ async fn abandoning_the_reply_future_keeps_the_observed_rejection_metric() {
         "shutdown may abandon a reply before its first poll"
     );
     assert!(
-        snapshotter
-            .snapshot()
-            .into_vec()
-            .iter()
-            .any(|(key, _, _, value)| {
-                key.key().name() == crate::metrics::DECODE_REJECTIONS
-                    && key.key().labels().any(|label| {
-                        label.key() == "reason" && label.value() == "decoder_rejection"
-                    })
-                    && matches!(value, DebugValue::Counter(1))
-            }),
+        snapshotter.snapshot().into_vec().iter().any(|sample| {
+            matches_rejection(sample, &CONSUMER_REJECTION_METRIC) && counter_value(sample) == 1
+        }),
         "retain the rejection metric when its callback future is dropped"
     );
     drop(client);
