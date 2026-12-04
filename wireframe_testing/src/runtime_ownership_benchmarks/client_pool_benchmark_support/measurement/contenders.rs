@@ -73,8 +73,12 @@ impl Contenders {
     /// Wait for every contender, aborting the rest if one panicked.
     pub(super) async fn join(&mut self) -> Result<u64, String> {
         while let Some(task) = self.tasks.get_mut(self.next) {
+            // Store the result before advancing. If the burst timeout drops
+            // this future during the await, `next` still names the pending
+            // task, so `Drop` aborts it instead of detaching it.
+            let result = task.await;
             self.next = self.next.saturating_add(1);
-            if let Err(error) = task.await
+            if let Err(error) = result
                 // A cancelled task here can only be one a previous abort
                 // already reported; a panic means the burst cannot be trusted.
                 && !error.is_cancelled()
@@ -97,11 +101,13 @@ impl Contenders {
     /// Abort and await each remaining task exactly once.
     async fn abort_remaining(&mut self) {
         while let Some(task) = self.tasks.get_mut(self.next) {
-            self.next = self.next.saturating_add(1);
             task.abort();
             // Awaiting the abort is what makes "no contender survives" a fact:
             // `abort` only marks the task.
             let _aborted = task.await;
+            // Advance after the await, matching `join`: a cancelled await must
+            // leave the task covered by `Drop` rather than skipped.
+            self.next = self.next.saturating_add(1);
         }
     }
 }

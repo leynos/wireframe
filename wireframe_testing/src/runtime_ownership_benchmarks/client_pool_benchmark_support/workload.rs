@@ -303,11 +303,15 @@ pub struct PoolMeasurement {
     pub capacity_waits: u64,
     /// Acquisitions granted by the caller-side immediate path.
     ///
-    /// A fast-path uncontended burst grants every lease this way, so the count
-    /// equals [`Self::acquisitions`]. The actor-only arm must report zero: it
-    /// routes every acquisition through the mailbox even when capacity is
-    /// free. Together the two arms prove the selector changes the route and
-    /// not merely the timing.
+    /// Accumulated over every measured phase, like
+    /// [`Self::scheduler_spawns`] and [`Self::capacity_waits`], rather than
+    /// reported for the final iteration like [`Self::acquisitions`]. A
+    /// single-iteration fast-path uncontended measurement therefore has
+    /// `immediate_grants == acquisitions`, while a measurement that ran several
+    /// iterations reports the sum across all of them. The actor-only arm must
+    /// report zero: it routes every acquisition through the mailbox even when
+    /// capacity is free. Together the two arms prove the selector changes the
+    /// route and not merely the timing.
     pub immediate_grants: u64,
     /// Live tasks immediately before the first acquisition phase.
     ///

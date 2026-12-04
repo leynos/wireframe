@@ -216,8 +216,8 @@ fn contended_acquisition_is_never_refused_with_a_spurious_disconnect(
     /// exists for the pathological case: a stalled round costs the full
     /// `CONTENDED_BURST_TIMEOUT` (30 s), so without a bound a machine that
     /// stalled repeatedly would hold this test — and the gate — for an
-    /// unbounded time. Reaching the budget stops the loop and reports the
-    /// failures seen so far, which fail the assertion below.
+    /// unbounded time. Reaching the budget stops the loop, and the completion
+    /// assertion fails because at least one route did not finish its rounds.
     const TIME_BUDGET: Duration = Duration::from_mins(3);
 
     let started = Instant::now();
@@ -244,7 +244,14 @@ fn contended_acquisition_is_never_refused_with_a_spurious_disconnect(
         }
     }
 
-    assert!(attempted > 0, "no round completed within {TIME_BUDGET:?}");
+    // Both routes must run their full round count. Without this, a budget
+    // exhausted during the actor-only arm would skip the fast path entirely
+    // and leave the empty `failures` assertion looking like a pass.
+    assert_eq!(
+        attempted,
+        ROUNDS.saturating_mul(ACQUISITION_STRATEGIES.len()),
+        "the {TIME_BUDGET:?} budget must not cut either acquisition route short"
+    );
     assert!(
         failures.is_empty(),
         "contended acquisition must serve every round: {} of {attempted} failed: {failures:?}",

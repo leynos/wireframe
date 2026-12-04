@@ -37,6 +37,16 @@ fn expect_error<T>(result: Result<T, ClientError>, message: &str) -> ClientError
     error
 }
 
+/// Wait on a test barrier under the suite's one-second bound.
+///
+/// A probe that fails or panics before reaching the gate must fail the test
+/// rather than leave it waiting for a party that will never arrive.
+async fn await_gate(barrier: &Barrier, message: &str) {
+    timeout(Duration::from_secs(1), barrier.wait())
+        .await
+        .expect(message);
+}
+
 /// Prove a later acquisition succeeds and the pool's storage is released.
 async fn assert_capacity_returned(pool: TestPool, drops: &Arc<AtomicUsize>) {
     let mut later_handle = pool.handle();
@@ -129,9 +139,7 @@ async fn a_pending_actor_waiter_is_served_before_an_in_flight_probe() {
 
     let mut fast_handle = pool.handle();
     let fast = tokio::spawn(async move { fast_handle.acquire().await });
-    timeout(Duration::from_secs(1), gate.reached.wait())
-        .await
-        .expect("the probe must reach the post-probe gate");
+    await_gate(&gate.reached, "the probe must reach the post-probe gate").await;
 
     let waiter = spawn_holding_waiter(&pool);
 
@@ -143,9 +151,7 @@ async fn a_pending_actor_waiter_is_served_before_an_in_flight_probe() {
     .await;
 
     // The probe re-checks now and must fall back to the actor.
-    timeout(Duration::from_secs(1), gate.resume.wait())
-        .await
-        .expect("the probe must reach the resume gate");
+    await_gate(&gate.resume, "the probe must reach the resume gate").await;
 
     timeout(Duration::from_secs(1), waiter.acquired)
         .await
@@ -189,7 +195,7 @@ async fn close_during_an_in_flight_probe_reports_pool_closed() {
 
     let mut probe_handle = pool.handle();
     let probe = tokio::spawn(async move { probe_handle.acquire().await });
-    gate.reached.wait().await;
+    await_gate(&gate.reached, "the probe must reach the post-probe gate").await;
 
     let mut other_handle = pool.handle();
     let close = tokio::spawn(async move { pool.close().await });
@@ -198,7 +204,7 @@ async fn close_during_an_in_flight_probe_reports_pool_closed() {
         .expect("the pool must close cleanly")
         .expect("the close task must not panic");
 
-    gate.resume.wait().await;
+    await_gate(&gate.resume, "the probe must resume after the close").await;
 
     let probe_outcome = timeout(Duration::from_secs(1), probe)
         .await
@@ -242,7 +248,7 @@ async fn scheduler_failure_during_an_in_flight_probe_reports_scheduler_failed() 
 
     let mut probe_handle = pool.handle();
     let probe = tokio::spawn(async move { probe_handle.acquire().await });
-    gate.reached.wait().await;
+    await_gate(&gate.reached, "the probe must reach the post-probe gate").await;
 
     let TestPool {
         core,
@@ -258,7 +264,7 @@ async fn scheduler_failure_during_an_in_flight_probe_reports_scheduler_failed() 
         "the scheduler task must report the injected panic"
     );
 
-    gate.resume.wait().await;
+    await_gate(&gate.resume, "the probe must resume after the failure").await;
 
     let probe_outcome = timeout(Duration::from_secs(1), probe)
         .await
