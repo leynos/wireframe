@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     app::Packet,
+    codec::FrameCodec,
     message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
@@ -25,10 +26,11 @@ use crate::{
 /// These methods are implemented as an extension trait to keep the main
 /// `WireframeClient` struct focused on core functionality while providing
 /// the correlation-aware APIs in a separate module.
-impl<S, T, C> super::WireframeClient<S, T, C>
+impl<S, T, C, F> super::WireframeClient<S, T, C, F>
 where
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Generate the next unique correlation identifier for this connection.
     ///
@@ -290,12 +292,12 @@ where
         span: &tracing::Span,
         timing_start: Option<Instant>,
     ) -> Result<R, ClientError> {
-        let Some(frame) = self.framed.next().await else {
+        let Some(decoded) = self.framed.next().await else {
             let err = ClientError::disconnected();
             return Err(self.traced_error(span, timing_start, err).await);
         };
-        let mut bytes = match frame {
-            Ok(bytes) => bytes,
+        let mut bytes = match decoded {
+            Ok(frame) => F::into_payload_buffer(frame),
             Err(e) => {
                 let err = ClientError::from(e);
                 return Err(self.traced_error(span, timing_start, err).await);

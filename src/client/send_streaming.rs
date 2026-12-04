@@ -20,7 +20,7 @@ use futures::SinkExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::{ClientError, runtime::ClientStream};
-use crate::serializer::Serializer;
+use crate::{codec::FrameCodec, serializer::Serializer};
 
 /// Configuration for outbound streaming sends.
 ///
@@ -127,10 +127,11 @@ impl SendStreamingOutcome {
     pub const fn frames_sent(&self) -> u64 { self.frames_sent }
 }
 
-impl<S, T, C> super::WireframeClient<S, T, C>
+impl<S, T, C, F> super::WireframeClient<S, T, C, F>
 where
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Send a large body as multiple frames, reading from an async source.
     ///
@@ -190,7 +191,7 @@ where
     ) -> Result<SendStreamingOutcome, ClientError> {
         let effective_chunk_size = match effective_chunk_size(
             frame_header.len(),
-            self.codec_config.max_frame_length_value(),
+            self.codec.max_frame_length(),
             &config,
         ) {
             Ok(size) => size,
@@ -254,11 +255,12 @@ where
                     "read returned more bytes than buffer length",
                 ))
             })?;
-            let mut frame = Vec::with_capacity(header_len + n);
-            frame.extend_from_slice(frame_header);
-            frame.extend_from_slice(chunk);
+            let mut payload = Vec::with_capacity(header_len + n);
+            payload.extend_from_slice(frame_header);
+            payload.extend_from_slice(chunk);
 
-            if let Err(e) = self.framed.send(Bytes::from(frame)).await {
+            let frame = self.codec.wrap_payload(Bytes::from(payload));
+            if let Err(e) = self.framed.send(frame).await {
                 let err = ClientError::from(e);
                 self.invoke_error_hook(&err).await;
                 return Err(err);

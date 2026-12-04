@@ -10,6 +10,7 @@ pub(crate) mod steps;
 mod budget_cleanup_scenarios;
 mod budget_enforcement_scenarios;
 mod budget_transitions_scenarios;
+mod client_frame_codec_scenarios;
 mod client_lifecycle_scenarios;
 mod client_messaging_scenarios;
 mod client_pair_harness_scenarios;

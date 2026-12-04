@@ -7,6 +7,7 @@ pub mod budget_cleanup;
 mod budget_config_parser;
 pub mod budget_enforcement;
 pub mod budget_transitions;
+pub mod client_frame_codec;
 pub mod client_lifecycle;
 pub mod client_messaging;
 pub mod client_pair_harness;

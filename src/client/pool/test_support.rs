@@ -34,7 +34,7 @@ pub(super) fn test_pool_slot(
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));
     let parts = ClientBuildParts {
         serializer: BincodeSerializer,
-        codec_config: ClientCodecConfig::default(),
+        codec: ClientCodecConfig::default(),
         socket_options: SocketOptions::default(),
         preamble_config: None,
         lifecycle_hooks: LifecycleHooks::default(),

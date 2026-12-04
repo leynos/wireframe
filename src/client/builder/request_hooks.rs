@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::WireframeClientBuilder;
 use crate::serializer::Serializer;
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
 {
@@ -34,9 +34,9 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn before_send<F>(mut self, f: F) -> Self
+    pub fn before_send<H>(mut self, f: H) -> Self
     where
-        F: Fn(&mut Vec<u8>) + Send + Sync + 'static,
+        H: Fn(&mut Vec<u8>) + Send + Sync + 'static,
     {
         self.request_hooks.before_send.push(Arc::new(f));
         self
@@ -68,9 +68,9 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn after_receive<F>(mut self, f: F) -> Self
+    pub fn after_receive<H>(mut self, f: H) -> Self
     where
-        F: Fn(&mut bytes::BytesMut) + Send + Sync + 'static,
+        H: Fn(&mut bytes::BytesMut) + Send + Sync + 'static,
     {
         self.request_hooks.after_receive.push(Arc::new(f));
         self

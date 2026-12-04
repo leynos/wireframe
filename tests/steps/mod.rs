@@ -6,6 +6,7 @@
 mod budget_cleanup_steps;
 mod budget_enforcement_steps;
 mod budget_transitions_steps;
+mod client_frame_codec_steps;
 mod client_lifecycle_steps;
 mod client_messaging_steps;
 mod client_pair_harness_steps;

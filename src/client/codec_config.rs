@@ -1,8 +1,19 @@
 //! Codec configuration for wireframe clients.
+//!
+//! [`ClientCodecConfig`] is both the settings object for the client's default
+//! length-prefixed framing and the [`FrameCodec`] that implements it, so the
+//! default client goes through the same framing contract as a client built
+//! with [`with_codec`](super::WireframeClientBuilder::with_codec).
 
-use tokio_util::codec::LengthDelimitedCodec;
+use std::io;
 
-use crate::frame::{Endianness, LengthFormat};
+use bytes::{Bytes, BytesMut};
+use tokio_util::codec::{Encoder, LengthDelimitedCodec};
+
+use crate::{
+    codec::FrameCodec,
+    frame::{Endianness, LengthFormat},
+};
 
 /// Smallest allowed configured maximum frame length.
 const MIN_FRAME_LENGTH: usize = 64;
@@ -119,4 +130,45 @@ impl ClientCodecConfig {
         builder.max_frame_length(self.max_frame_length);
         builder.new_codec()
     }
+}
+
+/// Encoder half of the default client codec.
+///
+/// `LengthDelimitedCodec` encodes [`Bytes`], whereas the default client frame
+/// is the [`BytesMut`] its decoder yields. Freezing is a pointer hand-over, so
+/// this adapter adds no copy to the send path.
+#[doc(hidden)]
+pub struct ClientLengthDelimitedEncoder(LengthDelimitedCodec);
+
+impl Encoder<BytesMut> for ClientLengthDelimitedEncoder {
+    type Error = io::Error;
+
+    fn encode(&mut self, item: BytesMut, dst: &mut BytesMut) -> Result<(), Self::Error> {
+        self.0.encode(item.freeze(), dst)
+    }
+}
+
+/// Default client framing: a configurable length prefix.
+///
+/// The frame type is [`BytesMut`] because that is what `LengthDelimitedCodec`
+/// decodes to. Keeping it lets a received payload reach the after-receive
+/// hooks, which mutate it in place, without being copied.
+impl FrameCodec for ClientCodecConfig {
+    type Frame = BytesMut;
+    type Decoder = LengthDelimitedCodec;
+    type Encoder = ClientLengthDelimitedEncoder;
+
+    fn decoder(&self) -> Self::Decoder { self.build_codec() }
+
+    fn encoder(&self) -> Self::Encoder { ClientLengthDelimitedEncoder(self.build_codec()) }
+
+    fn frame_payload(frame: &Self::Frame) -> &[u8] { frame.as_ref() }
+
+    fn into_payload_buffer(frame: Self::Frame) -> BytesMut { frame }
+
+    // A serialized payload is uniquely owned, so this conversion reuses its
+    // allocation; a shared buffer would be copied instead.
+    fn wrap_payload(&self, payload: Bytes) -> Self::Frame { BytesMut::from(payload) }
+
+    fn max_frame_length(&self) -> usize { self.max_frame_length }
 }

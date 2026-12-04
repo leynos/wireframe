@@ -1,0 +1,226 @@
+//! Tests for codec selection on the client.
+//!
+//! The default client frames through [`ClientCodecConfig`] acting as a
+//! [`FrameCodec`], so these tests pin that its wire format is exactly
+//! `LengthDelimitedCodec`'s and that its payload hand-overs do not copy. They
+//! also cover what a replacement codec must preserve: the builder's other
+//! settings and the streaming receive path.
+
+use bytes::{Bytes, BytesMut};
+use futures::{SinkExt, StreamExt};
+use proptest::{collection::vec, prelude::*};
+use rstest::rstest;
+use tokio::net::TcpListener;
+use tokio_util::codec::{Decoder, Encoder, Framed};
+
+use super::streaming_infra::{CorrelationId, MessageId, Payload, TestStreamEnvelope};
+use crate::{
+    client::{ClientCodecConfig, WireframeClient, WireframeClientBuilder, runtime::client_framing},
+    codec::{FrameCodec, examples::MysqlFrameCodec},
+    frame::LengthFormat,
+    serializer::{BincodeSerializer, Serializer},
+};
+
+/// Result type for tests that propagate setup failures.
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Largest payload the property generates; small enough for a two-byte prefix.
+const MAX_GENERATED_PAYLOAD: usize = 512;
+
+/// Frame `payload` with the configuration acting as a [`FrameCodec`].
+fn frame_codec_bytes(config: ClientCodecConfig, payload: &[u8]) -> std::io::Result<BytesMut> {
+    let mut wire = BytesMut::new();
+    let frame = config.wrap_payload(Bytes::copy_from_slice(payload));
+    config.encoder().encode(frame, &mut wire)?;
+    Ok(wire)
+}
+
+/// Frame `payload` with the bare `LengthDelimitedCodec` the client used before
+/// it became codec-generic.
+fn length_delimited_bytes(config: ClientCodecConfig, payload: &[u8]) -> std::io::Result<BytesMut> {
+    let mut wire = BytesMut::new();
+    config
+        .build_codec()
+        .encode(Bytes::copy_from_slice(payload), &mut wire)?;
+    Ok(wire)
+}
+
+/// Every length-prefix format the builder documents.
+fn length_format() -> impl Strategy<Value = LengthFormat> {
+    prop_oneof![
+        Just(LengthFormat::u16_be()),
+        Just(LengthFormat::u16_le()),
+        Just(LengthFormat::u32_be()),
+        Just(LengthFormat::u32_le()),
+    ]
+}
+
+proptest! {
+    /// The default client's wire format is unchanged: for any prefix format
+    /// and payload, the `FrameCodec` halves produce and consume exactly what
+    /// `LengthDelimitedCodec` does.
+    #[test]
+    fn default_codec_matches_length_delimited_wire_format(
+        format in length_format(),
+        payload in vec(any::<u8>(), 0..=MAX_GENERATED_PAYLOAD),
+    ) {
+        let config = ClientCodecConfig::default()
+            .length_format(format)
+            .max_frame_length(MAX_GENERATED_PAYLOAD);
+
+        let mut wire = frame_codec_bytes(config, &payload)?;
+        prop_assert_eq!(&wire, &length_delimited_bytes(config, &payload)?);
+
+        let frame = config.decoder().decode(&mut wire)?;
+        let decoded = frame.map(ClientCodecConfig::into_payload_buffer);
+        prop_assert_eq!(decoded.as_deref(), Some(payload.as_slice()));
+        prop_assert!(wire.is_empty(), "the decoder must consume the whole frame");
+    }
+}
+
+#[rstest]
+#[case::at_limit(64, true)]
+#[case::over_limit(65, false)]
+fn default_codec_enforces_the_configured_limit(
+    #[case] payload_len: usize,
+    #[case] should_encode: bool,
+) {
+    let config = ClientCodecConfig::default().max_frame_length(64);
+    let payload = vec![0_u8; payload_len];
+
+    assert_eq!(
+        frame_codec_bytes(config, &payload).is_ok(),
+        should_encode,
+        "a {payload_len}-byte payload against a 64-byte limit"
+    );
+    assert_eq!(config.max_frame_length_value(), 64);
+    assert_eq!(FrameCodec::max_frame_length(&config), 64);
+}
+
+#[test]
+fn default_codec_wraps_an_owned_payload_without_copying() {
+    let payload = Bytes::from(vec![3_u8; 48]);
+    let storage = payload.as_ptr();
+
+    let frame = ClientCodecConfig::default().wrap_payload(payload);
+
+    assert_eq!(
+        frame.as_ptr(),
+        storage,
+        "a serialized payload has one owner, so framing it must reuse its allocation"
+    );
+}
+
+#[test]
+fn default_codec_hands_a_decoded_frame_to_hooks_without_copying() {
+    let config = ClientCodecConfig::default();
+    let mut wire = frame_codec_bytes(config, b"payload").expect("a short payload should encode");
+
+    let frame = config
+        .decoder()
+        .decode(&mut wire)
+        .expect("a well-formed frame should decode")
+        .expect("the buffer holds one complete frame");
+    let storage = frame.as_ptr();
+    let buffer = ClientCodecConfig::into_payload_buffer(frame);
+
+    assert_eq!(buffer.as_ref(), b"payload");
+    assert_eq!(
+        buffer.as_ptr(),
+        storage,
+        "the decoded frame is already the mutable buffer the hooks receive"
+    );
+}
+
+#[test]
+fn with_codec_keeps_the_other_builder_settings() {
+    let builder = WireframeClientBuilder::new()
+        .nodelay(true)
+        .before_send(|_bytes: &mut Vec<u8>| {})
+        .after_receive(|_bytes: &mut BytesMut| {})
+        .with_preamble(7_u8)
+        .with_codec(MysqlFrameCodec::new(4096));
+
+    assert_eq!(builder.codec.max_frame_length(), 4096);
+    assert_eq!(builder.request_hooks.before_send.len(), 1);
+    assert_eq!(builder.request_hooks.after_receive.len(), 1);
+    assert!(builder.preamble_config.is_some());
+    assert_eq!(
+        builder.socket_options,
+        WireframeClientBuilder::new().nodelay(true).socket_options,
+        "socket options must survive a codec change"
+    );
+}
+
+/// Serve one streaming response over `MySQL` framing.
+///
+/// The peer reads a single request, then sends each envelope as the payload
+/// of its own `MySQL` frame, mirroring what a `WireframeApp` configured with
+/// the same codec writes.
+async fn spawn_mysql_streaming_peer(
+    frames: Vec<TestStreamEnvelope>,
+) -> TestResult<(std::net::SocketAddr, tokio::task::JoinHandle<TestResult>)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let peer = tokio::spawn(async move {
+        let codec = MysqlFrameCodec::new(1024);
+        let (tcp, _) = listener.accept().await?;
+        let mut transport = Framed::new(tcp, client_framing(&codec));
+        transport
+            .next()
+            .await
+            .ok_or("expected one request frame")??;
+        for frame in &frames {
+            let payload = Bytes::from(BincodeSerializer.serialize(frame)?);
+            transport.send(codec.wrap_payload(payload)).await?;
+        }
+        Ok(())
+    });
+
+    Ok((addr, peer))
+}
+
+/// Collect a streaming response over `MySQL` framing from a peer that sends
+/// `frames`.
+async fn collect_mysql_stream(
+    frames: Vec<TestStreamEnvelope>,
+    correlation_id: CorrelationId,
+) -> TestResult<Vec<TestStreamEnvelope>> {
+    let (addr, peer) = spawn_mysql_streaming_peer(frames).await?;
+    let mut client = WireframeClient::builder()
+        .with_codec(MysqlFrameCodec::new(1024))
+        .connect(addr)
+        .await?;
+    let request =
+        TestStreamEnvelope::data(MessageId::new(1), correlation_id, Payload::new(Vec::new()));
+    let mut stream = client.call_streaming::<TestStreamEnvelope>(request).await?;
+
+    let mut received = Vec::new();
+    while let Some(frame) = stream.next().await {
+        received.push(frame?);
+    }
+    peer.await??;
+    Ok(received)
+}
+
+#[tokio::test]
+async fn streaming_responses_arrive_through_a_replacement_codec() {
+    let correlation_id = CorrelationId::new(1);
+    let data = [b"first".to_vec(), b"second".to_vec()]
+        .map(|payload| {
+            TestStreamEnvelope::data(MessageId::new(1), correlation_id, Payload::new(payload))
+        })
+        .to_vec();
+    let mut frames = data.clone();
+    frames.push(TestStreamEnvelope::terminator(correlation_id));
+
+    let received = collect_mysql_stream(frames, correlation_id)
+        .await
+        .expect("the stream should complete without a transport or decode error");
+
+    assert_eq!(
+        received, data,
+        "data frames must arrive in order before the terminator ends the stream"
+    );
+}

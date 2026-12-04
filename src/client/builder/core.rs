@@ -14,10 +14,11 @@ use crate::{
 
 /// Builder for [`WireframeClient`](crate::client::WireframeClient).
 ///
-/// The builder supports three generic type parameters:
+/// The builder supports four generic type parameters:
 /// - `S`: The serializer type (default: `BincodeSerializer`)
 /// - `P`: The preamble type (default: `()`)
 /// - `C`: The connection state type returned by the setup hook (default: `()`)
+/// - `F`: The frame codec (default: [`ClientCodecConfig`], a length prefix)
 ///
 /// # Examples
 ///
@@ -27,11 +28,11 @@ use crate::{
 /// let builder = WireframeClientBuilder::new();
 /// let _ = builder;
 /// ```
-pub struct WireframeClientBuilder<S = BincodeSerializer, P = (), C = ()> {
+pub struct WireframeClientBuilder<S = BincodeSerializer, P = (), C = (), F = ClientCodecConfig> {
     /// Serializer retained until a physical connection is created.
     pub(crate) serializer: S,
-    /// Length-prefix and frame-size limits applied to each connection.
-    pub(crate) codec_config: ClientCodecConfig,
+    /// Frame codec whose halves frame each connection.
+    pub(crate) codec: F,
     /// OS-level options applied before opening the TCP stream.
     pub(crate) socket_options: SocketOptions,
     /// Optional handshake recipe, including callbacks and timeout.
@@ -59,7 +60,7 @@ impl WireframeClientBuilder<BincodeSerializer, (), ()> {
     pub fn new() -> Self {
         Self {
             serializer: BincodeSerializer,
-            codec_config: ClientCodecConfig::default(),
+            codec: ClientCodecConfig::default(),
             socket_options: SocketOptions::default(),
             preamble_config: None,
             lifecycle_hooks: LifecycleHooks::default(),
@@ -73,12 +74,12 @@ impl Default for WireframeClientBuilder<BincodeSerializer, (), ()> {
     fn default() -> Self { Self::new() }
 }
 
-impl<S, P, C> WireframeClientBuilder<S, P, C> {
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F> {
     /// Consume the builder into the shared physical-connection recipe.
-    pub(crate) fn into_parts(self) -> ClientBuildParts<S, P, C> {
+    pub(crate) fn into_parts(self) -> ClientBuildParts<S, P, C, F> {
         ClientBuildParts {
             serializer: self.serializer,
-            codec_config: self.codec_config,
+            codec: self.codec,
             socket_options: self.socket_options,
             preamble_config: self.preamble_config,
             lifecycle_hooks: self.lifecycle_hooks,
