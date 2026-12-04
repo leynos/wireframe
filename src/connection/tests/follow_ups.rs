@@ -58,8 +58,9 @@ struct EventSink {
     log: EventLog,
 }
 
-impl FrameSink<Envelope> for EventSink {
-    fn send_frame(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
+impl EventSink {
+    /// Record one emitted frame with the identifier it carried.
+    fn record_frame(&mut self, frame: Envelope) {
         record(
             &self.log,
             Observed::Frame {
@@ -67,19 +68,19 @@ impl FrameSink<Envelope> for EventSink {
                 correlation_id: frame.correlation_id,
             },
         );
+    }
+}
+
+impl FrameSink<Envelope> for EventSink {
+    fn send_frame(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
+        self.record_frame(frame);
         std::future::ready(Ok(()))
     }
 }
 
 impl PushSink<Envelope> for EventSink {
     fn send_push(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
-        record(
-            &self.log,
-            Observed::Frame {
-                id: frame.id,
-                correlation_id: frame.correlation_id,
-            },
-        );
+        self.record_frame(frame);
         std::future::ready(Ok(()))
     }
 }
@@ -96,52 +97,63 @@ fn ordering_hooks(log: EventLog) -> ProtocolHooks<Envelope, ()> {
     .into()
 }
 
-/// Build an actor using `hooks` and a sink writing into the same log.
-fn actor_and_sink(
-    hooks: ProtocolHooks<Envelope, ()>,
-    log: &EventLog,
-) -> (ConnectionActor<Envelope, ()>, EventSink) {
-    let actor = test_actor(hooks).expect("the actor should build");
-    (
+/// One installed response: what it wrote, how it ended, and the final actor.
+struct InstalledResponse {
+    /// Events in production order.
+    events: Vec<Observed>,
+    /// How the response finished.
+    outcome: ResponseOutcome,
+    /// The actor after the response completed.
+    actor: ConnectionActor<Envelope, ()>,
+}
+
+/// Install `response` on a fresh actor and record what it wrote.
+async fn run_response(
+    response: Response<Envelope, ()>,
+    correlation_id: Option<u64>,
+) -> InstalledResponse {
+    let log: EventLog = Arc::default();
+    let mut actor = test_actor(ordering_hooks(Arc::clone(&log))).expect("the actor should build");
+    let mut sink = EventSink {
+        log: Arc::clone(&log),
+    };
+    let outcome = actor
+        .install_response(response, correlation_id, &mut sink)
+        .await
+        .expect("the composed response should install");
+    InstalledResponse {
+        events: events(&log),
+        outcome,
         actor,
-        EventSink {
-            log: Arc::clone(log),
-        },
-    )
+    }
+}
+
+/// Expected events for `frames`, followed by one completion.
+fn observed(frames: &[(u32, Option<u64>)]) -> Vec<Observed> {
+    let mut events: Vec<Observed> = frames
+        .iter()
+        .map(|(id, correlation_id)| Observed::Frame {
+            id: *id,
+            correlation_id: *correlation_id,
+        })
+        .collect();
+    events.push(Observed::CommandEnd);
+    events
 }
 
 /// A single reply is stamped while its follow-ups keep their own identifiers.
 #[tokio::test]
 async fn single_reply_stamps_the_reply_and_preserves_follow_up_ids() {
-    let log: EventLog = Arc::default();
-    let (mut actor, mut sink) = actor_and_sink(ordering_hooks(Arc::clone(&log)), &log);
     let response = Response::Single(Envelope::new(1, None, vec![9])).with_follow_ups(vec![
         Envelope::new(2, Some(99), vec![1]),
         Envelope::new(3, None, vec![2]),
     ]);
 
-    actor
-        .install_response(response, Some(7), &mut sink)
-        .await
-        .expect("the composed response should install");
+    let result = run_response(response, Some(7)).await;
 
     assert_eq!(
-        events(&log),
-        vec![
-            Observed::Frame {
-                id: 1,
-                correlation_id: Some(7)
-            },
-            Observed::Frame {
-                id: 2,
-                correlation_id: Some(99)
-            },
-            Observed::Frame {
-                id: 3,
-                correlation_id: None
-            },
-            Observed::CommandEnd,
-        ],
+        result.events,
+        observed(&[(1, Some(7)), (2, Some(99)), (3, None)]),
         "the reply is stamped, follow-ups keep their identifiers, and the hook runs last"
     );
 }
@@ -149,36 +161,17 @@ async fn single_reply_stamps_the_reply_and_preserves_follow_up_ids() {
 /// Every frame of a vector reply is stamped; follow-ups are untouched.
 #[tokio::test]
 async fn vec_reply_stamps_every_reply_frame() {
-    let log: EventLog = Arc::default();
-    let (mut actor, mut sink) = actor_and_sink(ordering_hooks(Arc::clone(&log)), &log);
     let response = Response::Vec(vec![
         Envelope::new(1, None, vec![1]),
         Envelope::new(2, Some(5), vec![2]),
     ])
     .with_follow_ups(vec![Envelope::new(3, Some(99), vec![3])]);
 
-    actor
-        .install_response(response, Some(7), &mut sink)
-        .await
-        .expect("the composed response should install");
+    let result = run_response(response, Some(7)).await;
 
     assert_eq!(
-        events(&log),
-        vec![
-            Observed::Frame {
-                id: 1,
-                correlation_id: Some(7)
-            },
-            Observed::Frame {
-                id: 2,
-                correlation_id: Some(7)
-            },
-            Observed::Frame {
-                id: 3,
-                correlation_id: Some(99)
-            },
-            Observed::CommandEnd,
-        ],
+        result.events,
+        observed(&[(1, Some(7)), (2, Some(7)), (3, Some(99))]),
         "both reply frames inherit the request id and the follow-up keeps its own"
     );
 }
@@ -186,24 +179,13 @@ async fn vec_reply_stamps_every_reply_frame() {
 /// An empty reply writes only its follow-ups and still completes once.
 #[tokio::test]
 async fn empty_reply_writes_only_its_follow_ups() {
-    let log: EventLog = Arc::default();
-    let (mut actor, mut sink) = actor_and_sink(ordering_hooks(Arc::clone(&log)), &log);
     let response = Response::Empty.with_follow_ups(vec![Envelope::new(4, Some(5), Vec::new())]);
 
-    actor
-        .install_response(response, Some(7), &mut sink)
-        .await
-        .expect("the composed response should install");
+    let result = run_response(response, Some(7)).await;
 
     assert_eq!(
-        events(&log),
-        vec![
-            Observed::Frame {
-                id: 4,
-                correlation_id: Some(5)
-            },
-            Observed::CommandEnd,
-        ],
+        result.events,
+        observed(&[(4, Some(5))]),
         "follow-ups are written without a reply and the hook runs once"
     );
 }
@@ -211,36 +193,17 @@ async fn empty_reply_writes_only_its_follow_ups() {
 /// A streamed reply writes data, its terminator, follow-ups, then the hook.
 #[tokio::test]
 async fn stream_reply_writes_data_terminator_and_follow_ups_in_order() {
-    let log: EventLog = Arc::default();
-    let (mut actor, mut sink) = actor_and_sink(ordering_hooks(Arc::clone(&log)), &log);
     let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![Ok(
         Envelope::new(1, None, vec![1]),
     )]));
     let response =
         Response::Stream(stream).with_follow_ups(vec![Envelope::new(2, Some(99), vec![2])]);
 
-    actor
-        .install_response(response, Some(7), &mut sink)
-        .await
-        .expect("the composed response should install");
+    let result = run_response(response, Some(7)).await;
 
     assert_eq!(
-        events(&log),
-        vec![
-            Observed::Frame {
-                id: 1,
-                correlation_id: Some(7)
-            },
-            Observed::Frame {
-                id: 9,
-                correlation_id: Some(7)
-            },
-            Observed::Frame {
-                id: 2,
-                correlation_id: Some(99)
-            },
-            Observed::CommandEnd,
-        ],
+        result.events,
+        observed(&[(1, Some(7)), (9, Some(7)), (2, Some(99))]),
         "the terminator follows the data, follow-ups follow the terminator"
     );
 }
@@ -249,8 +212,6 @@ async fn stream_reply_writes_data_terminator_and_follow_ups_in_order() {
 /// hook.
 #[tokio::test]
 async fn multi_packet_reply_writes_frames_terminator_and_follow_ups_in_order() {
-    let log: EventLog = Arc::default();
-    let (mut actor, mut sink) = actor_and_sink(ordering_hooks(Arc::clone(&log)), &log);
     let (sender, receiver) = mpsc::channel(1);
     sender
         .send(Envelope::new(1, None, vec![1]))
@@ -260,28 +221,11 @@ async fn multi_packet_reply_writes_frames_terminator_and_follow_ups_in_order() {
     let response =
         Response::MultiPacket(receiver).with_follow_ups(vec![Envelope::new(2, Some(99), vec![2])]);
 
-    actor
-        .install_response(response, Some(7), &mut sink)
-        .await
-        .expect("the composed response should install");
+    let result = run_response(response, Some(7)).await;
 
     assert_eq!(
-        events(&log),
-        vec![
-            Observed::Frame {
-                id: 1,
-                correlation_id: Some(7)
-            },
-            Observed::Frame {
-                id: 9,
-                correlation_id: Some(7)
-            },
-            Observed::Frame {
-                id: 2,
-                correlation_id: Some(99)
-            },
-            Observed::CommandEnd,
-        ],
+        result.events,
+        observed(&[(1, Some(7)), (9, Some(7)), (2, Some(99))]),
         "follow-ups follow the multi-packet terminator and precede completion"
     );
 }
@@ -289,8 +233,6 @@ async fn multi_packet_reply_writes_frames_terminator_and_follow_ups_in_order() {
 /// A protocol error discards the follow-ups a streamed reply still owed.
 #[tokio::test]
 async fn protocol_error_discards_pending_follow_ups() {
-    let log: EventLog = Arc::default();
-    let (mut actor, mut sink) = actor_and_sink(ordering_hooks(Arc::clone(&log)), &log);
     let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![
         Ok(Envelope::new(1, None, vec![1])),
         Err(WireframeError::Protocol(())),
@@ -298,25 +240,16 @@ async fn protocol_error_discards_pending_follow_ups() {
     let response =
         Response::Stream(stream).with_follow_ups(vec![Envelope::new(2, Some(99), vec![2])]);
 
-    let outcome = actor
-        .install_response(response, Some(7), &mut sink)
-        .await
-        .expect("a protocol error is not a transport error");
+    let result = run_response(response, Some(7)).await;
 
-    assert_eq!(outcome, ResponseOutcome::Failed, "the stream failed");
+    assert_eq!(result.outcome, ResponseOutcome::Failed, "the stream failed");
     assert_eq!(
-        events(&log),
-        vec![
-            Observed::Frame {
-                id: 1,
-                correlation_id: Some(7)
-            },
-            Observed::CommandEnd,
-        ],
+        result.events,
+        observed(&[(1, Some(7))]),
         "a failed reply writes no terminator and no follow-ups"
     );
     assert!(
-        actor.pending_follow_ups.is_empty(),
+        result.actor.pending_follow_ups.is_empty(),
         "the discarded follow-ups must not leak into the next response"
     );
 }

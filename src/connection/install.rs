@@ -8,12 +8,14 @@
 
 use std::io;
 
-use super::{ConnectionActor, FrameSink, PushSink, ResponseOutcome};
+use tokio::sync::mpsc;
+
+use super::{ConnectionActor, FrameSink, PushSink, ResponseOutcome, drive::ResponseBatch};
 use crate::{
     app::Packet,
     correlation::CorrelatableFrame,
     push::FrameLike,
-    response::{Response, WireframeError},
+    response::{FrameStream, Response, WireframeError},
 };
 
 /// A reply and the frames it owes after it, split from a composition.
@@ -22,6 +24,24 @@ struct SplitResponse<F, E> {
     reply: Response<F, E>,
     /// Frames written after the reply, in order.
     follow_ups: Vec<F>,
+}
+
+/// A reply the actor drives as a source rather than writing in one batch.
+enum StoredReply<F, E> {
+    /// A response stream with the follow-ups it owes.
+    Stream {
+        /// Frames produced by the stream.
+        stream: FrameStream<F, E>,
+        /// Frames written after the stream's terminator.
+        follow_ups: Vec<F>,
+    },
+    /// A multi-packet channel with the follow-ups it owes.
+    MultiPacket {
+        /// Frames produced by the channel.
+        receiver: mpsc::Receiver<F>,
+        /// Frames written after the channel's terminator.
+        follow_ups: Vec<F>,
+    },
 }
 
 impl<F, E, P> ConnectionActor<F, E, P>
@@ -88,42 +108,36 @@ where
         let SplitResponse { reply, follow_ups } = split;
         match reply {
             Response::Single(frame) => {
-                let outcome = self
-                    .emit_response_frames(vec![frame], follow_ups, correlation_id, sink)
-                    .await?;
-                Ok(self.finish_immediate_response(outcome))
+                let batch = ResponseBatch {
+                    replies: vec![frame],
+                    follow_ups,
+                };
+                self.install_immediate(batch, correlation_id, sink).await
             }
             Response::Vec(frames) => {
-                let outcome = self
-                    .emit_response_frames(frames, follow_ups, correlation_id, sink)
-                    .await?;
-                Ok(self.finish_immediate_response(outcome))
+                let batch = ResponseBatch {
+                    replies: frames,
+                    follow_ups,
+                };
+                self.install_immediate(batch, correlation_id, sink).await
             }
             Response::Empty => {
-                let outcome = self
-                    .emit_response_frames(Vec::new(), follow_ups, correlation_id, sink)
-                    .await?;
-                Ok(self.finish_immediate_response(outcome))
+                let batch = ResponseBatch {
+                    replies: Vec::new(),
+                    follow_ups,
+                };
+                self.install_immediate(batch, correlation_id, sink).await
             }
             Response::Stream(stream) => {
-                self.response_failed = false;
-                self.set_response(Some(stream))
-                    .map_err(output_state_error)?;
-                self.pending_follow_ups = follow_ups;
-                let outcome = self.drive_response(sink).await;
-                // The response is finished or abandoned either way, so
-                // follow-ups it did not emit must not leak into the next one.
-                self.pending_follow_ups = Vec::new();
-                outcome
+                let stored = StoredReply::Stream { stream, follow_ups };
+                self.drive_stored(stored, correlation_id, sink).await
             }
             Response::MultiPacket(receiver) => {
-                self.response_failed = false;
-                self.set_multi_packet_with_correlation(Some(receiver), correlation_id)
-                    .map_err(output_state_error)?;
-                self.pending_follow_ups = follow_ups;
-                let outcome = self.drive_response(sink).await;
-                self.pending_follow_ups = Vec::new();
-                outcome
+                let stored = StoredReply::MultiPacket {
+                    receiver,
+                    follow_ups,
+                };
+                self.drive_stored(stored, correlation_id, sink).await
             }
             // The split helper flattens every composition before this point,
             // so this arm is unreachable through `install_response`. Handling
@@ -136,17 +150,63 @@ where
                 let (flattened_reply, mut merged) = inner_reply.into_reply_and_follow_ups();
                 merged.extend(inner);
                 merged.extend(follow_ups);
-                Box::pin(self.install_split_response(
-                    SplitResponse {
-                        reply: flattened_reply,
-                        follow_ups: merged,
-                    },
-                    correlation_id,
-                    sink,
-                ))
-                .await
+                let flattened = SplitResponse {
+                    reply: flattened_reply,
+                    follow_ups: merged,
+                };
+                Box::pin(self.install_split_response(flattened, correlation_id, sink)).await
             }
         }
+    }
+
+    /// Write an immediate reply and its follow-ups, then run completion.
+    async fn install_immediate<S>(
+        &mut self,
+        batch: ResponseBatch<F>,
+        correlation_id: Option<u64>,
+        sink: &mut S,
+    ) -> Result<ResponseOutcome, WireframeError<E>>
+    where
+        S: FrameSink<F> + PushSink<P> + Send,
+    {
+        let outcome = self
+            .emit_response_frames(batch, correlation_id, sink)
+            .await?;
+        Ok(self.finish_immediate_response(outcome))
+    }
+
+    /// Store a streaming reply, drive it, then discard any unemitted
+    /// follow-ups.
+    async fn drive_stored<S>(
+        &mut self,
+        stored: StoredReply<F, E>,
+        correlation_id: Option<u64>,
+        sink: &mut S,
+    ) -> Result<ResponseOutcome, WireframeError<E>>
+    where
+        S: FrameSink<F> + PushSink<P> + Send,
+    {
+        self.response_failed = false;
+        match stored {
+            StoredReply::Stream { stream, follow_ups } => {
+                self.set_response(Some(stream))
+                    .map_err(output_state_error)?;
+                self.pending_follow_ups = follow_ups;
+            }
+            StoredReply::MultiPacket {
+                receiver,
+                follow_ups,
+            } => {
+                self.set_multi_packet_with_correlation(Some(receiver), correlation_id)
+                    .map_err(output_state_error)?;
+                self.pending_follow_ups = follow_ups;
+            }
+        }
+        let outcome = self.drive_response(sink).await;
+        // The response is finished or abandoned either way, so follow-ups it
+        // did not emit must not leak into the next one.
+        self.pending_follow_ups = Vec::new();
+        outcome
     }
 }
 

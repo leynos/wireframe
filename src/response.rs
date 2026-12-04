@@ -119,7 +119,7 @@ pub enum Response<F, E = NoProtocolError> {
     /// connection.
     WithFollowUps {
         /// The reply, delivered first.
-        reply: Box<Response<F, E>>,
+        reply: Box<Self>,
         /// Frames written after the reply, in order.
         follow_ups: Vec<F>,
     },

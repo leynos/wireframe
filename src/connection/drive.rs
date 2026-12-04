@@ -60,6 +60,14 @@ pub(super) enum ResponseInterruption {
     Bounded,
 }
 
+/// Reply frames and the follow-ups written after them in one batch.
+pub(super) struct ResponseBatch<F> {
+    /// Reply frames, stamped with the request correlation.
+    pub(super) replies: Vec<F>,
+    /// Follow-ups, written after the replies without a stamp.
+    pub(super) follow_ups: Vec<F>,
+}
+
 impl<F, E> ConnectionActor<F, E>
 where
     F: FrameLike + CorrelatableFrame + Packet,
@@ -256,8 +264,7 @@ where
     /// must not wait for it.
     pub(super) async fn emit_response_frames<S>(
         &mut self,
-        frames: Vec<F>,
-        follow_ups: Vec<F>,
+        batch: ResponseBatch<F>,
         correlation_id: Option<u64>,
         sink: &mut S,
     ) -> Result<WriteOutcome, WireframeError<E>>
@@ -265,8 +272,12 @@ where
         S: FrameSink<F> + PushSink<P> + Send,
     {
         ensure_output_idle(&self.active_output)?;
-        let mut out = Vec::with_capacity(frames.len() + follow_ups.len());
-        for mut frame in frames {
+        let ResponseBatch {
+            replies,
+            follow_ups,
+        } = batch;
+        let mut out = Vec::with_capacity(replies.len() + follow_ups.len());
+        for mut frame in replies {
             if let Some(request_correlation) = correlation_id {
                 frame.set_correlation_id(Some(request_correlation));
             }

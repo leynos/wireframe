@@ -228,31 +228,41 @@ fn assert_streamed_order(wire: &[Bytes]) -> TestResult {
         .ok_or_else(|| TestError::Msg("the second follow-up is missing".into()))?;
     let first = decode_envelope(first_frame)?;
     let second = decode_envelope(second_frame)?;
-    if first.correlation_id() != Some(REQUEST_CORRELATION)
-        || second.correlation_id() != Some(REQUEST_CORRELATION)
-    {
-        return Err(TestError::Msg(
-            "every streamed frame must inherit the request correlation".into(),
-        ));
-    }
-    if marked_body(terminator)? != b"END" {
-        return Err(TestError::Msg(
-            "the stream terminator must follow the data frames".into(),
-        ));
-    }
+    let terminator_body = marked_body(terminator)?;
     let first_follow_up = decode_envelope(first_follow_up_frame)?;
     let second_follow_up = decode_envelope(second_follow_up_frame)?;
-    if first_follow_up.correlation_id() != Some(OTHER_CORRELATION)
-        || first_follow_up.payload_bytes() != [3]
-    {
-        return Err(TestError::Msg(
-            "the first follow-up must follow the terminator with its own id".into(),
-        ));
-    }
-    if second_follow_up.correlation_id().is_some() || second_follow_up.payload_bytes() != [4] {
-        return Err(TestError::Msg(
-            "the second follow-up must follow the terminator with no id".into(),
-        ));
+    let checks = [
+        (
+            "every streamed frame must inherit the request correlation",
+            first.correlation_id() == Some(REQUEST_CORRELATION),
+        ),
+        (
+            "every streamed frame must inherit the request correlation",
+            second.correlation_id() == Some(REQUEST_CORRELATION),
+        ),
+        (
+            "the stream terminator must follow the data frames",
+            terminator_body == b"END",
+        ),
+        (
+            "the first follow-up must follow the terminator with its own id",
+            first_follow_up.correlation_id() == Some(OTHER_CORRELATION),
+        ),
+        (
+            "the first follow-up must keep its payload",
+            first_follow_up.payload_bytes() == [3],
+        ),
+        (
+            "the second follow-up must follow the terminator with no id",
+            second_follow_up.correlation_id().is_none(),
+        ),
+        (
+            "the second follow-up must keep its payload",
+            second_follow_up.payload_bytes() == [4],
+        ),
+    ];
+    if let Some((message, _)) = checks.iter().find(|(_, passed)| !*passed) {
+        return Err(TestError::Msg((*message).into()));
     }
     Ok(())
 }
