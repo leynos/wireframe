@@ -145,92 +145,95 @@ fn observed(frames: &[(u32, Option<u64>)]) -> Vec<Observed> {
     events
 }
 
-/// A single reply is stamped while its follow-ups keep their own identifiers.
-#[tokio::test]
-async fn single_reply_stamps_the_reply_and_preserves_follow_up_ids() {
-    let response = Response::Single(Envelope::new(1, None, vec![9])).with_follow_ups(vec![
-        Envelope::new(2, Some(99), vec![1]),
-        Envelope::new(3, None, vec![2]),
-    ]);
-
-    let result = run_response(response, Some(7)).await;
-
-    assert_eq!(
-        result.events,
-        observed(&[(1, Some(7)), (2, Some(99)), (3, None)]),
-        "the reply is stamped, follow-ups keep their identifiers, and the hook runs last"
-    );
+/// Reply shape whose order relative to the follow-ups is under test.
+#[derive(Clone, Copy)]
+enum ReplyShape {
+    /// One frame.
+    Single,
+    /// Several frames.
+    Vec,
+    /// No reply frames.
+    Empty,
+    /// A streamed reply, which owes a protocol terminator.
+    Stream,
+    /// A channel-driven reply, which owes a protocol terminator.
+    MultiPacket,
 }
 
-/// Every frame of a vector reply is stamped; follow-ups are untouched.
-#[tokio::test]
-async fn vec_reply_stamps_every_reply_frame() {
-    let response = Response::Vec(vec![
-        Envelope::new(1, None, vec![1]),
-        Envelope::new(2, Some(5), vec![2]),
-    ])
-    .with_follow_ups(vec![Envelope::new(3, Some(99), vec![3])]);
-
-    let result = run_response(response, Some(7)).await;
-
-    assert_eq!(
-        result.events,
-        observed(&[(1, Some(7)), (2, Some(7)), (3, Some(99))]),
-        "both reply frames inherit the request id and the follow-up keeps its own"
-    );
+/// Build `shape` as a reply and compose `follow_ups` after it.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper cannot seed its channel, so the test cannot proceed"
+)]
+async fn compose(shape: ReplyShape, follow_ups: Vec<Envelope>) -> Response<Envelope, ()> {
+    let reply = match shape {
+        ReplyShape::Single => Response::Single(Envelope::new(1, None, vec![9])),
+        ReplyShape::Vec => Response::Vec(vec![
+            Envelope::new(1, None, vec![1]),
+            Envelope::new(2, Some(5), vec![2]),
+        ]),
+        ReplyShape::Empty => Response::Empty,
+        ReplyShape::Stream => {
+            let frames: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![Ok(
+                Envelope::new(1, None, vec![1]),
+            )]));
+            Response::Stream(frames)
+        }
+        ReplyShape::MultiPacket => {
+            let (sender, receiver) = mpsc::channel(1);
+            sender
+                .send(Envelope::new(1, None, vec![1]))
+                .await
+                .expect("the channel should accept the frame");
+            drop(sender);
+            Response::MultiPacket(receiver)
+        }
+    };
+    reply.with_follow_ups(follow_ups)
 }
 
-/// An empty reply writes only its follow-ups and still completes once.
+/// Every reply shape stamps its own frames and writes its follow-ups after
+/// them, before completion, in the order the handler supplied.
+#[rstest::rstest]
+#[case::single(
+    ReplyShape::Single,
+    vec![Envelope::new(2, Some(99), vec![1]), Envelope::new(3, None, vec![2])],
+    vec![(1, Some(7)), (2, Some(99)), (3, None)]
+)]
+#[case::vector(
+    ReplyShape::Vec,
+    vec![Envelope::new(3, Some(99), vec![3])],
+    vec![(1, Some(7)), (2, Some(7)), (3, Some(99))]
+)]
+#[case::empty(
+    ReplyShape::Empty,
+    vec![Envelope::new(4, Some(5), Vec::new())],
+    vec![(4, Some(5))]
+)]
+#[case::stream(
+    ReplyShape::Stream,
+    vec![Envelope::new(2, Some(99), vec![2])],
+    vec![(1, Some(7)), (9, Some(7)), (2, Some(99))]
+)]
+#[case::multi_packet(
+    ReplyShape::MultiPacket,
+    vec![Envelope::new(2, Some(99), vec![2])],
+    vec![(1, Some(7)), (9, Some(7)), (2, Some(99))]
+)]
 #[tokio::test]
-async fn empty_reply_writes_only_its_follow_ups() {
-    let response = Response::Empty.with_follow_ups(vec![Envelope::new(4, Some(5), Vec::new())]);
+async fn a_completed_reply_writes_its_follow_ups_in_order(
+    #[case] shape: ReplyShape,
+    #[case] follow_ups: Vec<Envelope>,
+    #[case] expected: Vec<(u32, Option<u64>)>,
+) {
+    let response = compose(shape, follow_ups).await;
 
     let result = run_response(response, Some(7)).await;
 
     assert_eq!(
         result.events,
-        observed(&[(4, Some(5))]),
-        "follow-ups are written without a reply and the hook runs once"
-    );
-}
-
-/// A streamed reply writes data, its terminator, follow-ups, then the hook.
-#[tokio::test]
-async fn stream_reply_writes_data_terminator_and_follow_ups_in_order() {
-    let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![Ok(
-        Envelope::new(1, None, vec![1]),
-    )]));
-    let response =
-        Response::Stream(stream).with_follow_ups(vec![Envelope::new(2, Some(99), vec![2])]);
-
-    let result = run_response(response, Some(7)).await;
-
-    assert_eq!(
-        result.events,
-        observed(&[(1, Some(7)), (9, Some(7)), (2, Some(99))]),
-        "the terminator follows the data, follow-ups follow the terminator"
-    );
-}
-
-/// A multi-packet reply writes its frames, terminator, follow-ups, then the
-/// hook.
-#[tokio::test]
-async fn multi_packet_reply_writes_frames_terminator_and_follow_ups_in_order() {
-    let (sender, receiver) = mpsc::channel(1);
-    sender
-        .send(Envelope::new(1, None, vec![1]))
-        .await
-        .expect("the channel should accept the frame");
-    drop(sender);
-    let response =
-        Response::MultiPacket(receiver).with_follow_ups(vec![Envelope::new(2, Some(99), vec![2])]);
-
-    let result = run_response(response, Some(7)).await;
-
-    assert_eq!(
-        result.events,
-        observed(&[(1, Some(7)), (9, Some(7)), (2, Some(99))]),
-        "follow-ups follow the multi-packet terminator and precede completion"
+        observed(&expected),
+        "reply frames are stamped, follow-ups keep their identifiers, and the hook runs last"
     );
 }
 
