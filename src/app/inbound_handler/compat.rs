@@ -79,7 +79,7 @@ where
                 session_registry: Arc::clone(&self.session_registry),
                 // This compatibility path is handed a stream rather than an
                 // accepted socket, so it has no peer address to report.
-                peer_addr: None,
+                origin: crate::hooks::ConnectionOrigin::default(),
             },
         )
         .await

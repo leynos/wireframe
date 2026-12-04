@@ -67,7 +67,12 @@ pub(crate) async fn with_running_server<F, T, Fut, B>(
     block: B,
 ) -> TestResult
 where
-    F: Fn() -> WireframeApp + Send + Sync + Clone + 'static,
+    F: wireframe::server::AppFactory<
+            wireframe::serializer::BincodeSerializer,
+            (),
+            wireframe::app::Envelope,
+            wireframe::codec::LengthDelimitedFrameCodec,
+        >,
     T: wireframe::preamble::Preamble,
     Fut: std::future::Future<Output = TestResult>,
     B: FnOnce(std::net::SocketAddr) -> Fut,
