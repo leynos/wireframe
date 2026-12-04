@@ -9,7 +9,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::Poll,
     time::Duration,
@@ -20,6 +20,7 @@ use rstest::rstest;
 use serial_test::serial;
 use tokio::{
     sync::{Notify, watch},
+    task::JoinHandle,
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
@@ -29,7 +30,7 @@ use wireframe::{
     push::{PushHandle, PushQueues},
     response::{FrameStream, WireframeError},
 };
-use wireframe_testing::{TestResult, push_expect};
+use wireframe_testing::TestResult;
 
 /// How the response stream completes on its first poll.
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +57,12 @@ const POST_COMPLETION_SENTINEL: u8 = 0xaa;
 /// Every hook wait shares one bound so a stalled actor fails fast.
 const HOOK_WAIT: Duration = Duration::from_millis(500);
 
+/// The actor run's terminal result and its buffered output.
+type ActorOutcome = (Result<(), WireframeError<Kaboom>>, Vec<u8>);
+
+/// A spawned actor driver.
+type ActorTask = JoinHandle<ActorOutcome>;
+
 /// Counters and signals populated by the completion hooks.
 struct HookObservations {
     /// Number of `on_command_end` invocations.
@@ -68,16 +75,46 @@ struct HookObservations {
     before_send_rx: watch::Receiver<u8>,
 }
 
+/// The response stream and the post-completion evidence it exposes.
+struct CompletionStream {
+    /// The stream installed in the actor.
+    stream: FrameStream<u8, Kaboom>,
+    /// Polls observed after the first completion.
+    post_completion_polls: Arc<AtomicUsize>,
+    /// Set when the actor drops the stream.
+    response_dropped: Arc<AtomicBool>,
+}
+
+/// Sets the shared drop flag when the response stream is released.
+struct DropFlag {
+    /// Flag shared with the test.
+    response_dropped: Arc<AtomicBool>,
+}
+
+impl Drop for DropFlag {
+    fn drop(&mut self) { self.response_dropped.store(true, Ordering::SeqCst); }
+}
+
 /// Build a response stream that completes on its first poll.
 ///
 /// Every later poll counts as a post-completion poll and yields a sentinel
 /// frame, so a suite that fails to stop polling the completed response is
 /// detected by both the counter and the sentinel's presence in the output.
-fn completing_stream(completion: Completion) -> (FrameStream<u8, Kaboom>, Arc<AtomicUsize>) {
+/// Dropping the stream records that the actor cleared it; the check runs
+/// before any push so mutant detection does not depend on select ordering.
+fn completing_stream(completion: Completion) -> CompletionStream {
     let post_completion_polls = Arc::new(AtomicUsize::new(0));
     let polls = Arc::clone(&post_completion_polls);
+    let response_dropped = Arc::new(AtomicBool::new(false));
+    let drop_flag = DropFlag {
+        response_dropped: Arc::clone(&response_dropped),
+    };
     let mut is_first_poll = true;
     let stream = stream::poll_fn(move |_cx| {
+        debug_assert!(
+            !drop_flag.response_dropped.load(Ordering::SeqCst),
+            "a dropped response stream must not be polled"
+        );
         if std::mem::take(&mut is_first_poll) {
             let first_poll = match completion {
                 Completion::Exhausted => None,
@@ -88,7 +125,11 @@ fn completing_stream(completion: Completion) -> (FrameStream<u8, Kaboom>, Arc<At
         polls.fetch_add(1, Ordering::SeqCst);
         Poll::Ready(Some(Ok(POST_COMPLETION_SENTINEL)))
     });
-    (Box::pin(stream), post_completion_polls)
+    CompletionStream {
+        stream: Box::pin(stream),
+        post_completion_polls,
+        response_dropped,
+    }
 }
 
 /// Build the completion hooks and the observations they populate.
@@ -131,12 +172,17 @@ fn completion_hooks() -> (ProtocolHooks<u8, Kaboom>, HookObservations) {
     (hooks, observations)
 }
 
-/// The actor under test, its retained push handle, and its poll counter.
-type ActorUnderTest = (
-    ConnectionActor<u8, Kaboom>,
-    PushHandle<u8>,
-    Arc<AtomicUsize>,
-);
+/// The actor under test and the evidence its completion exposes.
+struct ActorUnderTest {
+    /// The actor to spawn.
+    actor: ConnectionActor<u8, Kaboom>,
+    /// A handle that keeps both push lanes open.
+    push_handle: PushHandle<u8>,
+    /// Polls observed after the first completion.
+    post_completion_polls: Arc<AtomicUsize>,
+    /// Set when the actor drops the response stream.
+    response_dropped: Arc<AtomicBool>,
+}
 
 /// Build an actor whose response completes on its first poll.
 ///
@@ -152,38 +198,60 @@ fn actor_with_completing_response(
         .low_capacity(8)
         .build()?;
     let push_handle = handle.clone();
-    let (response, post_completion_polls) = completing_stream(completion);
+    let CompletionStream {
+        stream,
+        post_completion_polls,
+        response_dropped,
+    } = completing_stream(completion);
     let actor = ConnectionActor::with_hooks(
         ConnectionChannels::new(push_queues, handle),
-        Some(response),
+        Some(stream),
         shutdown,
         hooks,
     );
-    Ok((actor, push_handle, post_completion_polls))
+    Ok(ActorUnderTest {
+        actor,
+        push_handle,
+        post_completion_polls,
+        response_dropped,
+    })
 }
 
-/// Wait for completion, then prove a post-completion cycle wrote a push.
-async fn wait_for_completion_and_follow_up(
+/// Cancel and abort the actor after a failed wait.
+fn stop_actor(shutdown: &CancellationToken, join: &ActorTask) {
+    shutdown.cancel();
+    join.abort();
+}
+
+/// Push a follow-up frame and wait until it is written.
+///
+/// The push and the write wait are both bounded. A stalled actor is cancelled
+/// and aborted, so the test reports a failure instead of hanging.
+async fn wait_for_follow_up(
     observations: &mut HookObservations,
     push_handle: &PushHandle<u8>,
+    join: &ActorTask,
+    shutdown: &CancellationToken,
 ) -> TestResult<()> {
-    timeout(HOOK_WAIT, observations.command_end_signal.notified())
-        .await
-        .map_err(|_| "on_command_end did not fire")?;
-
-    push_expect!(
-        push_handle.push_high_priority(FOLLOW_UP_FRAME),
-        "push follow-up"
-    )?;
-    timeout(
+    if let Ok(result) = timeout(HOOK_WAIT, push_handle.push_high_priority(FOLLOW_UP_FRAME)).await {
+        result.map_err(|error| format!("the follow-up push failed: {error}"))?;
+    } else {
+        stop_actor(shutdown, join);
+        return Err("the follow-up push stalled".into());
+    }
+    let written = timeout(
         HOOK_WAIT,
         observations
             .before_send_rx
             .wait_for(|frame| *frame == FOLLOW_UP_FRAME),
     )
-    .await
-    .map_err(|_| "the follow-up frame was never written")?
-    .map_err(|_| "the before_send channel closed before the follow-up frame")?;
+    .await;
+    if let Ok(result) = written {
+        result.map_err(|_| "the before_send channel closed before the follow-up frame")?;
+    } else {
+        stop_actor(shutdown, join);
+        return Err("the follow-up frame was never written".into());
+    }
     Ok(())
 }
 
@@ -212,8 +280,12 @@ fn assert_completion_outcome(
         out.contains(&FOLLOW_UP_FRAME),
         "the follow-up push must be written"
     );
-    // Counting separators keeps this clear of Clippy's naive byte-count lint.
-    let terminators = out.split(|frame| *frame == STREAM_END_FRAME).count() - 1;
+    // Skipping the first slice leaves one slice per terminator, which keeps
+    // this clear of Clippy's naive byte-count lint.
+    let terminators = out
+        .split(|frame| *frame == STREAM_END_FRAME)
+        .skip(1)
+        .count();
     match completion {
         Completion::Exhausted => {
             assert_eq!(
@@ -240,9 +312,10 @@ fn assert_completion_outcome(
 /// A completed response must stop being polled even while pushes stay open.
 ///
 /// Keeping both push lanes open forces a post-completion `next_event` cycle,
-/// which proves the response was cleared rather than re-polled. The actor is
-/// cancelled only after that cycle has written a follow-up push, so no test
-/// step depends on a sleep or a wall-clock race.
+/// which proves the response was cleared rather than re-polled. The drop check
+/// runs before the follow-up push, so it cannot be won by the biased select
+/// choosing the push first. Every wait is bounded, and the actor is cancelled
+/// only after the follow-up has been written.
 #[rstest]
 #[case::exhausted(Completion::Exhausted)]
 #[case::protocol_error(Completion::ProtocolError)]
@@ -251,22 +324,42 @@ fn assert_completion_outcome(
 async fn completed_response_is_not_repolled(#[case] completion: Completion) -> TestResult {
     let shutdown = CancellationToken::new();
     let (hooks, mut observations) = completion_hooks();
-    let (mut actor, push_handle, post_completion_polls) =
-        actor_with_completing_response(completion, shutdown.clone(), hooks)?;
-    let join = tokio::spawn(async move {
+    let ActorUnderTest {
+        mut actor,
+        push_handle,
+        post_completion_polls,
+        response_dropped,
+    } = actor_with_completing_response(completion, shutdown.clone(), hooks)?;
+    let mut join: ActorTask = tokio::spawn(async move {
         let mut out = Vec::new();
         let result = actor.run(&mut out).await;
         (result, out)
     });
 
-    wait_for_completion_and_follow_up(&mut observations, &push_handle).await?;
+    timeout(HOOK_WAIT, observations.command_end_signal.notified())
+        .await
+        .map_err(|_| "on_command_end did not fire")?;
+
+    // Clearing the response drops the stream before any push can be selected.
+    assert!(
+        response_dropped.load(Ordering::SeqCst),
+        "the completed response must be cleared before the follow-up push"
+    );
+
+    wait_for_follow_up(&mut observations, &push_handle, &join, &shutdown).await?;
 
     assert!(
         !join.is_finished(),
         "the actor must still run after the response completes"
     );
     shutdown.cancel();
-    let (result, out) = join.await?;
+    let join_result = timeout(HOOK_WAIT, &mut join).await;
+    let (result, out) = if let Ok(outcome) = join_result {
+        outcome?
+    } else {
+        join.abort();
+        return Err("the actor did not stop after cancellation".into());
+    };
     result.map_err(|error| format!("actor run failed: {error:?}"))?;
     assert_completion_outcome(completion, &observations, &post_completion_polls, &out);
     Ok(())
