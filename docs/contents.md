@@ -94,9 +94,9 @@ reference when navigating the project's design and architecture material.
 - [ADR 024: answer unknown routes with a fallback handler][adr-024] Accepted
   optional application-wide fallback for buffered messages whose identifier has
   no registered route.
-- [ADR 022: defer stateful MessageAssembler classification until RFC 0007](adrs/adr-0022-defer-stateful-message-assembler-classification.md)
-  Records the shipped payload-only classifier limit and defers a public
-  extension.
+- [ADR 0022][adr-0022]: defer stateful `MessageAssembler` classification
+  until RFC 0007. Records the shipped payload-only classifier limit and defers
+  a public extension.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
@@ -105,6 +105,8 @@ reference when navigating the project's design and architecture material.
 [adr-022]: adrs/adr-0022-client-frames-with-the-servers-codec-contract.md
 [adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
 [adr-024]: adrs/adr-0024-unknown-route-fallback-handler.md
+[adr-0022]:
+  adrs/adr-0022-defer-stateful-message-assembler-classification.md
 
 ## Execution plans
 

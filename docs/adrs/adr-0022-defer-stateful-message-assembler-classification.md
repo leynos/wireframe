@@ -42,10 +42,12 @@ adapter's `InboundSeriesTracker` therefore tracks inbound series in its codec
 and prepends a synthetic `tag | message_key | ... | body_len` header to every
 payload for the wireframe assembler to parse.[^5]
 
-The same classification question appears in AMQP 0-9-1 content body frames,
-MySQL continuation packets, RTMP type-3 chunks, and TLS handshake messages
-split across records. MySQL packets at the maximum payload size continue into
-another packet; a shorter packet ends the message.[^6] Roadmap items
+The same classification question appears in Advanced Message Queuing Protocol
+(AMQP) 0-9-1 content body frames, MySQL continuation packets, Real-Time
+Messaging Protocol (RTMP) type-3 chunks, and Transport Layer Security (TLS)
+handshake messages split across records. MySQL packets at the maximum payload
+size continue into another packet; a shorter packet ends the message.[^6]
+Roadmap items
 [21.3.4 (MySQL) and 21.3.6 (AMQP)](../roadmap.md#213-prove-generic-negotiation-and-database-sessions)
 cover those consumers. RFC 0007 and RFC 0003 own the longer-term redesign.[^7]
 
@@ -159,7 +161,7 @@ the future RFC 0007 fixture.
 [^2]: [`state_flow.rs`](../../src/message_assembler/state_flow.rs) and
   [`state_tests.rs`](../../src/message_assembler/state_tests.rs) define and
   exercise duplicate-first and missing-first outcomes.
-[^3]: [ADR 015](adr-0015-declared-total-body-length-is-authoritative.md)
+[^3]: [ADR 0015](adr-0015-declared-total-body-length-is-authoritative.md)
   makes the declared total authoritative and requires exact completion.
 [^4]: Hotline
       [fragmentation rules](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/protocol.md#3-fragmentation-rules)
