@@ -12,15 +12,21 @@ use std::{
 };
 
 use bincode::error::DecodeError;
+use bytes::Bytes;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     time::{Duration, sleep, timeout},
 };
-use wireframe::server::WireframeServer;
+use wireframe::{
+    app::WireframeApp,
+    hooks::{ConnectionContext, WireframeProtocol},
+    push::PushHandle,
+    server::WireframeServer,
+};
 use wireframe_testing::{TestResult, factory};
 
-use crate::support::with_running_server;
+use crate::support::{SetupCounter, wait_for_setups, with_running_server};
 
 /// Upper bound on any wait, so a regression fails instead of hanging.
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
@@ -134,15 +140,32 @@ async fn wait_for_close(stream: &mut TcpStream) -> TestResult {
     Ok(())
 }
 
+/// Protocol that reports when the application has taken a connection.
+struct HandOffSignal(SetupCounter);
+
+impl WireframeProtocol for HandOffSignal {
+    type Frame = Bytes;
+    type ProtocolError = ();
+
+    fn on_connection_setup(&self, _handle: PushHandle<Bytes>, _ctx: &mut ConnectionContext) {
+        self.0.record();
+    }
+}
+
 /// An accepted preamble lives exactly as long as its connection.
 #[tokio::test]
 async fn accepted_preamble_is_dropped_with_its_connection() -> TestResult {
-    let server = WireframeServer::new(factory())
+    let (counter, mut handed_off) = SetupCounter::new();
+    let app = WireframeApp::new()?.with_protocol(HandOffSignal(counter));
+    let server = WireframeServer::from_app(app)
         .workers(1)
         .with_preamble::<ServedPreamble>();
 
     with_running_server(server, |addr| async move {
         let mut stream = connect_with_version(addr, 1).await?;
+        // Wait until the application owns the connection, so the live value
+        // is the one the connection carries and not the decoder's temporary.
+        wait_for_setups(&mut handed_off, 1).await?;
         SERVED.wait_for_live(1).await?;
 
         stream.shutdown().await?;

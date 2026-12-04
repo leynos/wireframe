@@ -1064,8 +1064,10 @@ fn main() -> wireframe::Result<()> {
 
 Keep these in mind:
 
-- **The preamble belongs to one connection.** It is dropped when that
-  connection ends, and it never passes through global or task-local state.
+- **The preamble belongs to one connection.** It never passes through global
+  or task-local state, and it is dropped when that connection ends. A hook that
+  clones the `ConnectionContext` and keeps the clone keeps the preamble alive
+  until the last clone is dropped.
 - **A rejected handshake keeps nothing.** A preamble that fails to decode, or
   that the success handler rejects, never reaches a context.
 - **`preamble` returns `None` for any other type**, and for a connection that a

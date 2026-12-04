@@ -34,8 +34,9 @@ All notable changes to this project will be documented in this file.
   task-local side channel. A preamble that fails to decode, is rejected by the
   success callback, or belongs to a handshake abandoned by shutdown is dropped
   before the connection closes, and an accepted one is dropped with its
-  connection. Callback signatures are unchanged. Route handlers and middleware
-  do not receive the context yet; issue
+  connection, or with the last clone of its context if a hook kept one.
+  Callback signatures are unchanged. Route handlers and middleware do not
+  receive the context yet; issue
   [#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. See
   [ADR 022](docs/adrs/adr-0022-carry-the-decoded-preamble-into-the-connection-context.md).
   ([#1015](https://github.com/leynos/wireframe/issues/1015))

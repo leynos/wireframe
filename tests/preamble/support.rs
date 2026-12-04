@@ -10,7 +10,7 @@ use bincode::error::DecodeError;
 use futures::future::BoxFuture;
 use tokio::{
     net::TcpStream,
-    sync::oneshot,
+    sync::{oneshot, watch},
     time::{Duration, timeout},
 };
 use wireframe::{app::WireframeApp, server::WireframeServer};
@@ -216,5 +216,40 @@ pub(crate) fn failure_cb(
             }
             Ok(())
         })
+    }
+}
+
+/// Counts the connections whose protocol setup hook has run.
+///
+/// Setup runs after the handshake has handed the connection to the
+/// application, so a test that waits on the count knows the server has
+/// finished the handshake, not merely that the client finished writing.
+pub(crate) struct SetupCounter(watch::Sender<usize>);
+
+impl SetupCounter {
+    /// Create a counter and the receiver a test waits on.
+    pub(crate) fn new() -> (Self, watch::Receiver<usize>) {
+        let (tx, rx) = watch::channel(0);
+        (Self(tx), rx)
+    }
+
+    /// Record one completed setup.
+    pub(crate) fn record(&self) { self.0.send_modify(|count| *count += 1); }
+}
+
+/// Wait until `expected` connections have completed protocol setup.
+pub(crate) async fn wait_for_setups(
+    setups: &mut watch::Receiver<usize>,
+    expected: usize,
+) -> TestResult {
+    let reached = timeout(
+        Duration::from_secs(5),
+        setups.wait_for(|count| *count >= expected),
+    )
+    .await;
+    match reached {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(closed)) => Err(format!("setup counter closed: {closed}").into()),
+        Err(_) => Err(format!("fewer than {expected} connections completed setup").into()),
     }
 }

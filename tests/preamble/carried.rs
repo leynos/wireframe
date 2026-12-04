@@ -27,7 +27,13 @@ use wireframe::{
 };
 use wireframe_testing::{TestResult, decode_frames, encode_frame};
 
-use crate::support::{HotlinePreamble, OtherPreamble, with_running_server};
+use crate::support::{
+    HotlinePreamble,
+    OtherPreamble,
+    SetupCounter,
+    wait_for_setups,
+    with_running_server,
+};
 
 /// Route every test request is sent to.
 const ROUTE: u32 = 1;
@@ -89,6 +95,8 @@ type SetupLog = Arc<Mutex<Vec<SetupObservation>>>;
 struct DialectProtocol {
     /// Record of what `on_connection_setup` observed, in call order.
     setups: SetupLog,
+    /// Tells the test how many connections have completed setup.
+    completed: SetupCounter,
 }
 
 impl WireframeProtocol for DialectProtocol {
@@ -107,6 +115,7 @@ impl WireframeProtocol for DialectProtocol {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(observation);
+        self.completed.record();
     }
 
     fn before_send(&self, frame: &mut Bytes, ctx: &mut ConnectionContext) {
@@ -117,11 +126,12 @@ impl WireframeProtocol for DialectProtocol {
 }
 
 /// Build the application every test connection is served by.
-fn dialect_app(setups: &SetupLog) -> wireframe::app::Result<WireframeApp> {
+fn dialect_app(setups: &SetupLog, completed: SetupCounter) -> wireframe::app::Result<WireframeApp> {
     Ok(WireframeApp::new()?
         .route(ROUTE, Arc::new(|_: &Envelope| Box::pin(async {})))?
         .with_protocol(DialectProtocol {
             setups: Arc::clone(setups),
+            completed,
         }))
 }
 
@@ -191,17 +201,19 @@ fn check_dialect(actual: Dialect, expected: Dialect, connection: &str) -> TestRe
 #[tokio::test]
 async fn concurrent_connections_branch_on_their_own_preamble() -> TestResult {
     let setups = SetupLog::default();
-    let app = dialect_app(&setups)?;
+    let (counter, mut completed) = SetupCounter::new();
+    let app = dialect_app(&setups, counter)?;
     let server = WireframeServer::from_app(app)
         .workers(1)
         .with_preamble::<HotlinePreamble>();
 
     with_running_server(server, |addr| async move {
-        // Both handshakes complete before either request is sent, and the
-        // requests go out in the opposite order, so neither a "latest
-        // preamble wins" nor a "first preamble wins" slot could pass.
+        // The server completes both handshakes before either request is
+        // sent, and the requests go out in the opposite order, so neither a
+        // "latest preamble wins" nor a "first preamble wins" slot could pass.
         let legacy = connect_announcing(addr, 1).await?;
         let modern = connect_announcing(addr, 2).await?;
+        wait_for_setups(&mut completed, 2).await?;
         let (modern_reply, legacy_reply) =
             tokio::join!(request_dialect(modern), request_dialect(legacy));
 
@@ -226,7 +238,8 @@ async fn concurrent_connections_branch_on_their_own_preamble() -> TestResult {
 #[tokio::test]
 async fn connection_setup_receives_the_accepted_preamble() -> TestResult {
     let setups = SetupLog::default();
-    let app = dialect_app(&setups)?;
+    let (counter, _completed) = SetupCounter::new();
+    let app = dialect_app(&setups, counter)?;
     let server = WireframeServer::from_app(app)
         .workers(1)
         .with_preamble::<HotlinePreamble>();
@@ -257,7 +270,8 @@ async fn connection_setup_receives_the_accepted_preamble() -> TestResult {
 #[tokio::test]
 async fn default_preamble_reports_no_application_value() -> TestResult {
     let setups = SetupLog::default();
-    let app = dialect_app(&setups)?;
+    let (counter, _completed) = SetupCounter::new();
+    let app = dialect_app(&setups, counter)?;
     let server = WireframeServer::from_app(app).workers(1);
 
     with_running_server(server, |addr| async move {

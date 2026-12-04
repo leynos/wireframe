@@ -128,7 +128,9 @@ impl ConnectionContext {
     /// whose preamble failed to decode, or whose success callback rejected
     /// it, never reaches the application, so no context observes its value.
     ///
-    /// The preamble is dropped when the connection ends.
+    /// The preamble is dropped when the connection ends. A clone of the
+    /// context shares it, so a hook that keeps a clone keeps the preamble
+    /// alive until the last clone is dropped.
     ///
     /// # Examples
     ///
