@@ -114,6 +114,15 @@ impl PollCountingReader {
             polls: 0,
         }
     }
+
+    /// Assert that `read_more` neither polled nor consumed input.
+    fn assert_never_polled(&self) {
+        assert_eq!(
+            self.polls, 0,
+            "a rejected or zero-byte request must not poll the reader"
+        );
+        assert_eq!(self.cursor.position(), 0, "no input may be consumed");
+    }
 }
 
 impl AsyncRead for PollCountingReader {
@@ -127,15 +136,8 @@ impl AsyncRead for PollCountingReader {
     }
 }
 
-#[tokio::test]
-async fn preamble_read_buffer_never_grows_past_ceiling() {
-    let mut buffer = vec![0x3c_u8; MAX_PREAMBLE_LEN];
-    let capacity = buffer.capacity();
-    let pointer = buffer.as_ptr();
-    let mut reader = PollCountingReader::new(&[1]);
-    let error = read_more(&mut reader, &mut buffer, 1)
-        .await
-        .expect_err("growth past the preamble cap must fail");
+/// Assert that `error` is the typed preamble-too-long rejection.
+fn assert_preamble_too_long(error: &bincode::error::DecodeError) {
     assert!(
         matches!(
             error,
@@ -143,56 +145,122 @@ async fn preamble_read_buffer_never_grows_past_ceiling() {
         ),
         "expected the typed preamble-too-long error, got {error:?}"
     );
-    assert_eq!(
-        buffer.len(),
-        MAX_PREAMBLE_LEN,
-        "buffer.len() should equal MAX_PREAMBLE_LEN"
-    );
-    assert!(
-        buffer.iter().all(|&byte| byte == 0x3c),
-        "the rejected request must not alter the buffer contents"
-    );
-    assert_eq!(buffer.capacity(), capacity, "the capacity must not change");
-    assert_eq!(buffer.as_ptr(), pointer, "the allocation must not move");
-    assert_eq!(
-        reader.polls, 0,
-        "a rejected request must not poll the reader"
-    );
-    assert_eq!(reader.cursor.position(), 0, "no input may be consumed");
+}
+
+/// Observable allocation state of a buffer before a `read_more` call.
+///
+/// Capturing contents, capacity and address lets a test prove that a rejected
+/// or zero-byte request performed neither a resize nor a reallocation.
+#[derive(Debug)]
+struct BufferBaseline {
+    /// Byte contents at capture time.
+    contents: Vec<u8>,
+    /// Allocation capacity at capture time.
+    capacity: usize,
+    /// Allocation address at capture time.
+    pointer: *const u8,
+}
+
+impl BufferBaseline {
+    /// Capture `contents`, `capacity` and `pointer` before the call.
+    fn capture(contents: &[u8], capacity: usize, pointer: *const u8) -> Self {
+        Self {
+            contents: contents.to_vec(),
+            capacity,
+            pointer,
+        }
+    }
+
+    /// Assert that `buffer` still has the captured contents and allocation.
+    fn assert_unchanged(&self, buffer: &[u8], capacity: usize, pointer: *const u8) {
+        assert_eq!(
+            buffer.len(),
+            self.contents.len(),
+            "the length must not change"
+        );
+        assert_eq!(
+            buffer,
+            self.contents.as_slice(),
+            "the contents must not change"
+        );
+        assert_eq!(capacity, self.capacity, "the capacity must not change");
+        assert_eq!(pointer, self.pointer, "the allocation must not move");
+    }
+}
+
+/// `read_more` scenario whose buffer and reader must remain untouched.
+#[derive(Clone, Copy, Debug)]
+enum UntouchedScenario {
+    /// A full buffer refuses one more byte.
+    AtCap,
+    /// An unrepresentable additional length is rejected before arithmetic can
+    /// wrap.
+    Unrepresentable,
+    /// A request one byte past the remaining capacity is rejected.
+    PastCapacity,
+    /// Zero growth at the cap succeeds without a poll.
+    ZeroGrowth,
+}
+
+impl UntouchedScenario {
+    /// Build the buffer, reader and requested growth for this scenario.
+    fn prepare(self) -> (Vec<u8>, PollCountingReader, usize) {
+        match self {
+            Self::AtCap => (
+                vec![0x3c_u8; MAX_PREAMBLE_LEN],
+                PollCountingReader::new(&[1]),
+                1,
+            ),
+            Self::Unrepresentable => {
+                let mut buffer = vec![0x11_u8, 0x22, 0x33];
+                buffer.reserve(MAX_PREAMBLE_LEN);
+                (buffer, PollCountingReader::new(&[0x44, 0x55]), usize::MAX)
+            }
+            Self::PastCapacity => {
+                let mut buffer = vec![0x11_u8, 0x22, 0x33];
+                buffer.reserve(MAX_PREAMBLE_LEN);
+                (
+                    buffer,
+                    PollCountingReader::new(&[0x44, 0x55]),
+                    MAX_PREAMBLE_LEN - 3 + 1,
+                )
+            }
+            Self::ZeroGrowth => (
+                vec![0x7e_u8; MAX_PREAMBLE_LEN],
+                PollCountingReader::new(&[0x01]),
+                0,
+            ),
+        }
+    }
 }
 
 #[rstest]
-#[case::unrepresentable_total(usize::MAX)]
-#[case::one_past_remaining_capacity(MAX_PREAMBLE_LEN - 3 + 1)]
+#[case::reject_at_cap(UntouchedScenario::AtCap)]
+#[case::reject_unrepresentable(UntouchedScenario::Unrepresentable)]
+#[case::reject_past_capacity(UntouchedScenario::PastCapacity)]
+#[case::zero_growth_at_cap(UntouchedScenario::ZeroGrowth)]
 #[tokio::test]
-async fn rejected_growth_leaves_the_buffer_and_reader_untouched(#[case] additional: usize) {
-    let original = [0x11_u8, 0x22, 0x33];
-    let mut buffer = original.to_vec();
-    buffer.reserve(MAX_PREAMBLE_LEN);
-    let capacity = buffer.capacity();
-    let pointer = buffer.as_ptr();
-    let mut reader = PollCountingReader::new(&[0x44, 0x55]);
+async fn read_more_leaves_rejected_or_zero_growth_input_untouched(
+    #[case] scenario: UntouchedScenario,
+) {
+    let (mut buffer, mut reader, additional) = scenario.prepare();
+    let baseline = BufferBaseline::capture(&buffer, buffer.capacity(), buffer.as_ptr());
 
-    let error = read_more(&mut reader, &mut buffer, additional)
-        .await
-        .expect_err("growth past the preamble cap must fail");
+    let outcome = read_more(&mut reader, &mut buffer, additional).await;
 
-    assert!(
-        matches!(
-            error,
-            bincode::error::DecodeError::Other(PREAMBLE_TOO_LONG_ERROR)
-        ),
-        "expected the typed preamble-too-long error, got {error:?}"
-    );
-    assert_eq!(buffer.len(), original.len(), "the length must not change");
-    assert_eq!(buffer, original, "the contents must not change");
-    assert_eq!(buffer.capacity(), capacity, "the capacity must not change");
-    assert_eq!(buffer.as_ptr(), pointer, "the allocation must not move");
-    assert_eq!(
-        reader.polls, 0,
-        "a rejected request must not poll the reader"
-    );
-    assert_eq!(reader.cursor.position(), 0, "no input may be consumed");
+    match scenario {
+        UntouchedScenario::AtCap
+        | UntouchedScenario::Unrepresentable
+        | UntouchedScenario::PastCapacity => {
+            assert_preamble_too_long(&outcome.expect_err("growth past the preamble cap must fail"));
+        }
+        UntouchedScenario::ZeroGrowth => {
+            outcome.expect("a zero-byte request at the cap must succeed");
+        }
+    }
+
+    baseline.assert_unchanged(&buffer, buffer.capacity(), buffer.as_ptr());
+    reader.assert_never_polled();
 }
 
 #[tokio::test]
@@ -226,33 +294,5 @@ async fn exact_capacity_growth_appends_after_the_existing_prefix() {
         reader.cursor.position(),
         additional as u64,
         "the reader must deliver exactly the requested bytes"
-    );
-}
-
-#[tokio::test]
-async fn zero_growth_at_the_cap_succeeds_without_polling() {
-    let mut buffer = vec![0x7e_u8; MAX_PREAMBLE_LEN];
-    let capacity = buffer.capacity();
-    let pointer = buffer.as_ptr();
-    let mut reader = PollCountingReader::new(&[0x01]);
-
-    read_more(&mut reader, &mut buffer, 0)
-        .await
-        .expect("a zero-byte request at the cap must succeed");
-
-    assert_eq!(
-        buffer.len(),
-        MAX_PREAMBLE_LEN,
-        "buffer.len() should equal MAX_PREAMBLE_LEN"
-    );
-    assert!(
-        buffer.iter().all(|&byte| byte == 0x7e),
-        "zero growth must not alter the buffer contents"
-    );
-    assert_eq!(buffer.capacity(), capacity, "the capacity must not change");
-    assert_eq!(buffer.as_ptr(), pointer, "the allocation must not move");
-    assert_eq!(
-        reader.polls, 0,
-        "a zero-byte request must not poll the reader"
     );
 }

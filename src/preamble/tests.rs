@@ -87,6 +87,27 @@ async fn preamble_read_buffer_accepts_exactly_the_ceiling() {
     );
 }
 
+/// Validate the buffer state after a partial preamble read.
+///
+/// The read asked for seven bytes and delivered the two-byte prefix, so the
+/// remaining five bytes must stay zero-filled for the shortfall report.
+fn validate_partial_read_buffer(buffer: &[u8]) -> TestResult {
+    if buffer.get(..2) != Some([0xaa_u8, 0xbb].as_slice()) {
+        return Err(format!("the two-byte prefix must be retained, got {buffer:?}").into());
+    }
+    if buffer.len() != 7 {
+        return Err(format!(
+            "the buffer must hold all 7 requested bytes, got {}",
+            buffer.len()
+        )
+        .into());
+    }
+    if buffer.get(2..) != Some([0_u8; 5].as_slice()) {
+        return Err(format!("the unread tail must stay zero-filled, got {buffer:?}").into());
+    }
+    Ok(())
+}
+
 #[rstest]
 #[case::eof_after_partial_read(None, io::ErrorKind::UnexpectedEof)]
 #[case::reader_error_after_partial_read(
@@ -128,19 +149,7 @@ async fn partial_preamble_read_reports_missing_bytes(
     if fault.is_some() && inner.to_string() != INJECTED_READ_ERROR {
         return Err(format!("the injected I/O error must be preserved, got {inner}").into());
     }
-    if buffer.get(..2) != Some([0xaa_u8, 0xbb].as_slice()) {
-        return Err(format!("the two-byte prefix must be retained, got {buffer:?}").into());
-    }
-    if buffer.len() != 7 {
-        return Err(format!(
-            "the buffer must hold all 7 requested bytes, got {}",
-            buffer.len()
-        )
-        .into());
-    }
-    if buffer.get(2..) != Some([0_u8; 5].as_slice()) {
-        return Err(format!("the unread tail must stay zero-filled, got {buffer:?}").into());
-    }
+    validate_partial_read_buffer(&buffer)?;
     Ok(())
 }
 
