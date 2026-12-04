@@ -66,8 +66,11 @@ where
     /// [`SessionRegistry::close`](crate::session::SessionRegistry::close),
     /// [`Response::close_after`](crate::response::Response::close_after), or
     /// `ServerShutdown::stop_with_drain`.
-    /// A caller awaiting such a close is released once the transport has been
-    /// dropped, which may be before teardown has finished.
+    /// A caller awaiting [`PushHandle::close`](crate::push::PushHandle::close)
+    /// or [`SessionRegistry::close`](crate::session::SessionRegistry::close)
+    /// is released once the transport has been dropped, which may be before
+    /// teardown has finished. `ServerShutdown::drained` is different: it waits
+    /// for every tracked connection task, and so for teardown.
     ///
     /// Teardown is skipped when setup was absent, failed, or never completed,
     /// and when the connection future is dropped or aborted before processing
