@@ -131,11 +131,13 @@ sequence is unchanged: error, no terminator, completion.
 
 A handler may raise a type the installed protocol does not declare. The value
 cannot be passed to the protocol, so the adapter emits a `tracing` warning
-carrying both type names, the connection identifier, and the error's `Debug`
-output, and skips `handle_error`. The rest of the sequence is unaffected: the
-stream still ends without a terminator, `on_command_end` still runs, and the
-connection still stops serving requests. That closing behaviour predates this
-decision and belongs to the prepared server connection; the
+carrying both type names and the connection identifier, and skips
+`handle_error`. The warning omits the value itself, because its `Debug` output
+may carry data that does not belong in a diagnostic. The rest of the sequence
+is unaffected: the stream still ends without a terminator, `on_command_end`
+still runs, and the connection still stops serving requests. That closing
+behaviour predates this decision and belongs to the prepared server connection;
+the
 [streaming responses design](../multi-packet-and-streaming-responses-design.md)
 describes how a directly driven actor differs.
 

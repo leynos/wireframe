@@ -192,8 +192,10 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// Called when a streamed reply yields a
     /// [`crate::WireframeError::Protocol`].
     ///
-    /// The failed stream ends without a terminator and the connection stops
-    /// serving requests, so this hook is the protocol's chance to record why.
+    /// The failed stream ends without a terminator, so this hook is the
+    /// protocol's chance to record why. A prepared server connection then
+    /// stops serving requests, whereas a directly driven
+    /// [`ConnectionActor`][crate::connection::ConnectionActor] keeps running.
     /// On a server connection the value is the one a
     /// `route_fallible_response` handler raised, provided the handler raised
     /// this protocol's `ProtocolError` type. A protocol whose `ProtocolError`

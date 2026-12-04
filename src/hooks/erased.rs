@@ -296,8 +296,10 @@ where
     ///
     /// A handler may raise an error of a type the installed protocol does not
     /// declare, because routes and the protocol are registered independently.
-    /// Such an error cannot be passed to the protocol, so it is logged and the
-    /// callback is skipped. A protocol that declares the erased type itself
+    /// Such an error cannot be passed to the protocol, so the mismatch is
+    /// logged and the callback is skipped. The log names both types but not
+    /// the value, whose `Debug` output may carry data that does not belong
+    /// in a diagnostic. A protocol that declares the erased type itself
     /// accepts every error and receives it untouched.
     fn handle_error(&self, error: Self::ProtocolError, ctx: &mut ConnectionContext) {
         if TypeId::of::<P::ProtocolError>() == TypeId::of::<ErasedProtocolError>() {
@@ -310,9 +312,10 @@ where
                 connection_id = ?ctx.connection_id(),
                 raised_type = unexpected.type_name(),
                 expected_type = std::any::type_name::<P::ProtocolError>(),
-                error = ?unexpected,
-                "handler raised a protocol error the installed protocol does not declare; \
-                 handle_error skipped"
+                concat!(
+                    "handler raised a protocol error the installed protocol does not ",
+                    "declare; handle_error skipped"
+                )
             ),
         }
     }
