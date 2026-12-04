@@ -99,7 +99,10 @@ async fn an_excessive_increment_fails_before_reading(
 
 proptest! {
     #[test]
-    fn buffer_growth_is_bounded_before_io(start in 0_usize..=MAX_PREAMBLE_LEN, additional in any::<usize>()) {
+    fn buffer_growth_is_bounded_before_io(
+        start in 0_usize..=MAX_PREAMBLE_LEN,
+        additional in prop_oneof![0_usize..=MAX_PREAMBLE_LEN, any::<usize>()],
+    ) {
         let mut buffer = vec![3; start];
         let mut reader = Cursor::new(vec![7; MAX_PREAMBLE_LEN]);
         let result = futures::executor::block_on(read_more::<_, Infallible>(
