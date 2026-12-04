@@ -193,45 +193,62 @@ fn aggregate_rejects_unrepresentable_totals_at_a_max_limit(#[case] config: Aggre
     );
 }
 
-#[test]
-fn aggregate_reports_connection_before_in_flight_when_both_exceeded() {
-    let budgets = AggregateBudgets {
-        connection: Some(nz!(10)),
-        in_flight: Some(nz!(10)),
-    };
-    let err = check_aggregate_budgets(MessageKey(1), 10, 1, &budgets)
-        .expect_err("both budgets are exceeded");
-    assert!(
-        matches!(
-            err,
-            MessageAssemblyError::ConnectionBudgetExceeded {
-                attempted: 11,
-                limit,
-                ..
-            } if limit.get() == 10
-        ),
-        "connection precedence is preserved, got {err:?}"
-    );
+/// Which aggregate budget is reported when both are configured.
+#[derive(Clone, Copy, Debug)]
+enum ReportedBudget {
+    /// The connection budget.
+    Connection,
+    /// The in-flight assembly budget.
+    InFlight,
 }
 
-#[test]
-fn aggregate_reports_in_flight_when_only_it_is_exceeded() {
+impl ReportedBudget {
+    /// The error this budget reports for `key` and `attempted`.
+    const fn error(
+        self,
+        key: MessageKey,
+        attempted: usize,
+        limit: NonZeroUsize,
+    ) -> MessageAssemblyError {
+        match self {
+            Self::Connection => MessageAssemblyError::ConnectionBudgetExceeded {
+                key,
+                attempted,
+                limit,
+            },
+            Self::InFlight => MessageAssemblyError::InFlightBudgetExceeded {
+                key,
+                attempted,
+                limit,
+            },
+        }
+    }
+}
+
+/// A limit wider than the charge used by the precedence cases.
+const WIDER_LIMIT: NonZeroUsize = match NonZeroUsize::new(20) {
+    Some(limit) => limit,
+    None => panic!("twenty is non-zero"),
+};
+
+#[rstest]
+#[case::connection_first(NonZeroUsize::MIN, NonZeroUsize::MIN, ReportedBudget::Connection)]
+#[case::in_flight_tighter(WIDER_LIMIT, NonZeroUsize::MIN, ReportedBudget::InFlight)]
+fn aggregate_reports_the_documented_precedence(
+    #[case] connection_limit: NonZeroUsize,
+    #[case] in_flight_limit: NonZeroUsize,
+    #[case] reported: ReportedBudget,
+) {
     let budgets = AggregateBudgets {
-        connection: Some(nz!(20)),
-        in_flight: Some(nz!(10)),
+        connection: Some(connection_limit),
+        in_flight: Some(in_flight_limit),
     };
     let err = check_aggregate_budgets(MessageKey(1), 10, 1, &budgets)
-        .expect_err("the in-flight budget is exceeded");
-    assert!(
-        matches!(
-            err,
-            MessageAssemblyError::InFlightBudgetExceeded {
-                attempted: 11,
-                limit,
-                ..
-            } if limit.get() == 10
-        ),
-        "the tighter in-flight limit is reported, got {err:?}"
+        .expect_err("the charge crosses an applicable limit");
+    assert_eq!(
+        err,
+        reported.error(MessageKey(1), 11, NonZeroUsize::MIN),
+        "the documented budget is reported first: {reported:?}"
     );
 }
 

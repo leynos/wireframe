@@ -109,40 +109,55 @@ fn seeded_unrepresentable_ledger_is_refused_without_budgets() {
     );
 }
 
-/// An unrepresentable total is refused, not saturated into a maximum
-/// connection budget.
-#[test]
-fn seeded_unrepresentable_ledger_is_refused_with_a_max_connection_budget() {
-    let mut state = MessageAssemblyState::with_budgets(
-        nz!(1024),
-        Duration::from_secs(30),
-        Some(NonZeroUsize::MAX),
-        None,
-    );
-    state.seed_buffered_payload_bytes(usize::MAX - 1);
-
-    let err = submit_first(&mut state, 1, b"", false)
-        .expect_err("an unrepresentable total is refused at the maximum limit");
-    assert_eq!(
-        err,
-        MessageAssemblyError::ConnectionBudgetExceeded {
-            key: MessageKey(1),
-            attempted: usize::MAX,
-            limit: NonZeroUsize::MAX,
-        },
-        "overflow must not saturate into equality with the limit"
-    );
-    assert_eq!(state.buffered_count(), 0, "no partial is inserted");
+/// Which aggregate dimension is configured at `usize::MAX`.
+#[derive(Clone, Copy, Debug)]
+enum MaxBudgetDimension {
+    /// The per-connection budget.
+    Connection,
+    /// The in-flight assembly budget.
+    InFlight,
 }
 
-/// An unrepresentable total is refused by the in-flight dimension too.
-#[test]
-fn seeded_unrepresentable_ledger_is_refused_with_a_max_in_flight_budget() {
+impl MaxBudgetDimension {
+    /// The `with_budgets` arguments that configure this dimension alone.
+    const fn budgets(self) -> (Option<NonZeroUsize>, Option<NonZeroUsize>) {
+        match self {
+            Self::Connection => (Some(NonZeroUsize::MAX), None),
+            Self::InFlight => (None, Some(NonZeroUsize::MAX)),
+        }
+    }
+
+    /// The overflow error this dimension must report for `key`.
+    const fn overflow_error(self, key: MessageKey) -> MessageAssemblyError {
+        match self {
+            Self::Connection => MessageAssemblyError::ConnectionBudgetExceeded {
+                key,
+                attempted: usize::MAX,
+                limit: NonZeroUsize::MAX,
+            },
+            Self::InFlight => MessageAssemblyError::InFlightBudgetExceeded {
+                key,
+                attempted: usize::MAX,
+                limit: NonZeroUsize::MAX,
+            },
+        }
+    }
+}
+
+/// An unrepresentable total is refused rather than saturated into a maximum
+/// limit, whichever dimension is configured.
+#[rstest]
+#[case::connection(MaxBudgetDimension::Connection)]
+#[case::in_flight(MaxBudgetDimension::InFlight)]
+fn seeded_unrepresentable_ledger_is_refused_with_a_max_budget(
+    #[case] dimension: MaxBudgetDimension,
+) {
+    let (connection, in_flight) = dimension.budgets();
     let mut state = MessageAssemblyState::with_budgets(
         nz!(1024),
         Duration::from_secs(30),
-        None,
-        Some(NonZeroUsize::MAX),
+        connection,
+        in_flight,
     );
     state.seed_buffered_payload_bytes(usize::MAX - 1);
 
@@ -150,12 +165,8 @@ fn seeded_unrepresentable_ledger_is_refused_with_a_max_in_flight_budget() {
         .expect_err("an unrepresentable total is refused at the maximum limit");
     assert_eq!(
         err,
-        MessageAssemblyError::InFlightBudgetExceeded {
-            key: MessageKey(1),
-            attempted: usize::MAX,
-            limit: NonZeroUsize::MAX,
-        },
-        "the in-flight dimension reports the overflow"
+        dimension.overflow_error(MessageKey(1)),
+        "overflow must not saturate into equality with the limit: {dimension:?}"
     );
     assert_eq!(state.buffered_count(), 0, "no partial is inserted");
 }

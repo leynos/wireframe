@@ -79,8 +79,7 @@ pub(crate) const fn expected_admission(
 /// Generate an admission trial at one of the four boundary relationships.
 pub(crate) fn boundary_case() -> impl Strategy<Value = BudgetCase> {
     prop_oneof![
-        equality_case(),
-        one_beyond_case(),
+        equality_or_beyond_case(),
         unrepresentable_case(),
         headroom_case(),
     ]
@@ -91,40 +90,36 @@ fn non_zero(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).expect("generated limits are non-zero")
 }
 
-/// Generate `accumulated + additional == limit`, including a limit of
-/// `usize::MAX`.
-fn equality_case() -> impl Strategy<Value = BudgetCase> {
-    (0usize..=64, 0usize..=64, any::<bool>()).prop_map(|(headroom, additional, at_max)| {
-        let total = if at_max {
-            usize::MAX
-        } else {
-            headroom + additional + 1
-        };
-        BudgetCase {
-            accumulated: total - additional,
-            additional,
-            limit: non_zero(total),
-            boundary: Boundary::Equality,
-        }
-    })
+/// Build a case whose sum sits `distance` bytes past its limit.
+///
+/// The caller guarantees that both subtractions are representable.
+fn case_at_sum(sum: usize, additional: usize, distance: usize, boundary: Boundary) -> BudgetCase {
+    BudgetCase {
+        accumulated: sum - additional,
+        additional,
+        limit: non_zero(sum - distance),
+        boundary,
+    }
 }
 
-/// Generate `accumulated + additional == limit + 1`, including when `limit` is
-/// `usize::MAX - 1`.
-fn one_beyond_case() -> impl Strategy<Value = BudgetCase> {
-    (0usize..=64, 0usize..=64, any::<bool>()).prop_map(|(additional, headroom, at_max)| {
-        let limit = if at_max {
-            usize::MAX - 1
-        } else {
-            additional + headroom + 1
-        };
-        BudgetCase {
-            accumulated: limit + 1 - additional,
-            additional,
-            limit: non_zero(limit),
-            boundary: Boundary::OneBeyond,
-        }
-    })
+/// Generate a sum exactly at the limit or one byte past it, including at the
+/// top of `usize`.
+fn equality_or_beyond_case() -> impl Strategy<Value = BudgetCase> {
+    (0usize..=64, 0usize..=1, 0usize..=64, any::<bool>()).prop_map(
+        |(additional, distance, headroom, at_max)| {
+            let sum = if at_max {
+                usize::MAX
+            } else {
+                additional + distance + headroom + 1
+            };
+            let boundary = if distance == 0 {
+                Boundary::Equality
+            } else {
+                Boundary::OneBeyond
+            };
+            case_at_sum(sum, additional, distance, boundary)
+        },
+    )
 }
 
 /// Generate a sum that `usize` cannot represent.
