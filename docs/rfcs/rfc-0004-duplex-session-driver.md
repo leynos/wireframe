@@ -89,6 +89,32 @@ leases, partial writes, and cancellation. Each scenario progresses under its
 stated assumptions or produces an explicit bounded failure. Exercise EOF, close
 races, retained work, and exactly-once terminal settlement.
 
+Consumer fixtures also establish these observable outcomes:
+
+- PostgreSQL replies order result rows, `CommandComplete`, and
+  `ReadyForQuery`; an ACP completion orders its response and follow-up
+  notifications deterministically, independent of when the handler future
+  yields. Follow-up frames retain their own identifier or its absence instead
+  of receiving the request correlation value. The trace documents the chosen
+  order without prescribing a core ordering mechanism (issue #1022).[^1]
+- A WebSocket close frame is accepted for graceful close from a task other than
+  the connection's own, including server stop routed through the session. A
+  fixture confirms the final accepted frame has local write evidence before
+  close; this does not assert peer receipt. An OpenRA-style slow-peer kick
+  covers the final message boundary. The session does not bypass unread bytes
+  or a partially written frame (issue #1017).[^2]
+- A MySQL `wait_timeout` fixture arms an inactivity deadline after the adapter
+  completes a logical request. Subsequent raw byte arrival alone does not
+  re-arm it; the session selects on expiry and the adapter can choose its
+  protocol outcome. A PostgreSQL idle-session fixture provides a second
+  consumer. No particular timeout value is required (issue #1021).[^3] RFC 0007
+  owns deadline classes and start points.
+
+mxd, which pins wireframe v0.3.0, illustrates the native-frame workaround in its
+codec.[^4] The Hotline protocol documentation records a login reply with
+follow-up notifications; it motivates the ordering fixture without making
+Hotline policy part of the driver.[^5]
+
 ## Event ordering and invalid actions
 
 The session is the sole owner of transport writes and adapter state. Events are
@@ -166,3 +192,21 @@ This proposal refines the ownership concerns in ADR 011 and ADR 012. The
 current actor's sink-driven response integration is not full duplex:
 independent inbound dispatch and writer progress remain implementation work.
 Extend that connection-local runtime rather than introduce a parallel actor.
+
+Open question: how should session-level graceful close requested by any task,
+including server stop routed through the session, reconcile with ADR 0014?[^6]
+Its current shutdown contract permits queued pushes to be discarded and pending
+writes to be abandoned. Define the close fixture's final accepted frame as
+locally written evidence, not peer receipt; preserve the existing limits on
+unread bytes and partially written frames. Resolve the question through an ADR
+decision before implementation.
+
+[^1]: [Issue #1022](https://github.com/leynos/wireframe/issues/1022).
+[^2]: [Issue #1017](https://github.com/leynos/wireframe/issues/1017).
+[^3]: [Issue #1021](https://github.com/leynos/wireframe/issues/1021).
+[^4]: mxd
+      [`src/wireframe/codec/frame.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/codec/frame.rs)
+      at `ff8df8d`.
+[^5]: Hotline protocol documentation at `44ee0e5`,
+      [transaction IDs, reassembly, and correlation](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#transaction-ids-reassembly-and-correlation).
+[^6]: [ADR 0014](../adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md).
