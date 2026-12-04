@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 use futures::{SinkExt, StreamExt};
 use proptest::{collection::vec, prelude::*};
 use rstest::rstest;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, time::timeout};
 use tokio_util::codec::{Decoder, Encoder, Framed};
 
 use super::streaming_infra::{CorrelationId, MessageId, Payload, TestStreamEnvelope};
@@ -23,6 +23,9 @@ use crate::{
 
 /// Result type for tests that propagate setup failures.
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Outer bound for one loopback exchange; far longer than a healthy one takes.
+const EXCHANGE_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Largest payload the property generates; small enough for a two-byte prefix.
 const MAX_GENERATED_PAYLOAD: usize = 512;
@@ -215,8 +218,11 @@ async fn streaming_responses_arrive_through_a_replacement_codec() {
     let mut frames = data.clone();
     frames.push(TestStreamEnvelope::terminator(correlation_id));
 
-    let received = collect_mysql_stream(frames, correlation_id)
+    // A framing disagreement leaves both ends waiting on each other, so the
+    // exchange is bounded to report that as a failure instead of hanging.
+    let received = timeout(EXCHANGE_BOUND, collect_mysql_stream(frames, correlation_id))
         .await
+        .expect("the MySQL-framed streaming exchange should not stall")
         .expect("the stream should complete without a transport or decode error");
 
     assert_eq!(

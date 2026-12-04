@@ -53,8 +53,13 @@ where
 
     /// Gracefully close the connection, invoking teardown hooks.
     ///
-    /// This method flushes any pending frames and sends EOF to the peer before
-    /// invoking the teardown hook. If a teardown hook was registered via
+    /// This method attempts to flush any pending frames and send EOF to the
+    /// peer. Both steps are best effort: a transport failure is discarded,
+    /// because the connection is being abandoned either way, so a completed
+    /// `close` does not prove that the peer received the frames or the EOF.
+    ///
+    /// The teardown hook runs after that attempt, whether or not it
+    /// succeeded. If a teardown hook was registered via
     /// [`on_connection_teardown`](super::WireframeClientBuilder::on_connection_teardown),
     /// it is invoked with the connection state produced by the setup hook.
     ///
