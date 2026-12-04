@@ -4,6 +4,7 @@ use std::{num::NonZeroUsize, time::Duration};
 
 use crate::fragment::{
     DefaultFragmentAdapter,
+    FragmentAdapter,
     FragmentHeader,
     FragmentIndex,
     FragmentParts,
@@ -75,6 +76,14 @@ fn assert_fragment_metadata(fragments: &[TestPacket], packet: &TestPacket) {
             "fragment.correlation_id should equal packet.correlation_id"
         );
     }
+}
+
+/// Dispatch `purge_expired` through the trait rather than the inherent method.
+///
+/// The concrete type also exposes an inherent `purge_expired`, so only a
+/// generic bound on `FragmentAdapter` exercises the trait implementation.
+fn purge_expired_through_trait<A: FragmentAdapter>(adapter: &mut A) -> Vec<MessageId> {
+    adapter.purge_expired()
 }
 
 /// Feed the first fragment twice, requiring that neither completes a message.
@@ -171,5 +180,36 @@ fn default_fragment_adapter_exposes_purge_api() {
         adapter.purge_expired(),
         vec![MessageId::new(81)],
         "adapter.purge_expired() should equal vec![MessageId::new(81)]"
+    );
+}
+
+#[test]
+fn fragment_adapter_trait_dispatches_purge_expired() {
+    let mut config = adapter_config();
+    config.reassembly_timeout = Duration::ZERO;
+    let mut adapter = DefaultFragmentAdapter::new(config);
+    let header = FragmentHeader::new(MessageId::new(96), FragmentIndex::zero(), false);
+    let encoded_payload = encode_fragment_payload(header, &[3_u8, 4]).expect("encode fragment");
+    let packet = TestPacket {
+        id: 43,
+        correlation_id: Some(8),
+        payload: encoded_payload,
+    };
+
+    assert!(
+        adapter
+            .reassemble(packet)
+            .expect("adapter should accept the first fragment")
+            .is_none(),
+        "a non-final fragment must not complete a message"
+    );
+    assert_eq!(
+        purge_expired_through_trait(&mut adapter),
+        vec![MessageId::new(96)],
+        "a trait-dispatched purge must evict the stale partial message"
+    );
+    assert!(
+        purge_expired_through_trait(&mut adapter).is_empty(),
+        "a second trait-dispatched purge must find nothing to evict"
     );
 }
