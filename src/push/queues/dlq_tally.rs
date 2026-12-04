@@ -128,6 +128,8 @@ impl DropTally {
 mod tests {
     //! Boundary coverage for the finite-range tally.
 
+    use proptest::prelude::*;
+
     use super::DropTally;
 
     /// A tally holding `pending` drops without recording them one by one.
@@ -196,5 +198,47 @@ mod tests {
 
         assert_eq!(tally.record_refusal(), 1);
         assert_eq!(tally.pending(), 1);
+    }
+
+    /// Apply one refusal to the tally and to the unbounded model.
+    fn apply_refusal(tally: &DropTally, pending: &mut u128) {
+        *pending += 1;
+        assert_eq!(
+            tally.record_refusal() as u128,
+            (*pending).min(usize::MAX as u128)
+        );
+    }
+
+    /// Apply one take to the tally and to the unbounded model.
+    fn apply_take(tally: &DropTally, pending: &mut u128) {
+        let taken = tally.take();
+        assert_eq!(taken.count() as u128, (*pending).min(usize::MAX as u128));
+        assert_eq!(taken.is_lower_bound(), *pending >= usize::MAX as u128);
+        *pending = 0;
+    }
+
+    proptest! {
+        /// Any sequence of refusals and takes tracks an unbounded model,
+        /// saturating exactly at the representable limit.
+        #[test]
+        fn operations_follow_the_saturating_model(
+            seed in prop_oneof![0usize..=64usize, (usize::MAX - 64)..=usize::MAX],
+            operations in prop::collection::vec(any::<bool>(), 0..=32),
+        ) {
+            let tally = DropTally::default();
+            tally.seed_pending(seed);
+            let mut pending = seed as u128;
+            for is_refusal in operations {
+                if is_refusal {
+                    apply_refusal(&tally, &mut pending);
+                } else {
+                    apply_take(&tally, &mut pending);
+                }
+                prop_assert_eq!(
+                    tally.pending() as u128,
+                    pending.min(usize::MAX as u128)
+                );
+            }
+        }
     }
 }
