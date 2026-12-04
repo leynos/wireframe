@@ -14,7 +14,7 @@
 //! the queue template, the connection's child shutdown token, the
 //! [`SessionRegistry`](crate::session::SessionRegistry), and the peer address.
 
-use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -26,6 +26,7 @@ use super::{
         envelope::{Envelope, Packet},
         frame_handling::{self, FrameOutcome},
         memory_budgets::MemoryBudgets,
+        message_assembly_config::MessageAssemblyConfig,
     },
     MAX_DESER_FAILURES,
     actor::{
@@ -78,8 +79,8 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ()>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(crate) message_assembly: MessageAssemblyConfig,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.
@@ -160,9 +161,15 @@ where
     let (mut sink, mut reader, connection_codec) =
         prepare_connection_framing(stream, connection.codec).split();
     let requested_frame_length = connection_codec.max_frame_length();
+    // The assembly cap only reaches the budgets when an assembler will use
+    // it; without one the configuration has no effect on the connection.
+    let assembly_size_cap = connection
+        .message_assembler
+        .and_then(|_| connection.message_assembly.max_message_size());
     let effective_budgets = frame_handling::resolve_effective_budgets(
         connection.memory_budgets,
         requested_frame_length,
+        assembly_size_cap,
     );
     // A child token so the guard below cancels only this connection, while a
     // server shutdown still reaches it through the parent.
@@ -189,7 +196,7 @@ where
         message_assembler: connection.message_assembler,
         requested_frame_length,
         effective_budgets,
-        max_concurrent_assemblies: connection.max_concurrent_assemblies,
+        message_assembly: connection.message_assembly,
     });
     // Installing the value setup observed — rather than rebuilding an equal
     // one — means state setup leaves in the context carries into every later

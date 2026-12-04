@@ -24,6 +24,7 @@ mod frame_handling;
 mod inbound_handler;
 mod lifecycle;
 mod memory_budgets;
+mod message_assembly_config;
 mod middleware_types;
 mod outbound_encoding;
 mod outbound_response;
@@ -40,6 +41,11 @@ pub use error::{PrepareError, Result, SendError};
 pub use inbound_handler::benchmark_decode_envelope;
 pub use lifecycle::{ConnectionSetup, ConnectionTeardown};
 pub use memory_budgets::{BudgetBytes, MemoryBudgets};
+pub use message_assembly_config::{
+    MAX_MESSAGE_ASSEMBLY_EXPIRY,
+    MIN_MESSAGE_ASSEMBLY_EXPIRY,
+    MessageAssemblyConfig,
+};
 pub(crate) use middleware_types::Route;
 pub use middleware_types::{Handler, Middleware, ResponseHandler, StreamingHandler};
 #[cfg(feature = "test-support")]

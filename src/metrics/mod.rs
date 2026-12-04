@@ -21,6 +21,7 @@ use std::time::Duration;
 use metrics::{counter, gauge, histogram};
 
 mod app_response_sends;
+pub(crate) mod assembly_expiries;
 
 mod client_pool;
 #[cfg(all(feature = "pool", not(loom)))]
@@ -53,6 +54,7 @@ mod streaming_bodies;
 
 pub use app_response_sends::APP_RESPONSE_SENDS;
 pub(crate) use app_response_sends::{AppResponseSendOutcome, inc_app_response_send};
+pub use assembly_expiries::MESSAGE_ASSEMBLIES_EXPIRED;
 pub use client_pool::{
     POOL_ACQUISITIONS,
     POOL_CONNECTION_DISCARDS,
