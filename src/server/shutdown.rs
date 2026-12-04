@@ -112,8 +112,12 @@ impl ServerShutdown {
     /// then stops exactly as [`stop`](Self::stop) would. A connection still
     /// waiting in its setup callback at the deadline is dropped without
     /// teardown. A teardown callback is never cut short, so
-    /// [`drained`](Self::drained) waits for one that is slow. Calling
-    /// [`stop`](Self::stop) during the drain ends it early.
+    /// [`drained`](Self::drained) waits for one that is slow.
+    ///
+    /// Calling [`stop`](Self::stop) during the drain applies its rules at
+    /// once: a write that would block is abandoned without waiting for the
+    /// deadline. It does not preempt a handler, which keeps its connection
+    /// until the drain deadline.
     ///
     /// This method is non-blocking and idempotent: the first deadline wins.
     /// Await [`drained`](Self::drained) to learn when the server has finished.

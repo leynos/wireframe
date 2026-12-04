@@ -1990,9 +1990,11 @@ that never returns, is abandoned when it passes, and the server then stops as
 `stop()` would. A connection still waiting in `on_connection_setup` at the
 deadline is dropped without teardown, because setup produced no state. A
 teardown callback is never cut short, so `drained()` waits for one that is
-slow: bound teardown work yourself. Calling `stop()` during the drain ends it
-early. The first deadline wins, and `run` and `run_with_shutdown` have no
-drain: use `spawn`.
+slow: bound teardown work yourself. Calling `stop()` during the drain applies
+its rules at once, so a write that would block is abandoned without waiting for
+the deadline; a handler that never returns still keeps its connection until the
+drain deadline. The first deadline wins, and `run` and `run_with_shutdown` have
+no drain: use `spawn`.
 
 The listener is released as soon as the last accept loop exits, independently
 of in-flight connection tasks. A slow handler can delay `drained()` while the

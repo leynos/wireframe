@@ -453,10 +453,15 @@ This addendum supersedes two statements for a drain only:
 
 The trade-off is the one the earlier addenda protect. A peer that stops
 reading, or a handler that never returns, must not pin the drain, so the
-deadline is a hard bound: when it passes, each connection drops its remaining
-work and the server stops as `stop()` would. `drained()` is unchanged and still
-proves every tracked task has returned. A foreground `run_with_shutdown` has no
-drain control; its stop behaves as before.
+deadline is a hard bound on connection work: when it passes, each connection
+drops its remaining work and the worker stop token is cancelled as `stop()`
+would cancel it. The deadline does not bound a teardown callback, which is
+never cut short, so `drained()` can still be pending after the deadline while
+one runs. `drained()` is otherwise unchanged and still proves every tracked
+task has returned. A `stop()` during a drain applies `stop()`'s own rules at
+once — a write that would block is abandoned — but it does not preempt a
+handler, which keeps its connection until the drain deadline. A foreground
+`run_with_shutdown` has no drain control; its stop behaves as before.
 
 The rest of this ADR is unchanged.
 
