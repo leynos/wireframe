@@ -226,3 +226,28 @@ fn exercise_churn(reassembler: &mut Reassembler, base: Instant) {
         drop(purge(reassembler, now + TIMEOUT));
     }
 }
+
+/// Release builds must still index partials and evict them on expiry.
+///
+/// The index mutations deliberately live outside `debug_assert!`, whose
+/// argument is compiled out when `debug_assertions` is off. This test only
+/// runs in a release-profile test build and fails if a mutation regresses
+/// into a debug-only assertion.
+#[cfg(not(debug_assertions))]
+#[test]
+fn expiry_survives_disabled_debug_assertions() {
+    let base = Instant::now();
+    let mut reassembler = reassembler_with_caps(16, None, None);
+    push_ok(&mut reassembler, first(12), &[1], base);
+
+    assert_eq!(
+        purge(&mut reassembler, base + TIMEOUT),
+        BTreeSet::from([12]),
+        "release builds must evict an expired partial",
+    );
+    assert_eq!(
+        reassembler.buffered_bytes(),
+        0,
+        "release builds must release the evicted bytes",
+    );
+}

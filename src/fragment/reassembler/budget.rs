@@ -37,10 +37,10 @@ pub(super) fn insert_indexed_partial(
     let message_id = *vacant.key();
     let record = (partial.started_at(), message_id.get());
     vacant.insert(partial);
-    debug_assert!(
-        bookkeeping.expiry_index.insert(record),
-        "expiry record inserted twice for one partial"
-    );
+    // The index must be maintained in release builds too, so the mutation
+    // stays outside the debug-only assertion.
+    let inserted = bookkeeping.expiry_index.insert(record);
+    debug_assert!(inserted, "expiry record inserted twice for one partial");
 }
 
 /// Remove a buffered partial, release its bytes, and drop its deadline record.
@@ -53,12 +53,10 @@ pub(super) fn remove_indexed_partial(
 ) -> PartialMessage {
     let message_id = *occupied.key();
     let partial = bookkeeping.budget.remove_partial(occupied);
-    debug_assert!(
-        bookkeeping
-            .expiry_index
-            .remove(&(partial.started_at(), message_id.get())),
-        "buffered partial had no expiry record"
-    );
+    let removed = bookkeeping
+        .expiry_index
+        .remove(&(partial.started_at(), message_id.get()));
+    debug_assert!(removed, "buffered partial had no expiry record");
     partial
 }
 
