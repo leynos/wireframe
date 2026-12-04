@@ -23,6 +23,16 @@ the request and response lifecycle.
   (`src/frame/mod.rs`).
 - [x] 1.1.2. Implement preamble validation for versioning and compatibility
   (`src/preamble/mod.rs`, `tests/preamble.rs`).
+- [x] 1.1.3. Add an opt-in typed server preamble decoder and rejection handler
+  while preserving existing bincode preamble types and callbacks. Requires
+  1.1.2. See [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md).
+  - Keep bounded reads, deadlines, leftover replay, and cancellation under
+    framework control; this interim API is not the generic setup abstraction.
+  - Success: three consumer rejections select two different replies and no
+    reply without string matching. Timeout, transport I/O, size-limit, and
+    malformed-encoding failures are distinguishable without inspecting an
+    embedded I/O error. Legacy preambles compile unchanged; integration and
+    behavioural tests cover typed replies, timeout, and leftover replay.
 
 ### 1.2. Core server implementation
 
@@ -1102,7 +1112,10 @@ ordered multi-message replies for established database protocols.
   [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md).
   - Requires 21.2.2.
   - Success: server-first and client-first toy handshakes preserve coalesced
-    application bytes and have bounded deadlines.
+    application bytes and have bounded deadlines. `Reject` carries a
+    consumer-typed reason that can select a reason-dependent reply or no reply;
+    framework failures remain separately classifiable without string matching
+    or embedded I/O error inspection.
   - Success: raw-stream hand-off preserves exact unread bytes, connection
     accounting, server-stop cancellation, and one teardown. Policy rejection
     writes bounded bytes, including zero, then closes with metrics separating

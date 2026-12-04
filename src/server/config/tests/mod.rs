@@ -10,7 +10,9 @@ mod tests_basic;
 mod tests_binding;
 mod tests_integration;
 mod tests_preamble;
+mod tests_typed_preamble;
 
+/// Selects which legacy preamble callback a parameterized test exercises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreambleHandlerKind {
     Success,

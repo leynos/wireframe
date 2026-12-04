@@ -154,6 +154,9 @@ async fn read_handshake<T>(
 where
     T: Preamble,
 {
+    if hooks.strategy.is_some() {
+        return typed::read_handshake(stream, hooks, shutdown, peer_addr).await;
+    }
     let read = read_preamble_with_timeout::<T>(stream, hooks.timeout);
     match unless_stopping(shutdown, read).await? {
         Ok(result) => Some(result),
@@ -293,6 +296,9 @@ async fn run_preamble_failure(
     }
 }
 
+#[path = "connection_spawner_typed.rs"]
+mod typed;
+
 #[cfg(all(test, feature = "metrics"))]
 #[path = "connection_spawner_metrics_tests.rs"]
 mod metrics_tests;
@@ -304,3 +310,7 @@ mod active_tests;
 #[cfg(test)]
 #[path = "connection_spawner_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "metrics"))]
+#[path = "connection_spawner_typed_metrics_tests.rs"]
+mod typed_metrics_tests;

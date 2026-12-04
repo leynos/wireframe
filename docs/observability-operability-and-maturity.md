@@ -148,10 +148,12 @@ The optional `metrics` feature also records bounded decode rejections in
 `limit_exceeded`, `trailing_bytes`, or `decode_error`. These fixed values make
 rejection rates observable without creating metric series from peer input.
 
-Rejections that occur after a successful decode are counted separately in
-`wireframe_preamble_rejections_total`. Its `reason` label is currently
-`success_handler_error`, recorded when a preamble success callback returns an
-error and the connection fails closed before application dispatch.
+Consumer-policy preamble rejections are counted separately in
+`wireframe_preamble_rejections_total`. Its fixed `reason` label is
+`decoder_rejection` when a typed decoder declines a peer, or
+`success_handler_error` when a preamble success callback returns an error.
+These decisions fail closed before application dispatch and do not increment
+the decode-rejection counter.
 
 **Measurable Objective:** A `wireframe` application, when configured with a
 suitable `tracing-subscriber`, must emit all the metrics listed above, allowing

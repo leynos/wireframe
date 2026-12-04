@@ -1,7 +1,12 @@
 //! Preamble configuration for [`WireframeServer`].
+//!
+//! This module registers legacy bincode callbacks or an opt-in typed decoder
+//! paired with its rejection handler. The connection spawner uses the typed
+//! pair in preference to legacy failure handling; selecting `with_preamble`
+//! clears the configured pair and legacy callbacks.
 
 use core::marker::PhantomData;
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use bincode::error::DecodeError;
 use futures::future::BoxFuture;
@@ -10,9 +15,9 @@ use super::WireframeServer;
 use crate::{
     app::Packet,
     codec::FrameCodec,
-    preamble::Preamble,
+    preamble::{Preamble, PreambleDecoder, PreambleRejection},
     serializer::Serializer,
-    server::{AppFactory, PreambleSuccessHandler, ServerState},
+    server::{AppFactory, PreambleSuccessHandler, ServerState, preamble_strategy::paired_strategy},
 };
 
 /// Default deadline for reading a connection preamble.
@@ -47,7 +52,7 @@ where
     /// [`crate::preamble::Preamble`] for incoming connections.
     ///
     /// Calling this method drops any previously configured preamble handlers
-    /// (both success and failure).
+    /// (both success and failure), including a paired typed decoder.
     ///
     /// # Examples
     ///
@@ -71,6 +76,7 @@ where
             workers: self.workers,
             on_preamble_success: None,
             on_preamble_failure: None,
+            preamble_strategy: None,
             ready_tx: self.ready_tx,
             backoff_config: self.backoff_config,
             preamble_timeout: self.preamble_timeout,
@@ -78,6 +84,63 @@ where
             _app: self._app,
             _preamble: PhantomData,
         }
+    }
+
+    /// Pair an opt-in preamble decoder with its typed rejection handler.
+    ///
+    /// The decoder receives raw bytes, starting with an empty buffer; the
+    /// framework owns bounded reads and leftover replay. The existing success
+    /// handler still runs after decoding. On rejection only this paired handler
+    /// runs, taking precedence over the legacy failure callback regardless of
+    /// registration order. Repeated calls replace the whole pair.
+    ///
+    /// Registration works before or after binding. Calling
+    /// [`with_preamble`](Self::with_preamble) clears this pair and both legacy
+    /// handlers. The preamble deadline covers reads only and is delivered as
+    /// [`PreambleRejection::TimedOut`]. Shutdown can cancel either the read or
+    /// the callback, abandoning a best-effort reply.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::{
+    ///     app::WireframeApp,
+    ///     preamble::{PreambleRejection, decode_bincode_prefix},
+    ///     server::WireframeServer,
+    /// };
+    ///
+    /// let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+    ///     .with_preamble::<u8>()
+    ///     .with_preamble_decoder(
+    ///         |bytes: &[u8]| {
+    ///             decode_bincode_prefix::<u8, u8>(bytes).try_map(|version| {
+    ///                 if version == 1 {
+    ///                     Ok(version)
+    ///                 } else {
+    ///                     Err(version)
+    ///                 }
+    ///             })
+    ///         },
+    ///         |rejection: &PreambleRejection<u8>, _stream| {
+    ///             let _reason = rejection.reason();
+    ///             Box::pin(async { Ok(()) })
+    ///         },
+    ///     );
+    /// ```
+    #[must_use]
+    pub fn with_preamble_decoder<D, H>(mut self, decoder: D, handler: H) -> Self
+    where
+        D: PreambleDecoder<T>,
+        H: for<'a> Fn(
+                &'a PreambleRejection<D::Rejection>,
+                &'a mut tokio::net::TcpStream,
+            ) -> BoxFuture<'a, io::Result<()>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.preamble_strategy = Some(paired_strategy(decoder, Arc::new(handler)));
+        self
     }
 
     /// Configure a timeout for reading the connection preamble.
@@ -94,9 +157,11 @@ where
     /// call the opt-out to remove the bound.
     ///
     /// The deadline covers the whole read, including the wait for the first
-    /// byte, when the preamble is non-empty. A preamble that encodes to no
-    /// bytes, such as `()`, is decoded from an empty buffer without reading
-    /// anything, so this deadline is never reached for it. Any non-empty
+    /// byte, when the preamble is non-empty. With the default bincode decoder,
+    /// a preamble that encodes to no bytes, such as `()`, is decoded from an
+    /// empty buffer without reading anything, so the deadline is never reached
+    /// for it. A typed decoder follows its own decode steps and may request
+    /// bytes even for `()`. Any non-empty
     /// preamble is read before the server writes anything, so a client that
     /// waits for a server greeting blocks until an outer layer sends that
     /// greeting; the server does not speak first.
@@ -187,6 +252,11 @@ where
     /// [`tokio::net::TcpStream`] so it may emit a response before the
     /// connection is closed. This callback is awaited; if it returns an
     /// error, the error is logged and the connection is closed.
+    ///
+    /// While a typed decoder pair is installed by
+    /// [`with_preamble_decoder`](Self::with_preamble_decoder), this legacy
+    /// callback remains dormant regardless of registration order. Calling
+    /// [`with_preamble`](Self::with_preamble) clears both callbacks and the pair.
     ///
     /// # Examples
     ///

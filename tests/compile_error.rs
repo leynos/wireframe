@@ -25,6 +25,12 @@ fn compile_tests() {
     t.pass("tests/ui/app_recovery_hook.rs");
     t.pass("tests/ui/app_response_sends_const_api.rs");
     t.pass("tests/ui/server_const_api.rs");
+    t.pass("tests/ui/server_preamble_legacy_callbacks.rs");
+    t.pass("tests/ui/server_preamble_typed_registration.rs");
+    t.pass("tests/ui/preamble_rejection_wildcard_match.rs");
+    t.compile_fail("tests/ui/preamble_rejection_exhaustive_match.rs");
+    t.pass("tests/ui/preamble_decode_step_wildcard_match.rs");
+    t.compile_fail("tests/ui/preamble_decode_step_exhaustive_match.rs");
     t.compile_fail("tests/ui/server_rejects_non_send_factory.rs");
     t.compile_fail("tests/ui/wireframe_result_default_rejects_unit_protocol.rs");
     t.compile_fail("tests/ui/prepared_app_rejects_route.rs");

@@ -89,17 +89,8 @@ fn with_current_thread_recorder(
     })
 }
 
-/// Preamble hooks that accept any handshake without extra callbacks.
-///
-/// The struct literal avoids `PreambleHooks::default()`, whose derived bound
-/// would require every test preamble type to implement [`Default`].
-fn no_preamble_hooks() -> PreambleHooks<TestPreamble> {
-    PreambleHooks {
-        on_success: None,
-        on_failure: None,
-        timeout: None,
-    }
-}
+/// Preamble hooks do not require the decoded preamble type to be `Default`.
+fn no_preamble_hooks() -> PreambleHooks<TestPreamble> { PreambleHooks::default() }
 
 /// Spawn a default application's connection task and return the peer end.
 async fn spawn_default_connection(tracker: &TaskTracker) -> std::io::Result<TcpStream> {
