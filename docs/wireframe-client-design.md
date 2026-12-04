@@ -499,6 +499,12 @@ cargo run --example client_echo_login --features examples
   - each checked-out connection remains guarded until its operation completes;
     dropping an in-flight operation marks the socket broken before it can
     return to the pool;
+  - cancelling a checked-out operation clears the lease's pending-response
+    count and releases the lease-owned protocol permit, so the same retained
+    lease and other leases on the slot can make progress; the replacement
+    socket reruns the preamble and setup hooks;
+  - cancelling a checkout that was blocked while a split-phase reply is still
+    pending keeps the reservation, because the lease still owns that reply;
   - completed operations disarm that guard, then the existing recyclable-error
     policy decides whether a failed socket must be discarded;
   - a lease tracks successful split-phase sends until matching receives

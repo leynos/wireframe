@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Release the slot's protocol permit when a checked-out pooled operation is
+  cancelled. The retained lease and every other lease on the same slot can make
+  progress again, and the replacement socket reruns the preamble. A cancelled
+  blocked checkout keeps its reservation while a split-phase reply is still
+  pending. ([#827](https://github.com/leynos/wireframe/issues/827))
+
 - **Breaking:** Allow a non-unit `ProtocolError` with
   `WireframeApp::with_protocol`. The builder no longer requires
   `ProtocolError = ()`: a handler registered with the new

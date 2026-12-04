@@ -2801,7 +2801,12 @@ Some behaviour worth knowing:
   session to one socket, and does not demultiplex responses.
 - **Interrupted work discards the socket**, so a late response cannot reach the
   next caller. This covers a cancelled operation and a lease dropped before its
-  reply was read. The next operation reconnects.
+  reply was read. Cancelling a checked-out operation also releases the slot's
+  protocol gate, so the same retained lease and other leases on that slot make
+  progress; the replacement socket reruns the preamble and setup hooks. The
+  next operation reconnects. Cancelling a checkout blocked while a split-phase
+  reply is still pending keeps the reservation, so the lease can still read its
+  reply.
 - **Preambles and setup hooks run per socket.** Reuse keeps preamble state, and
   replacing a socket runs them again.
 - **Slots rotate.** Each acquisition starts one slot further round and skips

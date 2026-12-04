@@ -845,18 +845,30 @@ response discards the next checkout instead. The scheduler never treats the
 release of admission capacity as proof that a socket is clean.
 
 The retained-lease coverage added under #649 found a separate **liveness** gap
-that does not contradict the socket invariant. Cancelling a whole-request
-`call` (or a `send`), or cancelling a call blocked in `slot.checkout`, leaves
-the slot's protocol-gate permit stored in the lease's own
-`pending_response_permit` mutex, because `finish_protocol_permit` runs only on
-completion. The next operation on that lease sees no pending response, asks the
-slot for the protocol gate again, and waits on capacity the lease already
-holds; other leases on the same slot block behind it until the lease is
-dropped. The four existing cancellation tests pass, and the two new cases that
-reproduce the self-wait were withheld from this change rather than committed as
-failing tests. The reproduction, `lease.rs`/`slot.rs` analysis, and two
-suggested fix shapes are recorded in
-[#943](https://github.com/leynos/wireframe/issues/943).
+that did not contradict the socket invariant. Cancelling a whole-request `call`
+(or a `send`), or cancelling a call blocked in `slot.checkout`, left the slot's
+protocol-gate permit stored in the lease's own `pending_response_permit` mutex,
+because `finish_protocol_permit` ran only on completion. The next operation on
+that lease then saw no pending response, asked the slot for the protocol gate
+again, and waited on capacity the lease already held; other leases on the same
+slot blocked behind it until the lease was dropped. The reproduction and
+analysis are recorded in
+[#943](https://github.com/leynos/wireframe/issues/943), with the security
+classification in [#827](https://github.com/leynos/wireframe/issues/827).
+
+The gap is fixed. `ProtocolPermitGuard` owns the lease's permit storage for one
+operation and, when a cancelled operation unwinds, releases the permit only if
+`pending_responses` is zero. The checkout guard is declared after the permit
+guard, so cancellation first marks the socket broken and clears the count, and
+the permit then returns to the slot. A blocked checkout cancelled while a valid
+reply is still pending drops no armed connection and keeps its positive count,
+so the reservation survives. `admit_operation` also reuses a stored permit when
+no reply is pending instead of waiting on the size-one gate again. The
+regressions are `cancelled_checked_out_call_allows_same_lease_to_progress`,
+`cancelled_checked_out_call_allows_second_lease_to_progress`, and
+`checkout_cancellation_without_pending_response_releases_protocol_permit` in
+`src/client/pool/lease_cancellation_tests.rs`, plus the `client_pool.feature`
+scenario "Client pool recovers a retained lease after cancellation".
 
 ### Corrections and annotations
 
@@ -887,10 +899,6 @@ suggested fix shapes are recorded in
   transitions; they do not model the client pool. Deterministic current-thread
   tests and bounded enumeration cover the implemented race, but a scheduler
   state-machine model remains future work.
-- **Retained-lease protocol-gate self-wait.**
-  [#943](https://github.com/leynos/wireframe/issues/943) carries the
-  reproduction and fix direction. It is a liveness gap distinct from #548's
-  socket-safety invariant.
 - **Uncontended acquisition latency.**
   [#945](https://github.com/leynos/wireframe/issues/945) records the measured
   difference and the fast-path or latency-budget options. This is a performance
@@ -915,10 +923,10 @@ suggested fix shapes are recorded in
 
 ### Issue dispositions
 
-| Issue                                                                                             | Final disposition                                                                                                                                                   | Evidence                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [#535](https://github.com/leynos/wireframe/issues/535), simplify waiter state transitions         | Completed (closed 2026-10-11, PR [#694](https://github.com/leynos/wireframe/pull/694)); subsumed by the persistent actor                                            | The actor's command handlers are the single transition surface; no separate helper remains                                                                                                                                                                                                                                                                                             |
-| [#539](https://github.com/leynos/wireframe/issues/539), pool poison-recovery integration          | Completed (closed 2026-10-18, PR [#695](https://github.com/leynos/wireframe/pull/695)); then superseded                                                             | [#647](https://github.com/leynos/wireframe/issues/647) removed `std::sync::Mutex` from scheduler state, so poison recovery no longer applies. Abnormal task termination now reports `SchedulerFailed`, logs the pool identity, and increments `wireframe_pool_scheduler_failures_total`                                                                                                |
-| [#548](https://github.com/leynos/wireframe/issues/548), cancelled operations return dirty sockets | Completed (closed 2026-10-19, PR [#764](https://github.com/leynos/wireframe/pull/764)); invariant preserved by [#647](https://github.com/leynos/wireframe/pull/846) | Armed checkout guard plus pending-response discard; `src/client/pool/lease_tests.rs` covers a cancelled in-flight call, a cancelled blocked receive checkout, an idle timeout with a pending reply, and a dropped lease with an unread reply. The retained-lease self-wait found under #649 is a distinct liveness gap filed as [#943](https://github.com/leynos/wireframe/issues/943) |
-| [#550](https://github.com/leynos/wireframe/issues/550), unbounded blocked waiters                 | Completed (closed 2026-10-16, PR [#765](https://github.com/leynos/wireframe/pull/765))                                                                              | `max_waiters` (default 64, clamped to 1) and `ClientError::PoolSaturated { limit }`; cancelled waiters are pruned before the bound check. The acquisition deadline remains deferred                                                                                                                                                                                                    |
-| [#593](https://github.com/leynos/wireframe/issues/593), pool lifecycle and rotation mutants       | Completed (closed 2026-10-20, PR [#776](https://github.com/leynos/wireframe/pull/776))                                                                              | `src/client/tests/pool_lifecycle.rs` covers shutdown refusal, queued-waiter drain, and round-robin rotation across configured slots. The `has_waiters` interleaving survivor is retired because [#647](https://github.com/leynos/wireframe/issues/647) removed that state                                                                                                              |
+| Issue                                                                                             | Final disposition                                                                                                                                                   | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#535](https://github.com/leynos/wireframe/issues/535), simplify waiter state transitions         | Completed (closed 2026-10-11, PR [#694](https://github.com/leynos/wireframe/pull/694)); subsumed by the persistent actor                                            | The actor's command handlers are the single transition surface; no separate helper remains                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| [#539](https://github.com/leynos/wireframe/issues/539), pool poison-recovery integration          | Completed (closed 2026-10-18, PR [#695](https://github.com/leynos/wireframe/pull/695)); then superseded                                                             | [#647](https://github.com/leynos/wireframe/issues/647) removed `std::sync::Mutex` from scheduler state, so poison recovery no longer applies. Abnormal task termination now reports `SchedulerFailed`, logs the pool identity, and increments `wireframe_pool_scheduler_failures_total`                                                                                                                                                                                                                                     |
+| [#548](https://github.com/leynos/wireframe/issues/548), cancelled operations return dirty sockets | Completed (closed 2026-10-19, PR [#764](https://github.com/leynos/wireframe/pull/764)); invariant preserved by [#647](https://github.com/leynos/wireframe/pull/846) | Armed checkout guard plus pending-response discard; `src/client/pool/lease_tests.rs` covers a cancelled in-flight call, a cancelled blocked receive checkout, an idle timeout with a pending reply, and a dropped lease with an unread reply. The retained-lease self-wait found under #649 is a distinct liveness gap tracked by [#943](https://github.com/leynos/wireframe/issues/943) and fixed for [#827](https://github.com/leynos/wireframe/issues/827) by the protocol-permit cancellation guard and its regressions |
+| [#550](https://github.com/leynos/wireframe/issues/550), unbounded blocked waiters                 | Completed (closed 2026-10-16, PR [#765](https://github.com/leynos/wireframe/pull/765))                                                                              | `max_waiters` (default 64, clamped to 1) and `ClientError::PoolSaturated { limit }`; cancelled waiters are pruned before the bound check. The acquisition deadline remains deferred                                                                                                                                                                                                                                                                                                                                         |
+| [#593](https://github.com/leynos/wireframe/issues/593), pool lifecycle and rotation mutants       | Completed (closed 2026-10-20, PR [#776](https://github.com/leynos/wireframe/pull/776))                                                                              | `src/client/tests/pool_lifecycle.rs` covers shutdown refusal, queued-waiter drain, and round-robin rotation across configured slots. The `has_waiters` interleaving survivor is retired because [#647](https://github.com/leynos/wireframe/issues/647) removed that state                                                                                                                                                                                                                                                   |
