@@ -38,7 +38,7 @@ impl MessageAssemblyState {
     ///
     /// Overflow tests construct numeric ledgers directly instead of allocating
     /// buffers near `usize::MAX`.
-    pub(crate) fn seed_buffered_payload_bytes(&mut self, bytes: usize) {
+    pub(crate) const fn seed_buffered_payload_bytes(&mut self, bytes: usize) {
         self.assemblies.seed_buffered_payload_bytes(bytes);
     }
 

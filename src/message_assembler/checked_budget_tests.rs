@@ -307,16 +307,17 @@ proptest! {
             case.additional,
             &budgets,
         );
-        match case.expected() {
-            Admission::Unrepresentable => prop_assert_eq!(
+        if case.expected() == Admission::Unrepresentable {
+            prop_assert_eq!(
                 outcome,
                 Err(MessageAssemblyError::ConnectionBudgetExceeded {
                     key: MessageKey(1),
                     attempted: usize::MAX,
                     limit: NonZeroUsize::MAX,
                 })
-            ),
-            _ => prop_assert_eq!(outcome, Ok(())),
+            );
+        } else {
+            prop_assert_eq!(outcome, Ok(()));
         }
     }
 }

@@ -166,5 +166,7 @@ impl ReassemblyBudget {
     /// Test-only: overflow tests construct numeric ledgers directly instead of
     /// allocating payloads near `usize::MAX`.
     #[cfg(test)]
-    pub(super) fn seed_buffered_bytes(&mut self, bytes: usize) { self.buffered_bytes = bytes; }
+    pub(super) const fn seed_buffered_bytes(&mut self, bytes: usize) {
+        self.buffered_bytes = bytes;
+    }
 }
