@@ -9,14 +9,15 @@
 use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
+use rstest::rstest;
 use tokio::{io::AsyncWriteExt, time::sleep};
 use wireframe::{
     app::{Envelope, Handler, StreamingHandler},
     inactivity::InactivityConfig,
-    message_assembler::MessageKey,
+    message_assembler::{FrameSequence, MessageKey},
     request::{RequestBodyStream, RequestParts},
     serializer::{BincodeSerializer, Serializer},
-    test_helpers::{TestAssembler, first_frame_payload},
+    test_helpers::{TestAssembler, continuation_frame_payload, first_frame_payload},
 };
 use wireframe_testing::TestResult;
 
@@ -120,6 +121,88 @@ async fn a_request_parked_behind_an_early_reply_still_restarts_the_period() -> T
         &(started_at + HANDLER_DELAY + PERIOD),
         "closed at",
     )?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
+
+/// Streaming handler that holds its body without reading it or answering.
+///
+/// Its body channel fills, so a later chunk cannot be admitted and the body
+/// stalls until the connection gives up on it.
+fn stalled_handler() -> StreamingHandler {
+    Arc::new(|_parts: RequestParts, body: RequestBodyStream| {
+        Box::pin(async move {
+            let _unread = body;
+            std::future::pending::<()>().await;
+            None
+        })
+    })
+}
+
+/// Encode a non-final continuation frame for the streaming route.
+fn continuation_frame(key: u64, sequence: u32) -> TestResult<Vec<u8>> {
+    let payload = continuation_frame_payload(
+        MessageKey(key),
+        FrameSequence::from(sequence),
+        b"more",
+        false,
+    )?;
+    let envelope = Envelope::new(STREAMING_ROUTE, Some(7), payload);
+    wire_frame(&BincodeSerializer.serialize(&envelope)?)
+}
+
+/// A whole request arrives while the connection is failing a stalled body.
+///
+/// The body stalls once its channel is full, and failing it waits on a handler
+/// that never answers. That wait starts before the deadline and ends after it,
+/// so the step that began it holds a clock reading the deadline has since
+/// passed. The request buffered during the wait is judged by when it arrived:
+/// sent before the deadline it re-arms the deadline when it is dispatched, and
+/// sent after it the expiry is delivered first.
+#[rstest]
+#[case::sent_before_the_deadline_it_restarts_the_period(Duration::from_secs(50), true)]
+#[case::sent_after_the_deadline_the_expiry_is_delivered(Duration::from_secs(65), false)]
+#[tokio::test(start_paused = true)]
+async fn a_request_buffered_while_a_stalled_body_is_failed_is_judged_by_its_arrival(
+    #[case] request_at: Duration,
+    #[case] restarts_the_period: bool,
+) -> TestResult {
+    // Chunks the body channel holds before the next one stalls.
+    const CHANNEL_CAPACITY: u32 = 16;
+    // The wait for a failed body's handler is the read timeout, set long
+    // enough here for that wait to span the deadline.
+    let app = app(stalled_handler())?.read_timeout_ms(40_000);
+    let mut connection = Connection::start(app).await?;
+
+    // The first frame and fifteen continuations fill the channel; the
+    // sixteenth continuation cannot be admitted, and nothing else is sent, so
+    // the connection buffers no frame of this body.
+    connection
+        .client
+        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+        .await?;
+    for sequence in 1..=CHANNEL_CAPACITY {
+        connection
+            .client
+            .write_all(&continuation_frame(1, sequence)?)
+            .await?;
+    }
+    sleep(request_at).await;
+    connection
+        .client
+        .write_all(&assembly_frame(ROUTE, 2, true)?)
+        .await?;
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    // The stalled body is failed thirty seconds after it stalls, and its
+    // handler is waited on for forty more, so the step ends after the deadline
+    // and well before a restarted period would.
+    check_equal(
+        &(closed_at >= PERIOD * 2),
+        &restarts_the_period,
+        "whether the buffered request restarted the period",
+    )?;
+    check(closed_at > PERIOD, "the body's failure spans the deadline")?;
     check_equal(&connection.finish().await?, &1, "teardown count")?;
     Ok(())
 }
