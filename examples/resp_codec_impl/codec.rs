@@ -105,10 +105,10 @@ mod tests {
 
     use bytes::BytesMut;
     use rstest::rstest;
-    use tokio_util::codec::{Decoder, Encoder};
+    use tokio_util::codec::Decoder;
     use wireframe::codec::FrameCodec;
 
-    use super::{RespAdapter, RespFrameCodec};
+    use super::RespFrameCodec;
     use crate::resp_codec_impl::frame::RespFrame;
 
     /// A decode attempt that must not consume its input.
@@ -323,6 +323,10 @@ mod tests {
     /// rejected by a five-byte one.
     #[test]
     fn negative_integer_frame_is_accepted_at_its_exact_size_limit() {
+        use tokio_util::codec::Encoder;
+
+        use super::RespAdapter;
+
         let frame = RespFrame::Integer(-99);
         let mut dst = BytesMut::new();
         assert!(
