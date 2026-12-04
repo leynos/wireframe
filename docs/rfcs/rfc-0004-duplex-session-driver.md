@@ -40,9 +40,21 @@ adapter-declared replaceable frame before publication. Partial-write failure
 terminates the stream and never silently replays. Graceful close stops new
 admission and drains only a bounded accepted set before its deadline. Immediate
 close cancels work and abandons unsafe writes. Both settle each operation once;
-actual resource release follows ownership under RFC 0007. Errors distinguish
-transport, peer-decode, adapter-contract, application, resource-exhaustion, and
-shutdown failures. Distinct recovery paths must not be collapsed.
+actual resource release follows ownership under RFC 0007.
+
+Close is requested, not performed, by its caller. Any task that holds a session
+handle or the session's identifier may request either mode, and so may an
+application handler for the session that is running it; a server stop routes
+the same request to every session. The session task remains the only writer and
+the only owner of the transport: a request records intent, and the session
+carries it out at its own frame boundaries. A handler requests the close of its
+own session without awaiting it, because the session cannot finish closing
+until that handler returns. Requests are idempotent, an immediate request
+escalates a graceful one, and a request against a session that has already
+ended is a reported no-op. The shipped connection loop already provides this
+contract as an interim capability.[^7] Errors distinguish transport,
+peer-decode, adapter-contract, application, resource-exhaustion, and shutdown
+failures. Distinct recovery paths must not be collapsed.
 
 ## Independent progress and work placement
 
@@ -195,13 +207,17 @@ current actor's sink-driven response integration is not full duplex:
 independent inbound dispatch and writer progress remain implementation work.
 Extend that connection-local runtime rather than introduce a parallel actor.
 
-Open question: how should session-level graceful close requested by any task,
-including server stop routed through the session, reconcile with ADR 0014?[^6]
-Its current shutdown contract permits queued pushes to be discarded and pending
-writes to be abandoned. Define the close fixture's final accepted frame as
-locally written evidence, not peer receipt; preserve the existing limits on
-unread bytes and partially written frames. Resolve the question through an ADR
-decision before implementation.
+Resolved question: how should session-level graceful close requested by any
+task, including server stop routed through the session, reconcile with ADR
+0014?[^6] Its `stop()` contract permits queued pushes to be discarded and
+pending writes to be abandoned. ADR 024 decides it for the shipped API:[^7]
+`stop()` keeps that contract, and a separate stop with a drain deadline routes
+a graceful close to every connection, so accepted output is written before the
+worker stop token is cancelled. The final accepted frame is locally written
+evidence, not peer receipt, and the existing limits on unread bytes and
+partially written frames are preserved. The driver adopts that decision as its
+starting point; refining it for independent lanes and per-operation settlement
+remains this RFC's work.
 
 [^1]: [Issue #1022](https://github.com/leynos/wireframe/issues/1022).
 [^2]: [Issue #1017](https://github.com/leynos/wireframe/issues/1017).
@@ -214,3 +230,8 @@ decision before implementation.
 [^5]: Hotline protocol documentation at `44ee0e5`,
       [transaction IDs, reassembly, and correlation](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#transaction-ids-reassembly-and-correlation).
 [^6]: [ADR 0014](../adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md).
+[^7]: [ADR 024](../adrs/adr-0024-server-initiated-connection-close.md) and
+      [issue #1017](https://github.com/leynos/wireframe/issues/1017), which
+      delivers close on the shipped `route` and push API: by `PushHandle`, by
+      `ConnectionId` through `SessionRegistry`, from a handler through
+      `Response::close_after`, and through `ServerShutdown::stop_with_drain`.

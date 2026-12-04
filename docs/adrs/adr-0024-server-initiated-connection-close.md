@@ -1,0 +1,219 @@
+# Architectural decision record (ADR) 024: server-initiated connection close
+
+## Status
+
+Accepted.
+
+An application can close one server connection, gracefully or immediately, from
+a handler, from another task, or through a server stop with a drain deadline.
+The change is implemented by issue
+[#1017](https://github.com/leynos/wireframe/issues/1017).
+
+## Date
+
+2026-12-04.
+
+## Context and problem statement
+
+An application had no public way to close a connection. A handler could not end
+its own connection after its reply, another task could not disconnect a
+connection it held a handle or an identifier for, and a server stop could not
+promise that a final message had been written before the socket closed. The
+only routes were indirect: a streamed reply that yielded a protocol error, or a
+decoder failure on the next inbound frame. Both report an error, and neither
+reaches a connection other than the handler's own.
+
+Protocols need this routinely. Hotline closes the requester on a disallowed
+operation and sends a notice before a kick; MQTT disconnects the previous
+holder of a client identifier; SMTP sends `421` and closes; WebSocket sends a
+close frame before the transport close; PostgreSQL terminates a backend and
+reports `57P01` on shutdown. Any server that enforces an idle, flood, or abuse
+policy needs the same tool.
+
+[RFC 0003](../rfcs/rfc-0003-native-message-adapter-boundary.md) and
+[RFC 0004](../rfcs/rfc-0004-duplex-session-driver.md) describe close for the
+future adapter and session driver, and RFC 0004 leaves open how a graceful
+close requested by any task reconciles with
+[ADR 014](adr-0014-server-shutdown-ownership-and-terminal-observation.md),
+whose shutdown contract permits queued pushes to be discarded. Neither gives
+the shipped `route` and push API anything to act with. This ADR decides that
+interim capability and answers the open question for it.
+
+## Decision drivers
+
+- Close must be requestable from outside the connection's own task, by a
+  caller that holds only a `PushHandle` or a `ConnectionId`, and from an
+  application handler.
+- The transport has exactly one owner. A requester must not write to, or
+  close, a socket that another task is driving.
+- A graceful close must write output the connection had already accepted, and
+  must still be bounded when a peer stops reading or a handler never returns.
+- An immediate close must complete within a bound whatever the connection is
+  doing.
+- A requested close is a normal completion, not an error, and connection
+  teardown must still run exactly once.
+- Which connection to close, what to send first, and why are application
+  policy. Wireframe supplies the mechanism only.
+
+## Options considered
+
+### Option A: a close control shared through the push handle (chosen)
+
+Each connection's push queues carry a small shared control. A requester records
+intent in it and cancels a token; the connection task reads the intent at its
+own safe points and performs the close. The control is reachable wherever the
+handle is: directly, through the `SessionRegistry`, and inside the connection
+actor that delivers a handler's response.
+
+### Option B: expose the per-connection cancellation token
+
+Hand applications the token the server already gives each connection. This is
+the smallest change, but the token means "stop": it abandons pending writes and
+discards queued pushes, so it can only ever be an immediate close, and it
+reports nothing back to the caller.
+
+### Option C: a `Close` frame on the push queue
+
+Queue a sentinel behind the application's final frame, so ordering alone
+expresses "write this, then close". The sentinel would share lane capacity and
+rate limits with data, could be refused or delayed by a full lane, cannot
+express an immediate close, and would change the public frame type of every
+queue.
+
+### Option D: wait for the RFC 0004 session driver
+
+Deliver close only with the full-duplex driver. This leaves a shipped server
+unable to disconnect a peer for an unknown period, and the motivating consumer
+cannot adopt the push API it already uses.
+
+| Topic                        | Option A | Option B | Option C | Option D |
+| ---------------------------- | -------- | -------- | -------- | -------- |
+| Close from another task      | Yes      | Yes      | Yes      | Later    |
+| Graceful, flush-before-close | Yes      | No       | Yes      | Later    |
+| Immediate, bounded           | Yes      | Yes      | No       | Later    |
+| Outcome reported to caller   | Yes      | No       | No       | Later    |
+| Single transport owner kept  | Yes      | Yes      | Yes      | Yes      |
+| Public frame type unchanged  | Yes      | Yes      | No       | Yes      |
+
+_Table 1: Trade-offs for server-initiated close on the shipped API._
+
+## Decision outcome
+
+Option A. The public surface is the `wireframe::close` module and four entry
+points:
+
+- `PushHandle::request_close` and `PushHandle::close`;
+- `SessionRegistry::request_close` and `SessionRegistry::close`, by
+  `ConnectionId`;
+- `Response::close_after`, for a handler's own connection; and
+- `ServerShutdown::stop_with_drain`, for every connection of a server.
+
+### Two modes
+
+`CloseMode::Graceful { deadline }` stops reading, lets the handler and reply
+already in flight finish, seals the push lanes, writes the frames they already
+hold, and closes. Requests not yet dispatched — a buffered frame, messages
+parked behind a streaming body, and a body still arriving — are discarded,
+because a connection that has stopped reading cannot complete them.
+`CloseMode::Immediate` cancels the connection's work and closes without writing
+anything further.
+
+The graceful deadline bounds the whole close. When it passes, the connection
+closes as if the request had been immediate. The drain itself carries no idle
+grace: the caller asked for the close and stated how long it may take, so a
+slow but reading peer keeps the whole deadline.
+
+### The connection task performs the close
+
+A request never touches the transport. It moves the control from `Open` to
+`Draining` or `Aborting` and cancels a token. The connection task acts in two
+places:
+
+- The connection loop observes a graceful request at a step boundary, and in
+  the race that waits for its next unit of work. It then runs the drain and
+  ends the loop cleanly.
+- The loop future as a whole is raced against preemption: an immediate
+  request, or a graceful deadline that has passed. Preemption drops the loop
+  future. The loop detaches no task
+  ([ADR 018](adr-0018-streaming-request-body-dispatch.md)), so dropping it
+  cancels a stalled handler and a blocked write alike. This is what bounds an
+  immediate close without the loop having to observe it at every await.
+
+Either way the processing future returns `Ok(())`, the transport is dropped,
+and the connection runtime finalizes as it does for any other ending, so
+teardown runs exactly once
+([ADR 012](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)).
+
+### Outcome is local transport evidence
+
+`close` resolves once the connection task has stopped and released its
+transport, and reports one of three outcomes. `Flushed` means every accepted
+frame was handed to the transport; `Abandoned` means the connection closed
+without that evidence; `AlreadyClosed` means there was no live connection, and
+is a reported no-op, not an error. None of them is a delivery receipt, which
+matches the evidence classes of RFC 0004.
+
+A drop guard publishes the ending, so a clean return, an error, an unwinding
+panic, and a dropped connection future all release a waiting caller.
+
+Requests are idempotent: the first graceful deadline stands, and an immediate
+request escalates a graceful close that is still draining. Queues built
+directly with `PushQueues::builder` have no connection task, so a request
+against them is refused with `CloseError::Unattached` instead of waiting for a
+close that cannot happen.
+
+### A handler closes its own connection through its response
+
+`Response::CloseAfter { reply, mode }` wraps any other response. The server
+delivers the reply exactly as it would unwrapped, and the connection actor
+records the close once the reply has been written. It is reported as a normal
+completion: nothing is logged at warning level or counted as an error. A
+handler must not await `PushHandle::close` on its own connection, because the
+connection cannot finish closing until the handler returns.
+
+Only routes registered with `route_response` return a `Response`. Giving every
+handler and middleware a connection scope is the subject of issue
+[#1014](https://github.com/leynos/wireframe/issues/1014); when it exists, it
+can expose the same control.
+
+### Server stop with a drain deadline
+
+`ServerShutdown::stop_with_drain(deadline)` is a two-step stop. The supervisor
+cancels a token that only the accept loops observe, so nothing new is accepted,
+and every connection treats the server's drain signal as a graceful close
+bounded by the same deadline. The worker token of ADR 014 is cancelled only
+once that drain is over: every tracked task finished, the deadline passed, or
+`stop()` was called meanwhile. This resolves the open question in RFC 0004 for
+the shipped API without changing what `stop()` does; ADR 014 records the
+amendment in a dated addendum.
+
+### Consequences
+
+- An application can implement kick, ban, idle-limit, and farewell policies,
+  and a clean shutdown notice, on the shipped API.
+- `Response` gains a variant, which is a compile-time break for exhaustive
+  downstream matches. The migration guide records it.
+- Every `PushHandle` carries a close control, including handles for queues no
+  server connection drives. Those refuse the request explicitly.
+- A graceful close discards input the connection had read but not dispatched.
+  A protocol that must answer everything it has received should not close until
+  it has done so.
+- An immediate close, and an expired deadline, drop a running handler at an
+  await point. A handler that must not be interrupted needs its own guard, as
+  it already did for a dropped connection future.
+- There is still no control over `SO_LINGER` or over whether the socket ends
+  with FIN or a reset. A peer that has sent bytes the server never read may
+  observe a reset in place of a clean end of stream.
+- The RFC 0004 driver inherits these semantics as its starting point. It
+  remains free to refine them, in particular for independent lanes and for
+  per-operation settlement, which the shipped loop does not have.
+
+## References
+
+- [ADR 012: prepared application templates and connection-local runtimes](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
+- [ADR 014: server shutdown ownership and terminal observation](adr-0014-server-shutdown-ownership-and-terminal-observation.md)
+- [ADR 018: deliver streaming request bodies to route handlers](adr-0018-streaming-request-body-dispatch.md)
+- [RFC 0003: native message adapter boundary](../rfcs/rfc-0003-native-message-adapter-boundary.md)
+- [RFC 0004: duplex session driver](../rfcs/rfc-0004-duplex-session-driver.md)
+- [Issue #1017](https://github.com/leynos/wireframe/issues/1017)
+- [Issue #1014](https://github.com/leynos/wireframe/issues/1014)
