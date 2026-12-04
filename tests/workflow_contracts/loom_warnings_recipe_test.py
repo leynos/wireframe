@@ -30,6 +30,7 @@ from runner_placement_reader import REPO_ROOT
 TARGET = "check-loom-warnings"
 LOOM_FLAG = "--cfg=loom"
 WARNING_DENIAL = "-Dwarnings"
+FEATURE_SELECTORS = frozenset({"--features", "-F"})
 SHELL_OPERATORS = frozenset({"|", "||", "&&", ";", "&"})
 
 
@@ -51,12 +52,43 @@ def _tokens(command: str) -> list[str]:
     return list(lexer)
 
 
+def _feature_values(tokens: list[str]) -> list[str]:
+    """Return every feature value one cargo command names.
+
+    Cargo accepts ``--features VALUE``, ``--features=VALUE``, ``-F VALUE`` and
+    ``-FVALUE``, and combines repeated selectors. Every form is read, because a
+    selector the contract does not see could re-enable metrics on the
+    "disabled" check.
+
+    Parameters
+    ----------
+    tokens
+        A tokenized cargo command.
+
+    Returns
+    -------
+    list[str]
+        Each comma-separated feature value, in command order.
+    """
+    values: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in FEATURE_SELECTORS:
+            assert index + 1 < len(tokens), f"{token} must carry a value"
+            values.append(tokens[index + 1])
+            index += 2
+            continue
+        if token.startswith("--features="):
+            values.append(token.partition("=")[2])
+        elif token.startswith("-F") and token != "-F":
+            values.append(token[2:])
+        index += 1
+    return values
+
+
 def _features(tokens: list[str]) -> set[str]:
     """Return every feature one cargo command selects.
-
-    Cargo combines repeated ``--features`` selectors, so every occurrence is
-    read rather than only the first. A second selector is otherwise invisible
-    to the contract and could re-enable metrics on the "disabled" check.
 
     Parameters
     ----------
@@ -70,33 +102,19 @@ def _features(tokens: list[str]) -> set[str]:
         named.
     """
     features: set[str] = set()
-    for index, token in enumerate(tokens):
-        if token != "--features":
-            continue
-        assert index + 1 < len(tokens), "--features must carry a value"
-        features.update(tokens[index + 1].split(","))
+    for value in _feature_values(tokens):
+        features.update(value.split(","))
     return features
 
 
-def _unquote_single(operand: str) -> str:
-    """Remove one layer of single quotes from a printf operand.
-
-    The operands sit inside the assignment's double quotes, where single
-    quotes are literal characters to the outer shell; the inner ``printf``
-    then treats them as quoting. Tokenizing the assignment therefore keeps
-    them, so they are removed here before the operand is compared.
-    """
-    if len(operand) >= 2 and operand[0] == operand[-1] == "'":
-        return operand[1:-1]
-    return operand
-
-
 def _encoded_flags(value: str) -> list[str]:
-    """Return the operands of the ``printf`` that builds the encoded flags.
+    """Return the quoted operands of the ``printf`` that builds the flags.
 
     The Makefile writes ``$$(printf '%s\\037%s' '--cfg=loom' '-Dwarnings')``.
-    Comparing whole operands refuses a substring such as
-    ``--cfg=loom_disabled`` or an extra flag.
+    The quotes are part of the inner command's syntax: outside them the shell
+    removes the backslash in ``\\037`` and the unit separator becomes the
+    literal text ``037``. Comparing the whole quoted operands therefore refuses
+    an unquoted format as well as a suffixed flag.
 
     Parameters
     ----------
@@ -107,21 +125,22 @@ def _encoded_flags(value: str) -> list[str]:
     Returns
     -------
     list[str]
-        The printf format followed by its unquoted flag operands.
+        The printf format followed by its flag operands, quotes preserved.
     """
     prefix, suffix = "$$(printf ", ")"
     assert value.startswith(prefix) and value.endswith(suffix), (
         f"the encoded flags must come from a printf substitution; got {value!r}"
     )
-    return [_unquote_single(operand) for operand in value[len(prefix) : -len(suffix)].split()]
+    return value[len(prefix) : -len(suffix)].split()
 
 
 def _assert_encoded_flags(value: str) -> None:
-    """Require the exact unit-separated Loom flags for one check."""
+    """Require the exact quoted unit-separated Loom flags for one check."""
     operands = _encoded_flags(value)
-    assert operands == ["%s\\037%s", LOOM_FLAG, WARNING_DENIAL], (
+    expected = ["'%s\\037%s'", f"'{LOOM_FLAG}'", f"'{WARNING_DENIAL}'"]
+    assert operands == expected, (
         f"each check must pass exactly {LOOM_FLAG} and {WARNING_DENIAL} "
-        f"through the unit-separated printf; got {operands!r}"
+        f"through a quoted unit-separated printf; got {operands!r}"
     )
 
 
@@ -247,7 +266,11 @@ def test_loom_warnings_target_rejects_an_inactive_conditional() -> None:
         "default-features",
         "metrics-enabled-again",
         "second-features",
+        "equals-features",
+        "dash-f-features",
+        "attached-dash-f",
         "all-features",
+        "unquoted-format",
         "wrong-package",
         "shell-operator",
     ],
@@ -276,7 +299,11 @@ def test_loom_warnings_contract_rejects_an_ineffective_recipe(
             ),
         ),
         "second-features": (second, f"{second} --features metrics"),
+        "equals-features": (second, f"{second} --features=metrics"),
+        "dash-f-features": (second, f"{second} -F metrics"),
+        "attached-dash-f": (second, f"{second} -Fmetrics"),
         "all-features": (second, f"{second} --all-features"),
+        "unquoted-format": (first, first.replace("'%s\\037%s'", "%s\\037%s")),
         "wrong-package": (first, first.replace("-p wireframe", "-p wireframe_testing")),
         "shell-operator": (first, f"{first} | tee /dev/null"),
     }
