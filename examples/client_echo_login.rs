@@ -3,6 +3,9 @@
 //! Start `examples/echo.rs` first, then run this example. The client sends a
 //! typed login request inside an [`wireframe::app::Envelope`], receives the
 //! echoed envelope, and decodes the acknowledgement payload.
+//!
+//! The example validates the echoed username before it logs the accepted
+//! acknowledgement, so a rejected reply never produces a success record.
 
 #![forbid(unsafe_code)]
 
@@ -289,7 +292,7 @@ mod tests {
     /// A rejected acknowledgement is escaped and never logged as accepted.
     #[rstest]
     #[case::embedded_quote_and_backslash("a\r\n\"\\b", "x\r\n\"\\y")]
-    #[case::line_breaks_without_quotes("evil\r\nadmin", "evil\r\nroot")]
+    #[case::line_breaks_with_quoting("evil\r\n\"\\admin", "evil\r\n\"\\root")]
     fn mismatched_acknowledgement_is_rejected_before_logging(
         #[case] sent_username: &str,
         #[case] received_username: &str,
@@ -329,6 +332,18 @@ mod tests {
         assert!(
             !output.contains("decoded login acknowledgement"),
             "a rejected acknowledgement must not log acceptance\n{output}"
+        );
+        assert!(
+            output.contains(r"\r\n"),
+            "CR and LF must appear as escape sequences\n{output}"
+        );
+        assert!(
+            output.contains(r#"\""#),
+            "double quotes must be escaped\n{output}"
+        );
+        assert!(
+            output.contains(r"\\"),
+            "backslashes must be escaped\n{output}"
         );
         assert_single_event_line(&output);
     }
