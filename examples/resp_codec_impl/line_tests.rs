@@ -104,35 +104,43 @@ fn crlf_biased_byte() -> impl Strategy<Value = u8> {
     prop_oneof![Just(b'\r'), Just(b'\n'), any::<u8>()]
 }
 
-/// Offset of the first CRLF in `input`, if any.
-fn first_delimiter(input: &[u8]) -> Option<usize> {
-    input
-        .windows(2)
+/// Offset of the first CRLF in `tail`, if any.
+fn first_delimiter(tail: &[u8]) -> Option<usize> {
+    tail.windows(2)
         .position(|pair| pair.first() == Some(&b'\r') && pair.get(1) == Some(&b'\n'))
 }
 
-/// A limit strategy biased towards the boundaries that decide a scan.
-fn biased_max_len(input_len: usize, delimiter: Option<usize>) -> impl Strategy<Value = usize> {
-    let boundary = delimiter.unwrap_or(input_len);
+/// The scanned tail starting at `start`, or an empty tail past the buffer end.
+fn tail_from(input: &[u8], start: usize) -> &[u8] { input.get(start..).unwrap_or(&[]) }
+
+/// A limit strategy biased towards the boundaries that decide one scan.
+///
+/// The boundaries are relative to the scanned tail, because that is what the
+/// scanner bounds: a delimiter at tail offset 3 must bias the limit around 3
+/// whatever the buffer prefix before `start` contains.
+fn biased_max_len(tail_len: usize, delimiter: Option<usize>) -> impl Strategy<Value = usize> {
+    let boundary = delimiter.unwrap_or(tail_len);
     prop_oneof![
         Just(0usize),
         Just(1usize),
         Just(boundary.saturating_sub(1)),
         Just(boundary),
         Just(boundary.saturating_add(1)),
-        Just(input_len),
+        Just(tail_len),
         Just(usize::MAX),
-        0usize..=input_len.saturating_add(2),
+        0usize..=tail_len.saturating_add(2),
     ]
 }
 
-/// A generated buffer, start offset, and biased limit for one scan.
+/// A generated buffer, start offset, and tail-relative biased limit.
 fn scan_case() -> impl Strategy<Value = (Vec<u8>, usize, usize)> {
     proptest::collection::vec(crlf_biased_byte(), 0..=64).prop_flat_map(|input| {
         let input_len = input.len();
-        let start = 0usize..=input_len.saturating_add(2);
-        let max_len = biased_max_len(input_len, first_delimiter(&input));
-        (Just(input), start, max_len)
+        (0usize..=input_len.saturating_add(2)).prop_flat_map(move |start| {
+            let tail = tail_from(&input, start);
+            let max_len = biased_max_len(tail.len(), first_delimiter(tail));
+            (Just(input.clone()), Just(start), max_len)
+        })
     })
 }
 
