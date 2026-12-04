@@ -1626,11 +1626,13 @@ mutation paths for the index:
   first partial still inside its timeout.
 
 Admission charges the first fragment's bytes before insertion, and a
-continuation appends bytes through `ReassemblyBudget::add_bytes`, so the byte
-accounting is not performed by the index helpers. Completion and rejection use
-`remove_indexed_partial`; the sweep uses the index and the budget directly.
-Both paths keep the map, byte budget, and index in step, and a reused message
-id cannot inherit a stale deadline.
+continuation appends bytes through `ReassemblyBudget::add_bytes`, so those
+charges happen outside the index helpers. Completion and rejection use
+`remove_indexed_partial`, which releases the partial's bytes through
+`ReassemblyBudget::remove_partial`; the sweep removes the index record and calls
+`ReassemblyBudget::remove_partial` directly. Both paths keep the map, byte
+budget, and index in step, and a reused message id cannot inherit a stale
+deadline.
 
 The index mutation is a statement, not the argument of `debug_assert!`, so it
 also runs in release builds. The release-only test
