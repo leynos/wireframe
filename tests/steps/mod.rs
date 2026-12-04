@@ -41,6 +41,7 @@ mod request_parts_steps;
 mod result_alias_dispatch_steps;
 mod serializer_boundaries_steps;
 mod server_harness_lifecycle_steps;
+mod server_preamble_rejection_steps;
 mod server_streaming_steps;
 mod slow_io_backpressure_steps;
 mod stream_end_steps;

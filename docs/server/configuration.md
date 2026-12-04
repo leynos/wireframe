@@ -3,7 +3,7 @@
 `WireframeServer` provides a builder API for adjusting runtime behaviour. The
 server employs a typestate (from `Unbound` to `Bound`) to ensure that binding
 occurs before runtime: unbound servers do not expose `run` methods. This guide
-focuses on tuning the exponential backoff used when accepting connections fails.
+covers server configuration, including accept backoff and connection preambles.
 
 <!-- tested-example: configuration-001 -->
 ```rust,no_run
@@ -140,6 +140,47 @@ client.
 
 The deadline covers only the preamble read: the success and failure callbacks
 and application message handling run outside it.
+
+For a typed rejection handler, register the decoder and handler together with
+`with_preamble_decoder`. The decoder is synchronous and receives raw buffered
+bytes, beginning with an empty slice. Return
+`PreambleDecodeStep::NeedMore { additional }` to request bytes,
+`Complete { value, consumed }` for success, `Rejected(reason)` for a
+consumer-defined rejection, or `Malformed(error)` for a bincode decode error.
+The framework owns reads, validates `consumed`, and retains bytes beyond that
+boundary for application processing. Its read buffer is limited to 1 KiB;
+decoder CPU work and allocations beyond that buffer are outside the framework's
+bounds.
+
+The paired handler receives `&PreambleRejection<R>` and the mutable stream.
+`Rejected(reason)` carries the consumer's enum or other reason; `TimedOut`
+identifies the framework deadline; `Io { error, additional }` carries a
+transport error or unexpected EOF; `LimitExceeded { decode_error }` identifies
+the read-buffer or bincode limit; `Malformed(error)` carries another raw
+bincode error; and `InvalidDecoderOutput { consumed, available }` reports an
+invalid byte boundary. `reason()` returns the consumer reason when present.
+`decode_error()` returns only an original bincode error, when one exists.
+Callers can classify each case by variant without parsing strings or inspecting
+an embedded I/O error.
+
+Installing a typed decoder pair takes precedence over the legacy failure
+callback regardless of registration order. Registering another pair replaces
+the previous decoder and handler. Calling `with_preamble::<T>()` clears the
+typed pair and both legacy preamble callbacks. The success handler remains
+independent and still runs after successful decoding.
+
+Typed preamble rejections use the `wireframe_decode_rejections_total` counter
+with `path="preamble"` and fixed `reason` labels: `decoder_rejection`,
+`limit_exceeded`, and `decode_error`. Consumer reason values are not metric
+labels. Shutdown can cancel the read or the typed callback, so a reply written
+by the callback is best-effort.
+
+`PreambleDecodeStep::try_map` maps a `Complete` step. When that step comes from
+`decode_bincode_prefix`, it runs after bincode has decoded the whole value; a
+custom decoder may complete at a protocol-specific stage. A staged handshake
+that must reject an earlier field can inspect that raw prefix in its decoder.
+This interim server API does not define the generic setup abstraction described
+by RFC 0005.
 
 When decoding fails or times out, an optional failure handler runs before the
 connection is closed. The handler is asynchronous and receives both the error
