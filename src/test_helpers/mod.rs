@@ -63,9 +63,12 @@ pub use connection_startup::{
 pub use frame_codec::{CloneCountingCodec, TestAdapter, TestCodec, TestFrame};
 #[cfg(all(feature = "pool", not(loom)))]
 pub use pool_builders::{
+    ContextualPoolControls,
+    ContextualTestClientPool,
     LifecycleCounters,
     LifecycleGeneration,
     LifecycleTestClientPool,
+    build_contextual_pool,
     build_lifecycle_pool,
     build_pooled_client,
     build_preamble_pool,

@@ -16,6 +16,7 @@ use super::{
     ClientError,
     WireframeClientBuilder,
     hooks::{ClientConnectionTeardownHandler, ClientErrorHandler, RequestHooks},
+    send_pipeline::SendContext,
     tracing_config::TracingConfig,
     tracing_helpers::{call_span, close_span, emit_timing_event, send_span},
     tracing_timing::ClientOperation,
@@ -75,7 +76,7 @@ where
     /// Best-effort callback invoked before returning client errors.
     pub(crate) on_error: Option<ClientErrorHandler>,
     /// Hooks invoked on every outgoing and incoming frame.
-    pub(crate) request_hooks: RequestHooks,
+    pub(crate) request_hooks: RequestHooks<C>,
     /// Tracing configuration for span levels and per-command timing.
     pub(crate) tracing_config: TracingConfig,
     /// Counter for generating unique correlation identifiers.
@@ -158,7 +159,7 @@ where
             .tracing_config
             .timing_enabled(ClientOperation::Send)
             .then(Instant::now);
-        self.serialize_and_send(message, timing_start, send_span)
+        self.serialize_and_send(message, SendContext::new(None, timing_start), send_span)
             .await
     }
 

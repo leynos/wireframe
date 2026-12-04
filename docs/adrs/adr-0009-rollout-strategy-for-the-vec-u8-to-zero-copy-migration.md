@@ -383,3 +383,44 @@ requirements.
 
 [serializer-output-plan]:
 ../execplans/issue-538-plan-zero-copy-serializer-output-migration.md
+
+### Contextual client request hooks for issue #1032 — 2026-12-04
+
+This addendum records a compatible addition beside the accepted rollout policy.
+It does not revise the accepted helper set or deprecation discipline, and it
+does not mark roadmap item `12.2.1` complete.
+
+Issue [#1032] adds fallible, context-aware client request hooks without
+changing the existing aliases:
+
+- `BeforeSendHook` and `AfterReceiveHook` keep their current signatures, so
+  the accepted statement that existing `Fn(&mut Vec<u8>)` hooks keep compiling
+  holds unchanged. The addition does not take up the optional `from_vec_fn`
+  adapter constructor described above; the aliases themselves remain the
+  compatibility path.
+- `WireframeClientBuilder::try_before_send` and `try_after_receive` register
+  contextual hooks that receive an opaque `OutboundFrameContext` or
+  `InboundFrameContext` and return `ClientHookError`. The contexts expose the
+  frame origin, direction, correlation identifier, connection state, and
+  payload. A rejection becomes `ClientError::HookRejected` and runs the error
+  hook once.
+- Legacy and contextual hooks share one registration-ordered chain per
+  direction. Registering `on_connection_setup` changes the connection state
+  type, retains legacy hooks in order, and drops contextual hooks typed on the
+  previous state.
+- Outbound hooks now run on every `send_streaming` chunk, including the first.
+  A rejection at index zero leaves the connection reusable; a later chunk
+  rejection and every inbound rejection force recycling.
+- `ResponseStream` yields a terminal error only after its error-hook
+  notification completes. Dropping the stream early cancels the notification.
+
+The contextual payload accessors (`OutboundFrameContext::payload_vec_mut` and
+`InboundFrameContext::payload_mut`) are the surfaces roadmap item `12.2.1`
+replaces with the approved byte editor. Together with the legacy alias byte
+types, they make `12.2.1` the single signature-changing release. Opaque,
+non-exhaustive contexts are also the extension point for the typed frame or
+frame metadata planned by issue [#1027], so a later accessor does not require
+another hook signature change.
+
+[#1032]: https://github.com/leynos/wireframe/issues/1032
+[#1027]: https://github.com/leynos/wireframe/issues/1027
