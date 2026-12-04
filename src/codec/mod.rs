@@ -23,11 +23,11 @@ use std::io;
 use bytes::{Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder};
 
-// The combined adapter serves the client runtime and a test-only application
-// driver. The client runtime is compiled out under `cfg(loom)` and the driver
-// is compiled only in test builds, so the module is dead code in a Loom
-// dependency build.
-#[cfg(not(loom))]
+// The combined adapter serves the client runtime and the server's test-only
+// driver. The client runtime is compiled out under `cfg(loom)`, and the driver
+// exists only in test builds, so a Loom dependency build has no user for the
+// module. Keep it in test builds, where the driver is still compiled.
+#[cfg(any(test, not(loom)))]
 pub(crate) mod combined;
 pub mod error;
 mod length_delimited;
