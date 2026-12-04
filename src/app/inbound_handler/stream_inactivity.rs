@@ -96,14 +96,36 @@ where
     /// had already accepted, each bounded by the idle grace, so a peer that
     /// stopped reading cannot hold the close.
     ///
+    /// A decision that leaves the connection open and has frames to write
+    /// awaits that write, and the write can outlast the period it has just
+    /// re-armed. The deadline is therefore judged again after every such
+    /// write, so this returns only once it has been judged with nothing
+    /// awaited since. Each further pass is a real expiry — the period elapsed
+    /// during the write — so the loop cannot spin.
+    ///
     /// Returns `true` when the connection must stop.
     async fn expire_inactivity(
         &mut self,
         state: &mut LoopState,
         queued: QueuedBytes,
     ) -> io::Result<bool> {
+        loop {
+            match self.deliver_expiry(state, queued.clone()).await? {
+                Delivery::Settled => return Ok(false),
+                Delivery::Closed => return Ok(true),
+                Delivery::Wrote => {}
+            }
+        }
+    }
+
+    /// Judge the deadline once and act on an expiry.
+    async fn deliver_expiry(
+        &mut self,
+        state: &mut LoopState,
+        queued: QueuedBytes,
+    ) -> io::Result<Delivery> {
         let Some(timer) = self.inactivity.as_ref() else {
-            return Ok(false);
+            return Ok(Delivery::Settled);
         };
         // A frame read while the loop was busy is dispatched before the
         // deadline is judged, provided the peer sent it before the deadline
@@ -114,10 +136,10 @@ where
             self.inbound.pending_since,
             timer,
         ) {
-            return Ok(false);
+            return Ok(Delivery::Settled);
         }
         let Some(idle_for) = timer.expired_for(Instant::now()) else {
-            return Ok(false);
+            return Ok(Delivery::Settled);
         };
         let mut expiry = InactivityExpiry::new(idle_for);
         let decision = self.inbound.pipeline.on_inactivity_expired(&mut expiry);
@@ -129,32 +151,40 @@ where
             // the peer, and the protocol's own frames follow them.
             self.close_with_pushes(frames).await?;
             state.streams.abort();
-            return Ok(true);
+            return Ok(Delivery::Closed);
         }
         if frames.is_empty() {
-            return Ok(false);
+            return Ok(Delivery::Settled);
         }
         self.write_expiry_frames(state, frames, queued).await
     }
 
     /// Write the frames an expiry callback queued on a connection that stays open.
-    ///
-    /// Returns `true` when the write ended the connection.
     async fn write_expiry_frames(
         &mut self,
         state: &mut LoopState,
         frames: Vec<F::Frame>,
         queued: QueuedBytes,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Delivery> {
         match self
             .write_pushes(state, PendingPushes::mixed(frames), queued)
             .await?
         {
-            Step::Continue => Ok(false),
-            Step::Closed => Ok(true),
+            Step::Continue => Ok(Delivery::Wrote),
+            Step::Closed => Ok(Delivery::Closed),
             Step::Failed(error) => Err(error),
         }
     }
+}
+
+/// What one judgement of the inactivity deadline left to do.
+enum Delivery {
+    /// The deadline has been judged and nothing was awaited afterwards.
+    Settled,
+    /// The connection must stop.
+    Closed,
+    /// An expiry's frames were written, so the deadline must be judged again.
+    Wrote,
 }
 
 /// Return whether a buffered frame arrived before the deadline passed.
