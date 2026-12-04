@@ -31,15 +31,13 @@ use wireframe_testing::{TestResult, factory};
 
 use crate::support::{
     SetupCounter,
+    WAIT_LIMIT,
     channel_holder,
     notify_holder,
     recv_within,
     wait_for_setups,
     with_running_server,
 };
-
-/// Upper bound on any wait, so a regression fails instead of hanging.
-const WAIT_LIMIT: Duration = Duration::from_secs(5);
 
 /// Version byte the tracked preambles refuse after constructing themselves.
 const REFUSED_VERSION: u8 = 0xff;
@@ -255,6 +253,8 @@ async fn preamble_of_a_handshake_abandoned_by_shutdown_is_not_retained() -> Test
         .await
         .map_err(|_| "server did not stop while the success callback was pending")??;
 
+    // The server task has been joined, which guarantees the handshake future
+    // was dropped; the value it was lending must have gone with it.
     ABANDONED.wait_for_live(0).await?;
     ABANDONED.check_decoded(1)
 }

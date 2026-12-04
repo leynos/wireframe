@@ -219,6 +219,9 @@ pub(crate) fn failure_cb(
     }
 }
 
+/// Upper bound on any single wait, so a regression fails instead of hanging.
+pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
 /// Counts the connections whose protocol setup hook has run.
 ///
 /// Setup runs after the handshake has handed the connection to the
@@ -242,11 +245,7 @@ pub(crate) async fn wait_for_setups(
     setups: &mut watch::Receiver<usize>,
     expected: usize,
 ) -> TestResult {
-    let reached = timeout(
-        Duration::from_secs(5),
-        setups.wait_for(|count| *count >= expected),
-    )
-    .await;
+    let reached = timeout(WAIT_LIMIT, setups.wait_for(|count| *count >= expected)).await;
     match reached {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(closed)) => Err(format!("setup counter closed: {closed}").into()),
