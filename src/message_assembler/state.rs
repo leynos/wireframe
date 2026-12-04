@@ -126,9 +126,52 @@ impl MessageAssemblyState {
     }
     /// Create a new assembly state manager with optional aggregate budgets.
     ///
-    /// When `connection_budget` or `in_flight_budget` is `Some`, frames that
-    /// would cause the total buffered bytes across all in-flight assemblies
-    /// to exceed the respective limit are rejected.
+    /// When `connection_budget` or `in_flight_budget` is `Some`, a buffered
+    /// frame whose charged total would exceed the respective limit is
+    /// rejected. The charge is the retained payload plus a fixed
+    /// [`MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES`](crate::message_assembler::MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES)
+    /// entry cost, so an assembly carrying no payload is not free. A total
+    /// equal to the limit is admitted, and one byte beyond it is rejected. A
+    /// total that `usize` cannot represent is rejected with
+    /// `attempted: usize::MAX` even when a limit is `NonZeroUsize::MAX` or
+    /// neither budget is configured; the connection budget is reported before
+    /// the in-flight budget. A refused first frame leaves the buffered state
+    /// unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, time::Duration};
+    ///
+    /// use wireframe::message_assembler::{
+    ///     EnvelopeRouting,
+    ///     FirstFrameHeader,
+    ///     FirstFrameInput,
+    ///     MessageAssemblyState,
+    ///     MessageKey,
+    /// };
+    ///
+    /// // One entry carrying a two-byte body charges 64 + 2 bytes.
+    /// let mut state = MessageAssemblyState::with_budgets(
+    ///     NonZeroUsize::new(1024).expect("non-zero message size"),
+    ///     Duration::from_secs(30),
+    ///     NonZeroUsize::new(66),
+    ///     None,
+    /// );
+    /// let header = FirstFrameHeader {
+    ///     message_key: MessageKey(1),
+    ///     metadata_len: 0,
+    ///     body_len: 2,
+    ///     total_body_len: None,
+    ///     is_last: false,
+    /// };
+    /// let input = FirstFrameInput::new(&header, EnvelopeRouting::default(), vec![], b"ab")
+    ///     .expect("header lengths match");
+    /// state
+    ///     .accept_first_frame(input)
+    ///     .expect("a charge equal to the limit is admitted");
+    /// assert_eq!(state.total_charged_bytes(), 66);
+    /// ```
     #[must_use]
     pub fn with_budgets(
         max_message_size: NonZeroUsize,

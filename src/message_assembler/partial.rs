@@ -13,7 +13,12 @@ use std::time::Instant;
 use super::{
     ContinuationFrameHeader,
     MessageKey,
-    budget::{ContinuationLimits, check_aggregate_budgets, check_size_limit},
+    budget::{
+        ContinuationLimits,
+        aggregate_overflow_error,
+        check_aggregate_budgets,
+        check_size_limit,
+    },
     error::{MessageAssemblyError, MessageSeriesError, MessageSeriesStatus},
     series::MessageSeries,
     types::{AssembledMessage, EnvelopeRouting, FirstFrameInput},
@@ -81,12 +86,14 @@ impl PartialAssembly {
     /// Returns [`MessageAssemblyError::MessageTooLarge`] or an aggregate
     /// budget error when the frame cannot be retained, and
     /// [`MessageAssemblyError::DeclaredTotalExceeded`] when it would push the
-    /// accumulated body past the declared total. The caller frees the
-    /// assembly on any error.
+    /// accumulated body past the declared total. An unrepresentable charged
+    /// total — reported by the caller as `None` — is refused with the
+    /// aggregate overflow error, even when no budget is configured. The caller
+    /// frees the assembly on any error.
     pub(super) fn admit_continuation(
         &self,
         body_len: usize,
-        buffered_total: usize,
+        charged_total: Option<usize>,
         limits: ContinuationLimits,
     ) -> Result<(), MessageAssemblyError> {
         let key = self.series.message_key();
@@ -98,6 +105,9 @@ impl PartialAssembly {
             self.buffered_bytes(),
             body_len,
         )?;
+        let Some(buffered_total) = charged_total else {
+            return Err(aggregate_overflow_error(key, &limits.budgets));
+        };
         check_aggregate_budgets(key, buffered_total, body_len, &limits.budgets)?;
 
         // Enforce the declared total before buffering so an oversized

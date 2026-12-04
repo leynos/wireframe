@@ -160,4 +160,11 @@ impl ReassemblyBudget {
 
     /// Return the number of retained payload bytes.
     pub(super) const fn buffered_bytes(&self) -> usize { self.buffered_bytes }
+
+    /// Seed the retained-byte counter without an admission check.
+    ///
+    /// Test-only: overflow tests construct numeric ledgers directly instead of
+    /// allocating payloads near `usize::MAX`.
+    #[cfg(test)]
+    pub(super) fn seed_buffered_bytes(&mut self, bytes: usize) { self.buffered_bytes = bytes; }
 }

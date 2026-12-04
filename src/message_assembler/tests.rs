@@ -224,6 +224,14 @@ mod state_tests;
 mod budget_tests;
 
 // =============================================================================
+// Checked aggregate-admission arithmetic (issue #991) - see
+// checked_budget_tests.rs
+// =============================================================================
+
+#[path = "checked_budget_tests.rs"]
+mod checked_budget_tests;
+
+// =============================================================================
 // Declared total enforcement tests (issue #544) - see declared_total_tests.rs
 // =============================================================================
 
@@ -266,3 +274,10 @@ mod accounting_property_tests;
 
 #[path = "expiry_tests.rs"]
 mod expiry_tests;
+
+// =============================================================================
+// Checked aggregate admission (issue #991) - see checked_admission_tests.rs
+// =============================================================================
+
+#[path = "checked_admission_tests.rs"]
+mod checked_admission_tests;

@@ -10,8 +10,6 @@ use super::{
     connection_budgeted_state,
     dual_budgeted_state,
     in_flight_budgeted_state,
-    submit_first,
-    submit_first_at,
     unbounded_state,
 };
 use crate::message_assembler::{
@@ -21,7 +19,7 @@ use crate::message_assembler::{
     MessageAssemblyError,
     MessageAssemblyState,
     MessageKey,
-    test_helpers::{continuation_header, first_header_with_total},
+    test_helpers::{continuation_header, first_header_with_total, submit_first, submit_first_at},
 };
 
 // Helpers for parameterized budget-dimension tests

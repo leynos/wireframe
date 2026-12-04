@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{MessageKey, budget::MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES, partial::PartialAssembly};
+use super::{MessageKey, budget::checked_charged_total, partial::PartialAssembly};
 
 /// Partial assemblies plus their running byte total and deadline index.
 #[derive(Debug, Default)]
@@ -104,17 +104,40 @@ impl AssemblyTracker {
     ///
     /// Retained payload plus a fixed per-entry cost for every live partial, so
     /// an assembly carrying no payload still consumes budget.
+    ///
+    /// Admission refuses an unrepresentable charged total, so a state that
+    /// admission produced always has a representable one. Seeded or otherwise
+    /// corrupted state falls back to saturation; debug builds assert the
+    /// invariant first.
     pub(super) fn total_charged_bytes(&self) -> usize {
-        self.buffered_payload_bytes.saturating_add(
-            self.assemblies
-                .len()
-                .saturating_mul(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES),
-        )
+        let charged = self.checked_total_charged_bytes();
+        debug_assert!(
+            charged.is_some(),
+            "charged bytes must be representable once admission has accepted them"
+        );
+        charged.unwrap_or(usize::MAX)
+    }
+
+    /// Bytes charged against aggregate budgets, or `None` when unrepresentable.
+    ///
+    /// This is the input aggregate admission compares: it carries the overflow
+    /// signal instead of erasing it through saturation.
+    pub(super) fn checked_total_charged_bytes(&self) -> Option<usize> {
+        checked_charged_total(self.buffered_payload_bytes, self.assemblies.len())
     }
 
     /// Number of deadline records, which must equal the live partial count.
     #[cfg(test)]
     pub(super) fn indexed_deadlines(&self) -> usize { self.expiry_index.len() }
+
+    /// Seed the running payload total without retaining payload bytes.
+    ///
+    /// Test-only: overflow tests construct numeric ledgers directly instead of
+    /// allocating buffers near `usize::MAX`.
+    #[cfg(test)]
+    pub(super) fn seed_buffered_payload_bytes(&mut self, bytes: usize) {
+        self.buffered_payload_bytes = bytes;
+    }
 
     /// Recompute retained bytes by scanning the map.
     ///
