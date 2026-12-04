@@ -19,11 +19,20 @@ use crate::{
     push::{PushError, PushPolicy, PushPriority},
 };
 
-/// Extract the `dropped=` counts from the captured DLQ warnings, in order.
+/// Frame type unique to this suite, so its warnings are the only ones parsed.
+#[derive(Debug)]
+struct RateAccountingFrame;
+
+/// Extract the `dropped=` counts from this suite's DLQ warnings, in order.
+///
+/// Other library tests emit the same warning without taking the logger handle,
+/// so only records naming [`RateAccountingFrame`] count as this test's.
 fn reported_drop_counts(logger: &mut LoggerHandle) -> Vec<usize> {
     std::iter::from_fn(|| logger.pop())
         .filter(|record| {
-            record.level() == log::Level::Warn && record.args().contains("DLQ dropped frames")
+            record.level() == log::Level::Warn
+                && record.args().contains("DLQ dropped frames")
+                && record.args().contains("RateAccountingFrame")
         })
         .filter_map(|record| {
             record
@@ -66,7 +75,7 @@ async fn rate_refusals_do_not_change_dead_letter_accounting(
     time::pause();
     let (dlq_tx, dlq_rx) = mpsc::channel(1);
     drop(dlq_rx);
-    let (_queues, handle) = PushQueues::<u8>::builder()
+    let (_queues, handle) = PushQueues::<RateAccountingFrame>::builder()
         .high_capacity(1)
         .low_capacity(4)
         .rate(Some(1))
@@ -77,7 +86,7 @@ async fn rate_refusals_do_not_change_dead_letter_accounting(
         .expect("queue builds");
 
     handle
-        .push_high_priority(0)
+        .push_high_priority(RateAccountingFrame)
         .await
         .expect("the first push fills the high lane and spends the only permit");
     logger.clear();
@@ -86,15 +95,27 @@ async fn rate_refusals_do_not_change_dead_letter_accounting(
     let snapshotter = recorder.snapshotter();
     ::metrics::with_local_recorder(&recorder, || {
         handle
-            .try_push(1, PushPriority::High, PushPolicy::DropIfFull)
+            .try_push(
+                RateAccountingFrame,
+                PushPriority::High,
+                PushPolicy::DropIfFull,
+            )
             .expect("a drop is not an error under DropIfFull");
         assert_eq!(
-            handle.try_push(2, PushPriority::Low, PushPolicy::ReturnErrorIfFull),
+            handle.try_push(
+                RateAccountingFrame,
+                PushPriority::Low,
+                PushPolicy::ReturnErrorIfFull,
+            ),
             Err(PushError::RateLimited),
             "the low lane has room, so only the exhausted permit can refuse it"
         );
         handle
-            .try_push(3, PushPriority::High, PushPolicy::DropIfFull)
+            .try_push(
+                RateAccountingFrame,
+                PushPriority::High,
+                PushPolicy::DropIfFull,
+            )
             .expect("a drop is not an error under DropIfFull");
     });
 
