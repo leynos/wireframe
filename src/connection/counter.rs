@@ -71,6 +71,3 @@ impl LoomConnectionGuard {
 /// Return the current number of active connections.
 #[must_use]
 pub fn active_connection_count() -> u64 { ACTIVE_CONNECTIONS.load(Ordering::Relaxed) }
-
-/// Load the current count for logging purposes.
-pub(super) fn current_count() -> u64 { ACTIVE_CONNECTIONS.load(Ordering::Relaxed) }

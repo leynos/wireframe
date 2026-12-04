@@ -371,7 +371,7 @@ where
         if actor.counter.is_some() {
             info!(
                 "connection opened: wireframe_active_connections={}, id={:?}, peer={:?}",
-                counter::current_count(),
+                active_connection_count(),
                 actor.connection_id,
                 actor.peer_addr
             );
