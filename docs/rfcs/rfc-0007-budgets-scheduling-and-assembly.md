@@ -191,20 +191,24 @@ accumulated body length equals the declared total. It must not re-encode a
 synthetic classification header into each payload for the core assembler to
 parse.
 
+The harness presents each intended part exactly once and in source order for
+its key; parts for different keys may interleave. Any retransmissions are
+hidden below the adapter. The frame header has no part identity, so the fixture
+does not claim that the adapter detects replay.
+
 For this fixture, each new message has a connection-unique protocol key. The
 first accepted part binds that key to its declared total for the connection's
-lifetime. Completion or terminal rejection of an admitted series retires its
-key: the adapter rejects subsequent frames for it without creating an assembly.
-Admission rejection before any part is accepted creates no binding. Expiry does
-not retire the key or make it available to a different message. Late parts
-retain the original key and declared total; a changed total is a terminal
-rejection. An eligible late part may start a new incomplete assembly under its
-original key, subject to the same budgets, cap, and expiry, but cannot join a
-different message. Cover two messages declaring four bytes each: `ab` expires
-under the first key, then late `cd` arrives under that key and `ef` under the
-second. Assert that neither series completes, their accounting stays separate,
-and each incomplete series expires independently. This is the fixture adapter's
-key-lifetime contract, not a core tombstone or key-generation mechanism.
+lifetime. Completion, terminal rejection, or expiry of an admitted series
+retires its key. The adapter rejects later frames for that key without creating
+an assembly. Admission rejection before any part is accepted creates no
+binding. A changed total on continuation is a terminal rejection. Cover two
+messages declaring four bytes each: `ab` expires under the first key, freeing
+its wireframe assembly slot while retaining the adapter key binding. A distinct
+eligible key can use the freed slot. Late `cd` for the expired key is rejected
+without an assembly, budget charge, or slot; `ef` under the second key remains
+incomplete and expires independently. Assert that neither series completes and
+their accounting stays separate. This is the fixture adapter's key-lifetime
+contract, not a core tombstone or key-generation mechanism.
 
 Use fixed-width keys and totals in this fixture and bound its adapter to eight
 retained key bindings per connection, including live, completed, rejected, and
@@ -218,7 +222,7 @@ fixed adapter identity-history limit is independent of wireframe's
 concurrent-assembly cap and assembly byte budgets.
 
 Apply the exact-completion and authoritative-total policy in
-[ADR 015](../adrs/adr-0015-declared-total-body-length-is-authoritative.md),
+[ADR 0015](../adrs/adr-0015-declared-total-body-length-is-authoritative.md),
 rejecting overshoot and additionally rejecting a changed declared total on
 continuation and zero-length parts. Include distinct fixture cases for each
 rejection. These terminal failures release that series' partial and occupied
@@ -259,7 +263,10 @@ completion. Add streaming cases for exact completion, each terminal
 continuation rejection, and expiry after an accepted chunk. Assert that exact
 completion produces a normal end, while a rejected or expired live series
 delivers an explicit terminal failure distinguishable from normal completion.
-The route must not receive the rejected frame's body as an accepted chunk.
+An expired stream stays closed: later frames for its retired key produce no
+chunks or normal completion on that route. The route must not receive the
+rejected frame's body as an accepted chunk.
+
 Wireframe enforces byte budgets, concurrent cap, and expiry; the adapter owns
 only the protocol key and completion rule. Store golden bytes in the
 [RFC 0008 harness](rfc-0008-external-adapter-conformance-harness.md); RFC 0008
@@ -286,7 +293,7 @@ ownership contract. A separately packaged accounting crate is not required.
 The shipped `MessageAssembler::parse_frame_header` hook still receives only
 envelope payload bytes through a shared assembler, so it cannot use live
 connection assembly state to classify markerless fragments.
-[ADR 022](../adrs/adr-0022-defer-stateful-message-assembler-classification.md)
+[ADR 0022](../adrs/adr-0022-defer-stateful-message-assembler-classification.md)
 records the decision to defer a public extension until this RFC defines that
 boundary; the fixture above is the proposed acceptance target, not shipped
 behaviour. The codec-side series tracker remains the interim adapter

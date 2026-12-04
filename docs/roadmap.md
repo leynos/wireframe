@@ -1060,7 +1060,7 @@ it with consumers.
     budgets, concurrent cap, and expiry, without a codec-side synthetic header,
     and a streaming route receives its body chunk by chunk. See the [RFC 0007
     fixture](rfcs/rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture)
-    and [ADR 022](adrs/adr-0022-defer-stateful-message-assembler-classification.md).
+    and [ADR 0022](adrs/adr-0022-defer-stateful-message-assembler-classification.md).
     This criterion may also fold into [#1018](https://github.com/leynos/wireframe/issues/1018).
 - [ ] 21.2.2. Implement the full-duplex connection actor on the shared
   connection-local runtime for Hotline, Modbus, and standalone consumers. See

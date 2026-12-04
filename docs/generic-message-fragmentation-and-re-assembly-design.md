@@ -473,8 +473,8 @@ In operational terms, each layer owns a distinct hand-off:
 The shared, payload-only hook cannot classify markerless fragments from a
 connection's assembly state or infer completion from accumulated body length.
 The interface change is deferred; see
-[ADR 022](adrs/adr-0022-defer-stateful-message-assembler-classification.md) and
-the proposed
+[ADR 0022](adrs/adr-0022-defer-stateful-message-assembler-classification.md)
+and the proposed
 [RFC 0007 markerless assembly fixture](rfcs/rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture).
 
 For screen readers: the following sequence diagram shows the decode → fragment
