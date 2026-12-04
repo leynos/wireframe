@@ -174,7 +174,7 @@ where
         // then decide against the same instant.
         let now = Instant::now();
         if self.fail_stalled_body(state, queued.clone(), now).await?
-            || self.expire_due(state, queued.clone(), now).await?
+            || self.expire_due(state, queued.clone()).await?
         {
             return Ok(Step::Closed);
         }
