@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     super::{
+        ResponseHandler,
         StreamingHandler,
         codec_driver::FramePipeline,
         envelope::{Envelope, Packet},
@@ -66,6 +67,8 @@ where
     pub(crate) routes: &'a HashMap<u32, HandlerService<E>>,
     /// Streaming handlers keyed by message identifier.
     pub(crate) streaming_routes: &'a HashMap<u32, StreamingHandler>,
+    /// Optional handler consulted when a buffered message matches no route.
+    pub(crate) fallback: Option<&'a ResponseHandler<E>>,
     /// Serializer shared by all frames on the connection.
     pub(crate) serializer: &'a S,
     /// Codec configuration shared by all frames on the connection.
@@ -199,6 +202,7 @@ where
     let dispatch = DispatchContext {
         routes: connection.routes,
         streaming_routes: connection.streaming_routes,
+        fallback: connection.fallback,
         serializer: connection.serializer,
         codec: &connection_codec,
         message_assembler: connection.message_assembler,

@@ -11,8 +11,9 @@ use rstest::rstest;
 
 use crate::{
     WireframeError,
-    app::{Envelope, Handler, StreamingHandler, WireframeApp},
+    app::{Envelope, Handler, ResponseHandler, StreamingHandler, WireframeApp},
     request::{RequestBodyStream, RequestParts},
+    response::Response,
 };
 
 /// Identifier used by every duplicate-registration case.
@@ -63,6 +64,111 @@ fn registering_one_identifier_twice_is_rejected(
     assert!(
         matches!(error, WireframeError::DuplicateRoute(id) if id == ROUTE_ID),
         "a duplicate identifier must be reported as DuplicateRoute, got {error:?}"
+    );
+}
+
+/// A response handler that answers with no frames.
+fn fallback_handler() -> ResponseHandler<Envelope> {
+    Arc::new(|_: &Envelope| Box::pin(async { Response::Empty }))
+}
+
+/// Registering a fallback stores it without touching the route tables.
+#[test]
+fn registering_a_fallback_stores_it() {
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .fallback(fallback_handler());
+
+    assert!(
+        app.fallback.is_some(),
+        "the registered fallback should be stored on the builder"
+    );
+    assert!(
+        app.handlers.is_empty() && app.streaming_handlers.is_empty(),
+        "a fallback must not register a route for any identifier"
+    );
+}
+
+/// Registering another fallback replaces the earlier one.
+#[test]
+fn registering_another_fallback_replaces_the_earlier_one() {
+    let first = fallback_handler();
+    let second = fallback_handler();
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .fallback(Arc::clone(&first))
+        .fallback(Arc::clone(&second));
+
+    let stored = app.fallback.as_ref().expect("a fallback should remain");
+    assert!(
+        Arc::ptr_eq(stored, &second),
+        "the most recently registered fallback must win"
+    );
+}
+
+/// A fallback coexists with a registered route on any identifier.
+#[test]
+fn a_fallback_coexists_with_registered_routes() {
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .route(ROUTE_ID, buffered_handler())
+        .expect("the route should register")
+        .fallback(fallback_handler());
+
+    assert!(
+        app.handlers.contains_key(&ROUTE_ID),
+        "the registered route should stay in the route table"
+    );
+    assert!(
+        app.fallback.is_some(),
+        "the fallback should be stored alongside the route"
+    );
+}
+
+/// A codec change keeps the fallback.
+#[test]
+fn replacing_the_codec_keeps_the_fallback() {
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .fallback(fallback_handler());
+
+    let replaced = app.with_codec(crate::codec::LengthDelimitedFrameCodec::new(4096));
+
+    assert!(
+        replaced.fallback.is_some(),
+        "a codec change must not drop the fallback"
+    );
+}
+
+/// A serializer change keeps the fallback.
+#[test]
+fn replacing_the_serializer_keeps_the_fallback() {
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .fallback(fallback_handler());
+
+    let replaced = app.serializer(crate::serializer::BincodeSerializer);
+
+    assert!(
+        replaced.fallback.is_some(),
+        "a serializer change must not drop the fallback"
+    );
+}
+
+/// Installing a connection setup hook keeps the fallback.
+#[test]
+fn replacing_the_connection_state_keeps_the_fallback() {
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .fallback(fallback_handler());
+
+    let replaced = app
+        .on_connection_setup(|| async {})
+        .expect("the setup hook should register");
+
+    assert!(
+        replaced.fallback.is_some(),
+        "a connection-state change must not drop the fallback"
     );
 }
 

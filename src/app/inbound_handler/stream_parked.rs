@@ -28,6 +28,7 @@ use super::{
         envelope::{Envelope, Packet},
         frame_handling::{self, Dispatch, ResponseContext},
     },
+    buffered_route::select_buffered_route,
     stream_diagnostics,
     stream_handles::{ChunkBudget, DispatchHandles},
     stream_terminal::{Delivery, HandlerWait, UnsettledDelivery, race_delivery},
@@ -188,7 +189,8 @@ where
     K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
     Envelope: EncodeWith<S>,
 {
-    let Some(service) = handles.ctx.routes.get(&env.id) else {
+    let Some(selection) = select_buffered_route(handles.ctx.routes, handles.ctx.fallback, env.id)
+    else {
         warn!(
             message_id = env.id,
             correlation_id = ?env.correlation_id,
@@ -198,7 +200,7 @@ where
     };
     frame_handling::forward_response(
         env,
-        service,
+        selection.service(),
         ResponseContext {
             serializer: handles.ctx.serializer,
             sink: handles.sink,
