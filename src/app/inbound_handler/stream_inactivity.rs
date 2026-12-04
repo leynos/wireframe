@@ -49,17 +49,22 @@ where
     /// failed before the inactivity deadline can close the connection under
     /// it.
     ///
+    /// The inactivity deadline is judged against the clock as it stands once
+    /// that work is done, not as it stood when the step began. Failing a body
+    /// waits on its handler, and a deadline that passed during the wait would
+    /// otherwise look unexpired: a frame buffered after it would be dispatched
+    /// and re-arm a deadline that had already passed.
+    ///
     /// Returns `true` when the connection must stop.
     pub(super) async fn expire_due(
         &mut self,
         state: &mut LoopState,
         queued: QueuedBytes,
-        now: Instant,
     ) -> io::Result<bool> {
         if self.expire_bodies(state, queued.clone()).await? {
             return Ok(true);
         }
-        self.expire_inactivity(state, queued, now).await
+        self.expire_inactivity(state, queued, Instant::now()).await
     }
 
     /// Deliver the inactivity expiry if the deadline has passed.
