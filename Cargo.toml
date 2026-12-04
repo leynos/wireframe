@@ -355,6 +355,11 @@ path = "benches/runtime_ownership_baselines_alloc/main.rs"
 harness = false
 required-features = ["test-support", "pool"]
 
+[[bench]]
+name = "resp_line_search"
+harness = false
+required-features = ["examples"]
+
 [profile.dev]
 incremental = false
 debug = 0
