@@ -23,6 +23,10 @@ use std::io;
 use bytes::{Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder};
 
+// The adapter's only users are the client runtime, which is compiled out
+// under `--cfg loom`, and the server's test harnesses. Gating it the same way
+// keeps a Loom build free of dead code.
+#[cfg(any(test, not(loom)))]
 pub(crate) mod combined;
 pub mod error;
 mod length_delimited;
