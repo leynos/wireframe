@@ -87,6 +87,7 @@ where
             memory_budgets: self.memory_budgets,
             message_assembly: self.message_assembly,
             read_timeout_ms: self.read_timeout_ms,
+            inactivity: self.inactivity,
             shutdown: self.shutdown,
             drain: self.drain,
             published,

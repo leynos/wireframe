@@ -55,6 +55,7 @@ use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ConnectionContext, ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
+    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -97,6 +98,8 @@ where
     pub(crate) recovery_config: RecoveryConfig,
     /// Maximum interval to wait for the next inbound frame.
     pub(crate) read_timeout_ms: u64,
+    /// Optional inactivity deadline armed for every connection.
+    pub(crate) inactivity: Option<InactivityConfig>,
     /// Server shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
     /// Server drain signal; requesting it closes this connection gracefully.
@@ -118,6 +121,8 @@ where
     published: PublishedConnection<F::Frame>,
     /// Accept-side facts the connection's context is built from.
     origin: ConnectionOrigin,
+    /// Handle to the connection's inactivity deadline, when one is configured.
+    inactivity: Option<InactivityHandle>,
 }
 
 /// Build the response actor and report the context setup observed.
@@ -142,12 +147,13 @@ where
         shutdown,
         published,
         origin,
+        inactivity,
     } = setup;
     build_connection_actor::<F>(ConnectionActorInit {
         protocol_hooks,
         shutdown,
         published,
-        context: ConnectionContext::from_origin(origin),
+        context: ConnectionContext::from_origin(origin).with_inactivity(inactivity),
     })
 }
 
@@ -181,6 +187,9 @@ where
     let view = ConnectionView::from_origin(&connection.origin)
         .with_connection_id(published.connection_id())
         .with_lent_state(connection.state);
+    // Armed before setup runs, so the period covers the whole connection and
+    // the setup callback can already re-arm or keep the handle.
+    let inactivity = connection.inactivity.map(InactivityHandle::armed);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
@@ -189,6 +198,7 @@ where
             // Cloned rather than moved: the dispatch context below borrows the
             // connection, and the clone shares the same preamble behind its arc.
             origin: connection.origin.clone(),
+            inactivity: inactivity.clone(),
         },
     );
     // The transport is declared after the actor bundle, so every exit path —
@@ -222,6 +232,7 @@ where
         drain: connection.drain,
         recovery,
         wait: Duration::from_millis(connection.read_timeout_ms),
+        inactivity: inactivity.as_ref().map(InactivityHandle::timer),
     });
     // An immediate close, or a deadline that has passed, drops the loop here.
     let outcome = run_until_preempted_with(run, &close, connection.drain, discards).await;
@@ -339,6 +350,9 @@ where
     )?;
 
     clear_deser_failures_after(&outcome, deser_failures);
+    if completes_message(&outcome) {
+        pipeline.record_activity(ActivityEvent::MessageCompleted);
+    }
     Ok(outcome)
 }
 

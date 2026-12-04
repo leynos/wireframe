@@ -1,0 +1,186 @@
+//! What does, and does not, postpone an inactivity expiry.
+
+use std::{sync::Arc, time::Duration};
+
+use rstest::rstest;
+use tokio::{io::AsyncWriteExt, time::sleep};
+use wireframe::{
+    app::{Envelope, Handler},
+    inactivity::{ActivityRule, InactivityConfig, InactivityDecision, InactivityHandle},
+};
+use wireframe_testing::TestResult;
+
+use crate::{
+    fallible_check::check,
+    fallible_check_equal::check_equal,
+    inactivity_support::{
+        Captured,
+        Connection,
+        InactivityApp,
+        PERIOD,
+        ROUTE,
+        ScriptedProtocol,
+        unfinished_request,
+    },
+    protocol_request::request_frame,
+};
+
+/// Virtual time into the connection at which each test sends its input.
+const SENT_AT: Duration = Duration::from_secs(45);
+
+/// A complete frame whose payload cannot deserialize as an envelope.
+///
+/// The codec decodes it, so it is a physical frame; it completes no message.
+const MALFORMED_FRAME: [u8; 5] = [0, 0, 0, 1, 0xff];
+
+/// Handler that accepts a request and replies with nothing.
+fn silent_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope| Box::pin(async {})) }
+
+/// Handler that keeps the connection busy for `busy` before returning.
+fn slow_handler(busy: Duration) -> Handler<Envelope> {
+    Arc::new(move |_env: &Envelope| Box::pin(sleep(busy)))
+}
+
+/// Build an application whose connections expire under `rule`.
+fn app(rule: ActivityRule, handler: Handler<Envelope>) -> TestResult<InactivityApp> {
+    Ok(InactivityApp::new()?
+        .inactivity(InactivityConfig::new(PERIOD).rearm_on(rule))
+        .route(ROUTE, handler)?)
+}
+
+/// Bytes a test writes to the connection part-way through the period.
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    /// One complete request for the registered route.
+    CompleteRequest,
+    /// A request frame missing its last byte, never finished.
+    UnfinishedFrame,
+    /// A complete frame that does not decode as a message.
+    MalformedFrame,
+}
+
+impl Input {
+    /// Return the bytes this input puts on the wire.
+    fn bytes(self) -> TestResult<Vec<u8>> {
+        match self {
+            Self::CompleteRequest => request_frame(ROUTE),
+            Self::UnfinishedFrame => unfinished_request(),
+            Self::MalformedFrame => Ok(MALFORMED_FRAME.to_vec()),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_completes_no_message_expires_after_the_period() -> TestResult {
+    let mut connection =
+        Connection::start(app(ActivityRule::CompletedMessage, silent_handler())?).await?;
+
+    let (received, closed_at) = connection.read_until_closed().await?;
+
+    check_equal(&closed_at, &PERIOD, "closed at")?;
+    check(received.is_empty(), "no frame is owed to an idle peer")?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
+
+/// `input` is written at [`SENT_AT`]; the connection must close at `closes_at`.
+#[rstest]
+#[case::a_completed_message_restarts_the_period(
+    ActivityRule::CompletedMessage,
+    Input::CompleteRequest,
+    SENT_AT + PERIOD
+)]
+#[case::an_incomplete_frame_does_not_postpone_expiry(
+    ActivityRule::CompletedMessage,
+    Input::UnfinishedFrame,
+    PERIOD
+)]
+#[case::a_frame_that_completes_no_message_does_not_postpone_expiry(
+    ActivityRule::CompletedMessage,
+    Input::MalformedFrame,
+    PERIOD
+)]
+#[case::an_incomplete_frame_does_not_count_as_a_frame(
+    ActivityRule::InboundFrame,
+    Input::UnfinishedFrame,
+    PERIOD
+)]
+#[case::a_decoded_frame_restarts_the_period_when_the_application_says_so(
+    ActivityRule::InboundFrame,
+    Input::MalformedFrame,
+    SENT_AT + PERIOD
+)]
+#[case::nothing_restarts_a_manual_deadline(ActivityRule::Manual, Input::CompleteRequest, PERIOD)]
+#[tokio::test(start_paused = true)]
+async fn input_postpones_expiry_only_when_the_rule_counts_it(
+    #[case] rule: ActivityRule,
+    #[case] input: Input,
+    #[case] closes_at: Duration,
+) -> TestResult {
+    let mut connection = Connection::start(app(rule, silent_handler())?).await?;
+
+    sleep(SENT_AT).await;
+    connection.client.write_all(&input.bytes()?).await?;
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    check_equal(&closed_at, &closes_at, "closed at")?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_outlasts_the_period_does_not_expire_its_connection() -> TestResult {
+    let busy = PERIOD * 2;
+    let mut connection =
+        Connection::start(app(ActivityRule::CompletedMessage, slow_handler(busy))?).await?;
+
+    sleep(SENT_AT).await;
+    connection.client.write_all(&request_frame(ROUTE)?).await?;
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    // The period restarts when the reply cycle ends, not when the request
+    // arrived, so the connection gets a full period after its handler returns.
+    check_equal(&closed_at, &(SENT_AT + busy + PERIOD), "closed at")?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_touch_from_another_task_restarts_a_manual_deadline() -> TestResult {
+    let deadline = Captured::<InactivityHandle>::default();
+    let captured = deadline.clone();
+    let protocol = ScriptedProtocol::new(&[InactivityDecision::Close], None)
+        .with_setup(move |_pushes, ctx| captured.set(ctx.inactivity().cloned()));
+    let log = protocol.log();
+    let mut connection =
+        Connection::start(app(ActivityRule::Manual, silent_handler())?.with_protocol(protocol))
+            .await?;
+
+    sleep(SENT_AT).await;
+    deadline.get()?.touch();
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    check_equal(&closed_at, &(SENT_AT + PERIOD), "closed at")?;
+    check_equal(
+        &log.expiries(),
+        &vec![PERIOD],
+        "expiries the protocol observed",
+    )?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_without_a_deadline_is_never_closed_for_inactivity() -> TestResult {
+    let mut connection =
+        Connection::start(InactivityApp::new()?.route(ROUTE, silent_handler())?).await?;
+
+    sleep(PERIOD * 10).await;
+    connection.client.shutdown().await?;
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    // Only the peer's own close ended the connection.
+    check_equal(&closed_at, &(PERIOD * 10), "closed at")?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
