@@ -45,8 +45,9 @@ pub(super) fn insert_indexed_partial(
 
 /// Remove a buffered partial, release its bytes, and drop its deadline record.
 ///
-/// Every explicit removal goes through this helper so a completed, rejected, or
-/// timed-out partial can never leave a stale record behind.
+/// Completion and rejection use this helper. The timeout sweep in
+/// `purge_expired_at` drops the index record and calls
+/// `ReassemblyBudget::remove_partial` directly for timed-out partials.
 pub(super) fn remove_indexed_partial(
     bookkeeping: &mut Bookkeeping<'_>,
     occupied: OccupiedEntry<'_, MessageId, PartialMessage>,
