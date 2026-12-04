@@ -506,6 +506,11 @@ not hang.
   [ADR 018](adrs/adr-0018-streaming-request-body-dispatch.md) records that
   decision. ADR 017 removed the extractor wrapper, not the primitives.
 
+- **Unknown routes:** [ADR 022](adrs/adr-0022-unknown-route-fallback-handler.md)
+  adds an optional application-wide fallback that answers buffered messages
+  whose identifier has no registered route, while streaming routes keep their
+  existing refusal and bypass the fallback.
+
 - **MessageAssembler:** Protocol-level multi-frame message assembly integrates
   with streaming request bodies. The `MessageAssembler` abstraction allows
   protocol crates to supply protocol-specific parsing and continuity rules

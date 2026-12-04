@@ -291,9 +291,88 @@ fn main() -> wireframe::Result<()> {
 }
 ```
 
-A frame with no matching route is logged and dropped without a response. A
-frame that fails to decode counts towards a failure limit: a connection closes
-after ten failures with no successfully dispatched message in between.
+A frame with no matching route is logged and dropped without a response unless
+you register a [fallback handler](#fallback-handlers). A frame that fails to
+decode counts towards a failure limit: a connection closes after ten failures
+with no successfully dispatched message in between.
+
+### Fallback handlers
+
+`fallback` registers a response-producing handler for any buffered message
+whose identifier has no registered route. It has the same handler shape as
+`route_response`, so it may reply with one frame, several, a stream, or nothing:
+
+<!-- tested-example: guide-fallback-route-example -->
+```rust
+use std::sync::Arc;
+
+use wireframe::{
+    app::{Envelope, Packet, ResponseHandler, WireframeApp},
+    client::WireframeClient,
+    correlation::CorrelatableFrame,
+    response::Response,
+    server::WireframeServer,
+};
+
+const LOGIN: u32 = 1;
+const UNKNOWN: u32 = 9_999;
+
+fn login() -> ResponseHandler<Envelope> {
+    Arc::new(|request: &Envelope| {
+        let reply = Envelope::new(LOGIN, request.correlation_id(), b"ok".to_vec());
+        Box::pin(async move { Response::Single(reply) })
+    })
+}
+
+fn unknown_operation() -> ResponseHandler<Envelope> {
+    Arc::new(|request: &Envelope| {
+        // The fallback keeps the identifier and correlation the peer sent.
+        let status = format!("unknown operation {}", request.id()).into_bytes();
+        let reply = Envelope::new(request.id(), request.correlation_id(), status);
+        Box::pin(async move { Response::Single(reply) })
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app: WireframeApp = WireframeApp::new()?
+        .route_response(LOGIN, login())?
+        .fallback(unknown_operation());
+    let server = WireframeServer::from_app(app).bind("127.0.0.1:0".parse()?)?;
+    let address = server.local_addr().expect("a bound server has an address");
+    let shutdown = server.spawn().await?;
+
+    let mut client = WireframeClient::builder().connect(address).await?;
+    let request = Envelope::new(UNKNOWN, Some(7), Vec::new());
+    let response: Envelope = client.call_correlated(request).await?;
+    assert_eq!(response.id(), UNKNOWN);
+    assert_eq!(response.payload_bytes(), b"unknown operation 9999");
+
+    client.close().await;
+    shutdown.stop();
+    shutdown.drained().await?;
+    Ok(())
+}
+```
+
+The original identifier and correlation identifier reach the handler, so a
+protocol can answer an unknown operation without registering one handler per
+identifier or rewriting the identifier in its codec. A registered route always
+wins; registering another fallback replaces the first; and no identifier is
+reserved. Return `Response::Empty` to answer nothing: the connection stays open
+and serves the next message. With no fallback registered, an unmatched
+identifier is logged and dropped exactly as before.
+
+Two limits apply:
+
+- `wrap` middleware does not run for the fallback, so authentication or
+  authorization performed in middleware does not protect it. Re-check inside
+  the handler if that matters.
+- The fallback answers buffered messages only. A streaming request body with no
+  streaming route is still refused.
+
+See [ADR 022](adrs/adr-0022-unknown-route-fallback-handler.md) for the
+rationale and the rejected alternatives.
 
 ### Custom envelopes
 
@@ -450,6 +529,12 @@ reply, call the inner service and then replace `response.frame_mut()`, as
 [the first server](#your-first-server) does. A service can edit the incoming
 bytes through `request.frame_mut()` too. `ServiceRequest` and `ServiceResponse`
 also expose the correlation identifier.
+
+The chain wraps registered routes only. A
+[fallback handler](#fallback-handlers) runs without it, so authentication or
+authorization performed in middleware does not apply to an unmatched
+identifier. If the fallback must be protected, check authorization inside the
+handler as well.
 
 ### What `from_fn` is for
 
@@ -1436,6 +1521,12 @@ while it is live wait in completion order. A waiting streaming request is
 assembled and later delivered as a single chunk. The per-connection queue holds
 up to 64 completed messages. A further completion while it is full ends the
 connection with `InvalidData`.
+
+The buffered [fallback handler](#fallback-handlers) does not apply here: a
+streaming request body whose identifier has no streaming route is refused, not
+answered by the fallback. The internal streaming fallback that assembles a
+completed message for an existing streaming route is a separate mechanism and
+is unaffected.
 
 Before each chunk is delivered, assembly checks sequence, message size and any
 declared body total. A duplicate or a gap leaves the partial assembly available
