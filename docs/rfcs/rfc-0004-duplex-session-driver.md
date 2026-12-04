@@ -47,8 +47,11 @@ handle or the session's identifier may request either mode, and so may an
 application handler for the session that is running it; a server stop routes
 the same request to every session. The session task remains the only writer and
 the only owner of the transport: a request records intent, and the session
-carries it out at its own frame boundaries. A handler requests the close of its
-own session without awaiting it, because the session cannot finish closing
+carries it out. A graceful close is carried out at the session's own safe frame
+boundaries. An immediate close, and a graceful close whose deadline has passed,
+do not wait for a boundary: they preempt the session's work as a whole, so a
+handler that never returns cannot hold them. A handler requests the close of
+its own session without awaiting it, because the session cannot finish closing
 until that handler returns. Requests are idempotent, an immediate request
 escalates a graceful one, and a request against a session that has already
 ended is a reported no-op. The shipped connection loop already provides this

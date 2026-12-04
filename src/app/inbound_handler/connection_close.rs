@@ -160,6 +160,13 @@ where
     ///
     /// Returns the transport error raised while writing a queued frame.
     pub(super) async fn close_gracefully(&mut self, state: &mut LoopState) -> io::Result<Step> {
+        // A stop that arrives together with the close request takes
+        // precedence, exactly as it does at the top of every step: a stopped
+        // connection does not wait for a handler.
+        if self.shutdown.is_cancelled() {
+            state.streams.abort();
+            return Ok(Step::Closed);
+        }
         if self.finish_live_exchange(state).await? == Dispatch::Stop {
             // The reply was abandoned mid-frame, so nothing may follow it.
             return Ok(Step::Closed);
