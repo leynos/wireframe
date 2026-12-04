@@ -5,6 +5,7 @@ use std::{cell::Cell, time::Duration};
 use monotony::test_util::FixedMonotonicClock;
 
 use super::*;
+use crate::test_helpers::TestAssembler;
 
 /// Deterministic preparation time source that records the calls it serves.
 struct FixedPreparationTimeSource {
@@ -72,4 +73,29 @@ async fn prepared_connection_uses_injected_monotonic_clock() {
         )
         .await
         .expect("clean EOF should complete");
+}
+
+/// Prepared applications expose the message assembler their builder installed.
+#[tokio::test]
+async fn prepared_app_reports_the_installed_message_assembler() {
+    let bare: PreparedApp = WireframeApp::new()
+        .expect("app should initialize")
+        .prepare()
+        .await
+        .expect("preparation should succeed");
+    assert!(
+        bare.message_assembler().is_none(),
+        "a bare prepared app should expose no message assembler"
+    );
+
+    let installed: PreparedApp = WireframeApp::new()
+        .expect("app should initialize")
+        .with_message_assembler(TestAssembler)
+        .prepare()
+        .await
+        .expect("preparation should succeed");
+    assert!(
+        installed.message_assembler().is_some(),
+        "preparation should retain the installed message assembler"
+    );
 }
