@@ -263,3 +263,31 @@ pub(crate) fn assert_unknown_warning(log: &mut LoggerHandle) -> TestResult {
     }
     Err("the unknown identifier should be logged with its identity".into())
 }
+
+/// Return whether `record` is the fallback-dispatch diagnostic.
+fn is_fallback_dispatch(
+    record: &logtest::Record,
+    message_id: u32,
+    correlation_id: Option<u64>,
+) -> bool {
+    record.level() == log::Level::Debug
+        && record.args().contains("dispatching to fallback handler")
+        && record.args().contains(&format!("message_id={message_id}"))
+        && record
+            .args()
+            .contains(&format!("correlation_id={correlation_id:?}"))
+}
+
+/// Assert the fallback dispatch was logged with the original identity.
+pub(crate) fn assert_fallback_dispatch(
+    log: &mut LoggerHandle,
+    message_id: u32,
+    correlation_id: Option<u64>,
+) -> TestResult {
+    while let Some(record) = log.pop() {
+        if is_fallback_dispatch(&record, message_id, correlation_id) {
+            return Ok(());
+        }
+    }
+    Err(format!("the fallback dispatch for message {message_id} should be logged").into())
+}

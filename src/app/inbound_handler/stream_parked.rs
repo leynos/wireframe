@@ -198,6 +198,7 @@ where
         );
         return Ok(Dispatch::Continue);
     };
+    selection.log_fallback_dispatch(env.correlation_id);
     frame_handling::forward_response(
         env,
         selection.service(),

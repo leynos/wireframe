@@ -29,6 +29,17 @@ impl<E: Packet> BufferedRoute<'_, E> {
             Self::Fallback(service) => service,
         }
     }
+
+    /// Report a fallback dispatch with the message's correlation identifier.
+    pub(super) fn log_fallback_dispatch(&self, correlation_id: Option<u64>) {
+        if let Self::Fallback(service) = self {
+            tracing::debug!(
+                message_id = service.id(),
+                correlation_id = ?correlation_id,
+                "dispatching to fallback handler"
+            );
+        }
+    }
 }
 
 /// Choose the service for a buffered message, preferring a registered route.

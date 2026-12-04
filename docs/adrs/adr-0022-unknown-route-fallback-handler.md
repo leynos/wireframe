@@ -184,6 +184,13 @@ With no fallback registered, an unmatched identifier keeps the existing
 behaviour: one warning naming `message_id` and `correlation_id`, the message is
 dropped, and the connection continues.
 
+### Diagnostics
+
+Each fallback dispatch emits one `debug` event naming `message_id` and
+`correlation_id` at both buffered dispatch sites. The no-fallback warning is
+unchanged. No new metric is introduced: identifiers are unbounded, and the
+existing handler and response metrics already observe the reply.
+
 ## Consequences
 
 - The public API gains one builder method and one prepared field. The change is
@@ -205,10 +212,11 @@ dropped, and the connection continues.
   already represent an unknown result without this hook.
 - Coverage: unit tests for storage, replacement, coexistence, and preservation
   across rebuilds; real-connection tests for identity, multi-frame and empty
-  replies, precedence, middleware exclusion, and the unchanged warning; both
-  prepared and deprecated connection paths; a BDD feature for the reply,
-  silence, and no-fallback scenarios; and compile-time fixtures pinning the
-  borrow contract and the `PreparedApp` boundary.
+  replies, precedence, middleware exclusion, the fallback-dispatch diagnostic,
+  and the unchanged warning; both prepared and deprecated connection paths; a
+  BDD feature for the reply, silence, and no-fallback scenarios; and
+  compile-time fixtures pinning the borrow contract and the `PreparedApp`
+  boundary.
 - The parked-path name `StreamFallback` predates this decision and describes an
   assembler outcome, not an unknown-route handler. No identifier or name
   changes are made to it.

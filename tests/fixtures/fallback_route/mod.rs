@@ -199,13 +199,14 @@ impl FallbackWorld {
     /// Returns an error if a frame arrives or the connection fails.
     pub fn expect_no_reply(&mut self) -> TestResult {
         let mut client = self.client.take().ok_or("client not initialized")?;
-        let result = self.block_on(async { timeout(SETTLE_WAIT, read_frame(&mut client)).await });
+        // Read one byte rather than a whole frame: a partial frame must fail
+        // the silence check instead of stalling inside the length prefix and
+        // being reported as a quiet window.
+        let result = self.block_on(async { timeout(SETTLE_WAIT, client.read_u8()).await });
         self.client = Some(client);
         match result? {
             Err(_) => Ok(()),
-            Ok(Ok(frame)) => {
-                Err(format!("expected no reply, but received {} bytes", frame.len()).into())
-            }
+            Ok(Ok(byte)) => Err(format!("expected no reply, but received byte {byte:#04x}").into()),
             Ok(Err(error)) => Err(format!("the connection failed while silent: {error}").into()),
         }
     }

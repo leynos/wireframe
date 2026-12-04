@@ -43,6 +43,7 @@ use self::{
         SeenRequest,
         TestApp,
         UNKNOWN_ID,
+        assert_fallback_dispatch,
         assert_reply,
         assert_seen,
         assert_silent,
@@ -184,8 +185,11 @@ fn tagged_factory(
 /// The fallback receives the original identity and its reply reaches the peer.
 #[tokio::test]
 async fn fallback_receives_the_original_identity_and_replies() -> TestResult {
+    let mut logger = LoggerHandle::new();
+    logger.clear();
     let recorder = Recorder::default();
     let server = serve_with(recording_factory(recorder.clone())).await?;
+    logger.clear();
     let mut client = connect(server.address).await?;
 
     send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
@@ -203,6 +207,7 @@ async fn fallback_receives_the_original_identity_and_replies() -> TestResult {
         }],
         "the fallback must see the original identity and payload",
     );
+    assert_fallback_dispatch(&mut logger, UNKNOWN_ID, CORRELATION_ID)?;
     Ok(())
 }
 
@@ -262,6 +267,8 @@ async fn an_unmatched_identifier_is_silent_and_the_connection_continues(
     assert_reply(&reply, CONTROL_ID, CORRELATION_ID, b"known");
     if matches!(app, UnmatchedApp::NoFallback) {
         assert_unknown_warning(&mut logger)?;
+    } else {
+        assert_fallback_dispatch(&mut logger, UNKNOWN_ID, CORRELATION_ID)?;
     }
     Ok(())
 }

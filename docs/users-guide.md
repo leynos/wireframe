@@ -375,7 +375,9 @@ Two limits apply:
   refusal of a streaming message that finds no handler is unchanged.
 
 See [ADR 022](adrs/adr-0022-unknown-route-fallback-handler.md) for the
-rationale and the rejected alternatives.
+rationale and the rejected alternatives. Each fallback dispatch also emits a
+`debug` event naming the message identifier and correlation identifier, and the
+no-fallback warning keeps its existing text and fields.
 
 ### Custom envelopes
 
