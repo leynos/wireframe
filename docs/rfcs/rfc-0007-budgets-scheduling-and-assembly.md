@@ -185,10 +185,37 @@ consumption stopped and measure retained-after-close usage separately.
 Include a fixture protocol whose frames carry only a protocol key, declared
 total body length, this part's body length, and the body. There is no
 first/continuation marker or last flag. The adapter parses the header and uses
-connection-local assembly state: a key without a live assembly starts a series;
-a live key continues it. The adapter declares completion only when accumulated
-body length equals the declared total. It must not re-encode a synthetic
-classification header into each payload for the core assembler to parse.
+connection-local assembly state: an eligible key without a live assembly starts
+a series; a live key continues it. The adapter declares completion only when
+accumulated body length equals the declared total. It must not re-encode a
+synthetic classification header into each payload for the core assembler to
+parse.
+
+For this fixture, each new message has a connection-unique protocol key. The
+first accepted part binds that key to its declared total for the connection's
+lifetime. Completion or terminal rejection of an admitted series retires its
+key: the adapter rejects subsequent frames for it without creating an assembly.
+Admission rejection before any part is accepted creates no binding. Expiry does
+not retire the key or make it available to a different message. Late parts
+retain the original key and declared total; a changed total is a terminal
+rejection. An eligible late part may start a new incomplete assembly under its
+original key, subject to the same budgets, cap, and expiry, but cannot join a
+different message. Cover two messages declaring four bytes each: `ab` expires
+under the first key, then late `cd` arrives under that key and `ef` under the
+second. Assert that neither series completes, their accounting stays separate,
+and each incomplete series expires independently. This is the fixture adapter's
+key-lifetime contract, not a core tombstone or key-generation mechanism.
+
+Use fixed-width keys and totals in this fixture and bound its adapter to eight
+retained key bindings per connection, including live, completed, rejected, and
+expired series. Once all eight are bound, reject an unseen key without
+allocating a binding, assembly, budget charge, or concurrent slot; existing
+eligible keys remain usable. Do not evict bindings during the connection;
+release them at connection teardown. Exercise seven completed keys and one live
+key, then reject a ninth key and complete the live series normally. Assert that
+the binding count never exceeds eight and returns to zero at teardown. This
+fixed adapter identity-history limit is independent of wireframe's
+concurrent-assembly cap and assembly byte budgets.
 
 Apply the exact-completion and authoritative-total policy in
 [ADR 015](../adrs/adr-0015-declared-total-body-length-is-authoritative.md),
@@ -196,9 +223,14 @@ rejecting overshoot and additionally rejecting a changed declared total on
 continuation and zero-length parts. Include distinct fixture cases for each
 rejection. These terminal failures release that series' partial and occupied
 assembly slot; later frames cannot replace the original total, and overshoot
-cannot complete a message. This fixture-specific terminal policy does not
-change the shipped handling of a continuation whose header length disagrees
-with its payload; that error currently retains the partial.
+cannot complete a message. After rejecting a changed total of five for a key
+bound to four, send another frame for that key declaring five. Assert that the
+retired key remains rejected, no assembly or completion is produced, and no
+assembly budget or slot is acquired. Also reject a frame for a completed key.
+Keep these retirement cases separate from the expiry case above. This
+fixture-specific terminal policy does not change the shipped handling of a
+continuation whose header length disagrees with its payload; that error
+currently retains the partial.
 
 The fixture must cover two interleaved keys that each complete at exactly the
 declared length; rejection of overshoot; an incomplete series that remains
