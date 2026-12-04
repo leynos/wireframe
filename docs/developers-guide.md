@@ -1609,6 +1609,33 @@ scans the map for the payload total, and `indexed_deadlines` reports the index
 length; the property tests in `accounting_property_tests.rs` require both to
 match the public totals after every generated operation.
 
+### Fragment reassembly accounting and expiry
+
+`src/fragment/reassembler/budget.rs` owns `Bookkeeping`, which pairs the
+admission budget with a `BTreeSet<(Instant, u64)>` start-time index holding one
+`(started_at, message id)` record per buffered partial. Every mutation goes
+through one of its helpers:
+
+- `insert_indexed_partial` stores a newly admitted first fragment and records
+  its start time;
+- `remove_indexed_partial` removes a partial, releases its payload bytes, and
+  drops its deadline record; and
+- `purge_expired_at` in `src/fragment/reassembler/mod.rs` removes the expired
+  prefix of the index and stops at the first partial still inside its timeout.
+
+Every explicit removal goes through `remove_indexed_partial`, so a completed,
+rejected, or timed-out partial releases its bytes and its record together, and
+a reused message id cannot inherit a stale deadline. The index mutation is a
+statement, not the argument of `debug_assert!`, so it also runs in release
+builds; a release-only test pins that behaviour. The inclusive timeout
+comparison is `now.saturating_duration_since(started_at) >= timeout`, and
+`push_at` purges before it examines the incoming fragment.
+
+Test-only oracles keep the index honest. `expiry_index_len` must equal
+`buffered_len` after every mutation, and `expiry_sweep_checks` counts
+start-time comparisons so a regression test can require an unexpired push to
+inspect at most one deadline.
+
 ### Inbound frame outcomes
 
 `process_stream` in `src/app/inbound_handler/core.rs` builds the per-connection
