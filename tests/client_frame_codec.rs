@@ -28,6 +28,7 @@ use wireframe::{
     },
     serializer::{BincodeSerializer, Serializer},
     server::WireframeServer,
+    test_helpers::CloneCountingCodec,
 };
 use wireframe_testing::{
     CommonTestApp,
@@ -159,16 +160,16 @@ async fn client_writes_the_codecs_own_wire_format() -> TestResult {
     )
 }
 
-/// Decode a byte stream of `MySQL` frames into their payloads.
+/// Decode a byte stream into the payloads of the frames `codec` reads.
 ///
-/// The decoder's limit is far above the client's, so only the client's own
-/// codec decides how large a frame can be.
-fn mysql_payloads(wire: &[u8]) -> TestResult<Vec<Vec<u8>>> {
-    let mut decoder = MysqlFrameCodec::new(FRAME_LIMIT).decoder();
+/// Pass a codec whose limit is far above the client's, so only the client's
+/// own codec decides how large a frame can be.
+fn decoded_payloads<F: FrameCodec>(codec: &F, wire: &[u8]) -> TestResult<Vec<Vec<u8>>> {
+    let mut decoder = codec.decoder();
     let mut buffer = BytesMut::from(wire);
     let mut payloads = Vec::new();
     while let Some(frame) = decoder.decode(&mut buffer)? {
-        payloads.push(MysqlFrameCodec::frame_payload(&frame).to_vec());
+        payloads.push(F::frame_payload(&frame).to_vec());
     }
     ensure(buffer.is_empty(), "the stream must end on a frame boundary")?;
     Ok(payloads)
@@ -201,7 +202,7 @@ async fn send_streaming_respects_the_codec_frame_limit(
         .await?;
     client.close().await;
 
-    let payloads = mysql_payloads(&sink.await??)?;
+    let payloads = decoded_payloads(&MysqlFrameCodec::new(FRAME_LIMIT), &sink.await??)?;
     let largest = payloads.iter().map(Vec::len).max().unwrap_or(0);
     let reassembled: Vec<u8> = payloads
         .iter()
@@ -223,28 +224,17 @@ async fn send_streaming_respects_the_codec_frame_limit(
     )
 }
 
-/// Split a byte stream of four-byte big-endian length-prefixed frames.
-fn length_prefixed_frames(wire: &[u8]) -> TestResult<Vec<Vec<u8>>> {
-    let mut decoder = LengthDelimitedFrameCodec::new(FRAME_LIMIT).decoder();
-    let mut buffer = BytesMut::from(wire);
-    let mut frames = Vec::new();
-    while let Some(frame) = decoder.decode(&mut buffer)? {
-        frames.push(frame.to_vec());
-    }
-    ensure(buffer.is_empty(), "the stream must end on a frame boundary")?;
-    Ok(frames)
-}
-
-#[tokio::test]
-async fn send_streaming_leaves_room_for_bytes_the_codec_adds() -> TestResult {
-    // `TaggingCodec` appends one byte while wrapping and its encoder counts
-    // that byte against the limit, so a chunk sized to the whole limit would
-    // be rejected as oversized.
-    const LIMIT: usize = 64;
+/// Stream a body through `codec`, whose frames are length-prefixed and end
+/// with [`WRAP_TAG`], and check that every frame fits `limit`.
+///
+/// `TaggingCodec` appends one byte while wrapping and its encoder counts that
+/// byte against the limit, so a chunk sized to the whole limit would be
+/// rejected as oversized.
+async fn stream_through_tagging_codec<F: FrameCodec>(codec: F, limit: usize) -> TestResult {
     let body: Vec<u8> = (0..200_u8).collect();
     let (addr, sink) = spawn_byte_sink().await?;
     let mut client = WireframeClient::builder()
-        .with_codec(TaggingCodec::new(LIMIT))
+        .with_codec(codec)
         .connect(addr)
         .await?;
 
@@ -253,7 +243,7 @@ async fn send_streaming_leaves_room_for_bytes_the_codec_adds() -> TestResult {
         .await?;
     client.close().await;
 
-    let frames = length_prefixed_frames(&sink.await??)?;
+    let frames = decoded_payloads(&LengthDelimitedFrameCodec::new(FRAME_LIMIT), &sink.await??)?;
     let largest = frames.iter().map(Vec::len).max().unwrap_or(0);
     let reassembled: Vec<u8> = frames
         .iter()
@@ -261,14 +251,27 @@ async fn send_streaming_leaves_room_for_bytes_the_codec_adds() -> TestResult {
         .collect();
 
     ensure(
-        largest == LIMIT,
-        format!("largest frame was {largest} bytes, expected the {LIMIT}-byte limit"),
+        largest == limit,
+        format!("largest frame was {largest} bytes, expected the {limit}-byte limit"),
     )?;
     ensure(
         frames.iter().all(|frame| frame.ends_with(&[WRAP_TAG])),
         "every frame must carry the codec's tag",
     )?;
     ensure(reassembled == body, "the frames must reassemble the body")
+}
+
+#[tokio::test]
+async fn send_streaming_leaves_room_for_bytes_the_codec_adds() -> TestResult {
+    stream_through_tagging_codec(TaggingCodec::new(64), 64).await
+}
+
+#[tokio::test]
+async fn send_streaming_budget_survives_a_codec_wrapper() -> TestResult {
+    // A wrapper that forgot to forward `max_payload_length` would report the
+    // trait default and over-fill each frame by the tag byte.
+    let wrapped = CloneCountingCodec::new(TaggingCodec::new(64), Arc::new(AtomicUsize::new(0)));
+    stream_through_tagging_codec(wrapped, 64).await
 }
 
 #[tokio::test]

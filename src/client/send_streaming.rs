@@ -50,7 +50,8 @@ impl SendStreamingConfig {
     /// Set the maximum number of body bytes per frame.
     ///
     /// When not set, the chunk size is derived as
-    /// `max_frame_length - frame_header.len()`.
+    /// `max_payload_length - frame_header.len()`, using the codec's
+    /// [`max_payload_length`](crate::codec::FrameCodec::max_payload_length).
     ///
     /// If the configured value exceeds the available frame capacity
     /// (after accounting for the header), it is silently clamped.
@@ -137,14 +138,14 @@ where
     ///
     /// Each emitted frame consists of `frame_header` followed by up to
     /// `chunk_size` bytes read from `body_reader`. The chunk size defaults
-    /// to `max_frame_length - frame_header.len()` when not explicitly
-    /// configured via [`SendStreamingConfig::with_chunk_size`].
+    /// to `max_payload_length - frame_header.len()` when not explicitly
+    /// configured via [`SendStreamingConfig::with_chunk_size`], and a larger
+    /// configured size is capped to it.
     ///
-    /// The limit is the codec's
-    /// [`max_payload_length`](crate::codec::FrameCodec::max_payload_length),
-    /// which equals `max_frame_length` unless the codec counts bytes of its
-    /// own against the frame, so a frame never exceeds what the encoder
-    /// accepts.
+    /// [`max_payload_length`](crate::codec::FrameCodec::max_payload_length)
+    /// is the codec's payload budget. It equals `max_frame_length` unless the
+    /// codec counts bytes of its own against the frame, so a frame never
+    /// exceeds what the encoder accepts.
     ///
     /// # Timeout semantics
     ///
@@ -160,7 +161,8 @@ where
     ///
     /// Returns [`ClientError`] if:
     ///
-    /// - The frame header is as long as or longer than `max_frame_length` (no room for body data).
+    /// - The frame header is as long as or longer than the codec's `max_payload_length` (no room
+    ///   for body data).
     /// - A transport I/O error occurs during a frame send.
     /// - The configured timeout elapses.
     ///
@@ -300,24 +302,24 @@ async fn read_chunk<R: AsyncRead + Unpin>(reader: &mut R, buf: &mut [u8]) -> Rea
 /// Compute the effective chunk size for outbound streaming.
 ///
 /// Returns an error if the header alone fills (or exceeds) the maximum
-/// frame length, leaving no room for body data, or if the resolved chunk
+/// payload length, leaving no room for body data, or if the resolved chunk
 /// size is zero.
 fn effective_chunk_size(
     header_len: usize,
-    max_frame_length: usize,
+    max_payload_length: usize,
     config: &SendStreamingConfig,
 ) -> Result<usize, ClientError> {
-    if header_len >= max_frame_length {
+    if header_len >= max_payload_length {
         return Err(ClientError::from(io::Error::new(
             io::ErrorKind::InvalidInput,
             concat!(
-                "frame header length meets or exceeds max frame length; ",
+                "frame header length meets or exceeds the codec payload limit; ",
                 "no room for body data",
             ),
         )));
     }
 
-    let available = max_frame_length - header_len;
+    let available = max_payload_length - header_len;
 
     let size = config
         .chunk_size

@@ -2425,10 +2425,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Without `with_chunk_size`, chunks fill `max_frame_length` less the header, and
-an oversized chunk is clamped to that. A chunk size of zero, or a header at
-least as long as `max_frame_length`, returns `InvalidInput`. `with_timeout`
-bounds the whole operation. On expiry you get
+Without `with_chunk_size`, chunks fill the codec's `max_payload_length` less
+the header, and an oversized chunk is clamped to that. A chunk size of zero, or
+a header at least as long as `max_payload_length`, returns `InvalidInput`. On
+the default codec `max_payload_length` equals `max_frame_length`.
+`with_timeout` bounds the whole operation. On expiry you get
 `ClientError::Wireframe(WireframeError::Io(_))` with kind `TimedOut`, and
 frames already sent remain sent, so assume partial success. The write side is
 then shut down, so do not reuse that connection.
