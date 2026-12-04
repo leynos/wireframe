@@ -772,8 +772,10 @@ When you write a codec, keep these rules in mind:
 - `wrap_payload` adds any headers the wire format needs.
 - `correlation_id` is for protocols that store it outside the payload. Wireframe
   uses it only when the deserialized envelope lacks an identifier.
-- `max_frame_length` is the largest single wire frame. It sizes the read
-  buffer, and it derives the budgets, fragmentation defaults and
+- `max_frame_length` bounds a single frame, never a multi-frame message. The
+  codec decides what it measures: `TagCodec` above bounds the payload, so its
+  six-byte header comes on top. Wireframe uses the value to size the read
+  buffer and to derive the budgets, fragmentation defaults and
   [message-assembly limits](#assembly-size-cap-and-expiry) you have not set
   yourself. Both decoder and encoder must enforce the limit.
 - Wireframe clones the codec per connection, so make sure `Clone` produces
@@ -1573,13 +1575,16 @@ use wireframe::{
     serializer::BincodeSerializer,
 };
 
-let config = MessageAssemblyConfig::new()
-    .with_max_message_size(NonZeroUsize::new(1024 * 1024).expect("non-zero"))
-    .with_expiry(Duration::from_secs(5));
-let _app = WireframeApp::<BincodeSerializer>::new()
-    .expect("builder")
-    .buffer_capacity(32 * 1024)
-    .message_assembly(config);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cap = NonZeroUsize::new(1024 * 1024).ok_or("the size cap must be non-zero")?;
+    let config = MessageAssemblyConfig::new()
+        .with_max_message_size(cap)
+        .with_expiry(Duration::from_secs(5));
+    let _app = WireframeApp::<BincodeSerializer>::new()?
+        .buffer_capacity(32 * 1024)
+        .message_assembly(config);
+    Ok(())
+}
 ```
 
 Here a 32 KiB frame carries messages of up to 1 MiB, and `buffer_capacity`

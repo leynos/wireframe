@@ -219,9 +219,18 @@ fn max_concurrent_assemblies_keeps_the_other_assembly_settings(
     let app = app_builder?
         .message_assembly(config)
         .max_concurrent_assemblies(limit);
+    let stored = app.message_assembly;
     check(
-        app.message_assembly == config.with_max_concurrent_assemblies(limit),
-        "max_concurrent_assemblies should merge into the assembly configuration",
+        stored.max_concurrent_assemblies() == Some(limit),
+        "max_concurrent_assemblies should store the concurrent cap",
+    )?;
+    check(
+        stored.max_message_size() == Some(size),
+        "max_concurrent_assemblies should keep the size cap",
+    )?;
+    check(
+        stored.expiry() == Some(Duration::from_secs(5)),
+        "max_concurrent_assemblies should keep the expiry",
     )
 }
 

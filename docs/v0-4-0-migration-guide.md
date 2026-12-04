@@ -540,13 +540,16 @@ use wireframe::{
     serializer::BincodeSerializer,
 };
 
-let config = MessageAssemblyConfig::new()
-    .with_max_message_size(NonZeroUsize::new(1024 * 1024).expect("non-zero"))
-    .with_expiry(Duration::from_secs(5));
-let _app = WireframeApp::<BincodeSerializer>::new()
-    .expect("builder")
-    .buffer_capacity(32 * 1024)
-    .message_assembly(config);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cap = NonZeroUsize::new(1024 * 1024).ok_or("the size cap must be non-zero")?;
+    let config = MessageAssemblyConfig::new()
+        .with_max_message_size(cap)
+        .with_expiry(Duration::from_secs(5));
+    let _app = WireframeApp::<BincodeSerializer>::new()?
+        .buffer_capacity(32 * 1024)
+        .message_assembly(config);
+    Ok(())
+}
 ```
 
 Without a `memory_budgets` call, the derived budgets grow to admit the cap.

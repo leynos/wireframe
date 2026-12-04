@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Accepted (2026-12-04).
 
 `WireframeApp::message_assembly` takes a `MessageAssemblyConfig` that sets the
 largest assembled message and the expiry of an incomplete one for an installed
