@@ -1910,10 +1910,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use wireframe::{
-    app::WireframeApp,
+    app::{Envelope, WireframeApp},
     hooks::{ConnectionContext, WireframeProtocol},
     inactivity::{ActivityRule, InactivityConfig, InactivityDecision, InactivityExpiry},
+    serializer::{BincodeSerializer, Serializer},
 };
+
+const GOODBYE: u32 = 99;
 
 struct Goodbye;
 
@@ -1926,7 +1929,10 @@ impl WireframeProtocol for Goodbye {
         expiry: &mut InactivityExpiry<Bytes>,
         _context: &mut ConnectionContext,
     ) -> InactivityDecision {
-        expiry.push_frame(Bytes::from_static(b"idle for too long"));
+        let goodbye = Envelope::new(GOODBYE, None, b"idle for too long".to_vec());
+        if let Ok(payload) = BincodeSerializer.serialize(&goodbye) {
+            expiry.push_frame(Bytes::from(payload));
+        }
         InactivityDecision::Close
     }
 }
@@ -1935,23 +1941,29 @@ let mut expiry = InactivityExpiry::new(Duration::from_secs(120));
 let decision = Goodbye.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
 assert_eq!(decision, InactivityDecision::Close);
 assert_eq!(expiry.idle_for(), Duration::from_secs(120));
+assert_eq!(expiry.into_frames().len(), 1);
 
 let config = InactivityConfig::new(Duration::from_secs(120)).rearm_on(ActivityRule::InboundFrame);
 let app: WireframeApp = WireframeApp::new().expect("builder");
 let _app = app.inactivity(config).with_protocol(Goodbye);
 ```
 
-A queued frame is written as a push is: it is a finished codec frame that
-passes through `before_send`, rather than a message to serialize. Table 7 lists
-the decisions.
+A queued frame is written as a push is. It is a codec frame that passes through
+`before_send`, and wireframe does not serialize it, so the hook serializes the
+envelope the client expects. With the default codec the frame is the payload,
+and the codec adds the length prefix. Table 7 lists the decisions.
 
 | `InactivityDecision` | What the connection does                                                       |
 | -------------------- | ------------------------------------------------------------------------------ |
 | `Close`              | Writes queued pushes, then the hook's frames, and closes. This is the default. |
-| `Rearm`              | Writes the hook's frames and waits another full period.                        |
+| `Rearm`              | Starts another full period, then writes the hook's frames.                     |
 | `Disarm`             | Writes the hook's frames and stays open until activity arms the deadline.      |
 
 _Table 7: Decisions an expiry hook can return._
+
+The decision takes effect before the hook's frames are written. After `Rearm`
+the new period therefore starts when the hook returns, and time spent writing
+to a slow peer counts towards it.
 
 A close for inactivity is a normal completion: no error is logged or counted,
 and connection teardown runs once. A peer that has stopped reading cannot hold

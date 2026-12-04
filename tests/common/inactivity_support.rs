@@ -23,7 +23,7 @@ use bytes::Bytes;
 use tokio::{
     io::{AsyncReadExt, DuplexStream, duplex},
     task::JoinHandle,
-    time::Instant,
+    time::{Instant, timeout},
 };
 use wireframe::{
     app::{Envelope, WireframeApp},
@@ -36,6 +36,9 @@ use wireframe_testing::{TestResult, encode_frame};
 
 /// Inactivity period every test configures.
 pub const PERIOD: Duration = Duration::from_secs(60);
+
+/// Longest a test waits for the server to close, far past any expected close.
+pub const CLOSE_BOUND: Duration = Duration::from_hours(24);
 
 /// Route the tests register a handler on.
 pub const ROUTE: u32 = 1;
@@ -209,9 +212,16 @@ impl Connection {
     /// Read until the server closes, returning the bytes and the closing time.
     ///
     /// The time is virtual and measured from the start of the connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server has not closed within [`CLOSE_BOUND`],
+    /// so a deadline that never fires fails the test instead of hanging it.
     pub async fn read_until_closed(&mut self) -> TestResult<(Vec<u8>, Duration)> {
         let mut received = Vec::new();
-        self.client.read_to_end(&mut received).await?;
+        timeout(CLOSE_BOUND, self.client.read_to_end(&mut received))
+            .await
+            .map_err(|_| "the server did not close the connection within the bound")??;
         Ok((received, self.elapsed()))
     }
 

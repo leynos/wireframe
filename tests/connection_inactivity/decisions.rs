@@ -180,7 +180,7 @@ async fn a_peer_that_never_reads_cannot_hold_an_expired_connection_open() -> Tes
     let connection = Connection::start_with_buffer(app, 1).await?;
 
     sleep(PERIOD).await;
-    let finished = timeout(Duration::from_secs(3600), connection.finish()).await;
+    let finished = timeout(Duration::from_hours(1), connection.finish()).await;
 
     check_equal(
         &log.expiries(),
