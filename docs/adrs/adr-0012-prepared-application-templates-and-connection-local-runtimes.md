@@ -1160,9 +1160,17 @@ two guides now follow the repository's versioned naming convention.
 The [issue dispositions](#issue-dispositions) row for
 [#598](https://github.com/leynos/wireframe/issues/598) and the matching
 Deferred work bullet record the 2026-11-22 targeted run that left six mutants
-uncovered. The library unit tests added on 2026-12-04 now kill each of them, so
-this addendum supersedes the row's open status and the Deferred work bullet;
-the historical row and bullet are otherwise unchanged.
+uncovered. That report did not name the two builder field-deletion mutants, and
+its `outcomes.json` was not preserved, so the two identities cannot be
+recovered. This addendum supersedes the row's open status and the Deferred work
+bullet; the historical row and bullet are otherwise unchanged.
+
+The 2026-12-04 rerun measured six library-scope misses on that date's source:
+`Serializer::should_deserialize_after_parse`'s default and the
+`BincodeSerializer` override, the `with_serializer` field deletion,
+`WireframeApp::protocol()`, `WireframeApp::message_assembler()` and
+`PreparedApp::message_assembler()`. The library tests added on 2026-12-04 close
+those gaps:
 
 - `Serializer::should_deserialize_after_parse`'s default and the
   `BincodeSerializer` override are asserted by
@@ -1181,8 +1189,10 @@ the historical row and bullet are otherwise unchanged.
   `with_serializer_installs_the_supplied_serializer` in the same builder test
   module.
 
-The 2026-12-04 rerun measured the six mutants as missed in the library scope
-and caught in the full all-features scope before the tests, and as caught in
-both scopes after them. Both `max_frame_length` trait variants remain caught,
-and the three `ServiceRequest::frame()` variants remain unviable against the
-`const` accessor. The before-and-after evidence is recorded on the issue.
+The rerun also enumerated all four builder field-deletion candidates: in
+`with_serializer`, `with_protocol`, `with_message_assembler` and
+`with_recovery_hook`. All four are caught by the library suite after this
+change, so any pair the historical report meant is covered. Both
+`max_frame_length` trait variants remain caught, and the three
+`ServiceRequest::frame()` variants remain unviable against the `const`
+accessor. The before-and-after evidence is recorded on the issue.
