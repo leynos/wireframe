@@ -798,7 +798,15 @@ behavioural guarantees.
 
 - [x] 16.3.1. Support `Response::Stream` and `Response::MultiPacket` on the
   client by propagating back-pressure, validating terminator frames, and
-  draining push traffic without starving request-driven responses.
+  draining push traffic without starving request-driven responses. The parity
+  tests cover frames stamped with the in-flight request identifier;
+  `call_correlated_routed` and `call_streaming_routed` now also deliver a frame
+  with a different or absent identifier to a caller-owned sink instead of
+  ending the call (see the
+  [users' guide §Receiving server pushes on the client](users-guide.md#receiving-server-pushes-on-the-client)).
+  Covered by `src/client/tests/unsolicited.rs`,
+  `src/client/tests/unsolicited_stream.rs`, and
+  `tests/client_unsolicited_push.rs`.
 - [x] 16.3.2. Exercise interleaved high- and low-priority push queues to prove
   fairness and rate limits remain symmetrical.
 

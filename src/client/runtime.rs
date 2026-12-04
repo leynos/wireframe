@@ -195,10 +195,10 @@ where
         self.receive_internal().await
     }
 
-    /// Send a message and await the next response.
+    /// Send a message and await the next response. The next frame is returned
+    /// uncorrelated, even a push; use [`call_correlated_routed`](Self::call_correlated_routed) for pushes.
     ///
-    /// If an error hook is registered, it is invoked before any error is
-    /// returned.
+    /// If an error hook is registered, it is invoked before any error is returned.
     ///
     /// # Errors
     /// Returns [`ClientError`] if the request cannot be sent or the response

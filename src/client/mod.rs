@@ -22,6 +22,8 @@ mod pool;
 mod preamble_builder;
 mod preamble_exchange;
 mod response_stream;
+mod routed_messaging;
+mod routed_response_stream;
 mod runtime;
 mod send_pipeline;
 mod send_streaming;
@@ -31,11 +33,12 @@ mod streaming_helpers;
 mod tracing_config;
 mod tracing_helpers;
 mod tracing_timing;
+mod unsolicited;
 
 pub use builder::WireframeClientBuilder;
 pub use codec_config::ClientCodecConfig;
 pub use config::SocketOptions;
-pub use error::{ClientError, ClientProtocolError, ClientWireframeError};
+pub use error::{ClientError, ClientProtocolError, ClientWireframeError, UnsolicitedSinkError};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use hooks::benchmark_run_before_send_hooks;
@@ -57,10 +60,12 @@ pub use pool::{
     WireframeClientPool,
 };
 pub use response_stream::ResponseStream;
+pub use routed_response_stream::RoutedResponseStream;
 pub use runtime::WireframeClient;
 pub use send_streaming::{SendStreamingConfig, SendStreamingOutcome};
 pub use streaming_helpers::{StreamingResponseExt, TypedResponseStream};
 pub use tracing_config::TracingConfig;
+pub use unsolicited::{CorrelationClassifier, InboundClass, InboundClassifier, UnsolicitedRouter};
 
 /// Handler invoked after the client successfully writes its preamble.
 ///

@@ -48,6 +48,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-client-lifecycle",
     "guide-client-pool",
     "guide-client-preamble",
+    "guide-client-receiving-pushes",
     "guide-client-send-streaming",
     "guide-client-tracing",
     "guide-client-typed-with",
