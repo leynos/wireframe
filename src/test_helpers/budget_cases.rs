@@ -82,7 +82,9 @@ pub(crate) fn boundary_case() -> impl Strategy<Value = BudgetCase> {
         equality_or_beyond_case(),
         unrepresentable_case(),
         headroom_case(),
-        near_max_additional_case(),
+        near_max_additional_equality_case(),
+        near_max_additional_overflow_case(),
+        near_max_additional_headroom_case(),
     ]
 }
 
@@ -147,51 +149,38 @@ fn headroom_case() -> impl Strategy<Value = BudgetCase> {
     })
 }
 
-/// Generate a case whose addend, rather than its accumulated total, sits near
-/// `usize::MAX`.
+/// Generate a near-maximum addend whose sum exactly reaches the maximum limit.
 ///
 /// The removed size-limit property generated both operands near the top of the
-/// range. This keeps that coverage without duplicating the generator: the
-/// addend is near the maximum, the accumulated value is small, and the case is
-/// either representable or unrepresentable.
-fn near_max_additional_case() -> impl Strategy<Value = BudgetCase> {
-    (0usize..=3, 0usize..=3, 0usize..=1, any::<bool>()).prop_map(
-        |(offset, slack, distance, at_max_limit)| {
-            let additional = usize::MAX - offset;
-            let accumulated = offset + distance;
-            if distance == 0 {
-                let sum = usize::MAX;
-                let limit = if at_max_limit {
-                    NonZeroUsize::MAX
-                } else {
-                    non_zero(sum - slack)
-                };
-                let boundary = if limit.get() == sum {
-                    Boundary::Equality
-                } else {
-                    Boundary::Headroom
-                };
-                BudgetCase {
-                    accumulated,
-                    additional,
-                    limit,
-                    boundary,
-                }
-            } else {
-                let limit = if at_max_limit {
-                    NonZeroUsize::MAX
-                } else {
-                    non_zero(slack + 1)
-                };
-                BudgetCase {
-                    accumulated,
-                    additional,
-                    limit,
-                    boundary: Boundary::Unrepresentable,
-                }
-            }
-        },
-    )
+/// range. These three generators keep that coverage for the addend without
+/// duplicating the general generator.
+fn near_max_additional_equality_case() -> impl Strategy<Value = BudgetCase> {
+    (0usize..=3).prop_map(|offset| BudgetCase {
+        accumulated: offset,
+        additional: usize::MAX - offset,
+        limit: NonZeroUsize::MAX,
+        boundary: Boundary::Equality,
+    })
+}
+
+/// Generate a near-maximum addend whose sum is unrepresentable.
+fn near_max_additional_overflow_case() -> impl Strategy<Value = BudgetCase> {
+    (0usize..=3, prop_oneof![1usize..=8, Just(usize::MAX)]).prop_map(|(offset, limit)| BudgetCase {
+        accumulated: offset + 1,
+        additional: usize::MAX - offset,
+        limit: non_zero(limit),
+        boundary: Boundary::Unrepresentable,
+    })
+}
+
+/// Generate a near-maximum addend with a little representable headroom.
+fn near_max_additional_headroom_case() -> impl Strategy<Value = BudgetCase> {
+    (0usize..=3, 1usize..=3).prop_map(|(offset, headroom)| BudgetCase {
+        accumulated: offset,
+        additional: usize::MAX - offset - headroom,
+        limit: NonZeroUsize::MAX,
+        boundary: Boundary::Headroom,
+    })
 }
 
 proptest! {
