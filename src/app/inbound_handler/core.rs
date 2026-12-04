@@ -48,7 +48,7 @@ use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
-    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle},
+    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle, InactivityTimer},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -120,8 +120,8 @@ where
     push_queues: &'a PushQueuesBuilder<F::Frame>,
     /// Peer address of the accepted socket, when the server reported one.
     peer_addr: Option<SocketAddr>,
-    /// Handle to the connection's inactivity deadline, when one is configured.
-    inactivity: Option<InactivityHandle>,
+    /// Inactivity deadline to arm for the connection, when one is configured.
+    inactivity: Option<InactivityConfig>,
 }
 
 /// Build the response actor and report the context setup observed.
@@ -154,16 +154,35 @@ where
         shutdown,
         registry,
         push_queues,
+        // The deadline is armed before setup runs, so the period covers the
+        // whole connection and the setup callback can already re-arm it or
+        // keep the handle.
         context: ConnectionContext::default()
             .with_peer_addr(peer_addr)
-            .with_inactivity(inactivity),
+            .with_inactivity(inactivity.map(InactivityHandle::armed)),
     })
+}
+
+/// Give the pipeline the context setup observed, and return its deadline timer.
+///
+/// Installing the value setup observed — rather than rebuilding an equal one —
+/// means state setup leaves in the context carries into every later callback.
+/// The sink-owned pipeline runs `before_send` too, so it must know which
+/// connection the callback is running for. The timer is taken first because
+/// the loop waits on the same deadline the context's handle writes.
+fn install_context<T>(
+    pipeline: &mut FramePipeline<T>,
+    context: ConnectionContext,
+) -> Option<InactivityTimer> {
+    let timer = context.inactivity().map(InactivityHandle::timer);
+    pipeline.set_context(context);
+    timer
 }
 
 /// Read and process frames until the stream closes or an I/O error occurs.
 pub(crate) async fn process_stream<S, E, F, W>(
     stream: W,
-    context: StreamProcessingContext<'_, S, E, F>,
+    connection: StreamProcessingContext<'_, S, E, F>,
 ) -> io::Result<()>
 where
     S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
@@ -184,17 +203,16 @@ where
     // strong reference while setup is pending, so the value is taken out of
     // the context and a default left in its place.
     let mut protocol_hooks = std::mem::take(&mut connection.protocol_hooks);
-    // Armed before setup runs, so the period covers the whole connection and
-    // the setup callback can already re-arm or keep the handle.
-    let inactivity = connection.inactivity.map(InactivityHandle::armed);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
-            shutdown: connection_shutdown,
+            // A child token so the guard cancels only this connection, while
+            // a server shutdown still reaches it through the parent.
+            shutdown: connection.shutdown.child_token(),
             registry: &connection.session_registry,
             push_queues: &connection.push_queues,
             peer_addr: connection.peer_addr,
-            inactivity: inactivity.clone(),
+            inactivity: connection.inactivity,
         },
     )?;
     // The transport is declared after the actor bundle, so every exit path —
@@ -216,11 +234,7 @@ where
         effective_budgets,
         max_concurrent_assemblies: connection.max_concurrent_assemblies,
     });
-    // Installing the value setup observed — rather than rebuilding an equal
-    // one — means state setup leaves in the context carries into every later
-    // callback. The sink-owned pipeline runs `before_send` too, so it must
-    // know which connection the callback is running for.
-    inbound.pipeline.set_context(connection_context);
+    let inactivity = install_context(&mut inbound.pipeline, connection_context);
     let dispatch = dispatch_context(&connection, &connection_codec, effective_budgets);
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
@@ -238,7 +252,7 @@ where
         close: &close,
         recovery,
         wait: Duration::from_millis(connection.read_timeout_ms),
-        inactivity: inactivity.as_ref().map(InactivityHandle::timer),
+        inactivity,
     });
     // An immediate close, or a deadline that has passed, drops the loop here.
     let outcome = run_until_preempted_with(run, &close, connection.drain, discards).await;
