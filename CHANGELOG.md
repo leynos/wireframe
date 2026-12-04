@@ -42,8 +42,9 @@ All notable changes to this project will be documented in this file.
   error and `attempted: usize::MAX`. Equality with a limit is still admitted,
   the connection budget is still reported before the in-flight budget, and a
   state with no aggregate budget now fails closed when its charged total cannot
-  be represented. A refused first frame leaves the buffered ledger unchanged.
-  See [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md)
+  be represented. A refused first frame adds no partial and no charge to the
+  ledger. See
+  [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md)
   ([#991](https://github.com/leynos/wireframe/issues/991), [#987](https://github.com/leynos/wireframe/issues/987)).
 
 - Deliver streaming request bodies to route handlers. A route registered with

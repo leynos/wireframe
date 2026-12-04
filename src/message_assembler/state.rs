@@ -135,7 +135,8 @@ impl MessageAssemblyState {
     /// total that `usize` cannot represent is rejected with
     /// `attempted: usize::MAX` even when a limit is `NonZeroUsize::MAX` or
     /// neither budget is configured; the connection budget is reported before
-    /// the in-flight budget. A refused first frame leaves the buffered state
+    /// the in-flight budget. A refused first frame retains no incoming partial
+    /// and leaves the state produced by the admission call's expiry sweep
     /// unchanged.
     ///
     /// # Examples

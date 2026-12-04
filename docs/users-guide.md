@@ -1561,9 +1561,9 @@ equal to a limit is admitted, and one byte beyond it is rejected. A total that
 `usize` cannot represent is rejected with `attempted` set to `usize::MAX`, even
 when a limit is `NonZeroUsize::MAX` or no aggregate budget is configured. When
 both budgets apply, the connection budget is reported first. A refused first
-frame leaves the buffered state unchanged, while a refused continuation frees
-its partial assembly. Admission sweeps expired assemblies before it decides, so
-a refusal preserves the post-sweep state. See
+frame admits nothing, while a refused continuation frees its partial assembly.
+Admission sweeps expired assemblies before it decides, so a refusal preserves
+the post-sweep state. See
 [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 #### Concurrent assembly cap
