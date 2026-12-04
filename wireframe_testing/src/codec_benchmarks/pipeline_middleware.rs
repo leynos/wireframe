@@ -35,7 +35,7 @@ struct EchoService;
 impl Service for EchoService {
     type Error = Infallible;
 
-    async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let _ = black_box(request.frame().len());
         let correlation_id = request.correlation_id();
         Ok(ServiceResponse::new(request.into_inner(), correlation_id))
@@ -120,7 +120,7 @@ where
 {
     type Error = S::Error;
 
-    async fn call(&self, mut request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         self.policy.apply(&mut request);
         Next::new(&self.inner).call(request).await
     }

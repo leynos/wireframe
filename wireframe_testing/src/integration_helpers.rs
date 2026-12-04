@@ -9,7 +9,6 @@
 use std::{io::ErrorKind, net::SocketAddr};
 use std::{
     net::TcpListener as StdTcpListener,
-    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -263,11 +262,7 @@ pub fn factory() -> impl Fn() -> TestApp + Send + Sync + Clone + 'static {
 pub type CommonTestApp = wireframe::app::WireframeApp<BincodeSerializer, (), CommonTestEnvelope>;
 
 /// Handler type alias for [`CommonTestEnvelope`] handlers.
-pub type CommonHandler = Arc<
-    dyn Fn(&CommonTestEnvelope) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-        + Send
-        + Sync,
->;
+pub type CommonHandler = wireframe::app::Handler<CommonTestEnvelope>;
 
 /// Build a handler that counts invocations without modifying the response.
 ///
@@ -288,7 +283,7 @@ pub type CommonHandler = Arc<
 /// ```
 pub fn echo_handler(counter: &Arc<AtomicUsize>) -> CommonHandler {
     let shared_counter = counter.clone();
-    Arc::new(move |_: &CommonTestEnvelope| {
+    Arc::new(move |_: &CommonTestEnvelope, _| {
         let c = shared_counter.clone();
         Box::pin(async move {
             c.fetch_add(1, Ordering::SeqCst);

@@ -191,7 +191,7 @@ fn build_app() -> wireframe::Result<WireframeApp<BincodeSerializer, (), StreamTe
 
 /// Handler that lazily yields three data frames.
 fn stream_handler() -> ResponseHandler<StreamTestEnvelope> {
-    Arc::new(|_request: &StreamTestEnvelope| {
+    Arc::new(|_request: &StreamTestEnvelope, _| {
         Box::pin(async {
             let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
                 for payload in [1_u8, 2, 3] {
@@ -219,7 +219,7 @@ async fn send_payloads(sender: mpsc::Sender<Envelope>, payloads: impl IntoIterat
 
 /// Handler that streams two frames from a spawned producer.
 fn multi_handler() -> ResponseHandler<StreamTestEnvelope> {
-    Arc::new(|_request: &StreamTestEnvelope| {
+    Arc::new(|_request: &StreamTestEnvelope, _| {
         Box::pin(async {
             let (sender, response) = Response::with_channel(2);
             tokio::spawn(send_payloads(sender, [1_u8, 2]));
@@ -230,7 +230,7 @@ fn multi_handler() -> ResponseHandler<StreamTestEnvelope> {
 
 /// Handler that returns an empty stream, so only the terminator is sent.
 fn empty_handler() -> ResponseHandler<StreamTestEnvelope> {
-    Arc::new(|_request: &StreamTestEnvelope| {
+    Arc::new(|_request: &StreamTestEnvelope, _| {
         Box::pin(async {
             let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::empty());
             Response::Stream(stream)

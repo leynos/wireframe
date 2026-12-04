@@ -166,7 +166,7 @@ impl MemoryBudgetBackpressureWorld {
 
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (assembler, processed_rx) = FrameProcessingAssembler::new();
-        let handler: Handler<Envelope> = std::sync::Arc::new(move |envelope: &Envelope| {
+        let handler: Handler<Envelope> = std::sync::Arc::new(move |envelope: &Envelope, _| {
             let sender = tx.clone();
             let payload = envelope.payload_bytes().to_vec();
             Box::pin(async move {

@@ -76,7 +76,7 @@ where
 {
     type Error = std::convert::Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let cid = req.correlation_id();
         let (ping_req, _) = match Ping::from_bytes(req.frame()) {
             Ok(val) => val,
@@ -135,7 +135,7 @@ where
 {
     type Error = std::convert::Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         info!(frame = ?req.frame(), "request");
         let resp = self.inner.call(req).await?;
         info!(frame = ?resp.frame(), "response");
@@ -157,7 +157,10 @@ impl<E: Packet> Transform<HandlerService<E>> for Logging {
 fn build_app() -> AppResult<App> {
     App::new()?
         .serializer(BincodeSerializer)
-        .route(PING_ID, Arc::new(|_: &Envelope| Box::pin(ping_handler())))?
+        .route(
+            PING_ID,
+            Arc::new(|_: &Envelope, _| Box::pin(ping_handler())),
+        )?
         .wrap(PongMiddleware)?
         .wrap(Logging)
 }

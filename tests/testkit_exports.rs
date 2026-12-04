@@ -49,7 +49,7 @@ fn build_echo_app(
         .with_codec(codec)
         .route(
             1,
-            Arc::new(|_: &Envelope| -> BoxFuture<'static, ()> { Box::pin(async {}) }),
+            Arc::new(|_: &Envelope, _| -> BoxFuture<'_, ()> { Box::pin(async {}) }),
         )
         .map_err(|error| io::Error::other(format!("route: {error}")))
 }

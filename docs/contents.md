@@ -85,11 +85,15 @@ reference when navigating the project's design and architecture material.
 - [ADR 021: bound concurrent message assemblies][adr-021]
   Accepted cap, per-entry charge, running totals, and deadline-indexed expiry
   for message assembly.
+- [ADR 023: lend connection identity and state to handlers][adr-023]
+  Accepted borrowed `ConnectionView` for route handlers, streaming handlers,
+  middleware, and connection setup, with by-value teardown preserved.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
 [adr-020]: adrs/adr-0020-import-netsukes-release-verification-modules.md
 [adr-021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
+[adr-023]: adrs/adr-0023-lend-connection-identity-and-state-to-handlers.md
 
 ## Execution plans
 

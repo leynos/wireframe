@@ -57,7 +57,7 @@ where
                 streaming_routes: &self.streaming_handlers,
                 serializer: self.serializer.as_ref(),
                 codec: &self.codec,
-                on_connect: self.on_connect.as_deref(),
+                on_connect: self.on_connect.as_ref(),
                 on_disconnect: self.on_disconnect.as_deref(),
                 message_assembler: self.message_assembler.as_deref(),
                 fragmentation: self.fragmentation,

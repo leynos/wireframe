@@ -89,7 +89,7 @@ async fn drain_to_end(mut body: RequestBodyStream) -> bool {
 /// first; the truncated-body scenario answers only a body the peer cut short,
 /// so a clean end produces no reply at all.
 fn bulk_reply_handler(started: Arc<Notify>, waits_for_truncation: bool) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         let start_signal = Arc::clone(&started);
         Box::pin(async move {
             start_signal.notify_one();
@@ -111,7 +111,7 @@ fn truncated_body_reply(started: Arc<Notify>) -> StreamingHandler {
 
 /// Buffered route whose handler records whether it was served at all.
 fn recording_reply(served: Arc<AtomicBool>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         served.store(true, Ordering::SeqCst);
         Box::pin(async { Response::Single(Envelope::new(PARKED_ROUTE, None, vec![1])) })
     })

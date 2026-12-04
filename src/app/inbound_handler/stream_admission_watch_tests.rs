@@ -93,7 +93,7 @@ fn stalled_handler(
     release: Arc<Notify>,
     read: Arc<AtomicUsize>,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         let start_signal = Arc::clone(&started);
         let release_signal = Arc::clone(&release);
         let counted = Arc::clone(&read);
@@ -113,7 +113,7 @@ fn stalled_handler(
 /// The reply is the probe: it can only be written once the stalled body has
 /// been failed and the frame buffered behind it dispatched.
 fn probe_reply() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async { Response::Single(Envelope::new(PROBE_ROUTE, None, PROBE_REPLY.to_vec())) })
     })
 }

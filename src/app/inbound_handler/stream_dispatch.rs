@@ -128,6 +128,7 @@ where
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
     let mut state = LoopState::new(QueuedBytes::new());
+    state.streams.lend(connection.ctx.connection);
     let outcome = loop {
         match connection.step(&mut state).await {
             Ok(Step::Continue) => {}
@@ -156,7 +157,7 @@ where
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
     /// Advance the connection loop by one decision.
-    async fn step(&mut self, state: &mut LoopState) -> io::Result<Step> {
+    async fn step(&mut self, state: &mut LoopState<'_>) -> io::Result<Step> {
         // Shutdown is observed here, not only at the read boundary. A pending
         // chunk admission and a parked reply both keep the loop off the reader,
         // so a cancelled token would otherwise never be seen while either one
@@ -221,7 +222,7 @@ where
     /// Returns `true` when the connection must stop.
     async fn fail_stalled_body(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
         now: Instant,
     ) -> io::Result<bool> {
@@ -250,7 +251,7 @@ where
     /// Returns `true` when the connection must stop.
     async fn expire_bodies(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
     ) -> io::Result<bool> {
         // Bodies a quarantine pause evicted are failed here, like a timed purge.
@@ -274,7 +275,7 @@ where
     /// Returns `true` when the connection must stop.
     async fn drain_parked(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
     ) -> io::Result<bool> {
         if state.streams.is_live() {
@@ -306,7 +307,7 @@ where
     /// Route one loop event to its handler.
     async fn handle_event(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         event: Event<F::Frame>,
         queued: QueuedBytes,
     ) -> io::Result<Step> {

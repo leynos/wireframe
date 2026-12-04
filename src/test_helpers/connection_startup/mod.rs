@@ -254,7 +254,7 @@ where
     type Error = Infallible;
 
     /// Push this layer's tag around the delegated call.
-    async fn call(&self, mut request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         request.frame_mut().push(self.tag);
         let mut response = self.inner.call(request).await?;
         response.frame_mut().push(self.tag);
@@ -357,7 +357,7 @@ pub fn counted_app_factory(
 
 /// Build a handler that accepts an envelope without changing it.
 #[must_use]
-pub fn noop_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope| Box::pin(async {})) }
+pub fn noop_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope, _| Box::pin(async {})) }
 
 #[cfg(test)]
 mod tests;

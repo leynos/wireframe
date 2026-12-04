@@ -73,7 +73,7 @@ where
     /// step that expires assemblies may just have released them.
     pub(super) async fn drive_admission(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
         now: Instant,
     ) -> io::Result<AdmissionWait<F::Frame>> {

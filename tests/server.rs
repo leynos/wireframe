@@ -216,7 +216,7 @@ async fn connection_panic_is_caught(
     let listener = unused_listener()?;
     let server = WireframeServer::new(move || {
         factory()
-            .on_connection_setup(|| async { panic!("boom") })
+            .on_connection_setup(|_| async { panic!("boom") })
             .expect("failed to install panic setup callback")
     })
     .workers(1)

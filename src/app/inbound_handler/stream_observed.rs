@@ -70,7 +70,7 @@ where
     /// keeps the connection alive with nobody left to answer.
     pub(super) async fn dispatch_observed(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
         action: ObservedAction<'_, F::Frame>,
     ) -> io::Result<Dispatch> {

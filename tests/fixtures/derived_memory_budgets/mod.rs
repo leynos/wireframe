@@ -168,7 +168,7 @@ impl DerivedMemoryBudgetsWorld {
     /// Build the handler and payload channel shared by both startup modes.
     fn build_handler() -> (Handler<Envelope>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let handler: Handler<Envelope> = std::sync::Arc::new(move |envelope: &Envelope| {
+        let handler: Handler<Envelope> = std::sync::Arc::new(move |envelope: &Envelope, _| {
             let sender = tx.clone();
             let payload = envelope.payload_bytes().to_vec();
             Box::pin(async move {
