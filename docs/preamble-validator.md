@@ -55,6 +55,7 @@ sequenceDiagram
     participant PreambleDecoder
     participant SuccessCallback
     participant FailureCallback
+    participant WireframeApp
 
     Client->>Server: Connects and sends preamble bytes
     Server->>PreambleDecoder: Reads and decodes preamble
@@ -65,7 +66,7 @@ sequenceDiagram
         alt Callback returned an error
             Server-->>Client: Close connection
         else Callback succeeded
-            Server->>Client: Dispatch to WireframeApp with the preamble
+            Server->>WireframeApp: Hand over the connection and its preamble
         end
     else Decode failure
         PreambleDecoder-->>Server: DecodeError
