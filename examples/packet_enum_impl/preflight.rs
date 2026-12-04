@@ -50,6 +50,22 @@ const ALLOWED_VARIANTS: AllowedEnumVariants = AllowedEnumVariants::Range {
 /// Returns a [`DecodeError`] when a declared count or string length cannot be
 /// satisfied by the remaining bytes, a string is not valid UTF-8, or the packet
 /// discriminator is unknown. It never returns [`DecodeError::LimitExceeded`].
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// // A ping frame is an empty header map followed by the ping discriminator.
+/// let bytes = [0_u8, 0_u8];
+/// assert_eq!(preflight_frame(&bytes).expect("valid frame"), bytes.len());
+/// ```
+///
+/// ```rust,ignore
+/// // A huge declared count is rejected before bincode can reserve the map,
+/// // even though no entry bytes follow.
+/// let bytes = bincode::encode_to_vec(100_000_u64, bincode::config::standard())
+///     .expect("encode count");
+/// assert!(preflight_frame(&bytes).is_err());
+/// ```
 #[must_use = "the preflight result decides whether decoding may proceed"]
 pub(crate) fn preflight_frame(bytes: &[u8]) -> Result<usize, DecodeError> {
     let mut reader = Reader::new(bytes);
@@ -107,6 +123,22 @@ fn validate_stats(reader: &mut Reader<'_>) -> Result<(), DecodeError> {
 /// Returns the preflight error when the declared counts or lengths exceed the
 /// remaining bytes, or bincode's decode error when the bytes are not a valid
 /// [`Frame`] prefix.
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// use std::collections::HashMap;
+///
+/// let frame = Frame {
+///     headers: HashMap::new(),
+///     packet: ExamplePacket::Ping,
+/// };
+/// let bytes = bincode::encode_to_vec(&frame, bincode::config::standard())
+///     .expect("encode frame");
+/// let (decoded, consumed) = decode_frame(&bytes).expect("valid frame");
+/// assert!(matches!(decoded.packet, ExamplePacket::Ping));
+/// assert_eq!(consumed, bytes.len());
+/// ```
 #[must_use = "the decoded frame and consumed count must be used"]
 pub(crate) fn decode_frame(bytes: &[u8]) -> Result<(Frame, usize), DecodeError> {
     decode_frame_with(bytes, Frame::from_bytes)
@@ -122,6 +154,15 @@ pub(crate) fn decode_frame(bytes: &[u8]) -> Result<(Frame, usize), DecodeError> 
 ///
 /// Returns the preflight error before invoking `decoder` when a declared count
 /// or length cannot be satisfied, and otherwise returns the decoder's error.
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// let bytes = [0_u8, 0_u8];
+/// let (_, consumed) = decode_frame_with(&bytes, Frame::from_bytes)
+///     .expect("preflight and decoder accept a ping frame");
+/// assert_eq!(consumed, bytes.len());
+/// ```
 #[must_use = "the decoded frame and consumed count must be used"]
 pub(crate) fn decode_frame_with<D>(bytes: &[u8], decoder: D) -> Result<(Frame, usize), DecodeError>
 where
