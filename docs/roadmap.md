@@ -12,7 +12,7 @@ and production-ready 1.0 release.
 - Extensibility: Provide clear extension points, especially through middleware.
 - Robustness: Ensure the library is resilient and handles errors gracefully.
 
-## 1. Core functionality and API
+## 1. Core functionality and API (complete)
 
 This phase established the foundational components of the Wireframe server and
 the request and response lifecycle.
@@ -23,7 +23,7 @@ the request and response lifecycle.
   (`src/frame/mod.rs`).
 - [x] 1.1.2. Implement preamble validation for versioning and compatibility
   (`src/preamble/mod.rs`, `tests/preamble.rs`).
-- [ ] 1.1.3. Add an opt-in typed server preamble decoder and rejection handler
+- [x] 1.1.3. Add an opt-in typed server preamble decoder and rejection handler
   while preserving existing bincode preamble types and callbacks. Requires
   1.1.2. See [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md).
   - Keep bounded reads, deadlines, leftover replay, and cancellation under

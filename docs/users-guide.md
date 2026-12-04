@@ -993,24 +993,119 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Keep these in mind:
 
-- **Call `with_preamble` first**, because it clears any hooks registered
-  earlier.
+- **The legacy `with_preamble` path is order-sensitive.** Call it before
+  registering its success or failure hooks, because it clears earlier hooks.
+- **Use `with_preamble_decoder` for typed rejection reasons.** It pairs a
+  synchronous decoder with one rejection handler. This pair takes precedence
+  over the legacy failure callback regardless of registration order, and a later
+  `with_preamble` clears the pair and both legacy hooks. Registering a second
+  decoder replaces the first pair.
 - **A success handler that returns an error closes the connection.** The server
   writes nothing on your behalf, so send any rejection message before returning.
-- **`on_preamble_decode_failure`** receives decode errors and timeouts, along
-  with the stream, so that you can reply or log before the connection closes.
-- **There is always a deadline.** The read is bounded by
+- **`on_preamble_decode_failure`** receives bincode errors and synthesized
+  timeout errors on the legacy path. The typed handler receives a
+  `PreambleRejection`, which distinguishes a consumer reason from timeout,
+  transport I/O, size-limit, malformed-input, and invalid decoder output.
+- **Timeouts cover reads only.** A typed timeout arrives as
+  `PreambleRejection::TimedOut`; callbacks are outside the deadline. Shutdown
+  can cancel a callback before its best-effort reply is written.
+- **Decoders see raw wire bytes.** They run synchronously before every read,
+  beginning with an empty buffer. Wireframe caps its read buffer at 1 KiB, but
+  it cannot bound decoder CPU work or allocations beyond that buffer.
+  `PreambleDecodeStep::try_map` maps a complete step; with
+  `decode_bincode_prefix`, that means after full bincode decoding. A staged
+  handshake can inspect its raw prefix in a custom decoder.
+- **Reads have a deadline by default.** The read is bounded by
   `DEFAULT_PREAMBLE_TIMEOUT` (10 seconds) by default. `preamble_timeout`
   replaces that, and `disable_preamble_timeout` removes it. `Duration::ZERO`
   clamps to 1 ms. The deadline covers only the read.
-- **An empty preamble reads nothing.** Without `with_preamble`, or with a type
-  that encodes to no bytes, the connection goes straight to your application. A
-  client may then stay silent and wait for the server to speak first, through
+- **An empty preamble reads nothing with the default bincode decoder.** Without
+  `with_preamble`, or with a type that encodes to no bytes, the connection goes
+  straight to your application. A custom decoder may still request bytes. A
+  client may stay silent and wait for the server to speak first, through
   [a push](#server-connections-and-push-queues).
-- **Preambles are small.** Decoding is limited to 1 KiB.
+- **The framework read buffer is small.** It is capped at 1 KiB; custom decoder
+  CPU work and allocations beyond that buffer are not bounded by Wireframe.
 
 The [preamble validator guide](preamble-validator.md) goes further, and
 [Client preamble exchange](#client-preamble-exchange) covers the other end.
+
+### Select a reply with a typed rejection reason
+
+The decoder can reject three distinct input bytes with an enum reason. The
+handler sends no reply for one reason and writes different replies for the
+other two. The client reads and interprets those bytes itself; Wireframe does
+not define protocol rejection codes.
+
+<!-- tested-example: guide-server-typed-preamble -->
+```rust
+use std::{io, time::Duration};
+
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
+use wireframe::{
+    app::WireframeApp,
+    preamble::{PreambleDecodeStep, PreambleRejection},
+    server::WireframeServer,
+};
+
+#[derive(Debug)]
+enum RejectReason {
+    NoReply,
+    ReplyA,
+    ReplyB,
+}
+
+fn build_app() -> WireframeApp {
+    WireframeApp::default()
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let server = WireframeServer::new(build_app)
+        .with_preamble::<()>()
+        .with_preamble_decoder(
+            |bytes: &[u8]| match bytes.first() {
+                None => PreambleDecodeStep::<(), RejectReason>::NeedMore { additional: 1 },
+                Some(0) => PreambleDecodeStep::Rejected(RejectReason::NoReply),
+                Some(1) => PreambleDecodeStep::Rejected(RejectReason::ReplyA),
+                Some(_) => PreambleDecodeStep::Rejected(RejectReason::ReplyB),
+            },
+            |rejection: &PreambleRejection<RejectReason>, stream| {
+                Box::pin(async move {
+                    match rejection.reason() {
+                        Some(RejectReason::ReplyA) => stream.write_all(b"A").await?,
+                        Some(RejectReason::ReplyB) => stream.write_all(b"B").await?,
+                        Some(RejectReason::NoReply) | None => {}
+                    }
+                    Ok::<_, io::Error>(())
+                })
+            },
+        )
+        .bind("127.0.0.1:0".parse()?)?;
+    let address = server.local_addr().expect("bound server has an address");
+    let shutdown = server.spawn().await?;
+
+    for (input, expected) in [(0, &b""[..]), (1, &b"A"[..]), (2, &b"B"[..])] {
+        let mut client = TcpStream::connect(address).await?;
+        client.write_all(&[input]).await?;
+        client.shutdown().await?;
+        let mut reply = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            client.read_to_end(&mut reply),
+        )
+        .await??;
+        assert_eq!(reply, expected);
+    }
+
+    shutdown.stop();
+    shutdown.drained().await?;
+    Ok(())
+}
+```
 
 ## Connection lifecycle and state
 

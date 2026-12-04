@@ -1,4 +1,4 @@
-//! Deterministic expiry of a streaming assembly during a connection read wait.
+//! Expiry of a streaming assembly during a connection read wait.
 //!
 //! The connection loop purges at the start of a step and then waits for the
 //! next frame, so a deadline can pass during that wait. This test drives a
@@ -45,7 +45,9 @@ const ROUTE: u32 = 92;
 const BUFFER_CAPACITY: usize = 512;
 const CORRELATION_ID: Option<u64> = Some(31);
 const WAIT: Duration = Duration::from_secs(2);
-const DEADLINE: Duration = Duration::from_millis(1);
+// Assembly expiry uses the real standard-library clock. Leave scheduling
+// margin for first-chunk admission before testing expiry during the read wait.
+const DEADLINE: Duration = Duration::from_secs(1);
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -242,14 +244,19 @@ async fn a_continuation_after_the_read_wait_times_out_once() -> TestResult {
     send_assembly(&mut client, &first).await?;
     timeout(WAIT, first_chunk_seen.notified())
         .await
-        .map_err(|_| "the handler never received the first chunk")?;
+        .map_err(|_| {
+            format!(
+                "the handler never received the first chunk; observed={:?}",
+                observed.lock(),
+            )
+        })?;
 
     // The loop has delivered the first chunk; wait until it parks on the
     // reader, which is the read wait the deadline must pass during.
     wait_for_read_wait(&idle, &idle_polls, 0).await?;
     // With a 60-second read timeout no other event can start a step, so no
     // reporting purge can run between this parking and the continuation.
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::sleep(DEADLINE + Duration::from_millis(20)).await;
 
     let idle_before_continuation = idle_polls.load(Ordering::SeqCst);
     log.clear();
