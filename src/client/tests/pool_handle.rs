@@ -15,7 +15,7 @@ use tokio::{
 };
 
 use crate::{
-    client::{ClientError, ClientPoolConfig, PoolFairnessPolicy},
+    client::{ClientError, ClientPoolConfig, PoolFairnessPolicy, PoolTaskChurnObserver},
     test_helpers::{
         Ping,
         Pong,
@@ -28,6 +28,17 @@ use crate::{
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+/// Yield until the pool records `target` capacity waits.
+async fn wait_for_capacity_waits(observer: &PoolTaskChurnObserver, target: u64) {
+    timeout(Duration::from_secs(1), async {
+        while observer.snapshot().capacity_waits < target {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the acquisition should enter the capacity wait before the deadline");
+}
 
 #[rustfmt::skip]
 #[fixture]
@@ -216,5 +227,135 @@ async fn handle_path_recycles_after_idle_timeout(
     assert_eq!(preamble_callback_count.load(Ordering::SeqCst), 2);
     assert_eq!(server.preamble_count(), 2);
     assert_eq!(server.connection_count(), 2);
+    Ok(())
+}
+
+/// A waiter that is already queued takes priority over a new fast-path caller.
+///
+/// The newcomer starts immediately after the held lease is released, before
+/// the actor has been polled. Its probe finds the released permit, but the
+/// queued waiter's pending acquisition is still in flight, so the post-probe
+/// re-check must reject the grant and queue the newcomer behind it. Both
+/// fairness policies serve the incumbent first.
+#[rstest]
+#[case(PoolFairnessPolicy::Fifo)]
+#[case(PoolFairnessPolicy::RoundRobin)]
+#[tokio::test(flavor = "current_thread")]
+async fn queued_waiter_is_served_before_an_immediate_caller(
+    #[case] policy: PoolFairnessPolicy,
+) -> TestResult {
+    let (_server, pool) = build_handle_pool(
+        ClientPoolConfig::default()
+            .pool_size(1)
+            .max_in_flight_per_socket(1)
+            .fairness_policy(policy),
+    )
+    .await?;
+    let observer = pool.task_churn_observer();
+    let mut blocker = pool.handle();
+    let held = blocker.acquire().await?;
+    let waits_before = observer.snapshot().capacity_waits;
+    let grants = Arc::new(Mutex::new(Vec::new()));
+
+    let waiter = tokio::spawn(acquire_and_record(
+        pool.handle(),
+        "waiter",
+        1,
+        Arc::clone(&grants),
+    ));
+    wait_for_capacity_waits(&observer, waits_before + 1).await;
+
+    drop(held);
+    // Deliberately no yield here: the newcomer's first poll races the actor,
+    // which is exactly the window the post-probe re-check exists for.
+    let newcomer = tokio::spawn(acquire_and_record(
+        pool.handle(),
+        "newcomer",
+        1,
+        Arc::clone(&grants),
+    ));
+
+    waiter.await??;
+    newcomer.await??;
+
+    let observed = grants.lock().await.clone();
+    assert_eq!(
+        observed,
+        vec!["waiter", "newcomer"],
+        "the queued waiter must be served before a caller that arrives after it"
+    );
+    assert!(
+        observer.immediate_grants() >= 1,
+        "the pool must have used its caller-side path for the uncontended leases"
+    );
+    Ok(())
+}
+
+/// An idle pool never parks and never registers the ephemeral handle.
+#[rstest]
+#[tokio::test(flavor = "current_thread")]
+async fn idle_acquisitions_use_the_caller_path_and_never_park(
+    client_pool_config: ClientPoolConfig,
+) -> TestResult {
+    let (_server, pool) = build_handle_pool(client_pool_config).await?;
+    let observer = pool.task_churn_observer();
+    let deregistrations_before = observer.handle_deregistrations();
+
+    for _ in 0..8 {
+        let lease = pool.acquire().await?;
+        drop(lease);
+    }
+
+    assert_eq!(
+        observer.immediate_grants(),
+        8,
+        "every idle acquisition must be granted from the caller"
+    );
+    assert_eq!(
+        observer.snapshot().capacity_waits,
+        0,
+        "an idle pool must never park a caller"
+    );
+    assert_eq!(
+        observer.handle_deregistrations(),
+        deregistrations_before,
+        "an idle pool.acquire() must not register or deregister a handle"
+    );
+    Ok(())
+}
+
+/// A full waiter queue refuses a new acquisition with the typed limit.
+#[rstest]
+#[tokio::test(flavor = "current_thread")]
+async fn a_full_waiter_queue_reports_pool_saturated(
+    client_pool_config: ClientPoolConfig,
+) -> TestResult {
+    let (_server, pool) = build_handle_pool(
+        client_pool_config
+            .pool_size(1)
+            .max_in_flight_per_socket(1)
+            .max_waiters(1),
+    )
+    .await?;
+    let observer = pool.task_churn_observer();
+    let mut holder = pool.handle();
+    let held = holder.acquire().await?;
+    let waits_before = observer.snapshot().capacity_waits;
+
+    let mut waiter = pool.handle();
+    let waiting = tokio::spawn(async move { waiter.acquire().await });
+    wait_for_capacity_waits(&observer, waits_before + 1).await;
+
+    let Err(error) = pool.acquire().await else {
+        panic!("a full waiter queue must refuse a new acquisition");
+    };
+    assert!(
+        matches!(error, ClientError::PoolSaturated { limit: 1 }),
+        "a full queue must report its configured limit: {error}"
+    );
+
+    drop(held);
+    let lease = timeout(Duration::from_secs(1), waiting).await???;
+    drop(lease);
     Ok(())
 }

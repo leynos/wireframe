@@ -30,6 +30,7 @@
 //! keeps iteration one comparable with iteration ten.
 
 mod contended;
+mod contenders;
 mod distribution;
 mod harness;
 mod phase;
@@ -37,6 +38,11 @@ mod phase;
 use std::time::Duration;
 
 pub use contended::CONTENDED_BURST_TIMEOUT;
+// Visible to this support module's own tests, which drive one burst against a
+// hand-built pool to prove a failed burst leaves no contender behind. Gated
+// with them so a non-test build carries no unused re-export.
+#[cfg(test)]
+pub(super) use contended::{CONTENDED_WAIT_TIMEOUT, contended_round_bounded};
 pub use distribution::{CONTENDED_LATENCY_SAMPLES, ContendedLatency, measure_contended_latency};
 pub use harness::PoolHarness;
 use wireframe::client::ClientError;
@@ -120,6 +126,7 @@ pub(super) fn pool_config(workload: PoolWorkload) -> wireframe::client::ClientPo
     workload
         .mode
         .configure(wireframe::client::ClientPoolConfig::default().pool_size(workload.pool_size))
+        .acquisition_strategy(workload.strategy)
 }
 
 /// Acquire and immediately release `rounds` leases, counting the grants.
@@ -160,6 +167,7 @@ pub(super) async fn acquire_round(
 /// # Examples
 ///
 /// ```rust,no_run
+/// use wireframe::client::PoolAcquisitionStrategy;
 /// use wireframe_testing::runtime_ownership_benchmarks::{
 ///     AcquisitionMode,
 ///     PoolWorkload,
@@ -173,6 +181,7 @@ pub(super) async fn acquire_round(
 ///         mode: AcquisitionMode::Uncontended,
 ///         acquisitions: 16,
 ///         contenders: 16,
+///         strategy: PoolAcquisitionStrategy::CallerFastPath,
 ///     },
 ///     1,
 /// )
@@ -196,6 +205,7 @@ pub async fn measure_pool_acquisition(
             construction: Duration::ZERO,
             scheduler_spawns: 0,
             capacity_waits: 0,
+            immediate_grants: 0,
             alive_tasks_before: alive_tasks(),
             alive_tasks_after: alive_tasks(),
         });

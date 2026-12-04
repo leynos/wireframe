@@ -1,5 +1,7 @@
 //! The contended slow path: rejection rules, observed waits, and churn.
 
+use wireframe::client::PoolAcquisitionStrategy;
+
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::{
     AcquisitionMode,
     PoolMeasurement,
@@ -26,21 +28,43 @@ fn fifo_baseline_workloads_cover_each_pool_size_and_can_contend() {
     let workloads = contended_fifo_pool_workloads();
 
     assert_eq!(
-        workloads.map(|workload| workload.pool_size),
-        [1, 4, 16],
-        "workloads.map(|workload| workload.pool_size) should equal [1, 4, 16]"
+        workloads
+            .iter()
+            .map(|workload| workload.pool_size)
+            .collect::<Vec<_>>(),
+        [1, 4, 16, 1, 4, 16],
+        "each size must appear once per acquisition route"
     );
     assert_eq!(
-        workloads.map(|workload| workload.contenders),
-        [16, 16, 17],
-        "workloads.map(|workload| workload.contenders) should equal [16, 16, 17]"
+        workloads
+            .iter()
+            .map(|workload| workload.contenders)
+            .collect::<Vec<_>>(),
+        [16, 16, 17, 16, 16, 17],
+        "the 16-slot workload needs one extra contender to observe a wait"
+    );
+    assert!(
+        workloads
+            .iter()
+            .all(|workload| workload.mode == AcquisitionMode::ContendedFifo),
+        "every canonical FIFO workload must use the FIFO policy"
     );
     assert_eq!(
-        workloads.map(|workload| workload.mode),
-        [AcquisitionMode::ContendedFifo; 3],
-        "workloads.map(|workload| workload.mode) should equal [AcquisitionMode::ContendedFifo; 3]"
+        workloads
+            .iter()
+            .map(|workload| workload.strategy)
+            .collect::<Vec<_>>(),
+        [
+            PoolAcquisitionStrategy::ActorOnly,
+            PoolAcquisitionStrategy::ActorOnly,
+            PoolAcquisitionStrategy::ActorOnly,
+            PoolAcquisitionStrategy::CallerFastPath,
+            PoolAcquisitionStrategy::CallerFastPath,
+            PoolAcquisitionStrategy::CallerFastPath,
+        ],
+        "the before arm runs first, then the candidate"
     );
-    for workload in workloads {
+    for workload in &workloads {
         assert!(
             workload.validate().is_ok(),
             "{} must exceed its slot count to enter the contended path",
@@ -48,16 +72,19 @@ fn fifo_baseline_workloads_cover_each_pool_size_and_can_contend() {
         );
     }
     assert_eq!(
-        workloads.map(PoolWorkload::label),
+        workloads
+            .iter()
+            .map(|workload| workload.label())
+            .collect::<Vec<_>>(),
         [
-            "contended_fifo_pool_1_contenders_16_rounds_8",
-            "contended_fifo_pool_4_contenders_16_rounds_8",
-            "contended_fifo_pool_16_contenders_17_rounds_8",
+            "contended_fifo_pool_1_contenders_16_rounds_8_strategy_actor_only",
+            "contended_fifo_pool_4_contenders_16_rounds_8_strategy_actor_only",
+            "contended_fifo_pool_16_contenders_17_rounds_8_strategy_actor_only",
+            "contended_fifo_pool_1_contenders_16_rounds_8_strategy_caller_fast_path",
+            "contended_fifo_pool_4_contenders_16_rounds_8_strategy_caller_fast_path",
+            "contended_fifo_pool_16_contenders_17_rounds_8_strategy_caller_fast_path",
         ],
-        "workloads.map(PoolWorkload::label) should equal [ \
-         \"contended_fifo_pool_1_contenders_16_rounds_8\", \
-         \"contended_fifo_pool_4_contenders_16_rounds_8\", \
-         \"contended_fifo_pool_16_contenders_17_rounds_8\", ]"
+        "the pinned labels must name the route as well as the parameters"
     );
 }
 
@@ -95,6 +122,7 @@ async fn contended_mode_needs_more_contenders_than_slots() {
             mode: AcquisitionMode::ContendedFifo,
             acquisitions: 8,
             contenders: 4,
+            strategy: PoolAcquisitionStrategy::CallerFastPath,
         },
         1,
     )
@@ -122,37 +150,55 @@ async fn contended_acquisition_grants_leases(
 }
 
 /// Check successful bursts share the same capacity and progress contract.
+///
+/// Both routes run the same workload, so a difference in the counters is a
+/// property of the route rather than of the scenario. The actor-only arm must
+/// report no caller-side grants; the fast-path arm must report at least the
+/// scaffolding leases taken to exhaust the pool.
 async fn assert_contended_grants(
     pool_size: usize,
     contenders: usize,
     mode: AcquisitionMode,
 ) -> Result<(), String> {
-    let measurement = contended_burst_with_retry(PoolWorkload {
-        pool_size,
-        mode,
-        acquisitions: 8,
-        contenders,
-    })
-    .await?;
+    for strategy in crate::runtime_ownership_benchmarks::ACQUISITION_STRATEGIES {
+        let measurement = contended_burst_with_retry(PoolWorkload {
+            pool_size,
+            mode,
+            acquisitions: 8,
+            contenders,
+            strategy,
+        })
+        .await?;
 
-    assert!(
-        measurement.capacity_waits >= u64::try_from(contenders).unwrap_or(u64::MAX),
-        "a burst that empties a {pool_size}-slot pool and holds it empty must park every one of \
-         {contenders} contenders, but {} waits were recorded",
-        measurement.capacity_waits
-    );
-    assert!(
-        measurement.contended(),
-        "the measurement must classify itself as contended"
-    );
-    assert_eq!(
-        measurement.scheduler_spawns, 0,
-        "handing capacity to parked waiters must reuse the pool's scheduler task"
-    );
-    assert!(
-        measurement.acquisitions >= 1,
-        "contended contenders must still be granted leases"
-    );
+        assert!(
+            measurement.capacity_waits >= u64::try_from(contenders).unwrap_or(u64::MAX),
+            "a {strategy:?} burst that empties a {pool_size}-slot pool and holds it empty must \
+             park every one of {contenders} contenders, but {} waits were recorded",
+            measurement.capacity_waits
+        );
+        assert!(
+            measurement.contended(),
+            "the measurement must classify itself as contended"
+        );
+        assert_eq!(
+            measurement.scheduler_spawns, 0,
+            "handing capacity to parked waiters must reuse the pool's scheduler task"
+        );
+        assert!(
+            measurement.acquisitions >= 1,
+            "contended contenders must still be granted leases"
+        );
+        match strategy {
+            PoolAcquisitionStrategy::ActorOnly => assert_eq!(
+                measurement.immediate_grants, 0,
+                "the actor-only arm must route every acquisition through the mailbox"
+            ),
+            PoolAcquisitionStrategy::CallerFastPath => assert!(
+                measurement.immediate_grants >= 1,
+                "the fast-path arm must grant its capacity-holding leases without the actor"
+            ),
+        }
+    }
     Ok(())
 }
 

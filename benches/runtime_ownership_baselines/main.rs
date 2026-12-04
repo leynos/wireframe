@@ -9,7 +9,7 @@
 //! | `startup/connection` | application connection startup | `measure_startup` |
 //! | `startup/configured` | startup with every configurable component installed | `measure_configured_startup` |
 //! | `startup/preparation` | building, preparing, and dropping the configured application | `measure_configured_startup` |
-//! | `pool/acquisition` | uncontended client pool acquisition | `measure_pool_acquisition` |
+//! | `pool/acquisition` | uncontended client pool acquisition, both routes | `measure_pool_acquisition` |
 //!
 //! Contended pool acquisition is deliberately absent from that table. It is
 //! reported after `Criterion::final_summary` as bounded `tracing` events rather
@@ -76,7 +76,12 @@ use crate::{
         run_scope,
         startup_scope,
     },
-    observe::{init_observation_subscriber, observe_contended_acquisition, observe_push_waits},
+    observe::{
+        init_observation_subscriber,
+        observe_contended_acquisition,
+        observe_pool_acquisition,
+        observe_push_waits,
+    },
     scenarios::expect_bench,
 };
 
@@ -99,5 +104,6 @@ fn main() {
     criterion.final_summary();
 
     observe_push_waits(&runtime);
+    observe_pool_acquisition(&runtime);
     observe_contended_acquisition(&runtime);
 }

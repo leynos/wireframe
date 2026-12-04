@@ -172,12 +172,18 @@ impl PoolHarness {
         let mut latency = ContendedLatency::default();
         for _ in 0..samples {
             let churn_before = self.observer.snapshot();
+            let immediate_before = self.observer.immediate_grants();
             let started = Instant::now();
             let outcome = contended_round_bounded(self.workload, &self.pool, &self.observer).await;
             // Timed before classifying, so a failure's duration is available
             // for diagnostics even though it contributes no sample.
             let elapsed = started.elapsed();
             latency.push_churn(self.observer.snapshot().since(churn_before));
+            latency.push_immediate_grants(
+                self.observer
+                    .immediate_grants()
+                    .saturating_sub(immediate_before),
+            );
             match outcome {
                 Ok(_) => latency.push_sample(elapsed),
                 Err(error) => latency.push_failure(error),

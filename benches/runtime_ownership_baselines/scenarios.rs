@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use wireframe_testing::runtime_ownership_benchmarks::{
+    ACQUISITION_STRATEGIES,
     AcquisitionMode,
     ActorWorkload,
     CancellationMode,
@@ -276,27 +277,36 @@ pub(crate) fn configured_preparation_workloads() -> Vec<ConfiguredStartupWorkloa
 /// its counters under a timeout instead of timing it. See
 /// `docs/runtime-ownership-baselines.md`.
 pub(crate) fn uncontended_pool_workloads() -> Vec<PoolWorkload> {
-    POOL_SIZES
+    ACQUISITION_STRATEGIES
         .into_iter()
-        .map(|pool_size| PoolWorkload {
-            pool_size,
-            mode: AcquisitionMode::Uncontended,
-            ..PoolWorkload::default()
+        .flat_map(|strategy| {
+            POOL_SIZES.into_iter().map(move |pool_size| PoolWorkload {
+                pool_size,
+                mode: AcquisitionMode::Uncontended,
+                strategy,
+                ..PoolWorkload::default()
+            })
         })
         .collect()
 }
 
 /// Contended workloads reported as bounded timing observations.
 ///
-/// FIFO runs cover all baseline pool sizes. Round-robin remains the existing
-/// size-four comparison so its label and workload stay directly comparable.
+/// FIFO runs cover all baseline pool sizes for both acquisition routes.
+/// Round-robin remains the existing size-four comparison, also for both
+/// routes, so its label and workload stay directly comparable.
 pub(crate) fn contended_pool_workloads() -> Vec<PoolWorkload> {
-    let mut workloads = contended_fifo_pool_workloads().to_vec();
-    workloads.push(PoolWorkload {
-        pool_size: CONTENDED_POOL_SIZE,
-        mode: AcquisitionMode::ContendedRoundRobin,
-        contenders: CONTENDED_POOL_CONTENDERS,
-        ..PoolWorkload::default()
-    });
+    let mut workloads = contended_fifo_pool_workloads();
+    workloads.extend(
+        ACQUISITION_STRATEGIES
+            .into_iter()
+            .map(|strategy| PoolWorkload {
+                pool_size: CONTENDED_POOL_SIZE,
+                mode: AcquisitionMode::ContendedRoundRobin,
+                contenders: CONTENDED_POOL_CONTENDERS,
+                strategy,
+                ..PoolWorkload::default()
+            }),
+    );
     workloads
 }

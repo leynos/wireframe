@@ -1,6 +1,7 @@
 //! Step definitions for `PoolHandle` behavioural tests.
 
 use rstest_bdd_macros::{given, then, when};
+use wireframe::client::PoolFairnessPolicy;
 
 use crate::fixtures::client_pool_handle::{ClientPoolHandleWorld, TestResult};
 
@@ -56,6 +57,16 @@ fn when_one_logical_session_holds_the_only_lease(
     rt.block_on(client_pool_handle_world.run_back_pressure_scenario())
 }
 
+#[when("a queued session and a new immediate caller compete for the released lease")]
+fn when_a_queued_session_and_a_new_caller_compete(
+    client_pool_handle_world: &mut ClientPoolHandleWorld,
+) -> TestResult {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(client_pool_handle_world.run_waiter_priority_scenario(PoolFairnessPolicy::Fifo))
+}
+
 #[when("one logical session reuses a warm socket and then idles past timeout")]
 fn when_one_logical_session_reuses_then_idles(
     client_pool_handle_world: &mut ClientPoolHandleWorld,
@@ -74,6 +85,17 @@ fn then_the_logical_sessions_alternate_fairly(
         Ok(())
     } else {
         Err("expected logical sessions to alternate fairly".into())
+    }
+}
+
+#[then("the queued session is served before the new caller")]
+fn then_the_queued_session_is_served_first(
+    client_pool_handle_world: &mut ClientPoolHandleWorld,
+) -> TestResult {
+    if client_pool_handle_world.waiter_priority_preserved() {
+        Ok(())
+    } else {
+        Err("expected the queued session to be served before the new immediate caller".into())
     }
 }
 

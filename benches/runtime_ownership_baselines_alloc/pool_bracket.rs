@@ -100,7 +100,18 @@ fn pool_bracket_readings(
 }
 
 /// Build the workload the bracket checks measure, at their own parameters.
-fn bracket_workload() -> PoolWorkload { PoolWorkload::default() }
+///
+/// Deliberately the actor-only route: its command and oneshot allocation is
+/// what lets [`verify_measured_phase_is_bracketed`] tell a window that wraps the
+/// acquire path from one that wraps nothing. The caller fast path may allocate
+/// nothing inside the window — that is the improvement the capture records —
+/// which would make the second half of the bracket check vacuous.
+fn bracket_workload() -> PoolWorkload {
+    PoolWorkload {
+        strategy: wireframe::client::PoolAcquisitionStrategy::ActorOnly,
+        ..PoolWorkload::default()
+    }
+}
 
 /// Prove the pool scope's bracketed window really excludes pool construction.
 ///

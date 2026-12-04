@@ -47,6 +47,7 @@ pub mod connection_startup_benchmark_support;
 pub mod push_benchmark_support;
 
 pub use client_pool_benchmark_support::{
+    ACQUISITION_STRATEGIES,
     AcquisitionMode,
     CONTENDED_BURST_TIMEOUT,
     CONTENDED_LATENCY_SAMPLES,
@@ -141,6 +142,8 @@ impl RuntimeOwnershipWorkload for client_pool_benchmark_support::PoolWorkload {
 mod tests {
     //! Coverage for the label contract the baseline table depends on.
 
+    use wireframe::client::PoolAcquisitionStrategy;
+
     use super::{
         AcquisitionMode,
         ActorWorkload,
@@ -182,6 +185,7 @@ mod tests {
                 mode: AcquisitionMode::ContendedRoundRobin,
                 acquisitions: 32,
                 contenders: 64,
+                strategy: PoolAcquisitionStrategy::CallerFastPath,
             },
         ]);
 

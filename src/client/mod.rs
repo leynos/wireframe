@@ -47,6 +47,8 @@ pub use hooks::{
     ClientConnectionTeardownHandler,
     ClientErrorHandler,
 };
+#[cfg(all(feature = "pool", any(test, feature = "test-support")))]
+pub use pool::PoolAcquisitionStrategy;
 #[cfg(feature = "pool")]
 pub use pool::{
     ClientPoolConfig,

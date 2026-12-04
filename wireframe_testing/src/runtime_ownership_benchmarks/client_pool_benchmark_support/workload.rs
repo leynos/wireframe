@@ -6,10 +6,19 @@
 
 use std::time::Duration;
 
-use wireframe::client::PoolFairnessPolicy;
+use wireframe::client::{PoolAcquisitionStrategy, PoolFairnessPolicy};
 
 /// Pool sizes the issue asks to cover.
 pub const POOL_SIZES: [usize; 3] = [1, 4, 16];
+
+/// Acquisition routes the baseline compares in one binary.
+///
+/// The actor-only route is the pre-#945 behaviour and runs first, so a
+/// Criterion report reads as the before arm followed by the candidate.
+pub const ACQUISITION_STRATEGIES: [PoolAcquisitionStrategy; 2] = [
+    PoolAcquisitionStrategy::ActorOnly,
+    PoolAcquisitionStrategy::CallerFastPath,
+];
 
 /// Acquisitions used by the benchmark's default uncontended workload.
 pub const DEFAULT_ACQUISITIONS: usize = 256;
@@ -132,6 +141,11 @@ pub struct PoolWorkload {
     pub acquisitions: usize,
     /// Contending callers in the contended regimes.
     pub contenders: usize,
+    /// Acquisition route the pool is configured for.
+    ///
+    /// Both routes run in the same benchmark binary, so the comparison does
+    /// not depend on two revisions, two toolchains, or two host loads.
+    pub strategy: PoolAcquisitionStrategy,
 }
 
 impl Default for PoolWorkload {
@@ -141,6 +155,7 @@ impl Default for PoolWorkload {
             mode: AcquisitionMode::Uncontended,
             acquisitions: DEFAULT_ACQUISITIONS,
             contenders: DEFAULT_CONTENDERS,
+            strategy: PoolAcquisitionStrategy::CallerFastPath,
         }
     }
 }
@@ -151,6 +166,7 @@ impl PoolWorkload {
     /// # Examples
     ///
     /// ```
+    /// use wireframe::client::PoolAcquisitionStrategy;
     /// use wireframe_testing::runtime_ownership_benchmarks::{AcquisitionMode, PoolWorkload};
     ///
     /// let uncontended = PoolWorkload {
@@ -158,10 +174,11 @@ impl PoolWorkload {
     ///     mode: AcquisitionMode::Uncontended,
     ///     acquisitions: 256,
     ///     contenders: 16,
+    ///     strategy: PoolAcquisitionStrategy::CallerFastPath,
     /// };
     /// assert_eq!(
     ///     uncontended.label(),
-    ///     "uncontended_pool_4_acquisitions_256_contenders_1"
+    ///     "uncontended_pool_4_acquisitions_256_contenders_1_strategy_caller_fast_path"
     /// );
     ///
     /// let contended = PoolWorkload {
@@ -170,7 +187,7 @@ impl PoolWorkload {
     /// };
     /// assert_eq!(
     ///     contended.label(),
-    ///     "contended_fifo_pool_4_contenders_16_rounds_8"
+    ///     "contended_fifo_pool_4_contenders_16_rounds_8_strategy_caller_fast_path"
     /// );
     /// ```
     ///
@@ -186,12 +203,17 @@ impl PoolWorkload {
         let mode = self.mode.label();
         let pool_size = self.pool_size;
         let contenders = self.mode.contenders(self.contenders);
+        let strategy = self.strategy.label();
         if self.mode.is_contended() {
             let rounds = CONTENDED_ROUNDS_PER_CONTENDER;
-            format!("{mode}_pool_{pool_size}_contenders_{contenders}_rounds_{rounds}")
+            format!(
+                "{mode}_pool_{pool_size}_contenders_{contenders}_rounds_{rounds}_strategy_{strategy}"
+            )
         } else {
             let acquisitions = self.acquisitions;
-            format!("{mode}_pool_{pool_size}_acquisitions_{acquisitions}_contenders_{contenders}")
+            format!(
+                "{mode}_pool_{pool_size}_acquisitions_{acquisitions}_contenders_{contenders}_strategy_{strategy}"
+            )
         }
     }
 
@@ -213,11 +235,13 @@ impl PoolWorkload {
     }
 }
 
-/// FIFO contended workloads for every pool size used by runtime baselines.
+/// FIFO contended workloads for every pool size and both acquisition routes.
 ///
 /// The default of sixteen contenders exceeds pool sizes one and four. A
 /// 16-slot pool needs one additional contender for the harness to observe a
-/// capacity wait, so its label records seventeen.
+/// capacity wait, so its label records seventeen. Each size is measured once
+/// per route, so the actor-only and fast-path arms share one binary, one
+/// runtime and one host.
 ///
 /// # Examples
 ///
@@ -225,17 +249,24 @@ impl PoolWorkload {
 /// use wireframe_testing::runtime_ownership_benchmarks::contended_fifo_pool_workloads;
 ///
 /// let workloads = contended_fifo_pool_workloads();
+/// assert_eq!(workloads.len(), 6);
 /// assert_eq!(workloads[0].pool_size, 1);
 /// assert_eq!(workloads[2].contenders, 17);
 /// ```
 #[must_use]
-pub fn contended_fifo_pool_workloads() -> [PoolWorkload; POOL_SIZES.len()] {
-    POOL_SIZES.map(|pool_size| PoolWorkload {
-        pool_size,
-        mode: AcquisitionMode::ContendedFifo,
-        contenders: DEFAULT_CONTENDERS.max(pool_size.saturating_add(1)),
-        ..PoolWorkload::default()
-    })
+pub fn contended_fifo_pool_workloads() -> Vec<PoolWorkload> {
+    ACQUISITION_STRATEGIES
+        .into_iter()
+        .flat_map(|strategy| {
+            POOL_SIZES.map(move |pool_size| PoolWorkload {
+                pool_size,
+                mode: AcquisitionMode::ContendedFifo,
+                contenders: DEFAULT_CONTENDERS.max(pool_size.saturating_add(1)),
+                strategy,
+                ..PoolWorkload::default()
+            })
+        })
+        .collect()
 }
 
 /// Result of measuring one pool workload.
@@ -270,6 +301,14 @@ pub struct PoolMeasurement {
     /// scenario asserts this is non-zero, because contenders outnumbering slots
     /// only makes exhaustion possible — this counts it happening.
     pub capacity_waits: u64,
+    /// Acquisitions granted by the caller-side immediate path.
+    ///
+    /// A fast-path uncontended burst grants every lease this way, so the count
+    /// equals [`Self::acquisitions`]. The actor-only arm must report zero: it
+    /// routes every acquisition through the mailbox even when capacity is
+    /// free. Together the two arms prove the selector changes the route and
+    /// not merely the timing.
+    pub immediate_grants: u64,
     /// Live tasks immediately before the first acquisition phase.
     ///
     /// Sampled after the pool is built and warmed, so eager bb8 connection tasks
@@ -295,6 +334,7 @@ impl PoolMeasurement {
     ///     construction: Duration::ZERO,
     ///     scheduler_spawns: 0,
     ///     capacity_waits: 0,
+    ///     immediate_grants: 0,
     ///     alive_tasks_before: 2,
     ///     alive_tasks_after: 2,
     /// };
@@ -323,6 +363,7 @@ impl PoolMeasurement {
     ///     construction: Duration::ZERO,
     ///     scheduler_spawns: 0,
     ///     capacity_waits: 0,
+    ///     immediate_grants: 0,
     ///     alive_tasks_before: 2,
     ///     alive_tasks_after: 2,
     /// };

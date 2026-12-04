@@ -33,20 +33,12 @@
 //! uncontended workloads, which assert the same counter is *zero* when the pool
 //! is never exhausted, so a counter that merely increments wantonly fails there.
 
-use std::{
-    sync::{
-        Arc,
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::{sync::Mutex, time::Duration};
 
-use tokio::sync::Barrier;
-use wireframe::client::{ClientError, PoolTaskChurnObserver};
+use wireframe::client::PoolTaskChurnObserver;
 
 use super::{
-    acquire_round,
+    contenders::Contenders,
     phase::{TestHandle, TestPool},
     pool_config,
 };
@@ -135,7 +127,7 @@ async fn hold_all_capacity(handle: &mut TestHandle, count: usize) -> Result<Vec<
 /// The timeout exists to bound a *hang*, not to measure speed: see
 /// [`CONTENDED_BURST_TIMEOUT`]. Without it a deadlocked burst never returns and
 /// the caller blocks forever.
-pub(super) async fn contended_round_bounded(
+pub(crate) async fn contended_round_bounded(
     workload: PoolWorkload,
     pool: &TestPool,
     observer: &PoolTaskChurnObserver,
@@ -173,71 +165,33 @@ async fn contended_round(
     // Spawn the contenders, then wait for the pool to report them parking.
     // Nothing is released until that report arrives, which is what makes the
     // parked waiters an observed fact rather than a hopeful one.
-    let blocked = contend(pool, contenders, 1);
-    let reported = awaits_forced_waits(observer, waits_before, contenders).await;
+    let mut blocked = Contenders::spawn(pool, contenders, 1);
+    let reported =
+        awaits_forced_waits(observer, waits_before, contenders, blocked.failures()).await;
 
     // Release the holdings as a unit, so every permit returns at once and the
     // parked contenders are served one at a time as each drops the lease it
     // just took. Done before propagating the witness error: a burst that could
     // not observe its waiters still has to give the pool its capacity back.
     drop(held);
-    reported?;
+    if let Err(error) = reported {
+        // A failure may leave contenders parked forever: nobody will release
+        // capacity for them now. Abort and await them so none survives into
+        // the next burst.
+        drop(blocked.abort_and_join().await);
+        return Err(error);
+    }
 
-    let blocked_grants = blocked.await?;
+    let blocked_grants = blocked.join().await?;
     if blocked_grants == 0 {
         return Err(format!(
             "a burst that held all {held_count} permits granted no contended lease"
         ));
     }
 
-    let churn_grants = contend(pool, contenders, CONTENDED_ROUNDS_PER_CONTENDER).await?;
+    let mut churn_contenders = Contenders::spawn(pool, contenders, CONTENDED_ROUNDS_PER_CONTENDER);
+    let churn_grants = churn_contenders.join().await?;
     Ok(blocked_grants.saturating_add(churn_grants))
-}
-
-/// Spawn one contender per caller, released together by a start barrier.
-///
-/// Each contender acquires and immediately drops `rounds_per_contender` leases.
-/// The returned future is not awaited until the caller decides to release
-/// capacity, which is what lets the blocked phase park its contenders first.
-fn contend(
-    pool: &TestPool,
-    contenders: usize,
-    rounds_per_contender: usize,
-) -> impl std::future::Future<Output = Result<u64, String>> + '_ {
-    let barrier = Arc::new(Barrier::new(contenders));
-    let granted = Arc::new(AtomicUsize::new(0));
-    let failures = Arc::new(Mutex::new(Vec::<String>::new()));
-
-    let mut tasks = Vec::with_capacity(contenders);
-    for _ in 0..contenders {
-        let mut handle = pool.handle();
-        // Each contender needs its own `Arc` clone; the originals stay alive so
-        // nothing is dropped while other contenders are still starting.
-        let contender_barrier = Arc::clone(&barrier);
-        let contender_granted = Arc::clone(&granted);
-        let contender_failures = Arc::clone(&failures);
-        tasks.push(tokio::spawn(async move {
-            contender_barrier.wait().await;
-            match acquire_round(&mut handle, rounds_per_contender).await {
-                Ok(count) => {
-                    contender_granted.fetch_add(
-                        usize::try_from(count).unwrap_or(usize::MAX),
-                        Ordering::SeqCst,
-                    );
-                }
-                Err(err) => push_failure(&contender_failures, &err),
-            }
-        }));
-    }
-
-    async move {
-        for task in tasks {
-            task.await
-                .map_err(|err| format!("contended contender panicked: {err}"))?;
-        }
-        collect_failures(&failures, contenders)?;
-        Ok(u64::try_from(granted.load(Ordering::SeqCst)).unwrap_or(u64::MAX))
-    }
 }
 
 /// Wait until the pool reports the waits the exhaustion forced.
@@ -247,26 +201,38 @@ fn contend(
 /// bounded by [`CONTENDED_WAIT_TIMEOUT`], so a counter that never moves produces
 /// an error instead of a hang — which is what keeps the harness's later
 /// assertion on this counter meaningful.
+///
+/// A contender refusal is checked on every poll. Without that, a pool whose
+/// admission limit rejects a contender would leave this loop waiting for a wait
+/// that can never be recorded, and the burst would spend the whole witness
+/// timeout before reporting a failure the contender already observed.
 async fn awaits_forced_waits(
     observer: &PoolTaskChurnObserver,
     waits_before: u64,
     contenders: usize,
+    failures: &Mutex<Vec<String>>,
 ) -> Result<u64, String> {
     let expected = u64::try_from(contenders).unwrap_or(u64::MAX);
     let target = waits_before.saturating_add(expected);
 
     let pending = async {
         loop {
+            if let Some(first) = first_failure(failures) {
+                return Err(format!(
+                    "a contender failed before every forced wait was observed: {first}"
+                ));
+            }
             let waits = observer.snapshot().capacity_waits;
             if waits >= target {
-                return waits;
+                return Ok(waits);
             }
             tokio::task::yield_now().await;
         }
     };
 
-    let Ok(waits) = tokio::time::timeout(CONTENDED_WAIT_TIMEOUT, pending).await else {
-        return Err(format!(
+    match tokio::time::timeout(CONTENDED_WAIT_TIMEOUT, pending).await {
+        Ok(result) => result,
+        Err(_elapsed) => Err(format!(
             "pool was exhausted, so {contenders} contenders had to wait for capacity, but only {} \
              waits were recorded within {CONTENDED_WAIT_TIMEOUT:?}; the exhaustion or its \
              instrumentation is not working",
@@ -274,39 +240,15 @@ async fn awaits_forced_waits(
                 .snapshot()
                 .capacity_waits
                 .saturating_sub(waits_before)
-        ));
-    };
-    Ok(waits)
+        )),
+    }
 }
 
-/// Record one contender's acquisition failure without losing the others.
-fn push_failure(failures: &Mutex<Vec<String>>, error: &ClientError) {
-    let mut guard = match failures.lock() {
+/// Copy the first contender failure, if one has been recorded.
+fn first_failure(failures: &Mutex<Vec<String>>) -> Option<String> {
+    let guard = match failures.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.push(error.to_string());
-}
-
-/// Turn accumulated contender failures into one reportable error.
-///
-/// Every contender's failure is kept, not just the first, because the spurious
-/// `disconnected` this path is known to produce arrives in ones and twos and the
-/// count is the difference between a flake and a systematic break. The report
-/// names the first message so the error text stays greppable.
-fn collect_failures(failures: &Mutex<Vec<String>>, contenders: usize) -> Result<(), String> {
-    let errors = {
-        let guard = match failures.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.clone()
-    };
-    if let Some(first) = errors.first() {
-        return Err(format!(
-            "{} of {contenders} contenders failed; first: {first}",
-            errors.len()
-        ));
-    }
-    Ok(())
+    guard.first().cloned()
 }
