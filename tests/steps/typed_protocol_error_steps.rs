@@ -59,7 +59,13 @@ fn then_hook_receives_nothing(typed_protocol_error_world: &TypedProtocolErrorWor
     typed_protocol_error_world.verify_hook_received_nothing()
 }
 
-/// Stop the server and require that its task ended without a fault.
+/// Assert the failed command reached its completion hook.
+#[then("the failed command still completes")]
+fn then_command_completes(typed_protocol_error_world: &TypedProtocolErrorWorld) -> TestResult {
+    typed_protocol_error_world.verify_command_completed()
+}
+
+/// Stop the server and require that it drained without a fault.
 #[then("the server shuts down cleanly")]
 fn then_server_shuts_down(typed_protocol_error_world: &mut TypedProtocolErrorWorld) -> TestResult {
     typed_protocol_error_world.block_on(|state| Box::pin(state.shut_down_server()))?

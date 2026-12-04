@@ -438,6 +438,15 @@ If the stream yields an `Err(WireframeError<E>)`, the connection actor will:
    protocol layer a chance to serialize a proper error frame to send to the
    client before the stream is terminated.
 
+A protocol error is not a transport failure, so it does not make the actor
+return an error: a directly driven `ConnectionActor` records it, stops polling
+the failed stream, and keeps running. A prepared server connection goes
+further. The failed stream has no terminator, so a client cannot tell where it
+ended, and a later reply would be read as part of it. The connection therefore
+runs `handle_error` and `on_command_end`, then stops serving requests and
+closes. The error may be typed; see
+[ADR 022](adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md).
+
 ### 6.3 Cancellation Safety & `Drop` Semantics
 
 The design is inherently cancellation-safe. The `select!` macro in the
@@ -521,13 +530,13 @@ not hang.
 
 <!-- markdownlint-disable MD013 -->
 
-| Category        | Objective                                                                                                                                        | Success Metric                                                                                                                                             |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| API Correctness | The Response enum and FrameStream type alias are implemented exactly as specified in this document.                                              | 100% of the public API surface is present and correctly typed.                                                                                             |
-| Functionality   | A handler returning a stream of N frames results in N frames being written to the socket in the correct order.                                   | A test suite confirms 100% frame delivery and strict ordering for Response::Vec and Response::Stream.                                                      |
-| Ergonomics      | The async-stream pattern is documented as the canonical approach for dynamic stream generation.                                                  | The official examples and documentation exclusively use the declarative Response model.                                                                    |
-| Performance     | The Response::Vec variant has measurably lower allocation and dispatch overhead than Response::Stream for small, fixed-size responses.           | A criterion benchmark confirms that Response::Vec is at least 50% faster and performs fewer allocations than Response::Stream for a response of 10 frames. |
-| Error Handling  | A WireframeError::Protocol error yielded from a stream correctly triggers the handle_error protocol callback without terminating the connection. | An integration test confirms that a protocol-level error is correctly formatted and sent to the client, while the connection remains open.                 |
+| Category        | Objective                                                                                                                                                                                                  | Success Metric                                                                                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API Correctness | The Response enum and FrameStream type alias are implemented exactly as specified in this document.                                                                                                        | 100% of the public API surface is present and correctly typed.                                                                                                  |
+| Functionality   | A handler returning a stream of N frames results in N frames being written to the socket in the correct order.                                                                                             | A test suite confirms 100% frame delivery and strict ordering for Response::Vec and Response::Stream.                                                           |
+| Ergonomics      | The async-stream pattern is documented as the canonical approach for dynamic stream generation.                                                                                                            | The official examples and documentation exclusively use the declarative Response model.                                                                         |
+| Performance     | The Response::Vec variant has measurably lower allocation and dispatch overhead than Response::Stream for small, fixed-size responses.                                                                     | A criterion benchmark confirms that Response::Vec is at least 50% faster and performs fewer allocations than Response::Stream for a response of 10 frames.      |
+| Error Handling  | A WireframeError::Protocol error yielded from a stream triggers the handle_error protocol callback without failing a directly driven actor; a prepared server connection then closes without a terminator. | Tests confirm that the hook receives the typed error, that a directly driven actor keeps running, and that a prepared server connection stops serving requests. |
 
 <!-- markdownlint-enable MD013 -->
 

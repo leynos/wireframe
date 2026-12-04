@@ -134,7 +134,10 @@ cannot be passed to the protocol, so the adapter emits a `tracing` warning
 carrying both type names, the connection identifier, and the error's `Debug`
 output, and skips `handle_error`. The rest of the sequence is unaffected: the
 stream still ends without a terminator, `on_command_end` still runs, and the
-connection still stops serving requests.
+connection still stops serving requests. That closing behaviour predates this
+decision and belongs to the prepared server connection; the
+[streaming responses design](../multi-packet-and-streaming-responses-design.md)
+describes how a directly driven actor differs.
 
 A protocol that declares `ErasedProtocolError` as its own `ProtocolError`
 accepts every error. The adapter passes the erased value through untouched, and

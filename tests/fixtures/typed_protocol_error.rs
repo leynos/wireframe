@@ -8,11 +8,13 @@
 use std::{
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use bytes::Bytes;
 use futures::StreamExt;
 use rstest::fixture;
+use tokio::time::timeout;
 use wireframe::{
     WireframeError,
     app::{Envelope, ResponseHandler, WireframeApp},
@@ -45,15 +47,27 @@ pub struct QuotaExceeded {
     limit: u32,
 }
 
-/// Errors the protocol's `handle_error` hook received, in order.
-type ReceivedErrors = Arc<Mutex<Vec<QuotaExceeded>>>;
+/// Upper bound on the wait for one reply frame or for the disconnect.
+const STEP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What the protocol's hooks observed for the failed reply.
+#[derive(Debug, Default)]
+struct HookRecord {
+    /// Errors `handle_error` received, in order.
+    errors: Vec<QuotaExceeded>,
+    /// Number of times `on_command_end` ran.
+    completed_commands: usize,
+}
+
+/// Hook observations shared between the protocol and the world.
+type SharedHookRecord = Arc<Mutex<HookRecord>>;
 
 /// Test world for typed protocol error scenarios.
 pub struct TypedProtocolErrorWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     pair: Option<WireframePair>,
-    received_errors: ReceivedErrors,
+    hook_record: SharedHookRecord,
     frames_before_failure: usize,
     stream_error: Option<ClientError>,
 }
@@ -92,7 +106,7 @@ impl TypedProtocolErrorWorld {
             runtime,
             runtime_error,
             pair: None,
-            received_errors: ReceivedErrors::default(),
+            hook_record: SharedHookRecord::default(),
             frames_before_failure: 0,
             stream_error: None,
         }
@@ -115,9 +129,9 @@ impl TypedProtocolErrorWorld {
 
     /// Start the paired server and client.
     pub async fn start_server(&mut self) -> TestResult {
-        let received_errors = Arc::clone(&self.received_errors);
+        let hook_record = Arc::clone(&self.hook_record);
         let pair = spawn_wireframe_pair(
-            move || build_app(Arc::clone(&received_errors)),
+            move || build_app(Arc::clone(&hook_record)),
             |builder| builder.max_frame_length(MAX_FRAME_LENGTH),
         )
         .await?;
@@ -143,21 +157,28 @@ impl TypedProtocolErrorWorld {
         let mut stream = client.call_streaming::<StreamTestEnvelope>(request).await?;
         self.frames_before_failure = 0;
         self.stream_error = None;
-        while let Some(frame) = stream.next().await {
-            if let Err(error) = frame {
-                self.stream_error = Some(error);
-                break;
+        loop {
+            // A server that neither ends the stream nor closes the connection
+            // must fail the scenario rather than hang it.
+            let next = timeout(STEP_TIMEOUT, stream.next())
+                .await
+                .map_err(|_| TestError::Msg("the reply stream stalled".into()))?;
+            match next {
+                Some(Ok(_frame)) => self.frames_before_failure += 1,
+                Some(Err(error)) => {
+                    self.stream_error = Some(error);
+                    return Ok(());
+                }
+                None => return Ok(()),
             }
-            self.frames_before_failure += 1;
         }
-        Ok(())
     }
 
-    /// Stop the paired server and report how its task ended.
+    /// Stop the paired server and report how the server itself ended.
     ///
-    /// A connection task that panicked would also break the client's stream,
-    /// so the scenario must see the server's own result to tell a deliberate
-    /// stop from a fault.
+    /// This reports a server that failed to drain. It does not report a
+    /// connection task that panicked, because the server contains such a
+    /// panic; [`Self::verify_command_completed`] covers that case.
     pub async fn shut_down_server(&mut self) -> TestResult {
         let mut pair = self.pair.take().ok_or("server not started")?;
         pair.shutdown().await
@@ -200,12 +221,33 @@ impl TypedProtocolErrorWorld {
     /// Assert the error hook never ran.
     pub fn verify_hook_received_nothing(&self) -> TestResult { self.verify_hook_received(&[]) }
 
+    /// Assert the failed reply's command ran its completion hook once.
+    ///
+    /// The completion hook follows the error hook in the same sequence, so it
+    /// runs only if the connection reached the end of that sequence. A
+    /// connection task that panicked part-way would break the client's stream
+    /// in the same way, but would never complete the command.
+    pub fn verify_command_completed(&self) -> TestResult {
+        let completed = self
+            .hook_record
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .completed_commands;
+        if completed != 1 {
+            return Err(TestError::Msg(format!(
+                "on_command_end ran {completed} times, expected exactly once"
+            )));
+        }
+        Ok(())
+    }
+
     /// Compare the hook's record with `expected`.
     fn verify_hook_received(&self, expected: &[QuotaExceeded]) -> TestResult {
         let received = self
-            .received_errors
+            .hook_record
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .errors
             .clone();
         if received != expected {
             return Err(TestError::Msg(format!(
@@ -218,13 +260,13 @@ impl TypedProtocolErrorWorld {
 
 /// Build the application whose replies fail after one frame.
 fn build_app(
-    received_errors: ReceivedErrors,
+    hook_record: SharedHookRecord,
 ) -> wireframe::Result<WireframeApp<BincodeSerializer, (), StreamTestEnvelope>> {
     Ok(
         WireframeApp::<BincodeSerializer, (), StreamTestEnvelope>::default()
             .route_fallible_response(DECLARED_ERROR_ROUTE, failing_handler(DECLARED_ERROR))?
             .route_fallible_response(UNDECLARED_ERROR_ROUTE, failing_handler("undeclared"))?
-            .with_protocol(QuotaProtocol { received_errors }),
+            .with_protocol(QuotaProtocol { hook_record }),
     )
 }
 
@@ -244,10 +286,22 @@ where
     })
 }
 
-/// Protocol that records each typed error its hook receives.
+/// Protocol that records each typed error and each completed command.
 struct QuotaProtocol {
     /// Record shared with the world.
-    received_errors: ReceivedErrors,
+    hook_record: SharedHookRecord,
+}
+
+impl QuotaProtocol {
+    /// Apply `update` to the shared record.
+    fn record(&self, update: impl FnOnce(&mut HookRecord)) {
+        update(
+            &mut self
+                .hook_record
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
 }
 
 impl WireframeProtocol for QuotaProtocol {
@@ -255,10 +309,11 @@ impl WireframeProtocol for QuotaProtocol {
     type ProtocolError = QuotaExceeded;
 
     fn handle_error(&self, error: QuotaExceeded, _ctx: &mut ConnectionContext) {
-        self.received_errors
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(error);
+        self.record(|record| record.errors.push(error));
+    }
+
+    fn on_command_end(&self, _ctx: &mut ConnectionContext) {
+        self.record(|record| record.completed_commands += 1);
     }
 }
 

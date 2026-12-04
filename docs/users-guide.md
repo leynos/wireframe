@@ -2959,7 +2959,8 @@ behaviour to rely on:
 - **A protocol error ends the connection.** If the stream yields one, no
   terminator is sent. `handle_error` receives the error when its type is the
   installed protocol's `ProtocolError`, which may be
-  [typed](#typed-protocol-errors); an error of any other type skips the hook.
+  [typed](#typed-protocol-errors). An error of any other type skips the hook,
+  unless the protocol declares `ErasedProtocolError` and so accepts them all.
 - **A silent producer is bounded once the peer cannot be observed.** After the
   peer closes its sending half, or a further request has been read ahead, each
   wait for the next frame is limited to 30 seconds. On expiry the reply is
