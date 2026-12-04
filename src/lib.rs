@@ -33,6 +33,7 @@ mod fairness;
 pub mod fragment;
 pub mod frame;
 pub mod hooks;
+pub mod inactivity;
 pub mod message;
 pub mod message_assembler;
 pub mod metrics;

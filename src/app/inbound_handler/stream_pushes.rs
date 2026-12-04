@@ -21,7 +21,7 @@ use super::{
         recovery_codec::DecodedItem,
     },
     frames::InboundExpiry,
-    push_service::{PushBatch, PushTransport, deliver_pushes, drain_queued},
+    push_service::{PushBatch, PushTransport, deliver_pushes, write_bounded},
     recovery::hold_or_end,
     stream_actions::finish_step,
     stream_dispatch::Connection,
@@ -132,6 +132,16 @@ where
 
     /// Deliver frames still queued when the peer stopped writing.
     pub(super) async fn drain_pushes(&mut self) -> io::Result<()> {
+        self.close_with_pushes(Vec::new()).await
+    }
+
+    /// Deliver the queued frames, then `closing`, to a connection that is ending.
+    ///
+    /// The queued frames go first so the frames a protocol supplies for the
+    /// close are the last the peer reads. Every write is bounded by the stop
+    /// token and the idle grace, so a peer that stopped reading cannot hold a
+    /// closing connection open; frames behind an abandoned write are dropped.
+    pub(super) async fn close_with_pushes(&mut self, closing: Vec<F::Frame>) -> io::Result<()> {
         let serializer = self.ctx.serializer;
         let codec = self.ctx.codec;
         let shutdown = self.shutdown;
@@ -148,7 +158,11 @@ where
             pipeline: &mut inbound.pipeline,
             diagnostics: push_diagnostics::<F>(&**actor),
         };
-        drain_queued(&mut transport, &mut **actor, shutdown).await
+        let queued = actor.take_pending_pushes();
+        if write_bounded(&mut transport, queued, shutdown).await? {
+            write_bounded(&mut transport, PendingPushes::mixed(closing), shutdown).await?;
+        }
+        Ok(())
     }
 }
 

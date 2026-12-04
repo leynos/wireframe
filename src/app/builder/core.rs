@@ -19,6 +19,7 @@ use crate::{
     },
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
     hooks::{ErasedProtocolError, WireframeProtocol},
+    inactivity::InactivityConfig,
     message_assembler::MessageAssembler,
     push::PushQueuesBuilder,
     serializer::{BincodeSerializer, Serializer},
@@ -80,6 +81,8 @@ pub struct WireframeApp<
     pub(in crate::app) codec: F,
     /// Maximum interval to wait for the next inbound frame.
     pub(in crate::app) read_timeout_ms: u64,
+    /// Optional inactivity deadline armed for every connection.
+    pub(in crate::app) inactivity: Option<InactivityConfig>,
     /// Optional limits and timeout for transparent frame fragmentation.
     pub(in crate::app) fragmentation: Option<crate::fragment::FragmentationConfig>,
     /// Optional assembler for protocol messages spread across several frames.
@@ -124,6 +127,7 @@ where
             session_registry: Arc::new(SessionRegistry::new()),
             codec,
             read_timeout_ms: DEFAULT_READ_TIMEOUT_MS,
+            inactivity: None,
             fragmentation: None,
             message_assembler: None,
             memory_budgets: None,

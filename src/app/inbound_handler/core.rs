@@ -44,6 +44,7 @@ use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
+    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -86,6 +87,8 @@ where
     pub(crate) recovery_config: RecoveryConfig,
     /// Maximum interval to wait for the next inbound frame.
     pub(crate) read_timeout_ms: u64,
+    /// Optional inactivity deadline armed for every connection.
+    pub(crate) inactivity: Option<InactivityConfig>,
     /// Server shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
     /// Template cloned to build this connection's push queues.
@@ -109,6 +112,8 @@ where
     push_queues: &'a PushQueuesBuilder<F::Frame>,
     /// Peer address of the accepted socket, when the server reported one.
     peer_addr: Option<SocketAddr>,
+    /// Handle to the connection's inactivity deadline, when one is configured.
+    inactivity: Option<InactivityHandle>,
 }
 
 /// Build the response actor and report the context setup observed.
@@ -134,13 +139,16 @@ where
         registry,
         push_queues,
         peer_addr,
+        inactivity,
     } = setup;
     build_connection_actor::<F>(ConnectionActorInit {
         protocol_hooks,
         shutdown,
         registry,
         push_queues,
-        context: ConnectionContext::default().with_peer_addr(peer_addr),
+        context: ConnectionContext::default()
+            .with_peer_addr(peer_addr)
+            .with_inactivity(inactivity),
     })
 }
 
@@ -174,6 +182,9 @@ where
     // below. Cloning the protocol for setup would give the connection a second
     // strong reference while setup is pending.
     let mut protocol_hooks = connection.protocol_hooks;
+    // Armed before setup runs, so the period covers the whole connection and
+    // the setup callback can already re-arm or keep the handle.
+    let inactivity = connection.inactivity.map(InactivityHandle::armed);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
@@ -181,6 +192,7 @@ where
             registry: &connection.session_registry,
             push_queues: &connection.push_queues,
             peer_addr: connection.peer_addr,
+            inactivity: inactivity.clone(),
         },
     )?;
     let mut inbound = build_inbound_frames::<F>(BoundState {
@@ -218,6 +230,7 @@ where
         peer_eof: &peer_eof,
         recovery,
         wait: Duration::from_millis(connection.read_timeout_ms),
+        inactivity: inactivity.as_ref().map(InactivityHandle::timer),
     })
     .await;
     if let Err(error) = &outcome {
@@ -306,6 +319,9 @@ where
     )?;
 
     clear_deser_failures_after(&outcome, deser_failures);
+    if completes_message(&outcome) {
+        pipeline.record_activity(ActivityEvent::MessageCompleted);
+    }
     Ok(outcome)
 }
 

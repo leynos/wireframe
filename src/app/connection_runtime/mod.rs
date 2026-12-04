@@ -115,6 +115,7 @@ use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ErasedProtocolError, ProtocolHooks},
+    inactivity::InactivityConfig,
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
@@ -153,6 +154,8 @@ where
     pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Maximum interval to wait for the next inbound frame.
     pub(crate) read_timeout_ms: u64,
+    /// Optional inactivity deadline armed for every connection.
+    pub(crate) inactivity: Option<InactivityConfig>,
     /// Per-connection shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
     /// Template cloned to build this connection's push queues.
@@ -277,6 +280,7 @@ where
             memory_budgets,
             max_concurrent_assemblies,
             read_timeout_ms,
+            inactivity,
             shutdown,
             push_queues,
             session_registry,
@@ -299,6 +303,7 @@ where
                 recovery_hook,
                 recovery_config,
                 read_timeout_ms,
+                inactivity,
                 shutdown,
                 push_queues,
                 session_registry,

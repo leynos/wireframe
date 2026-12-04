@@ -12,7 +12,11 @@
 //! documented order, without an `Arc<Mutex<_>>` around it.
 
 use super::{ConnectionContext, ProtocolHooks};
-use crate::{codec::EofError, push::PushHandle};
+use crate::{
+    codec::EofError,
+    inactivity::{ActivityEvent, InactivityDecision, InactivityExpiry},
+    push::PushHandle,
+};
 
 /// One connection's protocol hooks and the context they share.
 ///
@@ -57,9 +61,7 @@ impl<F, E> ConnectionProtocol<F, E> {
     }
 
     /// Replace the context the callbacks observe.
-    pub(crate) const fn set_context(&mut self, context: ConnectionContext) {
-        self.context = context;
-    }
+    pub(crate) fn set_context(&mut self, context: ConnectionContext) { self.context = context; }
 
     /// Run connection setup against this connection's context.
     pub(crate) fn on_connection_setup(&mut self, handle: PushHandle<F>) {
@@ -88,5 +90,23 @@ impl<F, E> ConnectionProtocol<F, E> {
     /// context.
     pub(crate) fn stream_end_frame(&mut self) -> Option<F> {
         self.hooks.stream_end_frame(&mut self.context)
+    }
+
+    /// Run the inactivity-expiry hook against this connection's context.
+    pub(crate) fn on_inactivity_expired(
+        &mut self,
+        expiry: &mut InactivityExpiry<F>,
+    ) -> InactivityDecision {
+        self.hooks.on_inactivity_expired(expiry, &mut self.context)
+    }
+
+    /// Tell the connection's inactivity deadline that `event` occurred.
+    ///
+    /// The deadline's own rule decides whether the event re-arms it; a
+    /// connection without a deadline ignores the call.
+    pub(crate) fn record_activity(&self, event: ActivityEvent) {
+        if let Some(inactivity) = self.context.inactivity() {
+            inactivity.record(event);
+        }
     }
 }

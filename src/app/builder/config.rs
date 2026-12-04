@@ -11,6 +11,7 @@ use crate::{
     },
     codec::FrameCodec,
     fragment::FragmentationConfig,
+    inactivity::InactivityConfig,
     serializer::Serializer,
 };
 
@@ -25,10 +26,47 @@ where
     ///
     /// Clamped between 1 and 86,400,000 milliseconds (24 h). When the interval
     /// elapses without a frame, the connection purges expired partial messages
-    /// and keeps waiting: this does not close an idle connection.
+    /// and keeps waiting: this does not close an idle connection. Use
+    /// [`Self::inactivity`] to bound idle time.
     #[must_use]
     pub fn read_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.read_timeout_ms = timeout_ms.clamp(MIN_READ_TIMEOUT_MS, MAX_READ_TIMEOUT_MS);
+        self
+    }
+
+    /// Arm an inactivity deadline on every connection.
+    ///
+    /// Each connection expires its own deadline after the configured period
+    /// without activity. What counts as activity is the configuration's
+    /// [`ActivityRule`](crate::inactivity::ActivityRule): by default a
+    /// completed logical message, so the bytes of an unfinished frame or
+    /// message never postpone the expiry.
+    ///
+    /// The expiry is delivered on the connection's own task to
+    /// [`WireframeProtocol::on_inactivity_expired`](crate::hooks::WireframeProtocol::on_inactivity_expired),
+    /// which may queue frames and chooses whether to close, wait another
+    /// period, or disarm the deadline. Without a protocol the connection is
+    /// closed. This is independent of [`Self::read_timeout_ms`], which never
+    /// closes a connection.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use wireframe::{app::WireframeApp, inactivity::InactivityConfig};
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// // Close any connection that completes no message for two minutes.
+    /// let app: WireframeApp =
+    ///     WireframeApp::new()?.inactivity(InactivityConfig::new(Duration::from_secs(120)));
+    /// # let _ = app;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub const fn inactivity(mut self, config: InactivityConfig) -> Self {
+        self.inactivity = Some(config);
         self
     }
 

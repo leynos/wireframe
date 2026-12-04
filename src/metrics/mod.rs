@@ -31,6 +31,7 @@ pub(crate) use client_pool::{
     inc_pool_acquisition,
 };
 mod decode_rejections;
+pub(crate) mod inactivity;
 
 mod pool_scheduler;
 
@@ -71,6 +72,7 @@ pub(crate) use decode_rejections::{
     DecodeRejectionReason,
     inc_decode_rejection,
 };
+pub use inactivity::INACTIVITY_EXPIRIES;
 pub use pool_scheduler::POOL_SCHEDULER_FAILURES;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use pool_scheduler::inc_pool_scheduler_failure;

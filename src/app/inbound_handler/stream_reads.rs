@@ -1,7 +1,7 @@
 //! Waiting on the next unit of work for a streaming connection.
 //!
-//! The loop races three sources: queued pushes, the live handler resolving, and
-//! the inbound read. Keeping that race here leaves
+//! The loop races four sources: queued pushes, the live handler resolving, the
+//! inactivity deadline, and the inbound read. Keeping that race here leaves
 //! [`super::stream_dispatch`] as the decision of what a settled event means,
 //! while this module owns how the wait is composed and how a read outcome is
 //! classified.
@@ -39,6 +39,7 @@ use crate::{
     connection::ConnectionActor,
     frame::FrameMetadata,
     hooks::ErasedProtocolError,
+    inactivity::{self, InactivityTimer},
     message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
@@ -92,6 +93,7 @@ where
             inbound,
             actor,
             recovery,
+            inactivity,
             ..
         } = self;
         let shutdown = self.shutdown;
@@ -102,7 +104,11 @@ where
             recovery,
             ReadBounds::new(read_timeout_ms, shutdown),
         );
-        race_event(actor, state.streams.active.as_mut(), push_lanes_open, read).await
+        let timed = TimedWaits {
+            active: state.streams.active.as_mut(),
+            inactivity: inactivity.as_mut(),
+        };
+        race_event(actor, timed, push_lanes_open, read).await
     }
 
     /// Read the next inbound frame and classify it for the loop.
@@ -140,15 +146,28 @@ impl<'a> ReadBounds<'a> {
     }
 }
 
-/// Race queued pushes, the live handler, and the inbound read.
+/// The waits that end without the peer or a producer doing anything.
+///
+/// Grouped because both are optional and both are polled by the same race: a
+/// connection with no live body and no inactivity deadline waits on neither.
+struct TimedWaits<'a> {
+    /// The live streaming exchange, whose handler may resolve.
+    active: Option<&'a mut ActiveStream>,
+    /// The inactivity deadline, when one is configured.
+    inactivity: Option<&'a mut InactivityTimer>,
+}
+
+/// Race queued pushes, the live handler, the deadline, and the inbound read.
 ///
 /// The handler branch is part of every race rather than a second select: with
 /// no live exchange its future never resolves, and the select waits on the
-/// other two exactly as it would with the branch omitted. Keeping one race
-/// means the ordering that favours pushes cannot drift between the two cases.
+/// others exactly as it would with the branch omitted. Keeping one race means
+/// the ordering that favours pushes cannot drift between the two cases. The
+/// inactivity deadline is raced the same way, ahead of the read so a peer that
+/// keeps its socket busy without completing a message cannot hold it back.
 async fn race_event<Fr, D>(
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, Fr>,
-    active: Option<&mut ActiveStream>,
+    timed: TimedWaits<'_>,
     push_lanes_open: bool,
     read: D,
 ) -> Event<Fr>
@@ -159,7 +178,8 @@ where
     tokio::select! {
         biased;
         pushes = actor.next_pushes(), if push_lanes_open => push_event(pushes),
-        outcome = poll_live(active) => Event::Handler(outcome),
+        outcome = poll_live(timed.active) => Event::Handler(outcome),
+        () = inactivity::expired(timed.inactivity) => Event::InactivityDue,
         event = read => event,
     }
 }
