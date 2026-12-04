@@ -142,7 +142,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use rstest::rstest;
+    use rstest::{fixture, rstest};
     use tracing_subscriber::fmt::MakeWriter;
     use wireframe::app::Envelope;
 
@@ -219,18 +219,27 @@ mod tests {
         );
     }
 
+    /// Provides an acknowledgement envelope with a known correlation ID.
+    #[fixture]
+    fn acknowledgement_response() -> Envelope { Envelope::new(1, Some(42), Vec::new()) }
+
     /// A matching acknowledgement is accepted and logged exactly once.
-    #[test]
-    fn matching_acknowledgement_is_accepted_and_logged() {
-        let response = Envelope::new(1, Some(42), Vec::new());
+    #[rstest]
+    #[case::ordinary("guest")]
+    #[case::hostile("a\r\n\"\\b")]
+    fn matching_acknowledgement_is_accepted_and_logged(
+        acknowledgement_response: Envelope,
+        #[case] username: &str,
+    ) {
         let login = LoginRequest {
-            username: "guest".to_owned(),
+            username: username.to_owned(),
         };
         let ack = LoginAck {
-            username: "guest".to_owned(),
+            username: username.to_owned(),
         };
 
-        let (outcome, output) = capture_output(|| accept_acknowledgement(&response, &login, &ack));
+        let (outcome, output) =
+            capture_output(|| accept_acknowledgement(&acknowledgement_response, &login, &ack));
 
         assert!(
             outcome.is_ok(),
@@ -238,7 +247,7 @@ mod tests {
         );
         let acceptance = single_line(&output, "decoded login acknowledgement");
         assert!(
-            acceptance.contains("username=\"guest\""),
+            acceptance.contains(&format!("username={username:?}")),
             "the username must be Debug-formatted\n{output}"
         );
         assert!(
@@ -252,52 +261,15 @@ mod tests {
         assert_single_event_line(&output);
     }
 
-    /// A matching username carrying control characters stays escaped.
-    #[test]
-    fn matching_acknowledgement_escapes_control_characters() {
-        let response = Envelope::new(1, Some(42), Vec::new());
-        let login = LoginRequest {
-            username: "a\r\n\"\\b".to_owned(),
-        };
-        let ack = LoginAck {
-            username: "a\r\n\"\\b".to_owned(),
-        };
-
-        let (outcome, output) = capture_output(|| accept_acknowledgement(&response, &login, &ack));
-
-        assert!(
-            outcome.is_ok(),
-            "a matching hostile username must still be accepted: {outcome:?}"
-        );
-        let acceptance = single_line(&output, "decoded login acknowledgement");
-        assert!(
-            acceptance.contains(r#"username="a\r\n\"\\b""#),
-            "the acceptance event must contain the escaped username\n{output}"
-        );
-        assert!(
-            acceptance.contains(r"\r\n"),
-            "CR and LF must appear as escape sequences\n{output}"
-        );
-        assert!(
-            acceptance.contains(r#"\""#),
-            "double quotes must be escaped\n{output}"
-        );
-        assert!(
-            acceptance.contains(r"\\"),
-            "backslashes must be escaped\n{output}"
-        );
-        assert_single_event_line(&output);
-    }
-
     /// A rejected acknowledgement is escaped and never logged as accepted.
     #[rstest]
     #[case::embedded_quote_and_backslash("a\r\n\"\\b", "x\r\n\"\\y")]
     #[case::line_breaks_with_quoting("evil\r\n\"\\admin", "evil\r\n\"\\root")]
     fn mismatched_acknowledgement_is_rejected_before_logging(
+        acknowledgement_response: Envelope,
         #[case] sent_username: &str,
         #[case] received_username: &str,
     ) {
-        let response = Envelope::new(1, Some(42), Vec::new());
         let login = LoginRequest {
             username: sent_username.to_owned(),
         };
@@ -305,7 +277,8 @@ mod tests {
             username: received_username.to_owned(),
         };
 
-        let (outcome, output) = capture_output(|| accept_acknowledgement(&response, &login, &ack));
+        let (outcome, output) =
+            capture_output(|| accept_acknowledgement(&acknowledgement_response, &login, &ack));
 
         let error = outcome.expect_err("a mismatched acknowledgement must be rejected");
         let expected = format!(
