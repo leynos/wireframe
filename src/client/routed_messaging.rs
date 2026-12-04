@@ -167,6 +167,9 @@ where
                 Self::traced_ok(trace.span, trace.timing_start);
                 return Ok(reply);
             }
+            // A custom `ClientStream` may always have a frame ready and never
+            // report `Pending`, so yield explicitly after each consumed frame.
+            tokio::task::yield_now().await;
         }
     }
 

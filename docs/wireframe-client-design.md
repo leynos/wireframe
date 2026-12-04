@@ -823,8 +823,10 @@ application cannot stall the connection. On `Full` or `Closed`:
 - the next routed operation returns `RejectedPending` without sending until
   `take_rejected()` recovers the packet.
 
-A retained packet alone does not damage the transport, so `RejectedPending`
-does not require recycling; recovering it lets the caller continue. A
+A retained packet does not by itself damage the transport, so `RejectedPending`
+does not require recycling on a fresh connection. After `Full` or `Closed`,
+`take_rejected()` still recovers the packet, but the reply the operation was
+waiting for may remain unread; reconnect before another exchange. A
 zero-capacity channel is rejected at construction: constructors take
 `NonZeroUsize`.
 
@@ -842,6 +844,10 @@ The routed path applies the
 [#833](https://github.com/leynos/wireframe/issues/833) terminator contract. The
 legacy `ResponseStream` keeps its present "any terminator ends the stream" rule
 until #833 is decided.
+
+The table's routed outcomes apply only when the classifier returns `Reply`.
+With the bundled classifier, a non-terminator carrying `None` is unsolicited
+and is delivered to the sink instead.
 
 | Reply terminator identifier          | Routed stream result        | Legacy stream result        |
 | ------------------------------------ | --------------------------- | --------------------------- |
