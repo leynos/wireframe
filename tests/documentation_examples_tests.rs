@@ -11,12 +11,16 @@
 
 #[path = "documentation_examples_tests/example_validation.rs"]
 mod example_validation;
+
 #[path = "documentation_examples_tests/links.rs"]
 mod links;
+
 #[path = "common/repo_access.rs"]
 mod repo_access;
+
 #[path = "documentation_examples_tests/shell_commands.rs"]
 mod shell_commands;
+
 #[path = "common/tested_examples.rs"]
 mod tested_examples;
 
@@ -106,6 +110,8 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "migration-assembly-error-match",
     "migration-before-send-order",
     "migration-client-error-match",
+    "migration-client-hooks-after",
+    "migration-client-hooks-before",
     "migration-copied-bytes-after",
     "migration-copied-bytes-before",
     "migration-dependencies",
