@@ -279,9 +279,10 @@ All notable changes to this project will be documented in this file.
   connection's own handle. Pushed frames reach the client over the same
   transport as handler responses, subject to priority, fairness, rate limiting,
   and the dead-letter queue, and interleave on the wire with streamed
-  responses. The strict client methods consume only frames stamped with the
-  in-flight identifier; the routed client operations deliver a frame with a
-  different or absent identifier to a caller-owned sink instead of failing the
+  responses. The strict correlation-validated methods accept only frames
+  stamped with the in-flight identifier, while `call` still returns the next
+  frame regardless. The routed client operations deliver a frame with a
+  different or absent identifier to a caller-owned sink instead of ending the
   call. A clean peer close attempts to drain queued frames, but a write that
   fails or is abandoned drops the frames still behind it; on shutdown, a
   handler run that has not yet delivered a push batch keeps its lanes open

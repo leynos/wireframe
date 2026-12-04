@@ -22,7 +22,7 @@ use crate::{app::Packet, codec::FrameCodec, message::DecodeWith, serializer::Ser
 
 /// Bound on frames a routed stream consumes within one `poll_next` call.
 ///
-/// Routing a sustained push stream must not monopolise the executor. After
+/// Routing a sustained push stream must not monopolize the executor. After
 /// this many consumed frames the stream wakes itself and yields, so the
 /// runtime can poll other tasks before the stream resumes.
 pub(crate) const MAX_ROUTED_FRAMES_PER_POLL: usize = 64;
@@ -61,7 +61,7 @@ pub(crate) const MAX_ROUTED_FRAMES_PER_POLL: usize = 64;
 ///
 /// use futures::StreamExt;
 /// use wireframe::{
-///     app::Envelope,
+///     app::{Envelope, Packet},
 ///     client::{ClientError, UnsolicitedRouter, WireframeClient},
 /// };
 ///
@@ -143,6 +143,26 @@ where
     #[must_use]
     pub const fn frame_count(&self) -> usize { self.frame_count }
 
+    /// Read and classify one frame without yielding it.
+    fn poll_step(&mut self, cx: &mut Context<'_>) -> RoutedStep<P> {
+        let decoded = match poll_decoded_frame(self.client, cx, self.correlation_id) {
+            Poll::Pending => return RoutedStep::Pending,
+            Poll::Ready(None) => return RoutedStep::Disconnected,
+            Poll::Ready(Some(decoded)) => decoded,
+        };
+        let frame_bytes = decoded.frame_bytes;
+        let packet = match decoded.result {
+            Ok(packet) => packet,
+            Err(error) => return RoutedStep::Failed(error),
+        };
+
+        match self.router.route(packet, self.correlation_id) {
+            Ok(Some(reply)) => RoutedStep::Reply(reply, frame_bytes),
+            Ok(None) => RoutedStep::Continue,
+            Err(error) => RoutedStep::Failed(error),
+        }
+    }
+
     /// Apply the routed reply rules to one frame classified as a reply.
     fn poll_reply(
         &mut self,
@@ -191,6 +211,20 @@ where
     }
 }
 
+/// Outcome of one routed-stream read step.
+enum RoutedStep<P> {
+    /// No frame is ready from the transport.
+    Pending,
+    /// The peer closed the connection.
+    Disconnected,
+    /// The frame was consumed; the stream keeps reading.
+    Continue,
+    /// A reply frame was decoded and classified as the reply.
+    Reply(P, usize),
+    /// The stream must fail with this error.
+    Failed(ClientError),
+}
+
 impl<P, S, T, C, F, K> Stream for RoutedResponseStream<'_, P, S, T, C, F, K>
 where
     P: Packet + DecodeWith<S>,
@@ -217,28 +251,17 @@ where
                 return Poll::Pending;
             }
 
-            let decoded = match poll_decoded_frame(this.client, cx, this.correlation_id) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(None) => {
+            match this.poll_step(cx) {
+                RoutedStep::Pending => return Poll::Pending,
+                RoutedStep::Disconnected => {
                     this.terminated = true;
                     return Poll::Ready(Some(Err(ClientError::disconnected())));
                 }
-                Poll::Ready(Some(decoded)) => decoded,
-            };
-
-            let frame_bytes = decoded.frame_bytes;
-            let packet = match decoded.result {
-                Ok(packet) => packet,
-                Err(error) => {
-                    this.terminated = true;
-                    return Poll::Ready(Some(Err(error)));
+                RoutedStep::Continue => consumed = consumed.saturating_add(1),
+                RoutedStep::Reply(reply, frame_bytes) => {
+                    return this.poll_reply(reply, frame_bytes);
                 }
-            };
-
-            match this.router.route(packet, this.correlation_id) {
-                Ok(Some(reply)) => return this.poll_reply(reply, frame_bytes),
-                Ok(None) => consumed = consumed.saturating_add(1),
-                Err(error) => {
+                RoutedStep::Failed(error) => {
                     this.terminated = true;
                     return Poll::Ready(Some(Err(error)));
                 }
