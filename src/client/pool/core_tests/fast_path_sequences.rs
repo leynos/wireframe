@@ -133,7 +133,7 @@ fn release_slow_acquisition(model: &mut Model<'_>, index: usize) {
     }
 }
 
-/// Drop one modeled held lease.
+/// Drop one modelled held lease.
 fn release_held_lease(model: &mut Model<'_>, index: usize) {
     if !model.held.is_empty() {
         let drop_index = index.wrapping_rem(model.held.len());
