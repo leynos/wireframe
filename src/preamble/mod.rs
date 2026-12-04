@@ -97,7 +97,7 @@ where
                 // A zero shortfall must make progress rather than spin.
                 read_more(reader, &mut buffer, additional.max(1)).await?;
             }
-            PreambleDecodeStep::Rejected(reason) => {
+            PreambleDecodeStep::Reject(reason) => {
                 return Err(PreambleRejection::Rejected(reason));
             }
             PreambleDecodeStep::Malformed(error) => {

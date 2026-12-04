@@ -51,9 +51,6 @@ pub(crate) enum DecodeRejectionReason {
     LimitExceeded,
     /// A single-value envelope frame contained trailing bytes.
     TrailingBytes,
-    /// A consumer decoder rejected a connection preamble.
-    #[cfg(not(loom))]
-    DecoderRejection,
     /// A preamble failed for another decoding or read reason.
     #[cfg(not(loom))]
     DecodeError,
@@ -72,11 +69,10 @@ impl DecodeRejectionReason {
             Self::TrailingBytes => "trailing_bytes",
             #[cfg(not(loom))]
             Self::DecodeError => "decode_error",
-            #[cfg(not(loom))]
-            Self::DecoderRejection => "decoder_rejection",
         }
     }
 }
+
 
 /// Record a bounded decode rejection using fixed path and reason labels.
 #[cfg(feature = "metrics")]
@@ -89,11 +85,13 @@ pub(crate) fn inc_decode_rejection(path: DecodeRejectionPath, reason: DecodeReje
     .increment(1);
 }
 
+
 /// Record a bounded decode rejection using fixed path and reason labels.
 ///
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
 pub(crate) fn inc_decode_rejection(_path: DecodeRejectionPath, _reason: DecodeRejectionReason) {}
+
 
 #[cfg(all(test, feature = "metrics", not(loom)))]
 mod tests {

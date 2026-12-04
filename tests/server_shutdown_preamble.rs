@@ -121,7 +121,7 @@ async fn stop_cancels_a_stalled_typed_rejection_handler() -> TestResult {
     let server = WireframeServer::from_app(app)
         .workers(1)
         .with_preamble_decoder(
-            |_: &[u8]| PreambleDecodeStep::<(), u8>::Rejected(7),
+            |_: &[u8]| PreambleDecodeStep::<(), u8>::Reject(7),
             move |rejection: &PreambleRejection<u8>, _| {
                 let signal = Arc::clone(&callback_started);
                 Box::pin(async move { stalled_reply(rejection, &signal).await })

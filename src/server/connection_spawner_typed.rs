@@ -12,9 +12,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::unless_stopping;
 use crate::{
-    metrics::{DecodeRejectionPath, inc_decode_rejection},
+    metrics::{DecodeRejectionPath, inc_decode_rejection, inc_preamble_rejection},
     preamble::Preamble,
-    server::{preamble_strategy::RejectionAction, runtime::PreambleHooks},
+    server::{
+        preamble_strategy::{RejectionAction, RejectionCategory},
+        runtime::PreambleHooks,
+    },
 };
 
 /// Read through the paired strategy or report its owned typed failure.
@@ -53,7 +56,12 @@ pub(super) fn run_failure<'a>(
     peer_addr: Option<SocketAddr>,
 ) -> impl Future<Output = ()> + Send + 'a {
     let category = rejection.category();
-    inc_decode_rejection(DecodeRejectionPath::Preamble, category);
+    match category {
+        RejectionCategory::Semantic(reason) => inc_preamble_rejection(reason),
+        RejectionCategory::Decode(reason) => {
+            inc_decode_rejection(DecodeRejectionPath::Preamble, reason);
+        }
+    }
     tracing::warn!(
         operation = "preamble_decode",
         rejection_category = category.as_str(),

@@ -98,7 +98,7 @@ Register legacy callbacks via `on_preamble_decode_success` and
 
 For consumer-defined failure reasons, pair a synchronous `PreambleDecoder` with
 a typed handler using `with_preamble_decoder`. The decoder sees raw bytes and
-returns `PreambleDecodeStep::NeedMore`, `Complete`, `Rejected`, or `Malformed`.
+returns `PreambleDecodeStep::NeedMore`, `Complete`, `Reject`, or `Malformed`.
 It performs no I/O and is called before the first read with an empty slice.
 Wireframe caps its read buffer at 1 KiB, but decoder CPU work and allocations
 beyond that buffer are not framework-bounded. The existing success handler
