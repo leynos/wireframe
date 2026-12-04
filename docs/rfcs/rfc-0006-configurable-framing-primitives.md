@@ -158,7 +158,7 @@ pre-1.0 proposal permits replacement of all `FrameCodec` methods, including
 `decoder`, `encoder`, `frame_payload`, `wrap_payload`, `max_frame_length`,
 `frame_payload_bytes`, and `correlation_id`, and their trait bounds. Do not
 require one symmetric frame type, contiguous payload, or numeric correlation.
-Existing implementations in `src/codec/examples.rs` and
+Existing implementations in `src/codec/examples/` and
 `src/test_helpers/frame_codec.rs`, client framing, and envelope/serializer
 bridges must migrate with public compile-time and behavioural tests. ADR 004
 remains historical input; update its status when this contract is approved.

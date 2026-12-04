@@ -651,6 +651,64 @@ Session-registry publication and removal are logged at `debug!` with the
 connection identifier, so a lookup that finds nothing can be told apart from a
 connection that never registered.
 
+## Client framing boundary
+
+`WireframeClient<S, T, C, F>` frames its transport with the same `FrameCodec`
+contract the server uses; `F` is the codec and defaults to `ClientCodecConfig`.
+[ADR 022](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md)
+records the decision, and the users' guide section
+[Framing with the server's codec](users-guide.md#framing-with-the-servers-codec)
+describes it for callers.
+
+The pieces are:
+
+- `src/client/runtime.rs` — `ClientFraming<F>` names the `Framed` codec, and
+  `client_framing(&codec)` builds it by pairing `codec.decoder()` and
+  `codec.encoder()` with `CombinedCodec` from `src/codec/combined.rs`. Unlike
+  the server's `ConnectionCodec`, it does not wrap the decoder in
+  `RecoveryDecoder`: a client decode failure ends the call with a `ClientError`.
+- `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F>` carries the
+  codec from the builder to the connection and sizes the initial read buffer
+  from `max_frame_length`.
+- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`
+  over `tokio_util`'s `LengthDelimitedCodec`. Its frame type is `BytesMut`, the
+  type that codec decodes to, so the default receive path gains no copy.
+- `src/client/tcp_transport.rs` — the accessors and `close` that apply only to
+  a client over `RewindStream<TcpStream>`, for any codec.
+
+The client relies on two provided `FrameCodec` methods. Keep both contracts in
+mind when writing or wrapping a codec:
+
+- `into_payload_buffer` is the receive-path hand-over. After-receive hooks
+  mutate the payload in place, so `receive_frame` and `ResponseStream` take
+  each decoded frame through it to obtain a `BytesMut`. The default copies
+  `frame_payload`; a codec whose frame owns its payload overrides it.
+- `max_payload_length` is the payload budget. `send_streaming` sizes each chunk
+  from it, less the caller's header. It defaults to `max_frame_length`, which
+  is correct only when the encoder accepts a payload of that full length. An
+  override must account for bytes the codec adds that the encoder counts
+  against its limit, and for a length field that cannot declare the configured
+  limit. `src/codec/tests/payload_budget.rs` pins each bundled codec's budget
+  to its encoder's actual boundary; add a case there for a new codec.
+
+A wrapper that delegates to an inner codec must forward every provided method
+the inner codec may override, as `CloneCountingCodec` in
+`src/test_helpers/frame_codec.rs` does. Inheriting the trait default silently
+discards the inner codec's override.
+
+Two parts of the client do not follow the codec parameter yet:
+
+- The pooled client is built from `ClientBuildParts<S, P, C>` with the default
+  codec, so `connect_pool` exists only while `F` is `ClientCodecConfig`.
+- The length-prefix setters `codec_config`, `max_frame_length`, and
+  `length_format`, and `WireframeClient::codec_config`, are implemented for
+  `ClientCodecConfig` alone.
+
+The trybuild fixtures `tests/ui/client_with_codec.rs`,
+`client_codec_setter_after_with_codec.rs`,
+`client_codec_config_on_custom_codec.rs`, and
+`client_connect_pool_after_with_codec.rs` pin those type-level rules.
+
 ## Server push path
 
 Each accepted connection has its own push path, from the stored template to the

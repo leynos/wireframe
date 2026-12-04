@@ -2146,9 +2146,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `with_codec` keeps every other builder setting. The length-prefix settings
-`codec_config`, `max_frame_length`, and `length_format` describe the default
-codec only, so they are unavailable after `with_codec`; configure the
-replacement codec before you pass it in. `WireframeClient::codec` returns the
+`codec_config`, `max_frame_length`, and `length_format` describe
+`ClientCodecConfig` only, so they are unavailable once `with_codec` installs a
+codec of another type; configure that codec before you pass it in. Passing a
+`ClientCodecConfig` to `with_codec` keeps the builder on the default codec
+type, and the settings stay available. `WireframeClient::codec` returns the
 installed codec, and `WireframeClient::codec_config` remains for a client on
 the default.
 

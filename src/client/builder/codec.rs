@@ -21,9 +21,9 @@ where
     ///
     /// The length-prefix settings ([`codec_config`](Self::codec_config),
     /// [`max_frame_length`](Self::max_frame_length), and
-    /// [`length_format`](Self::length_format)) describe the default codec
-    /// only, so they are unavailable once another codec is selected; configure
-    /// the replacement codec before passing it in.
+    /// [`length_format`](Self::length_format)) describe
+    /// [`ClientCodecConfig`] only, so they are unavailable once a codec of
+    /// another type is selected; configure that codec before passing it in.
     ///
     /// # Examples
     ///
