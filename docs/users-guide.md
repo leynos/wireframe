@@ -1567,7 +1567,7 @@ follow the message, not the frame. `MessageAssemblyConfig` sets them for an
 installed `MessageAssembler`, whether or not fragmentation is enabled:
 
 <!-- tested-example: guide-message-assembly-config -->
-```rust,no_run
+```rust
 use std::{num::NonZeroUsize, time::Duration};
 
 use wireframe::{
@@ -1626,9 +1626,10 @@ receives a timeout error. Each eviction also increments
 wakes after `read_timeout_ms`, so it can lag the expiry by up to that interval.
 
 `message_assembly` replaces the whole configuration, including a cap set
-earlier through `max_concurrent_assemblies`; the configuration's own
-`with_max_concurrent_assemblies` sets all three limits in one value. The
-settings affect inbound assembly only. A reply larger than one frame still
+earlier through `max_concurrent_assemblies`. To keep all three limits in one
+value, set the concurrent cap on the configuration too, with its own
+`with_max_concurrent_assemblies`; that method changes only the concurrent cap.
+The settings affect inbound assembly only. A reply larger than one frame still
 needs your protocol's framing or fragmentation. See
 [ADR 022](adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md)
 for the reasoning.
