@@ -3056,6 +3056,15 @@ state and the frame's priority, policy, and Rust type, but never its contents.
 DLQ accepted reach its receiver, and you must consume them from there to
 inspect them.
 
+The loss count saturates at `usize::MAX` rather than wrapping. If a pending
+count reaches that limit, the next warning carries `dropped_lower_bound=true`,
+and its `dropped=` value means "at least this many" rather than an exact count:
+the excess could not be recorded. A saturated count is reported on the next
+refusal that the interval or count cadence admits, because cadence decides only
+when a report is emitted, not how losses are counted. The push rate limiter is
+equally separate: a push refused for rate is never counted as a DLQ loss, and a
+DLQ refusal never spends a rate permit.
+
 The older `WireframeApp::with_push_dlq` is deprecated, and its sink receives
 nothing. Give the queue template a `dlq` sender instead.
 
