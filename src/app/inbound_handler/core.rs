@@ -14,7 +14,7 @@
 //! the queue template, the connection's child shutdown token, the
 //! [`SessionRegistry`](crate::session::SessionRegistry), and the peer address.
 
-use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{collections::HashMap, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -43,7 +43,7 @@ use super::{
 use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
+    hooks::{ConnectionContext, ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -92,8 +92,8 @@ where
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry this connection publishes its push handle to.
     pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
-    /// Peer address of the accepted socket, when the server reported one.
-    pub(crate) peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the server resolved before handing over the stream.
+    pub(crate) origin: ConnectionOrigin,
 }
 
 /// Inputs the response actor is built from, other than its protocol hooks.
@@ -107,8 +107,8 @@ where
     registry: &'a Arc<SessionRegistry<F::Frame>>,
     /// Template cloned to build this connection's push queues.
     push_queues: &'a PushQueuesBuilder<F::Frame>,
-    /// Peer address of the accepted socket, when the server reported one.
-    peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the connection's context is built from.
+    origin: ConnectionOrigin,
 }
 
 /// Build the response actor and report the context setup observed.
@@ -133,14 +133,14 @@ where
         shutdown,
         registry,
         push_queues,
-        peer_addr,
+        origin,
     } = setup;
     build_connection_actor::<F>(ConnectionActorInit {
         protocol_hooks,
         shutdown,
         registry,
         push_queues,
-        context: ConnectionContext::default().with_peer_addr(peer_addr),
+        context: ConnectionContext::from_origin(origin),
     })
 }
 
@@ -174,13 +174,15 @@ where
     // below. Cloning the protocol for setup would give the connection a second
     // strong reference while setup is pending.
     let mut protocol_hooks = connection.protocol_hooks;
+    // Read before the origin moves into the context the actor is built with.
+    let peer_addr = connection.origin.peer_addr;
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
             shutdown: connection_shutdown,
             registry: &connection.session_registry,
             push_queues: &connection.push_queues,
-            peer_addr: connection.peer_addr,
+            origin: connection.origin,
         },
     )?;
     let mut inbound = build_inbound_frames::<F>(BoundState {
@@ -207,7 +209,7 @@ where
     };
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
-            .with_peer_address(connection.peer_addr);
+            .with_peer_address(peer_addr);
     let outcome = stream_dispatch::run(stream_dispatch::Connection {
         reader: &mut reader,
         sink: &mut sink,

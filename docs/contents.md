@@ -85,7 +85,9 @@ reference when navigating the project's design and architecture material.
 - [ADR 021: bound concurrent message assemblies][adr-021]
   Accepted cap, per-entry charge, running totals, and deadline-indexed expiry
   for message assembly.
-- [ADR 022: the client frames with the server's codec contract][adr-022]
+- [ADR 022: carry the decoded preamble into the connection context][adr-022]
+  Accepted interim hand-off of the accepted preamble to protocol hooks.
+- [ADR 022: the client frames with the server's codec contract][adr-022-client-codec]
   Accepted codec type parameter on the client and its builder, bounded by
   `FrameCodec`.
 - [ADR 023: erase the protocol error at the application builder][adr-023]
@@ -96,7 +98,8 @@ reference when navigating the project's design and architecture material.
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
 [adr-020]: adrs/adr-0020-import-netsukes-release-verification-modules.md
 [adr-021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
-[adr-022]: adrs/adr-0022-client-frames-with-the-servers-codec-contract.md
+[adr-022]: adrs/adr-0022-carry-the-decoded-preamble-into-the-connection-context.md
+[adr-022-client-codec]: adrs/adr-0022-client-frames-with-the-servers-codec-contract.md
 [adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
 
 ## Execution plans
