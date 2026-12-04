@@ -162,7 +162,7 @@ impl<T> FramePipeline<T> {
     }
 
     /// Tell the connection's inactivity deadline that `event` occurred.
-    pub(crate) fn record_activity(&self, event: ActivityEvent) {
+    pub(crate) fn record_activity(&mut self, event: ActivityEvent) {
         self.protocol.record_activity(event);
     }
 

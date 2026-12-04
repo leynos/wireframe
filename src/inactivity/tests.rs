@@ -10,7 +10,14 @@ use proptest::prelude::*;
 use rstest::rstest;
 use tokio::time::{Instant, advance, timeout};
 
-use super::{ActivityEvent, ActivityRule, InactivityConfig, InactivityHandle, InactivityTimer};
+use super::{
+    ActivityEvent,
+    ActivityRule,
+    InactivityConfig,
+    InactivityHandle,
+    InactivityTimer,
+    ReplyLedger,
+};
 
 /// Period used by the timed tests.
 const PERIOD: Duration = Duration::from_secs(60);
@@ -182,6 +189,115 @@ async fn a_period_the_clock_cannot_represent_leaves_the_deadline_disarmed() {
     let handle = InactivityHandle::armed(InactivityConfig::new(Duration::MAX));
 
     assert!(!handle.is_armed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_has_passed_only_from_its_own_instant_onwards() {
+    let (_handle, timer) = armed(ActivityRule::Manual);
+    let armed_at = Instant::now();
+
+    assert!(!timer.passed_by(armed_at + JUST_BEFORE_PERIOD));
+    assert!(timer.passed_by(armed_at + PERIOD));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_disarmed_deadline_has_never_passed() {
+    let (handle, timer) = armed(ActivityRule::Manual);
+    handle.disarm();
+
+    assert!(!timer.passed_by(Instant::now() + PERIOD * 10));
+}
+
+/// Offer `events` to a fresh ledger and report which of them it admitted.
+fn admitted(events: &[ActivityEvent]) -> Vec<bool> {
+    let mut ledger = ReplyLedger::default();
+    events
+        .iter()
+        .map(|event| {
+            let admits = ledger.admits(*event);
+            ledger.settle(*event);
+            admits
+        })
+        .collect()
+}
+
+#[rstest]
+#[case::a_reply_with_no_completed_message_is_not_activity(
+    &[ActivityEvent::CommandEnded],
+    &[false]
+)]
+#[case::the_reply_to_a_completed_message_is_activity(
+    &[ActivityEvent::MessageCompleted, ActivityEvent::CommandEnded],
+    &[true, true]
+)]
+#[case::a_completed_message_admits_only_one_reply(
+    &[
+        ActivityEvent::MessageCompleted,
+        ActivityEvent::CommandEnded,
+        ActivityEvent::CommandEnded,
+    ],
+    &[true, true, false]
+)]
+#[case::a_decoded_frame_does_not_earn_a_reply(
+    &[ActivityEvent::FrameDecoded, ActivityEvent::CommandEnded],
+    &[true, false]
+)]
+#[case::an_early_reply_does_not_spend_a_later_completion(
+    &[
+        ActivityEvent::CommandEnded,
+        ActivityEvent::MessageCompleted,
+        ActivityEvent::CommandEnded,
+    ],
+    &[false, true, true]
+)]
+fn the_ledger_admits_a_reply_only_for_a_completed_message(
+    #[case] events: &[ActivityEvent],
+    #[case] expected: &[bool],
+) {
+    assert_eq!(admitted(events), expected);
+}
+
+/// Generate one occurrence a connection can offer its deadline.
+fn activity_event() -> impl Strategy<Value = ActivityEvent> {
+    prop_oneof![
+        Just(ActivityEvent::FrameDecoded),
+        Just(ActivityEvent::MessageCompleted),
+        Just(ActivityEvent::CommandEnded),
+    ]
+}
+
+/// Count the events of one kind that the ledger admitted.
+fn admitted_count(events: &[ActivityEvent], admitted: &[bool], kind: ActivityEvent) -> usize {
+    events
+        .iter()
+        .zip(admitted)
+        .filter(|(event, admits)| **event == kind && **admits)
+        .count()
+}
+
+proptest! {
+    /// Replies can never be admitted more often than messages were completed
+    /// before them, however the two are interleaved, and inbound events are
+    /// always admitted.
+    #[test]
+    fn admitted_replies_never_outnumber_completed_messages(
+        events in proptest::collection::vec(activity_event(), 0..64),
+    ) {
+        let admitted = admitted(&events);
+
+        for end in 0..=events.len() {
+            let seen = events.get(..end).unwrap_or_default();
+            let decided = admitted.get(..end).unwrap_or_default();
+            let replies = admitted_count(seen, decided, ActivityEvent::CommandEnded);
+            let completed = admitted_count(seen, decided, ActivityEvent::MessageCompleted);
+            prop_assert!(replies <= completed);
+        }
+        let inbound_refused = events
+            .iter()
+            .zip(&admitted)
+            .any(|(event, admits)| *event != ActivityEvent::CommandEnded && !admits);
+        prop_assert!(!inbound_refused);
+    }
 }
 
 /// Touch a deadline after each gap and return when it then expired.

@@ -13,6 +13,7 @@
 use std::io;
 
 use futures::{Sink, Stream, StreamExt};
+use tokio::time::Instant;
 
 use super::{
     super::{
@@ -85,7 +86,10 @@ where
             // dispatch, unless it reports the end of the stream: that ends the
             // connection now, so a truncation is observed even mid-write.
             let held_reader = &mut **reader;
+            let read_at = &mut inbound.pending_since;
             let mut held = held_reader.map(|read: io::Result<DecodedItem<F::Frame>>| {
+                // Whatever is read here is buffered, so this is its arrival.
+                *read_at = Some(Instant::now());
                 read.and_then(|item| hold_or_end(item, recovery))
             });
             let mut transport = PushTransport {

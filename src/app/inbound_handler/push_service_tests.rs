@@ -56,6 +56,7 @@ const READ_TIMEOUT_MS: u64 = 30_000;
 fn empty_inbound() -> InboundFrames<Bytes, Bytes> {
     InboundFrames {
         pending: None,
+        pending_since: None,
         pipeline: FramePipeline::new(None),
         message_assembly: None,
         read_deadline: None,

@@ -59,7 +59,8 @@ pub enum ActivityRule {
     ///
     /// A fragment, or a frame that only continues a multi-frame message, does
     /// not re-arm the deadline: a peer cannot hold a connection open by
-    /// trickling a message it never finishes.
+    /// trickling a message it never finishes. Nor does a reply a streaming
+    /// handler sends before its request body has finished arriving.
     #[default]
     CompletedMessage,
     /// Every decoded inbound frame, as well as everything
@@ -79,7 +80,7 @@ pub(crate) enum ActivityEvent {
     FrameDecoded,
     /// An inbound frame completed a logical message.
     MessageCompleted,
-    /// The reply to a message was delivered in full.
+    /// A reply cycle ended, whether or not it answered a completed message.
     CommandEnded,
 }
 
@@ -90,6 +91,44 @@ impl ActivityRule {
             Self::CompletedMessage => !matches!(event, ActivityEvent::FrameDecoded),
             Self::InboundFrame => true,
             Self::Manual => false,
+        }
+    }
+}
+
+/// Completed messages whose reply has not yet ended.
+///
+/// The end of a reply is activity only as the close of a completed message's
+/// cycle. A streaming handler may answer before its request body has finished
+/// arriving, and that reply must not re-arm the deadline: the peer has still
+/// completed nothing. The ledger therefore lets a reply count only while a
+/// completed message is owed one.
+///
+/// Replies are matched to completed messages by count rather than identity, so
+/// each completed message admits at most one reply.
+#[derive(Debug, Default)]
+pub(crate) struct ReplyLedger {
+    /// Completed messages still awaiting the end of a reply.
+    owed: usize,
+}
+
+impl ReplyLedger {
+    /// Start with no completed message owed a reply.
+    pub(crate) const fn new() -> Self { Self { owed: 0 } }
+
+    /// Return whether `event` is an occurrence the deadline should hear about.
+    ///
+    /// Inbound events always are; the end of a reply is only while a completed
+    /// message is owed one.
+    pub(crate) const fn admits(&self, event: ActivityEvent) -> bool {
+        !matches!(event, ActivityEvent::CommandEnded) || self.owed > 0
+    }
+
+    /// Account for `event` once it has been offered to the deadline.
+    pub(crate) const fn settle(&mut self, event: ActivityEvent) {
+        match event {
+            ActivityEvent::FrameDecoded => {}
+            ActivityEvent::MessageCompleted => self.owed = self.owed.saturating_add(1),
+            ActivityEvent::CommandEnded => self.owed = self.owed.saturating_sub(1),
         }
     }
 }

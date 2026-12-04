@@ -164,6 +164,7 @@ fn streaming_inbound() -> InboundFrames<u8, u8> {
         .expect("the streaming first frame is accepted");
     InboundFrames {
         pending: None,
+        pending_since: None,
         pipeline: FramePipeline::new(None),
         message_assembly: Some(assembly),
         read_deadline: None,
