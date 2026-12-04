@@ -332,9 +332,11 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// deadline configured with
     /// [`WireframeApp::inactivity`](crate::app::WireframeApp::inactivity) passes
     /// without the activity that re-arms it. No frame is part-written when it
-    /// runs. Frames queued on `expiry` are written to this connection, in
-    /// order and through `before_send`, before the returned decision takes
-    /// effect.
+    /// runs. The returned decision is applied to the deadline as soon as the
+    /// hook returns; frames queued on `expiry` are then written to this
+    /// connection, in order and through `before_send`. A re-armed period
+    /// therefore starts before the write, and a closing connection ends only
+    /// after the frames it owes have been written.
     ///
     /// The default closes the connection, which is also what happens when no
     /// protocol is installed. Return [`InactivityDecision::Rearm`] to wait
