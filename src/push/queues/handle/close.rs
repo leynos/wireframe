@@ -12,7 +12,10 @@ impl<F: FrameLike> PushHandle<F> {
     /// Ask the connection to close, without waiting for it to do so.
     ///
     /// The call never blocks, so a handler may use it on its own connection:
-    /// the reply it returns is still written before a graceful close runs.
+    /// the reply it returns is still written before a graceful close runs,
+    /// provided the handler returns and the write completes before the
+    /// deadline. When the deadline passes first, the connection closes as an
+    /// immediate close would, without the reply.
     /// Requests are idempotent, and an immediate request escalates a graceful
     /// close that is still draining.
     ///

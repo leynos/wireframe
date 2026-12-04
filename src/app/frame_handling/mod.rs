@@ -11,6 +11,7 @@ mod core;
 mod decode;
 mod reassembly;
 mod response;
+mod response_close;
 mod response_correlation;
 mod response_pushes;
 mod stream_assembly;

@@ -168,6 +168,9 @@ close that cannot happen.
 delivers the reply exactly as it would unwrapped, and the connection actor
 records the close once the reply has been written. It is reported as a normal
 completion: nothing is logged at warning level or counted as an error. A
+graceful deadline runs from the moment the handler returns, so it bounds the
+reply as well as the drain behind it: a streamed reply still being written when
+the deadline passes is abandoned, and the connection closes immediately. A
 handler must not await `PushHandle::close` on its own connection, because the
 connection cannot finish closing until the handler returns.
 

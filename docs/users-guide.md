@@ -3579,6 +3579,11 @@ fn main() -> wireframe::Result<()> {
 }
 ```
 
+A graceful deadline given to `close_after` runs from the moment the handler
+returns, so it covers the reply as well as the drain behind it. A streamed
+reply still being written when the deadline passes is abandoned, and the
+connection closes at once.
+
 **A handler must not await `close` on its own connection**: the connection
 cannot finish closing until the handler returns. Use `Response::close_after`, or
 `request_close`, there. A route registered with `route`, and a streaming

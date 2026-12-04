@@ -1,15 +1,19 @@
 //! A handler closes the connection it is answering.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use rstest::rstest;
-use tokio::{net::TcpStream, sync::Notify, time::timeout};
+use tokio::{
+    net::TcpStream,
+    sync::Notify,
+    time::{Instant, timeout},
+};
 use wireframe::{
     app::{Envelope, ResponseHandler},
     close::CloseMode,
     correlation::CorrelatableFrame,
-    response::Response,
+    response::{FrameStream, Response},
 };
 use wireframe_testing::TestResult;
 
@@ -133,5 +137,34 @@ async fn a_handler_requested_graceful_close_writes_pushes_already_queued() -> Te
         return Err(format!("peer should read one push and one reply, read {kinds:?}").into());
     }
     expect_end_of_stream(&mut client).await?;
+    stop(&shutdown).await
+}
+
+/// A graceful deadline also bounds a streamed reply that stops yielding.
+///
+/// The reply never produces a frame, so only the deadline the handler stated
+/// can end it. The connection must close once that deadline has passed.
+#[tokio::test]
+async fn a_graceful_deadline_bounds_a_reply_that_never_yields() -> TestResult {
+    /// Deadline the handler gives its own close.
+    const DEADLINE: Duration = Duration::from_millis(300);
+    let (fixture, app) = CloseFixture::new()?;
+    let handler: ResponseHandler<Envelope> = Arc::new(|_request: &Envelope| {
+        Box::pin(async {
+            let never: FrameStream<Envelope, ()> = Box::pin(futures::stream::pending());
+            Response::Stream(never).close_after(CloseMode::graceful(DEADLINE))
+        })
+    });
+    let (addr, shutdown) = spawn_server(app.route_response(FAREWELL_ROUTE, handler)?).await?;
+    let mut client = TcpStream::connect(addr).await?;
+
+    let started = Instant::now();
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+    expect_end_of_stream(&mut client).await?;
+
+    if started.elapsed() < DEADLINE {
+        return Err("the reply should keep the whole deadline before it is abandoned".into());
+    }
+    fixture.expect_teardowns(1).await?;
     stop(&shutdown).await
 }
