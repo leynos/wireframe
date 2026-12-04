@@ -41,6 +41,15 @@ struct InFlightLimitOutcome {
     recovered_after_release: bool,
 }
 
+/// Progress observed after cancelling an operation on a retained lease.
+#[derive(Default)]
+struct RetainedLeaseRecovery {
+    /// The same lease completed a fresh call after the cancellation.
+    same_lease_completed: bool,
+    /// A second lease on the same slot completed its call.
+    second_lease_completed: bool,
+}
+
 pub struct ClientPoolWorld {
     pool: Option<Arc<TestClientPool>>,
     server: Option<PoolTestServer>,
@@ -50,6 +59,7 @@ pub struct ClientPoolWorld {
     rejected_waiter_above_limit: bool,
     reconnected_after_idle: bool,
     cancelled_call_capacity: CancelledCallCapacity,
+    retained_lease_recovery: RetainedLeaseRecovery,
 }
 
 impl Default for ClientPoolWorld {
@@ -63,6 +73,7 @@ impl Default for ClientPoolWorld {
             rejected_waiter_above_limit: false,
             reconnected_after_idle: false,
             cancelled_call_capacity: CancelledCallCapacity::NotChecked,
+            retained_lease_recovery: RetainedLeaseRecovery::default(),
         }
     }
 }
@@ -237,6 +248,66 @@ impl ClientPoolWorld {
         Ok(())
     }
 
+    /// Cancel a checked-out call but keep its lease, then use that lease again.
+    ///
+    /// A second lease on the same slot must also make progress while the
+    /// cancelled lease is still alive. Before the protocol-permit guard was
+    /// added, the retained lease waited forever on the size-one gate.
+    pub async fn run_retained_lease_recovery_scenario(&mut self) -> TestResult {
+        self.server =
+            Some(PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?);
+        self.connect_pool(
+            ClientPoolConfig::default()
+                .pool_size(1)
+                .max_in_flight_per_socket(2),
+        )
+        .await?;
+        let pool = self.pool.as_ref().ok_or("pool missing")?;
+        let lease = pool.acquire().await?;
+        {
+            // The block owns the pinned future, so its borrow of the lease
+            // ends here and the lease can still be used for the next call.
+            let request = Ping(1);
+            let mut call = std::pin::pin!(lease.call::<Ping, Pong>(&request));
+            let server = self.server.as_ref().ok_or("server missing")?;
+            tokio::select! {
+                result = &mut call => {
+                    return Err(
+                        format!("pooled call completed before cancellation: {result:?}").into(),
+                    );
+                }
+                () = server.wait_for_delayed_first_response() => {}
+            }
+        }
+        let server = self.server.as_ref().ok_or("server missing")?;
+        server.release_delayed_first_response();
+        timeout(
+            CANCELLATION_GRACE,
+            server.wait_for_delayed_first_response_attempt(),
+        )
+        .await?;
+
+        let same_lease_response: Pong = timeout(CANCELLATION_GRACE, lease.call(&Ping(2))).await??;
+        if same_lease_response != Pong(2) {
+            return Err(
+                format!("unexpected retained-lease response: {same_lease_response:?}").into(),
+            );
+        }
+        self.retained_lease_recovery.same_lease_completed = true;
+
+        // Hold the first lease through the second acquire so the second
+        // lease's progress cannot be explained by the first lease dropping.
+        let second_lease = timeout(CANCELLATION_GRACE, pool.acquire()).await??;
+        let second_response: Pong =
+            timeout(CANCELLATION_GRACE, second_lease.call(&Ping(3))).await??;
+        if second_response != Pong(3) {
+            return Err(format!("unexpected second-lease response: {second_response:?}").into());
+        }
+        self.retained_lease_recovery.second_lease_completed = true;
+
+        Ok(())
+    }
+
     pub fn warm_reuse_preserved(&self) -> bool {
         self.preamble_callback_count.load(Ordering::SeqCst) == 1
             && self.server.as_ref().is_some_and(|server| {
@@ -255,6 +326,19 @@ impl ClientPoolWorld {
     /// Check that cancellation released capacity and forced a fresh socket.
     pub fn reconnected_after_cancelled_call(&self) -> bool {
         self.cancelled_call_capacity == CancelledCallCapacity::Released
+            && self.preamble_callback_count.load(Ordering::SeqCst) == 2
+            && self.server.as_ref().is_some_and(|server| {
+                server.preamble_count() == 2 && server.connection_count() == 2
+            })
+    }
+
+    /// Check that both leases progressed after the cancellation.
+    ///
+    /// The cancellation must have replaced the socket exactly once, which the
+    /// two preamble handshakes and two physical connections witness.
+    pub fn retained_lease_recovered_after_cancellation(&self) -> bool {
+        self.retained_lease_recovery.same_lease_completed
+            && self.retained_lease_recovery.second_lease_completed
             && self.preamble_callback_count.load(Ordering::SeqCst) == 2
             && self.server.as_ref().is_some_and(|server| {
                 server.preamble_count() == 2 && server.connection_count() == 2

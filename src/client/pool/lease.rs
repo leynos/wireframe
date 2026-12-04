@@ -10,6 +10,8 @@
 //! hard case: dropping an in-flight operation, or the lease itself, must
 //! invalidate the socket rather than let a late reply reach the next lease.
 
+mod permit_guard;
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -109,7 +111,13 @@ where
         operation: impl AsyncFnOnce(&mut ManagedClientConnection<S, C>) -> Result<R, ClientError>,
     ) -> Result<R, ClientError> {
         let slot = self.slot().ok_or_else(ClientError::disconnected)?;
-        let mut pending_response_permit = self.pending_response_permit.lock().await;
+        // Declared before the checkout so cancellation drops the armed
+        // connection first: it marks the socket broken and clears the count,
+        // which in turn lets this guard release a permit with no reply owed.
+        let mut pending_response_permit = permit_guard::ProtocolPermitGuard::new(
+            self.pending_response_permit.lock().await,
+            &self.pending_responses,
+        );
         self.admit_operation(&mut pending_response_permit, pending_response_change)
             .await?;
 
@@ -161,8 +169,10 @@ where
         }
 
         // Between a split-phase send and its receive the lease keeps the gate,
-        // so its own `receive` must proceed without taking it again.
-        if !has_pending_response {
+        // so its own `receive` must proceed without taking it again. A permit
+        // already stored with no reply pending is reused for the same reason:
+        // acquiring a second permit would wait forever on the size-one gate.
+        if !has_pending_response && pending_response_permit.is_none() {
             let slot = self.slot().ok_or_else(ClientError::disconnected)?;
             let permit = slot.acquire_protocol_permit().await?;
             *pending_response_permit = Some(permit);

@@ -18,6 +18,9 @@ type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 /// Upper bound on asynchronous test steps and teardown.
 const GRACE: Duration = Duration::from_secs(1);
 
+#[path = "lease_cancellation_tests.rs"]
+mod cancellation;
+
 #[rstest]
 #[tokio::test]
 async fn checkout_cancellation_keeps_pending_protocol_reservation() -> TestResult {
@@ -50,6 +53,11 @@ async fn checkout_cancellation_keeps_pending_protocol_reservation() -> TestResul
         lease.pending_response_permit.lock().await.is_some(),
         "cancelled checkout must keep the pending-response reservation"
     );
+    assert_eq!(
+        slot.available_protocol_permits(),
+        0,
+        "a pending reply must keep the protocol gate reserved"
+    );
 
     drop(held);
     server.release_delayed_first_response();
@@ -60,6 +68,11 @@ async fn checkout_cancellation_keeps_pending_protocol_reservation() -> TestResul
     assert!(
         lease.pending_response_permit.lock().await.is_none(),
         "consuming the reply must release the reservation"
+    );
+    assert_eq!(
+        slot.available_protocol_permits(),
+        1,
+        "consuming the reply must return the protocol gate to the slot"
     );
 
     Ok(())

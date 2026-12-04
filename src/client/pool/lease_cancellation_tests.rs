@@ -1,0 +1,186 @@
+//! Cancellation regressions for a retained pooled-client lease.
+//!
+//! A cancelled operation must not strand the lease-owned protocol permit.
+//! These tests keep the originating lease alive and prove that both it and a
+//! second lease on the same slot make progress afterwards.
+
+use std::{
+    pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use rstest::rstest;
+use tokio::time::timeout;
+
+use super::{GRACE, TestResult};
+use crate::{
+    client::{ClientError, ClientPoolConfig, PooledClientLease},
+    serializer::BincodeSerializer,
+    test_helpers::{
+        ClientHello,
+        Ping,
+        Pong,
+        PoolServerBehavior,
+        PoolTestServer,
+        TestClientPool,
+        build_pooled_client,
+    },
+};
+
+/// Lease type produced by the shared pooled-client fixture.
+type TestLease = PooledClientLease<BincodeSerializer, ClientHello, ()>;
+
+/// Build the single-slot pool shared by the retained-lease regressions.
+async fn build_retained_lease_pool(
+    server: &PoolTestServer,
+    preamble_callback_count: Arc<AtomicUsize>,
+) -> Result<TestClientPool, ClientError> {
+    build_pooled_client(
+        server.addr,
+        ClientPoolConfig::default()
+            .pool_size(1)
+            .max_in_flight_per_socket(2),
+        preamble_callback_count,
+    )
+    .await
+}
+
+/// Deliver one call to the fixture, then cancel it after checkout.
+///
+/// The future is pinned and raced against the server's delivery signal, so the
+/// cancellation provably happens while the operation holds the checked-out
+/// connection. Only the operation future is dropped; the caller keeps the
+/// lease for a follow-up operation.
+async fn cancel_checked_out_call(server: &PoolTestServer, lease: &TestLease) -> TestResult {
+    let request = Ping(1);
+    let mut call = pin!(lease.call::<Ping, Pong>(&request));
+    tokio::select! {
+        result = &mut call => {
+            return Err(format!("call completed before cancellation: {result:?}").into());
+        }
+        () = server.wait_for_delayed_first_response() => {}
+    }
+    drop(call);
+    server.release_delayed_first_response();
+    timeout(GRACE, server.wait_for_delayed_first_response_attempt()).await?;
+    Ok(())
+}
+
+/// A cancelled checked-out call must not strand the protocol permit, so the
+/// retained lease itself can run another operation.
+///
+/// Regression for the deadlock where `SlotConnection::drop` cleared the
+/// pending count but left the permit in `pending_response_permit`, making the
+/// next `admit_operation` wait forever on the size-one protocol gate.
+#[rstest]
+#[tokio::test]
+async fn cancelled_checked_out_call_allows_same_lease_to_progress() -> TestResult {
+    let server = PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?;
+    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+    let pool = build_retained_lease_pool(&server, Arc::clone(&preamble_callback_count)).await?;
+    let lease = pool.acquire().await?;
+
+    cancel_checked_out_call(&server, &lease).await?;
+
+    let response: Pong = timeout(GRACE, lease.call(&Ping(2))).await??;
+    assert_eq!(
+        response,
+        Pong(2),
+        "the retained lease must complete a fresh call after cancellation"
+    );
+    assert_eq!(
+        server.connection_count(),
+        2,
+        "cancellation must force a fresh physical connection"
+    );
+    assert_eq!(
+        server.preamble_count(),
+        2,
+        "the replacement socket must rerun the preamble"
+    );
+    assert_eq!(
+        preamble_callback_count.load(Ordering::SeqCst),
+        2,
+        "the preamble callback must run once per physical connection"
+    );
+
+    Ok(())
+}
+
+/// A second lease on the same slot must proceed once the first lease's
+/// cancelled operation releases the protocol gate.
+#[rstest]
+#[tokio::test]
+async fn cancelled_checked_out_call_allows_second_lease_to_progress() -> TestResult {
+    let server = PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?;
+    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+    let pool = build_retained_lease_pool(&server, Arc::clone(&preamble_callback_count)).await?;
+    let first_lease = pool.acquire().await?;
+
+    cancel_checked_out_call(&server, &first_lease).await?;
+
+    let second_lease = timeout(GRACE, pool.acquire()).await??;
+    let response: Pong = timeout(GRACE, second_lease.call(&Ping(2))).await??;
+    assert_eq!(
+        response,
+        Pong(2),
+        "another lease on the same slot must complete after cancellation"
+    );
+    assert_eq!(
+        server.connection_count(),
+        2,
+        "the replacement connection must serve the second lease"
+    );
+    // Keep the cancelled lease alive until here: the second lease must not
+    // depend on the first lease being dropped to regain the protocol gate.
+    drop(first_lease);
+
+    Ok(())
+}
+
+/// Cancelling a blocked checkout with no reply pending must release the
+/// protocol permit the operation acquired but never used.
+#[rstest]
+#[tokio::test]
+async fn checkout_cancellation_without_pending_response_releases_protocol_permit() -> TestResult {
+    let server = PoolTestServer::start().await?;
+    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+    let pool = build_retained_lease_pool(&server, preamble_callback_count).await?;
+    let lease = pool.acquire().await?;
+    let slot = lease.slot().ok_or("lease slot must resolve")?;
+    let held = slot.pool.get().await?;
+
+    let request = Ping(1);
+    assert!(
+        timeout(
+            Duration::from_millis(50),
+            lease.call::<Ping, Pong>(&request)
+        )
+        .await
+        .is_err(),
+        "call must wait while the socket is checked out elsewhere"
+    );
+    assert!(
+        lease.pending_response_permit.lock().await.is_none(),
+        "cancelled checkout must not retain a permit without a pending reply"
+    );
+    assert_eq!(
+        slot.available_protocol_permits(),
+        1,
+        "the protocol gate must return to the slot after cancellation"
+    );
+
+    drop(held);
+    let response: Pong = timeout(GRACE, lease.call(&Ping(2))).await??;
+    assert_eq!(
+        response,
+        Pong(2),
+        "the retained lease must complete after the socket is released"
+    );
+
+    Ok(())
+}
