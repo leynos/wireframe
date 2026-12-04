@@ -691,6 +691,11 @@ See [Observability](users-guide.md#observability) for how to install them.
 - Dropping a `run_with_shutdown` future now cancels the accept loops and
   releases the listener, so keep the future alive for as long as the server
   should run.
+- `WireframeClient`, `WireframeClientBuilder`, and `ResponseStream` gained a
+  trailing frame codec type parameter that defaults to `ClientCodecConfig`.
+  Annotations that omit it keep their meaning. The `Debug` output of
+  `WireframeClient` now reports `max_frame_length` instead of the whole
+  `ClientCodecConfig`.
 
 ## 4. Move off deprecated methods
 
@@ -766,6 +771,17 @@ These features are opt-in:
   [Server connections and push queues](users-guide.md#server-connections-and-push-queues).
 - **`with_recovery_hook` and `recovery_config`** decide what a decoder failure
   does. See [Codec recovery policies](users-guide.md#codec-recovery-policies).
+- **`WireframeClientBuilder::with_codec`** frames a client with the same
+  `FrameCodec` the server installs, so a protocol with its own framing no
+  longer needs a handwritten client. See
+  [Framing with the server's codec](users-guide.md#framing-with-the-servers-codec).
+- **`FrameCodec::into_payload_buffer`** hands a received payload to the client
+  as a mutable buffer. The default copies, so existing codecs need no change.
+  See [Zero-copy payloads](users-guide.md#zero-copy-payloads).
+- **`FrameCodec::max_payload_length`** tells the client how large a
+  `send_streaming` chunk may be. It defaults to `max_frame_length`; override it
+  if the encoder accepts less, because it counts bytes the codec adds against
+  its limit or because the length field cannot declare the configured limit.
 - **`WireframeServer::spawn`** runs the server in the background and returns a
   cloneable `ServerShutdown` with `stop()` and `drained()`. See
   [Running servers](users-guide.md#running-servers).

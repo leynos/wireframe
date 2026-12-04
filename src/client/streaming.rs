@@ -16,14 +16,16 @@ use super::{
 };
 use crate::{
     app::Packet,
+    codec::FrameCodec,
     message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
 
-impl<S, T, C> super::WireframeClient<S, T, C>
+impl<S, T, C, F> super::WireframeClient<S, T, C, F>
 where
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Send a request and return a stream of correlated response frames.
     ///
@@ -76,7 +78,7 @@ where
     pub async fn call_streaming<P>(
         &mut self,
         mut request: P,
-    ) -> Result<ResponseStream<'_, P, S, T, C>, ClientError>
+    ) -> Result<ResponseStream<'_, P, S, T, C, F>, ClientError>
     where
         P: Packet + EncodeWith<S> + DecodeWith<S>,
     {
@@ -141,7 +143,7 @@ where
     /// # Ok(())
     /// # }
     /// ```
-    pub fn receive_streaming<P>(&mut self, correlation_id: u64) -> ResponseStream<'_, P, S, T, C>
+    pub fn receive_streaming<P>(&mut self, correlation_id: u64) -> ResponseStream<'_, P, S, T, C, F>
     where
         P: Packet + DecodeWith<S>,
     {

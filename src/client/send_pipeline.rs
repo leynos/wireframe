@@ -9,23 +9,24 @@ use futures::SinkExt;
 use tracing::{Instrument, Span};
 
 use super::{ClientError, WireframeClient, runtime::ClientStream, tracing_config::TracingConfig};
-use crate::{message::EncodeWith, serializer::Serializer};
+use crate::{codec::FrameCodec, message::EncodeWith, serializer::Serializer};
 
-impl<S, T, C> WireframeClient<S, T, C>
+impl<S, T, C, F> WireframeClient<S, T, C, F>
 where
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Serialize a value, run outbound hooks, and send the resulting frame.
-    pub(crate) async fn serialize_and_send<M, F>(
+    pub(crate) async fn serialize_and_send<M, SpanFn>(
         &mut self,
         value: &M,
         timing_start: Option<Instant>,
-        span_for_frame: F,
+        span_for_frame: SpanFn,
     ) -> Result<(), ClientError>
     where
         M: EncodeWith<S>,
-        F: FnOnce(&TracingConfig, usize) -> Span,
+        SpanFn: FnOnce(&TracingConfig, usize) -> Span,
     {
         let mut bytes = match self.serializer.serialize(value) {
             Ok(bytes) => bytes,
@@ -49,10 +50,8 @@ where
             // Go through the counter's hand-off rather than `Bytes::from`, so
             // the client path reports a relocation the same way the server's
             // `encode_message_frame` does instead of bypassing the guard.
-            let result = self
-                .framed
-                .send(crate::benchmark_counters::bytes_from_vec(bytes))
-                .await;
+            let payload = crate::benchmark_counters::bytes_from_vec(bytes);
+            let result = self.framed.send(self.codec.wrap_payload(payload)).await;
             super::tracing_helpers::emit_timing_event(timing_start);
             result
         }

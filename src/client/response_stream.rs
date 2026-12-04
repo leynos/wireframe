@@ -13,8 +13,8 @@ use std::{
 
 use futures::Stream;
 
-use super::{ClientError, runtime::ClientStream};
-use crate::{app::Packet, message::DecodeWith, serializer::Serializer};
+use super::{ClientCodecConfig, ClientError, runtime::ClientStream};
+use crate::{app::Packet, codec::FrameCodec, message::DecodeWith, serializer::Serializer};
 
 /// An async stream of typed frames received from a streaming server response.
 ///
@@ -58,14 +58,15 @@ use crate::{app::Packet, message::DecodeWith, serializer::Serializer};
 /// # Ok(())
 /// # }
 /// ```
-pub struct ResponseStream<'a, P, S, T, C>
+pub struct ResponseStream<'a, P, S, T, C, F = ClientCodecConfig>
 where
     P: Packet + DecodeWith<S>,
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Exclusive mutable client borrow used to read the next framed response.
-    client: &'a mut super::WireframeClient<S, T, C>,
+    client: &'a mut super::WireframeClient<S, T, C, F>,
     /// Correlation value every non-terminator frame must carry.
     correlation_id: u64,
     /// Set once the terminator, EOF, decode error, or mismatch is observed.
@@ -76,11 +77,12 @@ where
     _phantom: PhantomData<fn() -> P>,
 }
 
-impl<'a, P, S, T, C> ResponseStream<'a, P, S, T, C>
+impl<'a, P, S, T, C, F> ResponseStream<'a, P, S, T, C, F>
 where
     P: Packet + DecodeWith<S>,
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Create a new streaming response receiver.
     ///
@@ -88,7 +90,7 @@ where
     /// whose correlation identifier does not match are rejected with
     /// [`ClientError::StreamCorrelationMismatch`].
     pub(crate) fn new(
-        client: &'a mut super::WireframeClient<S, T, C>,
+        client: &'a mut super::WireframeClient<S, T, C, F>,
         correlation_id: u64,
     ) -> Self {
         Self {
@@ -162,11 +164,12 @@ where
     }
 }
 
-impl<P, S, T, C> Stream for ResponseStream<'_, P, S, T, C>
+impl<P, S, T, C, F> Stream for ResponseStream<'_, P, S, T, C, F>
 where
     P: Packet + DecodeWith<S>,
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     type Item = Result<P, ClientError>;
 
@@ -189,7 +192,8 @@ where
                 this.terminated = true;
                 Poll::Ready(Some(Err(ClientError::from(e))))
             }
-            Poll::Ready(Some(Ok(mut bytes))) => {
+            Poll::Ready(Some(Ok(frame))) => {
+                let mut bytes = F::into_payload_buffer(frame);
                 let frame_bytes = bytes.len();
                 this.client.invoke_after_receive_hooks(&mut bytes);
                 let result = this.process_frame(&bytes);

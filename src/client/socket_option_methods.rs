@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::{SocketOptions, WireframeClientBuilder};
 use crate::serializer::Serializer;
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
 {

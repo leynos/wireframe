@@ -112,17 +112,21 @@ removes it. That question is tracked under roadmap item `11.1.2.1`.
 
 ### Custom codec surfaces
 
-| Item                              | Current signature                                                       | Location               | Planned change                                               |
-| --------------------------------- | ----------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------ |
-| `FrameCodec::frame_payload`       | `fn frame_payload(frame: &Self::Frame) -> &[u8]`                        | `src/codec/mod.rs:79`  | Unchanged                                                    |
-| `FrameCodec::frame_payload_bytes` | `fn frame_payload_bytes(frame: &Self::Frame) -> Bytes` (default copies) | `src/codec/mod.rs:90`  | Override to return a cheap clone when the frame stores bytes |
-| `FrameCodec::wrap_payload`        | `fn wrap_payload(&self, payload: Bytes) -> Self::Frame`                 | `src/codec/mod.rs:95`  | Unchanged; the argument is already `Bytes`                   |
-| `LengthDelimitedFrameCodec`       | `type Frame = Bytes`; `wrap_payload` returns its argument               | `src/codec/mod.rs:276` | Already zero-copy; serves as the reference example           |
+| Item                              | Current signature                                                         | Location                            | Planned change                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------ |
+| `FrameCodec::frame_payload`       | `fn frame_payload(frame: &Self::Frame) -> &[u8]`                          | `src/codec/mod.rs:86`               | Unchanged                                                                                  |
+| `FrameCodec::frame_payload_bytes` | `fn frame_payload_bytes(frame: &Self::Frame) -> Bytes` (default copies)   | `src/codec/mod.rs:97`               | Override to return a cheap clone when the frame stores bytes                               |
+| `FrameCodec::into_payload_buffer` | `fn into_payload_buffer(frame: Self::Frame) -> BytesMut` (default copies) | `src/codec/mod.rs:123`              | Override to hand the payload over when the frame owns it; the client receive path calls it |
+| `FrameCodec::wrap_payload`        | `fn wrap_payload(&self, payload: Bytes) -> Self::Frame`                   | `src/codec/mod.rs:128`              | Unchanged; the argument is already `Bytes`                                                 |
+| `LengthDelimitedFrameCodec`       | `type Frame = Bytes`; `wrap_payload` returns its argument                 | `src/codec/length_delimited.rs:263` | Already zero-copy; serves as the reference example                                         |
 
 Custom codecs are the least disruptive surface. The trait already takes and
 returns `Bytes`, so a codec that stores `Bytes` in its frame needs no signature
-change; it needs only to override `frame_payload_bytes`, whose default
-implementation copies.
+change. On the server path it needs only to override `frame_payload_bytes`,
+whose default implementation copies. A codec that is also installed on a
+`WireframeClient` should override `into_payload_buffer` as well: the client
+takes each received payload through that method, and its default copies even
+when `frame_payload_bytes` does not.
 
 ### Frame-implementation surfaces
 

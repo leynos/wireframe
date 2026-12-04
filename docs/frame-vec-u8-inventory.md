@@ -263,8 +263,8 @@ themselves `Frame = Vec<u8>` bindings:
   `F: FrameLike + CorrelatableFrame + Packet` for the `ConnectionActor`.
 - `src/app/builder/protocol.rs` stores protocols as
   `WireframeProtocol<Frame = F::Frame, ProtocolError = ()>`.
-- `src/codec/mod.rs` defines the default `LengthDelimitedFrameCodec` with
-  `Bytes` frames, not `Vec<u8>`.
+- `src/codec/length_delimited.rs` defines the default
+  `LengthDelimitedFrameCodec` with `Bytes` frames, not `Vec<u8>`.
 
 Taken together, these show that the main frame-level tension is between generic
 actor requirements and codec frame capabilities, not between the actor and
@@ -412,7 +412,7 @@ ADRs:
     [comment](https://github.com/leynos/wireframe/pull/283#issuecomment-3167997856).
 [^codec]: See
           [Pluggable protocol codecs](execplans/pluggable-protocol-codecs.md)
-    and `src/codec/mod.rs`.
+    and `src/codec/`.
 [^hooks]: See `src/hooks.rs` and the hook overview in
     [users-guide.md](users-guide.md).
 [^unified-path]: See

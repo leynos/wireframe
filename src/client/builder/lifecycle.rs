@@ -8,7 +8,7 @@ use crate::{
     serializer::Serializer,
 };
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
 {
@@ -41,9 +41,9 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn on_connection_setup<F, Fut, C2>(self, f: F) -> WireframeClientBuilder<S, P, C2>
+    pub fn on_connection_setup<H, Fut, C2>(self, f: H) -> WireframeClientBuilder<S, P, C2, F>
     where
-        F: Fn() -> Fut + Send + Sync + 'static,
+        H: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = C2> + Send + 'static,
         C2: Send + 'static,
     {
@@ -61,7 +61,7 @@ where
     }
 }
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
     C: Send + 'static,
@@ -90,9 +90,9 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn on_connection_teardown<F, Fut>(mut self, f: F) -> Self
+    pub fn on_connection_teardown<H, Fut>(mut self, f: H) -> Self
     where
-        F: Fn(C) -> Fut + Send + Sync + 'static,
+        H: Fn(C) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.lifecycle_hooks.disconnect = Some(Arc::new(move |c| Box::pin(f(c))));
@@ -119,9 +119,9 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn on_error<F, Fut>(mut self, f: F) -> Self
+    pub fn on_error<H, Fut>(mut self, f: H) -> Self
     where
-        F: for<'a> Fn(&'a ClientError) -> Fut + Send + Sync + 'static,
+        H: for<'a> Fn(&'a ClientError) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.lifecycle_hooks.error = Some(Arc::new(move |e| Box::pin(f(e))));

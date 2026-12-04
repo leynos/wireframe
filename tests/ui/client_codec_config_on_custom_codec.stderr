@@ -1,0 +1,5 @@
+error[E0599]: no method named `codec_config` found for reference `&WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>, (), wireframe::codec::examples::MysqlFrameCodec>` in the current scope
+  --> tests/ui/client_codec_config_on_custom_codec.rs:15:20
+   |
+15 |     let _ = client.codec_config();
+   |                    ^^^^^^^^^^^^ method not found in `&WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>, (), wireframe::codec::examples::MysqlFrameCodec>`

@@ -1,6 +1,7 @@
 //! Unit tests for the wireframe client runtime.
 
 mod error_handling;
+mod frame_codec;
 mod helpers;
 mod lifecycle;
 mod messaging;
