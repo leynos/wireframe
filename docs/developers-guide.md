@@ -607,6 +607,41 @@ so a terminal first fragment follows the same index rule as a partial one. The
 [fragment design](generic-message-fragmentation-and-re-assembly-design.md)
 describes the surrounding reassembly boundary.
 
+### Inactivity deadline
+
+`src/inactivity/` owns the per-connection inactivity deadline recorded in
+[ADR 027](adrs/adr-0027-per-connection-inactivity-deadline.md). The deadline is
+one `Option<tokio::time::Instant>` in a `watch` channel. `InactivityHandle`
+writes it and `InactivityTimer`, which only the connection loop holds, reads it.
+`process_stream` arms the handle before protocol setup runs and stores it in
+the `ConnectionContext`, so the frame pipeline, which owns that context, is the
+one place that records activity:
+
+- `stream_frame::dispatch_frame` records `ActivityEvent::FrameDecoded` for every
+  decoded frame;
+- `core::decode_and_assemble` records `ActivityEvent::MessageCompleted` for an
+  outcome that completes a logical message; and
+- `FramePipeline::on_command_end` records `ActivityEvent::CommandEnded` after
+  the protocol's own completion hook.
+
+`ActivityRule::counts` decides which of those re-arm the deadline. Add a new
+kind of activity as an `ActivityEvent`, and decide in that one function which
+rules count it.
+
+The loop races `inactivity::expired` in `stream_reads::race_event`, ahead of
+the inbound read, and reports `Event::InactivityDue`. That event does no work:
+`Connection::expire_inactivity`, in `stream_inactivity`, runs at the top of
+every step and is the only place an expiry is delivered, so a connection that
+never reaches the idle race still expires. It applies the decision to the
+deadline before writing anything. A connection that stays open writes the
+hook's frames through `write_pushes`; a closing one writes them through
+`close_with_pushes`, after the frames its push queues already held, with every
+write bounded by `PEER_CLOSED_RESPONSE_GRACE`.
+
+Tests drive the deadline with a paused Tokio clock and assert exact virtual
+instants; see `tests/connection_inactivity.rs` and
+`tests/features/connection_inactivity.feature`.
+
 ### Deferred handler responses
 
 A handler registered with `WireframeApp::route_response` returns a

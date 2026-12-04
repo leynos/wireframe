@@ -70,6 +70,8 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-fragmentation-config",
     "guide-fragmenter",
     "guide-frame-codec",
+    "guide-inactivity-deadline",
+    "guide-inactivity-protocol",
     "guide-lifecycle-hooks",
     "guide-max-concurrent-assemblies",
     "guide-memory-budgets",
