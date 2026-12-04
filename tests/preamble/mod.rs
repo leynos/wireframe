@@ -12,3 +12,8 @@ mod responses;
 mod support;
 #[path = "timeouts.rs"]
 mod timeouts;
+
+mod typed_replay;
+mod typed_responses;
+mod typed_support;
+mod typed_timeouts;

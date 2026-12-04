@@ -51,6 +51,9 @@ pub(crate) enum DecodeRejectionReason {
     LimitExceeded,
     /// A single-value envelope frame contained trailing bytes.
     TrailingBytes,
+    /// A consumer decoder rejected a connection preamble.
+    #[cfg(not(loom))]
+    DecoderRejection,
     /// A preamble failed for another decoding or read reason.
     #[cfg(not(loom))]
     DecodeError,
@@ -69,6 +72,8 @@ impl DecodeRejectionReason {
             Self::TrailingBytes => "trailing_bytes",
             #[cfg(not(loom))]
             Self::DecodeError => "decode_error",
+            #[cfg(not(loom))]
+            Self::DecoderRejection => "decoder_rejection",
         }
     }
 }
