@@ -201,91 +201,48 @@ mod tests {
         );
     }
 
-    /// Empty input cannot decide a line and is not an error.
-    #[test]
-    fn empty_input_is_incomplete() {
-        let buf = BytesMut::new();
+    /// Direct boundary outcomes, specified independently of the oracle.
+    #[rstest]
+    #[case::empty_input(b"", 0, 4, Outcome::Incomplete)]
+    #[case::absent_delimiter(b"+OK", 1, 8, Outcome::Incomplete)]
+    #[case::exact_limit_line(
+        b"ab\r\n",
+        0,
+        2,
+        Outcome::Found(b"ab".to_vec(), 4)
+    )]
+    #[case::over_limit_line(
+        b"abc\r\n",
+        0,
+        2,
+        Outcome::Rejected(io::ErrorKind::InvalidData, "line too long".to_owned())
+    )]
+    #[case::split_crlf(b"ab\r", 0, 2, Outcome::Incomplete)]
+    #[case::trailing_cr_beyond_cap(
+        b"abc\r",
+        0,
+        2,
+        Outcome::Rejected(io::ErrorKind::InvalidData, "line too long".to_owned())
+    )]
+    #[case::malformed_cr(
+        b"a\rb\r\n",
+        0,
+        8,
+        Outcome::Found(b"a\rb".to_vec(), 5)
+    )]
+    #[case::lone_lf(b"a\nb\r\n", 0, 8, Outcome::Found(b"a\nb".to_vec(), 5))]
+    fn boundary_outcomes_are_intended(
+        #[case] input: &[u8],
+        #[case] start: usize,
+        #[case] max_len: usize,
+        #[case] expected: Outcome,
+    ) {
+        let buf = BytesMut::from(input);
         assert_eq!(
-            outcome(parse_line(&buf, 0, 4)),
-            Outcome::Incomplete,
-            "an empty buffer must wait for more input"
-        );
-    }
-
-    /// A buffer without any carriage return cannot complete a line.
-    #[test]
-    fn absent_delimiter_is_incomplete() {
-        let buf = BytesMut::from(b"+OK".as_slice());
-        assert_eq!(
-            outcome(parse_line(&buf, 1, 8)),
-            Outcome::Incomplete,
-            "a delimiter-free line must wait for more input"
-        );
-    }
-
-    /// A line whose length equals the cap is accepted.
-    #[test]
-    fn exact_limit_line_is_found() {
-        let buf = BytesMut::from(b"ab\r\n".as_slice());
-        assert_eq!(
-            outcome(parse_line(&buf, 0, 2)),
-            Outcome::Found(b"ab".to_vec(), 4),
-            "a line of exactly the cap must be found"
-        );
-    }
-
-    /// The byte at the first offset beyond the cap is rejected before inspection.
-    #[test]
-    fn over_limit_line_is_rejected() {
-        let buf = BytesMut::from(b"abc\r\n".as_slice());
-        assert_eq!(
-            outcome(parse_line(&buf, 0, 2)),
-            Outcome::Rejected(io::ErrorKind::InvalidData, "line too long".to_owned()),
-            "a line longer than the cap must be rejected"
-        );
-    }
-
-    /// A CR at the end of the buffer waits for its LF.
-    #[test]
-    fn split_crlf_waits_for_lf() {
-        let buf = BytesMut::from(b"ab\r".as_slice());
-        assert_eq!(
-            outcome(parse_line(&buf, 0, 2)),
-            Outcome::Incomplete,
-            "a trailing carriage return must wait for its line feed"
-        );
-    }
-
-    /// A trailing CR beyond the cap is rejected rather than treated as pending.
-    #[test]
-    fn trailing_cr_beyond_cap_is_rejected() {
-        let buf = BytesMut::from(b"abc\r".as_slice());
-        assert_eq!(
-            outcome(parse_line(&buf, 0, 2)),
-            Outcome::Rejected(io::ErrorKind::InvalidData, "line too long".to_owned()),
-            "the length bound must apply before the trailing-CR check"
-        );
-    }
-
-    /// A CR not followed by LF is ordinary line content.
-    #[test]
-    fn malformed_cr_is_line_content() {
-        let buf = BytesMut::from(b"a\rb\r\n".as_slice());
-        assert_eq!(
-            outcome(parse_line(&buf, 0, 8)),
-            Outcome::Found(b"a\rb".to_vec(), 5),
-            "a lone carriage return must remain part of the line"
-        );
-    }
-
-    /// A LF without a preceding CR is ordinary line content.
-    #[test]
-    fn lone_lf_is_line_content() {
-        let buf = BytesMut::from(b"a\nb\r\n".as_slice());
-        assert_eq!(
-            outcome(parse_line(&buf, 0, 8)),
-            Outcome::Found(b"a\nb".to_vec(), 5),
-            "a lone line feed must remain part of the line"
+            outcome(parse_line(&buf, start, max_len)),
+            expected,
+            "the scanner must produce the intended outcome for {input:?} at start {start} with \
+             limit {max_len}"
         );
     }
 
