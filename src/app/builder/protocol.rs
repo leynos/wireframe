@@ -40,9 +40,11 @@ where
     /// generic over it: the protocol is stored behind an adapter that accepts
     /// an [`ErasedProtocolError`] and recovers the typed value before calling
     /// [`handle_error`](WireframeProtocol::handle_error). A
-    /// [`route_response`](Self::route_response) handler raises the error from
-    /// a streamed reply, and must raise the protocol's own `ProtocolError`
-    /// type; an error of another type is logged and skips the hook.
+    /// [`route_fallible_response`](Self::route_fallible_response) handler
+    /// raises the error from a streamed reply, and must raise the protocol's
+    /// own `ProtocolError` type; an error of another type is logged and skips
+    /// the hook. A protocol that declares [`ErasedProtocolError`] itself
+    /// receives every error.
     ///
     /// # Examples
     ///

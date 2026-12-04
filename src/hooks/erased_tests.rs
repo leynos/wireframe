@@ -148,6 +148,42 @@ fn adapter_withholds_an_undeclared_error_type() {
     );
 }
 
+/// Protocol that declares the erased type and so accepts every error.
+struct AcceptingProtocol {
+    /// `Debug` output of each error the hook received.
+    received: Arc<Mutex<Vec<String>>>,
+}
+
+impl WireframeProtocol for AcceptingProtocol {
+    type Frame = Vec<u8>;
+    type ProtocolError = ErasedProtocolError;
+
+    fn handle_error(&self, error: ErasedProtocolError, _ctx: &mut ConnectionContext) {
+        self.received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(format!("{error:?}"));
+    }
+}
+
+#[test]
+fn adapter_passes_every_error_to_a_protocol_declaring_the_erased_type() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let adapter = ErasedProtocol::new(AcceptingProtocol {
+        received: Arc::clone(&received),
+    });
+    let mut ctx = ConnectionContext::default();
+
+    adapter.handle_error(ErasedProtocolError::new(QueryError::Cancelled), &mut ctx);
+    adapter.handle_error(ErasedProtocolError::new(7_u8), &mut ctx);
+
+    assert_eq!(
+        *received.lock().unwrap_or_else(PoisonError::into_inner),
+        vec![String::from("Cancelled"), String::from("7")],
+        "a protocol that declares the erased type must receive errors of every type"
+    );
+}
+
 #[tokio::test]
 async fn erasing_a_stream_keeps_frames_and_wraps_protocol_errors() {
     let stream: FrameStream<u8, QueryError> = stream::iter(vec![

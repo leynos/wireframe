@@ -110,7 +110,8 @@ impl ConnectionContext {
 ///
 /// `WireframeProtocol` declares its own `ProtocolError` type, and
 /// [`crate::app::WireframeApp::with_protocol`] accepts any such type. A
-/// [`route_response`](crate::app::WireframeApp::route_response) handler raises
+/// [`route_fallible_response`](crate::app::WireframeApp::route_fallible_response)
+/// handler raises
 /// the error from a streamed reply as
 /// [`WireframeError::Protocol`](crate::WireframeError::Protocol), and
 /// [`handle_error`](Self::handle_error) receives the typed value. The
@@ -124,7 +125,7 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     ///
     /// A protocol with no typed errors declares `()`. When the protocol is
     /// installed via [`crate::app::WireframeApp::with_protocol`], a
-    /// `route_response` handler must raise this same type for
+    /// `route_fallible_response` handler must raise this same type for
     /// [`handle_error`](Self::handle_error) to receive it.
     type ProtocolError;
 
@@ -187,7 +188,7 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     ///
     /// The failed stream ends without a terminator and the connection stops
     /// serving requests, so this hook is the protocol's chance to record why.
-    /// On a server connection the value is the one a `route_response` handler
+    /// On a server connection the value is the one a `route_fallible_response` handler
     /// raised, provided the handler raised this protocol's `ProtocolError`
     /// type.
     ///

@@ -1,10 +1,10 @@
 //! Routing and middleware configuration for `WireframeApp`.
 //!
-//! [`WireframeApp::route`] and [`WireframeApp::route_response`] register
-//! buffered handlers, while [`WireframeApp::streaming_route`] registers a
-//! [`StreamingHandler`] that receives a request body as its frames arrive.
-//! [`WireframeApp::wrap`] appends a middleware component to the chain that the
-//! buffered routes run through.
+//! [`WireframeApp::route`], [`WireframeApp::route_response`], and
+//! [`WireframeApp::route_fallible_response`] register buffered handlers, while
+//! [`WireframeApp::streaming_route`] registers a [`StreamingHandler`] that receives a request body
+//! as its frames arrive. [`WireframeApp::wrap`] appends a middleware component to the chain that
+//! the buffered routes run through.
 //!
 //! Buffered and streaming registrations share one identifier space, so either
 //! insertion rejects an identifier already present in the other map with
@@ -68,21 +68,77 @@ where
     /// because the body travels in a deferred slot; see
     /// [`ServiceResponse`](crate::middleware::ServiceResponse).
     ///
-    /// A [`Response::Stream`](crate::response::Response::Stream) may end by
-    /// yielding [`WireframeError::Protocol`] with a typed error `PE`. The
-    /// stream then stops without a terminator, the installed protocol's
-    /// [`handle_error`](crate::hooks::WireframeProtocol::handle_error) hook
-    /// receives the value, and the connection serves no further requests.
-    /// `PE` must be the protocol's
-    /// [`ProtocolError`](crate::hooks::WireframeProtocol::ProtocolError) type:
-    /// routes and the protocol are registered independently, so a mismatch is
-    /// not a compile error. A mismatched error is logged and skips the hook.
+    /// The handler's stream raises no typed protocol error: its error type is
+    /// `()`. Use [`route_fallible_response`](Self::route_fallible_response)
+    /// for a reply that fails with the protocol's own error type.
     ///
     /// # Errors
     ///
     /// Returns [`WireframeError::DuplicateRoute`] if a handler for `id` has
     /// already been registered.
-    pub fn route_response<PE>(self, id: u32, handler: ResponseHandler<E, PE>) -> Result<Self>
+    pub fn route_response(self, id: u32, handler: ResponseHandler<E>) -> Result<Self> {
+        self.route_fallible_response(id, handler)
+    }
+
+    /// Register a route whose streamed reply may raise a typed protocol error.
+    ///
+    /// This behaves as [`route_response`](Self::route_response) does, and
+    /// additionally names the error `PE` a
+    /// [`Response::Stream`](crate::response::Response::Stream) may yield as
+    /// [`WireframeError::Protocol`]. The stream then stops without a
+    /// terminator, the installed protocol's
+    /// [`handle_error`](crate::hooks::WireframeProtocol::handle_error) hook
+    /// receives the value, and the connection serves no further requests.
+    ///
+    /// `PE` must be the protocol's
+    /// [`ProtocolError`](crate::hooks::WireframeProtocol::ProtocolError) type.
+    /// Routes and the protocol are registered independently, so a mismatch is
+    /// not a compile error: a mismatched error is logged and skips the hook.
+    /// A protocol that declares
+    /// [`ErasedProtocolError`](crate::hooks::ErasedProtocolError) receives
+    /// every error, whatever its type.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::sync::Arc;
+    ///
+    /// use wireframe::{
+    ///     WireframeError,
+    ///     app::{Envelope, ResponseHandler, WireframeApp},
+    ///     response::{FrameStream, Response},
+    /// };
+    ///
+    /// #[derive(Debug)]
+    /// struct QueryCancelled;
+    ///
+    /// fn cancelled() -> ResponseHandler<Envelope, QueryCancelled> {
+    ///     Arc::new(|_request: &Envelope| {
+    ///         Box::pin(async {
+    ///             let frames: FrameStream<Envelope, QueryCancelled> = Box::pin(
+    ///                 futures::stream::iter(vec![Err(WireframeError::Protocol(QueryCancelled))]),
+    ///             );
+    ///             Response::Stream(frames)
+    ///         })
+    ///     })
+    /// }
+    ///
+    /// let app: WireframeApp = WireframeApp::new()
+    ///     .expect("builder")
+    ///     .route_fallible_response(1, cancelled())
+    ///     .expect("route");
+    /// let _ = app;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WireframeError::DuplicateRoute`] if a handler for `id` has
+    /// already been registered.
+    pub fn route_fallible_response<PE>(
+        self,
+        id: u32,
+        handler: ResponseHandler<E, PE>,
+    ) -> Result<Self>
     where
         PE: std::fmt::Debug + Send + Sync + 'static,
     {

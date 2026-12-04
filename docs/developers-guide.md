@@ -519,13 +519,16 @@ it keeps the protocol error that failed its latest response, and
 to `FramePipeline::handle_error`.
 
 The application path names one protocol error type throughout:
-`ErasedProtocolError`. `WireframeApp::route_response` erases a handler's typed
-error when the route is registered, and `with_protocol` stores the protocol
+`ErasedProtocolError`. `WireframeApp::route_fallible_response` erases a
+handler's typed error when the route is registered, `route_response` delegates
+to it with the error fixed to `()`, and `with_protocol` stores the protocol
 behind the crate-private `ErasedProtocol` adapter, which downcasts the value to
 the protocol's own `ProtocolError` before it calls `handle_error`. An error of
-any other type is logged and skips the hook. The adapter forwards every
-`WireframeProtocol` method by hand, so a method added to the trait needs a
-forwarding implementation there too; see
+any other type is logged and skips the hook, unless the protocol declares
+`ErasedProtocolError` itself and so accepts every error. The adapter forwards
+every `WireframeProtocol` method by hand, so a method added to the trait needs
+a forwarding implementation there and a test through the adapter in
+`tests/server_protocol_hooks.rs`; see
 [ADR 022](adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md).
 The prepared path invokes `on_connection_setup` once, with the connection's
 `PushHandle`, after the registry entry is published and before the first

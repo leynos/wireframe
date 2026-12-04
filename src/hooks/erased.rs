@@ -5,13 +5,16 @@
 //! builder, the prepared application, the server, and the middleware chain for
 //! the sake of one callback. The builder instead erases the error. A handler
 //! registered with
-//! [`route_response`](crate::app::WireframeApp::route_response) raises a typed
-//! error, the runtime carries it as an [`ErasedProtocolError`], and the
-//! installed protocol recovers the typed value before
-//! [`WireframeProtocol::handle_error`] runs. See
+//! [`route_fallible_response`](crate::app::WireframeApp::route_fallible_response)
+//! raises a typed error, the runtime carries it as an
+//! [`ErasedProtocolError`], and the installed protocol recovers the typed
+//! value before [`WireframeProtocol::handle_error`] runs. See
 //! [ADR 0022](https://github.com/leynos/wireframe/blob/main/docs/adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md).
 
-use std::{any::Any, fmt};
+use std::{
+    any::{Any, TypeId},
+    fmt,
+};
 
 use futures::StreamExt;
 
@@ -28,8 +31,8 @@ type DebugFormatter = fn(&(dyn Any + Send + Sync), &mut fmt::Formatter<'_>) -> f
 /// A protocol error whose concrete type has been erased.
 ///
 /// The application runtime carries every protocol error raised by a
-/// [`route_response`](crate::app::WireframeApp::route_response) handler in
-/// this form, so one application type serves protocols with different
+/// [`route_fallible_response`](crate::app::WireframeApp::route_fallible_response)
+/// handler in this form, so one application type serves protocols with different
 /// [`WireframeProtocol::ProtocolError`] types. The value keeps its type's
 /// `Debug` output and name, so a log line still identifies the error after
 /// erasure.
@@ -247,6 +250,28 @@ impl<P> ErasedProtocol<P> {
     pub(crate) const fn new(protocol: P) -> Self { Self { protocol } }
 }
 
+impl<P> ErasedProtocol<P>
+where
+    P: WireframeProtocol,
+    P::ProtocolError: 'static,
+{
+    /// Forward `error` to a protocol whose error type is the erased type.
+    ///
+    /// The caller has established that `P::ProtocolError` is
+    /// [`ErasedProtocolError`], but the compiler cannot see that the two
+    /// names are one type. Viewing the value through [`Any`] moves it across
+    /// without unwrapping it, so the protocol can downcast it itself.
+    fn forward_erased(&self, error: ErasedProtocolError, ctx: &mut ConnectionContext) {
+        let mut pending = Some(error);
+        let declared = (&mut pending as &mut dyn Any)
+            .downcast_mut::<Option<P::ProtocolError>>()
+            .and_then(Option::take);
+        if let Some(as_declared) = declared {
+            self.protocol.handle_error(as_declared, ctx);
+        }
+    }
+}
+
 // Every `WireframeProtocol` method must be forwarded here: a method left to
 // its default would silently disable that callback for every application.
 impl<P> WireframeProtocol for ErasedProtocol<P>
@@ -272,8 +297,13 @@ where
     /// A handler may raise an error of a type the installed protocol does not
     /// declare, because routes and the protocol are registered independently.
     /// Such an error cannot be passed to the protocol, so it is logged and the
-    /// callback is skipped.
+    /// callback is skipped. A protocol that declares the erased type itself
+    /// accepts every error and receives it untouched.
     fn handle_error(&self, error: Self::ProtocolError, ctx: &mut ConnectionContext) {
+        if TypeId::of::<P::ProtocolError>() == TypeId::of::<ErasedProtocolError>() {
+            self.forward_erased(error, ctx);
+            return;
+        }
         match error.downcast::<P::ProtocolError>() {
             Ok(typed) => self.protocol.handle_error(typed, ctx),
             Err(unexpected) => tracing::warn!(

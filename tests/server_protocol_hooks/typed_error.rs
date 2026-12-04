@@ -2,7 +2,7 @@
 //!
 //! A protocol may declare any `ProtocolError` type. These scenarios install
 //! one with a non-unit error on a real server connection and fix what the
-//! error hook observes: the exact value a `route_response` handler raised,
+//! error hook observes: the exact value a `route_fallible_response` handler raised,
 //! after the frames that preceded it, and nothing at all when the handler
 //! raises a type the protocol does not declare.
 
@@ -112,7 +112,7 @@ where
     let log = ObservedLog::default();
     let (ended_tx, ended) = oneshot::channel();
     let app = TestApp::default()
-        .route_response(ROUTE, handler)?
+        .route_fallible_response(ROUTE, handler)?
         .with_protocol(QueryProtocol {
             log: Arc::clone(&log),
         })

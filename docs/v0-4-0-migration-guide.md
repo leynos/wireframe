@@ -274,10 +274,11 @@ which each live connection adds exactly one further reference.
 ### Protocol errors may be typed
 
 `WireframeApp::with_protocol` used to require `ProtocolError = ()`. It now
-accepts any error type, and a `route_response` handler may raise that type from
-a streamed reply for `handle_error` to receive. Registrations that use `()`
-compile unchanged: `ResponseHandler<E>` is now `ResponseHandler<E, PE>` with
-`PE` defaulting to `()`, and `route_response` infers it.
+accepts any error type. A handler registered with the new
+`route_fallible_response` may raise that type from a streamed reply, and
+`handle_error` receives it. `route_response` is unchanged, and still fixes the
+error to `()`; `ResponseHandler<E>` is now `ResponseHandler<E, PE>` with `PE`
+defaulting to `()`, so existing registrations compile without edits.
 
 The application carries the error as an `ErasedProtocolError`, so `protocol()`
 and `protocol_hooks()` on `WireframeApp` and `PreparedApp` name that type where

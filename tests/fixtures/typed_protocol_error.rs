@@ -197,8 +197,8 @@ fn build_app(
 ) -> wireframe::Result<WireframeApp<BincodeSerializer, (), StreamTestEnvelope>> {
     Ok(
         WireframeApp::<BincodeSerializer, (), StreamTestEnvelope>::default()
-            .route_response(DECLARED_ERROR_ROUTE, failing_handler(DECLARED_ERROR))?
-            .route_response(UNDECLARED_ERROR_ROUTE, failing_handler("undeclared"))?
+            .route_fallible_response(DECLARED_ERROR_ROUTE, failing_handler(DECLARED_ERROR))?
+            .route_fallible_response(UNDECLARED_ERROR_ROUTE, failing_handler("undeclared"))?
             .with_protocol(QuotaProtocol { received_errors }),
     )
 }

@@ -5,7 +5,7 @@
 Accepted.
 
 `WireframeApp::with_protocol` accepts a protocol with any `ProtocolError` type,
-`route_response` accepts a handler that raises a typed error, and the
+`route_fallible_response` accepts a handler that raises a typed error, and the
 application carries the error between them as an `ErasedProtocolError`. The
 change is implemented by issue
 [#1024](https://github.com/leynos/wireframe/issues/1024).
@@ -61,10 +61,11 @@ unless every registration is re-typed.
 ### Option B: erase the error at the builder boundary
 
 Keep `WireframeApp` as it is. Give the `ResponseHandler` alias a protocol error
-parameter that defaults to `()`. `route_response` converts the handler's error
-to an opaque `ErasedProtocolError` when the route is registered, and
-`with_protocol` wraps the protocol in an adapter that recovers the typed value
-before it calls `handle_error`. A mismatch is detected at run time.
+parameter that defaults to `()`. A registration method that is generic over
+that parameter converts the handler's error to an opaque `ErasedProtocolError`
+when the route is registered, and `with_protocol` wraps the protocol in an
+adapter that recovers the typed value before it calls `handle_error`. A
+mismatch is detected at run time.
 
 ### Option C: record the restriction as permanent
 
@@ -100,10 +101,16 @@ its response state across suspension points, and the task must stay `Send`.
 ### Registration
 
 `ResponseHandler<E, PE = ()>` names the error a handler's stream may raise as
-`WireframeError::Protocol`. `WireframeApp::route_response` is generic over `PE`
-and stores the handler behind the erased type, so routes that raise different
-error types share one route table. Stream items are converted lazily, as the
-connection polls them.
+`WireframeError::Protocol`. `WireframeApp::route_fallible_response` is generic
+over `PE` and stores the handler behind the erased type, so routes that raise
+different error types share one route table. Stream items are converted lazily,
+as the connection polls them.
+
+`route_response` keeps its signature and fixes `PE` to `()`. Making it generic
+instead would have broken existing callers: a handler written inline that never
+mentions the error type leaves `PE` unconstrained, and a defaulted parameter on
+a type alias does not guide inference at a generic call. The typed registration
+is therefore a separate method, and `route_response` delegates to it.
 
 `with_protocol` accepts `P: WireframeProtocol<Frame = F::Frame>` with
 `P::ProtocolError: 'static`, and stores the protocol behind a crate-private
@@ -129,6 +136,10 @@ output, and skips `handle_error`. The rest of the sequence is unaffected: the
 stream still ends without a terminator, `on_command_end` still runs, and the
 connection still stops serving requests.
 
+A protocol that declares `ErasedProtocolError` as its own `ProtocolError`
+accepts every error. The adapter passes the erased value through untouched, and
+the protocol downcasts it itself.
+
 ### Consequences
 
 - A protocol with a non-unit `ProtocolError` can be installed, and its
@@ -150,9 +161,11 @@ connection still stops serving requests.
 
 - The adapter forwards each `WireframeProtocol` method by hand. A method added
   to the trait without a forwarding implementation would silently fall back to
-  its default for every application; the end-to-end protocol hook tests in
-  `tests/server_protocol_hooks.rs` run every hook through the adapter and would
-  detect the omission.
+  its default for every application. The end-to-end protocol hook tests in
+  `tests/server_protocol_hooks.rs` run through the adapter, but they detect a
+  missing forwarding implementation only for the hooks they exercise. Every
+  hook added to the trait therefore needs its own test through the adapter in
+  that suite.
 - The run-time check cannot be promoted to a compile-time check without
   Option A's type parameter. Should a consumer need that guarantee, a typed
   registration layer can be added in front of the erased one without changing

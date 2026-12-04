@@ -1688,8 +1688,8 @@ of `None`, `Protocol`, and `Custom`.
 ### Typed protocol errors
 
 A streamed reply fails by yielding `WireframeError::Protocol`. Declare the
-error as the protocol's `ProtocolError`, raise the same type from the
-`route_response` handler, and `handle_error` receives the value:
+error as the protocol's `ProtocolError`, register the handler that raises it
+with `route_fallible_response`, and `handle_error` receives the value:
 
 <!-- tested-example: guide-typed-protocol-error -->
 ```rust
@@ -1742,7 +1742,7 @@ fn rows() -> ResponseHandler<Envelope, QueryError> {
 }
 
 fn main() -> wireframe::Result<()> {
-    let app: WireframeApp = WireframeApp::new()?.route_response(ROWS, rows())?;
+    let app: WireframeApp = WireframeApp::new()?.route_fallible_response(ROWS, rows())?;
     let _app = app.with_protocol(Queries);
     Ok(())
 }
@@ -1754,6 +1754,13 @@ on the type, and the compiler does not check that they do. An error of any
 other type is logged as a warning and skips `handle_error`; the reply still
 ends without a terminator and the connection still closes. Cover each route
 that raises an error with a test that raises it.
+
+A protocol that should receive every error, whatever its type, declares
+`type ProtocolError = ErasedProtocolError` and inspects the value with `is`,
+`downcast_ref`, or `downcast`.
+
+`route_response` is the same registration with the error fixed to `()`. Keep
+using it for replies that raise no typed error.
 
 `protocol()` and `protocol_hooks()` name `ErasedProtocolError` as their error
 type whatever the protocol declares, because they return the application's
@@ -2949,9 +2956,10 @@ behaviour to rely on:
 - **The terminator is not stamped.** It skips fragmentation and serialization,
   and keeps whatever correlation identifier you gave it. `before_send` still
   sees it, and may change it.
-- **A protocol error ends the connection.** If the stream yields one,
-  `handle_error` receives it, and no terminator is sent. The error may be
-  [typed](#typed-protocol-errors).
+- **A protocol error ends the connection.** If the stream yields one, no
+  terminator is sent. `handle_error` receives the error when its type is the
+  installed protocol's `ProtocolError`, which may be
+  [typed](#typed-protocol-errors); an error of any other type skips the hook.
 - **A silent producer is bounded once the peer cannot be observed.** After the
   peer closes its sending half, or a further request has been read ahead, each
   wait for the next frame is limited to 30 seconds. On expiry the reply is
@@ -3023,9 +3031,9 @@ async fn main() {
 `Response`, `FrameStream`, and `ConnectionActor` default their protocol error to
 `NoProtocolError`, so name the parameter only when a stream carries protocol
 failures of its own. `WireframeError` then distinguishes transport failures
-from protocol ones. A `route_response` handler is one such case: it names the
-`ProtocolError` of the protocol installed with `with_protocol`, which is `()`
-unless the protocol declares [typed errors](#typed-protocol-errors).
+from protocol ones. A `route_response` handler is one such case, and uses `()`.
+A `route_fallible_response` handler names the `ProtocolError` of the protocol
+installed with `with_protocol`, for [typed errors](#typed-protocol-errors).
 
 ### The connection actor
 
