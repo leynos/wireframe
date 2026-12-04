@@ -144,8 +144,9 @@ where
     ///
     /// [`max_payload_length`](crate::codec::FrameCodec::max_payload_length)
     /// is the codec's payload budget. It equals `max_frame_length` unless the
-    /// codec counts bytes of its own against the frame, so a frame never
-    /// exceeds what the encoder accepts.
+    /// encoder accepts less, because the codec counts bytes of its own against
+    /// the frame or its length field cannot declare the configured limit, so a
+    /// frame never exceeds what the encoder accepts.
     ///
     /// # Timeout semantics
     ///

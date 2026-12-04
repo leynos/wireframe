@@ -16,6 +16,9 @@ use super::FrameCodec;
 
 /// Bytes in a Hotline frame header.
 const HOTLINE_HEADER_LEN: usize = 20;
+/// Largest payload whose whole frame, header included, a Hotline header's
+/// `u32` total-size field can declare.
+const HOTLINE_MAX_PAYLOAD_LEN: usize = (u32::MAX as usize).saturating_sub(HOTLINE_HEADER_LEN);
 /// Bytes in a `MySQL` frame header.
 const MYSQL_HEADER_LEN: usize = 4;
 /// Largest payload a `MySQL` header's three-byte length field can declare.
@@ -188,6 +191,10 @@ impl FrameCodec for HotlineFrameCodec {
     fn correlation_id(frame: &Self::Frame) -> Option<u64> { Some(u64::from(frame.transaction_id)) }
 
     fn max_frame_length(&self) -> usize { self.max_frame_length }
+
+    // The header declares the whole frame's size in a `u32`, which bounds a
+    // payload even when the configured limit is larger.
+    fn max_payload_length(&self) -> usize { self.max_frame_length.min(HOTLINE_MAX_PAYLOAD_LEN) }
 }
 
 /// A `MySQL` frame with a 3-byte little-endian length and sequence number.

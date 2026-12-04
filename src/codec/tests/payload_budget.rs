@@ -56,13 +56,27 @@ fn test_codec_budget_respects_the_one_byte_length_field(
     assert_budget_is_the_encoder_boundary(&TestCodec::new(configured), expected);
 }
 
+#[test]
+fn hotline_budget_is_the_configured_limit_within_the_wire_format() {
+    assert_budget_is_the_encoder_boundary(&HotlineFrameCodec::new(128), 128);
+}
+
+/// Largest frame size a Hotline header's `u32` total-size field can declare.
+const HOTLINE_MAX_FRAME_SIZE: usize = u32::MAX as usize;
+
+// Only the reported budget is checked here: exercising the encoder at this
+// boundary would need a payload of nearly four gibibytes.
 #[rstest]
-#[case::hotline(HotlineFrameCodec::new(128), 128)]
-fn payload_limited_codecs_keep_the_default_budget(
-    #[case] codec: HotlineFrameCodec,
-    #[case] expected: usize,
-) {
-    assert_budget_is_the_encoder_boundary(&codec, expected);
+#[case::frame_size_field_is_tighter(HOTLINE_MAX_FRAME_SIZE)]
+#[case::far_above_the_wire_format(usize::MAX)]
+fn hotline_budget_leaves_room_for_the_header_in_the_frame_size_field(#[case] configured: usize) {
+    let budget = HotlineFrameCodec::new(configured).max_payload_length();
+
+    assert_eq!(
+        budget.checked_add(20),
+        Some(HOTLINE_MAX_FRAME_SIZE),
+        "the largest payload plus the 20-byte header must exactly fill the u32 frame size"
+    );
 }
 
 #[test]
