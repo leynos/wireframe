@@ -161,13 +161,6 @@ where
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
     let connection = context;
-    let (mut sink, mut reader, connection_codec) =
-        prepare_connection_framing(stream, connection.codec).split();
-    let requested_frame_length = connection_codec.max_frame_length();
-    let effective_budgets = frame_handling::resolve_effective_budgets(
-        connection.memory_budgets,
-        requested_frame_length,
-    );
     // A child token so the guard below cancels only this connection, while a
     // server shutdown still reaches it through the parent.
     let connection_shutdown = connection.shutdown.child_token();
@@ -187,6 +180,17 @@ where
             peer_addr: connection.peer_addr,
         },
     )?;
+    // The transport is declared after the actor bundle, so every exit path —
+    // a return, an unwind, and a dropped connection future alike — releases
+    // it before the bundle's guard publishes the close. A caller woken by
+    // that close therefore finds the socket already closed.
+    let (mut sink, mut reader, connection_codec) =
+        prepare_connection_framing(stream, connection.codec).split();
+    let requested_frame_length = connection_codec.max_frame_length();
+    let effective_budgets = frame_handling::resolve_effective_budgets(
+        connection.memory_budgets,
+        requested_frame_length,
+    );
     let mut inbound = build_inbound_frames::<F>(BoundState {
         fragmentation: connection.fragmentation,
         protocol_hooks,
@@ -231,9 +235,6 @@ where
         // The reader still holds what the peer abandoned; report it first.
         report_truncation::<W, F>(&reader, &mut inbound.pipeline, error);
     }
-    // Release the transport before the actor bundle publishes the close, so a
-    // caller woken by it finds the socket already closed.
-    drop((sink, reader));
     outcome
 }
 
