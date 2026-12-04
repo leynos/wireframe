@@ -88,6 +88,12 @@ async fn connect_stalled_peer(fixture: &CloseFixture, addr: SocketAddr) -> TestR
         .push_high_priority(Bytes::from(vec![b'p'; IN_FLIGHT]))
         .await
         .map_err(|error| format!("the pending push should be accepted: {error:?}"))?;
+    // Peeking consumes nothing, so the peer still never reads; a byte to peek
+    // at proves the server has started the write that is about to block.
+    let mut first = [0u8; 1];
+    timeout(EVENT_TIMEOUT, client.peek(&mut first))
+        .await
+        .map_err(|_| "the server never started writing the queued frame")??;
     Ok(client)
 }
 

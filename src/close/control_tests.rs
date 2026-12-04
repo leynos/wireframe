@@ -5,13 +5,16 @@ use std::{sync::Arc, time::Duration};
 use futures::FutureExt;
 use proptest::prelude::*;
 use rstest::rstest;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 
 use super::{CloseControl, ClosedGuard};
 use crate::close::{CloseError, CloseMode, CloseOutcome, CloseRequest};
 
 /// Deadline long enough that no test waits for it by accident.
 const LONG: Duration = Duration::from_secs(3600);
+
+/// Bound for a wait that must complete on its own.
+const STEP_WAIT: Duration = Duration::from_secs(5);
 
 /// Build a control and the guard of the connection task observing it.
 fn attached() -> (Arc<CloseControl>, ClosedGuard) {
@@ -128,15 +131,21 @@ async fn a_waiting_caller_learns_how_the_connection_ended(
         async move { waiting.close(CloseMode::graceful(LONG)).await }
     });
     // The waiter records its request before the connection task ends.
-    control.drain_requested().await;
+    timeout(STEP_WAIT, control.drain_requested())
+        .await
+        .expect("the waiter's close request was never recorded");
 
     if flushed {
         control.record_flushed();
     }
     drop(guard);
 
+    let outcome = timeout(STEP_WAIT, waiter)
+        .await
+        .expect("the waiter was never released by the connection's ending")
+        .expect("close waiter should not panic");
     assert_eq!(
-        waiter.await.expect("close waiter should not panic"),
+        outcome,
         Ok(expected),
         "the ending is published when the connection task stops"
     );
@@ -186,19 +195,35 @@ async fn a_graceful_request_preempts_only_at_its_deadline() {
     );
 }
 
+/// A deadline the clock cannot hold, or can only just hold, is clamped.
+///
+/// The second case is representable as an instant but leaves the timer no
+/// room for its own rounding, so sleeping on it unclamped could overflow.
+#[rstest]
+#[case::unrepresentable(Duration::MAX)]
+#[case::near_the_clock_limit(Duration::from_secs(u64::MAX >> 2))]
 #[tokio::test(start_paused = true)]
-async fn an_overflowing_deadline_saturates_instead_of_panicking() {
+async fn an_excessive_deadline_is_clamped_instead_of_panicking(#[case] deadline: Duration) {
+    /// The clamp, restated so the test does not depend on the constant.
+    const THIRTY_YEARS: Duration = Duration::from_hours(24 * 365 * 30);
     let (control, _guard) = attached();
+    let requested = Instant::now();
 
     assert_eq!(
-        control.request(CloseMode::graceful(Duration::MAX)),
+        control.request(CloseMode::graceful(deadline)),
         Ok(CloseRequest::Accepted),
-        "an unrepresentable deadline is still a valid request"
+        "an excessive deadline is still a valid request"
     );
 
+    assert_eq!(
+        control.drain_deadline(),
+        Some(requested + THIRTY_YEARS),
+        "the deadline is clamped to a timer-safe maximum"
+    );
+    // Polling arms the timer, which is where an unclamped deadline overflowed.
     assert!(
         control.preempted().now_or_never().is_none(),
-        "a saturated deadline lies in the future"
+        "a clamped deadline lies in the future"
     );
 }
 

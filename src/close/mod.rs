@@ -33,17 +33,16 @@ pub(crate) use self::{
     drain::{ConnectionStop, DrainSignal},
 };
 
-/// Stand-in for "no deadline" when a requested deadline overflows the clock.
+/// Longest deadline a close or a drain is ever given.
 ///
-/// Roughly thirty years, matching the far-future instant Tokio itself uses.
+/// Roughly thirty years, matching the far-future instant Tokio itself uses. A
+/// longer request is clamped to it: the timer adds its own rounding to a
+/// deadline, so an instant merely near the clock's limit could still overflow
+/// when it is slept on.
 const FAR_FUTURE: Duration = Duration::from_hours(24 * 365 * 30);
 
-/// Resolve a relative deadline against the clock, saturating on overflow.
-fn deadline_after(deadline: Duration) -> Instant {
-    let now = Instant::now();
-    now.checked_add(deadline)
-        .unwrap_or_else(|| now + FAR_FUTURE)
-}
+/// Resolve a relative deadline against the clock, clamped to [`FAR_FUTURE`].
+fn deadline_after(deadline: Duration) -> Instant { Instant::now() + deadline.min(FAR_FUTURE) }
 
 /// How a connection should be closed.
 ///
