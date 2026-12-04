@@ -1196,3 +1196,45 @@ change, so any pair the historical report meant is covered. Both
 `max_frame_length` trait variants remain caught, and the three
 `ServiceRequest::frame()` variants remain unviable against the `const`
 accessor. The before-and-after evidence is recorded on the issue.
+
+## Addendum: 2026-12-04 — handlers borrow the setup value
+
+[ADR 028](adr-0028-lend-connection-identity-and-state-to-handlers.md) lends the
+connection's setup value to handlers. The decision text above is retained
+unchanged; the statements below are superseded to the extent described, and the
+rest of each section stands.
+
+### Superseded: "handlers never observe `C`"
+
+Section 5, _Make lifecycle cleanup structural_, justifies the
+`AssertUnwindSafe(..).catch_unwind()` boundary with "The assertion is sound
+because handlers never observe `C`". Handlers now receive a shared borrow of
+`C` through `ConnectionView::state`.
+
+The boundary stays where it is and remains memory-safe: `C` is only ever
+shared, and the borrow lives inside the caught processing future, which is
+dropped before finalization. The finalizer is therefore still the value's only
+owner when teardown takes it, and the exactly-once, by-value delivery in that
+section is unchanged. What changes is the condition of the value: a handler
+that panics part-way through an update can leave `C` logically inconsistent,
+and teardown receives it as the handler left it.
+
+### Superseded: setup precedes publication
+
+Section 5 states that setup completes before the connection's framing state is
+created, and section 8 has `build_connection_actor` publish the push handle
+during connection processing, after application setup. Setup still completes
+before the codec is cloned and before the frame buffer is reserved. Publication
+now moves ahead of it: `publish_connection` builds the connection's push queues
+and claims its `ConnectionId` first, so the application's setup callback can be
+told which connection it is building state for. `build_connection_actor` still
+runs the protocol's `on_connection_setup` hook after publication and before the
+actor starts, as section 8 requires. A push-queue template that cannot be built
+consequently fails the connection before application setup runs, and no
+teardown is owed.
+
+### Superseded: the `on_connection_setup` signature
+
+Wherever this ADR describes the application-level setup hook as taking no
+arguments, it now takes a `ConnectionView` carrying the connection's identifier
+and peer address, and the value it returns must be `Sync`.

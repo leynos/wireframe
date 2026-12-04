@@ -60,7 +60,7 @@ struct ParkedAttempt {
 
 /// Handle a request by signalling arrival and waiting for release.
 fn held_handler(started: Arc<Notify>, release: Arc<Notify>) -> Handler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let handler_started = Arc::clone(&started);
         let handler_release = Arc::clone(&release);
         Box::pin(async move {

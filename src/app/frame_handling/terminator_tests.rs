@@ -166,7 +166,7 @@ struct FinishedStreamService;
 impl Service for FinishedStreamService {
     type Error = Infallible;
 
-    async fn call(&self, _req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, _req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let stream: FrameStream<Envelope, ErasedProtocolError> = futures::stream::empty().boxed();
         Ok(ServiceResponse::with_deferred(
             Vec::new(),
@@ -282,6 +282,7 @@ pub(super) async fn forward_finished_stream_with(
             pipeline: &mut pipeline,
             codec: &codec,
             actor: &mut actor,
+            connection: crate::app::ConnectionView::detached(),
         },
     )
     .await?;

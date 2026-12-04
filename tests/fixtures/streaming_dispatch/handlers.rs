@@ -27,7 +27,7 @@ pub(super) fn build_streaming_handler(
     gate: Arc<Semaphore>,
     events: mpsc::UnboundedSender<DispatchEvent>,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         let handler_gate = Arc::clone(&gate);
         let handler_events = events.clone();
         Box::pin(async move {
@@ -68,7 +68,7 @@ async fn consume_body(mut body: RequestBodyStream, events: &mpsc::UnboundedSende
 pub(super) fn build_buffered_handler(
     events: mpsc::UnboundedSender<DispatchEvent>,
 ) -> Handler<Envelope> {
-    Arc::new(move |envelope: &Envelope| {
+    Arc::new(move |envelope: &Envelope, _| {
         let handler_events = events.clone();
         let body = envelope.payload_bytes().to_vec();
         Box::pin(async move {

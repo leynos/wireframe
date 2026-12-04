@@ -192,7 +192,7 @@ async fn a_pending_setup_cannot_hold_the_drain_past_its_deadline() -> TestResult
     let default_app: WireframeApp = WireframeApp::default();
     let app = default_app.on_connection_setup({
         let setup_entered = Arc::clone(&entered);
-        move || {
+        move |_| {
             setup_entered.notify_one();
             std::future::pending::<()>()
         }

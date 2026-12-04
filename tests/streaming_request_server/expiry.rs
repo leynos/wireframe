@@ -42,7 +42,7 @@ fn progressing_counting_handler(
     observed: Arc<Mutex<Vec<io::ErrorKind>>>,
     first_chunk_seen: Arc<Notify>,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(observe_body_errors(
             body,
             Arc::clone(&observed),

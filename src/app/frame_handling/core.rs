@@ -6,7 +6,7 @@ use futures::Sink;
 use log::warn;
 
 use crate::{
-    app::{Envelope, codec_driver::FramePipeline},
+    app::{ConnectionView, Envelope, codec_driver::FramePipeline},
     codec::FrameCodec,
     connection::ConnectionActor,
     hooks::ErasedProtocolError,
@@ -70,6 +70,8 @@ where
     /// Pushes are already encoded for the wire, so the actor's push frame type
     /// is the codec frame rather than the application [`Envelope`].
     pub(crate) actor: &'a mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    /// View of the connection lent to the route's middleware and handler.
+    pub(crate) connection: ConnectionView<'a>,
 }
 
 impl<S, K, F> ResponseContext<'_, S, K, F>

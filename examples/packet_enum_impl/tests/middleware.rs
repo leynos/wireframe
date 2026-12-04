@@ -27,7 +27,7 @@ struct RecordingService {
 impl Service for RecordingService {
     type Error = std::convert::Infallible;
 
-    async fn call(&self, _req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, _req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         self.called.store(true, Ordering::SeqCst);
         Ok(ServiceResponse::default())
     }

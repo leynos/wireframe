@@ -39,7 +39,7 @@ fn main() {
         .recovery_config(RecoveryConfig::default().max_consecutive_drops(2))
         .with_codec(LengthDelimitedFrameCodec::new(2048))
         .serializer(BincodeSerializer)
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook");
 
     let _: WireframeServer<_> = WireframeServer::from_app(app);

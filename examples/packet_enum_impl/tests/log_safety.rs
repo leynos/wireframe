@@ -176,7 +176,7 @@ impl RecordingService {
 impl Service for RecordingService {
     type Error = std::convert::Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let correlation_id = req.correlation_id();
         self.requests
             .lock()

@@ -175,7 +175,7 @@ where
     /// # Errors
     ///
     /// Returns the transport error raised while writing a queued frame.
-    pub(super) async fn close_gracefully(&mut self, state: &mut LoopState) -> io::Result<Step> {
+    pub(super) async fn close_gracefully(&mut self, state: &mut LoopState<'_>) -> io::Result<Step> {
         // A stop that arrives together with the close request takes
         // precedence, exactly as it does at the top of every step: a stopped
         // connection does not wait for a handler.
@@ -232,7 +232,7 @@ where
     /// bound a buffered handler has.
     async fn finish_live_exchange(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         now: Instant,
     ) -> io::Result<Dispatch> {
         if !state.streams.is_live() {

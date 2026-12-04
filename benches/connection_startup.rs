@@ -68,7 +68,7 @@ impl Transform<HandlerService<Envelope>> for CountingTransform {
 
 /// Build the single route required to make middleware preparation observable.
 fn build_app(counters: &StartupCounters) -> AppResult<WireframeApp> {
-    let handler: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     counters.factory.fetch_add(1, Ordering::SeqCst);
     WireframeApp::new()?
         .route(1, handler)?

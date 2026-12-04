@@ -284,7 +284,7 @@ fn failing_handler<PE>(error: PE) -> ResponseHandler<StreamTestEnvelope, PE>
 where
     PE: Copy + Send + Sync + 'static,
 {
-    Arc::new(move |_request: &StreamTestEnvelope| {
+    Arc::new(move |_request: &StreamTestEnvelope, _| {
         Box::pin(async move {
             let stream: FrameStream<Envelope, PE> = Box::pin(futures::stream::iter(vec![
                 Ok(Envelope::new(2, None, vec![1])),

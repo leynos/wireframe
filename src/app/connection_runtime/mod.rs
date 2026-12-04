@@ -10,6 +10,14 @@
 //! produced by the connection lifecycle hook. Nothing here is shared between
 //! connection tasks, and no field is wrapped in `Arc<Mutex<_>>`.
 //!
+//! The runtime lends that state to handlers. While processing runs, every
+//! handler and middleware call receives a
+//! [`ConnectionView`](crate::app::ConnectionView) that borrows `C` from the
+//! finalizer; the borrow ends when the processing future is dropped, and only
+//! then does the finalizer move `C` into teardown. The exactly-once delivery
+//! of the setup value is therefore enforced by the borrow checker rather than
+//! by a reference count.
+//!
 //! Finalization is a three-state machine rather than a `Drop` guard:
 //!
 //! - `NotSetUp` means no setup hook ran, so no teardown is owed;
@@ -93,7 +101,11 @@ mod dispatch_tests;
 #[path = "recovery_peer_tests.rs"]
 mod recovery_peer_tests;
 
-use std::{collections::HashMap, io, num::NonZeroUsize, panic::AssertUnwindSafe, sync::Arc};
+#[cfg(test)]
+#[path = "lending_tests.rs"]
+mod lending_tests;
+
+use std::{collections::HashMap, io, num::NonZeroUsize, panic::AssertUnwindSafe};
 
 use finalizer::{ConnectionFinalizer, FinalizationOutcome};
 use futures::FutureExt;
@@ -104,9 +116,13 @@ use tracing::error;
 use super::{
     ResponseHandler,
     StreamingHandler,
+    connection_view::{LentState, StateLender},
     envelope::{Envelope, Packet},
-    inbound_handler::core::{StreamProcessingContext, process_stream},
-    lifecycle::ConnectionTeardown,
+    inbound_handler::{
+        PublishedConnection,
+        core::{StreamProcessingContext, process_stream},
+    },
+    lifecycle::{ConnectionTeardown, lend_state},
     memory_budgets::MemoryBudgets,
 };
 use crate::{
@@ -117,9 +133,7 @@ use crate::{
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
-    push::PushQueuesBuilder,
     serializer::Serializer,
-    session::SessionRegistry,
 };
 
 /// Immutable configuration borrowed by one connection's runtime.
@@ -158,10 +172,8 @@ where
     pub(crate) shutdown: &'a CancellationToken,
     /// Server drain signal; requesting it closes this connection gracefully.
     pub(crate) drain: &'a DrainSignal,
-    /// Template cloned to build this connection's push queues.
-    pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
-    /// Registry this connection publishes its push handle to.
-    pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
+    /// Push queues and registry entry claimed before setup ran.
+    pub(crate) published: PublishedConnection<F::Frame>,
     /// Accept-side facts the server resolved before handing over the stream.
     pub(crate) origin: ConnectionOrigin,
     /// Optional hook consulted when a decoder fails on this connection.
@@ -193,6 +205,8 @@ where
     config: InboundConfig<'a, S, E, F>,
     /// Sole owner of the setup state until teardown takes it.
     finalizer: ConnectionFinalizer<C>,
+    /// Erases a borrow of the setup state so handlers can downcast it.
+    lender: Option<StateLender<C>>,
 }
 
 impl<'a, S, C, E, F, W> ConnectionRuntime<'a, S, C, E, F, W>
@@ -215,14 +229,19 @@ where
             stream,
             config,
             finalizer: ConnectionFinalizer::not_set_up(),
+            lender: None,
         }
     }
 
     /// Record the state produced by a successful setup hook.
     ///
     /// Only a fresh `NotSetUp` finalizer accepts state; callers arm exactly
-    /// once, immediately after setup resolves.
-    pub(crate) fn arm_setup(&mut self, state: C) { self.finalizer.arm(state); }
+    /// once, immediately after setup resolves. `lender` is the function the
+    /// setup registration captured for lending `C` to handlers.
+    pub(crate) fn arm_setup(&mut self, state: C, lender: StateLender<C>) {
+        self.finalizer.arm(state);
+        self.lender = Some(lender);
+    }
 
     /// Drive inbound processing, then finalize exactly once.
     ///
@@ -232,12 +251,21 @@ where
     /// the staged transport and drops the framed stream when it returns or
     /// unwinds, so the transport is released before teardown is awaited.
     ///
-    /// Only the inbound processing future is wrapped in `catch_unwind`.
-    /// `AssertUnwindSafe` is sound here because handlers never observe `C`,
-    /// and the framing state is dropped during unwinding without being reused
-    /// after a panic. Setup and teardown panics are intentionally *not*
+    /// Only the inbound processing future is wrapped in `catch_unwind`. The
+    /// framing state is dropped during unwinding without being reused after a
+    /// panic. The setup value is different: handlers borrow `C` through the
+    /// view, so a handler that panics part-way through an update can leave
+    /// `C` logically inconsistent, and teardown still receives it. That is
+    /// the contract ADR 028 records: `AssertUnwindSafe` is memory-safe here
+    /// because `C` is only ever shared (`&C`), and an application whose
+    /// teardown depends on an invariant must protect it with a poisoning
+    /// lock or re-check it. Setup and teardown panics are intentionally *not*
     /// caught: setup has not produced state to release, and teardown has
     /// already disarmed the finalizer before it runs.
+    ///
+    /// The lent borrow lives inside the processing future. That future is
+    /// dropped before `finalize` is called, so the finalizer is the value's
+    /// only owner again by the time teardown takes it.
     ///
     /// A processing panic is logged as a bounded diagnostic *before* teardown
     /// is awaited, then re-raised after finalization so the spawner's existing
@@ -254,8 +282,10 @@ where
             stream,
             config,
             mut finalizer,
+            lender,
         } = self;
-        let processing_outcome = AssertUnwindSafe(Box::pin(Self::process(stream, config)))
+        let state = lend_state(lender, finalizer.armed_state());
+        let processing_outcome = AssertUnwindSafe(Box::pin(Self::process(stream, config, state)))
             .catch_unwind()
             .await;
         let outcome = classify_processing_outcome(&processing_outcome);
@@ -268,7 +298,11 @@ where
     /// Framing state, the response actor, and the frame pipeline are all locals
     /// of the processing future. Dropping them before returning, or during an
     /// unwind, releases the transport before the caller awaits teardown.
-    async fn process(stream: W, config: InboundConfig<'a, S, E, F>) -> io::Result<()> {
+    async fn process(
+        stream: W,
+        config: InboundConfig<'_, S, E, F>,
+        state: Option<LentState<'_>>,
+    ) -> io::Result<()> {
         let InboundConfig {
             routes,
             streaming_routes,
@@ -283,14 +317,14 @@ where
             read_timeout_ms,
             shutdown,
             drain,
-            push_queues,
-            session_registry,
+            published,
             origin,
             recovery_hook,
             recovery_config,
         } = config;
         process_stream(
             stream,
+            published,
             StreamProcessingContext {
                 routes,
                 streaming_routes,
@@ -307,9 +341,8 @@ where
                 read_timeout_ms,
                 shutdown,
                 drain,
-                push_queues,
-                session_registry,
                 origin,
+                state,
             },
         )
         .await

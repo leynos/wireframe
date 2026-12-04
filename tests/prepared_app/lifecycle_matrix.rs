@@ -195,7 +195,7 @@ async fn dropped_setup_runs_teardown_zero_times() -> TestResult<()> {
 async fn teardown_panic_is_isolated_to_one_connection() -> TestResult<()> {
     let invocations = Arc::new(AtomicUsize::new(0));
     let prepared = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(panicking_teardown(Arc::clone(&invocations)))?
         .prepare()
         .await

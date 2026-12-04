@@ -824,11 +824,15 @@ are:
   bound would apply one side's measure to the other side's ceiling.
   `PushError::FrameTooLarge` is raised at enqueue, before the producer is told
   the push succeeded.
-- **Connection ownership** — `src/app/inbound_handler/actor.rs` builds one
-  connection's queues from the template, publishes the `PushHandle` in the
-  `SessionRegistry`, runs `on_connection_setup`, and creates the untracked
-  `ConnectionActor`. Its `RegistryGuard` removes the entry on drop, so a clean
-  EOF, an I/O error, a panic, and task cancellation all deregister the
+- **Connection ownership** — `src/app/inbound_handler/actor.rs` does this in
+  two steps. `publish_connection` builds one connection's queues from the
+  template and publishes the `PushHandle` in the `SessionRegistry`, returning a
+  `PublishedConnection`; `process_connection` calls it before the application's
+  setup hook, so that hook can name its own connection.
+  `build_connection_actor` then runs the protocol's `on_connection_setup` and
+  creates the untracked `ConnectionActor` around the published value. The
+  `RegistryGuard` inside it removes the entry on drop, so a clean EOF, an I/O
+  error, a panic, a failed setup, and task cancellation all deregister the
   connection. Publication and removal are logged at `debug!` with the
   connection identifier.
 - **Lane polling** — `src/connection/pushes.rs` owns how the two lanes are
@@ -1157,6 +1161,17 @@ mutable state is not placed behind `Arc<Mutex<_>>`. Construction stages:
 - `ConnectionFinalizer<C>`, which owns the setup value produced by
   `on_connection_setup` in exactly one of `NotSetUp`, `Armed(C)`, or
   `Finalized`.
+
+The finalizer also lends the value. `run` borrows the armed `C` through the
+`StateLender` that `on_connection_setup` captured, passes the erased borrow
+into the processing future, and calls `finalize` only after that future has
+been dropped. `process_stream` combines the borrow with the published
+identifier and the peer address into the `ConnectionView` carried by
+`DispatchContext`; buffered dispatch copies it into each `ServiceRequest`, and
+the streaming slot hands it to each streaming handler. The lender exists so
+that only `on_connection_setup` needs `C: Sync`: every other bound stays
+`Send + 'static`. See
+[ADR 028](adrs/adr-0028-lend-connection-identity-and-state-to-handlers.md).
 
 Framing state is built inside `run`, after setup has completed, by the shared
 frame-processing loop in `inbound_handler::core::process_stream`. The framed

@@ -8,7 +8,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 
 use super::WireframeApp;
 use crate::{
-    app::{envelope::Packet, lifecycle::ConnectionSetup, memory_budgets::MemoryBudgets},
+    app::{envelope::Packet, lifecycle::SetupHook, memory_budgets::MemoryBudgets},
     codec::FrameCodec,
     hooks::{ErasedProtocolError, WireframeProtocol},
     message_assembler::MessageAssembler,
@@ -97,7 +97,7 @@ where
     /// `on_connection_setup` when both hooks are needed for the same state.
     pub(super) fn rebuild_with_connection_state<C2>(
         self,
-        on_connect: Option<Box<ConnectionSetup<C2>>>,
+        on_connect: Option<SetupHook<C2>>,
     ) -> WireframeApp<S, C2, E, F>
     where
         C2: Send + 'static,

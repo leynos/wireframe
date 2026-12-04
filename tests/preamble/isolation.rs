@@ -117,7 +117,7 @@ fn run_isolation_case(versions: &[u16]) -> TestCaseResult {
 async fn exercise_isolation(versions: &[u16]) -> TestResult {
     let (counter, mut completed) = SetupCounter::new();
     let app = WireframeApp::new()?
-        .route(ROUTE, Arc::new(|_: &Envelope| Box::pin(async {})))?
+        .route(ROUTE, Arc::new(|_: &Envelope, _| Box::pin(async {})))?
         .with_protocol(IsolationProtocol { completed: counter });
     let server = WireframeServer::from_app(app)
         .workers(1)

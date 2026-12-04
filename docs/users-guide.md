@@ -108,7 +108,7 @@ where
 {
     type Error = Infallible;
 
-    async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+    async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Infallible> {
         let greeting = Greeting::from_bytes(request.frame()).map(|(greeting, _)| greeting);
         let mut response = self.inner.call(request).await?;
         if let Ok(greeting) = greeting {
@@ -133,7 +133,7 @@ impl Transform<HandlerService<Envelope>> for Greeter {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let handler: Handler<Envelope> = Arc::new(|_envelope: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_envelope: &Envelope, _| Box::pin(async {}));
     let app: WireframeApp = WireframeApp::new()?.route(GREET, handler)?.wrap(Greeter)?;
 
     let server = WireframeServer::from_app(app).bind("127.0.0.1:0".parse()?)?;
@@ -230,10 +230,14 @@ _Figure 1: One buffered request's journey through a Wireframe connection._
 Three facts follow from this, and they explain most of the API:
 
 - **A `route` handler observes, and middleware answers.** Its signature returns
-  `()`, and its future cannot borrow the envelope, so copy out what you need
-  before the `async` block. Such a request sends exactly one response, even if
-  it is empty. A handler registered with `route_response` returns the reply
-  itself, which may be one frame, several, a stream, or nothing.
+  `()`, and its future may borrow the envelope for as long as the call lasts.
+  Such a request sends exactly one response, even if it is empty. A handler
+  registered with `route_response` returns the reply itself, which may be one
+  frame, several, a stream, or nothing.
+- **Every handler is told which connection it serves.** Alongside the request,
+  a handler receives a `ConnectionView`: the connection's identifier, its peer
+  address, and the value your setup hook built for it. See
+  [connection state](#reading-connection-state-in-a-handler).
 - **The order is fixed.** Transport fragments are reassembled before message
   assembly. A buffered handler receives the whole message, and a
   [streaming handler](#streaming-request-body-consumption) can run as its
@@ -258,7 +262,9 @@ The crate root is deliberately small: `Result`, `WireframeError`, and
 `route` maps a message ID to a handler, and returns an error if the ID is
 already taken. IDs are shared across `route`,
 [`route_response`](#response-producing-routes), and
-[`streaming_route`](#streaming-request-body-consumption):
+[`streaming_route`](#streaming-request-body-consumption). A handler takes the
+envelope and a [`ConnectionView`](#reading-connection-state-in-a-handler); name
+the view `_` when you do not need it:
 
 <!-- tested-example: guide-routes -->
 ```rust
@@ -273,10 +279,9 @@ const LOGIN: u32 = 1;
 const TELEMETRY: u32 = 2;
 
 fn handler(name: &'static str) -> Handler<Envelope> {
-    Arc::new(move |envelope: &Envelope| {
-        // The returned future is 'static, so copy what it needs out of the borrow.
-        let id = envelope.id();
-        Box::pin(async move { println!("{name} handled message {id}") })
+    Arc::new(move |envelope: &Envelope, _| {
+        // The future may borrow the envelope until the handler call ends.
+        Box::pin(async move { println!("{name} handled message {}", envelope.id()) })
     })
 }
 
@@ -318,14 +323,14 @@ const LOGIN: u32 = 1;
 const UNKNOWN: u32 = 9_999;
 
 fn login() -> ResponseHandler<Envelope> {
-    Arc::new(|request: &Envelope| {
+    Arc::new(|request: &Envelope, _| {
         let reply = Envelope::new(LOGIN, request.correlation_id(), b"ok".to_vec());
         Box::pin(async move { Response::Single(reply) })
     })
 }
 
 fn unknown_operation() -> ResponseHandler<Envelope> {
-    Arc::new(|request: &Envelope| {
+    Arc::new(|request: &Envelope, _| {
         // The fallback keeps the identifier and correlation the peer sent.
         let status = format!("unknown operation {}", request.id()).into_bytes();
         let reply = Envelope::new(request.id(), request.correlation_id(), status);
@@ -433,7 +438,7 @@ impl Packet for Stroke {
 type StrokeApp = WireframeApp<BincodeSerializer, (), Stroke>;
 
 fn main() -> wireframe::Result<()> {
-    let draw: Handler<Stroke> = Arc::new(|stroke: &Stroke| {
+    let draw: Handler<Stroke> = Arc::new(|stroke: &Stroke, _| {
         let opcode = stroke.opcode;
         Box::pin(async move { println!("drawing opcode {opcode}") })
     });
@@ -495,7 +500,7 @@ where
 {
     type Error = Infallible;
 
-    async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+    async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Infallible> {
         self.tallied.fetch_add(1, Ordering::Relaxed);
         self.inner.call(request).await
     }
@@ -520,7 +525,7 @@ impl<E: Packet> Transform<HandlerService<E>> for Tally {
 
 fn main() -> wireframe::Result<()> {
     let tallied = Arc::new(AtomicUsize::new(0));
-    let handler: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     let _app: WireframeApp = WireframeApp::new()?
         .route(1, handler)?
         .wrap(Tally { tallied })?;
@@ -566,7 +571,7 @@ struct Ping(u8);
 struct Pong(u8);
 
 async fn decode_and_respond(
-    request: ServiceRequest,
+    request: ServiceRequest<'_>,
     next: Next<'_, HandlerService<Envelope>>,
 ) -> Result<ServiceResponse, Infallible> {
     let ping = Ping::from_bytes(request.frame()).map(|(message, _)| message).ok();
@@ -626,7 +631,7 @@ where
 {
     type Error = Infallible;
 
-    async fn call(&self, mut request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+    async fn call(&self, mut request: ServiceRequest<'_>) -> Result<ServiceResponse, Infallible> {
         if PointV2::from_bytes(request.frame()).is_err()
             && let Ok((v1, _)) = PointV1::from_bytes(request.frame())
         {
@@ -834,7 +839,7 @@ fn main() -> wireframe::Result<()> {
     let codec = TagCodec {
         max_frame_length: 4096,
     };
-    let echo: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let echo: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     let app: WireframeApp<_, _, Envelope, TagCodec> = WireframeApp::<BincodeSerializer>::new()?
         .with_codec(codec)
         .route(1, echo)?;
@@ -1113,7 +1118,7 @@ type LinkApp = WireframeApp<BincodeSerializer, Link, Envelope>;
 
 fn build_app(closed: Arc<AtomicUsize>) -> wireframe::Result<LinkApp> {
     let app: WireframeApp = WireframeApp::new()?;
-    app.on_connection_setup(|| async {
+    app.on_connection_setup(|_| async {
         Link {
             connected_at: std::time::Instant::now(),
         }
@@ -1149,10 +1154,120 @@ or an unrecovered panic behind a `Drop` guard. A `panic = "abort"` build runs
 no destructors at all, so cleanup that must survive an abort needs something
 outside the process, such as a supervisor or a lease on the external resource.
 
-### Sharing state with handlers
+Setup runs once the connection is published, so its argument, a
+`ConnectionView`, already carries the connection's `ConnectionId` and peer
+address, and `SessionRegistry::get` finds the connection's push handle under
+that identifier. The view lends no state during setup, because the value does
+not exist until setup returns it.
 
-Setup state reaches teardown, but it is **not passed to handlers or
-middleware**. To share state with a handler, capture it when you build the
+### Reading connection state in a handler
+
+The application is prepared once and shared by every connection, so nothing a
+route closure captures can belong to one connection. State that does — a login,
+negotiated options, a transaction — is built by `on_connection_setup` and lent
+to every handler on that connection through the `ConnectionView` it receives:
+
+<!-- tested-example: guide-connection-state -->
+```rust
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use wireframe::{
+    app::{ConnectionView, Envelope, Handler, ResponseHandler, WireframeApp},
+    response::Response,
+    serializer::BincodeSerializer,
+};
+
+/// What one connection knows about itself.
+struct Session {
+    peer: Option<SocketAddr>,
+    user: Mutex<Option<String>>,
+}
+
+type SessionApp = WireframeApp<BincodeSerializer, Session, Envelope>;
+
+fn login() -> Handler<Envelope> {
+    Arc::new(|request: &Envelope, connection| {
+        Box::pin(async move {
+            let Some(session) = connection.state::<Session>() else {
+                return;
+            };
+            let user = String::from_utf8_lossy(request.payload_bytes()).into_owned();
+            *session.user.lock().unwrap_or_else(PoisonError::into_inner) = Some(user);
+        })
+    })
+}
+
+fn whoami() -> ResponseHandler<Envelope> {
+    Arc::new(|_request: &Envelope, connection| {
+        Box::pin(async move {
+            let user = connection
+                .state::<Session>()
+                .and_then(|session| session.user.lock().ok()?.clone());
+            match user {
+                Some(user) => Response::Single(Envelope::new(2, None, user.into_bytes())),
+                // Not logged in on *this* connection, whatever others have done.
+                None => Response::Empty,
+            }
+        })
+    })
+}
+
+fn build_app() -> wireframe::Result<SessionApp> {
+    let app: WireframeApp = WireframeApp::new()?;
+    app.route(1, login())?
+        .route_response(2, whoami())?
+        .on_connection_setup(|connection: ConnectionView<'static>| async move {
+            Session {
+                peer: connection.peer_addr(),
+                user: Mutex::new(None),
+            }
+        })?
+        .on_connection_teardown(|session: Session| async move {
+            println!("{:?} disconnected", session.peer);
+        })
+}
+
+fn main() -> wireframe::Result<()> {
+    let _app = build_app()?;
+    Ok(())
+}
+```
+
+The view offers three things:
+
+- `connection_id()` is the identifier the connection is published under in the
+  [session registry](#session-registry), which is how any task pushes to it.
+- `peer_addr()` is the accepted socket's peer address. It is `None` for a
+  stream you [drive yourself](#driving-accepted-streams-yourself).
+- `state::<T>()` borrows the setup value. It returns `None` when no setup hook
+  is registered or when the value is not a `T`.
+
+The same view reaches every dispatch surface. A `streaming_route` handler takes
+it as a third argument, and middleware reads it from the request with
+`request.connection()`.
+
+Wireframe lends the value and nothing more:
+
+- **The borrow is shared.** A streaming handler and the requests parked behind
+  it can be live at once, so handlers receive `&T`. Use atomics, a `Mutex`, or
+  a channel for anything a handler changes. For the same reason the setup value
+  must be `Sync`.
+- **The borrow ends with the handler.** It may be held across an `await`, but
+  it cannot be moved into a spawned task. Store an `Arc` inside the value and
+  clone it out for a producer that outlives the handler.
+- **Teardown still receives the value, once.** No handler can hold the state
+  when teardown runs, so teardown takes it by value. A handler that panics
+  part-way through an update leaves it as it was at the panic.
+
+To test a handler without a connection, build a view by hand with
+`ConnectionView::detached().with_state(&session)`.
+
+### Sharing state across connections
+
+State that every connection shares needs no hook. Capture it when you build the
 closure:
 
 <!-- tested-example: guide-shared-state -->
@@ -1173,11 +1288,10 @@ struct Login {
 }
 
 fn build_app(logins: Arc<AtomicU64>) -> wireframe::Result<WireframeApp> {
-    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope| {
-        // Decode before the future, which cannot borrow the envelope.
-        let login = Login::from_bytes(envelope.payload_bytes()).map(|(login, _)| login);
+    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope, _| {
         let logins = Arc::clone(&logins);
         Box::pin(async move {
+            let login = Login::from_bytes(envelope.payload_bytes()).map(|(login, _)| login);
             if let Ok(login) = login {
                 let count = logins.fetch_add(1, Ordering::Relaxed) + 1;
                 println!("{} is login {count}", login.username);
@@ -1308,7 +1422,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .expect("the frame budget has room for fragments");
 
-    let handler: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     let _app: WireframeApp = WireframeApp::new()?
         .fragmentation(Some(config))
         .route(42, handler)?;
@@ -1571,7 +1685,8 @@ is recorded in
 
 Register a message ID with `WireframeApp::streaming_route` to handle large
 requests as their frames arrive. The server creates the body channel and hands
-the handler `RequestParts` and a `RequestBodyStream`. Install a
+the handler `RequestParts`, a `RequestBodyStream`, and the connection's
+[`ConnectionView`](#reading-connection-state-in-a-handler). Install a
 [`MessageAssembler`](#message-assembly) for the protocol's multi-frame
 requests. With no assembler, the envelope payload arrives as one chunk and the
 metadata is empty.
@@ -1592,7 +1707,7 @@ use wireframe::app::{StreamingHandler, WireframeApp};
 const UPLOAD: u32 = 42;
 
 fn upload_handler() -> StreamingHandler {
-    Arc::new(|parts, mut body| {
+    Arc::new(|parts, mut body, _| {
         Box::pin(async move {
             while let Some(chunk) = body.next().await {
                 match chunk {
@@ -1874,9 +1989,11 @@ whereas a custom codec must enforce the limit itself. The
 `ConnectionContext` belongs to one connection, and offers its
 `connection_id()`, its `peer_addr()`, and the
 [preamble the server accepted](#using-the-preamble-after-the-handshake). It
-cannot yet hold any other data of your own, and state inside your
-`WireframeProtocol` value is shared by every connection, so key anything else
-per-connection by the identifier.
+does not carry your setup value: that is lent to
+[handlers and middleware](#reading-connection-state-in-a-handler), which read
+the same identifier from their `ConnectionView`. State inside your
+`WireframeProtocol` value is shared by every connection, so key anything a hook
+keeps per connection by the identifier.
 
 **`on_command_end` is not a cleanup guarantee.** It does not run for a reply
 that was cancelled, or whose terminator could not be written. Use connection
@@ -1931,7 +2048,7 @@ impl WireframeProtocol for Queries {
 }
 
 fn rows() -> ResponseHandler<Envelope, QueryError> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let frames: FrameStream<Envelope, QueryError> =
                 Box::pin(futures::stream::iter(vec![
@@ -3244,7 +3361,7 @@ use wireframe::{
 const SUM: u32 = 1;
 
 fn sum() -> ResponseHandler<Envelope> {
-    Arc::new(|request: &Envelope| {
+    Arc::new(|request: &Envelope, _| {
         let total = request.payload_bytes().iter().copied().fold(0, u8::wrapping_add);
         Box::pin(async move { Response::Single(Envelope::new(SUM, None, vec![total])) })
     })
@@ -3310,7 +3427,7 @@ impl WireframeProtocol for Rows {
 }
 
 fn rows() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let frames: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
                 for row in ["first", "second"] {
@@ -3880,7 +3997,7 @@ use wireframe::{
 const LOGOUT: u32 = 9;
 
 fn build_app() -> wireframe::Result<WireframeApp> {
-    let logout: ResponseHandler<Envelope> = Arc::new(|request: &Envelope| {
+    let logout: ResponseHandler<Envelope> = Arc::new(|request: &Envelope, _| {
         let correlation = request.correlation_id();
         Box::pin(async move {
             Response::Single(Envelope::new(LOGOUT, correlation, b"goodbye".to_vec()))
@@ -4027,7 +4144,7 @@ use wireframe::{
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let echo: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let echo: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     let app: WireframeApp = WireframeApp::new()?.route(1, echo)?;
     let request = BincodeSerializer.serialize(&Envelope::new(1, Some(7), b"hi".to_vec()))?;
 
@@ -4055,7 +4172,7 @@ use wireframe::{
 
 #[tokio::main(flavor = "current_thread", start_paused = true)]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let echo: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let echo: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     let app: WireframeApp = WireframeApp::new()?.route(1, echo)?;
     let request = BincodeSerializer.serialize(&Envelope::new(1, Some(7), b"slow".to_vec()))?;
 
@@ -4467,9 +4584,15 @@ Cygwin. The trybuild fixtures in `tests/ui/` keep these promises honest.
 - **`WireframeApp::new()` needs type annotations.** Annotate the binding, as in
   `let app: WireframeApp = WireframeApp::new()?;`, so that its default
   parameters apply.
-- **My handler will not compile because of a lifetime.** A `route` handler's
-  future is `'static`, so copy data out of the envelope before the `async`
-  block.
+- **My handler will not compile because of a lifetime.** A handler's future
+  borrows its arguments. A closure annotated `-> BoxFuture<'static, ()>` no
+  longer matches, so write `BoxFuture<'_, ()>` or drop the annotation. A
+  handler written as a named function must name the lifetime:
+  `fn handle<'r>(request: &'r Envelope, connection: ConnectionView<'r>) ->
+  BoxFuture<'r, ()>`.
+- **`connection.state::<T>()` returns `None`.** Either no setup hook is
+  registered, or `T` is not the type the hook returns. The check is by exact
+  type, so `state::<Arc<Session>>()` does not find a `Session`.
 - **My hooks, pushes, or registry stopped working.** `with_codec` removes the
   protocol, the push-queue template, and the session registry, so call it first.
 - **Fragmentation stopped working.** `buffer_capacity` and `with_codec` clear

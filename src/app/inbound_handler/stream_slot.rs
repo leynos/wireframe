@@ -18,7 +18,7 @@ use std::{io, time::Duration};
 use tokio::time::Instant;
 
 use super::{
-    super::StreamingHandler,
+    super::{ConnectionView, StreamingHandler},
     stream_active::{ActiveStream, PendingEvent, PendingSend},
     stream_diagnostics,
     stream_handles::{ChunkBudget, ChunkOffer, FirstChunk},
@@ -55,11 +55,11 @@ pub(super) struct BodyFailure {
 }
 
 /// Connection-owned streaming state: the dispatch slot and byte account.
-pub(super) struct ConnectionStreams {
+pub(super) struct ConnectionStreams<'conn> {
     /// Bytes queued for the live body and released as the consumer reads.
     queued: QueuedBytes,
     /// The single live streaming exchange, if any.
-    pub(super) active: Option<ActiveStream>,
+    pub(super) active: Option<ActiveStream<'conn>>,
     /// When the live body's chunk admission first failed to make progress.
     ///
     /// A chunk that cannot be admitted is retried on every step for as long as
@@ -68,16 +68,28 @@ pub(super) struct ConnectionStreams {
     /// individual waits and is cleared as soon as an admission settles, so it
     /// measures one stall rather than the body's whole life.
     stalled_since: Option<Instant>,
+    /// View lent to every streaming handler this slot starts.
+    ///
+    /// Held by the slot, not taken from the per-step handles, because a
+    /// handler future outlives the step that started it and must borrow for
+    /// the connection's lifetime rather than for one reborrow of the handles.
+    connection: ConnectionView<'conn>,
 }
 
-impl ConnectionStreams {
+impl<'conn> ConnectionStreams<'conn> {
     /// Create an empty slot sharing the connection's byte account.
     pub(super) const fn new(queued: QueuedBytes) -> Self {
         Self {
             queued,
             active: None,
             stalled_since: None,
+            connection: ConnectionView::detached(),
         }
+    }
+
+    /// Set the view lent to the streaming handlers this slot starts.
+    pub(super) const fn lend(&mut self, connection: ConnectionView<'conn>) {
+        self.connection = connection;
     }
 
     /// Clone the connection-wide byte account.
@@ -227,7 +239,7 @@ impl ConnectionStreams {
         let correlation_id = parts.correlation_id();
         let (sender, body) =
             accounted_body_channel(DEFAULT_BODY_CHANNEL_CAPACITY, self.queued.clone());
-        let handler_future = handler(parts, body);
+        let handler_future = handler(parts, body, self.connection);
         // The final chunk still has to reach the handler, so the admission owns
         // its own sender clone until the loop records the result.
         let live_sender = (!is_last).then(|| sender.clone());

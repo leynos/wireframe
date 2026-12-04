@@ -29,7 +29,7 @@ use crate::{
 /// A handler that accepts its body and never resolves.
 #[fixture]
 fn stalled_handler() -> StreamingHandler {
-    Arc::new(|_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(|_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(async move {
             let _body = body;
             future::pending::<Option<Bytes>>().await
@@ -59,7 +59,7 @@ fn empty_assembly() -> MessageAssemblyState {
 }
 
 /// Queue `count` bytes on the connection account until the body is dropped.
-async fn queue_bytes(streams: &ConnectionStreams, count: usize) -> RequestBodyStream {
+async fn queue_bytes(streams: &ConnectionStreams<'_>, count: usize) -> RequestBodyStream {
     let (sender, body) = accounted_body_channel(1, streams.queued());
     sender
         .send_chunk(Bytes::from(vec![0_u8; count]), 0, usize::MAX)

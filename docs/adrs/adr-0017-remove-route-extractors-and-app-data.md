@@ -283,3 +283,32 @@ lane omits through its `loom_api_surface` fixture.
 The current [v0.4.0 migration guide](../v0-4-0-migration-guide.md) follows the
 repository's versioned naming convention. The original reference still resolves
 through a forwarding page.
+
+## Addendum: 2026-12-04 — handlers receive a connection view
+
+[ADR 028](adr-0028-lend-connection-identity-and-state-to-handlers.md) gives
+handlers the connection information this ADR left unreachable. The removal of
+the extractor module, `AppDataStore`, and `WireframeApp::app_data` stands. The
+statements below are superseded to the extent described.
+
+### Superseded: the `Handler<E>` shape in _Status_
+
+"Route handlers keep their current `Handler<E>` shape and receive only a
+reference to the routed packet" no longer holds. `Handler<E>` and
+`ResponseHandler<E>` take the packet and a `ConnectionView`, and
+`StreamingHandler` takes the view as a third argument. State shared by every
+connection is still captured as an `Arc` in the handler closure, as this ADR
+decided; state that belongs to one connection is built by the setup hook and
+read through the view.
+
+### Superseded: the peer-address limitation in _Known risks and limitations_
+
+"Route handlers do not receive the peer address" no longer holds. A handler
+reads it from `ConnectionView::peer_addr`, and the migration table's
+replacement for the removed `ConnectionInfo` extractor is that accessor.
+
+### Unchanged: _Outstanding decisions_
+
+ADR 028 is not the typed-handler or extractor layer this section anticipates.
+It adds one explicit argument and no extraction machinery, so that future layer
+still needs its own ADR once the RFC 0003 boundary is settled.

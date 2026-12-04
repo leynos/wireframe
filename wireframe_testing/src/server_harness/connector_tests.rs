@@ -198,7 +198,7 @@ proptest! {
 
 /// Build an application whose route parks its response between frames.
 fn parked_app(release: Arc<Notify>) -> TestResult<ParkedApp> {
-    let handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope| {
+    let handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope, _| {
         let handler_release = Arc::clone(&release);
         Box::pin(async move { Response::Stream(parked_stream(handler_release)) })
     });

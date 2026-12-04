@@ -24,7 +24,7 @@ async fn answer_after_yield(request: &Envelope) -> Response<Envelope, ()> {
 
 fn main() {
     let handler: ResponseHandler<Envelope> =
-        Arc::new(|request: &Envelope| Box::pin(answer_after_yield(request)));
+        Arc::new(|request: &Envelope, _| Box::pin(answer_after_yield(request)));
     let _app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("the application should build")
         .fallback(handler);

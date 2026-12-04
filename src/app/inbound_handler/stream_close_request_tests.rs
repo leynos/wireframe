@@ -51,7 +51,7 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 /// Handler that waits to be released, then answers whatever its body did.
 fn releasable_handler(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, _body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, _body: RequestBodyStream, _| {
         let start_signal = Arc::clone(&started);
         let release_signal = Arc::clone(&release);
         Box::pin(async move {
@@ -105,7 +105,7 @@ fn gated_parked_handler(
     gated: Arc<Notify>,
     gate_release: Arc<Notify>,
 ) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let is_gated = request.payload_bytes() == b"gate";
         let entered = Arc::clone(&gated);
         let release = Arc::clone(&gate_release);

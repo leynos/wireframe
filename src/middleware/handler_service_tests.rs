@@ -24,7 +24,7 @@ const ROUTE: u32 = 7;
 
 /// A handler that replies and asks for a graceful close.
 fn closing_handler() -> ResponseHandler<Envelope, ErasedProtocolError> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             Response::Single(Envelope::new(ROUTE, None, vec![1]))
                 .close_after(CloseMode::graceful(std::time::Duration::from_secs(5)))
@@ -108,7 +108,7 @@ async fn repeated_calls_keep_their_own_response() {
     let slot = DeferredSlot::new();
     let service = HandlerService::<Envelope>::from_owned_route(
         ROUTE,
-        Route::Response(Arc::new(|request: &Envelope| {
+        Route::Response(Arc::new(|request: &Envelope, _| {
             let marker = request.payload_bytes().first().copied().unwrap_or_default();
             let id = request.id();
             Box::pin(async move { marked_reply(id, marker) })

@@ -92,15 +92,16 @@ struct RouteService<E: Packet> {
 impl<E: Packet> Service for RouteService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         // The handler only borrows the envelope, allowing us to consume it
         // afterwards to extract the response payload.
+        let connection = req.connection();
         let env = E::from_parts(PacketParts::new(
             self.id,
             req.correlation_id(),
             req.into_inner(),
         ));
-        (self.handler.as_ref())(&env).await;
+        (self.handler.as_ref())(&env, connection).await;
         let parts = env.into_parts();
         let correlation_id = parts.correlation_id();
         let payload = parts.into_payload();
@@ -122,7 +123,7 @@ struct ResponseRouteService<E: Packet> {
 impl<E: Packet> Service for ResponseRouteService<E> {
     type Error = Infallible;
 
-    async fn call(&self, mut req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         // The connection supplies the slot so it can read a close the handler
         // asks for while post-handler middleware is still running. A request
         // rebuilt by middleware must carry that slot explicitly; without one
@@ -137,8 +138,9 @@ impl<E: Packet> Service for ResponseRouteService<E> {
             DeferredSlot::default()
         });
         let correlation_id = req.correlation_id();
+        let connection = req.connection();
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
-        let response = (self.handler.as_ref())(&env).await;
+        let response = (self.handler.as_ref())(&env, connection).await;
         let ticket = deferred.publish(response);
         Ok(ServiceResponse::with_published(
             correlation_id,
@@ -152,7 +154,7 @@ impl<E: Packet> Service for ResponseRouteService<E> {
 impl<E: Packet> Service for HandlerService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         self.svc.call(req).await
     }
 }

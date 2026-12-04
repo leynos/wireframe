@@ -16,6 +16,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | ------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
 | Required           | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                         |
 | Required if called | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                         |
+| Required           | Handlers, middleware, and connection setup     | [Take the connection view](#handlers-take-a-connection-view)                          |
 | Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                      |
 | Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                  |
 | Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                      |
@@ -82,7 +83,7 @@ decision. Table 2 says what to use instead.
 | `Payload`                              | `Envelope::payload_bytes`                                   |
 | `Message<T>`                           | `T::from_bytes`, or the serializer's decoder                |
 | `SharedState<T>`, `app_data`           | An `Arc<T>` captured by the handler                         |
-| `ConnectionInfo`                       | `ConnectionContext::peer_addr`, in protocol hooks only      |
+| `ConnectionInfo`                       | `ConnectionView::peer_addr`, in handlers and middleware     |
 | `StreamingBody`                        | `streaming_route` and, for `AsyncRead`, `RequestBodyReader` |
 | `ExtractError`                         | An application-defined error type                           |
 
@@ -109,7 +110,7 @@ use std::sync::{
 use wireframe::app::{Envelope, Handler, WireframeApp};
 
 fn build_app(counter: Arc<AtomicU64>) -> wireframe::Result<WireframeApp> {
-    let handler: Handler<Envelope> = Arc::new(move |_: &Envelope| {
+    let handler: Handler<Envelope> = Arc::new(move |_: &Envelope, _| {
         let counter = Arc::clone(&counter);
         Box::pin(async move {
             counter.fetch_add(1, Ordering::Relaxed);
@@ -120,6 +121,84 @@ fn build_app(counter: Arc<AtomicU64>) -> wireframe::Result<WireframeApp> {
     Ok(app)
 }
 ```
+
+### Handlers take a connection view
+
+Every handler now receives a `ConnectionView` naming the connection it serves,
+and connection setup receives one too.
+[ADR 028](adrs/adr-0028-lend-connection-identity-and-state-to-handlers.md)
+records the decision. Four signatures change:
+
+- **`route` and `route_response` handlers** take a second argument. Name it `_`
+  when it is unused: `|request: &Envelope, _|`.
+- **`streaming_route` handlers** take a third: `|parts, body, _|`.
+- **`Service::call`** takes `ServiceRequest<'_>`. Add the lifetime wherever a
+  `Service` implementation or a middleware function names the request type.
+- **`on_connection_setup` callbacks** take one argument, `|_| async { ... }`,
+  and the value they return must be `Sync`.
+
+Before:
+
+<!-- tested-example: migration-connection-view-before -->
+```text
+let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
+
+let app = WireframeApp::new()?
+    .on_connection_setup(|| async { Session::default() })?
+    .route(1, handler)?;
+```
+
+After:
+
+<!-- tested-example: migration-connection-view-after -->
+```rust
+use std::sync::Arc;
+
+use wireframe::{
+    app::{Envelope, Handler, WireframeApp},
+    serializer::BincodeSerializer,
+};
+
+#[derive(Default)]
+struct Session;
+
+type SessionApp = WireframeApp<BincodeSerializer, Session, Envelope>;
+
+fn build_app() -> wireframe::Result<SessionApp> {
+    let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
+
+    let app: WireframeApp = WireframeApp::new()?;
+    app.on_connection_setup(|_| async { Session })?.route(1, handler)
+}
+```
+
+A handler's future now borrows its arguments, which changes two spellings:
+
+- A closure annotated `-> BoxFuture<'static, ()>` no longer matches. Write
+  `BoxFuture<'_, ()>`, or remove the annotation.
+- A handler written as a named function names the lifetime its future borrows:
+
+<!-- tested-example: migration-connection-view-named-function -->
+```rust
+use std::{future::Future, pin::Pin, sync::Arc};
+
+use wireframe::app::{ConnectionView, Envelope, Handler};
+
+fn handle<'request>(
+    request: &'request Envelope,
+    connection: ConnectionView<'request>,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'request>> {
+    Box::pin(async move {
+        println!("{:?} sent {} bytes", connection.peer_addr(), request.payload_bytes().len());
+    })
+}
+
+let _handler: Handler<Envelope> = Arc::new(handle);
+```
+
+An alias written out by hand, such as
+`Arc<dyn Fn(&Envelope) -> BoxFuture<'static, ()> + Send + Sync>`, no longer
+names the same type as `Handler<Envelope>`. Use the alias from `wireframe::app`.
 
 ### Fragment reassembly limits
 
@@ -391,17 +470,110 @@ Failures surface from the run as `ServerError::FactoryBuild` or
 `ServerError::Prepare`.
 
 If the factory created per-connection state, it now creates one shared copy.
-Move state that only setup and teardown use to `on_connection_setup`; state
-that a handler read has no equivalent yet, because setup state does not reach
-handlers or middleware. A factory that collected the decoded preamble for each
-connection, for example from a task-local set by the success handler, no longer
-runs at that point. Behaviour that a protocol hook owns can read
+Move that state to `on_connection_setup`, and read it in each handler through
+the `ConnectionView` the handler receives. A factory that captured a session in
+its middleware or route closures becomes a setup hook that builds the session,
+and handlers that borrow it:
+
+<!-- tested-example: migration-per-connection-state -->
+```rust
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use wireframe::{
+    app::{ConnectionView, Envelope, Handler, ResponseHandler, WireframeApp},
+    response::Response,
+    serializer::BincodeSerializer,
+    server::{ServerError, WireframeServer},
+    session::ConnectionId,
+};
+
+/// State v0.3.0 code built inside the factory, once per connection.
+struct Session {
+    connection_id: Option<ConnectionId>,
+    peer: Option<SocketAddr>,
+    is_online: AtomicBool,
+}
+
+type SessionApp = WireframeApp<BincodeSerializer, Session, Envelope>;
+
+/// Mark this connection's session as logged in.
+fn login() -> Handler<Envelope> {
+    Arc::new(|_request: &Envelope, connection| {
+        Box::pin(async move {
+            if let Some(session) = connection.state::<Session>() {
+                session.is_online.store(true, Ordering::Release);
+            }
+        })
+    })
+}
+
+/// Answer only once this connection has logged in.
+fn list_users() -> ResponseHandler<Envelope> {
+    Arc::new(|_request: &Envelope, connection| {
+        Box::pin(async move {
+            let is_online = connection
+                .state::<Session>()
+                .is_some_and(|session| session.is_online.load(Ordering::Acquire));
+            if is_online {
+                Response::Single(Envelope::new(2, None, b"alice,bob".to_vec()))
+            } else {
+                Response::Empty
+            }
+        })
+    })
+}
+
+/// Runs once per server. It builds no session: none exists yet.
+fn build_app() -> wireframe::Result<SessionApp> {
+    let app: WireframeApp = WireframeApp::new()?;
+    app.route(1, login())?
+        .route_response(2, list_users())?
+        // Runs once per connection, and is told which connection it is.
+        .on_connection_setup(|connection: ConnectionView<'static>| async move {
+            Session {
+                connection_id: connection.connection_id(),
+                peer: connection.peer_addr(),
+                is_online: AtomicBool::new(false),
+            }
+        })?
+        .on_connection_teardown(|session: Session| async move {
+            println!("{:?} from {:?} left", session.connection_id, session.peer);
+        })
+}
+
+fn server() -> Result<(), ServerError> {
+    let address = "127.0.0.1:0".parse().expect("a valid address");
+    let server = WireframeServer::new(build_app).bind(address)?;
+    drop(server);
+    Ok(())
+}
+
+fn main() {
+    let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
+    let _guard = runtime.enter();
+    server().expect("the server binds");
+}
+```
+
+A factory that collected the decoded preamble for each connection, for example
+from a task-local set by the success handler, no longer runs at that point.
+Behaviour that a protocol hook owns can read
 [`ConnectionContext::preamble`](users-guide.md#using-the-preamble-after-the-handshake)
-instead. That does not restore access for route handlers or middleware, which
-do not receive `ConnectionContext`; issue
-[#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. If the
-application is already built, `WireframeServer::from_app` is the clearer way to
-say so:
+instead.
+
+Handlers share the session, so it needs interior mutability for anything they
+change, and it must be `Sync`. Teardown still receives it by value, once. The
+[users' guide](users-guide.md#reading-connection-state-in-a-handler) covers
+streaming handlers and middleware, which read the same view.
+
+If the application is already built, `WireframeServer::from_app` is the clearer
+way to say so:
 
 <!-- tested-example: migration-server-from-app -->
 ```rust
@@ -987,7 +1159,7 @@ use wireframe::app::{StreamingHandler, WireframeApp};
 const UPLOAD: u32 = 42;
 
 fn main() -> wireframe::Result<()> {
-    let receive: StreamingHandler = Arc::new(|_parts, mut body| {
+    let receive: StreamingHandler = Arc::new(|_parts, mut body, _| {
         Box::pin(async move {
             while let Some(Ok(_chunk)) = body.next().await {
                 // Process each chunk as it arrives.
@@ -1098,9 +1270,11 @@ tracks the staged plan.
 
 - [ ] Build with Rust 1.95 or newer, and pin both crates.
 - [ ] Remove `linger`, extractors, and `app_data`.
+- [ ] Add the connection view to handlers, middleware, and connection setup.
 - [ ] Add the fragmentation limits, and the new error and `Response` arms.
 - [ ] Update `ProtocolHooks`, `ConnectionContext`, and assembler code.
-- [ ] Move per-connection state out of the application factory.
+- [ ] Move per-connection state out of the application factory, into the
+      setup hook.
 - [ ] Check preambles, trailing bytes, and declared body lengths.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
@@ -1118,6 +1292,10 @@ tracks the staged plan.
   - **Fix:** [replace the extractor](#removed-extractors-and-app_data).
 - **Error:** ``no method named `app_data` found for struct``
   - **Fix:** [capture an `Arc`](#removed-extractors-and-app_data).
+- **Error:** `closure is expected to take 2 arguments, but it takes 1 argument`
+  - **Fix:** [add the connection view](#handlers-take-a-connection-view).
+- **Error:** `lifetime parameters do not match the trait definition`
+  - **Fix:** write [`ServiceRequest<'_>`](#handlers-take-a-connection-view).
 - **Error:** ``cannot find value `ConnectionContext` in this scope``
   - **Fix:** use
     [`ConnectionContext::default()`](#connection-contexts-and-serializers).

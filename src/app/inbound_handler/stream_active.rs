@@ -22,7 +22,10 @@ use crate::{
 };
 
 /// Future returned by a streaming route handler.
-pub(super) type HandlerFuture = Pin<Box<dyn Future<Output = Option<Bytes>> + Send + 'static>>;
+///
+/// It may borrow the connection's lent state, so it lives no longer than the
+/// connection that started it.
+pub(super) type HandlerFuture<'conn> = Pin<Box<dyn Future<Output = Option<Bytes>> + Send + 'conn>>;
 
 /// One step while a chunk admission is in flight.
 pub(super) enum PendingEvent {
@@ -47,7 +50,7 @@ pub(super) struct BodyIdentity {
 }
 
 /// The one live streaming exchange on a connection.
-pub(super) struct ActiveStream {
+pub(super) struct ActiveStream<'conn> {
     /// Assembly key used to match continuation frames.
     pub(super) key: Option<MessageKey>,
     /// Identity of the partial this exchange owns, absent for a single-frame
@@ -60,7 +63,7 @@ pub(super) struct ActiveStream {
     /// Body sender; `None` once the body is complete or abandoned.
     pub(super) sender: Option<AccountedBodySender>,
     /// Handler awaiting the body.
-    pub(super) handler: HandlerFuture,
+    pub(super) handler: HandlerFuture<'conn>,
     /// Chunk admission in flight.
     pub(super) pending: Option<PendingSend>,
 }
@@ -90,7 +93,7 @@ impl PendingSend {
     pub(super) const fn is_last(&self) -> bool { self.is_last }
 }
 
-impl ActiveStream {
+impl ActiveStream<'_> {
     /// Return the identity of the message this exchange is serving.
     pub(super) const fn identity(&self) -> BodyIdentity {
         BodyIdentity {

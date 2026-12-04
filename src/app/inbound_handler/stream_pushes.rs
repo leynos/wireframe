@@ -62,7 +62,7 @@ where
     /// forwarded once the batch has been written.
     pub(super) async fn write_pushes(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         pushes: PendingPushes<F::Frame>,
         queued: QueuedBytes,
     ) -> io::Result<Step> {

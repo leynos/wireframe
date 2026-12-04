@@ -92,7 +92,7 @@ impl WireframeProtocol for TerminatingProtocol {
 
 /// Handle a request by streaming numbered frames with a short pause.
 fn stream_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
                 for payload in 1..=FRAME_COUNT {
@@ -107,7 +107,7 @@ fn stream_handler() -> ResponseHandler<Envelope> {
 
 /// Handle a request with an immediately available single-frame response.
 fn follow_up_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async { Response::Single(Envelope::new(FOLLOW_UP_ROUTE, None, vec![b'F'])) })
     })
 }
@@ -117,7 +117,7 @@ fn follow_up_handler() -> ResponseHandler<Envelope> {
 /// The response still ends with the protocol terminator, so a terminator the
 /// peer never accepts is the only write left in flight.
 fn empty_stream_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
             Response::Stream(stream)

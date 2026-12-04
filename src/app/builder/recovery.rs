@@ -259,7 +259,7 @@ mod tests {
         match transition {
             TypeTransition::Codec => Ok(app.with_codec(LengthDelimitedFrameCodec::new(4096))),
             TypeTransition::Serializer => Ok(app.serializer(BincodeSerializer)),
-            TypeTransition::ConnectionSetup => Ok(app.on_connection_setup(|| async {})?),
+            TypeTransition::ConnectionSetup => Ok(app.on_connection_setup(|_| async {})?),
         }
     }
 

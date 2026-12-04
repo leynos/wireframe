@@ -26,6 +26,7 @@ pub mod codec_property_roundtrip;
 pub mod codec_stateful;
 pub mod codec_test_harness;
 pub mod connection_close;
+pub mod connection_state;
 pub mod correlation;
 pub mod derived_memory_budgets;
 pub mod fallback_route;

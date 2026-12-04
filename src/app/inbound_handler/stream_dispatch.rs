@@ -130,6 +130,7 @@ where
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
     let mut state = LoopState::new(QueuedBytes::new());
+    state.streams.lend(connection.ctx.connection);
     let outcome = loop {
         match connection.step(&mut state).await {
             Ok(Step::Continue) => {}
@@ -158,7 +159,7 @@ where
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
     /// Advance the connection loop by one decision.
-    async fn step(&mut self, state: &mut LoopState) -> io::Result<Step> {
+    async fn step(&mut self, state: &mut LoopState<'_>) -> io::Result<Step> {
         // Shutdown is observed here, not only at the read boundary. A pending
         // chunk admission and a parked reply both keep the loop off the reader,
         // so a cancelled token would otherwise never be seen while either one
@@ -233,7 +234,7 @@ where
     /// Route one loop event to its handler.
     async fn handle_event(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         event: Event<F::Frame>,
         queued: QueuedBytes,
     ) -> io::Result<Step> {
@@ -292,7 +293,7 @@ where
     /// and the pushes already queued.
     async fn handle_peer_eof(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
     ) -> io::Result<Step> {
         // The read half ended, which is permanent for the connection.

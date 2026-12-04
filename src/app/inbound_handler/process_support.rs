@@ -8,9 +8,14 @@
 use log::warn;
 use tokio::io;
 
-use super::ConnectionProcessingContext;
+use super::{ConnectionProcessingContext, PublishedConnection};
 use crate::{
-    app::{connection_runtime::InboundConfig, envelope::Packet, lifecycle::ConnectionSetup},
+    app::{
+        ConnectionView,
+        connection_runtime::InboundConfig,
+        envelope::Packet,
+        lifecycle::SetupHook,
+    },
     close::DrainSignal,
     codec::FrameCodec,
     serializer::Serializer,
@@ -34,8 +39,13 @@ where
     /// Split the borrowed inputs into the runtime's configuration.
     ///
     /// The setup and teardown hooks are not part of the configuration, so the
-    /// caller reads them before the rest of the context moves here.
-    pub(super) fn into_inbound_config(self) -> InboundConfig<'a, S, E, F> {
+    /// caller reads them before the rest of the context moves here. The
+    /// queue template and registry are consumed too: `published` is what the
+    /// caller built from them before setup ran.
+    pub(super) fn into_inbound_config(
+        self,
+        published: PublishedConnection<F::Frame>,
+    ) -> InboundConfig<'a, S, E, F> {
         InboundConfig {
             routes: self.routes,
             streaming_routes: self.streaming_routes,
@@ -50,8 +60,7 @@ where
             read_timeout_ms: self.read_timeout_ms,
             shutdown: self.shutdown,
             drain: self.drain,
-            push_queues: self.push_queues,
-            session_registry: self.session_registry,
+            published,
             origin: self.origin,
             recovery_hook: self.recovery_hook,
             recovery_config: self.recovery_config,
@@ -64,7 +73,8 @@ where
 /// A drained setup produced no state, so the caller ends the connection
 /// without teardown: there is nothing to release.
 pub(super) async fn await_setup<C>(
-    setup: Option<&ConnectionSetup<C>>,
+    setup: Option<&SetupHook<C>>,
+    identity: ConnectionView<'static>,
     drain: &DrainSignal,
 ) -> SetupOutcome<C> {
     let Some(hook) = setup else {
@@ -72,7 +82,7 @@ pub(super) async fn await_setup<C>(
     };
     tokio::select! {
         biased;
-        state = hook() => SetupOutcome::Ready(Some(state)),
+        state = hook.run(identity) => SetupOutcome::Ready(Some(state)),
         () = drain.expired() => SetupOutcome::Drained,
     }
 }

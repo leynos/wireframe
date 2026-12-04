@@ -62,7 +62,7 @@ pub(super) struct Seen {
 
 /// Handler that holds its body open until released, then replies.
 fn holding_handler(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream, _| {
         let start_signal = Arc::clone(&started);
         let release_signal = Arc::clone(&release);
         Box::pin(async move {
@@ -76,7 +76,7 @@ fn holding_handler(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHandl
 
 /// Handler for the registered buffered control route.
 fn control_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|request: &Envelope| {
+    Arc::new(|request: &Envelope, _| {
         let reply = Envelope::new(
             request.id(),
             request.correlation_id(),
@@ -88,7 +88,7 @@ fn control_handler() -> ResponseHandler<Envelope> {
 
 /// Fallback that records its request and answers with `fallback:<id>`.
 fn recording_fallback(seen: Arc<Mutex<Vec<Seen>>>) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         if let Ok(mut records) = seen.lock() {
             records.push(Seen {
                 id: request.id(),

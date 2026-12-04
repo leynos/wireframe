@@ -313,7 +313,7 @@ async fn send_response_honours_buffer_capacity() -> TestResult {
 async fn process_stream_honours_buffer_capacity() -> TestResult {
     let app = TestApp::new()?
         .buffer_capacity(LARGE_FRAME)
-        .route(1, Arc::new(|_: &Envelope| Box::pin(async {})))?;
+        .route(1, Arc::new(|_: &Envelope, _| Box::pin(async {})))?;
 
     let payload = vec![0_u8; 9 * 1024 * 1024];
     let env = Envelope::new(1, None, payload.clone());

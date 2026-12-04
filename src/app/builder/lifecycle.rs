@@ -4,7 +4,7 @@ use std::future::Future;
 
 use super::WireframeApp;
 use crate::{
-    app::{Packet, error::Result},
+    app::{ConnectionView, Packet, error::Result, lifecycle::SetupHook},
     codec::FrameCodec,
     serializer::Serializer,
 };
@@ -20,7 +20,49 @@ where
     ///
     /// The callback can perform authentication or other setup tasks and
     /// returns connection-specific state stored for the connection's
-    /// lifetime.
+    /// lifetime. It receives a [`ConnectionView`] carrying the connection's
+    /// [`ConnectionId`](crate::session::ConnectionId) and peer address; the
+    /// connection's push handle is already published under that identifier
+    /// in the [`SessionRegistry`](crate::session::SessionRegistry), so setup
+    /// may look it up. The view lends no state during setup.
+    ///
+    /// The returned value is lent to every route handler, streaming handler,
+    /// and middleware invocation on the connection through
+    /// [`ConnectionView::state`], and is then handed by value to
+    /// [`on_connection_teardown`](Self::on_connection_teardown). Handlers
+    /// share it, so it must be `Sync`; give it interior mutability when
+    /// handlers need to change it.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::{net::SocketAddr, sync::Arc};
+    ///
+    /// use wireframe::app::{ConnectionView, Envelope, Handler, WireframeApp};
+    ///
+    /// struct Session {
+    ///     peer: Option<SocketAddr>,
+    /// }
+    ///
+    /// # fn build() -> wireframe::app::Result<()> {
+    /// let whoami: Handler<Envelope> = Arc::new(|_request, connection| {
+    ///     Box::pin(async move {
+    ///         let _peer = connection
+    ///             .state::<Session>()
+    ///             .and_then(|session| session.peer);
+    ///     })
+    /// });
+    /// let app: WireframeApp = WireframeApp::new()?;
+    /// let _app = app
+    ///     .on_connection_setup(|connection: ConnectionView<'static>| async move {
+    ///         Session {
+    ///             peer: connection.peer_addr(),
+    ///         }
+    ///     })?
+    ///     .route(1, whoami)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Type Parameters
     ///
@@ -41,11 +83,12 @@ where
         f: SetupFn,
     ) -> Result<WireframeApp<S, C2, E, F>>
     where
-        SetupFn: Fn() -> Fut + Send + Sync + 'static,
+        SetupFn: Fn(ConnectionView<'static>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = C2> + Send + 'static,
-        C2: Send + 'static,
+        C2: Send + Sync + 'static,
     {
-        Ok(self.rebuild_with_connection_state(Some(Box::new(move || Box::pin(f())))))
+        let setup = SetupHook::new(Box::new(move |connection| Box::pin(f(connection))));
+        Ok(self.rebuild_with_connection_state(Some(setup)))
     }
 
     /// Register a callback invoked when a connection is closed.

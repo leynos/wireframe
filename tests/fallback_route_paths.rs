@@ -74,7 +74,7 @@ fn decode_envelope(frame: &[u8]) -> TestResult<Envelope> {
 
 /// Build an application whose fallback names the identifier it received.
 fn app_with_replying_fallback() -> TestResult<TestApp> {
-    let fallback: ResponseHandler<Envelope> = Arc::new(|request: &Envelope| {
+    let fallback: ResponseHandler<Envelope> = Arc::new(|request: &Envelope, _| {
         let reply = Envelope::new(
             request.id(),
             request.correlation_id(),
@@ -88,8 +88,8 @@ fn app_with_replying_fallback() -> TestResult<TestApp> {
 /// Build an application whose fallback stays silent, plus a control route.
 fn app_with_empty_fallback() -> TestResult<TestApp> {
     let fallback: ResponseHandler<Envelope> =
-        Arc::new(|_: &Envelope| Box::pin(async { Response::Empty }));
-    let control: ResponseHandler<Envelope> = Arc::new(|request: &Envelope| {
+        Arc::new(|_: &Envelope, _| Box::pin(async { Response::Empty }));
+    let control: ResponseHandler<Envelope> = Arc::new(|request: &Envelope, _| {
         let reply = Envelope::new(request.id(), request.correlation_id(), b"known".to_vec());
         Box::pin(async move { Response::Single(reply) })
     });

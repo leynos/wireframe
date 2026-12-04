@@ -67,7 +67,7 @@ type CountLog = Arc<Mutex<Vec<usize>>>;
 /// the connection's own reference. A weak handle keeps the handler from
 /// changing the count it reports.
 fn counting_handler(probe: ProbeSlot, counts: CountLog) -> Handler<Envelope> {
-    Arc::new(move |_env: &Envelope| {
+    Arc::new(move |_env: &Envelope, _| {
         if let Some(weak) = probe.lock().expect("probe slot").as_ref() {
             counts.lock().expect("count log").push(weak.strong_count());
         }

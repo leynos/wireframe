@@ -64,7 +64,7 @@ pub(super) enum Delivery {
 }
 
 /// Await the handler under the connection's teardown bound.
-pub(super) async fn await_handler(wait: Duration, handler: &mut HandlerFuture) -> HandlerWait {
+pub(super) async fn await_handler(wait: Duration, handler: &mut HandlerFuture<'_>) -> HandlerWait {
     timeout(wait, handler.as_mut())
         .await
         .map_or_else(|_elapsed| HandlerWait::Deadline, HandlerWait::Replied)
@@ -85,7 +85,7 @@ pub(super) async fn deliver_then_await(
     wait: Duration,
     failure: TerminalFailure,
     sender: AccountedBodySender,
-    handler: &mut HandlerFuture,
+    handler: &mut HandlerFuture<'_>,
 ) -> HandlerWait {
     let deadline = Instant::now() + wait;
     race_delivery(
@@ -115,7 +115,7 @@ pub(super) async fn deliver_then_await(
 pub(super) async fn deliver_final_chunk_then_await(
     wait: Duration,
     delivery: FinalDelivery,
-    handler: &mut HandlerFuture,
+    handler: &mut HandlerFuture<'_>,
 ) -> HandlerWait {
     let deadline = Instant::now() + wait;
     // The identity is copied out before the delivery moves into its future: if
@@ -202,7 +202,7 @@ impl UnsettledDelivery {
 pub(super) async fn race_delivery<D>(
     deadline: Instant,
     delivery: D,
-    handler: &mut HandlerFuture,
+    handler: &mut HandlerFuture<'_>,
     unsettled: UnsettledDelivery,
 ) -> HandlerWait
 where

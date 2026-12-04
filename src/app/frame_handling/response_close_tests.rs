@@ -132,7 +132,7 @@ where
 {
     type Error = Infallible;
 
-    async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let _handler_reply = self.inner.call(request).await?;
         if self.delay {
             tokio::task::yield_now().await;
@@ -143,7 +143,7 @@ where
 
 /// A route handler that replies and asks for `mode`.
 fn closing_handler(mode: CloseMode) -> ResponseHandler<Envelope, ErasedProtocolError> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let id = request.id();
         Box::pin(
             async move { Response::Single(Envelope::new(id, None, vec![b'H'])).close_after(mode) },
@@ -201,6 +201,7 @@ async fn replacement_close(delay: bool, mode: CloseMode) -> ReplacementClose {
         pipeline: &mut pipeline,
         codec: &codec,
         actor: &mut actor,
+        connection: crate::app::ConnectionView::detached(),
     };
     forward_response(Envelope::new(7, Some(3), vec![1]), &service, ctx)
         .await

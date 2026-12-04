@@ -56,13 +56,13 @@ where
         panic_seen,
     } = probe;
     let handler: Handler<Envelope> =
-        Arc::new(|_: &Envelope| Box::pin(async { panic!("handler boom") }));
+        Arc::new(|_: &Envelope, _| Box::pin(async { panic!("handler boom") }));
     let sampler = Arc::new(diagnostic_visible);
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build application")
         .route(1, handler)
         .expect("register route")
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook")
         .on_connection_teardown(move |()| {
             let teardown_entered = Arc::clone(&entered);
@@ -163,7 +163,7 @@ fn codec_panic_app(
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build application")
         .with_codec(PanickingDecoderCodec::new())
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook")
         .on_connection_teardown(move |()| {
             let counter = Arc::clone(&calls);
@@ -246,7 +246,7 @@ fn teardown_panic_is_logged_once_and_propagates() {
         .block_on(
             WireframeApp::<BincodeSerializer, (), Envelope>::new()
                 .expect("build application")
-                .on_connection_setup(|| async {})
+                .on_connection_setup(|_| async {})
                 .expect("register setup hook")
                 .on_connection_teardown(move |()| {
                     let teardown_counter = Arc::clone(&teardown_calls);

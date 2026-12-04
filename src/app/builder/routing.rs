@@ -114,7 +114,7 @@ where
     /// struct QueryCancelled;
     ///
     /// fn cancelled() -> ResponseHandler<Envelope, QueryCancelled> {
-    ///     Arc::new(|_request: &Envelope| {
+    ///     Arc::new(|_request: &Envelope, _| {
     ///         Box::pin(async {
     ///             let frames: FrameStream<Envelope, QueryCancelled> = Box::pin(
     ///                 futures::stream::iter(vec![Err(WireframeError::Protocol(QueryCancelled))]),
@@ -179,7 +179,7 @@ where
     /// };
     ///
     /// # fn main() -> wireframe::Result<()> {
-    /// let fallback: ResponseHandler<Envelope> = Arc::new(|request: &Envelope| {
+    /// let fallback: ResponseHandler<Envelope> = Arc::new(|request: &Envelope, _| {
     ///     let reply = Envelope::new(
     ///         request.id(),
     ///         request.correlation_id(),

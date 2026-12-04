@@ -102,6 +102,9 @@ reference when navigating the project's design and architecture material.
   handler response, and server stop with a drain deadline.
 - [ADR 027: carry the decoded preamble into the connection context][adr-027]
   Accepted interim hand-off of the accepted preamble to protocol hooks.
+- [ADR 028: lend connection identity and state to handlers][adr-028]
+  Accepted borrowed `ConnectionView` for route handlers, streaming handlers,
+  middleware, and connection setup, with by-value teardown preserved.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
@@ -112,6 +115,7 @@ reference when navigating the project's design and architecture material.
 [adr-024]: adrs/adr-0024-unknown-route-fallback-handler.md
 [adr-026]: adrs/adr-0026-server-initiated-connection-close.md
 [adr-027]: adrs/adr-0027-carry-the-decoded-preamble-into-the-connection-context.md
+[adr-028]: adrs/adr-0028-lend-connection-identity-and-state-to-handlers.md
 
 ## Execution plans
 

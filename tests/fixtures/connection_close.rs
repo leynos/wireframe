@@ -86,7 +86,7 @@ pub fn connection_close_world() -> ConnectionCloseWorld {
 
 /// Build the handler that replies with [`FAREWELL`] and closes gracefully.
 fn farewell_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|request: &Envelope| {
+    Arc::new(|request: &Envelope, _| {
         let correlation = request.correlation_id();
         Box::pin(async move {
             Response::Single(Envelope::new(

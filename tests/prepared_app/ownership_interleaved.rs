@@ -160,7 +160,7 @@ async fn prepare_probed_root(
 async fn overlapping_connections_share_one_assembler_and_serializer() -> TestResult<()> {
     let ledger = DropLedger::default();
     let (payload_sender, received) = mpsc::unbounded_channel::<Vec<u8>>();
-    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope| {
+    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope, _| {
         let payload = envelope.payload_bytes().to_vec();
         let reply = payload_sender.clone();
         Box::pin(async move {

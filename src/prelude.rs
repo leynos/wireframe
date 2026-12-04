@@ -14,7 +14,7 @@
 #[cfg(feature = "serializer-serde")]
 pub use crate::message::serde_bridge::{IntoSerdeMessage, SerdeMessage};
 pub use crate::{
-    app::{Envelope, Handler, Middleware, WireframeApp},
+    app::{ConnectionView, Envelope, Handler, Middleware, WireframeApp},
     error::{NoProtocolError, Result, WireframeError},
     message::{DecodeWith, DeserializeContext, EncodeWith, Message},
     request::{RequestBodyStream, RequestParts},

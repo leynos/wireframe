@@ -62,7 +62,7 @@ impl TestkitExportWorld {
             .with_codec(codec.clone())
             .route(
                 1,
-                Arc::new(|_: &Envelope| -> BoxFuture<'static, ()> { Box::pin(async {}) }),
+                Arc::new(|_: &Envelope, _| -> BoxFuture<'_, ()> { Box::pin(async {}) }),
             )?;
         self.codec = Some(codec);
         self.app = Some(app);

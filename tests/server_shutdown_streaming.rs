@@ -94,7 +94,7 @@ impl WireframeProtocol for TerminatingProtocol {
 /// producer parked on this gate proves it, because every frame after the first
 /// is withheld until the test releases it.
 fn gated_handler(gate: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let held = Arc::clone(&gate);
         Box::pin(async move {
             let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {

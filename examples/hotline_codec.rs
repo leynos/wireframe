@@ -19,7 +19,7 @@ fn main() -> io::Result<()> {
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .map_err(|error| io::Error::other(error.to_string()))?
         .with_codec(HotlineFrameCodec::new(1024))
-        .route(1, std::sync::Arc::new(|_: &Envelope| Box::pin(async {})))
+        .route(1, std::sync::Arc::new(|_: &Envelope, _| Box::pin(async {})))
         .map_err(|error| io::Error::other(error.to_string()))?;
 
     let _ = app;

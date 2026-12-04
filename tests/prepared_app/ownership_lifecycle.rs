@@ -21,7 +21,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 use wireframe::{
-    app::{Envelope, Handler, WireframeApp},
+    app::{ConnectionView, Envelope, Handler, WireframeApp},
     serializer::BincodeSerializer,
 };
 use wireframe_testing::TestResult;
@@ -38,7 +38,7 @@ struct ConnectionState {
 }
 
 /// Handler that ignores every request; this test only needs live routes.
-fn no_op_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope| Box::pin(async {})) }
+fn no_op_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope, _| Box::pin(async {})) }
 
 /// Box a preparation or lifecycle error for the test result.
 fn boxed_error(error: impl Error + Send + Sync + 'static) -> Box<dyn Error + Send + Sync> {
@@ -74,8 +74,9 @@ async fn wait_for_events(log: &Arc<Mutex<Vec<u64>>>, expected: usize) -> TestRes
 fn connection_setup(
     next_id: Arc<AtomicU64>,
     setups: Arc<Mutex<Vec<u64>>>,
-) -> impl Fn() -> std::future::Ready<ConnectionState> + Send + Sync + 'static {
-    move || {
+) -> impl Fn(ConnectionView<'static>) -> std::future::Ready<ConnectionState> + Send + Sync + 'static
+{
+    move |_| {
         let id = next_id.fetch_add(1, Ordering::SeqCst);
         setups
             .lock()

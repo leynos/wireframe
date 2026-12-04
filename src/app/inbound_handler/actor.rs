@@ -13,8 +13,11 @@
 //! transport sink owned by the caller, which keeps a single ordering for
 //! serialization, hooks, and write metrics.
 //!
-//! Connection setup does run at this boundary, because the connection's push
-//! handle and registry entry come into existence here.
+//! Publication is a separate, earlier step. [`publish_connection`] builds the
+//! push queues and claims the connection's identifier before the
+//! application's setup callback runs, so that callback can name its own
+//! connection; [`build_connection_actor`] then runs protocol setup and builds
+//! the actor around the [`PublishedConnection`] it is handed.
 //!
 //! [`FramePipeline`]: crate::app::codec_driver::FramePipeline
 
@@ -29,7 +32,7 @@ use crate::{
     codec::FrameCodec,
     connection::{ConnectionActor, ConnectionChannels, PEER_CLOSED_RESPONSE_GRACE},
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
-    push::{FrameLike, PushHandle, PushQueuesBuilder},
+    push::{FrameLike, PushHandle, PushQueues, PushQueuesBuilder},
     session::{ConnectionId, SessionRegistry},
 };
 
@@ -118,6 +121,70 @@ impl Drop for CancellationGuard {
     fn drop(&mut self) { self.0.cancel(); }
 }
 
+/// A connection's push queues and registry entry, claimed before setup.
+///
+/// The value owns everything that makes the connection addressable: the
+/// queues, the strong handle that keeps them open, and the guard that removes
+/// the registry entry. Dropping it at any point — before setup, during
+/// processing, or while unwinding — therefore deregisters the connection.
+pub(crate) struct PublishedConnection<F: FrameLike> {
+    /// Queues the actor drains for this connection.
+    queues: PushQueues<F>,
+    /// Strong handle published under [`Self::connection_id`].
+    handle: PushHandle<F>,
+    /// Removes the registry entry when the connection ends.
+    registry: RegistryGuard<F>,
+    /// Identifier the handle is published under.
+    connection_id: ConnectionId,
+    /// Publishes the connection's ending to callers awaiting its close.
+    ///
+    /// Declared last so it drops after the registry entry is removed, whether
+    /// the connection ends during setup or after its actor was built.
+    closed: ClosedGuard,
+}
+
+impl<F: FrameLike> PublishedConnection<F> {
+    /// Return the identifier this connection published under.
+    pub(crate) const fn connection_id(&self) -> ConnectionId { self.connection_id }
+}
+
+/// Build one connection's push queues and publish its handle.
+///
+/// The push queues are built from the application's template, so every
+/// connection gets independent capacity, rate-limiter state, and dead-letter
+/// routing. Allocating and publishing as one step means the identifier is
+/// this connection's own: a manual insert racing it is skipped rather than
+/// leaving the connection addressing a handle it does not own.
+///
+/// This runs before the application's setup callback, so the callback can
+/// address its own connection through [`SessionRegistry::get`], and before the
+/// actor starts, so a push queued during setup is never dropped.
+///
+/// # Errors
+///
+/// Returns an [`io::Error`] when the push-queue template cannot be built.
+pub(crate) fn publish_connection<F: FrameLike>(
+    push_queues: &PushQueuesBuilder<F>,
+    registry: &Arc<SessionRegistry<F>>,
+) -> io::Result<PublishedConnection<F>> {
+    let (queues, handle) = push_queues.clone().build().map_err(|error| {
+        io::Error::other(format!("failed to build connection push queues: {error}"))
+    })?;
+    // Attached before the handle is published, so no caller can reach a handle
+    // whose close request would be refused as unattached.
+    let closed = ClosedGuard::attach(handle.close_control());
+    let connection_id = registry.allocate_and_publish(&handle);
+    debug!("session registry entry published: connection_id={connection_id:?}");
+    let registry_guard = RegistryGuard::new(Arc::clone(registry), connection_id, handle.clone());
+    Ok(PublishedConnection {
+        queues,
+        handle,
+        registry: registry_guard,
+        connection_id,
+        closed,
+    })
+}
+
 /// Inputs for building a server connection's output actor.
 pub(super) struct ConnectionActorInit<'a, F>
 where
@@ -131,21 +198,17 @@ where
     pub(super) protocol_hooks: &'a mut ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Token cancelled when the connection loop exits.
     pub(super) shutdown: CancellationToken,
-    /// Registry the connection publishes its push handle to.
-    pub(super) registry: &'a Arc<SessionRegistry<F::Frame>>,
-    /// Template cloned to build this connection's push queues.
-    pub(super) push_queues: &'a PushQueuesBuilder<F::Frame>,
+    /// Queues and registry entry claimed before application setup ran.
+    pub(super) published: PublishedConnection<F::Frame>,
     /// Connection-local state handed to protocol callbacks.
     pub(super) context: ConnectionContext,
 }
 
-/// Build the queues, registry entry, and actor for one connection.
+/// Run protocol setup and build the actor for one published connection.
 ///
-/// The push queues are built from the application's template, so every
-/// connection gets independent capacity, rate-limiter state, and dead-letter
-/// routing. The identifier is allocated and published as one step before the
-/// protocol setup callback runs, so setup can address its own connection — or
-/// any other live one — through [`SessionRegistry::get`].
+/// The identifier was allocated and published by [`publish_connection`] before
+/// this call, so the protocol setup callback can address its own connection —
+/// or any other live one — through [`SessionRegistry::get`].
 ///
 /// Returns the actor bundle, the guard that cancels the connection token when
 /// processing ends, and the connection context the setup callback observed.
@@ -157,36 +220,27 @@ where
 /// pipeline's context is the connection's one hook context.
 pub(super) fn build_connection_actor<F>(
     init: ConnectionActorInit<'_, F>,
-) -> io::Result<(
+) -> (
     ConnectionResponseActor<F>,
     CancellationGuard,
     ConnectionContext,
-)>
+)
 where
     F: FrameCodec,
 {
     let ConnectionActorInit {
         protocol_hooks,
         shutdown,
-        registry,
-        push_queues,
+        published,
         context,
     } = init;
-
-    let (queues, handle) = push_queues.clone().build().map_err(|error| {
-        io::Error::other(format!("failed to build connection push queues: {error}"))
-    })?;
-    // Allocating and publishing as one step means the identifier is this
-    // connection's own: a manual insert racing it is skipped rather than
-    // leaving the connection addressing a handle it does not own. Published
-    // before setup so the callback can address this connection, and before the
-    // actor starts so a push queued during setup is never dropped.
-    // Attached before the handle is published, so no caller can reach a handle
-    // whose close request would be refused as unattached.
-    let closed_guard = ClosedGuard::attach(handle.close_control());
-    let connection_id = registry.allocate_and_publish(&handle);
-    debug!("session registry entry published: connection_id={connection_id:?}");
-    let registry_guard = RegistryGuard::new(Arc::clone(registry), connection_id, handle.clone());
+    let PublishedConnection {
+        queues,
+        handle,
+        registry: registry_guard,
+        connection_id,
+        closed: closed_guard,
+    } = published;
 
     let mut connection_context = context.with_published_id(connection_id);
     // Setup runs through the hooks value itself, so the connection still owns
@@ -222,11 +276,11 @@ where
         _registry: registry_guard,
         _closed: closed_guard,
     };
-    Ok((
+    (
         response_actor,
         CancellationGuard::new(shutdown),
         connection_context,
-    ))
+    )
 }
 
 /// Install the per-dispatch peer signal and return the token and cause cell.

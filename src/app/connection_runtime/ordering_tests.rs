@@ -45,7 +45,7 @@ async fn teardown_waits_only_after_the_transport_is_released() {
 
     let prepared = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build application")
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook")
         .on_connection_teardown(move |()| {
             let gate = Arc::clone(&teardown_wait);
@@ -107,7 +107,7 @@ async fn setup_completes_before_the_connection_codec_is_cloned() {
             LengthDelimitedFrameCodec::default(),
             Arc::clone(&clones),
         ))
-        .on_connection_setup(move || {
+        .on_connection_setup(move |_| {
             let setup_counter = Arc::clone(&setup_clones);
             async move { setup_counter.load(Ordering::SeqCst) }
         })
@@ -183,7 +183,7 @@ impl PendingSetup {
                 LengthDelimitedFrameCodec::default(),
                 Arc::clone(&self.clones),
             ))
-            .on_connection_setup(move || {
+            .on_connection_setup(move |_| {
                 let started_gate = Arc::clone(&setup_started);
                 let release_gate = Arc::clone(&setup_release);
                 async move {
@@ -281,7 +281,7 @@ where
     WireframeApp::<BincodeSerializer, ConnectionState, Envelope>::new()
         .expect("build application")
         .with_codec(codec)
-        .on_connection_setup(move || async move { ConnectionState { id } })
+        .on_connection_setup(move |_| async move { ConnectionState { id } })
         .expect("register setup hook")
         .on_connection_teardown(move |state: ConnectionState| {
             let receipt_log = Arc::clone(&observed);

@@ -33,7 +33,7 @@ where
 {
     type Error = std::convert::Infallible;
 
-    async fn call(&self, mut req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         req.frame_mut().push(self.tag);
         let mut response = self.inner.call(req).await?;
         response.frame_mut().push(self.tag);
@@ -60,7 +60,7 @@ impl Transform<HandlerService<Envelope>> for TagMiddleware {
 #[tokio::test]
 #[expect(deprecated, reason = "test covers the legacy builder connection API")]
 async fn middleware_applied_in_reverse_order() -> TestResult<()> {
-    let handler: Handler<Envelope> = std::sync::Arc::new(|_env: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = std::sync::Arc::new(|_env: &Envelope, _| Box::pin(async {}));
     let app = TestApp::new()?
         .route(1, handler)?
         .wrap(TagMiddleware(b'A'))?
