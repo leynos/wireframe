@@ -85,14 +85,38 @@ struct CompletionStream {
     response_dropped: Arc<AtomicBool>,
 }
 
-/// Sets the shared drop flag when the response stream is released.
-struct DropFlag {
-    /// Flag shared with the test.
+/// One poll result from the response stream.
+type StreamPoll = Poll<Option<Result<u8, WireframeError<Kaboom>>>>;
+
+/// Mutable state owned by the response stream for its whole lifetime.
+struct StreamState {
+    /// How the stream completes on its first poll.
+    completion: Completion,
+    /// Whether the first poll has happened.
+    is_first_poll: bool,
+    /// Polls observed after the first completion.
+    post_completion_polls: Arc<AtomicUsize>,
+    /// Flag shared with the test, set when the stream is dropped.
     response_dropped: Arc<AtomicBool>,
 }
 
-impl Drop for DropFlag {
+impl Drop for StreamState {
     fn drop(&mut self) { self.response_dropped.store(true, Ordering::SeqCst); }
+}
+
+impl StreamState {
+    /// Poll the stream, completing on the first call.
+    fn poll(&mut self) -> StreamPoll {
+        if std::mem::take(&mut self.is_first_poll) {
+            let first_poll = match self.completion {
+                Completion::Exhausted => None,
+                Completion::ProtocolError => Some(Err(WireframeError::Protocol(Kaboom::Kaboom))),
+            };
+            return Poll::Ready(first_poll);
+        }
+        self.post_completion_polls.fetch_add(1, Ordering::SeqCst);
+        Poll::Ready(Some(Ok(POST_COMPLETION_SENTINEL)))
+    }
 }
 
 /// Build a response stream that completes on its first poll.
@@ -100,31 +124,19 @@ impl Drop for DropFlag {
 /// Every later poll counts as a post-completion poll and yields a sentinel
 /// frame, so a suite that fails to stop polling the completed response is
 /// detected by both the counter and the sentinel's presence in the output.
-/// Dropping the stream records that the actor cleared it; the check runs
-/// before any push so mutant detection does not depend on select ordering.
+/// The stream owns the drop flag, so `clear_response` replacing the output
+/// records the clearing before completion is signalled; the check runs before
+/// any push, so mutant detection does not depend on select ordering.
 fn completing_stream(completion: Completion) -> CompletionStream {
     let post_completion_polls = Arc::new(AtomicUsize::new(0));
-    let polls = Arc::clone(&post_completion_polls);
     let response_dropped = Arc::new(AtomicBool::new(false));
-    let drop_flag = DropFlag {
+    let mut state = StreamState {
+        completion,
+        is_first_poll: true,
+        post_completion_polls: Arc::clone(&post_completion_polls),
         response_dropped: Arc::clone(&response_dropped),
     };
-    let mut is_first_poll = true;
-    let stream = stream::poll_fn(move |_cx| {
-        debug_assert!(
-            !drop_flag.response_dropped.load(Ordering::SeqCst),
-            "a dropped response stream must not be polled"
-        );
-        if std::mem::take(&mut is_first_poll) {
-            let first_poll = match completion {
-                Completion::Exhausted => None,
-                Completion::ProtocolError => Some(Err(WireframeError::Protocol(Kaboom::Kaboom))),
-            };
-            return Poll::Ready(first_poll);
-        }
-        polls.fetch_add(1, Ordering::SeqCst);
-        Poll::Ready(Some(Ok(POST_COMPLETION_SENTINEL)))
-    });
+    let stream = stream::poll_fn(move |_cx| state.poll());
     CompletionStream {
         stream: Box::pin(stream),
         post_completion_polls,
