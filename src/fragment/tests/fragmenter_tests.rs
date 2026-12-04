@@ -3,9 +3,11 @@
 use std::num::NonZeroUsize;
 
 use bincode::{BorrowDecode, Encode};
+use rstest::rstest;
 
 use crate::fragment::{
     FragmentBatch,
+    FragmentFrame,
     FragmentIndex,
     FragmentationError,
     Fragmenter,
@@ -45,6 +47,14 @@ fn check_fragment(
         return Err(format!("fragment {index} last-fragment flag should be {is_last}").into());
     }
     Ok(())
+}
+
+/// Concatenate the payload slices of a fragment sequence.
+fn concatenate_payloads(fragments: &[FragmentFrame]) -> Vec<u8> {
+    fragments
+        .iter()
+        .flat_map(|fragment| fragment.payload().iter().copied())
+        .collect()
 }
 
 #[test]
@@ -242,6 +252,93 @@ fn fragmenter_returns_error_for_out_of_bounds_slice() {
         }
         other => panic!("expected SliceBounds, got {other:?}"),
     }
+}
+
+/// A cursor at or just before the payload end stays within bounds.
+///
+/// The exact-end case proves the bound check accepts equality and yields no
+/// frames, while the one-byte-before case proves the loop still emits the final
+/// fragment.
+#[rstest]
+#[case(4, Vec::<Vec<u8>>::new())]
+#[case(3, vec![vec![4_u8]])]
+fn build_fragments_from_accepts_cursor_at_payload_boundary(
+    #[case] offset: usize,
+    #[case] expected_payloads: Vec<Vec<u8>>,
+) {
+    let fragmenter = Fragmenter::new(NonZeroUsize::new(4).expect("non-zero fragment size"));
+    let payload = [1_u8, 2, 3, 4];
+
+    let fragments = fragmenter
+        .build_fragments_from_for_tests(
+            MessageId::new(1),
+            &payload,
+            FragmentCursor::new(offset, FragmentIndex::zero()),
+        )
+        .expect("a cursor at or before the payload end must be accepted");
+
+    let payloads: Vec<Vec<u8>> = fragments
+        .iter()
+        .map(|fragment| fragment.payload().to_vec())
+        .collect();
+    assert_eq!(
+        payloads, expected_payloads,
+        "fragment payloads should match the expected sequence"
+    );
+
+    for (position, fragment) in fragments.iter().enumerate() {
+        assert_eq!(
+            fragment.header().is_last_fragment(),
+            position + 1 == fragments.len(),
+            "only the final fragment should carry the last-fragment flag"
+        );
+    }
+}
+
+/// `FragmentBatch::into_fragments` returns the same frames the batch iterates.
+#[rstest]
+#[case(4)]
+#[case(9)]
+fn fragment_batch_into_fragments_preserves_frame_sequence(#[case] payload_len: usize) {
+    const MAX_FRAGMENT_SIZE: usize = 4;
+    let fragmenter = Fragmenter::new(NonZeroUsize::new(MAX_FRAGMENT_SIZE).expect("non-zero"));
+    let payload: Vec<u8> = (0..payload_len)
+        .map(|offset| u8::try_from(offset).expect("payload offset fits in u8"))
+        .collect();
+    let message_id = MessageId::new(600);
+
+    let batch = fragmenter
+        .fragment_with_id(message_id, payload.clone())
+        .expect("split payload into fragments");
+    let iterated: Vec<FragmentFrame> = batch.clone().into_iter().collect();
+    let fragments = batch.into_fragments();
+
+    assert_eq!(
+        fragments.len(),
+        payload_len.div_ceil(MAX_FRAGMENT_SIZE),
+        "into_fragments must return one frame per payload chunk"
+    );
+    assert_eq!(
+        fragments, iterated,
+        "into_fragments must match the batch's IntoIterator output"
+    );
+    for (position, fragment) in fragments.iter().enumerate() {
+        assert_eq!(
+            fragment.header().fragment_index(),
+            FragmentIndex::new(u32::try_from(position).expect("fragment position fits in u32")),
+            "fragment indices must ascend from zero"
+        );
+        assert_eq!(
+            fragment.header().is_last_fragment(),
+            position + 1 == fragments.len(),
+            "only the final fragment should carry the last-fragment flag"
+        );
+    }
+    assert_eq!(
+        concatenate_payloads(&fragments),
+        payload,
+        "concatenating fragment payloads must reconstruct the message"
+    );
 }
 
 /// Concurrent callers each receive a distinct identifier and none observes the
