@@ -972,16 +972,18 @@ codec or reserve the maximum frame buffer, and no codec is initialized before
 setup establishes its state.
 
 The processing context does carry the connection's identity. `InboundConfig`
-records the application-wide settings preparation resolved, and
-`ConnectionProcessingContext` adds the per-attempt values, including the
-optional peer address and the shutdown token. `StreamProcessingContext` is the
-subset the frame loop needs, so the loop can name the peer in diagnostics and
-in the recovery hook's `CodecErrorContext`, and the actor can register its push
-handle under a connection identifier. Only the entry point decides whether a
-peer address exists: `handle_connection_with_shutdown` receives the one the
-accept loop resolved, while the public `handle_connection_result` and
-`handle_connection` have none to report and pass `None`. Envelope correlation
-identifiers remain per-frame state on the decoded envelope.
+records the application-wide settings preparation resolved, including the
+optional fallback handler, and `ConnectionProcessingContext` adds the
+per-attempt values, including the optional peer address and the shutdown token.
+`StreamProcessingContext` is the subset the frame loop needs and passes the
+fallback through `DispatchContext`, so the loop can name the peer in
+diagnostics and in the recovery hook's `CodecErrorContext`, and the actor can
+register its push handle under a connection identifier. Only the entry point
+decides whether a peer address exists: `handle_connection_with_shutdown`
+receives the one the accept loop resolved, while the public
+`handle_connection_result` and `handle_connection` have none to report and pass
+`None`. Envelope correlation identifiers remain per-frame state on the decoded
+envelope.
 
 The loop's own boundaries are worth knowing when reading or extending it:
 
@@ -1078,6 +1080,7 @@ the inventory that rule implies; a new field belongs in it before it is added.
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Route chains                                       | `HashMap<u32, HandlerService<E>>`, one entry per route id                                       | Built once by preparation from the consumed builder. Duplicate route ids share one handler allocation.                                                                                                                            |
 | Handler                                            | `Arc<dyn Fn>` inside `HandlerService` (the public alias)                                        | The alias is public and a caller may retain a clone, so the `Arc` is part of the API. Preparation *moves* the existing `Arc` out of the consumed builder (`HandlerService::from_owned_route`) instead of cloning it.              |
+| Fallback handler                                   | `Option<ResponseHandler<E>>`, borrowed as `Option<&ResponseHandler<E>>`                         | Registered once for the application and never cloned per connection. Preparation moves it out of the consumed builder; a buffered dispatch builds a per-message service from it with the incoming identifier.                     |
 | Serializer                                         | `Box<S>`, borrowed as `&S`                                                                      | Owned outright by the root; connections borrow it for their own lifetime. Requires `Send + Sync + 'static`, not `Clone` or `Default`.                                                                                             |
 | Codec                                              | `F` by value, cloned per connection                                                             | A connection's framed transport needs its own codec state, so this is a genuine `Clone` template rather than a shared handle.                                                                                                     |
 | Setup and teardown callbacks                       | `Option<Box<ConnectionSetup<C>>>` / `Option<Box<ConnectionTeardown<C>>>`, borrowed as `&dyn Fn` | Registered once, invoked per connection by reference. Never cloned per connection.                                                                                                                                                |
@@ -1658,7 +1661,8 @@ component that owns it:
   recorded; the loop continues without dispatching anything.
 - `Buffered` — a complete message for a buffered route, produced by
   `assembly_dispatch::buffered_outcome` or, with no assembler or assembly
-  state, by `fallback_outcome`; it runs through the middleware chain.
+  state, by `fallback_outcome`; a registered route's message runs through the
+  middleware chain, while the application fallback path bypasses it.
 - `StreamStarted` — produced by `stream_assembly::accept_streaming_first`, or
   by `fallback_outcome`; it opens the slot's handler and admits the first chunk.
 - `StreamChunk` — produced by `stream_assembly::accept_streaming_continuation`;
@@ -1671,6 +1675,20 @@ component that owns it:
   abandoned the message; the loop continues without dispatch.
 - `StreamFailed` — produced when a streaming continuation fails terminally and
   its assembly is removed; the handler's body is failed.
+
+A `Buffered` outcome is dispatched through `select_buffered_route` in
+`src/app/inbound_handler/buffered_route.rs`, which both the live
+(`stream_frame::dispatch_buffered`) and parked
+(`stream_parked::forward_buffered`) paths use. It prefers the registered
+`HandlerService` for the identifier; on a miss it builds a per-dispatch,
+unwrapped service from `WireframeApp::fallback` with the incoming identifier,
+or returns `None`, which keeps the existing `warn!` and `Dispatch::Continue`.
+The fallback bypasses `wrap` middleware and never receives a streaming body:
+only a `streaming_route` identifier opens one, so an unregistered identifier is
+classified as buffered. The `StreamFallback` outcome and the `fallback_outcome`
+helper are assembly-dispatch mechanisms unrelated to `WireframeApp::fallback`:
+`fallback_outcome` returns `Buffered` when the identifier has no streaming
+route, and a streaming outcome only when it does.
 
 ### Streaming dispatch slot architecture
 
@@ -3758,7 +3776,7 @@ failure into a pass.
 
 #### Serializer and response-handler bounds
 
-Five fixtures pin the type-level contracts around response streaming and
+Seven fixtures pin the type-level contracts around response streaming and
 prepared applications:
 
 | Fixture                                                | Contract it pins                                                   |
@@ -3766,20 +3784,24 @@ prepared applications:
 | `tests/ui/codec_without_default_serializer.rs`         | `with_codec` needs no `S: Default` once a serializer is installed  |
 | `tests/ui/prepared_app_rejects_borrowed_serializer.rs` | `handle_connection_result` requires `S: 'static`                   |
 | `tests/ui/response_handler_borrows_request.rs`         | a response-handler future may borrow its request across an `await` |
+| `tests/ui/fallback_borrows_request.rs`                 | a fallback future may borrow its request across an `await`         |
 | `tests/ui/prepared_app_rejects_route.rs`               | `PreparedApp` has no `route` method                                |
 | `tests/ui/prepared_app_rejects_route_response.rs`      | `PreparedApp` has no `route_response` method                       |
+| `tests/ui/prepared_app_rejects_fallback.rs`            | `PreparedApp` has no `fallback` method                             |
 
 The first fixture prepares nothing; it only builds an application, so a
 regression that reintroduces the redundant `Default` bound fails to type check.
 The second prepares successfully and fails at the connection boundary, which
 pins that the `'static` requirement belongs to the connection and not to
-preparation. The third passes, because the response handler's higher-ranked
-lifetime lets a handler read request data after an asynchronous step instead of
-copying it up front. The fourth and fifth fixtures prepare successfully and
-then call `route` and `route_response` on the result, which fails to type check
-because `PreparedApp` deliberately has no route-registration surface.
-Preparation fixes the route table, so a call that adds a route belongs on
-`WireframeApp` before `prepare()` rather than on the prepared application.
+preparation. The third and fourth pass, because the response-handler and
+fallback higher-ranked lifetimes let a handler read request data after an
+asynchronous step instead of copying it up front. The last three fixtures
+prepare successfully and then call `route`, `route_response`, or `fallback` on
+the result, which fails to type check because `PreparedApp` deliberately
+exposes no route-registration surface and no method to install or replace a
+fallback after preparation. Preparation fixes the route table and the fallback,
+so a call that changes either belongs on `WireframeApp` before `prepare()`
+rather than on the prepared application.
 
 ### Feature files and step definitions
 

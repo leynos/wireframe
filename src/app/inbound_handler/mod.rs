@@ -24,6 +24,8 @@
 //! - `push_write` bounds each push write by the stop token and, when the peer can no longer be
 //!   observed, by the idle grace.
 //! - `dispatch` decodes one frame's payload into an envelope.
+//! - `buffered_route` selects the registered service or the application fallback for one buffered
+//!   message.
 //! - `framing` and `peer_watch` prepare the transport halves and observe the peer while a response
 //!   is written.
 //! - `tests` covers envelope decoding, decode-failure diagnostics, and the unprepared compatibility
@@ -52,6 +54,7 @@
 //! ends.
 
 mod actor;
+mod buffered_route;
 mod compat;
 mod recovery;
 // The connection-local runtime drives the same frame loop from outside this
@@ -125,7 +128,7 @@ use super::{
     envelope::{Envelope, Packet},
     lifecycle::{ConnectionSetup, ConnectionTeardown},
     memory_budgets::MemoryBudgets,
-    middleware_types::{Middleware, StreamingHandler},
+    middleware_types::{Middleware, ResponseHandler, StreamingHandler},
 };
 use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
@@ -154,6 +157,8 @@ where
     pub(crate) routes: &'a HashMap<u32, HandlerService<E>>,
     /// Streaming handlers keyed by message identifier.
     pub(crate) streaming_routes: &'a HashMap<u32, StreamingHandler>,
+    /// Optional handler consulted when a buffered message matches no route.
+    pub(crate) fallback: Option<&'a ResponseHandler<E>>,
     /// Serializer shared by all frames on the connection.
     pub(crate) serializer: &'a S,
     /// Codec configuration shared by all frames on the connection.
@@ -215,6 +220,7 @@ where
     let ConnectionProcessingContext {
         routes,
         streaming_routes,
+        fallback,
         serializer,
         codec,
         on_connect,
@@ -238,6 +244,7 @@ where
         InboundConfig {
             routes,
             streaming_routes,
+            fallback,
             serializer,
             codec,
             message_assembler,

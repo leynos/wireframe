@@ -35,6 +35,16 @@ All notable changes to this project will be documented in this file.
   [migration guide](docs/v0-4-0-migration-guide.md#message-assembly-caps-and-charges-partials).
   ([#830](https://github.com/leynos/wireframe/issues/830))
 
+- Answer messages whose identifier has no registered route with an optional
+  `WireframeApp::fallback` response handler. The handler keeps the original
+  identifier, correlation identifier, and payload, may return any `Response`
+  variant including `Response::Empty`, and does not run `wrap` middleware.
+  Without a fallback, unmatched identifiers are logged and dropped as before.
+  Streaming request bodies keep their existing refusal. See
+  [ADR 022](docs/adrs/adr-0022-unknown-route-fallback-handler.md) and the
+  [users' guide](docs/users-guide.md#fallback-handlers).
+  ([#1016](https://github.com/leynos/wireframe/issues/1016))
+
 - Deliver streaming request bodies to route handlers. A route registered with
   `WireframeApp::streaming_route` receives `RequestParts` and a
   `RequestBodyStream` while the message's frames are still arriving, under the

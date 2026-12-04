@@ -85,11 +85,15 @@ reference when navigating the project's design and architecture material.
 - [ADR 021: bound concurrent message assemblies][adr-021]
   Accepted cap, per-entry charge, running totals, and deadline-indexed expiry
   for message assembly.
+- [ADR 022: answer unknown routes with a fallback handler][adr-022] Accepted
+  optional application-wide fallback for buffered messages whose identifier has
+  no registered route.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
 [adr-020]: adrs/adr-0020-import-netsukes-release-verification-modules.md
 [adr-021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
+[adr-022]: adrs/adr-0022-unknown-route-fallback-handler.md
 
 ## Execution plans
 
