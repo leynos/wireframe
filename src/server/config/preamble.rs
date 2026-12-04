@@ -1,4 +1,9 @@
 //! Preamble configuration for [`WireframeServer`].
+//!
+//! This module registers legacy bincode callbacks or an opt-in typed decoder
+//! paired with its rejection handler. The connection spawner uses the typed
+//! pair in preference to legacy failure handling; selecting `with_preamble`
+//! clears the configured pair and legacy callbacks.
 
 use core::marker::PhantomData;
 use std::{io, sync::Arc, time::Duration};

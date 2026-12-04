@@ -1,4 +1,9 @@
 //! Typed preamble failures with distinct consumer and framework outcomes.
+//!
+//! The bounded reader in [`super`] produces these values for the server's
+//! typed rejection callback. Consumer reasons remain available as typed data,
+//! while framework read, timeout, size, and decode failures retain separate
+//! variants and any original bincode error.
 
 use std::{convert::Infallible, io};
 
