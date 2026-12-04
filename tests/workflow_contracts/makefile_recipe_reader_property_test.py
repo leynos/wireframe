@@ -39,6 +39,51 @@ class _DirectiveDocument:
     depths: list[int]
 
 
+_OPENERS = ("ifeq ($(X),1)", "ifdef X", "ifndef Y")
+_PLAIN_LINES = ("# comment", "", "\t$(CARGO) check", "VAR := 1")
+
+
+def _draw_indent(draw: st.DrawFn) -> str:
+    """Draw zero to two leading spaces, which GNU Make accepts before a directive."""
+    return " " * draw(st.integers(0, 2))
+
+
+def _open_line(draw: st.DrawFn) -> str:
+    """Draw an opening conditional directive with optional leading spaces."""
+    return f"{_draw_indent(draw)}{draw(st.sampled_from(_OPENERS))}"
+
+
+def _close_line(draw: st.DrawFn) -> str:
+    """Draw a closing ``endif`` with optional leading spaces."""
+    return f"{_draw_indent(draw)}endif"
+
+
+def _plain_line(draw: st.DrawFn) -> str:
+    """Draw a comment, blank, recipe or plain assignment line."""
+    return draw(st.sampled_from(_PLAIN_LINES))
+
+
+def _close_event(draw: st.DrawFn, lines: list[str], depth: int) -> tuple[int, bool]:
+    """Apply a close event, dropping it when no block is open."""
+    if depth == 0:
+        return depth, False
+    lines.append(_close_line(draw))
+    return depth - 1, True
+
+
+def _apply_event(
+    draw: st.DrawFn, event: str, lines: list[str], depth: int
+) -> tuple[int, bool]:
+    """Apply one drawn event, reporting the new depth and whether a line landed."""
+    if event == "open":
+        lines.append(_open_line(draw))
+        return depth + 1, True
+    if event == "close":
+        return _close_event(draw, lines, depth)
+    lines.append(_plain_line(draw))
+    return depth, True
+
+
 @st.composite
 def _directive_documents(draw: st.DrawFn) -> _DirectiveDocument:
     """Draw balanced conditional blocks mixed with plain and recipe lines.
@@ -52,28 +97,9 @@ def _directive_documents(draw: st.DrawFn) -> _DirectiveDocument:
     depths: list[int] = [0]
     depth = 0
     for event in events:
-        if event == "open":
-            indent = " " * draw(st.integers(0, 2))
-            directive = draw(
-                st.sampled_from(["ifeq ($(X),1)", "ifdef X", "ifndef Y"])
-            )
-            lines.append(f"{indent}{directive}")
-            depth += 1
-        elif event == "close":
-            if depth == 0:
-                continue
-            indent = " " * draw(st.integers(0, 2))
-            lines.append(f"{indent}endif")
-            depth -= 1
-        else:
-            lines.append(
-                draw(
-                    st.sampled_from(
-                        ["# comment", "", "\t$(CARGO) check", "VAR := 1"]
-                    )
-                )
-            )
-        depths.append(depth)
+        depth, appended = _apply_event(draw, event, lines, depth)
+        if appended:
+            depths.append(depth)
     while depth > 0:
         lines.append("endif")
         depth -= 1
