@@ -3,26 +3,23 @@
 //! A connection delivers one streaming request body at a time. A buffered
 //! message that completes while another body owns the dispatch slot is parked
 //! and later dispatched through the same selector as a live message. These
-//! tests prove an unknown identifier reaches the fallback in arrival order, and
-//! that the no-fallback warning and drop survive the parked path.
+//! tests prove an unknown identifier reaches the fallback in arrival order; the
+//! no-fallback warning and drop are covered by [`super::fallback_silence`].
 
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures::StreamExt;
-use rstest::rstest;
 use tokio::sync::Notify;
 use wireframe::{
     app::{Envelope, Packet, ResponseHandler, StreamingHandler, WireframeApp},
     correlation::CorrelatableFrame,
     request::{RequestBodyStream, RequestParts},
     response::Response,
+    serializer::{BincodeSerializer, Serializer},
     test_helpers,
 };
-use wireframe_testing::{LoggerHandle, TestResult, logger};
+use wireframe_testing::TestResult;
 
 use super::support::{
     BUFFER_CAPACITY,
@@ -34,31 +31,27 @@ use super::support::{
     close_client,
     connect,
     finish_server,
-    read_reply,
-    reply_within,
     send_envelope,
     send_envelope_with,
     serve_with,
 };
 
 /// Identifier of the first unknown buffered message.
-const FIRST_UNKNOWN: u32 = 8_001;
+pub(super) const FIRST_UNKNOWN: u32 = 8_001;
 /// Identifier of the second unknown buffered message.
 const SECOND_UNKNOWN: u32 = 8_002;
 /// Identifier of the buffered control route.
-const CONTROL_ROUTE: u32 = 92;
+pub(super) const CONTROL_ROUTE: u32 = 92;
 /// Assembly key of the first parked buffered message.
-const FIRST_KEY: u64 = 31;
+pub(super) const FIRST_KEY: u64 = 31;
 /// Assembly key of the second parked buffered message.
 const SECOND_KEY: u64 = 32;
 /// Assembly key of the parked control-route message.
-const CONTROL_KEY: u64 = 33;
-/// Window in which no unexpected frame may arrive.
-const SETTLE_WAIT: Duration = Duration::from_millis(200);
+pub(super) const CONTROL_KEY: u64 = 33;
 
 /// A request observed by the fallback handler.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Seen {
+pub(super) struct Seen {
     /// Original message identifier.
     id: u32,
     /// Original correlation identifier.
@@ -114,7 +107,7 @@ fn recording_fallback(seen: Arc<Mutex<Vec<Seen>>>) -> ResponseHandler<Envelope> 
 
 /// Serve a holding streaming route, a buffered control route, and an optional
 /// fallback.
-async fn serve_routes(
+pub(super) async fn serve_routes(
     started: Arc<Notify>,
     release: Arc<Notify>,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -136,68 +129,49 @@ async fn serve_routes(
 }
 
 /// Open a live streaming body and wait until its handler owns the slot.
-async fn open_body(client: &mut Client, started: &Notify) -> TestResult {
+pub(super) async fn open_body(client: &mut Client, started: &Notify) -> TestResult {
     let first = test_helpers::first_frame_payload(LIVE_KEY.into(), b"start", false, None)?;
     send_envelope(client, STREAM_ROUTE, &first).await?;
     bounded("the live handler starting", started.notified()).await
 }
 
 /// Release the live handler and complete its body.
-async fn finish_body(client: &mut Client, release: &Notify) -> TestResult {
+pub(super) async fn finish_body(client: &mut Client, release: &Notify) -> TestResult {
     release.notify_one();
     let last = test_helpers::continuation_frame_payload(LIVE_KEY.into(), 1.into(), b"end", true)?;
     send_envelope(client, STREAM_ROUTE, &last).await
 }
 
 /// One complete buffered message to send while a live body owns the slot.
-struct ParkedRequest<'a> {
+pub(super) struct ParkedRequest<'a> {
     /// Route identifier the message addresses.
-    route: u32,
+    pub(super) route: u32,
     /// Correlation identifier carried by the message.
-    correlation_id: u64,
+    pub(super) correlation_id: u64,
     /// Assembly key of the message.
-    key: u64,
+    pub(super) key: u64,
     /// Assembled body bytes.
-    body: &'a [u8],
+    pub(super) body: &'a [u8],
 }
 
 /// Send one complete buffered assembly frame.
-async fn send_complete(client: &mut Client, request: ParkedRequest<'_>) -> TestResult {
+pub(super) async fn send_complete(client: &mut Client, request: ParkedRequest<'_>) -> TestResult {
     let payload = test_helpers::first_frame_payload(request.key.into(), request.body, true, None)?;
     send_envelope_with(client, request.route, request.correlation_id, &payload).await
+}
+
+/// Read one reply frame and return its decoded envelope.
+pub(super) async fn read_envelope(client: &mut Client) -> TestResult<Envelope> {
+    let Some(frame) = bounded("waiting for a reply frame", client.next()).await? else {
+        return Err("the reply frame is missing".into());
+    };
+    let (envelope, _): (Envelope, usize) = BincodeSerializer.deserialize(&frame?)?;
+    Ok(envelope)
 }
 
 /// Assert the fallback observed exactly `expected`.
 fn assert_seen(seen: &[Seen], expected: &[Seen], expectation: &str) {
     assert_eq!(seen, expected, "{expectation}");
-}
-
-/// Assert no frame followed the expected replies.
-fn assert_no_extra_reply(has_reply: bool) {
-    assert!(
-        !has_reply,
-        "a dropped parked identifier must not produce an extra frame"
-    );
-}
-
-/// Return whether `record` is the no-handler warning for an identifier.
-fn is_unknown_warning(record: &logtest::Record, message_id: u32, correlation_id: u64) -> bool {
-    record.level() == log::Level::Warn
-        && record.args().contains("no handler for message id")
-        && record.args().contains(&format!("message_id={message_id}"))
-        && record
-            .args()
-            .contains(&format!("correlation_id=Some({correlation_id})"))
-}
-
-/// Assert a warning naming the dropped identifier and its correlation.
-fn assert_warning(log: &mut LoggerHandle, message_id: u32, correlation_id: u64) -> TestResult {
-    while let Some(record) = log.pop() {
-        if is_unknown_warning(&record, message_id, correlation_id) {
-            return Ok(());
-        }
-    }
-    Err("the parked unknown identifier should be logged with its identity".into())
 }
 
 /// Parked unknown identifiers reach the fallback in arrival order.
@@ -216,9 +190,9 @@ async fn parked_unknown_identifiers_reach_the_fallback_in_order() -> TestResult 
     let mut client = connect(server.address).await?;
 
     park_two_unknown_messages(&mut client, &started, &release).await?;
-    let live_reply = read_reply(&mut client).await?;
-    let first_reply = read_reply(&mut client).await?;
-    let second_reply = read_reply(&mut client).await?;
+    let live_reply = read_envelope(&mut client).await?;
+    let first_reply = read_envelope(&mut client).await?;
+    let second_reply = read_envelope(&mut client).await?;
     close_client(&mut client).await?;
     finish_server(server).await?;
 
@@ -258,25 +232,66 @@ async fn park_two_unknown_messages(
 /// Assert the live reply came first and the fallback saw both parked requests.
 fn assert_parked_order(
     seen: &Arc<Mutex<Vec<Seen>>>,
-    live_reply: &[u8],
-    first_reply: &[u8],
-    second_reply: &[u8],
+    live_reply: &Envelope,
+    first_reply: &Envelope,
+    second_reply: &Envelope,
 ) -> TestResult {
+    assert_live_reply(live_reply);
+    assert_parked_replies(first_reply, second_reply);
+    assert_parked_seen(seen)
+}
+
+/// Assert the live streaming reply carries its route and correlation.
+pub(super) fn assert_live_reply(reply: &Envelope) {
+    assert_eq!(reply.id(), STREAM_ROUTE, "the live reply route identifier");
+    assert_eq!(
+        reply.correlation_id(),
+        Some(1),
+        "the live reply correlation"
+    );
     super::support::assert_payload(
-        live_reply,
+        reply.payload_bytes(),
         b"live",
         "the live body should be answered first",
     );
+}
+
+/// Assert both parked fallback replies keep their original identity.
+fn assert_parked_replies(first_reply: &Envelope, second_reply: &Envelope) {
+    assert_eq!(
+        first_reply.id(),
+        FIRST_UNKNOWN,
+        "the first parked reply identifier"
+    );
+    assert_eq!(
+        first_reply.correlation_id(),
+        Some(11),
+        "the first parked reply correlation"
+    );
     super::support::assert_payload(
-        first_reply,
+        first_reply.payload_bytes(),
         b"fallback:8001",
         "the first parked message should reach the fallback",
     );
+    assert_eq!(
+        second_reply.id(),
+        SECOND_UNKNOWN,
+        "the second parked reply identifier"
+    );
+    assert_eq!(
+        second_reply.correlation_id(),
+        Some(12),
+        "the second parked reply correlation"
+    );
     super::support::assert_payload(
-        second_reply,
+        second_reply.payload_bytes(),
         b"fallback:8002",
         "parked replies must keep arrival order",
     );
+}
+
+/// Assert the fallback recorded both parked requests in arrival order.
+fn assert_parked_seen(seen: &Arc<Mutex<Vec<Seen>>>) -> TestResult {
     let observed = seen
         .lock()
         .map(|guard| guard.to_vec())
@@ -297,65 +312,5 @@ fn assert_parked_order(
         ],
         "the fallback must see parked requests in arrival order with their identities",
     );
-    Ok(())
-}
-
-/// The parked path keeps the no-fallback warning, silence, and service.
-#[rstest]
-#[tokio::test]
-async fn the_parked_path_keeps_the_no_fallback_warning(mut logger: LoggerHandle) -> TestResult {
-    logger.clear();
-    let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let server = serve_routes(
-        Arc::clone(&started),
-        Arc::clone(&release),
-        Arc::clone(&seen),
-        false,
-    )
-    .await?;
-    let mut client = connect(server.address).await?;
-
-    open_body(&mut client, &started).await?;
-    send_complete(
-        &mut client,
-        ParkedRequest {
-            route: FIRST_UNKNOWN,
-            correlation_id: 77,
-            key: FIRST_KEY,
-            body: b"ignored",
-        },
-    )
-    .await?;
-    send_complete(
-        &mut client,
-        ParkedRequest {
-            route: CONTROL_ROUTE,
-            correlation_id: 78,
-            key: CONTROL_KEY,
-            body: b"control",
-        },
-    )
-    .await?;
-    finish_body(&mut client, &release).await?;
-    let live_reply = read_reply(&mut client).await?;
-    let control_reply = read_reply(&mut client).await?;
-    let extra = reply_within(&mut client, SETTLE_WAIT).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
-
-    super::support::assert_payload(
-        &live_reply,
-        b"live",
-        "the live body should be answered first",
-    );
-    super::support::assert_payload(
-        &control_reply,
-        b"control-reply",
-        "the control route should answer after the dropped message",
-    );
-    assert_no_extra_reply(extra);
-    assert_warning(&mut logger, FIRST_UNKNOWN, 77)?;
     Ok(())
 }

@@ -83,9 +83,9 @@ where
     ///
     /// - [`wrap`](Self::wrap) middleware does not run for it, because the fallback is not part of
     ///   any prepared route chain.
-    /// - It answers buffered messages only. A streaming request body whose identifier has no
-    ///   streaming route is still refused, because the fallback accepts a whole envelope rather
-    ///   than a body stream.
+    /// - It answers buffered messages only and never receives a streaming body. Only an identifier
+    ///   registered with [`streaming_route`](Self::streaming_route) opens a body stream; an
+    ///   unregistered identifier is treated as buffered and can reach the fallback.
     ///
     /// Registering another fallback replaces the earlier one. With no
     /// fallback registered, an unmatched identifier is logged and dropped

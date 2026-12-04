@@ -26,6 +26,7 @@ use std::{
 };
 
 use rstest::rstest;
+use tokio::net::TcpListener;
 use wireframe::{
     app::{Envelope, Handler, Packet, ResponseHandler, WireframeApp},
     correlation::CorrelatableFrame,
@@ -61,6 +62,8 @@ use self::{
 
 /// Byte the tagging middleware appends to frames it observes.
 const TAG: u8 = 0x5a;
+/// Identifier the socket fallback answers with no frames.
+const EMPTY_ID: u32 = 9_002;
 
 /// A boxed reply future tied to the request it borrowed.
 type ReplyFuture<'a> = Pin<Box<dyn Future<Output = Response<Envelope, ()>> + Send + 'a>>;
@@ -83,6 +86,21 @@ fn echo_fallback() -> ResponseHandler<Envelope> {
 /// A fallback that answers with no frames.
 fn empty_fallback() -> ResponseHandler<Envelope> {
     Arc::new(|_: &Envelope| Box::pin(async { Response::Empty }))
+}
+
+/// A fallback that replies for one identifier and stays silent for another.
+fn socket_fallback() -> ResponseHandler<Envelope> {
+    Arc::new(|request: &Envelope| {
+        let reply = Envelope::new(request.id(), request.correlation_id(), b"unknown".to_vec());
+        let silent = request.id() == EMPTY_ID;
+        Box::pin(async move {
+            if silent {
+                Response::Empty
+            } else {
+                Response::Single(reply)
+            }
+        })
+    })
 }
 
 /// A fallback that answers with two frames of its own.
@@ -244,6 +262,41 @@ async fn an_unmatched_identifier_is_silent_and_the_connection_continues(
     if matches!(app, UnmatchedApp::NoFallback) {
         assert_unknown_warning(&mut logger)?;
     }
+    Ok(())
+}
+
+/// The deprecated entrypoint answers over a real socket, including silence.
+#[expect(
+    deprecated,
+    reason = "covers the deprecated WireframeApp connection entrypoint"
+)]
+#[tokio::test]
+async fn deprecated_entrypoint_answers_unknown_identifiers_over_a_socket() -> TestResult {
+    let app: TestApp = WireframeApp::new()?
+        .route_response(CONTROL_ID, replying_route(b"known"))?
+        .fallback(socket_fallback());
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        app.handle_connection_result(stream).await
+    });
+    let mut client = connect(address).await?;
+
+    send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
+    let reply = read_envelope(&mut client).await?;
+    assert_reply(&reply, UNKNOWN_ID, CORRELATION_ID, b"unknown");
+
+    send_request(&mut client, EMPTY_ID, CORRELATION_ID, b"ping").await?;
+    let has_reply = reply_within(&mut client, SETTLE_WAIT).await?;
+    send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
+    let control = read_envelope(&mut client).await?;
+    close_client(&mut client).await?;
+    let outcome = server.await?;
+    outcome?;
+
+    assert_silent(has_reply, "an empty fallback reply must write nothing");
+    assert_reply(&control, CONTROL_ID, CORRELATION_ID, b"known");
     Ok(())
 }
 

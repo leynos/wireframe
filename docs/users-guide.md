@@ -368,8 +368,11 @@ Two limits apply:
 - `wrap` middleware does not run for the fallback, so authentication or
   authorization performed in middleware does not protect it. Re-check inside
   the handler if that matters.
-- The fallback answers buffered messages only. A streaming request body with no
-  streaming route is still refused.
+- The fallback answers buffered messages only and never receives a streaming
+  request body. Only an identifier registered with `streaming_route` opens a
+  body stream; an unregistered identifier is treated as buffered (and assembled
+  when an assembler is installed), so it can reach the fallback. The defensive
+  refusal of a streaming message that finds no handler is unchanged.
 
 See [ADR 022](adrs/adr-0022-unknown-route-fallback-handler.md) for the
 rationale and the rejected alternatives.
@@ -1522,11 +1525,13 @@ assembled and later delivered as a single chunk. The per-connection queue holds
 up to 64 completed messages. A further completion while it is full ends the
 connection with `InvalidData`.
 
-The buffered [fallback handler](#fallback-handlers) does not apply here: a
-streaming request body whose identifier has no streaming route is refused, not
-answered by the fallback. The internal streaming fallback that assembles a
-completed message for an existing streaming route is a separate mechanism and
-is unaffected.
+The buffered [fallback handler](#fallback-handlers) never receives a streaming
+request body: only an identifier registered with `streaming_route` opens a body
+stream, and its message goes to that handler. An identifier with no route is
+classified as buffered, so it can reach the fallback once its message
+completes. The defensive refusal of a streaming message that finds no handler
+is unchanged, and the internal streaming fallback that assembles a completed
+message for an existing streaming route is a separate mechanism.
 
 Before each chunk is delivered, assembly checks sequence, message size and any
 declared body total. A duplicate or a gap leaves the partial assembly available

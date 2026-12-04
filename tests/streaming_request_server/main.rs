@@ -30,6 +30,7 @@ mod back_pressure;
 mod delivery;
 mod expiry;
 mod fallback;
+mod fallback_silence;
 mod middleware;
 mod parking;
 mod support;

@@ -197,11 +197,20 @@ pub(crate) async fn read_envelope(client: &mut Client) -> TestResult<Envelope> {
     Ok(envelope)
 }
 
-/// Report whether any reply frame arrives within `wait`.
+/// Report whether a reply frame arrives within `wait`, failing on EOF.
+///
+/// A closed connection is not silence: no later frame can arrive, so treating
+/// it as a quiet window would let a dropped connection pass a silence
+/// assertion.
 pub(crate) async fn reply_within(client: &mut Client, wait: Duration) -> TestResult<bool> {
-    Ok(timeout(wait, client.next())
-        .await
-        .is_ok_and(|frame| frame.is_some()))
+    match timeout(wait, client.next()).await {
+        Ok(Some(frame)) => {
+            frame?;
+            Ok(true)
+        }
+        Ok(None) => Err("the connection closed while waiting for a frame".into()),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Close the client's sending half.

@@ -97,9 +97,11 @@ silently alter them.
 Accept a `StreamingHandler` for unmatched streaming request bodies.
 
 Excluded. It extends the body lifecycle and the single dispatch slot to a
-second consumer for no demonstrated need. A streaming request body with no
-streaming route keeps its current refusal. A streaming fallback can be added
-later as an additive change if a consumer asks for it.
+second consumer for no demonstrated need. An unmatched identifier is already
+classified as buffered, so the buffered fallback covers it; a streaming
+fallback would need new classification rules for identifiers that are not
+streaming routes. It can be added later as an additive change if a consumer
+asks for it.
 
 ### Option E: a built-in error reply
 
@@ -151,10 +153,15 @@ frame, and the fully assembled payload.
 
 The fallback answers buffered messages only. The live and parked buffered
 dispatch sites both select it, so a buffered message that waited behind a live
-streaming body is answered in order like any other parked message. A streaming
-request body whose identifier has no streaming route is still refused by the
-streaming path; the internal `StreamFallback` assembly outcome is unrelated to
-this feature and keeps its meaning.
+streaming body is answered in order like any other parked message.
+
+Only an identifier registered with `streaming_route` opens a streaming request
+body. An unregistered identifier is classified as buffered, assembled when an
+assembler is installed, and can then reach the fallback; the fallback therefore
+never receives a streaming body. The defensive branch that refuses a streaming
+message finding no streaming handler is unchanged, and the internal
+`StreamFallback` assembly outcome still delivers a completed message to an
+existing streaming route.
 
 ### No reserved identifier and no built-in reply
 
