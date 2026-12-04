@@ -16,6 +16,7 @@ use rstest::fixture;
 use wireframe::{
     WireframeError,
     app::{Envelope, ResponseHandler, WireframeApp},
+    client::ClientError,
     hooks::{ConnectionContext, WireframeProtocol},
     response::{FrameStream, Response},
     serializer::BincodeSerializer,
@@ -54,14 +55,14 @@ pub struct TypedProtocolErrorWorld {
     pair: Option<WireframePair>,
     received_errors: ReceivedErrors,
     frames_before_failure: usize,
-    stream_failed: bool,
+    stream_error: Option<ClientError>,
 }
 
 impl std::fmt::Debug for TypedProtocolErrorWorld {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TypedProtocolErrorWorld")
             .field("frames_before_failure", &self.frames_before_failure)
-            .field("stream_failed", &self.stream_failed)
+            .field("stream_error", &self.stream_error)
             .finish_non_exhaustive()
     }
 }
@@ -93,7 +94,7 @@ impl TypedProtocolErrorWorld {
             pair: None,
             received_errors: ReceivedErrors::default(),
             frames_before_failure: 0,
-            stream_failed: false,
+            stream_error: None,
         }
     }
 
@@ -127,9 +128,10 @@ impl TypedProtocolErrorWorld {
     /// Request `route` and read its reply until the stream breaks.
     ///
     /// A failed stream writes no terminator and stops the connection, so the
-    /// client's stream ends in an error. The server reports the protocol
-    /// error before it stops, which makes the hook's record complete by the
-    /// time that error is observed here.
+    /// client's stream ends in a disconnect. The protocol error itself is
+    /// never sent to the peer. The server reports it to the hook before it
+    /// stops, which makes the hook's record complete by the time the
+    /// disconnect is observed here.
     pub async fn request_route(&mut self, route: u32) -> TestResult {
         let pair = self.pair.as_mut().ok_or("server not started")?;
         let request = StreamTestEnvelope {
@@ -140,10 +142,10 @@ impl TypedProtocolErrorWorld {
         let client = pair.client_mut()?;
         let mut stream = client.call_streaming::<StreamTestEnvelope>(request).await?;
         self.frames_before_failure = 0;
-        self.stream_failed = false;
+        self.stream_error = None;
         while let Some(frame) = stream.next().await {
-            if frame.is_err() {
-                self.stream_failed = true;
+            if let Err(error) = frame {
+                self.stream_error = Some(error);
                 break;
             }
             self.frames_before_failure += 1;
@@ -151,16 +153,39 @@ impl TypedProtocolErrorWorld {
         Ok(())
     }
 
-    /// Assert how many data frames arrived before the stream failed.
+    /// Stop the paired server and report how its task ended.
+    ///
+    /// A connection task that panicked would also break the client's stream,
+    /// so the scenario must see the server's own result to tell a deliberate
+    /// stop from a fault.
+    pub async fn shut_down_server(&mut self) -> TestResult {
+        let mut pair = self.pair.take().ok_or("server not started")?;
+        pair.shutdown().await
+    }
+
+    /// Assert how many data frames arrived before the connection closed.
+    ///
+    /// The stream must end in the client's disconnect error specifically: a
+    /// clean end would mean a terminator was written, and any other error
+    /// would mean the stream broke for a reason this scenario does not cover.
     pub fn verify_frames_before_failure(&self, expected: usize) -> TestResult {
-        if !self.stream_failed {
-            return Err(TestError::Msg(String::from(
-                "the reply stream ended cleanly, but a failed stream owes no terminator",
-            )));
+        match &self.stream_error {
+            Some(ClientError::Wireframe(WireframeError::Io(error)))
+                if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
+            Some(other) => {
+                return Err(TestError::Msg(format!(
+                    "the reply stream failed with {other:?}, expected a peer disconnect"
+                )));
+            }
+            None => {
+                return Err(TestError::Msg(String::from(
+                    "the reply stream ended cleanly, but a failed stream owes no terminator",
+                )));
+            }
         }
         if self.frames_before_failure != expected {
             return Err(TestError::Msg(format!(
-                "expected {expected} frames before the failure, received {}",
+                "expected {expected} frames before the disconnect, received {}",
                 self.frames_before_failure
             )));
         }
@@ -234,5 +259,15 @@ impl WireframeProtocol for QuotaProtocol {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(error);
+    }
+}
+
+impl Drop for TypedProtocolErrorWorld {
+    /// Stop a server the scenario left running, so no task outlives it.
+    fn drop(&mut self) {
+        let (Some(runtime), Some(mut pair)) = (self.runtime.take(), self.pair.take()) else {
+            return;
+        };
+        drop(runtime.block_on(pair.shutdown()));
     }
 }

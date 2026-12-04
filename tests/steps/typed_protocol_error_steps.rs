@@ -36,8 +36,8 @@ fn when_undeclared_error(typed_protocol_error_world: &mut TypedProtocolErrorWorl
         .block_on(|state| Box::pin(state.request_route(UNDECLARED_ERROR_ROUTE)))?
 }
 
-/// Assert how many data frames arrived before the stream failed.
-#[then("the client receives {count:usize} data frame before the stream fails")]
+/// Assert how many data frames arrived before the server disconnected.
+#[then("the client receives {count:usize} data frame before the connection closes")]
 fn then_frames_before_failure(
     typed_protocol_error_world: &TypedProtocolErrorWorld,
     count: usize,
@@ -57,4 +57,10 @@ fn then_hook_receives_declared_error(
 #[then("the protocol error hook receives nothing")]
 fn then_hook_receives_nothing(typed_protocol_error_world: &TypedProtocolErrorWorld) -> TestResult {
     typed_protocol_error_world.verify_hook_received_nothing()
+}
+
+/// Stop the server and require that its task ended without a fault.
+#[then("the server shuts down cleanly")]
+fn then_server_shuts_down(typed_protocol_error_world: &mut TypedProtocolErrorWorld) -> TestResult {
+    typed_protocol_error_world.block_on(|state| Box::pin(state.shut_down_server()))?
 }

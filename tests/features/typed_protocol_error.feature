@@ -10,10 +10,12 @@ Feature: A typed protocol error reaches the protocol error hook
 
   Scenario: A streamed reply raises the declared error type
     When the client requests the reply that raises the declared error
-    Then the client receives 1 data frame before the stream fails
+    Then the client receives 1 data frame before the connection closes
     And the protocol error hook receives the declared error
+    And the server shuts down cleanly
 
   Scenario: A streamed reply raises an undeclared error type
     When the client requests the reply that raises an undeclared error
-    Then the client receives 1 data frame before the stream fails
+    Then the client receives 1 data frame before the connection closes
     And the protocol error hook receives nothing
+    And the server shuts down cleanly
