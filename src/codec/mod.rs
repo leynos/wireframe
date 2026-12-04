@@ -141,8 +141,8 @@ pub trait FrameCodec: Send + Sync + Clone + 'static {
     /// Callers that choose a payload size themselves, such as the client's
     /// [`send_streaming`](crate::client::WireframeClient::send_streaming),
     /// budget against this value. The default returns
-    /// [`max_frame_length`][Self::max_frame_length], which is correct for a
-    /// codec whose limit applies to the payload alone.
+    /// [`max_frame_length`][Self::max_frame_length], which is correct only
+    /// when the encoder accepts a payload of that full length.
     ///
     /// Override this method when the encoder accepts less than that:
     ///

@@ -13,7 +13,8 @@ All notable changes to this project will be documented in this file.
   type, defaults, and wire format are unchanged. `send_streaming` takes its
   chunk limit from the codec's new provided method
   `FrameCodec::max_payload_length`, which defaults to `max_frame_length` and is
-  overridden by a codec that counts its own bytes against the frame.
+  overridden by a codec whose encoder accepts less, because it counts its own
+  bytes against the frame or its length field cannot declare that limit.
   `WireframeClient::codec` returns the installed codec. The new provided method
   `FrameCodec::into_payload_buffer` hands a received payload to the client's
   after-receive hooks; its default copies, so existing codecs need no change.
