@@ -121,6 +121,16 @@ acceptance criterion for assembling through an interim extension and delivering
 streaming chunks is inapplicable here. Chunk-by-chunk streaming remains part of
 the future RFC 0007 fixture.
 
+## Consequences
+
+- Positive: the shipped classification limit and the markerless acceptance
+  target are recorded for the RFC 0007 redesign, without introducing a
+  temporary public API.
+- Negative: codecs for markerless protocols must continue tracking their
+  series and exposing distinguishing information in payloads. The shipped
+  `is_last` flag remains the completion signal; the fixture describes proposed
+  behaviour and does not make it available today.
+
 ## Goals and non-goals
 
 - Goals:
@@ -133,13 +143,8 @@ the future RFC 0007 fixture.
 
 ## Known risks and limitations
 
-- The codec-side tracker and synthetic payload prefix remain necessary for
-  protocols with indistinguishable fragments until the RFC 0007 redesign is
-  implemented.
-- The current `is_last` contract cannot express completion based solely on
-  accumulated body length.
-- The fixture describes proposed behaviour; it does not claim that the shipped
-  assembler already supports markerless protocols.
+- Deferring the interface decision leaves the codec-side tracking workaround
+  in place until the RFC 0007 redesign is implemented.
 
 ## References
 
