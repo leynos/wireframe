@@ -14,7 +14,7 @@
 use super::{ConnectionContext, ProtocolHooks};
 use crate::{
     codec::EofError,
-    inactivity::{ActivityEvent, InactivityDecision, InactivityExpiry, ReplyLedger},
+    inactivity::{ActivityEvent, InactivityDecision, InactivityExpiry, ReplySubject},
     push::PushHandle,
 };
 
@@ -36,8 +36,8 @@ pub(crate) struct ConnectionProtocol<F, E> {
     hooks: ProtocolHooks<F, E>,
     /// The single context reused for the connection's lifetime.
     context: ConnectionContext,
-    /// Completed messages whose reply has not yet ended.
-    replies: ReplyLedger,
+    /// What the reply currently being forwarded answers.
+    reply_subject: ReplySubject,
 }
 
 impl<F, E> ConnectionProtocol<F, E> {
@@ -46,7 +46,7 @@ impl<F, E> ConnectionProtocol<F, E> {
         Self {
             hooks,
             context: ConnectionContext::default(),
-            replies: ReplyLedger::new(),
+            reply_subject: ReplySubject::CompletedMessage,
         }
     }
 
@@ -63,7 +63,7 @@ impl<F, E> ConnectionProtocol<F, E> {
         Self {
             hooks,
             context,
-            replies: ReplyLedger::new(),
+            reply_subject: ReplySubject::CompletedMessage,
         }
     }
 
@@ -111,15 +111,23 @@ impl<F, E> ConnectionProtocol<F, E> {
     ///
     /// The deadline's own rule decides whether the event re-arms it; a
     /// connection without a deadline ignores the call. The end of a reply is
-    /// offered only while a completed message is owed one, so a reply sent
-    /// before its request finished arriving is not mistaken for activity.
-    pub(crate) fn record_activity(&mut self, event: ActivityEvent) {
+    /// offered only when the reply answers a completed message, so a reply
+    /// sent before its request finished arriving is not mistaken for activity.
+    pub(crate) fn record_activity(&self, event: ActivityEvent) {
         let Some(inactivity) = self.context.inactivity() else {
             return;
         };
-        if self.replies.admits(event) {
+        if self.reply_subject.admits(event) {
             inactivity.record(event);
         }
-        self.replies.settle(event);
+    }
+
+    /// Name what the reply about to be forwarded answers.
+    ///
+    /// The forwarding path sets this for the one reply it writes and restores
+    /// [`ReplySubject::CompletedMessage`] afterwards, so the attribution cannot
+    /// leak into a later reply.
+    pub(crate) const fn set_reply_subject(&mut self, subject: ReplySubject) {
+        self.reply_subject = subject;
     }
 }

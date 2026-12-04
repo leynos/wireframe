@@ -32,7 +32,7 @@ use crate::{
     connection::TerminatorCorrelation,
     fragment::{FragmentationConfig, FragmentationError},
     hooks::{ConnectionContext, ConnectionProtocol, ErasedProtocolError, ProtocolHooks},
-    inactivity::{ActivityEvent, InactivityDecision, InactivityExpiry},
+    inactivity::{ActivityEvent, InactivityDecision, InactivityExpiry, ReplySubject},
 };
 
 /// Outbound frame processing pipeline mirroring the connection actor's
@@ -162,8 +162,16 @@ impl<T> FramePipeline<T> {
     }
 
     /// Tell the connection's inactivity deadline that `event` occurred.
-    pub(crate) fn record_activity(&mut self, event: ActivityEvent) {
+    pub(crate) fn record_activity(&self, event: ActivityEvent) {
         self.protocol.record_activity(event);
+    }
+
+    /// Name what the reply about to be forwarded answers.
+    ///
+    /// A reply to a request that had not finished arriving must not count as
+    /// activity, so the path that forwards one says so for that reply only.
+    pub(crate) const fn set_reply_subject(&mut self, subject: ReplySubject) {
+        self.protocol.set_reply_subject(subject);
     }
 
     /// Ask the protocol what to do about an expired inactivity deadline.

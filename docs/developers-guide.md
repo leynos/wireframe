@@ -626,10 +626,10 @@ one place that records activity:
 
 `ActivityRule::counts` decides which of those re-arm the deadline. Add a new
 kind of activity as an `ActivityEvent`, and decide in that one function which
-rules count it. `ConnectionProtocol` filters `CommandEnded` through a
-`ReplyLedger` first, so the end of a reply reaches the deadline only while a
-completed message is owed one; a streaming handler's reply to a body that is
-still arriving does not.
+rules count it. `ConnectionProtocol` first asks the `ReplySubject` whether the
+event counts at all: `stream_close::forward_attributed` names the subject for
+the one reply it forwards, so the end of a streaming handler's reply to a body
+that is still arriving never reaches the deadline, and restores it afterwards.
 
 The loop races `inactivity::expired` in `stream_reads::race_event`, ahead of
 the inbound read, and reports `Event::InactivityDue`. That event does no work:
