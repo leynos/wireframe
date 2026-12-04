@@ -2,14 +2,13 @@
 
 ## Status
 
-Accepted.
-
-`WireframeServer` keeps the preamble it decoded once the success callback
-accepts it, and moves it into the connection that follows. Protocol hooks read
-it from `ConnectionContext::preamble::<P>()`. The change is implemented by issue
-[#1015](https://github.com/leynos/wireframe/issues/1015) and is an interim
-hand-off: [RFC 0005](../rfcs/rfc-0005-negotiated-transport-entry-points.md)
-owns negotiated setup and its session metadata.
+Accepted on 2026-12-04. `WireframeServer` keeps the preamble it decoded once
+the success callback accepts it, and moves it into the connection that follows.
+Protocol hooks read it from `ConnectionContext::preamble::<P>()`. The change is
+implemented by issue [#1015](https://github.com/leynos/wireframe/issues/1015)
+and is an interim hand-off:
+[RFC 0005](../rfcs/rfc-0005-negotiated-transport-entry-points.md) owns
+negotiated setup and its session metadata.
 
 ## Date
 
@@ -125,7 +124,9 @@ built.
 The decoded value is a local of `complete_handshake` on every other path. A
 decode failure, a rejecting success callback, and a handshake abandoned by
 shutdown each drop it before the function returns, so no connection, registry,
-or task retains it. An accepted preamble is dropped with its connection.
+or task retains it. An accepted preamble is dropped with its connection, unless
+a hook cloned the context and kept the clone: the preamble then lives until the
+last clone is dropped.
 
 ### Access
 
