@@ -338,7 +338,7 @@ async fn spawned_producer_route_streams_correlated_frames() -> TestResult {
         .map(|frame| decode_recorded(frame))
         .collect::<TestResult<Vec<Envelope>>>()?;
     // The adapter writes the protocol's terminator unchanged, so the recorded
-    // frame is byte-for-byte the frame `stream_end_frame` built.
+    // frame decodes to the frame `stream_end_frame` built.
     let terminator = decode_recorded(&terminator_bytes(None)?)?;
     assert_recorded_stream(&recorded, 2, &terminator, correlation);
 

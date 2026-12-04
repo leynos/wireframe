@@ -658,10 +658,11 @@ indistinguishable from normal completion. The client now accepts only a
 terminator that carries no identifier or the request's own. Anything else ends
 the stream with `ClientError::StreamCorrelationMismatch`.
 
-Only protocols that emit a fixed terminator identifier are affected. Return
-`None` for the identifier instead, which remains the compatibility form and is
-what `stream_end_frame` can produce on a prepared server connection: the
-adapter writes the protocol's frame unchanged, and `stream_end_frame` receives a
+Any protocol that can emit a terminator whose identifier names another request
+is affected, whether that identifier is fixed or derived. Return `None` for the
+identifier instead, which remains the compatibility form and is what
+`stream_end_frame` can produce on a prepared server connection: the adapter
+writes the protocol's frame unchanged, and `stream_end_frame` receives a
 `ConnectionContext` that carries no request correlation.
 
 ### Client pool behaviour

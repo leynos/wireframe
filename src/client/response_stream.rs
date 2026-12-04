@@ -30,12 +30,12 @@ use crate::{app::Packet, codec::FrameCodec, message::DecodeWith, serializer::Ser
 /// Each call to [`StreamExt::next`](futures::StreamExt::next) reads the next
 /// frame from the transport, deserializes it, validates the correlation
 /// identifier, and checks for the protocol's end-of-stream terminator. Data
-/// frames are yielded as `Ok(packet)`; the terminator is consumed internally
-/// and the stream returns `None`.
+/// frames are yielded as `Ok(packet)`. A terminator whose identifier is absent
+/// or matches the request is consumed internally and the stream returns
+/// `None`.
 ///
-/// A terminator with no correlation identifier ends the stream cleanly. One
-/// that carries a different identifier yields
-/// [`ClientError::StreamCorrelationMismatch`] and ends the stream, so the
+/// A terminator that carries a different identifier yields
+/// [`ClientError::StreamCorrelationMismatch`] and then ends the stream, so the
 /// caller can distinguish a foreign terminator from normal completion.
 ///
 /// Back-pressure propagates naturally through TCP flow control: if the caller
