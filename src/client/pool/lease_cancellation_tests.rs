@@ -10,7 +10,6 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
 };
 
 use rstest::rstest;
@@ -58,15 +57,21 @@ async fn build_retained_lease_pool(
 async fn cancel_checked_out_call(server: &PoolTestServer, lease: &TestLease) -> TestResult {
     {
         // The block owns the pinned future, so leaving it cancels the call:
-        // the armed connection is dropped and the permit guard runs.
+        // the armed connection is dropped and the permit guard runs. The
+        // watchdog keeps a missing delivery signal from hanging the test.
         let request = Ping(1);
         let mut call = pin!(lease.call::<Ping, Pong>(&request));
-        tokio::select! {
-            result = &mut call => {
-                return Err(format!("call completed before cancellation: {result:?}").into());
+        let delivered: TestResult = timeout(GRACE, async {
+            tokio::select! {
+                result = &mut call => {
+                    return Err(format!("call completed before cancellation: {result:?}").into());
+                }
+                () = server.wait_for_delayed_first_response() => {}
             }
-            () = server.wait_for_delayed_first_response() => {}
-        }
+            Ok(())
+        })
+        .await?;
+        delivered?;
     }
     server.release_delayed_first_response();
     timeout(GRACE, server.wait_for_delayed_first_response_attempt()).await?;
@@ -157,16 +162,22 @@ async fn checkout_cancellation_without_pending_response_releases_protocol_permit
     let slot = lease.slot().ok_or("lease slot must resolve")?;
     let held = slot.pool.get().await?;
 
-    let request = Ping(1);
-    assert!(
-        timeout(
-            Duration::from_millis(50),
-            lease.call::<Ping, Pong>(&request)
-        )
-        .await
-        .is_err(),
-        "call must wait while the socket is checked out elsewhere"
-    );
+    {
+        // The held socket forces the call to block in checkout after it has
+        // acquired the protocol gate. Polling once witnesses that state
+        // before the block ends and cancels the call.
+        let request = Ping(1);
+        let mut call = pin!(lease.call::<Ping, Pong>(&request));
+        assert!(
+            futures::poll!(call.as_mut()).is_pending(),
+            "call must block on the socket checked out elsewhere"
+        );
+        assert_eq!(
+            slot.available_protocol_permits(),
+            0,
+            "a checkout-blocked call must hold the protocol gate"
+        );
+    }
     assert!(
         lease.pending_response_permit.lock().await.is_none(),
         "cancelled checkout must not retain a permit without a pending reply"

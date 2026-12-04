@@ -267,17 +267,25 @@ impl ClientPoolWorld {
         {
             // The block owns the pinned future, so its borrow of the lease
             // ends here and the lease can still be used for the next call.
+            // The watchdog keeps a missing delivery signal from hanging the
+            // scenario.
             let request = Ping(1);
             let mut call = std::pin::pin!(lease.call::<Ping, Pong>(&request));
             let server = self.server.as_ref().ok_or("server missing")?;
-            tokio::select! {
-                result = &mut call => {
-                    return Err(
-                        format!("pooled call completed before cancellation: {result:?}").into(),
-                    );
+            let delivered: TestResult = timeout(CANCELLATION_GRACE, async {
+                tokio::select! {
+                    result = &mut call => {
+                        return Err(
+                            format!("pooled call completed before cancellation: {result:?}")
+                                .into(),
+                        );
+                    }
+                    () = server.wait_for_delayed_first_response() => {}
                 }
-                () = server.wait_for_delayed_first_response() => {}
-            }
+                Ok(())
+            })
+            .await?;
+            delivered?;
         }
         let server = self.server.as_ref().ok_or("server missing")?;
         server.release_delayed_first_response();
