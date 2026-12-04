@@ -22,6 +22,59 @@ pub enum ClientProtocolError {
 /// [`ClientProtocolError`].
 pub type ClientWireframeError = WireframeError<ClientProtocolError>;
 
+/// Failures delivering an unsolicited inbound frame to the caller's sink.
+///
+/// Routed operations classify every inbound frame before rejecting it for a
+/// correlation mismatch. A frame classified as unsolicited is delivered with
+/// `try_send`; when the bounded sink cannot accept it, the packet is retained
+/// by [`UnsolicitedRouter`](crate::client::UnsolicitedRouter) rather than
+/// dropped. Recover it with
+/// [`take_rejected`](crate::client::UnsolicitedRouter::take_rejected) before
+/// starting another routed operation.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum UnsolicitedSinkError {
+    /// The bounded sink is full; the rejected frame is retained.
+    ///
+    /// The connection is unsafe for pooled reuse because the frame was
+    /// consumed from the wire without reaching the application.
+    #[error(
+        "unsolicited frame sink is full; the frame was retained, call take_rejected() to recover \
+         it and recycle the connection"
+    )]
+    Full,
+    /// The sink's receiver was dropped; the rejected frame is retained.
+    ///
+    /// The connection is unsafe for pooled reuse because the frame was
+    /// consumed from the wire without reaching the application.
+    #[error(
+        "unsolicited frame sink is closed; the frame was retained, call take_rejected() to \
+         recover it and recycle the connection"
+    )]
+    Closed,
+    /// An earlier failed delivery left a packet that must be recovered first.
+    ///
+    /// The connection is not marked unsafe by this variant alone: once the
+    /// caller takes the retained packet, routed operations may continue.
+    #[error(
+        "an unsolicited frame is retained after an earlier sink failure; call take_rejected() \
+         before starting another routed operation"
+    )]
+    RejectedPending,
+}
+
+impl UnsolicitedSinkError {
+    /// Return `true` when the failure lost a frame and the connection must not
+    /// be reused.
+    ///
+    /// A retained packet that the caller has not yet recovered is a caller
+    /// ordering issue, not damaged transport state.
+    #[must_use]
+    pub const fn should_recycle_connection(&self) -> bool {
+        matches!(self, Self::Full | Self::Closed)
+    }
+}
+
 /// Errors emitted by [`crate::client::WireframeClient`].
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -70,6 +123,14 @@ pub enum ClientError {
         /// The correlation ID received in the response frame.
         received: Option<u64>,
     },
+    /// An unsolicited inbound frame could not be delivered to the caller's
+    /// sink.
+    ///
+    /// Returned by the routed client operations when the bounded unsolicited
+    /// sink is full or closed, or when a previously retained packet has not
+    /// been recovered. See [`UnsolicitedSinkError`] for the recovery rules.
+    #[error(transparent)]
+    UnsolicitedSink(#[from] UnsolicitedSinkError),
     /// The pool already has the configured number of queued acquisitions.
     #[error("client pool waiter limit exceeded ({limit})")]
     PoolSaturated {
@@ -118,6 +179,12 @@ impl ClientError {
     #[cfg(feature = "pool")]
     pub(crate) const fn scheduler_failed() -> Self { Self::SchedulerFailed }
 
+    /// Build the typed error returned when an unsolicited sink refuses a
+    /// frame.
+    pub(crate) const fn unsolicited_sink(error: UnsolicitedSinkError) -> Self {
+        Self::UnsolicitedSink(error)
+    }
+
     /// Return `true` when this error leaves the underlying connection unsafe
     /// to reuse in the pool.
     ///
@@ -133,6 +200,7 @@ impl ClientError {
             | Self::PreambleTimeout
             | Self::CorrelationMismatch { .. }
             | Self::StreamCorrelationMismatch { .. } => true,
+            Self::UnsolicitedSink(error) => error.should_recycle_connection(),
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
@@ -237,6 +305,23 @@ mod tests {
         assert!(
             !error.should_recycle_connection(),
             "assertion failed: !error.should_recycle_connection()"
+        );
+    }
+
+    #[rstest]
+    #[case(UnsolicitedSinkError::Full, true)]
+    #[case(UnsolicitedSinkError::Closed, true)]
+    #[case(UnsolicitedSinkError::RejectedPending, false)]
+    fn unsolicited_sink_recycling_follows_the_overflow_policy(
+        #[case] sink_error: UnsolicitedSinkError,
+        #[case] expected: bool,
+    ) {
+        let error = ClientError::unsolicited_sink(sink_error);
+
+        assert_eq!(
+            error.should_recycle_connection(),
+            expected,
+            "sink recycling must match the documented overflow policy"
         );
     }
 

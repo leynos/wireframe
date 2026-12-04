@@ -1,0 +1,245 @@
+//! Streaming response receiver that routes unsolicited frames.
+//!
+//! [`RoutedResponseStream`] shares its framed read and decode steps with
+//! [`super::ResponseStream`] but classifies each packet before rejecting it
+//! for a correlation mismatch. Frames that no reply claims are delivered to a
+//! caller-owned [`UnsolicitedRouter`] instead of ending the stream.
+
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use futures::Stream;
+
+use super::{
+    ClientError,
+    response_stream::poll_decoded_frame,
+    runtime::ClientStream,
+    unsolicited::{CorrelationClassifier, InboundClassifier, UnsolicitedRouter},
+};
+use crate::{app::Packet, message::DecodeWith, serializer::Serializer};
+
+/// Bound on frames a routed stream consumes within one `poll_next` call.
+///
+/// Routing a sustained push stream must not monopolise the executor. After
+/// this many consumed frames the stream wakes itself and yields, so the
+/// runtime can poll other tasks before the stream resumes.
+pub(crate) const MAX_ROUTED_FRAMES_PER_POLL: usize = 64;
+
+/// A streaming response receiver that routes unsolicited frames.
+///
+/// Created by
+/// [`WireframeClient::call_streaming_routed`](super::WireframeClient::call_streaming_routed).
+/// Each decoded frame is classified before its correlation identifier is
+/// checked:
+///
+/// - [`InboundClass::Reply`](super::InboundClass::Reply) frames follow the reply rules and are
+///   yielded, or end the stream when they are terminators;
+/// - [`InboundClass::Unsolicited`](super::InboundClass::Unsolicited) frames are delivered to the
+///   router's bounded sink and the stream keeps reading; and
+/// - [`InboundClass::Ignore`](super::InboundClass::Ignore) frames are consumed and the stream keeps
+///   reading.
+///
+/// The stream borrows both the client and the router exclusively. Dropping it
+/// releases both borrows but does not drain unread frames; a later operation
+/// can encounter them, so close and reconnect after abandoning a stream before
+/// its terminator.
+///
+/// # Reply terminator correlation
+///
+/// A reply terminator with the in-flight identifier or no identifier ends the
+/// stream cleanly. A reply terminator carrying a different identifier yields
+/// [`ClientError::StreamCorrelationMismatch`] and terminates the stream, so it
+/// cannot end the wrong response. Non-terminator replies must carry
+/// `Some(expected)`.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::num::NonZeroUsize;
+///
+/// use futures::StreamExt;
+/// use wireframe::{
+///     app::Envelope,
+///     client::{ClientError, UnsolicitedRouter, WireframeClient},
+/// };
+///
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), ClientError> {
+/// let addr: std::net::SocketAddr = "127.0.0.1:9000".parse().expect("valid address");
+/// let mut client = WireframeClient::builder().connect(addr).await?;
+/// let (mut router, mut notifications) =
+///     UnsolicitedRouter::<Envelope>::channel(NonZeroUsize::new(8).expect("non-zero"));
+///
+/// let request = Envelope::new(1, None, vec![]);
+/// let mut stream = client
+///     .call_streaming_routed::<Envelope, _>(request, &mut router)
+///     .await?;
+/// while let Some(frame) = stream.next().await {
+///     println!("reply frame {}", frame?.id());
+/// }
+///
+/// while let Ok(notification) = notifications.try_recv() {
+///     println!("notification {}", notification.id());
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub struct RoutedResponseStream<'a, P, S, T, C, K = CorrelationClassifier>
+where
+    P: Packet + DecodeWith<S>,
+    S: Serializer + Send + Sync,
+    T: ClientStream,
+    K: InboundClassifier<P>,
+{
+    /// Exclusive mutable client borrow used to read the next framed response.
+    client: &'a mut super::WireframeClient<S, T, C>,
+    /// Caller-owned classifier and sink for frames the reply does not claim.
+    router: &'a mut UnsolicitedRouter<P, K>,
+    /// Correlation value every non-terminator reply must carry.
+    correlation_id: u64,
+    /// Set once the terminator, EOF, decode error, mismatch, or sink failure is
+    /// observed.
+    terminated: bool,
+    /// Number of successfully decoded reply data frames, excluding terminators.
+    frame_count: usize,
+}
+
+impl<'a, P, S, T, C, K> RoutedResponseStream<'a, P, S, T, C, K>
+where
+    P: Packet + DecodeWith<S>,
+    S: Serializer + Send + Sync,
+    T: ClientStream,
+    K: InboundClassifier<P>,
+{
+    /// Create a routed streaming response receiver.
+    pub(crate) const fn new(
+        client: &'a mut super::WireframeClient<S, T, C>,
+        router: &'a mut UnsolicitedRouter<P, K>,
+        correlation_id: u64,
+    ) -> Self {
+        Self {
+            client,
+            router,
+            correlation_id,
+            terminated: false,
+            frame_count: 0,
+        }
+    }
+
+    /// Returns the correlation identifier that reply frames are validated
+    /// against.
+    #[must_use]
+    pub const fn correlation_id(&self) -> u64 { self.correlation_id }
+
+    /// Returns `true` once the stream has terminated for any reason.
+    #[must_use]
+    pub const fn is_terminated(&self) -> bool { self.terminated }
+
+    /// Returns the number of reply data frames received so far.
+    #[must_use]
+    pub const fn frame_count(&self) -> usize { self.frame_count }
+
+    /// Apply the routed reply rules to one frame classified as a reply.
+    fn poll_reply(
+        &mut self,
+        packet: P,
+        frame_bytes: usize,
+    ) -> Poll<Option<Result<P, ClientError>>> {
+        if packet.is_stream_terminator() {
+            // #833: a terminator may end only this response. An absent
+            // identifier is allowed because `stream_end_frame` has no
+            // per-request correlation to stamp; a different identifier is not.
+            if let Some(received) = packet.correlation_id()
+                && received != self.correlation_id
+            {
+                self.terminated = true;
+                return Poll::Ready(Some(Err(ClientError::StreamCorrelationMismatch {
+                    expected: Some(self.correlation_id),
+                    received: Some(received),
+                })));
+            }
+            self.terminated = true;
+            tracing::debug!(
+                stream.frames_total = self.frame_count,
+                correlation_id = self.correlation_id,
+                "routed stream terminated"
+            );
+            return Poll::Ready(None);
+        }
+
+        let received_cid = packet.correlation_id();
+        if received_cid != Some(self.correlation_id) {
+            self.terminated = true;
+            return Poll::Ready(Some(Err(ClientError::StreamCorrelationMismatch {
+                expected: Some(self.correlation_id),
+                received: received_cid,
+            })));
+        }
+
+        self.frame_count = self.frame_count.saturating_add(1);
+        tracing::debug!(
+            frame.bytes = frame_bytes,
+            stream.frames_received = self.frame_count,
+            correlation_id = self.correlation_id,
+            "routed stream frame received"
+        );
+        Poll::Ready(Some(Ok(packet)))
+    }
+}
+
+impl<P, S, T, C, K> Stream for RoutedResponseStream<'_, P, S, T, C, K>
+where
+    P: Packet + DecodeWith<S>,
+    S: Serializer + Send + Sync,
+    T: ClientStream,
+    K: InboundClassifier<P>,
+{
+    type Item = Result<P, ClientError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+
+        if this.terminated {
+            return Poll::Ready(None);
+        }
+
+        let mut consumed = 0usize;
+        loop {
+            if consumed >= MAX_ROUTED_FRAMES_PER_POLL {
+                // Bounded work per poll: let the executor run other tasks
+                // before this stream resumes draining the same burst.
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+
+            let decoded = match poll_decoded_frame(this.client, cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => {
+                    this.terminated = true;
+                    return Poll::Ready(Some(Err(ClientError::disconnected())));
+                }
+                Poll::Ready(Some(decoded)) => decoded,
+            };
+
+            let frame_bytes = decoded.frame_bytes;
+            let packet = match decoded.result {
+                Ok(packet) => packet,
+                Err(error) => {
+                    this.terminated = true;
+                    return Poll::Ready(Some(Err(error)));
+                }
+            };
+
+            match this.router.route(packet, this.correlation_id) {
+                Ok(Some(reply)) => return this.poll_reply(reply, frame_bytes),
+                Ok(None) => consumed = consumed.saturating_add(1),
+                Err(error) => {
+                    this.terminated = true;
+                    return Poll::Ready(Some(Err(error)));
+                }
+            }
+        }
+    }
+}

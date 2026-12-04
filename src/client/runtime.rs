@@ -197,6 +197,12 @@ where
 
     /// Send a message and await the next response.
     ///
+    /// This method does not correlate. The next inbound frame is returned as
+    /// the response, so a server-initiated frame that arrives first is
+    /// returned as though it were the reply. Use
+    /// [`call_correlated_routed`](Self::call_correlated_routed) when the
+    /// protocol interleaves notifications with replies.
+    ///
     /// If an error hook is registered, it is invoked before any error is
     /// returned.
     ///

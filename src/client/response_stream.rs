@@ -1,9 +1,13 @@
-//! Streaming response receiver for consuming multi-frame server responses.
+//! Streaming response receivers for consuming multi-frame server responses.
 //!
 //! [`ResponseStream`] implements [`futures::Stream`] to yield data frames from
 //! a `Response::Stream` or `Response::MultiPacket` server response. It
 //! validates correlation identifiers on every frame and terminates when the
 //! protocol's end-of-stream marker arrives.
+//!
+//! [`RoutedResponseStream`] is the opt-in variant: it classifies each decoded
+//! frame before rejecting it, delivers unsolicited frames to a caller-owned
+//! [`UnsolicitedRouter`], and keeps reading until the reply stream terminates.
 
 use std::{
     marker::PhantomData,
@@ -15,6 +19,54 @@ use futures::Stream;
 
 use super::{ClientError, runtime::ClientStream};
 use crate::{app::Packet, message::DecodeWith, serializer::Serializer};
+
+/// One framed read that produced a decoded packet or a failure.
+pub(super) struct DecodedFrame<P> {
+    /// Encoded size of the frame, retained for the per-frame tracing event.
+    pub(super) frame_bytes: usize,
+    /// The decoded packet, or the failure that stopped decoding it.
+    pub(super) result: Result<P, ClientError>,
+}
+
+/// Poll the client's framed transport for one frame and decode it.
+///
+/// Returns `Poll::Ready(None)` when the peer closed the connection without
+/// another frame. The caller decides how that termination is reported, because
+/// the legacy and routed streams share the read and decode steps but not their
+/// correlation rules.
+pub(super) fn poll_decoded_frame<P, S, T, C>(
+    client: &mut super::WireframeClient<S, T, C>,
+    cx: &mut Context<'_>,
+) -> Poll<Option<DecodedFrame<P>>>
+where
+    P: Packet + DecodeWith<S>,
+    S: Serializer + Send + Sync,
+    T: ClientStream,
+{
+    // Framed<T, LengthDelimitedCodec> is Unpin when T: Unpin, which
+    // ClientStream guarantees.
+    match Pin::new(&mut client.framed).poll_next(cx) {
+        Poll::Pending => Poll::Pending,
+        Poll::Ready(None) => Poll::Ready(None),
+        Poll::Ready(Some(Err(error))) => Poll::Ready(Some(DecodedFrame {
+            frame_bytes: 0,
+            result: Err(ClientError::from(error)),
+        })),
+        Poll::Ready(Some(Ok(mut bytes))) => {
+            let frame_bytes = bytes.len();
+            client.invoke_after_receive_hooks(&mut bytes);
+            let result = client
+                .serializer
+                .deserialize::<P>(&bytes)
+                .map(|(packet, _consumed)| packet)
+                .map_err(ClientError::decode);
+            Poll::Ready(Some(DecodedFrame {
+                frame_bytes,
+                result,
+            }))
+        }
+    }
+}
 
 /// An async stream of typed frames received from a streaming server response.
 ///
@@ -126,19 +178,13 @@ where
         }
     }
 
-    /// Deserialize raw bytes and validate the resulting packet against the
-    /// terminator predicate and expected correlation identifier.
-    fn process_frame(&mut self, bytes: &[u8]) -> Option<Result<P, ClientError>> {
-        let (packet, _consumed) = match self.client.serializer.deserialize::<P>(bytes) {
-            Ok(result) => result,
-            Err(e) => {
-                self.terminated = true;
-                return Some(Err(ClientError::decode(e)));
-            }
-        };
-
-        // Check terminator before correlation so that end-of-stream frames
-        // without a per-request correlation stamp are handled cleanly.
+    /// Validate one decoded packet against the terminator predicate and
+    /// expected correlation identifier.
+    ///
+    /// The legacy branch order is deliberate: a terminator ends the stream
+    /// before its identifier is checked, so an uncorrelated `stream_end_frame`
+    /// output is handled cleanly.
+    fn process_packet(&mut self, packet: P) -> Option<Result<P, ClientError>> {
         if packet.is_stream_terminator() {
             self.terminated = true;
             tracing::debug!(
@@ -177,24 +223,25 @@ where
             return Poll::Ready(None);
         }
 
-        // Poll the underlying Framed transport directly. Framed<T, Codec> is
-        // Unpin when T: Unpin, which ClientStream guarantees.
-        match Pin::new(&mut this.client.framed).poll_next(cx) {
+        match poll_decoded_frame(this.client, cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(None) => {
                 this.terminated = true;
                 Poll::Ready(Some(Err(ClientError::disconnected())))
             }
-            Poll::Ready(Some(Err(e))) => {
-                this.terminated = true;
-                Poll::Ready(Some(Err(ClientError::from(e))))
-            }
-            Poll::Ready(Some(Ok(mut bytes))) => {
-                let frame_bytes = bytes.len();
-                this.client.invoke_after_receive_hooks(&mut bytes);
-                let result = this.process_frame(&bytes);
-                this.on_frame_received(frame_bytes, result.as_ref());
-                Poll::Ready(result)
+            Poll::Ready(Some(DecodedFrame {
+                frame_bytes,
+                result,
+            })) => {
+                let outcome = match result {
+                    Ok(packet) => this.process_packet(packet),
+                    Err(error) => {
+                        this.terminated = true;
+                        Some(Err(error))
+                    }
+                };
+                this.on_frame_received(frame_bytes, outcome.as_ref());
+                Poll::Ready(outcome)
             }
         }
     }

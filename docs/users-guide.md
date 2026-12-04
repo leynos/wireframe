@@ -2468,7 +2468,12 @@ terminator, close the client and reconnect before sending another request.
 The stream checks the identifier on every data frame, yielding
 `ClientError::StreamCorrelationMismatch` and ending if one differs. The
 terminator is not checked, so any terminator ends the stream cleanly. Transport
-and decode failures arrive as `ClientError::Wireframe`.
+and decode failures arrive as `ClientError::Wireframe`. A
+[routed stream](#receiving-server-pushes-on-the-client) instead classifies each
+frame before rejecting it; it ends cleanly on a terminator carrying the
+in-flight identifier or no identifier, and yields `StreamCorrelationMismatch`
+for a different identifier so the wrong response cannot be ended by its
+terminator.
 
 For protocols that interleave data with notices,
 `StreamingResponseExt::typed_with` maps each frame to
@@ -2550,6 +2555,113 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Back-pressure comes from TCP flow control: if you read slowly, the receive
 window shrinks and the sender's writes eventually wait. No flow-control
 messages are involved.
+
+### Receiving server pushes on the client
+
+A server can push frames that no request asked for. The strict client methods
+are single-frame operations: `call_correlated` rejects any frame whose
+identifier differs from the request with `CorrelationMismatch`,
+`call_streaming` ends with `StreamCorrelationMismatch` on a different
+identifier, and `call` returns whatever frame arrives next. In each case the
+pushed frame is consumed and lost.
+
+The routed operations classify every decoded frame **before** they check its
+correlation identifier. A frame the protocol calls unsolicited is delivered to
+a caller-owned bounded sink and the operation keeps waiting for its own reply:
+
+- `call_correlated_routed(request, &mut router)` returns the correlated reply.
+- `call_streaming_routed(request, &mut router)` returns a
+  [`RoutedResponseStream`](https://docs.rs/wireframe/latest/wireframe/client/struct.RoutedResponseStream.html)
+  that yields the reply frames in order.
+
+The router owns the classifier and the application side of the bounded channel.
+This example runs a scripted server that pushes a notification between the
+request and its reply:
+
+<!-- tested-example: guide-client-receiving-pushes -->
+```rust
+use std::num::NonZeroUsize;
+
+use futures::{SinkExt, StreamExt};
+use tokio::net::TcpListener;
+use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use wireframe::{
+    app::Envelope,
+    client::{UnsolicitedRouter, WireframeClient},
+    correlation::CorrelatableFrame,
+    serializer::{BincodeSerializer, Serializer},
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("a connection");
+        let mut framed = Framed::new(socket, LengthDelimitedCodec::new());
+        let bytes = framed.next().await.expect("a request").expect("a frame");
+        let (request, _) = BincodeSerializer
+            .deserialize::<Envelope>(&bytes)
+            .expect("a valid request");
+        for envelope in [
+            Envelope::new(7, None, b"news".to_vec()),
+            Envelope::new(1, request.correlation_id(), b"pong".to_vec()),
+        ] {
+            let encoded = BincodeSerializer
+                .serialize(&envelope)
+                .expect("an envelope encodes");
+            framed
+                .send(bytes::Bytes::from(encoded))
+                .await
+                .expect("the client is listening");
+        }
+    });
+
+    let mut client = WireframeClient::builder().connect(address).await?;
+    let (mut router, mut notifications) =
+        UnsolicitedRouter::<Envelope>::channel(NonZeroUsize::new(8).expect("non-zero"));
+    let request = Envelope::new(1, None, b"ping".to_vec());
+
+    let reply = client.call_correlated_routed(request, &mut router).await?;
+    assert_eq!(reply.payload_bytes(), b"pong".as_slice());
+
+    let notification = notifications.recv().await.expect("the push was routed");
+    assert_eq!(notification.payload_bytes(), b"news".as_slice());
+    Ok(())
+}
+```
+
+The bundled `CorrelationClassifier` treats a terminator and a frame carrying
+the in-flight identifier as replies, and everything else as unsolicited. That
+is not enough when a protocol reuses numeric identifiers: a Hotline-style
+notification can carry the same number as the reply that is outstanding. Those
+protocols supply a classifier that inspects their own reply marker or message
+type instead. Any `FnMut(&P, u64) -> InboundClass` closure is a classifier, so
+the protocol decides which frames are replies, which are unsolicited, and which
+are protocol control traffic to ignore.
+
+Delivery is bounded and fail-fast. The router uses `try_send`, so a full or
+closed sink never blocks the reader. The rejected packet is retained rather
+than dropped, the operation returns `ClientError::UnsolicitedSink`, and the
+connection is no longer safe to reuse in a pool because a frame left the wire
+without reaching the application. Call `UnsolicitedRouter::take_rejected` to
+recover the packet, then reconnect. Until that packet is taken, the next routed
+operation returns `UnsolicitedSinkError::RejectedPending` without sending
+anything. A retained packet alone does not damage the socket; only the `Full`
+and `Closed` variants require recycling. A zero-capacity sink is rejected at
+construction because `NonZeroUsize` makes it unrepresentable.
+
+A routed stream applies the same delivery rules and adds a fixed per-poll
+budget, so a sustained push burst yields to the executor instead of
+monopolizing it. See [Reading streamed replies](#reading-streamed-replies) for
+the reply rules that apply to frames the classifier chooses as replies.
+
+Routed operations need the client and the router borrowed together, so
+`PooledClientLease` does not expose them: a lease checks out a socket for one
+operation and returns it before the caller can hold a router across calls. Use
+a dedicated `WireframeClient` for a connection that must receive pushes, or
+keep using the lease's split-phase `send_envelope` and `receive_envelope`
+methods.
 
 ### Client pools
 
@@ -2935,7 +3047,11 @@ drive, as `wireframe_connections_active` does.
 Every server connection has push queues, so a server can send frames that no
 request asked for. The handle for a connection reaches you in two ways: your
 protocol receives it in `on_connection_setup`, and a
-[session registry](#session-registry) lets any task look it up:
+[session registry](#session-registry) lets any task look it up. The client-side
+counterpart is
+[Receiving server pushes on the client](#receiving-server-pushes-on-the-client),
+which classifies these frames and routes them to the application instead of
+mistaking one for a reply:
 
 <!-- tested-example: guide-server-push -->
 ```rust
