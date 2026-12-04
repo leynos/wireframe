@@ -595,17 +595,23 @@ one place that records activity:
 
 `ActivityRule::counts` decides which of those re-arm the deadline. Add a new
 kind of activity as an `ActivityEvent`, and decide in that one function which
-rules count it.
+rules count it. `ConnectionProtocol` filters `CommandEnded` through a
+`ReplyLedger` first, so the end of a reply reaches the deadline only while a
+completed message is owed one; a streaming handler's reply to a body that is
+still arriving does not.
 
 The loop races `inactivity::expired` in `stream_reads::race_event`, ahead of
 the inbound read, and reports `Event::InactivityDue`. That event does no work:
 `Connection::expire_inactivity`, in `stream_inactivity`, runs at the top of
 every step and is the only place an expiry is delivered, so a connection that
-never reaches the idle race still expires. It applies the decision to the
-deadline before writing anything. A connection that stays open writes the
-hook's frames through `write_pushes`; a closing one writes them through
-`close_with_pushes`, after the frames its push queues already held, with every
-write bounded by `PEER_CLOSED_RESPONSE_GRACE`.
+never reaches the idle race still expires. A frame buffered while the loop was
+busy carries its arrival instant in `InboundFrames::pending_since`: one read
+before the deadline passed is dispatched before the deadline is judged, and one
+read afterwards is not. The decision is applied to the deadline before writing
+anything. A connection that stays open writes the hook's frames through
+`write_pushes`; a closing one writes them through `close_with_pushes`, after
+the frames its push queues already held, with every write bounded by
+`PEER_CLOSED_RESPONSE_GRACE`.
 
 Tests drive the deadline with a paused Tokio clock and assert exact virtual
 instants; see `tests/connection_inactivity.rs` and

@@ -1891,7 +1891,9 @@ _Table 6: Activity rules for the inactivity deadline._
 The bytes of a frame that has not finished arriving never restart the period,
 and under the default rule neither does a fragment or a frame that only
 continues a longer message. A peer cannot hold a connection open by trickling a
-message it never finishes.
+message it never finishes. A reply counts only as the end of a completed
+message's cycle: one that a streaming handler sends before its request body has
+finished arriving does not restart the period.
 
 To record activity yourself, use the connection's `InactivityHandle`, which
 `ConnectionContext::inactivity()` returns. `touch()` restarts the period and
@@ -1971,11 +1973,16 @@ it up: each closing frame has 30 seconds to be written, and a frame that takes
 longer is abandoned along with those behind it. Without a protocol, an expired
 connection simply closes.
 
-The deadline keeps running while a handler does, and an expiry waits for the
-handler to return. Under the default rule the end of the reply restarts the
-period, so a slow handler does not cost the connection its deadline.
-`InactivityExpiry::idle_for()` reports the whole idle time. The deadline runs
-on Tokio's clock, so a test can drive it with `tokio::time::pause`.
+The deadline keeps running while a handler does, and an expiry is delivered
+only between a connection's units of work. It therefore waits for a running
+handler to return and for a streamed or multi-packet reply to finish, however
+long that takes; bound a reply that may never end in the handler that produces
+it. Under the default rule the end of the reply restarts the period, so a slow
+handler does not cost the connection its deadline. Input the connection had
+already read is judged by when it arrived: a frame the peer sent before the
+deadline counts, and one sent after it does not. `InactivityExpiry::idle_for()`
+reports the whole idle time. The deadline runs on Tokio's clock, so a test can
+drive it with `tokio::time::pause`.
 
 ## Running servers
 

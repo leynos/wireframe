@@ -116,6 +116,12 @@ decoded frame.
 The reply cycle counts under the default rule so that a handler that outlasts
 the period does not expire its connection the moment its reply is written. The
 deadline still runs while the handler does; it is re-armed when the cycle ends.
+A reply counts only as the end of a completed message's cycle. A streaming
+handler may answer before its request body has finished arriving, and that
+reply must not re-arm the deadline, so the connection keeps a count of
+completed messages still owed a reply and offers a reply's end to the deadline
+only while that count is positive. Replies are matched by count rather than
+identity, which bounds re-arming at two per completed message.
 
 ### Delivery
 
@@ -140,9 +146,10 @@ which it may queue frames, and returns an `InactivityDecision`:
 A connection with no protocol installed closes on expiry. The decision is
 applied to the deadline before any frame is written, so a slow write cannot
 deliver the same expiry twice; a re-armed period therefore starts when the hook
-returns. A frame the connection read while a write was pending is dispatched
-before the deadline is judged, so activity that arrived before the deadline is
-counted first.
+returns. A frame the connection read while it was busy is judged by when it
+arrived: one read before the deadline passed is dispatched before the deadline
+is judged, so its activity is counted first, and one read afterwards cannot
+rescue a deadline that had already passed.
 
 ### Consequences
 
@@ -152,6 +159,13 @@ counted first.
   setters that replace a context are no longer `const`.
 - A `ConnectionActor` driven directly has no inactivity deadline; the mechanism
   belongs to the prepared server connection, which owns the inbound read.
+- An expiry is delivered only between steps of the connection loop, and a
+  handler or a streamed reply occupies one step for as long as it runs. A reply
+  stream that never ends therefore defers the expiry indefinitely. Letting
+  deadlines progress while a handler, response stream, or writer is pending is
+  the duplex session driver's work, roadmap item 21.2.2 under
+  [RFC 0004](../rfcs/rfc-0004-duplex-session-driver.md), which names this
+  deadline among its success criteria.
 - A handler still cannot reach its connection's handle, which waits on
   [#1014](https://github.com/leynos/wireframe/issues/1014). Until then,
   application-defined activity is recorded from a protocol hook or from a task

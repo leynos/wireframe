@@ -14,7 +14,7 @@
 use super::{ConnectionContext, ProtocolHooks};
 use crate::{
     codec::EofError,
-    inactivity::{ActivityEvent, InactivityDecision, InactivityExpiry},
+    inactivity::{ActivityEvent, InactivityDecision, InactivityExpiry, ReplyLedger},
     push::PushHandle,
 };
 
@@ -36,6 +36,8 @@ pub(crate) struct ConnectionProtocol<F, E> {
     hooks: ProtocolHooks<F, E>,
     /// The single context reused for the connection's lifetime.
     context: ConnectionContext,
+    /// Completed messages whose reply has not yet ended.
+    replies: ReplyLedger,
 }
 
 impl<F, E> ConnectionProtocol<F, E> {
@@ -44,6 +46,7 @@ impl<F, E> ConnectionProtocol<F, E> {
         Self {
             hooks,
             context: ConnectionContext::default(),
+            replies: ReplyLedger::new(),
         }
     }
 
@@ -57,7 +60,11 @@ impl<F, E> ConnectionProtocol<F, E> {
         hooks: ProtocolHooks<F, E>,
         context: ConnectionContext,
     ) -> Self {
-        Self { hooks, context }
+        Self {
+            hooks,
+            context,
+            replies: ReplyLedger::new(),
+        }
     }
 
     /// Replace the context the callbacks observe.
@@ -103,10 +110,16 @@ impl<F, E> ConnectionProtocol<F, E> {
     /// Tell the connection's inactivity deadline that `event` occurred.
     ///
     /// The deadline's own rule decides whether the event re-arms it; a
-    /// connection without a deadline ignores the call.
-    pub(crate) fn record_activity(&self, event: ActivityEvent) {
-        if let Some(inactivity) = self.context.inactivity() {
+    /// connection without a deadline ignores the call. The end of a reply is
+    /// offered only while a completed message is owed one, so a reply sent
+    /// before its request finished arriving is not mistaken for activity.
+    pub(crate) fn record_activity(&mut self, event: ActivityEvent) {
+        let Some(inactivity) = self.context.inactivity() else {
+            return;
+        };
+        if self.replies.admits(event) {
             inactivity.record(event);
         }
+        self.replies.settle(event);
     }
 }
