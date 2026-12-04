@@ -32,8 +32,9 @@ _CONDITIONAL_CLOSE: re.Pattern[str] = re.compile(r"^endif\b")
 def conditional_depth(makefile: str, limit: int) -> int:
     """Return how many Make conditionals enclose the line at ``limit``.
 
-    Only column-zero directives count. A tab-indented line is recipe text that
-    Make hands to the shell, which is why the recipe check reads it instead.
+    GNU Make accepts leading spaces before a conditional directive, so they are
+    removed before matching; only a tab makes the line recipe text, which Make
+    hands to the shell rather than reading as a directive.
 
     Parameters
     ----------
@@ -51,9 +52,10 @@ def conditional_depth(makefile: str, limit: int) -> int:
     for line in makefile[:limit].splitlines():
         if line.startswith("\t"):
             continue
-        if _CONDITIONAL_OPEN.match(line):
+        directive = line.lstrip(" ")
+        if _CONDITIONAL_OPEN.match(directive):
             depth += 1
-        elif _CONDITIONAL_CLOSE.match(line):
+        elif _CONDITIONAL_CLOSE.match(directive):
             depth -= 1
     return depth
 

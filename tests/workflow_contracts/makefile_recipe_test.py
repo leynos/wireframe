@@ -214,6 +214,20 @@ def test_conditional_depth_counts_only_enclosing_blocks() -> None:
     )
 
 
+def test_conditional_depth_counts_space_indented_directives() -> None:
+    """GNU Make accepts leading spaces before a conditional directive."""
+    makefile = (
+        " ifeq (0,1)\n"
+        " test-ui:\n"
+        f"\t{ROOT_HARNESS_COMMAND}\n"
+        " endif\n"
+    )
+    rule = makefile.index("test-ui:")
+    assert conditional_depth(makefile, rule) == 1, (
+        "a space-indented conditional must enclose the rule"
+    )
+
+
 def test_ui_recipe_rejects_a_rule_inside_a_conditional() -> None:
     """A rule wrapped in an inactive conditional is refused, however clean its body."""
     makefile = (

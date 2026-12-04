@@ -52,7 +52,11 @@ def _tokens(command: str) -> list[str]:
 
 
 def _features(tokens: list[str]) -> set[str]:
-    """Return the features one cargo command selects.
+    """Return every feature one cargo command selects.
+
+    Cargo combines repeated ``--features`` selectors, so every occurrence is
+    read rather than only the first. A second selector is otherwise invisible
+    to the contract and could re-enable metrics on the "disabled" check.
 
     Parameters
     ----------
@@ -62,13 +66,63 @@ def _features(tokens: list[str]) -> set[str]:
     Returns
     -------
     set[str]
-        The comma-separated feature names, empty when none are named.
+        The union of the comma-separated feature names, empty when none are
+        named.
     """
-    if "--features" not in tokens:
-        return set()
-    index = tokens.index("--features")
-    assert index + 1 < len(tokens), "--features must carry a value"
-    return set(tokens[index + 1].split(","))
+    features: set[str] = set()
+    for index, token in enumerate(tokens):
+        if token != "--features":
+            continue
+        assert index + 1 < len(tokens), "--features must carry a value"
+        features.update(tokens[index + 1].split(","))
+    return features
+
+
+def _unquote_single(operand: str) -> str:
+    """Remove one layer of single quotes from a printf operand.
+
+    The operands sit inside the assignment's double quotes, where single
+    quotes are literal characters to the outer shell; the inner ``printf``
+    then treats them as quoting. Tokenizing the assignment therefore keeps
+    them, so they are removed here before the operand is compared.
+    """
+    if len(operand) >= 2 and operand[0] == operand[-1] == "'":
+        return operand[1:-1]
+    return operand
+
+
+def _encoded_flags(value: str) -> list[str]:
+    """Return the operands of the ``printf`` that builds the encoded flags.
+
+    The Makefile writes ``$$(printf '%s\\037%s' '--cfg=loom' '-Dwarnings')``.
+    Comparing whole operands refuses a substring such as
+    ``--cfg=loom_disabled`` or an extra flag.
+
+    Parameters
+    ----------
+    value
+        The right-hand side of the command's ``CARGO_ENCODED_RUSTFLAGS``
+        assignment.
+
+    Returns
+    -------
+    list[str]
+        The printf format followed by its unquoted flag operands.
+    """
+    prefix, suffix = "$$(printf ", ")"
+    assert value.startswith(prefix) and value.endswith(suffix), (
+        f"the encoded flags must come from a printf substitution; got {value!r}"
+    )
+    return [_unquote_single(operand) for operand in value[len(prefix) : -len(suffix)].split()]
+
+
+def _assert_encoded_flags(value: str) -> None:
+    """Require the exact unit-separated Loom flags for one check."""
+    operands = _encoded_flags(value)
+    assert operands == ["%s\\037%s", LOOM_FLAG, WARNING_DENIAL], (
+        f"each check must pass exactly {LOOM_FLAG} and {WARNING_DENIAL} "
+        f"through the unit-separated printf; got {operands!r}"
+    )
 
 
 def _commands(makefile: str) -> list[str]:
@@ -129,13 +183,9 @@ def assert_loom_warnings_commands(commands: list[str]) -> None:
         assert name == "CARGO_ENCODED_RUSTFLAGS", (
             f"each check must set CARGO_ENCODED_RUSTFLAGS; got {name!r}"
         )
-        assert value.startswith("$$(printf ") and "%s\\037%s" in value, (
-            "the encoded flags must be joined with the unit separator, "
-            f"got {value!r}"
-        )
-        assert LOOM_FLAG in value and WARNING_DENIAL in value, (
-            f"each check must pass both {LOOM_FLAG} and {WARNING_DENIAL}; "
-            f"got {value!r}"
+        _assert_encoded_flags(value)
+        assert "--all-features" not in tokens, (
+            "each check must pin its feature list, not enable all features"
         )
         assert program == "$(CARGO)", f"each check must run Cargo; got {program!r}"
         assert arguments[:4] == ["check", "-p", "wireframe", "--lib"], (
@@ -193,8 +243,11 @@ def test_loom_warnings_target_rejects_an_inactive_conditional() -> None:
         "echoed",
         "missing-denial",
         "missing-cfg",
+        "suffixed-cfg",
         "default-features",
         "metrics-enabled-again",
+        "second-features",
+        "all-features",
         "wrong-package",
         "shell-operator",
     ],
@@ -210,6 +263,7 @@ def test_loom_warnings_contract_rejects_an_ineffective_recipe(
         "echoed": (first, f"@echo {first}"),
         "missing-denial": (first, first.replace(WARNING_DENIAL, "-Cdebuginfo=0")),
         "missing-cfg": (first, first.replace(LOOM_FLAG, "--cfg=docsrs")),
+        "suffixed-cfg": (first, first.replace(LOOM_FLAG, f"{LOOM_FLAG}_disabled")),
         "default-features": (
             second,
             second.replace("--no-default-features ", ""),
@@ -221,6 +275,8 @@ def test_loom_warnings_contract_rejects_an_ineffective_recipe(
                 "pool,test-support,serializer-bincode,metrics",
             ),
         ),
+        "second-features": (second, f"{second} --features metrics"),
+        "all-features": (second, f"{second} --all-features"),
         "wrong-package": (first, first.replace("-p wireframe", "-p wireframe_testing")),
         "shell-operator": (first, f"{first} | tee /dev/null"),
     }
