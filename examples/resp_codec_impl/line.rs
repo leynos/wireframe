@@ -1,12 +1,53 @@
 //! Bounded CRLF line scanning for the RESP parser.
 //!
 //! The scan never consumes partial input: it reports `Ok(None)` when the line
-//! may still complete, and it enforces the line-length bound on every byte it
-//! examines.
+//! may still complete. The line-length bound is enforced by bounding the
+//! search window rather than by examining every buffered byte, and the
+//! example's framing policy stays local:
+//!
+//! - A line may hold at most `max_len` bytes before its CRLF.
+//! - A carriage return at exactly `max_len` is still searched for its line feed; the first offset
+//!   beyond that bound is out of range.
+//! - A trailing carriage return, or a delimiter-free buffer no longer than `max_len + 1` bytes, is
+//!   incomplete rather than an error.
+//! - A carriage return not followed by a line feed, and a line feed without a carriage return,
+//!   remain line content.
+//!
+//! [`RespAdapter`](super::codec::RespAdapter) applies a second, whole-frame cap
+//! after this scan, so this module mirrors only the parser's line-length
+//! policy and does not claim to bound a complete frame.
 
 use std::io;
 
 use bytes::BytesMut;
+
+/// A search window bounded by the buffered tail and the line-length cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SearchWindow {
+    /// Number of offsets that could hold a carriage return.
+    candidates: usize,
+    /// Number of bytes to search, including the LF lookahead for the last
+    /// candidate.
+    search_len: usize,
+}
+
+impl SearchWindow {
+    /// Bound a scan over a tail of `tail_len` bytes for a `max_len` line.
+    ///
+    /// Both lengths are relative to the tail, so the computation never forms
+    /// `start + max_len + 1` and cannot overflow a caller's offset.
+    const fn new(tail_len: usize, max_len: usize) -> Self {
+        let candidates = bounded_min(tail_len, max_len.saturating_add(1));
+        let search_len = bounded_min(tail_len, candidates.saturating_add(1));
+        Self {
+            candidates,
+            search_len,
+        }
+    }
+}
+
+/// Return the smaller of two lengths in a `const` context.
+const fn bounded_min(left: usize, right: usize) -> usize { if left < right { left } else { right } }
 
 /// Find a bounded CRLF line without consuming partial input.
 pub(super) fn parse_line(
@@ -14,55 +55,24 @@ pub(super) fn parse_line(
     start: usize,
     max_len: usize,
 ) -> Result<Option<(&[u8], usize)>, io::Error> {
-    match scan_line(buf, start, max_len)? {
-        LineScan::Found(line, next) => Ok(Some((line, next))),
-        LineScan::Incomplete | LineScan::Continue => Ok(None),
-    }
-}
-
-/// Examine each buffered byte from `start` until one decides the scan.
-fn scan_line(buf: &BytesMut, start: usize, max_len: usize) -> Result<LineScan<'_>, io::Error> {
-    for index in start..buf.len() {
-        let scan = scan_byte(buf, start, index, max_len)?;
-        if !matches!(scan, LineScan::Continue) {
-            return Ok(scan);
-        }
-    }
-    Ok(LineScan::Continue)
-}
-
-/// What examining one byte of a bounded line scan decided.
-enum LineScan<'a> {
-    /// Keep scanning at the next byte.
-    Continue,
-    /// A `\r` was the last buffered byte, so the line may still complete.
-    Incomplete,
-    /// The line, and the index just past its CRLF.
-    Found(&'a [u8], usize),
-}
-
-/// Examine the byte at `index`, enforcing the line-length bound first.
-fn scan_byte(
-    buf: &BytesMut,
-    start: usize,
-    index: usize,
-    max_len: usize,
-) -> Result<LineScan<'_>, io::Error> {
-    if index.saturating_sub(start) > max_len {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
-    }
-    if buf.get(index).copied() != Some(b'\r') {
-        return Ok(LineScan::Continue);
-    }
-    match buf.get(index + 1).copied() {
-        None => Ok(LineScan::Incomplete),
-        Some(b'\n') => {
-            let line = buf
-                .get(start..index)
+    let Some(tail) = buf.get(start..) else {
+        return Ok(None);
+    };
+    let window = SearchWindow::new(tail.len(), max_len);
+    let searchable = tail
+        .get(..window.search_len)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "line bounds"))?;
+    match memchr::memmem::find(searchable, b"\r\n") {
+        Some(position) => {
+            let line = tail
+                .get(..position)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "line bounds"))?;
-            Ok(LineScan::Found(line, index + 2))
+            Ok(Some((line, start + position + 2)))
         }
-        Some(_) => Ok(LineScan::Continue),
+        None if tail.len() > window.candidates => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"))
+        }
+        None => Ok(None),
     }
 }
 
@@ -81,7 +91,7 @@ mod tests {
     use proptest::prelude::*;
     use rstest::rstest;
 
-    use super::parse_line;
+    use super::{SearchWindow, parse_line};
 
     /// A scanner result normalised for comparison.
     ///
@@ -172,6 +182,61 @@ mod tests {
     /// Bytes biased towards CR and LF so generated scans reach delimiter paths.
     fn crlf_biased_byte() -> impl Strategy<Value = u8> {
         prop_oneof![Just(b'\r'), Just(b'\n'), any::<u8>()]
+    }
+
+    /// A window boundary case and the searched length it must produce.
+    #[rstest]
+    #[case::empty_tail(0, 0, 0)]
+    #[case::empty_tail_with_limit(0, 8, 0)]
+    #[case::tail_inside_cap(2, 8, 2)]
+    #[case::tail_at_cap(8, 8, 8)]
+    #[case::tail_one_past_cap(9, 8, 9)]
+    #[case::tail_two_past_cap(10, 8, 10)]
+    #[case::zero_limit(6, 0, 2)]
+    #[case::limit_max(6, usize::MAX, 6)]
+    #[case::tail_max(usize::MAX, 4, 6)]
+    #[case::both_max(usize::MAX, usize::MAX, usize::MAX)]
+    fn search_window_stays_within_the_tail_and_cap(
+        #[case] tail_len: usize,
+        #[case] max_len: usize,
+        #[case] expected_search_len: usize,
+    ) {
+        let window = SearchWindow::new(tail_len, max_len);
+        assert_eq!(
+            window.search_len, expected_search_len,
+            "the search window must cover every candidate CR and one LF lookahead"
+        );
+        assert!(
+            window.search_len <= tail_len,
+            "the search window must not exceed the buffered tail"
+        );
+        assert!(
+            window.search_len <= max_len.saturating_add(2),
+            "the search window must not exceed the cap plus CRLF lookahead"
+        );
+        assert!(
+            window.candidates <= max_len.saturating_add(1),
+            "the candidate count must include exactly the offsets at or below the cap"
+        );
+        assert!(
+            window.candidates <= tail_len,
+            "the candidate count must not exceed the buffered tail"
+        );
+    }
+
+    proptest! {
+        /// Arbitrary tail lengths and caps keep the same relative bounds.
+        #[test]
+        fn search_window_is_bounded_for_arbitrary_lengths(
+            tail_len in any::<usize>(),
+            max_len in any::<usize>(),
+        ) {
+            let window = SearchWindow::new(tail_len, max_len);
+            prop_assert!(window.search_len <= tail_len);
+            prop_assert!(window.search_len <= max_len.saturating_add(2));
+            prop_assert!(window.candidates <= max_len.saturating_add(1));
+            prop_assert!(window.candidates <= tail_len);
+        }
     }
 
     /// Production search agrees with the bytewise oracle at every boundary.

@@ -59,6 +59,7 @@ bb8 = { version = "0.9.1", optional = true }
 
 [dev-dependencies]
 itoa = "1.0"
+memchr = "2.7"
 tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 rstest = "0.29.0"
 rstest-bdd = "0.6.0"
