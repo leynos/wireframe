@@ -26,7 +26,7 @@ mod lane;
 ///
 /// - `high_prio_tx` – channel for frames that must be sent before any low-priority traffic.
 /// - `low_prio_tx` – channel for best-effort frames.
-/// - `limiter` – optional rate-limiter enforcing global push throughput.
+/// - `limiter` – optional rate-limiter enforcing the queue pair's push budget.
 /// - `dead_letter` – drop destination and diagnostics for discarded frames.
 /// - `waits` – what this handle's awaited pushes had to wait for.
 pub(crate) struct PushHandleInner<F> {
@@ -67,8 +67,11 @@ impl<F: FrameLike> PushHandle<F> {
 
     /// Push a high-priority frame subject to rate limiting.
     ///
-    /// The call awaits if the rate limiter has no available tokens or
-    /// the queue is full.
+    /// The call awaits if the rate limiter has no available tokens or the
+    /// queue is full. It reserves a queue slot first and holds that reservation
+    /// while it waits for a permit, so the frame is queued only once both are
+    /// available. If the connection closes before the frame is sent, the call
+    /// returns [`PushError::Closed`]; a permit already drawn is not refunded.
     ///
     /// # Errors
     ///
@@ -103,6 +106,10 @@ impl<F: FrameLike> PushHandle<F> {
     /// Push a low-priority frame subject to rate limiting.
     ///
     /// Awaits if the rate limiter has no available tokens or the queue is full.
+    /// Like [`push_high_priority`](Self::push_high_priority), it holds its
+    /// reserved slot while it waits for a permit. If the connection closes
+    /// before the frame is sent, the call returns [`PushError::Closed`], and a
+    /// permit already drawn is not refunded.
     ///
     /// # Errors
     ///
@@ -176,30 +183,46 @@ impl<F: FrameLike> PushHandle<F> {
     /// Attempt to push a frame with the given priority and policy.
     ///
     /// Unlike [`push_high_priority`](Self::push_high_priority) and
-    /// [`push_low_priority`](Self::push_low_priority), this method never waits:
-    /// it makes one non-blocking attempt to reserve queue capacity and, only
-    /// then, one non-blocking attempt to acquire a rate-limit permit. Capacity
-    /// is reserved before a permit is drawn, matching the awaited helpers, so a
-    /// push refused for a full queue spends no rate budget and a rate refusal
-    /// releases its reservation without changing the queue. A frame is not
-    /// queued when the limiter has no permit, so a producer cannot exceed the
-    /// configured rate by using this path.
+    /// [`push_low_priority`](Self::push_low_priority), this method never waits.
+    /// It checks, in this order:
+    ///
+    /// 1. the frame's encoded size against the configured and codec limits;
+    /// 2. whether the lane is closed;
+    /// 3. whether the lane has capacity, applying the [`PushPolicy`] when it does not;
+    /// 4. whether the shared rate limiter has a permit.
+    ///
+    /// Capacity is checked before the rate limiter, matching the awaited
+    /// helpers, so a full lane spends no rate budget. If the lane has room but
+    /// the limiter has no permit, the reservation is released, the queue is
+    /// left unchanged, and [`PushError::RateLimited`] is returned. That refusal
+    /// does not apply the drop policy and does not route the frame to the
+    /// dead-letter queue. The frame has been consumed, so a retry needs a copy
+    /// of it.
+    ///
+    /// The lane can close between the closure check and the send. When that
+    /// happens this method may consume a permit, return
+    /// [`PushError::RateLimited`], or return `Ok(())` even though the frame is
+    /// never delivered. `Ok(())` is not a delivery receipt: the connection may
+    /// still be closing, and the frame may be discarded before it reaches the
+    /// wire.
     ///
     /// # Errors
     ///
-    /// Returns [`PushError::RateLimited`] when the queue has room but the
+    /// Returns [`PushError::RateLimited`] when the lane has room but the
     /// shared rate limiter has no permit available. The reservation is then
     /// released, leaving the queue unchanged, and the frame is discarded
     /// without being queued or dead-lettered; the caller may retry after the
-    /// next refill window. Returns [`PushError::QueueFull`] if the queue is
+    /// next refill window. Returns [`PushError::QueueFull`] if the lane is
     /// full and the policy is [`PushPolicy::ReturnErrorIfFull`]. Returns
     /// [`PushError::Closed`] if the receiving end has been dropped, which is
     /// reported even when no permit is available: a closed connection is
     /// permanent, so a producer must not be told to retry after a refill.
     /// Returns [`PushError::FrameTooLarge`] if the connection's codec cannot
     /// encode the frame. When [`PushPolicy::DropIfFull`] or
-    /// [`PushPolicy::WarnAndDropIfFull`] is used, a configured dead letter
-    /// queue receives the dropped frame.
+    /// [`PushPolicy::WarnAndDropIfFull`] is used, a configured dead-letter
+    /// queue receives the dropped frame if its non-blocking send succeeds;
+    /// otherwise the frame is lost and `wireframe_push_drops_total` records
+    /// the loss.
     ///
     /// # Examples
     ///
