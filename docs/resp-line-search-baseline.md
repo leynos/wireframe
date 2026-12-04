@@ -60,15 +60,16 @@ is the boundary the line search lives behind.
 
 ## Measurement provenance
 
-| Capture  | Revision                               | Date (UTC) | Host load | Supplies            |
-| -------- | -------------------------------------- | ---------- | --------- | ------------------- |
-| `before` | scanner `7b8f53cc`, harness `30f6a74c` | 2026-12-04 | 33–26     | Bytewise scan       |
-| `after`  | `30f6a74c`                             | 2026-12-04 | 25–21     | `memmem::find` scan |
+| Capture  | Revision                                              | Date (UTC) | Host load | Supplies            |
+| -------- | ----------------------------------------------------- | ---------- | --------- | ------------------- |
+| `before` | tree `e3098236` with the bytewise scanner substituted | 2026-12-04 | 20        | Bytewise scan       |
+| `after`  | `e3098236`                                            | 2026-12-04 | 22–19     | `memmem::find` scan |
 
 The benchmark harness in `benches/resp_line_search.rs` is byte-identical
-between the two captures. The before capture used the production scanner from
-`7b8f53cc`, temporarily substituted into the post-repair tree; the after
-capture used the same tree unchanged. Each capture is one run of:
+between the two captures. The before capture used the bytewise scanner retained
+as the oracle in `line_tests.rs`, substituted for `parse_line` in the tree at
+`e3098236`; the after capture used the same tree unchanged. Each capture is one
+run of:
 
 ```sh
 RUSTFLAGS="-D warnings" cargo bench --features examples \
@@ -78,9 +79,9 @@ RUSTFLAGS="-D warnings" cargo bench --features examples \
 for the before capture, and the same command with `--baseline resp-before` for
 the after capture. Both exited with status `0`.
 
-Host load is the one-minute average across each capture. The before capture ran
-at a higher load than the after capture, because other agents' compile work was
-running throughout, so the comparison is indicative rather than a controlled
+Host load is the one-minute average across each capture. The two captures ran
+back-to-back under comparable load, but other agents' compile work was running
+throughout, so the comparison is indicative rather than a controlled
 experiment. Each figure is a single run, and Criterion's confidence interval
 describes the uncertainty of the mean within that run; it does not describe the
 spread between runs.
@@ -89,30 +90,30 @@ spread between runs.
 
 | Workload | Estimate  | Confidence interval | Throughput   | Outliers |
 | -------- | --------- | ------------------- | ------------ | -------- |
-| `tiny`   | 40.289 ns | 39.212–41.622 ns    | 118.35 MiB/s | 8        |
-| `max`    | 561.27 ns | 537.98–595.39 ns    | 1.6991 GiB/s | 3        |
+| `tiny`   | 39.633 ns | 37.767–41.663 ns    | 120.31 MiB/s | 4        |
+| `max`    | 571.91 ns | 556.48–588.07 ns    | 1.6675 GiB/s | 2        |
 
-The `tiny` capture reported five high-mild and three high-severe outliers. The
-`max` capture reported two high-mild and one high-severe outlier.
+The `tiny` capture reported four high-mild outliers. The `max` capture reported
+two high-mild outliers.
 
 ## After
 
 | Workload | Estimate  | Confidence interval | Throughput   | Change (time) | Outliers |
 | -------- | --------- | ------------------- | ------------ | ------------- | -------- |
-| `tiny`   | 56.130 ns | 53.442–59.330 ns    | 84.953 MiB/s | +39.409 %     | 8        |
-| `max`    | 153.81 ns | 147.90–161.06 ns    | 6.2004 GiB/s | −72.195 %     | 13       |
+| `tiny`   | 53.878 ns | 51.750–56.447 ns    | 88.503 MiB/s | +46.521 %     | 7        |
+| `max`    | 168.66 ns | 161.67–175.57 ns    | 5.6543 GiB/s | −73.965 %     | 3        |
 
 The change column is Criterion's estimate against the named baseline. Its
-confidence intervals are +32.668 % to +46.711 % for `tiny` and −73.951 % to
-−70.498 % for `max`, both with p = 0.00. The `tiny` capture reported five
-high-mild and three high-severe outliers; the `max` capture reported nine
-high-mild and four high-severe outliers.
+confidence intervals are +38.329 % to +57.391 % for `tiny` and −75.061 % to
+−72.717 % for `max`, both with p = 0.00. The `tiny` capture reported four
+high-mild and three high-severe outliers; the `max` capture reported three
+high-mild outliers.
 
-The tiny workload moved from 40.289 ns to 56.130 ns, and Criterion estimated a
-+39.409 % change. A five-byte frame pays the search primitive's fixed setup
-cost, which the bytewise loop did not. The absolute difference is about 16 ns,
+The tiny workload moved from 39.633 ns to 53.878 ns, and Criterion estimated a
++46.521 % change. A five-byte frame pays the search primitive's fixed setup
+cost, which the bytewise loop did not. The absolute difference is about 14 ns,
 and the frame is still dominated by the parser's other work. The maximum frame
-moved from 561.27 ns to 153.81 ns, with a Criterion change estimate of −72.195
+moved from 571.91 ns to 168.66 ns, with a Criterion change estimate of −73.965
 %, because the search now stops at the delimiter without a per-byte branch.
 
 ## Interpretation and limits
