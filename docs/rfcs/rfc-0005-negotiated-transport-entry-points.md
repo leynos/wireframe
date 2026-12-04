@@ -32,6 +32,15 @@ charged until its ownership ends through consumption, rejection, abort,
 timeout, cancellation, or close. Retained shared views keep their allocation
 charge under RFC 0007. Setup bounds bytes, time, rounds, and cancellation.
 
+`Reject` carries a consumer-typed reason when setup recognizes a
+protocol-specific rejection. The consumer may use that reason to select a
+reason-dependent reply or send no reply. Wireframe defines no protocol-specific
+rejection codes. Framework failures such as timeout, transport I/O failure,
+size limit, and malformed encoding remain distinct from consumer reasons;
+callers can classify them without parsing strings or inspecting an embedded I/O
+error. Setup replies are best-effort: shutdown or cancellation may abandon a
+reply before it is written.
+
 First priority is raw stream setup: an already-established stream, server-first
 greeting, client-first startup, TLS handoff, and in-band phase changes.
 Adapting an existing parsed stream/sink is a lower-priority optional connector
@@ -152,10 +161,11 @@ implementation, without introducing competing readers or writers.
 
 The key risk is upgrading with bytes already prefetched by a codec. The
 contract therefore transfers the actual unread buffer and forbids hidden second
-readers. Existing bincode preamble handling is an example, not the required
-setup abstraction. Revisit ADR 010's transport/frame boundary and ADR 012's
-prepared-app boundary when implementing this RFC; breaking replacement is
-allowed.
+readers. Existing bincode preamble handling, including an interim server API
+that pairs a decoder with a typed rejection handler, is an example, not the
+required generic setup abstraction. Revisit ADR 010's transport/frame boundary
+and ADR 012's prepared-app boundary when implementing this RFC; breaking
+replacement is allowed.
 
 [^1]: [Issue #1023](https://github.com/leynos/wireframe/issues/1023).
 [^2]: [Issue #1015](https://github.com/leynos/wireframe/issues/1015).
