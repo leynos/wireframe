@@ -1017,6 +1017,13 @@ the shared connection-local lifecycle from 20.1.3 and test harness work from
     numeric routes, or correlation casts; local tickets are not wire IDs.
   - Success: both server adapters use the same public API and pass independent
     fixtures. No server is called delivered until it is runnable.
+  - Success: fixtures cover differing reply route or type and handler-set
+    status, equal-valued identifiers from independent sources, present zero
+    and maximum tokens, adapter-consumed completion without a warning, and
+    documented handler-visible context. Apply the five added consumer-fixture
+    criteria in
+    [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance);
+    qualification of the complete ACP toy remains in 21.8.7.
 - [ ] 21.1.2. Implement configurable length framing required by both toy
   servers. See [RFC 0006](rfcs/rfc-0006-configurable-framing-primitives.md).
   - Cover partial reads, coalesced frames, checked lengths, EOF, and bounded
@@ -1060,6 +1067,17 @@ it with consumers.
     guarantee to bypass unread bytes. Close settles operations once while
     outstanding ownership remains charged. Validate Hotline and Modbus here;
     21.8.5–21.8.9 integrate and qualify the ACP consumer path.
+  - Success: traces document reply and follow-up wire order without rewriting
+    correlation; an external graceful close writes the final accepted frame
+    under the bounded local-write contract; selected deadlines include
+    adapter-rearmed inactivity that raw byte arrival does not re-arm. Apply
+    the three added driver-level consumer criteria in
+    [RFC 0004 acceptance](rfcs/rfc-0004-duplex-session-driver.md#acceptance),
+    including its open ADR decision; qualification of the complete ACP toy
+    remains in 21.8.7. See
+    [#1022](https://github.com/leynos/wireframe/issues/1022),
+    [#1017](https://github.com/leynos/wireframe/issues/1017), and
+    [#1021](https://github.com/leynos/wireframe/issues/1021).
 - [ ] 21.2.3. Validate mxd's migration against its pinned Hotline fixtures and
   deliver standalone Hotline and Modbus toy servers. See
   [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md), [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md),
@@ -1067,6 +1085,12 @@ it with consumers.
   - Requires 21.2.1 and 21.2.2.
   - Success: mxd-specific codec and assembly are not production dependencies
     of Wireframe; its existing push and broadcast behaviour remains validated.
+  - Success: the mxd migration and Hotline toy pass applicable Hotline
+    equivalents of the five added consumer-fixture criteria in
+    [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance)
+    without the `Envelope` and bincode round trip. Separate non-Hotline wire
+    fixtures exercise each criterion through the same public API as 21.1.1.
+    No mxd-specific code enters Wireframe production dependencies.
 
 ### 21.3. Prove generic negotiation and database sessions
 
@@ -1079,6 +1103,16 @@ ordered multi-message replies for established database protocols.
   - Requires 21.2.2.
   - Success: server-first and client-first toy handshakes preserve coalesced
     application bytes and have bounded deadlines.
+  - Success: raw-stream hand-off preserves exact unread bytes, connection
+    accounting, server-stop cancellation, and one teardown. Policy rejection
+    writes bounded bytes, including zero, then closes with metrics separating
+    it from setup faults and no error-level log or handler-error metric.
+    Fixtures consume a fixed-size raw header without a bincode type and expose
+    setup metadata to handlers. Apply the four added setup consumer criteria in
+    [RFC 0005 acceptance](rfcs/rfc-0005-negotiated-transport-entry-points.md#acceptance);
+    qualification of the complete ACP toy remains in 21.8.7. See
+    [#1015](https://github.com/leynos/wireframe/issues/1015), and
+    [#1023](https://github.com/leynos/wireframe/issues/1023).
 - [ ] 21.3.2. Implement a Kafka toy broker for a pinned API-version subset.
   Cover version-aware replies, ordered pipelining, and no-response produce. See
   [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md), [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md),

@@ -50,6 +50,10 @@ owns protocol-field meaning; the application owns domain semantics. Core has no
 protocol-name branches. Already-parsed message-stream routing is optional and
 lower priority than raw negotiation and native framing.
 
+The opaque reply context returns to the adapter at application completion; it
+is not a handler-visible API. Connection-local context supplied to a handler is
+a separate concern, whose visible fields remain open under issue #1014.[^1]
+
 ## Native types and reusable boundaries
 
 The public boundary must not require `Envelope`, `PacketParts`, bincode traits,
@@ -105,6 +109,35 @@ using public APIs only. Generated action, completion, and cancellation traces
 must prove each dispatch context settles exactly once, including recovery and
 close races, while outstanding ownership retains its charge.
 
+Consumer fixtures also establish these observable outcomes:
+
+- A Modbus reply changes the function code by setting its high bit and returns
+  an exception code; the Domain Name System (DNS) fixture sets the
+  query/response (QR) bit and response code (RCODE); memcached binary changes
+  magic `0x80` to `0x81` and status. These reply fields differ from the
+  request. DNS and memcached also assert that the handler sets status
+  independently of the payload.
+- An ACP trace sends a server-originated JSON-RPC request with an identifier
+  from a per-connection counter, then replies to a client request whose
+  identifier has the same numeric value. The identifiers come from independent
+  sources and neither is rewritten. ACP notifications remain identifier-free.
+- A Modbus fixture treats transaction identifiers `0` and the maximum `0xFFFF`
+  as present correlation tokens.
+- An ACP response with an unknown identifier is consumed without dispatch or
+  output, completes normally, produces no warning-level log or fabricated
+  terminator, and processes the next valid frame normally.
+- An end-to-end Modbus fixture asserts which connection and native-request
+  fields reach the handler and how they reach a correctly addressed native
+  reply. The accepted design must enumerate handler-visible connection
+  identity, peer metadata, consumer-owned setup value, and native-request
+  fields; the allowed field set remains open under issue #1014.[^1]
+
+mxd pins wireframe v0.3.0. Its codec illustrates the workaround: the decoder
+converts the native header through `Envelope` and bincode; its encoder unwraps
+and re-parses the payload; `frame_payload` and `wrap_payload` are identity
+functions.[^2] This motivates a generic native boundary; it does not define
+normative Hotline semantics, which remain in the protocol documentation.[^3]
+
 ## Conceptual operations and invariants
 
 Names below describe the contract, not compiled API. An implementation can use
@@ -137,7 +170,7 @@ representation and check its size afterwards.
 
 ## mxd migration example
 
-At mxd commit `e0dbf2b8289f3b296d8b2825ba533b31ca82363b`,
+At mxd commit `ff8df8d77f9d8a910d7cd209dacca44976e07cd7`,
 `src/wireframe/codec/frame.rs` handles native 20-byte headers, maps `header.ty`
 through `route_id_for`, and translates with a bincode `Envelope`. The proposed
 adapter lets this codec return the Hotline message type and correlation token
@@ -157,8 +190,25 @@ limit; the ACP toy rejects batches rather than expanding them implicitly.
 Risks include making context too opaque to inspect in diagnostics and making
 native borrowing impossible for zero-copy users. Provide safe debug metadata
 and owned/shared byte handles without exposing private driver internals.
+
+Open question: which connection identity, peer metadata, consumer-owned setup
+value, and native-request fields may handlers and middleware read? Keep the
+field set open under issue #1014 and require an end-to-end example before
+resolving it.[^1]
+
 Supersede the mandatory-envelope assumptions in ADR 004 and ADR 005; preserve
 useful codec/serializer implementations only where they remain simpler than the
 new native path. Update affected codec, packet, correlation, envelope, and
 serializer APIs together with migration examples and compile-time tests. No new
 shared crate or Magitek production dependency is required by this RFC.
+
+[^1]: [Issue #1014](https://github.com/leynos/wireframe/issues/1014).
+[^2]: mxd pins wireframe v0.3.0;
+      [`src/wireframe/codec/frame.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/codec/frame.rs)
+      and [`src/wireframe/handshake.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/handshake.rs)
+      are pinned at `ff8df8d`; the codec demonstrates the envelope round trip
+      and the callbacks write handshake replies directly to `TcpStream`.
+[^3]: Hotline protocol documentation,
+      [reply semantics](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/protocol.md#4-reply-semantics)
+      and
+      [transaction IDs, reassembly, and correlation](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#transaction-ids-reassembly-and-correlation).
