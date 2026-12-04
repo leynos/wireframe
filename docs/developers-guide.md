@@ -1661,7 +1661,8 @@ component that owns it:
   recorded; the loop continues without dispatching anything.
 - `Buffered` — a complete message for a buffered route, produced by
   `assembly_dispatch::buffered_outcome` or, with no assembler or assembly
-  state, by `fallback_outcome`; it runs through the middleware chain.
+  state, by `fallback_outcome`; a registered route's message runs through the
+  middleware chain, while the application fallback path bypasses it.
 - `StreamStarted` — produced by `stream_assembly::accept_streaming_first`, or
   by `fallback_outcome`; it opens the slot's handler and admits the first chunk.
 - `StreamChunk` — produced by `stream_assembly::accept_streaming_continuation`;
@@ -1684,9 +1685,10 @@ unwrapped service from `WireframeApp::fallback` with the incoming identifier,
 or returns `None`, which keeps the existing `warn!` and `Dispatch::Continue`.
 The fallback bypasses `wrap` middleware and never receives a streaming body:
 only a `streaming_route` identifier opens one, so an unregistered identifier is
-classified as buffered. The `StreamFallback` outcome and `fallback_outcome`
-function are streaming dispatch mechanisms unrelated to
-`WireframeApp::fallback`.
+classified as buffered. The `StreamFallback` outcome and the `fallback_outcome`
+helper are assembly-dispatch mechanisms unrelated to `WireframeApp::fallback`:
+`fallback_outcome` returns `Buffered` when the identifier has no streaming
+route, and a streaming outcome only when it does.
 
 ### Streaming dispatch slot architecture
 
@@ -3747,7 +3749,7 @@ failure into a pass.
 
 #### Serializer and response-handler bounds
 
-Five fixtures pin the type-level contracts around response streaming and
+Seven fixtures pin the type-level contracts around response streaming and
 prepared applications:
 
 | Fixture                                                | Contract it pins                                                   |
@@ -3755,6 +3757,7 @@ prepared applications:
 | `tests/ui/codec_without_default_serializer.rs`         | `with_codec` needs no `S: Default` once a serializer is installed  |
 | `tests/ui/prepared_app_rejects_borrowed_serializer.rs` | `handle_connection_result` requires `S: 'static`                   |
 | `tests/ui/response_handler_borrows_request.rs`         | a response-handler future may borrow its request across an `await` |
+| `tests/ui/fallback_borrows_request.rs`                 | a fallback future may borrow its request across an `await`         |
 | `tests/ui/prepared_app_rejects_route.rs`               | `PreparedApp` has no `route` method                                |
 | `tests/ui/prepared_app_rejects_route_response.rs`      | `PreparedApp` has no `route_response` method                       |
 | `tests/ui/prepared_app_rejects_fallback.rs`            | `PreparedApp` has no `fallback` method                             |
@@ -3763,13 +3766,14 @@ The first fixture prepares nothing; it only builds an application, so a
 regression that reintroduces the redundant `Default` bound fails to type check.
 The second prepares successfully and fails at the connection boundary, which
 pins that the `'static` requirement belongs to the connection and not to
-preparation. The third passes, because the response handler's higher-ranked
-lifetime lets a handler read request data after an asynchronous step instead of
-copying it up front. The fourth and fifth fixtures prepare successfully and
-then call `route` and `route_response` on the result, which fails to type check
-because `PreparedApp` deliberately has no route-registration surface.
-Preparation fixes the route table, so a call that adds a route belongs on
-`WireframeApp` before `prepare()` rather than on the prepared application.
+preparation. The third and fourth pass, because the response-handler and
+fallback higher-ranked lifetimes let a handler read request data after an
+asynchronous step instead of copying it up front. The last three fixtures
+prepare successfully and then call `route`, `route_response`, or `fallback` on
+the result, which fails to type check because `PreparedApp` deliberately has no
+route-registration surface and no fallback slot. Preparation fixes the route
+table and the fallback, so a call that changes either belongs on `WireframeApp`
+before `prepare()` rather than on the prepared application.
 
 ### Feature files and step definitions
 
