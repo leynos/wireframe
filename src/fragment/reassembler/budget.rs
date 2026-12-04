@@ -1,9 +1,65 @@
-//! Shared admission and accounting helpers for reassembly buffers.
+//! Shared admission, accounting, and expiry-index helpers for reassembly
+//! buffers.
 
-use std::{collections::hash_map::OccupiedEntry, num::NonZeroUsize};
+use std::{
+    collections::{
+        BTreeSet,
+        hash_map::{OccupiedEntry, VacantEntry},
+    },
+    num::NonZeroUsize,
+    time::Instant,
+};
 
 use super::PartialMessage;
 use crate::fragment::{MessageId, ReassemblyError};
+
+/// Mutable bookkeeping shared by the admission and removal paths.
+///
+/// The budget and the expiry index are always updated together: a partial that
+/// leaves the buffer map must release its bytes and its deadline record in the
+/// same step, or a later expiry sweep could evict a reused message id early.
+pub(super) struct Bookkeeping<'a> {
+    /// Admission limits and retained-byte accounting.
+    pub(super) budget: &'a mut ReassemblyBudget,
+    /// One `(started_at, message id)` record per buffered partial.
+    pub(super) expiry_index: &'a mut BTreeSet<(Instant, u64)>,
+}
+
+/// Store an admitted partial and record the start time that orders its expiry.
+///
+/// Callers reach here only after every admission check has passed, so the index
+/// never holds a record for a partial that was never buffered.
+pub(super) fn insert_indexed_partial(
+    bookkeeping: &mut Bookkeeping<'_>,
+    vacant: VacantEntry<'_, MessageId, PartialMessage>,
+    partial: PartialMessage,
+) {
+    let message_id = *vacant.key();
+    let record = (partial.started_at(), message_id.get());
+    vacant.insert(partial);
+    // The index must be maintained in release builds too, so the mutation
+    // stays outside the debug-only assertion.
+    let inserted = bookkeeping.expiry_index.insert(record);
+    debug_assert!(inserted, "expiry record inserted twice for one partial");
+}
+
+/// Remove a buffered partial, release its bytes, and drop its deadline record.
+///
+/// Completion and rejection use this helper. The timeout sweep in
+/// `purge_expired_at` drops the index record and calls
+/// `ReassemblyBudget::remove_partial` directly for timed-out partials.
+pub(super) fn remove_indexed_partial(
+    bookkeeping: &mut Bookkeeping<'_>,
+    occupied: OccupiedEntry<'_, MessageId, PartialMessage>,
+) -> PartialMessage {
+    let message_id = *occupied.key();
+    let partial = bookkeeping.budget.remove_partial(occupied);
+    let removed = bookkeeping
+        .expiry_index
+        .remove(&(partial.started_at(), message_id.get()));
+    debug_assert!(removed, "buffered partial had no expiry record");
+    partial
+}
 
 /// Per-connection limits and exact accounting for retained partial payloads.
 #[derive(Debug)]

@@ -1137,9 +1137,14 @@ the message assembler sees it. Four limits protect the reassembling side:
 
 - `max_message_size` caps the reassembled payload. Exceeding it counts as a
   deserialization failure.
-- `reassembly_timeout` evicts stale partial messages.
+- `reassembly_timeout` evicts stale partial messages. Expiry compares the age
+  of the first fragment against the timeout, so a continuation does not extend
+  a series' deadline.
 - `max_concurrent_partials` limits incomplete messages per connection.
-- `max_buffered_bytes` caps their total size.
+- `max_buffered_bytes` caps their total size. It counts retained payload bytes
+  only: per-partial metadata, spare buffer capacity, and any minimum per-entry
+  charge are excluded. The concurrent-partial cap is what bounds empty or tiny
+  incomplete series that the byte cap would admit cheaply.
 
 Exceeding either of the last two closes the connection immediately.
 `for_frame_budget` sets them to `min(frame_budget, 64)` partial messages and
