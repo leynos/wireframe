@@ -4,10 +4,10 @@
 //! compositions in delivery order, `Debug` names both parts, and `into_stream`
 //! yields the follow-ups after the reply.
 
-use futures::{TryStreamExt, stream};
+use futures::{StreamExt, TryStreamExt, stream};
 use rstest::rstest;
 
-use super::{FrameStream, Response};
+use super::{FrameStream, Response, WireframeError};
 
 #[rstest]
 fn with_follow_ups_appends_instead_of_nesting() {
@@ -96,4 +96,26 @@ async fn into_stream_chains_follow_ups_after_a_streamed_reply() {
         .expect("the response stream should complete");
 
     assert_eq!(frames, vec![1, 2, 3], "follow-ups follow the stream");
+}
+
+#[rstest]
+#[tokio::test]
+async fn into_stream_stops_after_a_reply_error() {
+    let reply: FrameStream<u8, ()> =
+        Box::pin(stream::iter(vec![Ok(1), Err(WireframeError::Protocol(()))]));
+    let response: Response<u8, ()> = Response::Stream(reply).with_follow_ups(vec![2]);
+    let mut frames = response.into_stream();
+
+    assert!(
+        matches!(frames.next().await, Some(Ok(1))),
+        "the reply frame is yielded first"
+    );
+    assert!(
+        matches!(frames.next().await, Some(Err(WireframeError::Protocol(())))),
+        "the reply error is yielded"
+    );
+    assert!(
+        frames.next().await.is_none(),
+        "a failed reply must not yield follow-ups"
+    );
 }

@@ -36,6 +36,7 @@ use futures::{Stream, StreamExt, stream};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::response_follow_up_stream::{FollowUpStreamState, next_follow_up_frame};
 pub use crate::{NoProtocolError, WireframeError};
 
 /// A type alias for a type-erased, dynamically dispatched stream of frames.
@@ -285,10 +286,14 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
             Self::Stream(s) => s,
             Self::MultiPacket(rx) => ReceiverStream::new(rx).map(Ok).boxed(),
             Self::Empty => stream::empty().boxed(),
-            Self::WithFollowUps { reply, follow_ups } => reply
-                .into_stream()
-                .chain(stream::iter(follow_ups.into_iter().map(Ok)))
-                .boxed(),
+            Self::WithFollowUps { reply, follow_ups } => stream::unfold(
+                FollowUpStreamState::Reply {
+                    stream: reply.into_stream(),
+                    follow_ups,
+                },
+                next_follow_up_frame::<F, E>,
+            )
+            .boxed(),
         }
     }
 }

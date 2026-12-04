@@ -321,3 +321,33 @@ async fn a_composition_without_follow_ups_behaves_like_its_reply() {
         "the completion hook runs once"
     );
 }
+
+/// Replacing either output source discards the frames it still owed.
+#[tokio::test]
+async fn replacing_an_output_discards_pending_follow_ups() {
+    let mut actor = test_actor(ordering_hooks(Arc::default())).expect("the actor should build");
+    let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::pending());
+    actor.pending_follow_ups = vec![Envelope::new(2, None, Vec::new())];
+
+    actor
+        .set_response(Some(stream))
+        .expect("the response should install");
+
+    assert!(
+        actor.pending_follow_ups.is_empty(),
+        "a replaced response must discard its follow-ups"
+    );
+
+    actor.set_response(None).expect("the response should clear");
+    let (_sender, receiver) = mpsc::channel(1);
+    actor.pending_follow_ups = vec![Envelope::new(3, None, Vec::new())];
+
+    actor
+        .set_multi_packet_with_correlation(Some(receiver), None)
+        .expect("the multi-packet output should install");
+
+    assert!(
+        actor.pending_follow_ups.is_empty(),
+        "a replaced channel must discard its follow-ups"
+    );
+}

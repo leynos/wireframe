@@ -19,6 +19,8 @@ use futures::{Sink, StreamExt};
 use super::{Dispatch, EventLog, build_actor, events, forward, run_forward};
 use crate::{
     app::Envelope,
+    connection::ConnectionActor,
+    push::{PushConfigError, PushHandle},
     response::{FrameStream, Response, WireframeError},
     serializer::{BincodeSerializer, Serializer},
 };
@@ -98,13 +100,47 @@ fn encoded(envelope: &Envelope) -> Vec<u8> {
         .expect("the envelope should encode")
 }
 
+/// Actor, sink, and log shared by the prepared follow-up tests.
+struct FollowUpRig {
+    /// Actor the response is installed on.
+    actor: ConnectionActor<Envelope, (), Bytes>,
+    /// Handle keeping the push queues open for the whole test.
+    handle: PushHandle<Bytes>,
+    /// Sink recording each write.
+    sink: FrameRecordingSink,
+    /// Shared event log.
+    log: EventLog,
+}
+
+/// Build a rig whose sink refuses writes from `fail_from` onwards.
+#[rstest::fixture]
+fn follow_up_rig(
+    #[default(None)] fail_from: Option<usize>,
+) -> Result<FollowUpRig, PushConfigError> {
+    let log = EventLog::default();
+    let (actor, handle) = build_actor()?;
+    let sink = FrameRecordingSink::new(&log, fail_from);
+    Ok(FollowUpRig {
+        actor,
+        handle,
+        sink,
+        log,
+    })
+}
+
 /// A completed stream writes its terminator, then its follow-ups, then runs
 /// the hook.
+#[rstest::rstest]
 #[tokio::test]
-async fn terminator_precedes_follow_ups_and_the_completion_hook() {
-    let log = EventLog::default();
-    let (mut actor, _handle) = build_actor().expect("the actor should build");
-    let mut sink = FrameRecordingSink::new(&log, None);
+async fn terminator_precedes_follow_ups_and_the_completion_hook(
+    follow_up_rig: Result<FollowUpRig, PushConfigError>,
+) {
+    let FollowUpRig {
+        mut actor,
+        handle: _handle,
+        mut sink,
+        log,
+    } = follow_up_rig.expect("the actor should build");
     let first = Envelope::new(2, Some(99), vec![1]);
     let second = Envelope::new(3, None, vec![2]);
     let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
@@ -132,11 +168,17 @@ async fn terminator_precedes_follow_ups_and_the_completion_hook() {
 }
 
 /// A single reply is written before its follow-ups, with the reply stamped.
+#[rstest::rstest]
 #[tokio::test]
-async fn a_single_reply_precedes_its_follow_ups() {
-    let log = EventLog::default();
-    let (mut actor, _handle) = build_actor().expect("the actor should build");
-    let mut sink = FrameRecordingSink::new(&log, None);
+async fn a_single_reply_precedes_its_follow_ups(
+    follow_up_rig: Result<FollowUpRig, PushConfigError>,
+) {
+    let FollowUpRig {
+        mut actor,
+        handle: _handle,
+        mut sink,
+        log,
+    } = follow_up_rig.expect("the actor should build");
     let follow_up = Envelope::new(2, Some(99), vec![1]);
     let response =
         Response::Single(Envelope::new(1, None, vec![9])).with_follow_ups(vec![follow_up.clone()]);
@@ -162,11 +204,15 @@ async fn a_single_reply_precedes_its_follow_ups() {
 }
 
 /// A failed reply writes no follow-ups and still reports completion.
+#[rstest::rstest]
 #[tokio::test]
-async fn a_failed_reply_skips_its_follow_ups() {
-    let log = EventLog::default();
-    let (mut actor, _handle) = build_actor().expect("the actor should build");
-    let mut sink = FrameRecordingSink::new(&log, None);
+async fn a_failed_reply_skips_its_follow_ups(follow_up_rig: Result<FollowUpRig, PushConfigError>) {
+    let FollowUpRig {
+        mut actor,
+        handle: _handle,
+        mut sink,
+        log,
+    } = follow_up_rig.expect("the actor should build");
     let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![Err(
         WireframeError::Protocol(()),
     )]));
@@ -190,11 +236,17 @@ async fn a_failed_reply_skips_its_follow_ups() {
 }
 
 /// A follow-up write failure propagates and suppresses the completion hook.
+#[rstest::rstest]
 #[tokio::test]
-async fn a_failed_follow_up_write_suppresses_the_completion_hook() {
-    let log = EventLog::default();
-    let (mut actor, _handle) = build_actor().expect("the actor should build");
-    let mut sink = FrameRecordingSink::new(&log, Some(2));
+async fn a_failed_follow_up_write_suppresses_the_completion_hook(
+    #[with(Some(2))] follow_up_rig: Result<FollowUpRig, PushConfigError>,
+) {
+    let FollowUpRig {
+        mut actor,
+        handle: _handle,
+        mut sink,
+        log,
+    } = follow_up_rig.expect("the actor should build");
     let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
     let response =
         Response::Stream(stream).with_follow_ups(vec![Envelope::new(2, Some(99), vec![1])]);

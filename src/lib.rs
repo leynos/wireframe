@@ -43,6 +43,7 @@ pub mod prelude;
 pub mod push;
 pub mod request;
 pub mod response;
+mod response_follow_up_stream;
 pub mod rewind_stream;
 pub mod serializer;
 #[cfg(not(loom))]

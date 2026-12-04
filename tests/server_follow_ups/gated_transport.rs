@@ -152,19 +152,19 @@ struct GatedWriter<W> {
     inner: W,
     /// Bytes the transport has accepted so far.
     written: usize,
-    /// Length of the reply frame whose completion arms the gate.
-    reply_frame_len: usize,
-    /// Gate controlling the writes that follow the reply.
+    /// Bytes accepted before the gate arms, inside the reply frame.
+    gate_threshold: usize,
+    /// Gate controlling the writes that follow the threshold.
     gate: Arc<ReleaseGate>,
 }
 
 impl<W> GatedWriter<W> {
-    /// Wrap `inner`, arming the gate after `reply_frame_len` bytes.
-    fn new(inner: W, reply_frame_len: usize, gate: Arc<ReleaseGate>) -> Self {
+    /// Wrap `inner`, arming the gate after `gate_threshold` bytes.
+    fn new(inner: W, gate_threshold: usize, gate: Arc<ReleaseGate>) -> Self {
         Self {
             inner,
             written: 0,
-            reply_frame_len,
+            gate_threshold,
             gate,
         }
     }
@@ -187,13 +187,21 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for GatedWriter<W> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.written >= this.reply_frame_len && this.gate.poll_released(cx).is_pending() {
+        if this.written >= this.gate_threshold && this.gate.poll_released(cx).is_pending() {
             return Poll::Pending;
         }
-        let polled = Pin::new(&mut this.inner).poll_write(cx, buf);
+        // Stop at the threshold even when the caller offers more, so the gate
+        // always arms inside a partially written reply.
+        let remaining = this.gate_threshold.saturating_sub(this.written);
+        let accepted = if remaining == 0 {
+            buf
+        } else {
+            buf.get(..buf.len().min(remaining)).unwrap_or(buf)
+        };
+        let polled = Pin::new(&mut this.inner).poll_write(cx, accepted);
         if let Poll::Ready(Ok(written)) = &polled {
             this.written = this.written.saturating_add(*written);
-            if this.written >= this.reply_frame_len {
+            if this.written >= this.gate_threshold {
                 this.gate.signal_reached();
             }
         }
@@ -237,7 +245,8 @@ async fn a_concurrent_push_interleaves_only_at_a_frame_boundary() -> TestResult 
 
     let (gate, reached) = ReleaseGate::new();
     let (mut client, server) = duplex(GATED_BUFFER);
-    let writer = GatedWriter::new(server, expected_reply_frame_len()?, Arc::clone(&gate));
+    let gate_threshold = expected_reply_frame_len()?.div_euclid(2).max(1);
+    let writer = GatedWriter::new(server, gate_threshold, Arc::clone(&gate));
     let connection = tokio::spawn({
         let owned_prepared = Arc::clone(&prepared_template);
         async move { owned_prepared.handle_connection_result(writer).await }
