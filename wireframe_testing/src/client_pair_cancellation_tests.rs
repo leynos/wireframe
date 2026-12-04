@@ -43,7 +43,7 @@ impl Transform<HandlerService<Envelope>> for PreparationBarrier {
 async fn cancelled_pair_startup_releases_listener() -> TestResult {
     let entered = Arc::new(Notify::new());
     let barrier = Arc::new(Barrier::new(2));
-    let handler: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     let factory = {
         let factory_entered = Arc::clone(&entered);
         let factory_barrier = Arc::clone(&barrier);

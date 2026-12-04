@@ -192,7 +192,7 @@ fn describe(events: &[Event]) -> String {
 /// Only a read error can end the connection, which is what keeps the peer
 /// watcher, rather than a finished response, the observer of the truncation.
 fn pending_response(started: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let notifier = Arc::clone(&started);
         Box::pin(async move {
             notifier.notify_one();
@@ -211,7 +211,7 @@ fn stalling_app(
         .route_response(ROUTE, single_handler())?
         .with_codec(LengthDelimitedFrameCodec::new(STALL_CODEC_MAX))
         .with_protocol(RecordingProtocol::new(Arc::clone(log), None))
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(ended_notifier(ended))?)
 }
 

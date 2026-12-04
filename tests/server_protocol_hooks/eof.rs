@@ -280,7 +280,7 @@ fn build_observing_app(
         .route_response(ROUTE, handler)?
         .with_codec(ObservingCodec::new(frames))
         .with_protocol(RecordingProtocol::new(Arc::clone(log), None))
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(ended_notifier(ended))?)
 }
 
@@ -290,7 +290,7 @@ fn build_observing_app(
 /// needs. Holding the response open gives the connection the chance to buffer
 /// the request pipelined behind it.
 fn failing_after(started: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let handler_started = Arc::clone(&started);
         let gate = Arc::clone(&release);
         Box::pin(async move {

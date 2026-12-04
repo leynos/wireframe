@@ -7,12 +7,20 @@
 //! [`Bytes`] reply. Streaming handlers bypass the middleware chain, because
 //! middleware transforms a whole payload while a streaming handler owns its
 //! body incrementally.
+//!
+//! Every shape also receives a [`ConnectionView`], which names the connection
+//! being served and lends the value its setup callback produced. The returned
+//! future may borrow from the view, which is why each alias ties the future's
+//! lifetime to its arguments.
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use bytes::Bytes;
 
-use super::envelope::{Envelope, Packet};
+use super::{
+    connection_view::ConnectionView,
+    envelope::{Envelope, Packet},
+};
 use crate::{
     middleware::{HandlerService, Transform},
     request::{RequestBodyStream, RequestParts},
@@ -24,7 +32,33 @@ use crate::{
 /// A `Handler` wraps an `Arc` to a function returning a [`Future`]. It mutates
 /// the request envelope in place, and the route service replies with the
 /// envelope's final payload.
-pub type Handler<E> = Arc<dyn Fn(&E) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+///
+/// The second argument is the [`ConnectionView`] of the connection the request
+/// arrived on. The returned future may borrow the request and the view for as
+/// long as the handler call lasts.
+///
+/// # Examples
+///
+/// ```rust
+/// use std::sync::Arc;
+///
+/// use wireframe::app::{Envelope, Handler};
+///
+/// let handler: Handler<Envelope> = Arc::new(|_request, connection| {
+///     Box::pin(async move {
+///         let _peer = connection.peer_addr();
+///     })
+/// });
+/// # let _ = handler;
+/// ```
+pub type Handler<E> = Arc<
+    dyn for<'request> Fn(
+            &'request E,
+            ConnectionView<'request>,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'request>>
+        + Send
+        + Sync,
+>;
 
 /// Alias for route handlers that build an explicit [`Response`].
 ///
@@ -36,10 +70,12 @@ pub type Handler<E> = Arc<dyn Fn(&E) -> Pin<Box<dyn Future<Output = ()> + Send>>
 ///
 /// The returned future may borrow the request for as long as the handler call
 /// lasts, so a handler can read request data after an `await` without copying
-/// it first.
+/// it first. The same holds for the [`ConnectionView`] passed as the second
+/// argument, and for the connection state it lends.
 pub type ResponseHandler<E> = Arc<
     dyn for<'request> Fn(
             &'request E,
+            ConnectionView<'request>,
         )
             -> Pin<Box<dyn Future<Output = Response<Envelope, ()>> + Send + 'request>>
         + Send
@@ -80,8 +116,16 @@ impl<E: Packet> Clone for Route<E> {
 /// Returning `None` suppresses the response frame. Streaming handlers do not
 /// run the middleware chain: middleware sees a whole payload, while a
 /// streaming handler owns the body incrementally.
+///
+/// The third argument is the [`ConnectionView`] of the connection the body
+/// arrives on. The returned future may borrow from it for as long as the
+/// connection lasts, because a streaming handler stays live across frames.
 pub type StreamingHandler = Arc<
-    dyn Fn(RequestParts, RequestBodyStream) -> Pin<Box<dyn Future<Output = Option<Bytes>> + Send>>
+    dyn for<'conn> Fn(
+            RequestParts,
+            RequestBodyStream,
+            ConnectionView<'conn>,
+        ) -> Pin<Box<dyn Future<Output = Option<Bytes>> + Send + 'conn>>
         + Send
         + Sync,
 >;
@@ -113,15 +157,41 @@ mod tests {
         Response::Single(Envelope::new(request.id, None, request.payload.clone()))
     }
 
+    /// Reply with the lent connection state after yielding once.
+    ///
+    /// Reading the state after an `await` only type-checks because the alias
+    /// lets the returned future borrow from the view.
+    async fn state_after_yield(connection: ConnectionView<'_>) -> Response<Envelope, ()> {
+        tokio::task::yield_now().await;
+        let payload = connection.state::<Vec<u8>>().cloned().unwrap_or_default();
+        Response::Single(Envelope::new(1, None, payload))
+    }
+
+    /// A response handler may read lent connection state after an `await`.
+    #[tokio::test]
+    async fn response_handler_may_borrow_the_connection_state() {
+        let handler: ResponseHandler<Envelope> =
+            Arc::new(|_request: &Envelope, connection| Box::pin(state_after_yield(connection)));
+        let request = Envelope::new(1, None, Vec::new());
+        let state = vec![4_u8, 2];
+
+        let response = handler(&request, ConnectionView::detached().with_state(&state)).await;
+
+        assert!(
+            matches!(response, Response::Single(frame) if frame.payload == [4, 2]),
+            "the handler must see the lent state after awaiting"
+        );
+    }
+
     /// A response handler may read request data after an `await` without
     /// copying it first.
     #[tokio::test]
     async fn response_handler_may_borrow_the_request() {
         let handler: ResponseHandler<Envelope> =
-            Arc::new(|request: &Envelope| Box::pin(echo_after_yield(request)));
+            Arc::new(|request: &Envelope, _connection| Box::pin(echo_after_yield(request)));
         let request = Envelope::new(7, None, vec![1]);
 
-        let response = handler(&request).await;
+        let response = handler(&request, ConnectionView::detached()).await;
 
         assert!(
             matches!(response, Response::Single(frame) if frame.id == 7),

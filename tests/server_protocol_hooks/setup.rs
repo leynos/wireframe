@@ -167,7 +167,7 @@ fn probed_app(
             probe: Arc::clone(probe),
             push,
         })
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(ended_notifier(ended))?)
 }
 

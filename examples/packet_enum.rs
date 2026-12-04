@@ -12,7 +12,7 @@ use mockable::{DefaultEnv, Env};
 use tokio::signal;
 use tracing::{info, warn};
 use wireframe::{
-    app::Envelope,
+    app::{ConnectionView, Envelope},
     message::Message,
     middleware::{HandlerService, Service, ServiceRequest, ServiceResponse, Transform},
     serializer::BincodeSerializer,
@@ -66,7 +66,7 @@ where
 {
     type Error = S::Error;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         match Frame::from_bytes(req.frame()) {
             Ok((frame, _)) => match frame.packet {
                 ExamplePacket::Ping => info!("ping: {:?}", frame.headers),
@@ -94,7 +94,10 @@ impl Transform<HandlerService<Envelope>> for DecodeMiddleware {
 }
 
 /// Route callback used to acknowledge a packet after middleware inspection.
-fn handle_packet(_env: &Envelope) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+fn handle_packet<'request>(
+    _env: &'request Envelope,
+    _connection: ConnectionView<'request>,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'request>> {
     Box::pin(async {
         info!("packet received");
     })

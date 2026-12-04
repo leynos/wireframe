@@ -26,7 +26,7 @@ impl PanicServer {
         // construction that cannot fail in practice, so a failure here is a
         // harness bug and this is the single deliberate panic boundary.
         let factory = || match TestApp::new()
-            .and_then(|app| app.on_connection_setup(|| async { panic!("boom") }))
+            .and_then(|app| app.on_connection_setup(|_| async { panic!("boom") }))
         {
             Ok(app) => app,
             Err(err) => panic!("failed to build the panic app: {err}"),

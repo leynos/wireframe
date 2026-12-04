@@ -62,7 +62,7 @@ pub(super) fn generous_budget() -> ChunkBudget {
 /// pending keeps the drive from racing the refusal: if the handler resolved
 /// too, either branch could win, and the refusal is the branch under test.
 pub(super) fn dropping_handler() -> StreamingHandler {
-    Arc::new(|_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(|_parts: RequestParts, body: RequestBodyStream, _| {
         drop(body);
         Box::pin(future::pending())
     })
@@ -90,7 +90,7 @@ pub(super) const fn identity() -> BodyIdentity {
 /// when it failed. One assertion therefore distinguishes a whole body from a
 /// truncated one, and a handler built this way reads the channel like any real
 /// streaming route would.
-pub(super) fn reading_handler(mut body: RequestBodyStream) -> HandlerFuture {
+pub(super) fn reading_handler(mut body: RequestBodyStream) -> HandlerFuture<'static> {
     Box::pin(async move {
         let mut received = Vec::new();
         while let Some(chunk) = body.next().await {
@@ -110,7 +110,7 @@ pub(super) fn reading_handler(mut body: RequestBodyStream) -> HandlerFuture {
 /// [`ConnectionStreams::start`](super::stream_slot::ConnectionStreams::start) needs one of these to
 /// observe what the handler received.
 pub(super) fn reading_route() -> StreamingHandler {
-    Arc::new(|_parts: RequestParts, body: RequestBodyStream| reading_handler(body))
+    Arc::new(|_parts: RequestParts, body: RequestBodyStream, _| reading_handler(body))
 }
 
 /// The outcome counts one scenario recorded.

@@ -43,18 +43,20 @@ const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Handler that holds its body open until released, then replies.
 fn holding_handler(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream| {
-        let start_signal = Arc::clone(&started);
-        let release_signal = Arc::clone(&release);
-        Box::pin(async move {
-            start_signal.notify_one();
-            release_signal.notified().await;
-            // The live handler only has to keep its body open; a read error is
-            // the end of the exchange either way.
-            while body.next().await.is_some() {}
-            Some(Bytes::from_static(b"live"))
-        })
-    })
+    Arc::new(
+        move |_parts: RequestParts, mut body: RequestBodyStream, _| {
+            let start_signal = Arc::clone(&started);
+            let release_signal = Arc::clone(&release);
+            Box::pin(async move {
+                start_signal.notify_one();
+                release_signal.notified().await;
+                // The live handler only has to keep its body open; a read error is
+                // the end of the exchange either way.
+                while body.next().await.is_some() {}
+                Some(Bytes::from_static(b"live"))
+            })
+        },
+    )
 }
 
 /// A message parked behind a live body is answered once the slot frees.

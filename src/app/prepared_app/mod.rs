@@ -37,7 +37,7 @@ use super::{
     },
     envelope::Packet,
     inbound_handler::{ConnectionProcessingContext, build_route_chains_owned, process_connection},
-    lifecycle::{ConnectionSetup, ConnectionTeardown},
+    lifecycle::{ConnectionTeardown, SetupHook},
     memory_budgets::MemoryBudgets,
 };
 use crate::{
@@ -83,7 +83,7 @@ pub struct PreparedApp<
     ///
     /// Borrowed through the prepared root for one connection lifecycle and
     /// never cloned per connection.
-    pub(in crate::app) on_connect: Option<Box<ConnectionSetup<C>>>,
+    pub(in crate::app) on_connect: Option<SetupHook<C>>,
     /// Optional hook that releases per-connection state after processing.
     ///
     /// Borrowed through the prepared root for one connection lifecycle and
@@ -364,7 +364,7 @@ where
                 streaming_routes: &self.streaming_routes,
                 serializer: self.serializer.as_ref(),
                 codec: &self.codec,
-                on_connect: self.on_connect.as_deref(),
+                on_connect: self.on_connect.as_ref(),
                 on_disconnect: self.on_disconnect.as_deref(),
                 message_assembler: self.message_assembler.as_deref(),
                 fragmentation: self.fragmentation,

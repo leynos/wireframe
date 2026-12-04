@@ -122,6 +122,7 @@ where
             pipeline: &mut self.pipeline,
             codec: &self.codec,
             actor: &mut self.actor,
+            connection: crate::app::ConnectionView::detached(),
         }
     }
 }

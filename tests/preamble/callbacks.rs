@@ -205,7 +205,7 @@ async fn success_handler_error_closes_connection_without_app_dispatch(
         move || {
             let app_setup_count_for_build = Arc::clone(&app_setup_count_for_factory);
             factory()
-                .on_connection_setup(move || {
+                .on_connection_setup(move |_| {
                     let app_setup_count_for_connection = Arc::clone(&app_setup_count_for_build);
                     async move {
                         app_setup_count_for_connection.fetch_add(1, Ordering::SeqCst);

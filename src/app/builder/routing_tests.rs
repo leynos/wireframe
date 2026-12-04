@@ -36,11 +36,11 @@ fn register(app: WireframeApp, kind: RouteKind) -> Result<WireframeApp, Wirefram
 }
 
 /// A handler that accepts an envelope without changing it.
-fn buffered_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope| Box::pin(async {})) }
+fn buffered_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope, _| Box::pin(async {})) }
 
 /// A handler that accepts a body stream and never replies.
 fn streaming_handler() -> StreamingHandler {
-    Arc::new(|_parts: RequestParts, _body: RequestBodyStream| Box::pin(async { None }))
+    Arc::new(|_parts: RequestParts, _body: RequestBodyStream, _| Box::pin(async { None }))
 }
 
 /// Registering one identifier in both kinds of route map is rejected.

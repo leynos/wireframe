@@ -39,7 +39,7 @@ use super::{
 const TAG: u8 = b'A';
 
 /// A handler that accepts an envelope without changing it.
-fn echo_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope| Box::pin(async {})) }
+fn echo_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope, _| Box::pin(async {})) }
 
 /// Streaming routes are served directly; buffered routes run the chain.
 #[tokio::test]

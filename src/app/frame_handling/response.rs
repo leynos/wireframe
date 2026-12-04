@@ -96,7 +96,7 @@ where
 {
     let request_id = env.id;
     let correlation_id = env.correlation_id;
-    let request = ServiceRequest::new(env.payload, correlation_id);
+    let request = ServiceRequest::new(env.payload, correlation_id).with_connection(ctx.connection);
     let Some(handled) = run_handler_with_pushes(&mut ctx, service.call(request)).await? else {
         // Shutdown abandoned the handler while one of its pushes blocked. No
         // response was delivered, so the connection stops here.

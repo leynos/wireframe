@@ -233,7 +233,7 @@ pub fn build_configured_app(
     let app = factory().map_err(|error| format!("factory failed: {error}"))?;
     app.with_message_assembler(TestAssembler)
         .with_protocol(ConfiguredProtocol)
-        .on_connection_setup(|| async { ConfiguredConnectionState { id: 1 } })
+        .on_connection_setup(|_| async { ConfiguredConnectionState { id: 1 } })
         .map_err(|error| format!("setup registration failed: {error}"))?
         .on_connection_teardown(|state: ConfiguredConnectionState| async move { drop(state) })
         .map_err(|error| format!("teardown registration failed: {error}"))

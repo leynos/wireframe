@@ -50,7 +50,7 @@ const MID_STREAM_PUSH: &[u8] = b"MID-STREAM";
 /// response is still being delivered rather than before the run starts.
 fn stream_that_pushes(log: &Arc<HookLog>, push_frame: Bytes) -> ResponseHandler<Envelope> {
     let hook_log = Arc::clone(log);
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let handler_log = Arc::clone(&hook_log);
         let handler_push = push_frame.clone();
         Box::pin(async move {

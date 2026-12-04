@@ -52,7 +52,7 @@ fn ensure(condition: bool, message: impl Into<String>) -> TestResult {
 
 /// Handle a request with one complete response frame.
 fn echo_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async { Response::Single(Envelope::new(ECHO_ROUTE, None, vec![REPLY])) })
     })
 }

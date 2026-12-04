@@ -60,7 +60,7 @@ where
     /// frame buffered during dispatch is served first, and after each push
     /// batch the reader gets one non-blocking attempt, so an inbound frame
     /// waits behind at most one batch.
-    pub(super) async fn next_event(&mut self, state: &mut LoopState) -> Event<F::Frame> {
+    pub(super) async fn next_event(&mut self, state: &mut LoopState<'_>) -> Event<F::Frame> {
         let read_timeout_ms = self.ctx.read_timeout_ms;
         let shutdown = self.shutdown;
         // The probe is the reader's turn, so it is spent whether or not it
@@ -83,7 +83,7 @@ where
     /// borrowing the whole connection.
     async fn await_event(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         read_timeout_ms: u64,
     ) -> Event<F::Frame> {
         let Connection {
@@ -147,7 +147,7 @@ impl<'a> ReadBounds<'a> {
 /// means the ordering that favours pushes cannot drift between the two cases.
 async fn race_event<Fr, D>(
     actor: &mut ConnectionActor<Envelope, (), Fr>,
-    active: Option<&mut ActiveStream>,
+    active: Option<&mut ActiveStream<'_>>,
     push_lanes_open: bool,
     read: D,
 ) -> Event<Fr>
@@ -168,7 +168,7 @@ where
 /// The never-ready future is what lets one race cover both cases: it occupies
 /// the handler branch so the select never reports an exchange that is not
 /// there.
-async fn poll_live(active: Option<&mut ActiveStream>) -> Option<Bytes> {
+async fn poll_live(active: Option<&mut ActiveStream<'_>>) -> Option<Bytes> {
     match active {
         Some(live) => live.poll_handler().await,
         None => future::pending().await,

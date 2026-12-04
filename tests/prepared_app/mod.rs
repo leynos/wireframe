@@ -294,7 +294,7 @@ async fn prepared_app_runs_teardown_after_processing_error() -> TestResult<()> {
     let teardown_calls = Arc::new(AtomicUsize::new(0));
     let teardown_counter = Arc::clone(&teardown_calls);
     let prepared = TestApp::new()?
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(move |()| {
             let counter = Arc::clone(&teardown_counter);
             async move {
@@ -342,7 +342,7 @@ async fn prepared_app_reuses_services_across_overlapping_connections() -> TestRe
     let transforms = Arc::new(AtomicUsize::new(0));
     let barrier = Arc::new(Barrier::new(CONNECTIONS));
     let handler_barrier = Arc::clone(&barrier);
-    let handler: Handler<Envelope> = Arc::new(move |_: &Envelope| {
+    let handler: Handler<Envelope> = Arc::new(move |_: &Envelope, _| {
         let connection_barrier = Arc::clone(&handler_barrier);
         Box::pin(async move {
             connection_barrier.wait().await;

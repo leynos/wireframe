@@ -288,7 +288,7 @@ pub(super) fn probe_handler(
     calls: Arc<AtomicUsize>,
 ) -> Handler<Envelope> {
     let probe = Arc::new(DropProbe::new(ledger, probe_id));
-    Arc::new(move |_envelope: &Envelope| {
+    Arc::new(move |_envelope: &Envelope, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         let _keep_alive = probe.id();
         Box::pin(async move {})

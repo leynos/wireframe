@@ -10,11 +10,13 @@
 //! [`stream_frame::dispatch_frame`](super::stream_frame::dispatch_frame), which
 //! calls [`decode_and_assemble`] for every inbound frame.
 //!
-//! Push queues and the stop token arrive through [`StreamProcessingContext`]:
-//! the queue template, the connection's child shutdown token, the
-//! [`SessionRegistry`](crate::session::SessionRegistry), and the peer address.
+//! The connection arrives already published: [`StreamProcessingContext`]
+//! carries the [`PublishedConnection`] that owns its push queues and registry
+//! entry, the stop token, the peer address, and the setup state lent for the
+//! connection's lifetime. Those last three become the [`ConnectionView`] every
+//! handler and middleware call on this connection receives.
 
-use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -23,6 +25,7 @@ use super::{
     super::{
         StreamingHandler,
         codec_driver::FramePipeline,
+        connection_view::{ConnectionView, LentState},
         envelope::{Envelope, Packet},
         frame_handling::{self, FrameOutcome},
         memory_budgets::MemoryBudgets,
@@ -32,6 +35,7 @@ use super::{
         CancellationGuard,
         ConnectionActorInit,
         ConnectionResponseActor,
+        PublishedConnection,
         build_connection_actor,
     },
     dispatch::parse_envelope,
@@ -47,9 +51,7 @@ use crate::{
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
-    push::PushQueuesBuilder,
     serializer::Serializer,
-    session::SessionRegistry,
 };
 #[cfg(test)]
 #[path = "core_tests.rs"]
@@ -88,25 +90,23 @@ where
     pub(crate) read_timeout_ms: u64,
     /// Server shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
-    /// Template cloned to build this connection's push queues.
-    pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
-    /// Registry this connection publishes its push handle to.
-    pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
+    /// Push queues and registry entry claimed before setup ran.
+    pub(crate) published: PublishedConnection<F::Frame>,
     /// Peer address of the accepted socket, when the server reported one.
     pub(crate) peer_addr: Option<SocketAddr>,
+    /// Setup state lent to handlers for as long as processing runs.
+    pub(crate) state: Option<LentState<'a>>,
 }
 
 /// Inputs the response actor is built from, other than its protocol hooks.
-struct ActorSetup<'a, F>
+struct ActorSetup<F>
 where
     F: FrameCodec,
 {
     /// Connection-local stop token the actor observes.
     shutdown: CancellationToken,
-    /// Registry the connection publishes its push handle to.
-    registry: &'a Arc<SessionRegistry<F::Frame>>,
-    /// Template cloned to build this connection's push queues.
-    push_queues: &'a PushQueuesBuilder<F::Frame>,
+    /// Push queues and registry entry claimed before setup ran.
+    published: PublishedConnection<F::Frame>,
     /// Peer address of the accepted socket, when the server reported one.
     peer_addr: Option<SocketAddr>,
 }
@@ -120,26 +120,24 @@ where
 /// live for as long as the connection does.
 fn build_actor<F>(
     protocol_hooks: &mut ProtocolHooks<F::Frame, ()>,
-    setup: ActorSetup<'_, F>,
-) -> io::Result<(
+    setup: ActorSetup<F>,
+) -> (
     ConnectionResponseActor<F>,
     CancellationGuard,
     ConnectionContext,
-)>
+)
 where
     F: FrameCodec,
 {
     let ActorSetup {
         shutdown,
-        registry,
-        push_queues,
+        published,
         peer_addr,
     } = setup;
     build_connection_actor::<F>(ConnectionActorInit {
         protocol_hooks,
         shutdown,
-        registry,
-        push_queues,
+        published,
         context: ConnectionContext::default().with_peer_addr(peer_addr),
     })
 }
@@ -174,15 +172,20 @@ where
     // below. Cloning the protocol for setup would give the connection a second
     // strong reference while setup is pending.
     let mut protocol_hooks = connection.protocol_hooks;
+    // Handlers see the same identity the protocol hooks do, plus the setup
+    // state, which the hooks' own context never carries.
+    let view = ConnectionView::detached()
+        .with_connection_id(connection.published.connection_id())
+        .with_peer_addr(connection.peer_addr)
+        .with_lent_state(connection.state);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
             shutdown: connection_shutdown,
-            registry: &connection.session_registry,
-            push_queues: &connection.push_queues,
+            published: connection.published,
             peer_addr: connection.peer_addr,
         },
-    )?;
+    );
     let mut inbound = build_inbound_frames::<F>(BoundState {
         fragmentation: connection.fragmentation,
         protocol_hooks,
@@ -204,6 +207,7 @@ where
         message_assembler: connection.message_assembler,
         effective_budgets,
         read_timeout_ms: connection.read_timeout_ms,
+        connection: view,
     };
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)

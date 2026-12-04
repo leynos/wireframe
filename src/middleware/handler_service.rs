@@ -88,15 +88,16 @@ struct RouteService<E: Packet> {
 impl<E: Packet> Service for RouteService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         // The handler only borrows the envelope, allowing us to consume it
         // afterwards to extract the response payload.
+        let connection = req.connection();
         let env = E::from_parts(PacketParts::new(
             self.id,
             req.correlation_id(),
             req.into_inner(),
         ));
-        (self.handler.as_ref())(&env).await;
+        (self.handler.as_ref())(&env, connection).await;
         let parts = env.into_parts();
         let correlation_id = parts.correlation_id();
         let payload = parts.into_payload();
@@ -118,10 +119,11 @@ struct ResponseRouteService<E: Packet> {
 impl<E: Packet> Service for ResponseRouteService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let correlation_id = req.correlation_id();
+        let connection = req.connection();
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
-        let response = (self.handler.as_ref())(&env).await;
+        let response = (self.handler.as_ref())(&env, connection).await;
         let deferred = Arc::new(std::sync::Mutex::new(Some(response)));
         Ok(ServiceResponse::with_deferred(
             Vec::new(),
@@ -135,7 +137,7 @@ impl<E: Packet> Service for ResponseRouteService<E> {
 impl<E: Packet> Service for HandlerService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         self.svc.call(req).await
     }
 }

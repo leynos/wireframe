@@ -72,7 +72,7 @@ where
     let teardown_cb = call_counting_callback(teardown, ());
 
     let app = App::<E>::new()?
-        .on_connection_setup(move || setup_cb(()))?
+        .on_connection_setup(move |_| setup_cb(()))?
         .on_connection_teardown(teardown_cb)?;
 
     Ok(app)
@@ -107,7 +107,7 @@ async fn setup_without_teardown_runs() -> TestResult<()> {
     let counter = Arc::new(AtomicUsize::new(0));
     let cb = call_counting_callback(&counter, ());
 
-    let app = BasicApp::new()?.on_connection_setup(move || cb(()))?;
+    let app = BasicApp::new()?.on_connection_setup(move |_| cb(()))?;
 
     run_with_duplex_server(app).await;
 
@@ -147,7 +147,7 @@ async fn setup_after_teardown_clears_previous_teardown() -> TestResult<()> {
 
     let app = BasicApp::new()?
         .on_connection_teardown(teardown_cb)?
-        .on_connection_setup(move || setup_cb(()))?;
+        .on_connection_setup(move |_| setup_cb(()))?;
 
     run_with_duplex_server(app).await;
 
@@ -172,7 +172,7 @@ async fn helpers_preserve_correlation_id_and_run_callbacks() -> TestResult<()> {
     let teardown = Arc::new(AtomicUsize::new(0));
 
     let app = wireframe_app_with_lifecycle_callbacks::<CommonTestEnvelope>(&setup, &teardown, 7)?
-        .route(1, Arc::new(|_: &CommonTestEnvelope| Box::pin(async {})))?;
+        .route(1, Arc::new(|_: &CommonTestEnvelope, _| Box::pin(async {})))?;
 
     let env = CommonTestEnvelope {
         id: 1,

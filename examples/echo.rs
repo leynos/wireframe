@@ -19,8 +19,7 @@ type App = wireframe::app::WireframeApp<BincodeSerializer, (), Envelope>;
 /// The shared callback can be cloned into each server-created application,
 /// while the boxed future lets a route return asynchronous work without
 /// imposing one concrete future type on the application.
-type EchoHandler =
-    Arc<dyn Fn(&Envelope) -> Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+type EchoHandler = wireframe::app::Handler<Envelope>;
 
 use std::{error::Error, net::SocketAddr, pin::Pin, sync::Arc};
 
@@ -55,7 +54,7 @@ fn build_app(handler: EchoHandler) -> wireframe::app::Result<App> { App::new()?.
 async fn run() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt::init();
 
-    let handler: EchoHandler = Arc::new(|_: &Envelope| echo_handler());
+    let handler: EchoHandler = Arc::new(|_: &Envelope, _| echo_handler());
     let app = build_app(handler)
         .inspect_err(|err| error!("failed to build echo app: {err}"))
         .map_err(|error| std::io::Error::other(error.to_string()))?;

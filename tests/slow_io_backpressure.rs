@@ -33,16 +33,16 @@ use wireframe_testing::{
 };
 
 const MAX_CAPACITY_PLUS_ONE: usize = MAX_SLOW_IO_CAPACITY + 1;
-type EchoRoute = Arc<dyn Fn(&Envelope) -> BoxFuture<'static, ()> + Send + Sync>;
+type EchoRoute = wireframe::app::Handler<Envelope>;
 
 fn hotline_codec() -> HotlineFrameCodec { HotlineFrameCodec::new(4096) }
 
 fn echo_route() -> EchoRoute {
-    Arc::new(|_: &Envelope| -> BoxFuture<'static, ()> { Box::pin(async {}) })
+    Arc::new(|_: &Envelope, _| -> BoxFuture<'_, ()> { Box::pin(async {}) })
 }
 
 fn panic_route() -> EchoRoute {
-    Arc::new(|_: &Envelope| -> BoxFuture<'static, ()> {
+    Arc::new(|_: &Envelope, _| -> BoxFuture<'_, ()> {
         Box::pin(async { panic!("intentional handler panic for test") })
     })
 }

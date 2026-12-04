@@ -6,17 +6,19 @@
 //! inputs for one connection: the middleware chains and streaming handlers,
 //! serializer, codec, assembly and fragmentation settings, protocol hooks, read
 //! timeout, the server stop token, the push queue template, the
-//! [`SessionRegistry`], and the peer address. That function owns setup and
-//! teardown around the framed work, which it hands to `core`.
+//! [`SessionRegistry`], and the peer address. That function publishes the
+//! connection, then owns setup and teardown around the framed work, which it
+//! hands to `core`.
 //!
 //! [`process_connection`] and its inputs are split across the submodules by
 //! responsibility:
 //!
 //! - `core` prepares framing and the response actor for one connection, then hands the transport to
 //!   the streaming dispatch loop.
-//! - `actor` builds the response actor: `build_connection_actor` allocates the connection's
-//!   identifier and publishes its push handle in one step, and installs the guard that deregisters
-//!   that entry when the connection ends.
+//! - `actor` publishes the connection and builds the response actor: `publish_connection` allocates
+//!   the connection's identifier and publishes its push handle in one step, with the guard that
+//!   deregisters that entry when the connection ends, and `build_connection_actor` builds the actor
+//!   around that published value.
 //! - `frames` holds the buffered inbound frame and the read deadline, and runs the timeout's expiry
 //!   command.
 //! - `push_service` races queued pushes against the reader, writes the batch the actor hands over,
@@ -118,12 +120,15 @@ use log::warn;
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) use self::actor::PublishedConnection;
+use self::actor::publish_connection;
 use super::{
     Route,
     builder::{WireframeApp, push::with_codec_frame_limit},
     connection_runtime::{ConnectionRuntime, InboundConfig},
+    connection_view::ConnectionView,
     envelope::{Envelope, Packet},
-    lifecycle::{ConnectionSetup, ConnectionTeardown},
+    lifecycle::{ConnectionTeardown, SetupHook},
     memory_budgets::MemoryBudgets,
     middleware_types::{Middleware, StreamingHandler},
 };
@@ -159,7 +164,7 @@ where
     /// Codec configuration shared by all frames on the connection.
     pub(crate) codec: &'a F,
     /// Optional hook that creates per-connection state.
-    pub(crate) on_connect: Option<&'a ConnectionSetup<C>>,
+    pub(crate) on_connect: Option<&'a SetupHook<C>>,
     /// Optional hook that releases per-connection state after processing.
     pub(crate) on_disconnect: Option<&'a ConnectionTeardown<C>>,
     /// Optional assembly strategy for multi-frame protocol messages.
@@ -198,6 +203,12 @@ where
 /// finalized and then re-raised so the connection-task supervisor still counts
 /// and logs it.
 ///
+/// The connection is published first: its push queues are built and its
+/// identifier claimed before setup runs, so the setup callback receives a
+/// [`ConnectionView`] that already names the connection and can find its push
+/// handle in the registry. A push-queue template that cannot be built
+/// therefore fails the connection before setup, and no teardown is owed.
+///
 /// Setup completes before any framing state is built, and the framed transport
 /// is released before teardown is awaited.
 pub(crate) async fn process_connection<S, C, E, F, W>(
@@ -233,6 +244,11 @@ where
         peer_addr,
     } = context;
 
+    let published = publish_connection(&push_queues, &session_registry)?;
+    let identity = ConnectionView::detached()
+        .with_connection_id(published.connection_id())
+        .with_peer_addr(peer_addr);
+
     let mut runtime = ConnectionRuntime::new(
         stream,
         InboundConfig {
@@ -247,8 +263,7 @@ where
             max_concurrent_assemblies,
             read_timeout_ms,
             shutdown,
-            push_queues,
-            session_registry,
+            published,
             peer_addr,
             recovery_hook,
             recovery_config,
@@ -261,7 +276,7 @@ where
     // codec clone and frame-buffer reservation happen inside `run`, after this
     // await, so a pending setup cannot retain connection memory.
     if let Some(setup) = on_connect {
-        runtime.arm_setup(setup().await);
+        runtime.arm_setup(setup.run(identity).await, setup.lender());
     }
 
     // Keep the processing result instead of propagating it with `?`. An early
