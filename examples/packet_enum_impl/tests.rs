@@ -10,7 +10,9 @@ use wireframe::{app::Envelope, serializer::Serializer};
 use super::{packet::Frame, serializer::PacketEnumSerializer};
 
 mod connection;
+mod middleware;
 mod preflight;
+mod properties;
 mod serializer;
 
 /// Default frame limit used by the example application's codec.

@@ -20,7 +20,7 @@ use wireframe::{
     serializer::{BincodeSerializer, Serializer},
 };
 
-use super::{app::ROUTE_ID, preflight::decode_frame};
+use super::{app::ROUTE_ID, preflight::preflight_frame};
 
 /// Bincode serializer that preflights route-1 application payloads.
 ///
@@ -85,12 +85,19 @@ impl FrameMetadata for PacketEnumSerializer {
 
 /// Validate the inner payload of an envelope addressed to the example route.
 ///
+/// Validation uses the allocation-free preflight rather than a throwaway
+/// `Frame` decode. The preflight mirrors every check the full decoder makes,
+/// including bincode's `Stats` container claim against [`MAX_FRAME_LENGTH`],
+/// so the middleware still sees only payloads the bounded decoder accepts.
+///
 /// `parse` rejections fall back to `deserialize`, so malformed input repeats
 /// the bounded envelope decode. The default 1 KiB codec limit and the
 /// allocation-free preflight keep that repeat work proportional to the frame.
+///
+/// [`MAX_FRAME_LENGTH`]: wireframe::codec::MAX_FRAME_LENGTH
 fn validate_route_payload(envelope: &Envelope) -> Result<(), DecodeError> {
     if envelope.id() == ROUTE_ID {
-        decode_frame(envelope.payload_bytes())?;
+        preflight_frame(envelope.payload_bytes())?;
     }
     Ok(())
 }

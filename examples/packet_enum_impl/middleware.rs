@@ -15,9 +15,15 @@ use super::{packet::ExamplePacket, preflight::decode_frame};
 pub(crate) struct DecodeMiddleware;
 
 /// Service wrapper that handles frame decoding before invoking the inner service.
-struct DecodeService<S> {
+pub(crate) struct DecodeService<S> {
     /// Inner service invoked after decoding and observing the incoming frame.
     inner: S,
+}
+
+impl<S> DecodeService<S> {
+    /// Wrap `inner` in the fail-closed decode guard.
+    #[must_use]
+    pub(crate) const fn new(inner: S) -> Self { Self { inner } }
 }
 
 #[async_trait]
@@ -53,7 +59,7 @@ impl Transform<HandlerService<Envelope>> for DecodeMiddleware {
 
     async fn transform(&self, service: HandlerService<Envelope>) -> Self::Output {
         let id = service.id();
-        HandlerService::from_service(id, DecodeService { inner: service })
+        HandlerService::from_service(id, DecodeService::new(service))
     }
 }
 

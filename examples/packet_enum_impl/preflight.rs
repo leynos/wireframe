@@ -150,10 +150,22 @@ fn validate_header_count(reader: &Reader<'_>, declared: u64) -> Result<usize, De
     Ok(count)
 }
 
-/// Reject a `Stats` element count larger than the remaining byte count.
+/// Reject a `Stats` element count the decoder budget or bytes cannot satisfy.
+///
+/// bincode claims `count * size_of::<u32>()` bytes from the remaining decoder
+/// budget before it reads the vector. The preflight mirrors that claim, using
+/// the bytes already consumed, so it remains a true superset of the full
+/// decoder even when a caller raises the codec limit.
 fn validate_element_count(reader: &Reader<'_>, declared: u64) -> Result<usize, DecodeError> {
     let count = usize::try_from(declared)
         .map_err(|_| DecodeError::Other("element count does not fit in usize"))?;
+    let remaining_budget = wireframe::codec::MAX_FRAME_LENGTH.saturating_sub(reader.offset());
+    let max_elements = remaining_budget
+        .checked_div(std::mem::size_of::<u32>())
+        .unwrap_or_default();
+    if count > max_elements {
+        return Err(DecodeError::Other("stats count exceeds the decoder budget"));
+    }
     let available = reader.remaining().len();
     if count > available {
         return Err(DecodeError::UnexpectedEnd {

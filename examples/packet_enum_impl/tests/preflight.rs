@@ -108,6 +108,41 @@ fn preflight_rejects_count_that_remaining_bytes_cannot_satisfy() {
 }
 
 #[test]
+fn preflight_reports_the_shortfall_for_counts_beyond_remaining_bytes() {
+    let headers = concat(&[&encode_u64(100), &vec![0_u8; 10]]);
+    let error = decode_frame(&headers).expect_err("header count exceeds remaining bytes");
+    assert!(
+        matches!(error, DecodeError::UnexpectedEnd { additional: 190 }),
+        "header shortfall should be 190, got {error:?}"
+    );
+
+    let stats = concat(&[
+        &encode_u64(0),
+        &encode_u32(2),
+        &encode_u64(100),
+        &vec![0_u8; 10],
+    ]);
+    let error = decode_frame(&stats).expect_err("stats count exceeds remaining bytes");
+    assert!(
+        matches!(error, DecodeError::UnexpectedEnd { additional: 90 }),
+        "stats shortfall should be 90, got {error:?}"
+    );
+}
+
+#[test]
+fn preflight_rejects_stats_count_beyond_the_decoder_budget() {
+    // One above 16 MiB / size_of::<u32>(), the claim bincode makes before it
+    // reads a vector.
+    let count = 4_194_305_u64;
+    let bytes = concat(&[&encode_u64(0), &encode_u32(2), &encode_u64(count)]);
+    let error = decode_frame(&bytes).expect_err("stats count exceeds the decoder budget");
+    assert!(
+        matches!(error, DecodeError::Other(_)),
+        "expected a budget error, got {error:?}"
+    );
+}
+
+#[test]
 fn bounded_and_raw_decoders_agree_across_packet_shapes() {
     let headers = HashMap::from([
         ("empty".to_owned(), String::new()),
