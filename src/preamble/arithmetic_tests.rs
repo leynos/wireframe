@@ -4,6 +4,7 @@
 //! growth is rejected before use never requires a large allocation.
 
 use std::{
+    convert::Infallible,
     io::{self, Cursor},
     pin::Pin,
     task::{Context, Poll},
@@ -13,7 +14,7 @@ use proptest::prelude::*;
 use rstest::rstest;
 use tokio::io::{AsyncRead, ReadBuf};
 
-use super::{MAX_PREAMBLE_LEN, PREAMBLE_TOO_LONG_ERROR, checked_preamble_end, read_more};
+use super::{MAX_PREAMBLE_LEN, PreambleRejection, checked_preamble_end, read_more};
 
 /// Boundary table for the checked preamble-growth helper.
 ///
@@ -137,13 +138,13 @@ impl AsyncRead for PollCountingReader {
 }
 
 /// Assert that `error` is the typed preamble-too-long rejection.
-fn assert_preamble_too_long(error: &bincode::error::DecodeError) {
+fn assert_preamble_too_long(error: &PreambleRejection<Infallible>) {
     assert!(
         matches!(
             error,
-            bincode::error::DecodeError::Other(PREAMBLE_TOO_LONG_ERROR)
+            PreambleRejection::LimitExceeded { decode_error: None }
         ),
-        "expected the typed preamble-too-long error, got {error:?}"
+        "expected the typed preamble-too-long rejection, got {error:?}"
     );
 }
 
@@ -246,7 +247,7 @@ async fn read_more_leaves_rejected_or_zero_growth_input_untouched(
     let (mut buffer, mut reader, additional) = scenario.prepare();
     let baseline = BufferBaseline::capture(&buffer, buffer.capacity(), buffer.as_ptr());
 
-    let outcome = read_more(&mut reader, &mut buffer, additional).await;
+    let outcome = read_more::<_, Infallible>(&mut reader, &mut buffer, additional).await;
 
     match scenario {
         UntouchedScenario::AtCap
@@ -271,7 +272,7 @@ async fn exact_capacity_growth_appends_after_the_existing_prefix() {
     let appended = vec![0xa5_u8; additional];
     let mut reader = PollCountingReader::new(&appended);
 
-    read_more(&mut reader, &mut buffer, additional)
+    read_more::<_, Infallible>(&mut reader, &mut buffer, additional)
         .await
         .expect("growth landing exactly on the cap must be accepted");
 
