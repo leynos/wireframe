@@ -32,6 +32,7 @@ use crate::{
     connection::TerminatorCorrelation,
     fragment::{FragmentationConfig, FragmentationError},
     hooks::{ConnectionContext, ConnectionProtocol, ErasedProtocolError, ProtocolHooks},
+    inactivity::{ActivityEvent, InactivityDecision, InactivityExpiry},
 };
 
 /// Outbound frame processing pipeline mirroring the connection actor's
@@ -142,7 +143,7 @@ impl<T> FramePipeline<T> {
     /// no-hook mode, receives only the identity it logs with, and its
     /// dispatch points are skipped because that owner is absent, so the
     /// pipeline's context is the connection's one hook context.
-    pub(crate) const fn set_context(&mut self, context: ConnectionContext) {
+    pub(crate) fn set_context(&mut self, context: ConnectionContext) {
         self.protocol.set_context(context);
     }
 
@@ -150,7 +151,28 @@ impl<T> FramePipeline<T> {
     pub(crate) fn stream_end_frame(&mut self) -> Option<T> { self.protocol.stream_end_frame() }
 
     /// Run the protocol's completion hook against this connection's context.
-    pub(crate) fn on_command_end(&mut self) { self.protocol.on_command_end(); }
+    ///
+    /// A delivered reply is activity under the default rule, so the
+    /// connection's inactivity deadline is told after the hook has run: a
+    /// handler that outlasts the period does not expire the connection the
+    /// moment its reply is written.
+    pub(crate) fn on_command_end(&mut self) {
+        self.protocol.on_command_end();
+        self.protocol.record_activity(ActivityEvent::CommandEnded);
+    }
+
+    /// Tell the connection's inactivity deadline that `event` occurred.
+    pub(crate) fn record_activity(&self, event: ActivityEvent) {
+        self.protocol.record_activity(event);
+    }
+
+    /// Ask the protocol what to do about an expired inactivity deadline.
+    pub(crate) fn on_inactivity_expired(
+        &mut self,
+        expiry: &mut InactivityExpiry<T>,
+    ) -> InactivityDecision {
+        self.protocol.on_inactivity_expired(expiry)
+    }
 
     /// Correlation policy this pipeline applies to protocol terminators.
     pub(crate) const fn terminator_correlation(&self) -> TerminatorCorrelation {

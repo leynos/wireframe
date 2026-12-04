@@ -48,6 +48,7 @@ where
             memory_budgets: self.memory_budgets,
             max_concurrent_assemblies: self.max_concurrent_assemblies,
             read_timeout_ms: self.read_timeout_ms,
+            inactivity: self.inactivity,
             shutdown: self.shutdown,
             drain: self.drain,
             push_queues: self.push_queues,

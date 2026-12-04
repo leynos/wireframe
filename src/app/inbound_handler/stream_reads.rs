@@ -1,7 +1,7 @@
 //! Waiting on the next unit of work for a streaming connection.
 //!
-//! The loop races three sources: queued pushes, the live handler resolving, and
-//! the inbound read. Keeping that race here leaves
+//! The loop races four sources: queued pushes, the live handler resolving, the
+//! inactivity deadline, and the inbound read. Keeping that race here leaves
 //! [`super::stream_dispatch`] as the decision of what a settled event means,
 //! while this module owns how the wait is composed and how a read outcome is
 //! classified.
@@ -39,6 +39,7 @@ use crate::{
     connection::ConnectionActor,
     frame::FrameMetadata,
     hooks::ErasedProtocolError,
+    inactivity::{self, InactivityTimer},
     message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
@@ -97,6 +98,7 @@ where
             inbound,
             actor,
             recovery,
+            inactivity,
             ..
         } = self;
         let shutdown = self.shutdown;
@@ -111,6 +113,7 @@ where
         let work = WorkSources {
             active: state.streams.active.as_mut(),
             push_lanes_open,
+            inactivity: inactivity.as_mut(),
         };
         race_event(actor, work, closing, read).await
     }
@@ -156,9 +159,12 @@ struct WorkSources<'a> {
     active: Option<&'a mut ActiveStream>,
     /// Whether any push lane can still produce frames.
     push_lanes_open: bool,
+    /// The inactivity deadline, when one is configured.
+    inactivity: Option<&'a mut InactivityTimer>,
 }
 
-/// Race a close request, queued pushes, the live handler, and the inbound read.
+/// Race a close request, queued pushes, the live handler, the deadline, and
+/// the inbound read.
 ///
 /// The handler branch is part of every race rather than a second select: with
 /// no live exchange its future never resolves, and the select waits on the
@@ -167,7 +173,9 @@ struct WorkSources<'a> {
 ///
 /// A requested graceful close wins the race outright. It stops the loop from
 /// taking another push batch or another frame, and the frames still queued
-/// are written by the close itself.
+/// are written by the close itself. The inactivity deadline is raced ahead of
+/// the read, so a peer that keeps its socket busy without completing a message
+/// cannot hold it back.
 async fn race_event<Fr, C, D>(
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, Fr>,
     work: WorkSources<'_>,
@@ -182,12 +190,14 @@ where
     let WorkSources {
         active,
         push_lanes_open,
+        inactivity,
     } = work;
     tokio::select! {
         biased;
         () = closing => Event::CloseRequested,
         pushes = actor.next_pushes(), if push_lanes_open => push_event(pushes),
         outcome = poll_live(active) => Event::Handler(outcome),
+        () = inactivity::expired(inactivity) => Event::InactivityDue,
         event = read => event,
     }
 }
