@@ -1055,6 +1055,13 @@ it with consumers.
     retention, reject overflow, and roll back without holding partial permits
     while waiting. Assembly completion transfers its payload charge; independent
     lanes have finite control capacity and stated scheduling guarantees.
+  - Success: a markerless fixture protocol with (key, declared total, part
+    length) fragments assembles two interleaved keys under wireframe byte
+    budgets, concurrent cap, and expiry, without a codec-side synthetic header,
+    and a streaming route receives its body chunk by chunk. See the [RFC 0007
+    fixture](rfcs/rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture)
+    and [ADR 022](adrs/adr-0022-defer-stateful-message-assembler-classification.md).
+    This criterion may also fold into [#1018](https://github.com/leynos/wireframe/issues/1018).
 - [ ] 21.2.2. Implement the full-duplex connection actor on the shared
   connection-local runtime for Hotline, Modbus, and standalone consumers. See
   [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md).
