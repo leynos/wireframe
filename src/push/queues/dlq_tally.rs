@@ -56,11 +56,40 @@ impl TakenDrops {
     pub(super) const fn count(self) -> usize { self.count }
 
     /// Whether the tally saturated, so the count means "at least this many".
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// // After the tally saturates at usize::MAX:
+    /// taken.count() -> usize::MAX
+    /// taken.is_lower_bound() -> true
+    /// ```
     #[must_use]
     pub(super) const fn is_lower_bound(self) -> bool { self.is_lower_bound }
 }
 
 /// Pending dead-letter drop count with a finite, saturating range.
+///
+/// # Examples
+///
+/// An ordinary refusal counts exactly, and a take reports and clears it:
+///
+/// ```text
+/// let tally = DropTally::default();
+/// tally.record_refusal() -> 1
+/// tally.record_refusal() -> 2
+/// tally.take() -> TakenDrops { count: 2, is_lower_bound: false }
+/// tally.take() -> TakenDrops { count: 0, is_lower_bound: false }
+/// ```
+///
+/// At the limit the tally stops counting rather than wrapping. The take that
+/// observes `usize::MAX` reports a lower bound, so its count means "at least
+/// this many" rather than an exact number:
+///
+/// ```text
+/// // Seek the pending count to usize::MAX.
+/// tally.take() -> TakenDrops { count: usize::MAX, is_lower_bound: true }
+/// ```
 ///
 /// # Invariant
 ///
@@ -85,6 +114,14 @@ impl DropTally {
     /// The return value drives the diagnostic cadence. It saturates with the
     /// tally: at `usize::MAX` it keeps returning `usize::MAX`, which is a
     /// lower bound rather than an exact number of drops.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// let tally = DropTally::default();
+    /// tally.record_refusal() -> 1
+    /// tally.record_refusal() -> 2
+    /// ```
     #[must_use]
     pub(super) fn record_refusal(&self) -> usize {
         let previous = match update_pending(&self.pending, |count| Some(count.saturating_add(1))) {
@@ -99,6 +136,14 @@ impl DropTally {
     /// either included here or remains pending for the next take. A take that
     /// observes `usize::MAX` reports a lower bound, because saturated refusals
     /// cannot be separated from the sentinel.
+    ///
+    /// # Examples
+    ///
+    /// ```text
+    /// tally.record_refusal(); // pending = 1
+    /// tally.take() -> TakenDrops { count: 1, is_lower_bound: false }
+    /// tally.take() -> TakenDrops { count: 0, is_lower_bound: false }
+    /// ```
     #[must_use]
     pub(super) fn take(&self) -> TakenDrops {
         let count = self.pending.swap(0, Ordering::Relaxed);
@@ -129,6 +174,7 @@ mod tests {
     //! Boundary coverage for the finite-range tally.
 
     use proptest::prelude::*;
+    use rstest::rstest;
 
     use super::DropTally;
 
@@ -139,31 +185,19 @@ mod tests {
         tally
     }
 
-    /// An ordinary refusal increments exactly and leaves the count pending.
-    #[test]
-    fn recording_below_the_limit_increments_exactly() {
-        let tally = tally_at(0);
+    /// A refusal counts exactly below the limit and saturates at it.
+    ///
+    /// The seed and expected count cover an ordinary increment, reaching the
+    /// last representable value, and a refusal that would pass it.
+    #[rstest]
+    #[case::below_the_limit(0, 1)]
+    #[case::at_the_last_representable_value(usize::MAX - 1, usize::MAX)]
+    #[case::at_the_limit(usize::MAX, usize::MAX)]
+    fn recording_a_refusal_counts_or_saturates(#[case] seed: usize, #[case] expected: usize) {
+        let tally = tally_at(seed);
 
-        assert_eq!(tally.record_refusal(), 1);
-        assert_eq!(tally.pending(), 1);
-    }
-
-    /// The last representable value is reached without wrapping.
-    #[test]
-    fn recording_at_the_last_representable_value_saturates() {
-        let tally = tally_at(usize::MAX - 1);
-
-        assert_eq!(tally.record_refusal(), usize::MAX);
-        assert_eq!(tally.pending(), usize::MAX);
-    }
-
-    /// A refusal at the limit cannot raise the count above it.
-    #[test]
-    fn recording_at_the_limit_stays_at_the_limit() {
-        let tally = tally_at(usize::MAX);
-
-        assert_eq!(tally.record_refusal(), usize::MAX);
-        assert_eq!(tally.pending(), usize::MAX);
+        assert_eq!(tally.record_refusal(), expected);
+        assert_eq!(tally.pending(), expected);
     }
 
     /// A saturated take is flagged as a lower bound and clears the epoch.
