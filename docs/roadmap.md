@@ -1108,8 +1108,9 @@ ordered multi-message replies for established database protocols.
     writes bounded bytes, including zero, then closes with metrics separating
     it from setup faults and no error-level log or handler-error metric.
     Fixtures consume a fixed-size raw header without a bincode type and expose
-    setup metadata to handlers. Apply
-    [RFC 0005 acceptance](rfcs/rfc-0005-negotiated-transport-entry-points.md#acceptance),
+    setup metadata to handlers. Apply the four added setup consumer criteria in
+    [RFC 0005 acceptance](rfcs/rfc-0005-negotiated-transport-entry-points.md#acceptance);
+    qualification of the complete ACP toy remains in 21.8.7. See
     [#1015](https://github.com/leynos/wireframe/issues/1015), and
     [#1023](https://github.com/leynos/wireframe/issues/1023).
 - [ ] 21.3.2. Implement a Kafka toy broker for a pinned API-version subset.
