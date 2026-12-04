@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Accepted on 2026-12-04.
 
 `WireframeApp::with_protocol` accepts a protocol with any `ProtocolError` type,
 `route_fallible_response` accepts a handler that raises a typed error, and the

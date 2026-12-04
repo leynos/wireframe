@@ -1622,9 +1622,10 @@ consumer is told exactly once.
 
 `WireframeProtocol` gathers callbacks for a protocol. Install an implementation
 with `with_protocol`, after any `with_codec` call. Its frame type must be the
-codec's frame, which is `Bytes` for the default codec. Its `ProtocolError` may
-be any type, and is `()` when the protocol has no
-[typed errors](#typed-protocol-errors):
+codec's frame, which is `Bytes` for the default codec. Its `ProtocolError` is
+`()` when the protocol has no [typed errors](#typed-protocol-errors). Otherwise
+it may be any `'static` type, though only a `Debug + Send + Sync + 'static` one
+can be raised by a handler:
 
 <!-- tested-example: guide-protocol-hooks -->
 ```rust

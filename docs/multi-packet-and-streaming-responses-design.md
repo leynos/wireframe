@@ -433,10 +433,12 @@ If the stream yields an `Err(WireframeError<E>)`, the connection actor will:
 1. **If** `WireframeError::Io`**:** Immediately terminate the connection, as
    this indicates a transport-level failure.
 
-2. **If** `WireframeError::Protocol(e)`**:** Pass the typed error `e` to a new
-   `handle_error` callback on the `WireframeProtocol` trait. This gives the
-   protocol layer a chance to serialize a proper error frame to send to the
-   client before the stream is terminated.
+2. **If** `WireframeError::Protocol(e)`**:** Report the typed error `e` to the
+   `handle_error` callback on the `WireframeProtocol` trait, so the protocol
+   layer can record why the stream ended. A directly driven actor passes the
+   error to its own hooks. A prepared server connection's actor owns none, so
+   it keeps the error for the frame pipeline to report, and the hook runs only
+   when the error's type matches, as described below.
 
 A protocol error is not a transport failure, so it does not make the actor
 return an error: a directly driven `ConnectionActor` records it, stops polling
