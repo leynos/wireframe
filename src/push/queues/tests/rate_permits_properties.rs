@@ -42,28 +42,29 @@ proptest! {
     #[test]
     fn a_window_never_admits_more_pushes_than_its_budget(
         budget in 1u8..=8,
-        lanes in proptest::collection::vec(any::<bool>(), 1..=32),
+        plan in proptest::collection::vec((any::<bool>(), any::<bool>()), 1..=32),
     ) {
         let runtime = paused_runtime()?;
-        let (attempts, admitted) = runtime.block_on(async move {
+        let (count, admitted) = runtime.block_on(async move {
             let (_queues, handle) = ticketed_queues(budget)?;
             let clone = handle.clone();
-            let attempts = lanes.len();
+            let count = plan.len();
             let mut admitted = 0usize;
-            for is_high in lanes {
+            for (is_high, use_clone) in plan {
                 let priority = if is_high {
                     PushPriority::High
                 } else {
                     PushPriority::Low
                 };
-                if clone
+                let sender = if use_clone { &clone } else { &handle };
+                if sender
                     .try_push(1, priority, PushPolicy::ReturnErrorIfFull)
                     .is_ok()
                 {
                     admitted += 1;
                 }
             }
-            Ok::<_, TestCaseError>((attempts, admitted))
+            Ok::<_, TestCaseError>((count, admitted))
         })?;
 
         let allowance = usize::from(budget);
@@ -73,10 +74,36 @@ proptest! {
         );
         prop_assert_eq!(
             admitted,
-            attempts.min(allowance),
+            count.min(allowance),
             "every attempt a fresh window can admit must be admitted"
         );
     }
+}
+
+/// Two handles share one window, so a budget of one admits only one frame.
+///
+/// The generated property above samples both handles; this case pins the
+/// boundary deterministically.
+#[test]
+fn handles_share_one_window() {
+    let runtime = paused_runtime().expect("a paused runtime must build");
+    let (first, second) = runtime.block_on(async {
+        let (_queues, handle) = ticketed_queues(1).expect("the queues must build");
+        let clone = handle.clone();
+        let first = handle
+            .try_push(1, PushPriority::High, PushPolicy::ReturnErrorIfFull)
+            .is_ok();
+        let second = clone
+            .try_push(2, PushPriority::Low, PushPolicy::ReturnErrorIfFull)
+            .is_ok();
+        (first, second)
+    });
+
+    assert_eq!(
+        (first, second),
+        (true, false),
+        "the second handle must see the permit the first spent"
+    );
 }
 
 // A closed connection is reported before an exhausted window, for either lane
