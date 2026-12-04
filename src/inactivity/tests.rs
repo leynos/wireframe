@@ -104,10 +104,22 @@ async fn a_touch_restarts_the_period() {
     assert_eq!(time_to_expiry(&mut timer).await, PERIOD);
 }
 
+/// A touch from another task lands while the loop is already waiting.
+///
+/// An armed deadline moves; a disarmed one, which has no timer to move, is
+/// armed and wakes the wait.
+#[rstest]
+#[case::armed(false, Duration::from_secs(45))]
+#[case::disarmed(true, Duration::from_secs(180))]
 #[tokio::test(start_paused = true)]
-async fn a_touch_during_the_wait_moves_the_deadline() {
+async fn a_touch_during_the_wait_restarts_the_period(
+    #[case] starts_disarmed: bool,
+    #[case] before_touch: Duration,
+) {
     let (handle, mut timer) = armed(ActivityRule::Manual);
-    let before_touch = Duration::from_secs(45);
+    if starts_disarmed {
+        handle.disarm();
+    }
     let toucher = tokio::spawn(async move {
         tokio::time::sleep(before_touch).await;
         handle.touch();
@@ -128,20 +140,6 @@ async fn a_disarmed_deadline_never_expires() {
         "a disarmed deadline must stay silent"
     );
     assert_eq!(timer.expired_for(Instant::now()), None);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_touch_arms_a_disarmed_deadline_that_is_being_waited_on() {
-    let (handle, mut timer) = armed(ActivityRule::Manual);
-    handle.disarm();
-    let before_touch = PERIOD * 3;
-    let toucher = tokio::spawn(async move {
-        tokio::time::sleep(before_touch).await;
-        handle.touch();
-    });
-
-    assert_eq!(time_to_expiry(&mut timer).await, before_touch + PERIOD);
-    toucher.await.expect("the touching task runs to completion");
 }
 
 #[rstest]

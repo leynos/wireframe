@@ -44,7 +44,7 @@ use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
-    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle},
+    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle, InactivityTimer},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -112,8 +112,8 @@ where
     push_queues: &'a PushQueuesBuilder<F::Frame>,
     /// Peer address of the accepted socket, when the server reported one.
     peer_addr: Option<SocketAddr>,
-    /// Handle to the connection's inactivity deadline, when one is configured.
-    inactivity: Option<InactivityHandle>,
+    /// Inactivity deadline to arm for the connection, when one is configured.
+    inactivity: Option<InactivityConfig>,
 }
 
 /// Build the response actor and report the context setup observed.
@@ -146,16 +146,35 @@ where
         shutdown,
         registry,
         push_queues,
+        // The deadline is armed before setup runs, so the period covers the
+        // whole connection and the setup callback can already re-arm it or
+        // keep the handle.
         context: ConnectionContext::default()
             .with_peer_addr(peer_addr)
-            .with_inactivity(inactivity),
+            .with_inactivity(inactivity.map(InactivityHandle::armed)),
     })
+}
+
+/// Give the pipeline the context setup observed, and return its deadline timer.
+///
+/// Installing the value setup observed — rather than rebuilding an equal one —
+/// means state setup leaves in the context carries into every later callback.
+/// The sink-owned pipeline runs `before_send` too, so it must know which
+/// connection the callback is running for. The timer is taken first because
+/// the loop waits on the same deadline the context's handle writes.
+fn install_context<T>(
+    pipeline: &mut FramePipeline<T>,
+    context: ConnectionContext,
+) -> Option<InactivityTimer> {
+    let timer = context.inactivity().map(InactivityHandle::timer);
+    pipeline.set_context(context);
+    timer
 }
 
 /// Read and process frames until the stream closes or an I/O error occurs.
 pub(crate) async fn process_stream<S, E, F, W>(
     stream: W,
-    context: StreamProcessingContext<'_, S, E, F>,
+    connection: StreamProcessingContext<'_, S, E, F>,
 ) -> io::Result<()>
 where
     S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
@@ -164,7 +183,6 @@ where
     W: AsyncRead + AsyncWrite + Send + Unpin,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    let connection = context;
     let (mut sink, mut reader, connection_codec) =
         prepare_connection_framing(stream, connection.codec).split();
     let requested_frame_length = connection_codec.max_frame_length();
@@ -172,9 +190,6 @@ where
         connection.memory_budgets,
         requested_frame_length,
     );
-    // A child token so the guard below cancels only this connection, while a
-    // server shutdown still reaches it through the parent.
-    let connection_shutdown = connection.shutdown.child_token();
     // Cancelled only by a clean EOF, which is permanent for the connection.
     let peer_eof = CancellationToken::new();
     // Protocol setup borrows the hooks value that will own this connection's
@@ -182,17 +197,16 @@ where
     // below. Cloning the protocol for setup would give the connection a second
     // strong reference while setup is pending.
     let mut protocol_hooks = connection.protocol_hooks;
-    // Armed before setup runs, so the period covers the whole connection and
-    // the setup callback can already re-arm or keep the handle.
-    let inactivity = connection.inactivity.map(InactivityHandle::armed);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
-            shutdown: connection_shutdown,
+            // A child token so the guard cancels only this connection, while
+            // a server shutdown still reaches it through the parent.
+            shutdown: connection.shutdown.child_token(),
             registry: &connection.session_registry,
             push_queues: &connection.push_queues,
             peer_addr: connection.peer_addr,
-            inactivity: inactivity.clone(),
+            inactivity: connection.inactivity,
         },
     )?;
     let mut inbound = build_inbound_frames::<F>(BoundState {
@@ -203,11 +217,7 @@ where
         effective_budgets,
         max_concurrent_assemblies: connection.max_concurrent_assemblies,
     });
-    // Installing the value setup observed — rather than rebuilding an equal
-    // one — means state setup leaves in the context carries into every later
-    // callback. The sink-owned pipeline runs `before_send` too, so it must
-    // know which connection the callback is running for.
-    inbound.pipeline.set_context(connection_context);
+    let inactivity = install_context(&mut inbound.pipeline, connection_context);
     let dispatch = DispatchContext {
         routes: connection.routes,
         streaming_routes: connection.streaming_routes,
@@ -230,7 +240,7 @@ where
         peer_eof: &peer_eof,
         recovery,
         wait: Duration::from_millis(connection.read_timeout_ms),
-        inactivity: inactivity.as_ref().map(InactivityHandle::timer),
+        inactivity,
     })
     .await;
     if let Err(error) = &outcome {
