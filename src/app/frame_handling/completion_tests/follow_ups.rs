@@ -88,10 +88,14 @@ impl Sink<Bytes> for FrameRecordingSink {
 }
 
 /// Serialize an envelope the way the pipeline writes it.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper cannot encode its fixture, so the test cannot proceed"
+)]
 fn encoded(envelope: &Envelope) -> Vec<u8> {
     BincodeSerializer
         .serialize(envelope)
-        .unwrap_or_else(|error| panic!("the envelope should encode: {error:?}"))
+        .expect("the envelope should encode")
 }
 
 /// A completed stream writes its terminator, then its follow-ups, then runs

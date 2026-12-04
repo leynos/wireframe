@@ -108,20 +108,23 @@ struct InstalledResponse {
 }
 
 /// Install `response` on a fresh actor and record what it wrote.
+#[expect(
+    clippy::expect_used,
+    reason = "a test helper cannot build its fixture actor, so the test cannot proceed"
+)]
 async fn run_response(
     response: Response<Envelope, ()>,
     correlation_id: Option<u64>,
 ) -> InstalledResponse {
     let log: EventLog = Arc::default();
-    let mut actor = test_actor(ordering_hooks(Arc::clone(&log)))
-        .unwrap_or_else(|error| panic!("the actor should build: {error:?}"));
+    let mut actor = test_actor(ordering_hooks(Arc::clone(&log))).expect("the actor should build");
     let mut sink = EventSink {
         log: Arc::clone(&log),
     };
     let outcome = actor
         .install_response(response, correlation_id, &mut sink)
         .await
-        .unwrap_or_else(|error| panic!("the composed response should install: {error:?}"));
+        .expect("the composed response should install");
     InstalledResponse {
         events: events(&log),
         outcome,
