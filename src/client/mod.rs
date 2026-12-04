@@ -18,6 +18,7 @@ mod connection_state;
 mod error;
 mod frame_hooks;
 mod frame_origin;
+mod framed_frame;
 mod hook_error;
 mod hooks;
 mod messaging;
@@ -26,6 +27,8 @@ mod pool;
 mod preamble_builder;
 mod preamble_exchange;
 mod response_stream;
+mod routed_messaging;
+mod routed_response_stream;
 mod runtime;
 mod send_pipeline;
 mod send_streaming;
@@ -36,11 +39,12 @@ mod tcp_transport;
 mod tracing_config;
 mod tracing_helpers;
 mod tracing_timing;
+mod unsolicited;
 
 pub use builder::WireframeClientBuilder;
 pub use codec_config::ClientCodecConfig;
 pub use config::SocketOptions;
-pub use error::{ClientError, ClientProtocolError, ClientWireframeError};
+pub use error::{ClientError, ClientProtocolError, ClientWireframeError, UnsolicitedSinkError};
 pub use frame_hooks::{
     InboundFrameContext,
     OutboundFrameContext,
@@ -72,10 +76,12 @@ pub use pool::{
     WireframeClientPool,
 };
 pub use response_stream::ResponseStream;
+pub use routed_response_stream::RoutedResponseStream;
 pub use runtime::WireframeClient;
 pub use send_streaming::{SendStreamingConfig, SendStreamingOutcome};
 pub use streaming_helpers::{StreamingResponseExt, TypedResponseStream};
 pub use tracing_config::TracingConfig;
+pub use unsolicited::{CorrelationClassifier, InboundClass, InboundClassifier, UnsolicitedRouter};
 
 /// Handler invoked after the client successfully writes its preamble.
 ///
@@ -119,3 +125,7 @@ pub type ClientPreambleFailureHandler = Arc<
 
 #[cfg(test)]
 mod tests;
+// weave: run 'weave explain src/client/mod.rs' for per-hunk detail, 'weave check' to verify your
+// resolution
+// weave: run 'weave explain src/client/mod.rs' for per-hunk detail, 'weave check' to verify your
+// resolution

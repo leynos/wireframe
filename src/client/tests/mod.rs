@@ -35,6 +35,9 @@ mod streaming_parity;
 mod streaming_terminator;
 mod tracing;
 mod tracing_streaming;
+mod unsolicited;
+mod unsolicited_stream;
+mod unsolicited_support;
 
 use std::time::Duration;
 

@@ -62,6 +62,26 @@ All notable changes to this project will be documented in this file.
   no source-breaking API change.
   ([#988](https://github.com/leynos/wireframe/issues/988))
 
+- Add opt-in routed client operations for server-initiated frames.
+  `WireframeClient::call_correlated_routed` and `call_streaming_routed` take a
+  caller-owned `UnsolicitedRouter` and classify every decoded frame before
+  correlation validation. `InboundClass::Reply` frames follow the existing
+  reply rules; `Unsolicited` frames are delivered through a bounded `try_send`
+  sink; `Ignore` frames are consumed. The bundled `CorrelationClassifier`
+  treats terminators and frames carrying the in-flight identifier as replies,
+  while a protocol whose identifiers can coincide supplies its own classifier.
+  Delivery is fail-fast: a full or closed sink retains the rejected packet,
+  returns `ClientError::UnsolicitedSink`, and marks the connection unsafe for
+  pooled reuse. `UnsolicitedRouter::take_rejected` recovers the packet, and a
+  retained packet blocks the next routed operation with
+  `UnsolicitedSinkError::RejectedPending`. `RoutedResponseStream` ends cleanly
+  on a reply terminator carrying the in-flight identifier or no identifier,
+  yields `StreamCorrelationMismatch` for a different identifier, and bounds the
+  frames consumed per poll. The existing `call`, `call_correlated`,
+  `call_streaming`, and `receive_streaming` keep their behaviour. See
+  [receiving server pushes on the client](docs/users-guide.md#receiving-server-pushes-on-the-client).
+  ([#1028](https://github.com/leynos/wireframe/issues/1028))
+
 - Remove the quadratic expiry scan from the inbound fragment reassembler.
   `Reassembler::push_at` now walks a start-time index holding one
   `(started_at, message id)` record per buffered partial, so an unexpired push
@@ -258,12 +278,15 @@ All notable changes to this project will be documented in this file.
   entry. Deregistration removes an entry only while it still holds the ending
   connection's own handle. Pushed frames reach the client over the same
   transport as handler responses, subject to priority, fairness, rate limiting,
-  and the dead-letter queue, and interleave with streamed responses. A clean
-  peer close attempts to drain queued frames, but a write that fails or is
-  abandoned drops the frames still behind it; on shutdown, a handler run that
-  has not yet delivered a push batch keeps its lanes open until it does, after
-  which queued frames are discarded and later pushes fail with
-  `PushError::Closed`. A push whose encoded payload exceeds the connection
+  and the dead-letter queue, and interleave on the wire with streamed
+  responses. The strict client methods consume only frames stamped with the
+  in-flight identifier; the routed client operations deliver a frame with a
+  different or absent identifier to a caller-owned sink instead of failing the
+  call. A clean peer close attempts to drain queued frames, but a write that
+  fails or is abandoned drops the frames still behind it; on shutdown, a
+  handler run that has not yet delivered a push batch keeps its lanes open
+  until it does, after which queued frames are discarded and later pushes fail
+  with `PushError::Closed`. A push whose encoded payload exceeds the connection
   codec's frame limit is refused with `PushError::FrameTooLarge` before it is
   queued, so a frame that is already unencodable cannot end the connection
   after its producer was told the push succeeded. That check runs when the

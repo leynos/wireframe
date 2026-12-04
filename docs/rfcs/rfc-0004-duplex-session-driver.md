@@ -178,7 +178,24 @@ primary terminal cause, with bounded secondary cleanup evidence. An
 application-owned registry such as mxd's may publish submission handles without
 moving that registry into Wireframe or keeping dead generations unaccounted.
 
-## Staging, risks and open decisions
+## Pull-driven interim contract
+
+`WireframeClient` remains pull-driven for now. Issue
+[#1028](https://github.com/leynos/wireframe/issues/1028) adds opt-in
+`call_correlated_routed` and `call_streaming_routed` operations: a
+protocol-supplied `InboundClassifier` classifies each decoded frame before
+correlation rejection, and `Unsolicited` frames go to a caller-owned bounded
+sink while the operation keeps waiting for its reply. This is an interim
+contract, recorded in the
+[client design](../wireframe-client-design.md#unsolicited-inbound-frames-and-stream-terminator-correlation);
+it does not change the strict methods.
+
+The classifier contract is a candidate input to RFC 0003's adapter
+classification: the adapter decides which frames are replies, which are
+unsolicited, and which are control traffic, while Wireframe supplies the
+correlation and delivery machinery. Whether `WireframeClient` later moves onto
+this driver, or keeps the pull-driven contract alongside it, remains an open
+decision. This RFC does not require migrating the existing client.
 
 Prove event order and shutdown races with a deterministic fake transport, then
 integrate one prepared TCP connection and the same driver over separate
