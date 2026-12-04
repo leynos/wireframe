@@ -8,7 +8,7 @@
 //! that never preloads a frame does not carry it.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -66,7 +66,9 @@ impl PushTestProtocol {
 
     /// Copy the setup records once at least `count` are present.
     fn snapshot(&self, count: usize) -> Option<Vec<SetupRecord>> {
-        let records = self.setups.lock().expect("setup records poisoned");
+        // A poisoned lock still guards a usable record list: every critical
+        // section is a single push or a read.
+        let records = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
         if records.len() < count {
             return None;
         }
@@ -88,13 +90,15 @@ impl WireframeProtocol for PushTestProtocol {
 
     fn on_connection_setup(&self, handle: PushHandle<Self::Frame>, ctx: &mut ConnectionContext) {
         for (frame, priority) in self.preloaded.iter() {
-            handle
-                .try_push(frame.clone(), *priority, PushPolicy::DropIfFull)
-                .expect("preloaded push should be accepted or dead-lettered");
+            // Setup cannot return an error, so a refused preload fails the
+            // test through the connection task's panic.
+            if let Err(error) = handle.try_push(frame.clone(), *priority, PushPolicy::DropIfFull) {
+                panic!("preloaded push should be accepted or dead-lettered: {error:?}");
+            }
         }
         self.setups
             .lock()
-            .expect("setup records poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(SetupRecord {
                 connection_id: ctx.connection_id(),
                 handle,

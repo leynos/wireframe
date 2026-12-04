@@ -1,0 +1,129 @@
+//! A server stop with a drain deadline closes every connection gracefully.
+
+use std::{net::SocketAddr, time::Duration};
+
+use bytes::Bytes;
+use tokio::{
+    net::{TcpSocket, TcpStream},
+    time::{Instant, timeout},
+};
+use wireframe::close::{CloseMode, CloseRequest};
+use wireframe_testing::TestResult;
+
+use super::support::{
+    CloseFixture,
+    DRAIN_DEADLINE,
+    EVENT_TIMEOUT,
+    expect_end_of_stream,
+    expect_frame,
+    only_connection,
+    spawn_server,
+    wait_until_registry_empty,
+};
+
+/// A server stop with a drain deadline writes frames queued before the stop.
+///
+/// Every idle connection has one frame queued when the stop is requested; each
+/// peer reads its frame and then the end of the stream, and the server drains
+/// cleanly well inside the deadline.
+#[tokio::test]
+async fn a_draining_stop_writes_frames_queued_to_idle_connections() -> TestResult {
+    /// Number of idle connections the drain must serve.
+    const PEERS: usize = 3;
+    let (fixture, app) = CloseFixture::new()?;
+    let (addr, shutdown) = spawn_server(app).await?;
+    let mut clients = Vec::with_capacity(PEERS);
+    for _ in 0..PEERS {
+        clients.push(TcpStream::connect(addr).await?);
+    }
+    let records = fixture.protocol.wait_for_setups(PEERS).await?;
+    for record in &records {
+        record
+            .handle
+            .push_low_priority(Bytes::from_static(b"shutting down"))
+            .await
+            .map_err(|error| format!("the farewell should be accepted: {error:?}"))?;
+    }
+
+    shutdown.stop_with_drain(DRAIN_DEADLINE);
+
+    for client in &mut clients {
+        expect_frame(client, b"shutting down").await?;
+        expect_end_of_stream(client).await?;
+    }
+    timeout(EVENT_TIMEOUT, shutdown.drained())
+        .await
+        .map_err(|_| "the drain should finish once every peer has been served")??;
+    fixture.expect_teardowns(PEERS).await?;
+    wait_until_registry_empty(&fixture.registry).await
+}
+
+/// A peer that does not read cannot hold the drain past the deadline.
+///
+/// The client never reads and asks for a tiny receive buffer, so a frame far
+/// larger than the socket buffers stays in flight for as long as the server
+/// keeps writing it. The drain deadline is what ends that write.
+#[tokio::test]
+async fn a_peer_that_does_not_read_cannot_hold_the_drain_past_its_deadline() -> TestResult {
+    /// Payload larger than the buffers a loopback write could drain.
+    const IN_FLIGHT: usize = 16 * 1024 * 1024 - 1;
+    /// Maximum frame length accepted by the connection codec.
+    const MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
+    /// Client receive buffer, small enough to stall the write after one window.
+    const RECEIVE_BUFFER: u32 = 4096;
+    /// Deadline the drain is given.
+    const DEADLINE: Duration = Duration::from_millis(300);
+    /// Slack allowed for the server to observe the deadline and finish.
+    const SLACK: Duration = Duration::from_secs(3);
+
+    let (fixture, app) = CloseFixture::with_max_frame_length(MAX_FRAME_LENGTH)?;
+    let (addr, shutdown) = spawn_server(app).await?;
+    // The socket's family has to follow the listener's; see the matching note
+    // in `server_push_shutdown.rs`.
+    let socket = match addr {
+        SocketAddr::V4(_) => TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => TcpSocket::new_v6()?,
+    };
+    socket.set_recv_buffer_size(RECEIVE_BUFFER)?;
+    let client = socket.connect(addr).await?;
+    let (_, handle) = only_connection(&fixture.protocol).await?;
+    handle
+        .push_high_priority(Bytes::from(vec![b'p'; IN_FLIGHT]))
+        .await
+        .map_err(|error| format!("the pending push should be accepted: {error:?}"))?;
+
+    let started = Instant::now();
+    shutdown.stop_with_drain(DEADLINE);
+    timeout(DEADLINE + SLACK, shutdown.drained())
+        .await
+        .map_err(|_| "a peer that does not read held the drain past its deadline")??;
+
+    if started.elapsed() < DEADLINE {
+        return Err("a blocked write should keep the whole drain deadline".into());
+    }
+    fixture.expect_teardowns(1).await?;
+    wait_until_registry_empty(&fixture.registry).await?;
+    drop(client);
+    Ok(())
+}
+
+/// A plain stop during a drain ends it without waiting for the deadline.
+#[tokio::test]
+async fn a_stop_during_a_drain_ends_it_early() -> TestResult {
+    let (fixture, app) = CloseFixture::new()?;
+    let (addr, shutdown) = spawn_server(app).await?;
+    let client = TcpStream::connect(addr).await?;
+    let (_, handle) = only_connection(&fixture.protocol).await?;
+
+    shutdown.stop_with_drain(DRAIN_DEADLINE);
+    shutdown.stop();
+    timeout(EVENT_TIMEOUT, shutdown.drained())
+        .await
+        .map_err(|_| "a stop should end a drain that is still in progress")??;
+
+    if handle.request_close(CloseMode::Immediate) != Ok(CloseRequest::AlreadyClosed) {
+        return Err("the connection should have ended with the server".into());
+    }
+    drop(client);
+    Ok(())
+}

@@ -5,7 +5,7 @@
 //! [`ConnectionProcessingContext`], which carries the immutable application
 //! inputs for one connection: the middleware chains and streaming handlers,
 //! serializer, codec, assembly and fragmentation settings, protocol hooks, read
-//! timeout, the server stop token, the push queue template, the
+//! timeout, the server stop token and drain signal, the push queue template, the
 //! [`SessionRegistry`], and the peer address. That function owns setup and
 //! teardown around the framed work, which it hands to `core`.
 //!
@@ -23,6 +23,8 @@
 //!   and drains the lanes once the peer closes.
 //! - `push_write` bounds each push write by the stop token and, when the peer can no longer be
 //!   observed, by the idle grace.
+//! - `connection_close` carries out a requested close: it preempts the loop for an immediate close
+//!   or an expired deadline, and drains accepted output for a graceful one.
 //! - `dispatch` decodes one frame's payload into an envelope.
 //! - `framing` and `peer_watch` prepare the transport halves and observe the peer while a response
 //!   is written.
@@ -34,7 +36,8 @@
 //! [`stream_frame`] routes one decoded frame into the live slot or the parking
 //! queue, and [`stream_slot`], [`stream_active`], and [`stream_parked`] hold the
 //! slot, the live exchange, and the messages parked behind it.
-//! [`stream_actions`] carries the per-step maintenance actions,
+//! [`stream_actions`] carries the per-step maintenance actions and
+//! [`stream_upkeep`] the upkeep each step runs before it waits,
 //! [`stream_observed`] the peer-observed replies, and
 //! [`stream_admission_watch`] the wait for chunk admission, while
 //! [`stream_terminal`] ends a body whose handler is still running.
@@ -52,7 +55,11 @@
 //! ends.
 
 mod actor;
+
 mod compat;
+
+mod connection_close;
+
 mod recovery;
 // The connection-local runtime drives the same frame loop from outside this
 // module, so the processing entry point is crate-visible.
@@ -110,6 +117,18 @@ mod stream_terminal;
 mod stream_outcome_support;
 
 mod stream_types;
+
+mod stream_upkeep;
+
+#[cfg(feature = "test-support")]
+pub use dispatch::benchmark_decode_envelope;
+
+use super::{
+};
+use crate::{
+    hooks::{ErasedProtocolError, ProtocolHooks},
+};
+
 use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc};
 
 #[cfg(feature = "test-support")]
@@ -128,9 +147,10 @@ use super::{
     middleware_types::{Middleware, StreamingHandler},
 };
 use crate::{
+    close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ErasedProtocolError, ProtocolHooks},
+    hooks::ProtocolHooks,
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
@@ -176,6 +196,8 @@ where
     pub(crate) read_timeout_ms: u64,
     /// Server shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
+    /// Server drain signal; requesting it closes this connection gracefully.
+    pub(crate) drain: &'a DrainSignal,
     /// Template cloned to build each connection's push queues.
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry that each connection registers its push handle with.
@@ -228,6 +250,7 @@ where
         recovery_config,
         read_timeout_ms,
         shutdown,
+        drain,
         push_queues,
         session_registry,
         peer_addr,
@@ -247,6 +270,7 @@ where
             max_concurrent_assemblies,
             read_timeout_ms,
             shutdown,
+            drain,
             push_queues,
             session_registry,
             peer_addr,

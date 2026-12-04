@@ -157,7 +157,9 @@ where
         // The messages still queued behind this one keep their bytes reserved
         // while it is answered.
         dispatch = dispatch_parked(message, &state.parked, handles.reborrow()).await?;
-        if dispatch == Dispatch::Stop {
+        // A close requested meanwhile — by that reply or from outside — ends
+        // dispatch too: the messages still parked were never started.
+        if dispatch == Dispatch::Stop || handles.actor.is_closing() {
             break;
         }
     }

@@ -121,6 +121,12 @@ use crate::{
     push::PushQueuesBuilder,
     serializer::Serializer,
     session::SessionRegistry,
+    close::DrainSignal,
+};
+
+
+};
+};
 };
 
 /// Immutable configuration borrowed by one connection's runtime.
@@ -155,6 +161,8 @@ where
     pub(crate) read_timeout_ms: u64,
     /// Per-connection shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
+    /// Server drain signal; requesting it closes this connection gracefully.
+    pub(crate) drain: &'a DrainSignal,
     /// Template cloned to build this connection's push queues.
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry this connection publishes its push handle to.
@@ -278,6 +286,7 @@ where
             max_concurrent_assemblies,
             read_timeout_ms,
             shutdown,
+            drain,
             push_queues,
             session_registry,
             peer_addr,
@@ -300,6 +309,7 @@ where
                 recovery_config,
                 read_timeout_ms,
                 shutdown,
+                drain,
                 push_queues,
                 session_registry,
                 peer_addr,

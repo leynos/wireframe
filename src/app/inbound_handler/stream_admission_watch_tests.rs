@@ -27,7 +27,7 @@ use wireframe_testing::{TestError, TestResult};
 #[cfg(feature = "metrics")]
 use super::super::stream_outcome_support::{paused_block_on, recorded};
 use super::{
-    STALLED_BODY_BOUND,
+    super::stream_types::STALLED_BODY_BOUND,
     watch_support::{
         App,
         STEP_WAIT,

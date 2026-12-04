@@ -1,0 +1,129 @@
+//! A handler closes the connection it is answering.
+
+use std::sync::Arc;
+
+use bytes::Bytes;
+use rstest::rstest;
+use tokio::{net::TcpStream, sync::Notify, time::timeout};
+use wireframe::{
+    app::{Envelope, ResponseHandler},
+    close::CloseMode,
+    correlation::CorrelatableFrame,
+    response::Response,
+};
+use wireframe_testing::TestResult;
+
+use super::{
+    FAREWELL,
+    FAREWELL_ROUTE,
+    farewell_handler,
+    support::{
+        self,
+        CloseFixture,
+        DRAIN_DEADLINE,
+        EVENT_TIMEOUT,
+        expect_end_of_stream,
+        only_connection,
+        read_reply,
+        send_request,
+        spawn_server,
+        stop,
+    },
+};
+
+/// A handler closes its own connection after its reply.
+///
+/// The peer reads the reply and then the end of the stream, and teardown runs
+/// once. Both modes are covered: with nothing else queued, a graceful and an
+/// immediate close after the reply look the same to the peer.
+#[rstest]
+#[case::graceful(CloseMode::graceful(DRAIN_DEADLINE))]
+#[case::immediate(CloseMode::Immediate)]
+#[tokio::test]
+async fn a_handler_closes_its_own_connection_after_its_reply(
+    #[case] mode: CloseMode,
+) -> TestResult {
+    let (fixture, app) = CloseFixture::new()?;
+    let (addr, shutdown) =
+        spawn_server(app.route_response(FAREWELL_ROUTE, farewell_handler(mode))?).await?;
+    let mut client = TcpStream::connect(addr).await?;
+
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+
+    if read_reply(&mut client).await? != FAREWELL {
+        return Err("the peer should read the handler's reply before the close".into());
+    }
+    expect_end_of_stream(&mut client).await?;
+    fixture.expect_teardowns(1).await?;
+    stop(&shutdown).await
+}
+
+/// Signal `entered`, wait for `release`, then reply and close gracefully.
+async fn gated_farewell(
+    correlation: Option<u64>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+) -> Response<Envelope, ()> {
+    entered.notify_one();
+    release.notified().await;
+    Response::Single(Envelope::new(
+        FAREWELL_ROUTE,
+        correlation,
+        FAREWELL.to_vec(),
+    ))
+    .close_after(CloseMode::graceful(DRAIN_DEADLINE))
+}
+
+/// Build a handler that holds its reply until the test releases it.
+///
+/// The pause is what lets a test queue a push while the handler is running,
+/// so the push is known to precede the close the handler asks for.
+fn gated_farewell_handler(entered: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
+    Arc::new(move |request: &Envelope| {
+        Box::pin(gated_farewell(
+            request.correlation_id(),
+            Arc::clone(&entered),
+            Arc::clone(&release),
+        ))
+    })
+}
+
+/// A graceful close requested by a handler still writes pushes queued before it.
+#[tokio::test]
+async fn a_handler_requested_graceful_close_writes_pushes_already_queued() -> TestResult {
+    let (fixture, app) = CloseFixture::new()?;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let handler = gated_farewell_handler(Arc::clone(&entered), Arc::clone(&release));
+    let (addr, shutdown) = spawn_server(app.route_response(FAREWELL_ROUTE, handler)?).await?;
+    let mut client = TcpStream::connect(addr).await?;
+    let (_, handle) = only_connection(&fixture.protocol).await?;
+
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+    entered.notified().await;
+    handle
+        .push_low_priority(Bytes::from_static(b"notice"))
+        .await
+        .map_err(|error| format!("the push should be accepted: {error:?}"))?;
+    release.notify_one();
+
+    // The push and the reply race for the wire while the handler runs, so the
+    // peer may read them in either order; both must arrive before the close.
+    let mut pushed = false;
+    let mut replied = false;
+    for _ in 0..2 {
+        let frame = timeout(EVENT_TIMEOUT, support::read_frame(&mut client))
+            .await
+            .map_err(|_| "a frame accepted before the close was not written")??;
+        if frame == b"notice" {
+            pushed = true;
+        } else {
+            replied = true;
+        }
+    }
+    if !(pushed && replied) {
+        return Err("the peer should read the queued push and the reply".into());
+    }
+    expect_end_of_stream(&mut client).await?;
+    stop(&shutdown).await
+}

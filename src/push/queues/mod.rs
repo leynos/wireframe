@@ -12,6 +12,8 @@ use leaky_bucket::RateLimiter;
 use static_assertions::const_assert;
 use tokio::sync::{Semaphore, mpsc};
 
+use crate::close::CloseControl;
+
 mod builder;
 mod dlq;
 mod dlq_tally;
@@ -214,6 +216,7 @@ impl<F: FrameLike> PushQueues<F> {
             dead_letter: DeadLetterState::new(dlq, dlq_log_every_n, dlq_log_interval),
             waits: PushWaitCounts::default(),
             frame_limits,
+            close: Arc::new(CloseControl::new()),
         };
         Ok((
             Self {
