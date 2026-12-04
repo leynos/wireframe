@@ -134,6 +134,10 @@ impl FrameCodec for TestCodec {
     fn correlation_id(frame: &Self::Frame) -> Option<u64> { Some(u64::from(frame.tag)) }
 
     fn max_frame_length(&self) -> usize { self.max_frame_length }
+
+    // The one-byte length field bounds a payload even when the configured
+    // limit is larger.
+    fn max_payload_length(&self) -> usize { self.max_frame_length.min(usize::from(u8::MAX)) }
 }
 
 /// Codec wrapper that counts how often it is cloned.

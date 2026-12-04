@@ -18,6 +18,8 @@ use super::FrameCodec;
 const HOTLINE_HEADER_LEN: usize = 20;
 /// Bytes in a `MySQL` frame header.
 const MYSQL_HEADER_LEN: usize = 4;
+/// Largest payload a `MySQL` header's three-byte length field can declare.
+const MYSQL_MAX_PAYLOAD_LEN: usize = 0xff_ff_ff;
 
 /// A Hotline frame with a 20-byte big-endian header and transaction identifier.
 #[derive(Clone, Debug)]
@@ -306,7 +308,7 @@ impl Encoder<MysqlFrame> for MysqlAdapter {
                 "payload too large",
             ));
         }
-        if payload_len > 0xff_ff_ff {
+        if payload_len > MYSQL_MAX_PAYLOAD_LEN {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "payload too long",
@@ -353,4 +355,8 @@ impl FrameCodec for MysqlFrameCodec {
     fn correlation_id(frame: &Self::Frame) -> Option<u64> { Some(u64::from(frame.sequence_id)) }
 
     fn max_frame_length(&self) -> usize { self.max_frame_length }
+
+    // The three-byte length field bounds a payload even when the configured
+    // limit is larger.
+    fn max_payload_length(&self) -> usize { self.max_frame_length.min(MYSQL_MAX_PAYLOAD_LEN) }
 }

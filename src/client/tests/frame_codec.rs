@@ -100,6 +100,35 @@ fn default_codec_enforces_the_configured_limit(
     assert_eq!(FrameCodec::max_frame_length(&config), 64);
 }
 
+#[rstest]
+#[case::two_byte_prefix_is_tighter(LengthFormat::u16_be(), 100_000, 65_535)]
+#[case::two_byte_limit_is_tighter(LengthFormat::u16_le(), 1024, 1024)]
+#[case::four_byte_prefix_never_binds(LengthFormat::u32_be(), 100_000, 100_000)]
+fn default_codec_budget_fits_the_length_prefix(
+    #[case] format: LengthFormat,
+    #[case] configured: usize,
+    #[case] expected: usize,
+) {
+    let config = ClientCodecConfig::default()
+        .length_format(format)
+        .max_frame_length(configured);
+
+    assert_eq!(config.max_payload_length(), expected);
+    assert_eq!(
+        config.max_frame_length_value(),
+        configured,
+        "the configured value itself must be reported unchanged"
+    );
+    assert!(
+        frame_codec_bytes(config, &vec![0_u8; expected]).is_ok(),
+        "a payload of exactly the budget must encode"
+    );
+    assert!(
+        frame_codec_bytes(config, &vec![0_u8; expected + 1]).is_err(),
+        "a payload one byte over the budget must be rejected"
+    );
+}
+
 #[test]
 fn default_codec_wraps_an_owned_payload_without_copying() {
     let payload = Bytes::from(vec![3_u8; 48]);

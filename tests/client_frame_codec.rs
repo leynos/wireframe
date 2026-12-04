@@ -20,12 +20,13 @@ use rstest::rstest;
 use tokio::{io::AsyncReadExt, net::TcpListener};
 use tokio_util::codec::{Decoder, Encoder};
 use wireframe::{
-    client::{SendStreamingConfig, WireframeClient},
+    client::{ClientCodecConfig, SendStreamingConfig, WireframeClient},
     codec::{
         FrameCodec,
         LengthDelimitedFrameCodec,
         examples::{HotlineFrameCodec, MysqlFrameCodec},
     },
+    frame::LengthFormat,
     serializer::{BincodeSerializer, Serializer},
     server::WireframeServer,
     test_helpers::CloneCountingCodec,
@@ -272,6 +273,37 @@ async fn send_streaming_budget_survives_a_codec_wrapper() -> TestResult {
     // trait default and over-fill each frame by the tag byte.
     let wrapped = CloneCountingCodec::new(TaggingCodec::new(64), Arc::new(AtomicUsize::new(0)));
     stream_through_tagging_codec(wrapped, 64).await
+}
+
+#[tokio::test]
+async fn send_streaming_fits_chunks_to_a_two_byte_length_prefix() -> TestResult {
+    // The configured limit exceeds what a two-byte prefix can declare, so the
+    // prefix, not the limit, bounds each frame.
+    let codec = ClientCodecConfig::default()
+        .length_format(LengthFormat::u16_be())
+        .max_frame_length(100_000);
+    let body: Vec<u8> = (0..=u8::MAX).cycle().take(70_000).collect();
+    let (addr, sink) = spawn_byte_sink().await?;
+    let mut client = WireframeClient::builder()
+        .codec_config(codec)
+        .connect(addr)
+        .await?;
+
+    client
+        .send_streaming(&[], body.as_slice(), SendStreamingConfig::default())
+        .await?;
+    client.close().await;
+
+    let frames = decoded_payloads(&codec, &sink.await??)?;
+    let largest = frames.iter().map(Vec::len).max().unwrap_or(0);
+    ensure(
+        largest == usize::from(u16::MAX),
+        format!("largest frame was {largest} bytes, expected 65535"),
+    )?;
+    ensure(
+        frames.concat() == body,
+        "the frames must reassemble the body",
+    )
 }
 
 #[tokio::test]

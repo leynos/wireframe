@@ -776,9 +776,10 @@ When you write a codec, keep these rules in mind:
   defaults. Both decoder and encoder must enforce the limit.
 - `max_payload_length` is the largest payload `wrap_payload` can take while the
   encoder still accepts the frame. It defaults to `max_frame_length`. Override
-  it when the encoder counts bytes the codec adds, such as a tag or sequence
-  number, against its limit; the client's `send_streaming` sizes its chunks
-  from it.
+  it when the encoder accepts less: it counts bytes the codec adds, such as a
+  tag or sequence number, against its limit, or the length field cannot declare
+  a payload as large as the configured limit. The client's `send_streaming`
+  sizes its chunks from it.
 - Wireframe clones the codec per connection, so make sure `Clone` produces
   independent state if the codec holds any, such as sequence counters.
 

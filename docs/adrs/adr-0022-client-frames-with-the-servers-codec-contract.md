@@ -115,6 +115,12 @@ second kind. `FrameCodec` therefore gains a provided method,
 while the encoder still accepts the frame. Its default is `max_frame_length`,
 and `send_streaming` budgets against it.
 
+The budget also covers a wire format narrower than the configured limit. The
+MySQL example's three-byte length field and a two-byte prefix on
+`ClientCodecConfig` each cap a payload below a larger configured maximum, so
+both report the smaller value. `ClientCodecConfig::max_frame_length_value`
+still returns the configured value unchanged.
+
 ### Scope
 
 The pooled client keeps the default codec: `connect_pool` is available only

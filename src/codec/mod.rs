@@ -144,9 +144,12 @@ pub trait FrameCodec: Send + Sync + Clone + 'static {
     /// [`max_frame_length`][Self::max_frame_length], which is correct for a
     /// codec whose limit applies to the payload alone.
     ///
-    /// Override this method when the encoder counts bytes the codec adds
-    /// (a tag, a sequence number, an in-band header) against its limit, and
-    /// return the limit less those bytes.
+    /// Override this method when the encoder accepts less than that:
+    ///
+    /// - it counts bytes the codec adds (a tag, a sequence number, an in-band header) against its
+    ///   limit, so return the limit less those bytes; or
+    /// - the wire format's length field cannot declare a payload as large as the configured limit,
+    ///   so return the smaller of the two.
     ///
     /// # Examples
     ///

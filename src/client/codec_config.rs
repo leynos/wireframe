@@ -115,6 +115,18 @@ impl ClientCodecConfig {
     #[must_use]
     pub const fn length_format_value(&self) -> LengthFormat { self.length_format }
 
+    /// Largest payload the configured length prefix can declare.
+    ///
+    /// `LengthDelimitedCodec` lowers its own limit to this value when the
+    /// configured maximum exceeds it, so a two-byte prefix caps a frame at
+    /// 65,535 bytes whatever `max_frame_length` says.
+    fn max_declarable_length(&self) -> usize {
+        u32::try_from(self.length_format.bytes().saturating_mul(8))
+            .ok()
+            .and_then(|bits| 1_usize.checked_shl(bits))
+            .map_or(usize::MAX, |range| range - 1)
+    }
+
     /// Build the framed transport codec with the configured wire limits.
     pub(crate) fn build_codec(&self) -> LengthDelimitedCodec {
         let mut builder = LengthDelimitedCodec::builder();
@@ -171,4 +183,8 @@ impl FrameCodec for ClientCodecConfig {
     fn wrap_payload(&self, payload: Bytes) -> Self::Frame { BytesMut::from(payload) }
 
     fn max_frame_length(&self) -> usize { self.max_frame_length }
+
+    fn max_payload_length(&self) -> usize {
+        self.max_frame_length.min(self.max_declarable_length())
+    }
 }
