@@ -974,8 +974,10 @@ application cannot stall the connection. On `Full` or `Closed`:
 - the next routed operation returns `RejectedPending` without sending until
   `take_rejected()` recovers the packet.
 
-A retained packet alone does not damage the transport, so `RejectedPending`
-does not require recycling; recovering it lets the caller continue. A
+A retained packet does not by itself damage the transport, so `RejectedPending`
+does not require recycling on a fresh connection. After `Full` or `Closed`,
+`take_rejected()` still recovers the packet, but the reply the operation was
+waiting for may remain unread; reconnect before another exchange. A
 zero-capacity channel is rejected at construction: constructors take
 `NonZeroUsize`.
 
@@ -994,6 +996,10 @@ this change and applies the same terminator contract to the legacy
 `ResponseStream`: a terminator is accepted when it carries no identifier or the
 request's own, and one stamped for a different request yields
 `StreamCorrelationMismatch`. The routed path uses that rule unchanged.
+
+The table's routed outcomes apply only when the classifier returns `Reply`.
+With the bundled classifier, a non-terminator carrying `None` is unsolicited
+and is delivered to the sink instead.
 
 | Reply terminator identifier          | Routed stream result        | Legacy stream result        |
 | ------------------------------------ | --------------------------- | --------------------------- |
