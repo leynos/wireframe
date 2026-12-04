@@ -126,11 +126,14 @@ request, so such a reply cannot borrow the completion of another message.
 ### Delivery
 
 The connection loop waits on the deadline beside its other work and also checks
-it at the top of every step, so a connection kept busy by pushes, or by frames
-that never complete a message, still reaches the expiry. Delivery therefore
-happens between steps, when no frame is part-written. The expiry is delayed
-while the connection task is inside a step, such as running a handler; the
-event reports the whole idle time.
+it within every step, so a connection kept busy by pushes, or by frames that
+never complete a message, still reaches the expiry. The check follows each
+piece of awaited work in the step that could cross the deadline — failing a
+stalled or expired body, and dispatching parked messages — and reads the clock
+afresh each time, so a frame buffered after the deadline is never dispatched
+ahead of the expiry. Delivery therefore happens between steps, when no frame is
+part-written. The expiry is delayed while the connection task is inside a step,
+such as running a handler; the event reports the whole idle time.
 
 `WireframeProtocol::on_inactivity_expired` receives an `InactivityExpiry`, on
 which it may queue frames, and returns an `InactivityDecision`:

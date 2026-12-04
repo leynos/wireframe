@@ -13,7 +13,7 @@ use rstest::rstest;
 use tokio::{io::AsyncWriteExt, time::sleep};
 use wireframe::{
     app::{Envelope, Handler, StreamingHandler},
-    inactivity::InactivityConfig,
+    inactivity::{ActivityRule, InactivityConfig, InactivityDecision, InactivityHandle},
     message_assembler::{FrameSequence, MessageKey},
     request::{RequestBodyStream, RequestParts},
     serializer::{BincodeSerializer, Serializer},
@@ -24,7 +24,15 @@ use wireframe_testing::TestResult;
 use crate::{
     fallible_check::check,
     fallible_check_equal::check_equal,
-    inactivity_support::{Connection, InactivityApp, PERIOD, ROUTE, wire_frame},
+    inactivity_support::{
+        Captured,
+        Connection,
+        InactivityApp,
+        PERIOD,
+        ROUTE,
+        ScriptedProtocol,
+        wire_frame,
+    },
 };
 
 /// Route served by the streaming handler.
@@ -203,6 +211,86 @@ async fn a_request_buffered_while_a_stalled_body_is_failed_is_judged_by_its_arri
         "whether the buffered request restarted the period",
     )?;
     check(closed_at > PERIOD, "the body's failure spans the deadline")?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
+
+/// Route whose handler re-arms the connection's deadline when it runs.
+const TOUCHING_ROUTE: u32 = 3;
+
+/// Handler that keeps the connection busy for `busy` before returning.
+fn slow_handler(busy: Duration) -> Handler<Envelope> {
+    Arc::new(move |_env: &Envelope| Box::pin(sleep(busy)))
+}
+
+/// Handler that re-arms the deadline it was given, as an application would.
+fn touching_handler(deadline: Captured<InactivityHandle>) -> Handler<Envelope> {
+    Arc::new(move |_env: &Envelope| {
+        let captured = deadline.clone();
+        Box::pin(async move {
+            if let Ok(handle) = captured.get() {
+                handle.touch();
+            }
+        })
+    })
+}
+
+/// A request arrives while a parked request's handler runs across the deadline.
+///
+/// Only the application re-arms this deadline, and the request that arrives
+/// would do so if it were dispatched. It is buffered while the parked handler
+/// runs. Sent before the deadline it is dispatched and re-arms the deadline;
+/// sent after it, the expiry is delivered first and the request never runs.
+#[rstest]
+#[case::sent_before_the_deadline_it_is_dispatched(Duration::from_secs(45), true)]
+#[case::sent_after_the_deadline_the_expiry_comes_first(Duration::from_secs(65), false)]
+#[tokio::test(start_paused = true)]
+async fn a_request_buffered_while_a_parked_handler_runs_is_judged_by_its_arrival(
+    #[case] touching_request_after: Duration,
+    #[case] is_dispatched: bool,
+) -> TestResult {
+    let parked_for = Duration::from_secs(50);
+    let deadline = Captured::<InactivityHandle>::default();
+    let captured = deadline.clone();
+    let protocol = ScriptedProtocol::new(&[InactivityDecision::Close], None)
+        .with_setup(move |_pushes, ctx| captured.set(ctx.inactivity().cloned()));
+    let log = protocol.log();
+    let app = InactivityApp::new()?
+        .inactivity(InactivityConfig::new(PERIOD).rearm_on(ActivityRule::Manual))
+        .with_message_assembler(TestAssembler)
+        .streaming_route(STREAMING_ROUTE, early_replier(HANDLER_DELAY))?
+        .route(ROUTE, slow_handler(parked_for))?
+        .route(TOUCHING_ROUTE, touching_handler(deadline))?
+        .with_protocol(protocol);
+    let mut connection = Connection::start(app).await?;
+
+    // An unfinished streaming request takes the slot, and a whole request is
+    // parked behind it.
+    connection
+        .client
+        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+        .await?;
+    connection
+        .client
+        .write_all(&assembly_frame(ROUTE, 2, true)?)
+        .await?;
+    // The streaming handler answers after `HANDLER_DELAY`; the parked request
+    // then runs for `parked_for`, across the deadline at `PERIOD`.
+    let drained_at = HANDLER_DELAY + parked_for;
+    sleep(touching_request_after).await;
+    connection
+        .client
+        .write_all(&assembly_frame(TOUCHING_ROUTE, 3, true)?)
+        .await?;
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    let expected = if is_dispatched {
+        drained_at + PERIOD
+    } else {
+        drained_at
+    };
+    check_equal(&closed_at, &expected, "closed at")?;
+    check_equal(&log.expiries().len(), &1, "expiries the protocol observed")?;
     check_equal(&connection.finish().await?, &1, "teardown count")?;
     Ok(())
 }
