@@ -55,6 +55,10 @@ impl AssemblyTracker {
             self.buffered_payload_bytes -= previous.buffered_bytes();
             self.expiry_index.remove(&(previous.started_at(), key));
         }
+        debug_assert!(
+            self.buffered_payload_bytes.checked_add(bytes).is_some(),
+            "admission must prove the payload addition representable before insert"
+        );
         self.buffered_payload_bytes += bytes;
         self.expiry_index.insert((started_at, key));
         debug_assert!(
@@ -69,6 +73,12 @@ impl AssemblyTracker {
             debug_assert!(false, "continuation body appended without a live partial");
             return;
         };
+        debug_assert!(
+            self.buffered_payload_bytes
+                .checked_add(body.len())
+                .is_some(),
+            "admission must prove the payload addition representable before append"
+        );
         partial.push_body(body);
         self.buffered_payload_bytes += body.len();
         debug_assert!(

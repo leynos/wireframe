@@ -14,6 +14,7 @@ use crate::message_assembler::{
     MessageAssemblyState,
     MessageKey,
     StreamingAssemblyId,
+    accounting::BufferedSnapshot,
     test_helpers::{continuation_header_untracked, first_header, submit_first_at},
 };
 
@@ -44,8 +45,11 @@ fn expiry_scenario(
 }
 
 /// Assert the sweep leaves the two live eight-byte partials and no streaming
-/// state.
-fn assert_post_sweep(control: &mut MessageAssemblyState, admission_at: Instant) {
+/// state, returning the surviving key's control snapshot.
+fn assert_post_sweep(
+    control: &mut MessageAssemblyState,
+    admission_at: Instant,
+) -> BufferedSnapshot {
     control.purge_expired_at(admission_at);
     assert_eq!(
         control.total_charged_bytes(),
@@ -66,10 +70,22 @@ fn assert_post_sweep(control: &mut MessageAssemblyState, admission_at: Instant) 
         snapshot.deferred_evictions.is_empty(),
         "a reporting purge reports rather than defers"
     );
+    snapshot
+        .buffered
+        .buffered
+        .iter()
+        .find(|entry| entry.key == MessageKey(3))
+        .expect("the control retains the surviving key")
+        .clone()
 }
 
-/// Assert the continuation abort left only the other live partial's charge.
-fn assert_aborted_state(state: &MessageAssemblyState, streaming_id: StreamingAssemblyId) {
+/// Assert the continuation abort left only the other live partial's charge and
+/// that the survivor is identical to its post-sweep control.
+fn assert_aborted_state(
+    state: &MessageAssemblyState,
+    streaming_id: StreamingAssemblyId,
+    control_survivor: &BufferedSnapshot,
+) {
     let snapshot = state.snapshot();
     assert_eq!(
         snapshot.buffered.buffered.len(),
@@ -78,22 +94,8 @@ fn assert_aborted_state(state: &MessageAssemblyState, streaming_id: StreamingAss
     );
     let survivor = snapshot.buffered.buffered.first().expect("one survivor");
     assert_eq!(
-        survivor.key,
-        MessageKey(3),
-        "the aborted key is freed and the other key survives"
-    );
-    assert_eq!(
-        survivor.body.as_slice(),
-        b"ijklmnop",
-        "the survivor keeps its body bytes"
-    );
-    assert!(
-        survivor.metadata.is_empty(),
-        "the survivor retained no metadata"
-    );
-    assert!(
-        survivor.series.contains("MessageKey(3)"),
-        "the survivor keeps its series state"
+        survivor, control_survivor,
+        "the survivor must match the post-sweep control exactly"
     );
     assert_eq!(
         snapshot.buffered.payload_bytes, 8,
@@ -161,7 +163,7 @@ fn expiry_and_continuation_abort_match_the_documented_example() {
         "both scenarios register the same streaming identity"
     );
 
-    assert_post_sweep(&mut control, admission_at);
+    let control_survivor = assert_post_sweep(&mut control, admission_at);
 
     let before = state.snapshot();
     assert_eq!(
@@ -202,6 +204,6 @@ fn expiry_and_continuation_abort_match_the_documented_example() {
         "the refusal reports the post-sweep charge plus the continuation"
     );
 
-    assert_aborted_state(&state, streaming_id);
+    assert_aborted_state(&state, streaming_id, &control_survivor);
     assert_deferred_reported_once(&mut state, admission_at, streaming_id);
 }

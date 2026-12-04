@@ -247,6 +247,10 @@ fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> 
 
     let expected_charged =
         checked_charged_total(state.recompute_buffered_bytes(), state.buffered_count());
+    prop_assert!(
+        expected_charged.is_some(),
+        "generated operations must leave the charged total representable"
+    );
     prop_assert_eq!(
         state.checked_total_charged_bytes(),
         expected_charged,
