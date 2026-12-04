@@ -15,7 +15,6 @@ use std::{future::Future, pin::Pin};
 
 use futures::FutureExt;
 use rstest::{fixture, rstest};
-use serial_test::serial;
 use tokio::time::{self, Duration};
 use tokio_util::sync::CancellationToken;
 use wireframe::{
@@ -68,7 +67,6 @@ type PushFn = fn(&PushHandle<u8>, u8) -> Pin<Box<dyn Future<Output = Result<(), 
 #[case::high(PushPriority::High)]
 #[case::low(PushPriority::Low)]
 #[tokio::test]
-#[serial]
 async fn rate_limit_symmetric_single_priority(#[case] priority: PushPriority) -> TestResult {
     let push_fn: PushFn = match priority {
         PushPriority::High => |h, v| Box::pin(h.push_high_priority(v)),
@@ -108,7 +106,6 @@ async fn rate_limit_symmetric_single_priority(#[case] priority: PushPriority) ->
 /// blocking a subsequent low-priority push until the next refill.
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn rate_limit_symmetric_mixed() -> TestResult {
     time::pause();
     let (mut queues, handle) = PushQueues::<u8>::builder()
@@ -144,7 +141,6 @@ async fn rate_limit_symmetric_mixed() -> TestResult {
 /// every 3 high-priority frames.
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn interleaved_fairness_yields_at_threshold() -> TestResult {
     run_actor_test(
         FairnessConfig {
@@ -176,7 +172,6 @@ async fn interleaved_fairness_yields_at_threshold() -> TestResult {
 /// fairness enabled. No frame loss occurs.
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn interleaved_all_frames_delivered() -> TestResult {
     run_actor_test(
         FairnessConfig {
@@ -214,7 +209,6 @@ async fn interleaved_all_frames_delivered() -> TestResult {
 /// configured duration, even with the counter threshold disabled.
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn interleaved_time_slice_fairness(shutdown_token: CancellationToken) -> TestResult {
     time::pause();
     let (queues, handle) = PushQueues::<u8>::builder()
@@ -271,7 +265,6 @@ async fn interleaved_time_slice_fairness(shutdown_token: CancellationToken) -> T
 /// 4 per second, proving the token bucket is shared.
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn rate_limit_interleaved_total_throughput() -> TestResult {
     time::pause();
     let (mut queues, handle) = PushQueues::<u8>::builder()
@@ -313,7 +306,6 @@ async fn rate_limit_interleaved_total_throughput() -> TestResult {
 /// low-priority frames.
 #[rstest]
 #[tokio::test]
-#[serial]
 async fn fairness_disabled_strict_priority() -> TestResult {
     run_actor_test(
         FairnessConfig {
