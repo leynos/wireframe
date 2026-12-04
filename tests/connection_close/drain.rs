@@ -91,9 +91,12 @@ async fn connect_stalled_peer(fixture: &CloseFixture, addr: SocketAddr) -> TestR
     // Peeking consumes nothing, so the peer still never reads; a byte to peek
     // at proves the server has started the write that is about to block.
     let mut first = [0u8; 1];
-    timeout(EVENT_TIMEOUT, client.peek(&mut first))
+    let peeked = timeout(EVENT_TIMEOUT, client.peek(&mut first))
         .await
         .map_err(|_| "the server never started writing the queued frame")??;
+    if peeked == 0 {
+        return Err("the server closed the connection without writing the queued frame".into());
+    }
     Ok(client)
 }
 
