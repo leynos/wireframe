@@ -22,6 +22,7 @@ use super::{
         CloseFixture,
         DRAIN_DEADLINE,
         EVENT_TIMEOUT,
+        decode_reply,
         expect_end_of_stream,
         only_connection,
         read_reply,
@@ -88,6 +89,9 @@ fn gated_farewell_handler(entered: Arc<Notify>, release: Arc<Notify>) -> Respons
     })
 }
 
+/// Frame pushed while the farewell handler is running.
+const NOTICE: &[u8] = b"notice";
+
 /// A graceful close requested by a handler still writes pushes queued before it.
 #[tokio::test]
 async fn a_handler_requested_graceful_close_writes_pushes_already_queued() -> TestResult {
@@ -100,29 +104,33 @@ async fn a_handler_requested_graceful_close_writes_pushes_already_queued() -> Te
     let (_, handle) = only_connection(&fixture.protocol).await?;
 
     send_request(&mut client, FAREWELL_ROUTE, b"").await?;
-    entered.notified().await;
+    timeout(EVENT_TIMEOUT, entered.notified())
+        .await
+        .map_err(|_| "the farewell handler never started")?;
     handle
-        .push_low_priority(Bytes::from_static(b"notice"))
+        .push_low_priority(Bytes::from_static(NOTICE))
         .await
         .map_err(|error| format!("the push should be accepted: {error:?}"))?;
     release.notify_one();
 
     // The push and the reply race for the wire while the handler runs, so the
     // peer may read them in either order; both must arrive before the close.
-    let mut pushed = false;
-    let mut replied = false;
+    let mut kinds = Vec::with_capacity(2);
     for _ in 0..2 {
         let frame = timeout(EVENT_TIMEOUT, support::read_frame(&mut client))
             .await
             .map_err(|_| "a frame accepted before the close was not written")??;
-        if frame == b"notice" {
-            pushed = true;
+        if frame == NOTICE {
+            kinds.push("push");
+        } else if decode_reply(&frame)? == FAREWELL {
+            kinds.push("reply");
         } else {
-            replied = true;
+            return Err(format!("peer read an unexpected frame: {frame:?}").into());
         }
     }
-    if !(pushed && replied) {
-        return Err("the peer should read the queued push and the reply".into());
+    kinds.sort_unstable();
+    if kinds != ["push", "reply"] {
+        return Err(format!("peer should read one push and one reply, read {kinds:?}").into());
     }
     expect_end_of_stream(&mut client).await?;
     stop(&shutdown).await

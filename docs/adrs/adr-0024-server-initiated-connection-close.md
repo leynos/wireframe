@@ -201,6 +201,10 @@ amendment in a dated addendum.
 - An immediate close, and an expired deadline, drop a running handler at an
   await point. A handler that must not be interrupted needs its own guard, as
   it already did for a dropped connection future.
+- The drain deadline bounds connection work and a setup callback that has not
+  finished, which is dropped without teardown because it produced no state. It
+  does not bound a teardown callback: teardown must run exactly once and is
+  never cut short, so `drained()` waits for a slow one.
 - There is still no control over `SO_LINGER` or over whether the socket ends
   with FIN or a reset. A peer that has sent bytes the server never read may
   observe a reset in place of a clean end of stream.

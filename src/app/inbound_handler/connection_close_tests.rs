@@ -4,7 +4,7 @@
 //! `tests/connection_close.rs`; these cases pin the race this module owns.
 
 use std::{
-    future::pending,
+    future::{Future, pending},
     io,
     sync::{
         Arc,
@@ -27,9 +27,26 @@ impl Drop for DropFlag {
 }
 
 /// A loop that never returns and records when it is dropped.
-async fn stalled_loop(dropped: Arc<AtomicBool>) -> io::Result<()> {
-    let _flag = DropFlag(dropped);
-    pending().await
+///
+/// The flag is owned by the future from the moment it is built, so dropping a
+/// loop that was never polled is recorded too.
+fn stalled_loop(dropped: Arc<AtomicBool>) -> impl Future<Output = io::Result<()>> {
+    let flag = DropFlag(dropped);
+    async move {
+        let _held = flag;
+        pending().await
+    }
+}
+
+/// Report, as a loop's first poll would, whether a close is already recorded.
+fn require_close_recorded(control: &CloseControl) -> io::Result<()> {
+    if control.is_closing() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "the loop ran before the drain was forwarded",
+        ))
+    }
 }
 
 /// Build a control with its connection task attached.
@@ -63,24 +80,46 @@ async fn a_loop_that_returns_reports_its_own_result(#[case] is_clean: bool) {
 }
 
 #[tokio::test]
-async fn a_finished_loop_wins_over_a_pending_close() {
+async fn an_accepted_immediate_close_gives_the_loop_no_further_poll() {
     let (control, _guard) = attached();
+    let polled = Arc::new(AtomicBool::new(false));
     assert_eq!(
         control.request(CloseMode::Immediate),
         Ok(CloseRequest::Accepted),
         "the immediate close is recorded before the loop is polled"
     );
+    let run = {
+        let was_polled = Arc::clone(&polled);
+        async move {
+            // A poll here stands for a blocked write resuming after the close.
+            was_polled.store(true, Ordering::Release);
+            Err(io::Error::other("transport failed"))
+        }
+    };
 
-    let outcome = run_until_preempted(
-        async { Err(io::Error::other("transport failed")) },
-        &control,
-        &DrainSignal::default(),
-    )
-    .await;
+    let outcome = run_until_preempted(run, &control, &DrainSignal::default()).await;
+
+    assert!(outcome.is_ok(), "a requested close is not an error");
+    assert!(
+        !polled.load(Ordering::Acquire),
+        "no work may run once an immediate close has been accepted"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_drain_is_forwarded_before_the_loop_is_polled() {
+    let (control, _guard) = attached();
+    let drain = DrainSignal::default();
+    drain.request(Duration::from_secs(30));
+    let observed = Arc::clone(&control);
+    // Evaluated on the loop's first poll, not when the future is built.
+    let run = async move { require_close_recorded(&observed) };
+
+    let outcome = run_until_preempted(run, &control, &drain).await;
 
     assert!(
-        outcome.is_err(),
-        "a result the loop already produced must not be replaced by the close"
+        outcome.is_ok(),
+        "the step that follows a drain request must find the close recorded"
     );
 }
 

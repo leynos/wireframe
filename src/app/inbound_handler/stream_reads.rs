@@ -64,6 +64,11 @@ where
     pub(super) async fn next_event(&mut self, state: &mut LoopState) -> Event<F::Frame> {
         let read_timeout_ms = self.ctx.read_timeout_ms;
         let shutdown = self.shutdown;
+        // A close requested while the step's upkeep ran must stop the probe
+        // below from reading a frame the connection will never serve.
+        if self.is_closing() {
+            return Event::CloseRequested;
+        }
         // The probe is the reader's turn, so it is spent whether or not it
         // produces a frame.
         if std::mem::take(&mut state.serve_read_first) {

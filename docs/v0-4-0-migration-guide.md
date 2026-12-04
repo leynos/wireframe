@@ -232,7 +232,9 @@ fn frame_count(response: Response<u8>) -> Option<usize> {
     }
 }
 
-assert_eq!(frame_count(Response::Vec(vec![1, 2])), Some(2));
+fn main() {
+    assert_eq!(frame_count(Response::Vec(vec![1, 2])), Some(2));
+}
 ```
 
 `Response::into_stream` already does this: it yields the reply's frames and

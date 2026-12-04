@@ -69,7 +69,7 @@ pub enum CloseMode {
     ///
     /// Requests not yet dispatched are discarded. A reply being written and
     /// the frames already queued on the connection's push lanes are written
-    /// first. Pushes offered after the connection starts closing are refused
+    /// first. Pushes offered once the connection has sealed its lanes are refused
     /// with [`PushError::Closed`](crate::push::PushError::Closed).
     Graceful {
         /// Longest the close may take, measured from the request.

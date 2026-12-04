@@ -109,7 +109,10 @@ impl ServerShutdown {
     ///
     /// The deadline bounds the whole drain. A peer that stops reading, or a
     /// handler that never returns, is abandoned when it passes, and the server
-    /// then stops exactly as [`stop`](Self::stop) would. Calling
+    /// then stops exactly as [`stop`](Self::stop) would. A connection still
+    /// waiting in its setup callback at the deadline is dropped without
+    /// teardown. A teardown callback is never cut short, so
+    /// [`drained`](Self::drained) waits for one that is slow. Calling
     /// [`stop`](Self::stop) during the drain ends it early.
     ///
     /// This method is non-blocking and idempotent: the first deadline wins.

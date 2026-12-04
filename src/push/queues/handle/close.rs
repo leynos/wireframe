@@ -80,9 +80,10 @@ impl<F: FrameLike> PushHandle<F> {
     ///         let outcome = handle
     ///             .close(CloseMode::graceful(Duration::from_secs(5)))
     ///             .await;
+    ///         // The peer may have left first, which is a reported no-op.
     ///         assert!(matches!(
     ///             outcome,
-    ///             Ok(CloseOutcome::Flushed | CloseOutcome::Abandoned)
+    ///             Ok(CloseOutcome::Flushed | CloseOutcome::Abandoned | CloseOutcome::AlreadyClosed)
     ///         ));
     ///     }
     /// }

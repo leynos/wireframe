@@ -67,8 +67,9 @@ impl Preemption {
 /// Drive the connection loop until it returns or a close preempts it.
 ///
 /// A preempted connection ends cleanly: the close was asked for, so it is not
-/// an error. Dropping `run` releases everything the loop held, and the caller
-/// drops the transport next.
+/// an error, and it takes precedence over whatever the loop would have
+/// reported from one more poll. Dropping `run` releases everything the loop
+/// held, and the caller drops the transport next.
 ///
 /// A requested server drain is forwarded to `close` as a graceful close, so
 /// the loop itself observes one close control however the close was asked
@@ -87,16 +88,19 @@ where
     let preemption = loop {
         tokio::select! {
             biased;
-            // A loop that has finished is preferred: a close that lands as the
-            // connection ends on its own must not turn its result into a
-            // preemption.
-            outcome = &mut run => return outcome,
+            // Preemption is decided before the loop is polled again. Once an
+            // immediate close is accepted or a deadline has passed, the loop
+            // must not get another poll in which a blocked write could resume
+            // or a new request could start.
             () = close.preempted() => break Preemption::CloseRequest,
+            () = drain.expired(), if drain_forwarded => break Preemption::ServerDrain,
+            // Forwarded before the loop is polled too, so the step that would
+            // have started the next request finds the close already recorded.
             deadline = drain.requested(), if !drain_forwarded => {
                 drain_forwarded = true;
                 forward_drain(close, deadline);
             }
-            () = drain.expired(), if drain_forwarded => break Preemption::ServerDrain,
+            outcome = &mut run => return outcome,
         }
     };
     debug!(
