@@ -111,27 +111,15 @@ impl ReleaseGate {
         if self.signalled.swap(true, Ordering::SeqCst) {
             return;
         }
-        let sender = self
-            .reached
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(sender) = sender {
+        take_and_run(&self.reached, |sender| {
             let _sent = sender.send(());
-        }
+        });
     }
 
     /// Let every waiting write proceed.
     fn release(&self) {
         self.released.store(true, Ordering::SeqCst);
-        let waker = self
-            .waker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(waker) = waker {
-            waker.wake();
-        }
+        take_and_run(&self.waker, Waker::wake);
     }
 
     /// Resolve once the test has released the writer.
@@ -147,6 +135,14 @@ impl ReleaseGate {
             return Poll::Ready(());
         }
         Poll::Pending
+    }
+}
+
+/// Take the continuation stored in `slot`, if any, and run it.
+fn take_and_run<T>(slot: &Mutex<Option<T>>, run: impl FnOnce(T)) {
+    let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(value) = taken {
+        run(value);
     }
 }
 
