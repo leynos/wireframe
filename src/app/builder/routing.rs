@@ -23,7 +23,13 @@ use crate::{
         Packet,
         Route,
         error::Result,
-        middleware_types::{Handler, Middleware, ResponseHandler, StreamingHandler},
+        middleware_types::{
+            Handler,
+            Middleware,
+            ResponseHandler,
+            StreamingHandler,
+            erase_handler_error,
+        },
     },
     codec::FrameCodec,
     serializer::Serializer,
@@ -62,12 +68,25 @@ where
     /// because the body travels in a deferred slot; see
     /// [`ServiceResponse`](crate::middleware::ServiceResponse).
     ///
+    /// A [`Response::Stream`](crate::response::Response::Stream) may end by
+    /// yielding [`WireframeError::Protocol`] with a typed error `PE`. The
+    /// stream then stops without a terminator, the installed protocol's
+    /// [`handle_error`](crate::hooks::WireframeProtocol::handle_error) hook
+    /// receives the value, and the connection serves no further requests.
+    /// `PE` must be the protocol's
+    /// [`ProtocolError`](crate::hooks::WireframeProtocol::ProtocolError) type:
+    /// routes and the protocol are registered independently, so a mismatch is
+    /// not a compile error. A mismatched error is logged and skips the hook.
+    ///
     /// # Errors
     ///
     /// Returns [`WireframeError::DuplicateRoute`] if a handler for `id` has
     /// already been registered.
-    pub fn route_response(self, id: u32, handler: ResponseHandler<E>) -> Result<Self> {
-        self.insert_route(id, Route::Response(handler))
+    pub fn route_response<PE>(self, id: u32, handler: ResponseHandler<E, PE>) -> Result<Self>
+    where
+        PE: std::fmt::Debug + Send + Sync + 'static,
+    {
+        self.insert_route(id, Route::Response(erase_handler_error(handler)))
     }
 
     /// Insert a route after rejecting duplicate identifiers.

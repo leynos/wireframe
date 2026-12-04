@@ -160,6 +160,8 @@ pub struct ConnectionActor<F, E = NoProtocolError, P = F> {
     command_end_pending: bool,
     /// Whether the response currently being driven reported a protocol error.
     response_failed: bool,
+    /// Protocol error from a failed response that no hook has reported yet.
+    unreported_protocol_error: Option<E>,
     /// Whether a shutdown signal abandons a response still being driven.
     ///
     /// The direct actor API keeps shutdown precedence; a server connection opts
@@ -359,6 +361,7 @@ where
             peer_addr,
             command_end_pending: false,
             response_failed: false,
+            unreported_protocol_error: None,
             abandon_response_on_shutdown: true,
             peer_closed: CancellationToken::new(),
             peer_closed_grace: PEER_CLOSED_RESPONSE_GRACE,

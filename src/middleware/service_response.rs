@@ -9,13 +9,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::FrameContainer;
-use crate::{app::Envelope, response::Response};
+use crate::{app::Envelope, hooks::ErasedProtocolError, response::Response};
 
 /// Shared take-once slot holding a route's explicit response body.
 ///
 /// Clones of a [`ServiceResponse`] share the slot, so whichever copy is
 /// consumed first takes the body exactly once.
-pub(super) type DeferredBody = Arc<Mutex<Option<Response<Envelope, ()>>>>;
+pub(super) type DeferredBody = Arc<Mutex<Option<Response<Envelope, ErasedProtocolError>>>>;
 
 /// Response produced by a handler or middleware.
 ///
@@ -104,7 +104,7 @@ impl ServiceResponse {
     ///
     /// The slot is shared between clones and can be taken once; later calls
     /// return `None`.
-    pub(crate) fn take_deferred(&self) -> Option<Response<Envelope, ()>> {
+    pub(crate) fn take_deferred(&self) -> Option<Response<Envelope, ErasedProtocolError>> {
         let slot = self.deferred.as_ref()?;
         slot.lock().unwrap_or_else(PoisonError::into_inner).take()
     }

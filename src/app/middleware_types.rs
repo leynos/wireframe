@@ -14,6 +14,7 @@ use bytes::Bytes;
 
 use super::envelope::{Envelope, Packet};
 use crate::{
+    hooks::{ErasedProtocolError, erase_response_error},
     middleware::{HandlerService, Transform},
     request::{RequestBodyStream, RequestParts},
     response::Response,
@@ -37,14 +38,38 @@ pub type Handler<E> = Arc<dyn Fn(&E) -> Pin<Box<dyn Future<Output = ()> + Send>>
 /// The returned future may borrow the request for as long as the handler call
 /// lasts, so a handler can read request data after an `await` without copying
 /// it first.
-pub type ResponseHandler<E> = Arc<
+///
+/// `PE` is the protocol error a [`Response::Stream`] may raise as
+/// [`WireframeError::Protocol`](crate::WireframeError::Protocol). It defaults
+/// to `()` for handlers that raise none. To reach
+/// [`WireframeProtocol::handle_error`](crate::hooks::WireframeProtocol::handle_error)
+/// it must be the installed protocol's `ProtocolError` type.
+pub type ResponseHandler<E, PE = ()> = Arc<
     dyn for<'request> Fn(
             &'request E,
         )
-            -> Pin<Box<dyn Future<Output = Response<Envelope, ()>> + Send + 'request>>
+            -> Pin<Box<dyn Future<Output = Response<Envelope, PE>> + Send + 'request>>
         + Send
         + Sync,
 >;
+
+/// Erase the protocol error type of a response handler.
+///
+/// The handler is called synchronously to obtain its future, which borrows
+/// only the request. Awaiting that future inside the wrapper therefore keeps
+/// the request lifetime the alias promises, without borrowing the wrapper.
+pub(crate) fn erase_handler_error<E, PE>(
+    handler: ResponseHandler<E, PE>,
+) -> ResponseHandler<E, ErasedProtocolError>
+where
+    E: Packet,
+    PE: std::fmt::Debug + Send + Sync + 'static,
+{
+    Arc::new(move |request: &E| {
+        let response = handler(request);
+        Box::pin(async move { erase_response_error(response.await) })
+    })
+}
 
 /// Registered route kind stored by [`WireframeApp`].
 ///
@@ -53,7 +78,10 @@ pub(crate) enum Route<E: Packet> {
     /// A unit handler mutates the request envelope in place.
     Unit(Handler<E>),
     /// A response handler returns the frames to stream to the client.
-    Response(ResponseHandler<E>),
+    ///
+    /// The handler's protocol error type is erased at registration, so routes
+    /// that raise different error types share one route table.
+    Response(ResponseHandler<E, ErasedProtocolError>),
 }
 
 impl<E: Packet> Clone for Route<E> {

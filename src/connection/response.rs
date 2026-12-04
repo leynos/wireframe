@@ -63,8 +63,11 @@ where
             }
             Some(Err(WireframeError::Protocol(e))) => {
                 warn!("protocol error: error={e:?}");
-                if let Some(protocol) = self.protocol.as_mut() {
-                    protocol.handle_error(e);
+                match self.protocol.as_mut() {
+                    Some(protocol) => protocol.handle_error(e),
+                    // A prepared connection's actor owns no hooks, so the
+                    // typed error is kept for the hook owner to collect.
+                    None => self.unreported_protocol_error = Some(e),
                 }
                 state.mark_closed();
                 // Stop polling the response after a protocol error to avoid
@@ -94,6 +97,16 @@ where
         }
 
         Ok(produced)
+    }
+
+    /// Take the protocol error this actor could not report itself.
+    ///
+    /// An actor built without hooks cannot run `handle_error`, so it keeps the
+    /// error that failed its latest response. The prepared connection collects
+    /// it here and reports it through the pipeline that owns the hooks. An
+    /// actor that owns hooks reports the error directly and returns `None`.
+    pub(crate) const fn take_unreported_protocol_error(&mut self) -> Option<E> {
+        self.unreported_protocol_error.take()
     }
 
     /// Stamp the active response's request correlation onto a frame.
