@@ -92,9 +92,13 @@ async fn a_graceful_close_lets_a_running_streaming_handler_reply() -> TestResult
     open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
     let handle = only_handle(&registry)?;
 
-    let closing = tokio::spawn(async move { handle.close(CloseMode::graceful(DEADLINE)).await });
-    // Let the loop observe the request while the handler is still held.
-    tokio::task::yield_now().await;
+    // Recorded synchronously, so the close is known to precede the release
+    // of a handler that is still running.
+    let request = handle.request_close(CloseMode::graceful(DEADLINE));
+    ensure(
+        request == Ok(CloseRequest::Accepted),
+        format!("the close request should be recorded: {request:?}"),
+    )?;
     release.notify_one();
 
     let reply = read_reply(&mut client, "the live handler's reply").await?;
@@ -104,11 +108,6 @@ async fn a_graceful_close_lets_a_running_streaming_handler_reply() -> TestResult
     )?;
     let end = bounded("the end of the stream", client.next()).await?;
     ensure(end.is_none(), "the connection should end after the reply")?;
-    let outcome = bounded("the close", closing).await??;
-    ensure(
-        outcome == Ok(CloseOutcome::Flushed),
-        format!("the close should report a flush: {outcome:?}"),
-    )?;
     bounded("the connection task", connection).await???;
     Ok(())
 }

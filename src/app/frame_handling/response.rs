@@ -20,6 +20,7 @@ use tracing::Instrument;
 
 use super::{
     CompletionSequence,
+    response_close::deliver_then_close,
     response_correlation::inherit_stream_correlation,
     response_pushes::run_handler_with_pushes,
 };
@@ -136,9 +137,7 @@ where
         correlation_id,
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
-    let outcome = deliver(&mut ctx, delivery, response).await?;
-    ctx.actor.close_after_reply(close);
-    Ok(dispatch_after(outcome))
+    deliver_then_close(&mut ctx, delivery, response, close).await
 }
 
 /// Drive one response to its terminator, completion hook, and final outcome.
@@ -146,7 +145,7 @@ where
 /// The `response_delivery` span covers the whole exchange, so the terminator
 /// write and the completion hook it precedes belong to the same span as the
 /// frames they follow.
-async fn deliver<S, K, F>(
+pub(super) async fn deliver<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: DeliverySpan,
     response: Response<Envelope, ErasedProtocolError>,
@@ -299,7 +298,7 @@ where
 /// cannot tell where that stream ended. Serving the buffered request would
 /// make its response read as part of the truncated stream, so both stop
 /// dispatch.
-const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
+pub(super) const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
     match outcome {
         ResponseOutcome::Completed => Dispatch::Continue,
         ResponseOutcome::Failed | ResponseOutcome::Cancelled => Dispatch::Stop,
@@ -307,7 +306,7 @@ const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
 }
 
 /// Bounded identifiers recorded for one response delivery.
-struct DeliverySpan {
+pub(super) struct DeliverySpan {
     /// Message identifier the response answers.
     request_id: u32,
     /// Correlation identifier stamped on the response, when known.
