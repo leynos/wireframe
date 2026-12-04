@@ -112,7 +112,8 @@ close races, while outstanding ownership retains its charge.
 Consumer fixtures also establish these observable outcomes:
 
 - A Modbus reply changes the function code by setting its high bit and returns
-  an exception code; DNS sets the QR bit and RCODE; memcached binary changes
+  an exception code; the Domain Name System (DNS) fixture sets the
+  query/response (QR) bit and response code (RCODE); memcached binary changes
   magic `0x80` to `0x81` and status. These reply fields differ from the
   request. DNS and memcached also assert that the handler sets status
   independently of the payload.
