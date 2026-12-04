@@ -1099,8 +1099,8 @@ Two former sources of nested sharing are gone rather than boxed:
 
 ### Preamble handshake boundary
 
-A connection task completes the preamble handshake before dispatch to
-`PreparedApp`, and the order is fixed:
+On the legacy/default path, a connection task completes the preamble handshake
+before dispatch to `PreparedApp`, in this order:
 
 1. `read_preamble_with_timeout` reads and decodes the optional preamble under
    `preamble_timeout`. Servers start with `DEFAULT_PREAMBLE_TIMEOUT` (10 s);
@@ -1122,6 +1122,37 @@ preserve that fail-closed early return. A decode failure or timeout enters the
 failure-callback path (`run_preamble_failure`) instead, records
 `wireframe_decode_rejections_total{path="preamble"}` with a bounded reason, and
 also closes the connection.
+
+#### Typed decoder path
+
+Registering `WireframeServer::with_preamble_decoder` selects an opt-in typed
+path. A synchronous `PreambleDecoder<T>` maps raw buffered bytes to
+`PreambleDecodeStep`: `NeedMore`, `Complete`, consumer `Rejected`, or
+`Malformed`. `decode_bincode_prefix` adapts bincode to these steps, and
+`PreambleDecodeStep::try_map` can validate a completed value. The paired
+`PreambleRejectionHandler` receives `PreambleRejection<R>`, which keeps the
+consumer reason separate from framework timeout, I/O, size-limit, malformed,
+and invalid-boundary failures. See the
+[preamble validator guide](preamble-validator.md), the
+[server configuration guide](server/configuration.md), and
+[RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md).
+
+Internally, `src/server/preamble_strategy.rs` keeps the decoder and callback
+paired while erasing the rejection type.
+`src/server/connection_spawner_typed.rs` provides `read_handshake` and
+`run_failure`; prepared runtime state in
+`src/server/runtime/server/prepared.rs` carries the strategy into each
+connection. Registering a typed pair replaces the legacy read and failure
+stages above; the existing success callback, leftover replay, and application
+dispatch still follow successful decoding. Without a typed pair, the legacy
+path remains in use.
+
+Keep the read deadline limited to decoding, replay bytes after `consumed`, and
+preserve shutdown cancellation around both the read and best-effort rejection
+reply. Record metrics before invoking the callback and use only fixed reason
+labels. At most one failure handler is invoked for a rejection; shutdown may
+cancel the task before the callback starts or abandon a best-effort reply.
+Consumer reason values must not become metric labels.
 
 ### Issue #640: local ownership hot paths
 

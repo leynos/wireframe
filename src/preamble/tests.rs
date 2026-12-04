@@ -237,3 +237,6 @@ mod typed_boundary;
 
 #[path = "legacy_tests.rs"]
 mod legacy;
+
+#[path = "property_tests.rs"]
+mod properties;
