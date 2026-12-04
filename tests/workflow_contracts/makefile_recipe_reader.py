@@ -130,7 +130,8 @@ def executable_recipe_lines(recipe: str) -> list[str]:
 
     Comments and ``echo`` lines document or narrate a command. Counting them
     would let an edit replace a command with an announcement of one and still
-    satisfy the contract.
+    satisfy the contract. The silent ``@`` is removed before the narration
+    check, so ``@echo`` and ``@# note`` are both refused.
 
     Parameters
     ----------
@@ -142,13 +143,13 @@ def executable_recipe_lines(recipe: str) -> list[str]:
     list[str]
         Executable commands, with the leading ``@`` removed.
     """
-    stripped = (line.strip() for line in recipe.splitlines())
-    commands = [
-        line.removeprefix("@")
-        for line in stripped
-        if line and not line.startswith("#")
-    ]
-    return [command for command in commands if not command.startswith("echo")]
+    commands: list[str] = []
+    for line in recipe.splitlines():
+        command = line.strip().removeprefix("@")
+        if not command or command.startswith(("#", "echo")):
+            continue
+        commands.append(command)
+    return commands
 
 
 def has_make_conditional(recipe: str) -> bool:
