@@ -56,15 +56,18 @@ async fn build_retained_lease_pool(
 /// connection. Only the operation future is dropped; the caller keeps the
 /// lease for a follow-up operation.
 async fn cancel_checked_out_call(server: &PoolTestServer, lease: &TestLease) -> TestResult {
-    let request = Ping(1);
-    let mut call = pin!(lease.call::<Ping, Pong>(&request));
-    tokio::select! {
-        result = &mut call => {
-            return Err(format!("call completed before cancellation: {result:?}").into());
+    {
+        // The block owns the pinned future, so leaving it cancels the call:
+        // the armed connection is dropped and the permit guard runs.
+        let request = Ping(1);
+        let mut call = pin!(lease.call::<Ping, Pong>(&request));
+        tokio::select! {
+            result = &mut call => {
+                return Err(format!("call completed before cancellation: {result:?}").into());
+            }
+            () = server.wait_for_delayed_first_response() => {}
         }
-        () = server.wait_for_delayed_first_response() => {}
     }
-    drop(call);
     server.release_delayed_first_response();
     timeout(GRACE, server.wait_for_delayed_first_response_attempt()).await?;
     Ok(())
