@@ -12,7 +12,7 @@ and production-ready 1.0 release.
 - Extensibility: Provide clear extension points, especially through middleware.
 - Robustness: Ensure the library is resilient and handles errors gracefully.
 
-## 1. Core functionality and API (complete)
+## 1. Core functionality and API
 
 This phase established the foundational components of the Wireframe server and
 the request and response lifecycle.
