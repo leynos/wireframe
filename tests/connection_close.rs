@@ -6,8 +6,10 @@
 //!
 //! - `handler` — the handler that is answering the connection;
 //! - `external` — another task holding only an identifier or a push handle;
-//! - `drain` — a server stop with a drain deadline; and
-//! - `observability` — what a requested close does and does not report.
+//! - `drain` — a server stop with a drain deadline.
+//!
+//! What a requested close logs and counts is asserted in
+//! `connection_close_observability.rs`, which needs a process to itself.
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
@@ -20,9 +22,6 @@ mod drain;
 mod external;
 #[path = "connection_close/handler.rs"]
 mod handler;
-#[cfg(feature = "metrics")]
-#[path = "connection_close/observability.rs"]
-mod observability;
 
 use std::sync::Arc;
 

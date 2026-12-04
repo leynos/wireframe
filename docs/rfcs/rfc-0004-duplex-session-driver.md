@@ -212,12 +212,12 @@ task, including server stop routed through the session, reconcile with ADR
 0014?[^7] Its `stop()` contract permits queued pushes to be discarded and
 pending writes to be abandoned. ADR 024 decides it for the shipped API:[^1]
 `stop()` keeps that contract, and a separate stop with a drain deadline routes
-a graceful close to every connection, so accepted output is written before the
-worker stop token is cancelled. The final accepted frame is locally written
-evidence, not peer receipt, and the existing limits on unread bytes and
-partially written frames are preserved. The driver adopts that decision as its
-starting point; refining it for independent lanes and per-operation settlement
-remains this RFC's work.
+a graceful close to every connection, so the server attempts to write accepted
+output, up to that deadline, before the worker stop token is cancelled. The
+final accepted frame is locally written evidence, not peer receipt, and the
+existing limits on unread bytes and partially written frames are preserved. The
+driver adopts that decision as its starting point; refining it for independent
+lanes and per-operation settlement remains this RFC's work.
 
 [^1]: [ADR 024](../adrs/adr-0024-server-initiated-connection-close.md) and
       [issue #1017](https://github.com/leynos/wireframe/issues/1017), which

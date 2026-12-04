@@ -3261,10 +3261,12 @@ checked again until the frame is encoded, when it ends the connection.
   may be abandoned if the peer is not reading.
 - **When a connection is closed gracefully**, by a
   [close request](#closing-a-connection) or by `stop_with_drain`, the frames
-  already queued are written before it closes, up to the close's deadline. The
-  lanes are sealed when the connection reaches its next step boundary, not at
-  the instant of the request: a push offered in between is accepted and
-  written, and one offered after the seal fails with `PushError::Closed`.
+  already queued are written before it closes, as far as the close's deadline
+  allows. The lanes are sealed when the connection reaches its next step
+  boundary, not at the instant of the request. A push offered in between is
+  still subject to the lane's capacity and rate limit; one that is accepted
+  joins the frames the drain writes, and one offered after the seal fails with
+  `PushError::Closed`.
 
 An accepted push is therefore not a delivery receipt. Acceptance says only that
 the frame entered a lane, where it may still be waiting. A close that reports
@@ -3454,8 +3456,9 @@ lead to the same close, and each records a request that the connection's own
 task carries out:
 
 - **From a handler, for its own connection.** Return the reply wrapped with
-  `Response::close_after`. The peer reads the reply and then the end of the
-  stream. This is a normal completion: nothing is logged or counted as an error.
+  `Response::close_after`. The server writes the reply and then closes, so a
+  peer that is reading sees the reply followed by the end of the stream. This
+  is a normal completion: nothing is logged or counted as an error.
 - **From any other task.** Call `close` or `request_close` on the connection's
   `PushHandle`, or on the `SessionRegistry` with its `ConnectionId`.
 - **For every connection at once.** Stop the server with
@@ -3463,12 +3466,12 @@ task carries out:
 
 `CloseMode` chooses how the connection ends:
 
-- `CloseMode::Graceful { deadline }` stops reading, lets the handler and reply
-  already in flight finish, writes the frames already queued on the push lanes,
-  and closes. Requests not yet dispatched are discarded, and a push offered
-  once the connection has sealed its lanes fails with `PushError::Closed`. The
-  deadline bounds the whole close: when it passes, the connection closes as if
-  the request had been immediate.
+- `CloseMode::Graceful { deadline }` stops reading, lets a handler that is
+  already running finish and writes its reply, writes the frames already queued
+  on the push lanes, and closes. Requests not yet dispatched are discarded, and
+  a push offered once the connection has sealed its lanes fails with
+  `PushError::Closed`. The deadline bounds the whole close: when it passes, the
+  connection closes as if the request had been immediate.
 - `CloseMode::Immediate` cancels the connection's work and closes at once. A
   handler that is still running is dropped, and queued output is discarded.
 

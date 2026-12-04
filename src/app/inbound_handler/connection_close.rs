@@ -27,11 +27,13 @@ use tracing::debug;
 use super::{
     super::{
         envelope::{Envelope, Packet},
+        frame_handling::Dispatch,
         recovery_codec::DecodedItem,
     },
     push_service::PushTransport,
     stream_dispatch::Connection,
     stream_handles::LoopState,
+    stream_observed::ObservedAction,
     stream_pushes::push_diagnostics,
     stream_types::Step,
 };
@@ -137,25 +139,31 @@ where
 
     /// Stop reading, write the frames already accepted, and end the loop.
     ///
-    /// Called at a step boundary, so a buffered handler and the reply it owed
-    /// have already finished. What remains is input that will never be served
-    /// and output that was accepted earlier:
+    /// Called at a step boundary or from the idle wait, so a buffered handler
+    /// and the reply it owed have already finished. What remains is work
+    /// already admitted, input that will never be served, and output that was
+    /// accepted earlier:
     ///
-    /// - a request body still arriving is abandoned, because the frames that would complete it are
-    ///   no longer read, and requests parked behind it are discarded with the loop state;
+    /// - a streaming handler that is still running was admitted before the close, so it is allowed
+    ///   to finish and its reply is written. A body still arriving is ended with an error first,
+    ///   because the frames that would complete it are no longer read;
+    /// - requests parked behind that body were never started and are discarded with the loop state;
     /// - the push lanes are sealed and the frames they hold are written, so a producer told its
     ///   push was accepted still has it delivered, while a later push is refused.
     ///
-    /// The drain has no bound of its own. The caller's
-    /// [`run_until_preempted`] drops this future when the close's deadline
-    /// passes, and the server stop token still abandons a write that would
-    /// block.
+    /// The close's own deadline is the bound throughout: the handler may use
+    /// what remains of it, and the caller's [`run_until_preempted`] drops this
+    /// future when it passes. The server stop token still abandons a write
+    /// that would block.
     ///
     /// # Errors
     ///
     /// Returns the transport error raised while writing a queued frame.
     pub(super) async fn close_gracefully(&mut self, state: &mut LoopState) -> io::Result<Step> {
-        state.streams.abort();
+        if self.finish_live_exchange(state).await? == Dispatch::Stop {
+            // The reply was abandoned mid-frame, so nothing may follow it.
+            return Ok(Step::Closed);
+        }
         let serializer = self.ctx.serializer;
         let codec = self.ctx.codec;
         let shutdown = self.shutdown;
@@ -183,6 +191,27 @@ where
             flushed, "graceful close finished draining accepted output"
         );
         Ok(Step::Closed)
+    }
+
+    /// Let a streaming handler admitted before the close finish and reply.
+    ///
+    /// The handler normally waits only one read timeout for a body that has
+    /// ended; here it may use what remains of the close's deadline, the same
+    /// bound a buffered handler has.
+    async fn finish_live_exchange(&mut self, state: &mut LoopState) -> io::Result<Dispatch> {
+        if !state.streams.is_live() {
+            return Ok(Dispatch::Continue);
+        }
+        if let Some(deadline) = self.close.drain_deadline() {
+            self.wait = deadline.saturating_duration_since(Instant::now());
+        }
+        let reason = io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "connection is closing before the request body completed",
+        );
+        let queued = state.streams.queued();
+        self.dispatch_observed(state, queued, ObservedAction::FailBody(reason))
+            .await
     }
 }
 
