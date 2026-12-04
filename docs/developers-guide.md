@@ -513,14 +513,27 @@ The prepared actor receives no protocol hooks at all: it is built in the
 actor's no-hook mode, so it holds no `ProtocolHooks` value and no
 `ConnectionProtocol`. The error hook, the stream terminator, and the completion
 hook all run through the pipeline's single owner as part of `forward_response`;
-no callback is dispatched twice. The prepared path invokes
-`on_connection_setup` once, with the connection's `PushHandle`, after the
-registry entry is published and before the first inbound frame is read, so
-setup can address its own connection or any other live one and can queue a push
-ahead of the first request. `on_eof` runs once when the peer abandons a frame
-part-way through, and never for a clean close at a frame boundary. The
-application-level connection setup and teardown callbacks registered on
-`WireframeApp` are separate hooks.
+no callback is dispatched twice. Because the actor cannot run the error hook,
+it keeps the protocol error that failed its latest response, and
+`complete_response` takes it with `take_unreported_protocol_error` and hands it
+to `FramePipeline::handle_error`.
+
+The application path names one protocol error type throughout:
+`ErasedProtocolError`. `WireframeApp::route_response` erases a handler's typed
+error when the route is registered, and `with_protocol` stores the protocol
+behind the crate-private `ErasedProtocol` adapter, which downcasts the value to
+the protocol's own `ProtocolError` before it calls `handle_error`. An error of
+any other type is logged and skips the hook. The adapter forwards every
+`WireframeProtocol` method by hand, so a method added to the trait needs a
+forwarding implementation there too; see
+[ADR 022](adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md).
+The prepared path invokes `on_connection_setup` once, with the connection's
+`PushHandle`, after the registry entry is published and before the first
+inbound frame is read, so setup can address its own connection or any other
+live one and can queue a push ahead of the first request. `on_eof` runs once
+when the peer abandons a frame part-way through, and never for a clean close at
+a frame boundary. The application-level connection setup and teardown callbacks
+registered on `WireframeApp` are separate hooks.
 
 `on_eof` dispatch belongs to the connection loop in
 `src/app/inbound_handler/core.rs`; the actor never sees a read error. Framing

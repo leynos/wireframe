@@ -738,7 +738,7 @@ classDiagram
         -context: ConnectionContext
     }
     class WireframeApp {
-        -protocol: Option<Arc<dyn WireframeProtocol<Frame=Vec<u8>, ProtocolError=()>>>
+        -protocol: Option<Arc<dyn WireframeProtocol<Frame=Vec<u8>, ProtocolError=ErasedProtocolError>>>
         +with_protocol(protocol)
         +protocol()
         +protocol_hooks()
@@ -960,22 +960,26 @@ features of the 1.0 release.
   connection.
 
   The other hooks also run on the prepared path, but not all inside the actor's
-  frame loop. `handle_error` is forwarded to the actor, which invokes it when a
-  driven response reports a protocol error. Terminator emission and
-  `on_command_end` run in the inbound handler once the actor has finished
-  driving the response: `stream_end_frame`'s frame is written without decoding
-  or re-wrapping, because the protocol returns a complete codec frame, and the
-  completion hook runs only after that final write. `before_send` still
-  observes the frame, so the adapter's bypass does not freeze its bytes. The
-  actor receives no terminator or completion hook of its own, so one response
-  is terminated and completed exactly once. Protocol setup runs once per
-  connection, after the connection's `PushHandle` is published in the session
-  registry and before the first inbound frame is read, so a protocol can queue
-  server-initiated frames. `on_eof` runs when the peer abandons a frame
-  part-way through, with the structured `MidHeader` or `MidFrame` condition and
-  the bytes the framed reader still held; a clean close at a frame boundary
-  runs no end-of-file callback. The direct response helpers that bypass the
-  pipeline also bypass `before_send`.
+  frame loop. The actor holds no hooks, so when a driven response reports a
+  protocol error it keeps the error, and the inbound handler takes it and runs
+  `handle_error` through the pipeline. The value is an `ErasedProtocolError`,
+  which the application's protocol adapter downcasts to the protocol's own
+  `ProtocolError`
+  ([ADR 022](adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md)).
+  Terminator emission and `on_command_end` run in the inbound handler once the
+  actor has finished driving the response: `stream_end_frame`'s frame is
+  written without decoding or re-wrapping, because the protocol returns a
+  complete codec frame, and the completion hook runs only after that final
+  write. `before_send` still observes the frame, so the adapter's bypass does
+  not freeze its bytes. The actor receives no terminator or completion hook of
+  its own, so one response is terminated and completed exactly once. Protocol
+  setup runs once per connection, after the connection's `PushHandle` is
+  published in the session registry and before the first inbound frame is read,
+  so a protocol can queue server-initiated frames. `on_eof` runs when the peer
+  abandons a frame part-way through, with the structured `MidHeader` or
+  `MidFrame` condition and the bytes the framed reader still held; a clean
+  close at a frame boundary runs no end-of-file callback. The direct response
+  helpers that bypass the pipeline also bypass `before_send`.
 
 ```rust,ignore
 // Codec stack with explicit frame-size limits and fragmentation.
