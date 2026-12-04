@@ -97,6 +97,10 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     // present and the codec bound is what rejects the call.
     #[cfg(feature = "pool")]
     t.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
+    t.pass("tests/ui/server_preamble_legacy_callbacks.rs");
+    t.pass("tests/ui/server_preamble_typed_registration.rs");
+    t.pass("tests/ui/preamble_rejection_wildcard_match.rs");
+    t.compile_fail("tests/ui/preamble_rejection_exhaustive_match.rs");
 }
 
 /// Register the inactivity deadline fixtures.
@@ -113,6 +117,36 @@ fn register_inactivity_fixtures(t: &trybuild::TestCases) {
 #[test]
 fn compile_tests() {
     let t = trybuild::TestCases::new();
+    t.pass("tests/ui/server_from_app.rs");
+    t.pass("tests/ui/server_factory_forms.rs");
+    t.pass("tests/ui/wireframe_result_default_no_protocol.rs");
+    t.pass("tests/ui/client_const_api.rs");
+    t.pass("tests/ui/client_request_hook_forms.rs");
+    t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
+    t.pass("tests/ui/client_multiplex_api.rs");
+    t.pass("tests/ui/codec_shared_const_api.rs");
+    t.pass("tests/ui/const_config_docs_example.rs");
+    t.pass("tests/ui/fragment_const_api.rs");
+    t.pass("tests/ui/streaming_route_const_api.rs");
+    t.compile_fail("tests/ui/streaming_route_rejects_non_send_handler.rs");
+    t.pass("tests/ui/app_const_api.rs");
+    t.pass("tests/ui/app_recovery_hook.rs");
+    t.pass("tests/ui/app_response_sends_const_api.rs");
+    t.pass("tests/ui/server_const_api.rs");
+    t.compile_fail("tests/ui/server_rejects_non_send_factory.rs");
+    t.compile_fail("tests/ui/wireframe_result_default_rejects_unit_protocol.rs");
+    t.compile_fail("tests/ui/prepared_app_rejects_route.rs");
+    t.compile_fail("tests/ui/removed_extractor_and_app_data.rs");
+    t.compile_fail("tests/ui/prepared_app_rejects_route_response.rs");
+    t.pass("tests/ui/codec_without_default_serializer.rs");
+    t.pass("tests/ui/prepared_app_owns_non_clone_serializer.rs");
+    t.pass("tests/ui/prepared_app_borrows_message_assembler.rs");
+    t.compile_fail("tests/ui/prepared_app_rejects_borrowed_serializer.rs");
+    t.pass("tests/ui/response_handler_borrows_request.rs");
+    t.pass("tests/ui/fallback_borrows_request.rs");
+    t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
+    t.pass("tests/ui/typed_protocol_error.rs");
+    t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");
     t.compile_fail("tests/ui/zero_test_budget.rs");
     register_transport_fixtures(&t);
     register_app_fixtures(&t);
