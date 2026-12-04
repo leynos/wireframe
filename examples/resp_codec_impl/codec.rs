@@ -101,6 +101,8 @@ impl FrameCodec for RespFrameCodec {
 
 #[cfg(test)]
 mod tests {
+    //! Adapter decoding and encoding tests for RESP frames.
+
     use std::io;
 
     use bytes::BytesMut;

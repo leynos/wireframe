@@ -143,8 +143,16 @@ const fn digits_len_i64(value: i64) -> usize {
     if value < 0 { digits + 1 } else { digits }
 }
 
+/// Add encoded-size components and report overflow as a frame-size error.
+fn checked_add(lhs: usize, rhs: usize) -> Result<usize, io::Error> {
+    lhs.checked_add(rhs)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "frame too large"))
+}
+
 #[cfg(test)]
 mod tests {
+    //! Encoder length and integer-rendering tests.
+
     /// Negative values must count their magnitude, not round toward negative
     /// infinity: `-99` is three characters and `-10` is three.
     #[test]
@@ -210,10 +218,4 @@ mod tests {
             proptest::prop_assert_eq!(digits_len_i64(value), value.to_string().len());
         }
     }
-}
-
-/// Add encoded-size components and report overflow as a frame-size error.
-fn checked_add(lhs: usize, rhs: usize) -> Result<usize, io::Error> {
-    lhs.checked_add(rhs)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "frame too large"))
 }
