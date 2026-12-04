@@ -7,9 +7,9 @@
 //!
 //! A terminator may omit the correlation identifier, because the protocol's
 //! `stream_end_frame` is not required to stamp one. A terminator that carries
-//! a different identifier is rejected with
-//! [`ClientError::StreamCorrelationMismatch`] instead of ending the stream, so
-//! a frame meant for another request cannot silently truncate this one.
+//! a different identifier ends the stream with
+//! [`ClientError::StreamCorrelationMismatch`], so a frame meant for another
+//! request cannot silently truncate this one.
 
 use std::{
     marker::PhantomData,
@@ -180,8 +180,9 @@ where
     /// `None` is the compatibility case: a protocol's `stream_end_frame` is not
     /// required to stamp the marker, and a prepared server writes that frame
     /// unchanged. A terminator stamped for a different request is a protocol
-    /// violation. It must not end this stream, because the caller could not
-    /// then tell truncation from normal completion.
+    /// violation. It must not end the stream cleanly, because the caller could
+    /// not then tell truncation from normal completion; it ends with
+    /// `StreamCorrelationMismatch` instead.
     fn finish_on_terminator(
         &mut self,
         received_cid: Option<u64>,
