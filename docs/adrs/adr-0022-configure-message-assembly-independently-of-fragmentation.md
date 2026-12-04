@@ -146,6 +146,12 @@ requires every deadline class, including partial-frame assembly, to be finite.
 A protocol with no native assembly deadline chooses a generous one, up to the
 maximum, and the byte budgets and concurrent cap apply throughout.
 
+The clamp applies to the explicit setting only. An expiry inherited from
+`FragmentationConfig::reassembly_timeout` or from the thirty-second default is
+used as written, because this decision must not change the limits of an
+application that configures nothing new. Such a value is still a finite
+`Duration` chosen by the application or by Wireframe.
+
 The lower bound exists because the expiry is enforced before each frame is
 admitted: a zero expiry would evict every partial message before its next
 frame, so no multi-frame message could complete. The bounds follow the

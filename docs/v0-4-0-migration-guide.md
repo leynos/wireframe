@@ -554,9 +554,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Without a `memory_budgets` call, the derived budgets grow to admit the cap.
 Explicit budgets apply as written, and the smaller of the cap and
-`bytes_per_message` is the per-message limit. The expiry is clamped between 1
-ms and 24 hours and cannot be disabled. Expired assemblies are counted by the
-new `wireframe_message_assemblies_expired_total` metric, which a directly
+`bytes_per_message` is the per-message limit. An expiry set with `with_expiry`
+is clamped between 1 ms and 24 hours and cannot be disabled; one inherited from
+a fragmentation `reassembly_timeout` is used as written, as before. The limits
+apply once a `MessageAssembler` is installed. Expired assemblies are counted by
+the new `wireframe_message_assemblies_expired_total` metric, which a directly
 constructed `MessageAssemblyState` also records. See
 [ADR 022](adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md).
 

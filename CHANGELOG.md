@@ -14,8 +14,9 @@ All notable changes to this project will be documented in this file.
   `max_frame_length` now only needs to describe the largest wire frame, and
   raising the assembly cap does not grow the read buffer. Derived memory
   budgets grow to admit an explicit cap; explicit `MemoryBudgets` apply as
-  written. The expiry is clamped between 1 ms and 24 hours and cannot be
-  disabled. Every expired assembly increments the new
+  written. An expiry set with `with_expiry` is clamped between 1 ms and 24
+  hours and cannot be disabled; an expiry inherited from fragmentation is used
+  as written, as before. Every expired assembly increments the new
   `wireframe_message_assemblies_expired_total` counter, labelled by `kind`
   (`buffered` or `streaming`). See
   [ADR 022](docs/adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md).

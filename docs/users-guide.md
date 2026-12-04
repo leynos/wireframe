@@ -1587,10 +1587,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Here a 32 KiB frame carries messages of up to 1 MiB, and `buffer_capacity`
-keeps describing the frame: raising the assembly cap does not grow the read
-buffer. A setting you leave unset keeps its derived value, so each limit is the
-first of:
+The example omits the assembler itself: the limits take effect once you install
+one with `with_message_assembler`, as shown above. Here a 32 KiB frame then
+carries messages of up to 1 MiB, and `buffer_capacity` keeps describing the
+frame: raising the assembly cap does not grow the read buffer. A setting you
+leave unset keeps its derived value, so each limit is the first of:
 
 - your explicit setting: `with_max_message_size` or `with_expiry`;
 - with fragmentation enabled, its `max_message_size` or `reassembly_timeout`;
@@ -1614,7 +1615,9 @@ between `MIN_MESSAGE_ASSEMBLY_EXPIRY` (1 ms) and `MAX_MESSAGE_ASSEMBLY_EXPIRY`
 (24 hours). A partial message holds its bytes and one concurrent-assembly slot
 until it completes or expires, so an unbounded expiry would let a stalled peer
 hold both for as long as the connection stays open. If your protocol defines no
-deadline, choose a generous one.
+deadline, choose a generous one. The clamp applies to the explicit setting
+only: an expiry inherited from a fragmentation `reassembly_timeout` is used as
+written, as it was before.
 
 An expired partial message is dropped, and a streaming handler waiting on one
 receives a timeout error. Each eviction also increments
@@ -2050,7 +2053,7 @@ a panic.
 
 The `kind` label of `wireframe_message_assemblies_expired_total` is `buffered`
 for a partial message held for a buffered route and `streaming` for one being
-delivered to a streaming handler. A steady count points to peers that start
+delivered to a streaming handler. A rising count points to peers that start
 messages and stall, or to an expiry shorter than your slowest honest sender.
 
 The `recovery_policy` label of `wireframe_codec_errors_total` is the policy
