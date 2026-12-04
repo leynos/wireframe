@@ -195,16 +195,10 @@ where
         self.receive_internal().await
     }
 
-    /// Send a message and await the next response.
+    /// Send a message and await the next response. The next frame is returned
+    /// uncorrelated, even a push; use [`call_correlated_routed`](Self::call_correlated_routed) for pushes.
     ///
-    /// This method does not correlate. The next inbound frame is returned as
-    /// the response, so a server-initiated frame that arrives first is
-    /// returned as though it were the reply. Use
-    /// [`call_correlated_routed`](Self::call_correlated_routed) when the
-    /// protocol interleaves notifications with replies.
-    ///
-    /// If an error hook is registered, it is invoked before any error is
-    /// returned.
+    /// If an error hook is registered, it is invoked before any error is returned.
     ///
     /// # Errors
     /// Returns [`ClientError`] if the request cannot be sent or the response

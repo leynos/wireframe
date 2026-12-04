@@ -144,7 +144,7 @@ where
     ///
     /// use futures::StreamExt;
     /// use wireframe::{
-    ///     app::Envelope,
+    ///     app::{Envelope, Packet},
     ///     client::{ClientError, UnsolicitedRouter, WireframeClient},
     /// };
     ///

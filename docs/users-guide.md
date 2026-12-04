@@ -2558,12 +2558,12 @@ messages are involved.
 
 ### Receiving server pushes on the client
 
-A server can push frames that no request asked for. The strict client methods
-are single-frame operations: `call_correlated` rejects any frame whose
-identifier differs from the request with `CorrelationMismatch`,
-`call_streaming` ends with `StreamCorrelationMismatch` on a different
-identifier, and `call` returns whatever frame arrives next. In each case the
-pushed frame is consumed and lost.
+A server can push frames that no request asked for. The strict methods do not
+classify inbound frames: `call_correlated` rejects a non-reply with
+`CorrelationMismatch`, and `call_streaming` ends with
+`StreamCorrelationMismatch` on a different identifier. Both consume the
+rejected frame and cannot recover it. `call` returns whatever frame arrives
+next, so a push is returned as though it were the reply.
 
 The routed operations classify every decoded frame **before** they check its
 correlation identifier. A frame the protocol calls unsolicited is delivered to
@@ -2593,40 +2593,38 @@ use wireframe::{
 };
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.expect("a connection");
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await?;
         let mut framed = Framed::new(socket, LengthDelimitedCodec::new());
-        let bytes = framed.next().await.expect("a request").expect("a frame");
-        let (request, _) = BincodeSerializer
-            .deserialize::<Envelope>(&bytes)
-            .expect("a valid request");
+        let bytes = framed.next().await.ok_or("the client sent no request")??;
+        let (request, _) = BincodeSerializer.deserialize::<Envelope>(&bytes)?;
         for envelope in [
             Envelope::new(7, None, b"news".to_vec()),
             Envelope::new(1, request.correlation_id(), b"pong".to_vec()),
         ] {
-            let encoded = BincodeSerializer
-                .serialize(&envelope)
-                .expect("an envelope encodes");
-            framed
-                .send(bytes::Bytes::from(encoded))
-                .await
-                .expect("the client is listening");
+            let encoded = BincodeSerializer.serialize(&envelope)?;
+            framed.send(bytes::Bytes::from(encoded)).await?;
         }
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     });
 
     let mut client = WireframeClient::builder().connect(address).await?;
     let (mut router, mut notifications) =
-        UnsolicitedRouter::<Envelope>::channel(NonZeroUsize::new(8).expect("non-zero"));
+        UnsolicitedRouter::<Envelope>::channel(NonZeroUsize::MIN);
     let request = Envelope::new(1, None, b"ping".to_vec());
 
     let reply = client.call_correlated_routed(request, &mut router).await?;
     assert_eq!(reply.payload_bytes(), b"pong".as_slice());
 
-    let notification = notifications.recv().await.expect("the push was routed");
+    let notification = notifications
+        .recv()
+        .await
+        .ok_or("the push was not routed")?;
     assert_eq!(notification.payload_bytes(), b"news".as_slice());
+    server.await??;
     Ok(())
 }
 ```

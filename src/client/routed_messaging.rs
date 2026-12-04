@@ -88,7 +88,7 @@ where
     /// use std::num::NonZeroUsize;
     ///
     /// use wireframe::{
-    ///     app::Envelope,
+    ///     app::{Envelope, Packet},
     ///     client::{ClientError, UnsolicitedRouter, WireframeClient},
     /// };
     ///
