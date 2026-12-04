@@ -1,4 +1,9 @@
 //! Typed preamble reads and best-effort rejection replies for a connection task.
+//!
+//! This path complements the legacy flow in [`super`]: it reads through the
+//! paired strategy, records a fixed rejection metric, then invokes that
+//! rejection's handler once. The existing connection lifecycle replays leftover
+//! bytes on success and races reads and replies against shutdown cancellation.
 
 use std::{future::Future, net::SocketAddr};
 

@@ -1,4 +1,9 @@
 //! Prepared server state and the accept-loop supervisor run boundary.
+//!
+//! `PreparedServerRuntime` carries immutable application, callback, and
+//! preamble strategy state from server startup into accepted connection tasks.
+//! The accept-loop supervisor uses it to create those tasks and observe their
+//! shutdown, keeping preparation separate from per-connection work.
 
 use std::{
     sync::Arc,

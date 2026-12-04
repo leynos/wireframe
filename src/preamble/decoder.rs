@@ -1,4 +1,9 @@
 //! Synchronous decoding decisions for framework-fed preamble bytes.
+//!
+//! [`PreambleDecoder`] lets a consumer classify buffered wire bytes without
+//! taking ownership of transport reads. Its [`PreambleDecodeStep`] results
+//! drive the bounded reader in [`super`], while [`decode_bincode_prefix`]
+//! adapts bincode decoding to the same contract.
 
 use std::fmt::Debug;
 

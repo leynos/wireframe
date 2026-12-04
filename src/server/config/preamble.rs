@@ -6,6 +6,11 @@
 //! stream to a raw phase. Both fill the same success slot, so the last
 //! registration takes effect. [`PreambleOutcome`] and the hand-over types are
 //! defined in `src/server/handover.rs`.
+//!
+//! This module also registers an opt-in typed decoder paired with its rejection
+//! handler. The connection spawner uses the typed pair in preference to legacy
+//! failure handling; selecting `with_preamble` clears the configured pair and
+//! legacy callbacks.
 
 use core::marker::PhantomData;
 use std::{io, sync::Arc, time::Duration};

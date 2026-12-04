@@ -1,4 +1,9 @@
 //! Paired typed decoding and rejection handling behind the server's stable type.
+//!
+//! Server configuration installs a decoder and its callback together here,
+//! erasing the consumer's rejection type while retaining the matching callback
+//! with each failure. The typed connection spawner uses this strategy without
+//! adding a generic parameter to `WireframeServer`.
 
 use std::{fmt, io, sync::Arc};
 
