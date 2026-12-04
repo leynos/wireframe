@@ -98,7 +98,9 @@ pub enum Response<F, E = NoProtocolError> {
     /// A reply after which the server closes the connection.
     ///
     /// The server delivers `reply` exactly as it would on its own, then closes
-    /// the handler's connection with `mode`. The close is a normal completion:
+    /// the handler's connection with `mode`. The close follows the delivery
+    /// however it ended, except that a transport error ends the connection by
+    /// itself. The close is a normal completion:
     /// it is neither logged nor counted as an error. Build one with
     /// [`Response::close_after`].
     ///

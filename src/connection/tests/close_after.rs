@@ -1,20 +1,24 @@
 //! A reply that asks for its connection to be closed.
 //!
 //! The actor delivers the wrapped reply exactly as it would on its own and
-//! records the close only once that reply has been written. A standalone
-//! actor has no connection task to close, so there the reply is all that
-//! happens.
+//! records the close only once that delivery has ended: never while the reply
+//! is still being written. A reply the transport accepted and one a stop
+//! abandoned both end with the close requested, because the handler asked for
+//! the connection to end either way; a transport error ends the connection by
+//! itself, so nothing is recorded on top of it. A standalone actor has no
+//! connection task to close, so there the reply is all that happens.
 
 use std::{future::Future, io, sync::Arc, time::Duration};
 
-use rstest::rstest;
+use rstest::{fixture, rstest};
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
-use super::test_actor;
+use super::{test_actor, test_actor_with_shutdown};
 use crate::{
     app::Envelope,
     close::{CloseControl, CloseMode, ClosedGuard},
-    connection::{FrameSink, PushSink, ResponseOutcome},
+    connection::{ConnectionActor, FrameSink, PushSink, ResponseOutcome},
     hooks::ProtocolHooks,
     response::Response,
 };
@@ -111,22 +115,55 @@ async fn a_standalone_actor_delivers_the_reply_and_closes_nothing() {
     );
 }
 
+/// An actor serving a connection whose close control the test can read.
+struct Served {
+    /// Close control installed on the actor.
+    control: Arc<CloseControl>,
+    /// Token whose cancellation stops the actor's writes.
+    shutdown: CancellationToken,
+    /// Actor under test.
+    actor: ConnectionActor<Envelope, ()>,
+    /// Keeps the control attached for the whole test.
+    _guard: ClosedGuard,
+}
+
+/// A served actor, or the reason its push queues could not be built.
+type ServedResult = Result<Served, crate::push::PushConfigError>;
+
+/// Build an actor with an attached close control installed.
+#[fixture]
+fn served() -> ServedResult {
+    let control = Arc::new(CloseControl::new());
+    let guard = ClosedGuard::attach(Arc::clone(&control));
+    let shutdown = CancellationToken::new();
+    let mut actor = test_actor_with_shutdown(shutdown.clone(), ProtocolHooks::default())?;
+    actor.set_close_control(Arc::clone(&control));
+    Ok(Served {
+        control,
+        shutdown,
+        actor,
+        _guard: guard,
+    })
+}
+
 #[rstest]
 #[case::graceful(CloseMode::graceful(Duration::from_secs(60)), true)]
 #[case::immediate(CloseMode::Immediate, false)]
 #[tokio::test]
 async fn a_served_connection_is_closed_once_the_reply_is_written(
+    #[from(served)] built: ServedResult,
     #[case] mode: CloseMode,
     #[case] is_draining: bool,
 ) {
-    let control = Arc::new(CloseControl::new());
-    let _guard = ClosedGuard::attach(Arc::clone(&control));
-    let mut actor = test_actor(ProtocolHooks::default()).expect("actor should build");
-    actor.set_close_control(Arc::clone(&control));
+    let mut served = built.expect("actor should build");
     let mut sink = CountingSink::default();
-    assert!(!actor.is_closing(), "nothing has asked for a close yet");
+    assert!(
+        !served.actor.is_closing(),
+        "nothing has asked for a close yet"
+    );
 
-    let outcome = actor
+    let outcome = served
+        .actor
         .install_response(closing_reply(mode), None, &mut sink)
         .await
         .expect("the reply should be delivered");
@@ -137,27 +174,30 @@ async fn a_served_connection_is_closed_once_the_reply_is_written(
         "the wrapped reply completes as it would on its own"
     );
     assert_eq!(sink.written, 1, "the reply is written before the close");
-    assert!(actor.is_closing(), "the reply's close has been requested");
+    assert!(
+        served.actor.is_closing(),
+        "the reply's close has been requested"
+    );
     assert_eq!(
-        control.drain_deadline().is_some(),
+        served.control.drain_deadline().is_some(),
         is_draining,
         "the close uses the mode the reply asked for"
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn the_close_is_not_requested_while_the_reply_write_is_pending() {
-    let control = Arc::new(CloseControl::new());
-    let _guard = ClosedGuard::attach(Arc::clone(&control));
-    let mut actor = test_actor(ProtocolHooks::default()).expect("actor should build");
-    actor.set_close_control(Arc::clone(&control));
+async fn the_close_is_not_requested_while_the_reply_write_is_pending(
+    #[from(served)] built: ServedResult,
+) {
+    let mut served = built.expect("actor should build");
     let gate = Arc::new(Notify::new());
     let mut sink = GatedSink {
         gate: Arc::clone(&gate),
     };
 
     {
-        let mut delivering = std::pin::pin!(actor.install_response(
+        let mut delivering = std::pin::pin!(served.actor.install_response(
             closing_reply(CloseMode::Immediate),
             None,
             &mut sink
@@ -167,7 +207,7 @@ async fn the_close_is_not_requested_while_the_reply_write_is_pending() {
             "the reply write should be waiting on the gate"
         );
         assert!(
-            !control.is_closing(),
+            !served.control.is_closing(),
             "the close must not be requested before the reply is written"
         );
 
@@ -178,25 +218,50 @@ async fn the_close_is_not_requested_while_the_reply_write_is_pending() {
     }
 
     assert!(
-        control.is_closing(),
+        served.control.is_closing(),
         "the close is requested once the reply has been written"
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn a_reply_that_cannot_be_written_requests_no_close() {
-    let control = Arc::new(CloseControl::new());
-    let _guard = ClosedGuard::attach(Arc::clone(&control));
-    let mut actor = test_actor(ProtocolHooks::default()).expect("actor should build");
-    actor.set_close_control(Arc::clone(&control));
+async fn a_reply_abandoned_by_a_stop_still_requests_the_close(#[from(served)] built: ServedResult) {
+    let mut served = built.expect("actor should build");
+    // The gate is never released, so only the stop can end the write.
+    let mut sink = GatedSink {
+        gate: Arc::new(Notify::new()),
+    };
+    served.shutdown.cancel();
 
-    actor
+    let outcome = served
+        .actor
+        .install_response(closing_reply(CloseMode::Immediate), None, &mut sink)
+        .await
+        .expect("an abandoned write is not a transport error");
+
+    assert_eq!(
+        outcome,
+        ResponseOutcome::Cancelled,
+        "the stop abandons a write that cannot make progress"
+    );
+    assert!(
+        served.control.is_closing(),
+        "the handler asked for the connection to end, so the close stands"
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_reply_that_cannot_be_written_requests_no_close(#[from(served)] built: ServedResult) {
+    let mut served = built.expect("actor should build");
+    served
+        .actor
         .install_response(closing_reply(CloseMode::Immediate), None, &mut FailingSink)
         .await
         .expect_err("a failed write must be reported");
 
     assert!(
-        !actor.is_closing(),
+        !served.actor.is_closing(),
         "the transport error ends the connection; no close is recorded on top of it"
     );
 }

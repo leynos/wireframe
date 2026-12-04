@@ -14,10 +14,11 @@ All notable changes to this project will be documented in this file.
   that never returns. A handler ends its own connection by returning
   `Response::close_after`, which is a normal completion and is neither logged
   nor counted as an error. `ServerShutdown::stop_with_drain` stops accepting
-  and closes every connection gracefully under one deadline, so a frame queued
-  before the stop is written first; `stop()` is unchanged. Closing a connection
-  that has already ended is a reported no-op. The new `Response::CloseAfter`
-  variant is a compile-time break for exhaustive downstream matches. See
+  and closes every connection gracefully under one deadline, so the server
+  attempts to write a frame queued before the stop, up to that deadline;
+  `stop()` is unchanged. Closing a connection that has already ended is a
+  reported no-op. The new `Response::CloseAfter` variant is a compile-time
+  break for exhaustive downstream matches. See
   [ADR 024](docs/adrs/adr-0024-server-initiated-connection-close.md), the
   [users' guide](docs/users-guide.md#closing-a-connection), and the
   [migration guide](docs/v0-4-0-migration-guide.md#response-gained-a-variant).
