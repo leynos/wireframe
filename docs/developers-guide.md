@@ -1453,6 +1453,13 @@ is split across these modules in `src/message_assembler/`:
 - `state_accessors.rs` holds the configuration and accounting accessors,
   including `with_max_concurrent_assemblies`, `total_charged_bytes`, and
   `buffered_count`.
+- `src/app/message_assembly_config.rs` owns `MessageAssemblyConfig`, the
+  application's explicit size cap, expiry, and concurrent cap. The single place
+  where it meets the fragmentation- and frame-derived values is
+  `new_message_assembly_state` in `src/app/frame_handling/assembly.rs`; derived
+  memory budgets are widened for an explicit cap in `default_memory_budgets`.
+  See
+  [ADR 022](adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md).
 - `state_test_support.rs` is the `cfg(test)` view used to compare the running
   totals and indexes against full recomputations.
 - `streaming_state.rs` owns the streaming entry points and the streaming
