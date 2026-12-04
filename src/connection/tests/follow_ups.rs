@@ -60,7 +60,7 @@ struct EventSink {
 
 impl EventSink {
     /// Record one emitted frame with the identifier it carried.
-    fn record_frame(&mut self, frame: Envelope) {
+    fn record_frame(&mut self, frame: &Envelope) {
         record(
             &self.log,
             Observed::Frame {
@@ -73,14 +73,14 @@ impl EventSink {
 
 impl FrameSink<Envelope> for EventSink {
     fn send_frame(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
-        self.record_frame(frame);
+        self.record_frame(&frame);
         std::future::ready(Ok(()))
     }
 }
 
 impl PushSink<Envelope> for EventSink {
     fn send_push(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
-        self.record_frame(frame);
+        self.record_frame(&frame);
         std::future::ready(Ok(()))
     }
 }
@@ -113,14 +113,15 @@ async fn run_response(
     correlation_id: Option<u64>,
 ) -> InstalledResponse {
     let log: EventLog = Arc::default();
-    let mut actor = test_actor(ordering_hooks(Arc::clone(&log))).expect("the actor should build");
+    let mut actor = test_actor(ordering_hooks(Arc::clone(&log)))
+        .unwrap_or_else(|error| panic!("the actor should build: {error:?}"));
     let mut sink = EventSink {
         log: Arc::clone(&log),
     };
     let outcome = actor
         .install_response(response, correlation_id, &mut sink)
         .await
-        .expect("the composed response should install");
+        .unwrap_or_else(|error| panic!("the composed response should install: {error:?}"));
     InstalledResponse {
         events: events(&log),
         outcome,

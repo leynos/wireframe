@@ -91,7 +91,7 @@ impl Sink<Bytes> for FrameRecordingSink {
 fn encoded(envelope: &Envelope) -> Vec<u8> {
     BincodeSerializer
         .serialize(envelope)
-        .expect("the envelope should encode")
+        .unwrap_or_else(|error| panic!("the envelope should encode: {error:?}"))
 }
 
 /// A completed stream writes its terminator, then its follow-ups, then runs

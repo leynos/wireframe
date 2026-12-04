@@ -70,9 +70,9 @@ pub async fn collect_multi_packet<F, E>(resp: Response<F, E>) -> Vec<F> {
 fn split_follow_ups<F, E>(response: Response<F, E>) -> (Response<F, E>, Vec<F>) {
     match response {
         Response::WithFollowUps { reply, follow_ups } => {
-            let (reply, mut inner) = split_follow_ups(*reply);
+            let (flattened_reply, mut inner) = split_follow_ups(*reply);
             inner.extend(follow_ups);
-            (reply, inner)
+            (flattened_reply, inner)
         }
         reply => (reply, Vec::new()),
     }
