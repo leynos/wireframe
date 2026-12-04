@@ -8,7 +8,10 @@
 use std::{
     io,
     net::SocketAddr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use bincode::error::DecodeError;
@@ -26,7 +29,14 @@ use wireframe::{
 };
 use wireframe_testing::{TestResult, factory};
 
-use crate::support::{SetupCounter, wait_for_setups, with_running_server};
+use crate::support::{
+    SetupCounter,
+    channel_holder,
+    notify_holder,
+    recv_within,
+    wait_for_setups,
+    with_running_server,
+};
 
 /// Upper bound on any wait, so a regression fails instead of hanging.
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
@@ -220,20 +230,30 @@ async fn undecodable_preamble_is_not_retained() -> TestResult {
 /// still pending does not keep the preamble it was lending.
 #[tokio::test]
 async fn preamble_of_a_handshake_abandoned_by_shutdown_is_not_retained() -> TestResult {
+    let (entered, callback_entered) = channel_holder();
     let server = WireframeServer::new(factory())
         .workers(1)
         .with_preamble::<AbandonedPreamble>()
-        .on_preamble_decode_success(|_: &AbandonedPreamble, _| {
-            Box::pin(std::future::pending::<io::Result<()>>())
+        .on_preamble_decode_success(move |_: &AbandonedPreamble, _| {
+            let entered_signal = Arc::clone(&entered);
+            Box::pin(async move {
+                notify_holder(&entered_signal)?;
+                std::future::pending::<io::Result<()>>().await
+            })
         });
 
-    with_running_server(server, |addr| async move {
+    let serving = with_running_server(server, |addr| async move {
         let _stream = connect_with_version(addr, 1).await?;
-        // The callback never resolves, so the value is held by the handshake
-        // until the shutdown that follows this block abandons it.
+        // The callback has started and never resolves, so the handshake is
+        // lending the value until the shutdown after this block abandons it.
+        recv_within(WAIT_LIMIT, callback_entered).await?;
         ABANDONED.wait_for_live(1).await
-    })
-    .await?;
+    });
+    // Bounded, so a shutdown that stopped releasing the pending callback
+    // fails here instead of waiting on the server task for ever.
+    timeout(WAIT_LIMIT, serving)
+        .await
+        .map_err(|_| "server did not stop while the success callback was pending")??;
 
     ABANDONED.wait_for_live(0).await?;
     ABANDONED.check_decoded(1)
