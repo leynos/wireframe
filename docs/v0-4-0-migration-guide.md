@@ -682,6 +682,10 @@ See [Observability](users-guide.md#observability) for how to install them.
 
 - Dead-letter queue warnings no longer include frame contents, which matters if
   logs are scraped.
+- Dead-letter queue warnings now carry `dropped_lower_bound=` after
+  `dropped=`. It is `false` for ordinary counts; `true` means the pending count
+  saturated at `usize::MAX`, so `dropped=` is a lower bound. Parsers that split
+  on `dropped=` are unaffected.
 - `SendError`'s message now begins `serialization error:`, not
   `serialisation error:`. The prefixes are a stable contract from this release.
 - Dropping a `run_with_shutdown` future now cancels the accept loops and
