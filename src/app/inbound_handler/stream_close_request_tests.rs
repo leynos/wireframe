@@ -15,16 +15,18 @@ use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{
     App,
+    DUPLEX_CAPACITY,
     Scenario,
     bounded,
     ensure,
     open_body,
     read_reply,
     spawn_connection,
+    spawn_stoppable_connection,
 };
 use crate::{
     app::{StreamingHandler, WireframeApp},
-    close::{CloseMode, CloseOutcome},
+    close::{CloseMode, CloseOutcome, CloseRequest},
     push::PushHandle,
     request::{RequestBodyStream, RequestParts},
     session::SessionRegistry,
@@ -141,5 +143,41 @@ async fn a_graceful_close_abandons_a_streaming_handler_at_its_deadline() -> Test
     let end = bounded("the end of the stream", client.next()).await?;
     ensure(end.is_none(), "no reply follows an abandoned handler")?;
     bounded("the connection task", connection).await???;
+    Ok(())
+}
+
+/// A stop that lands together with the close request does not wait.
+///
+/// Both signals are ready before the loop next runs. The stop must win, as it
+/// does at the top of every step: the handler is never released, so a close
+/// that waited for it would hold the connection for the whole deadline.
+#[tokio::test(start_paused = true)]
+async fn a_stop_arriving_with_a_graceful_close_does_not_wait_for_the_handler() -> TestResult {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (app, registry) = scenario_app(Arc::clone(&started), Arc::clone(&release))?;
+    let (
+        Scenario {
+            mut client,
+            connection,
+        },
+        stop,
+    ) = spawn_stoppable_connection(app, DUPLEX_CAPACITY).await?;
+    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+    let handle = only_handle(&registry)?;
+    let requested = Instant::now();
+
+    stop.cancel();
+    let request = handle.request_close(CloseMode::graceful(DEADLINE));
+    ensure(
+        request == Ok(CloseRequest::Accepted),
+        format!("the close request should be recorded: {request:?}"),
+    )?;
+
+    bounded("the connection task", connection).await???;
+    ensure(
+        requested.elapsed() < DEADLINE,
+        "a stopped connection must not wait out the close deadline for a handler",
+    )?;
     Ok(())
 }
