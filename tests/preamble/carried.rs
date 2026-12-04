@@ -12,9 +12,11 @@ use std::{
 };
 
 use bytes::Bytes;
+use rstest::{fixture, rstest};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
+    sync::watch,
     time::{Duration, timeout},
 };
 use wireframe::{
@@ -125,14 +127,32 @@ impl WireframeProtocol for DialectProtocol {
     }
 }
 
-/// Build the application every test connection is served by.
-fn dialect_app(setups: &SetupLog, completed: SetupCounter) -> wireframe::app::Result<WireframeApp> {
-    Ok(WireframeApp::new()?
+/// The application under test with the handles its tests observe it through.
+struct DialectFixture {
+    /// Application every test connection is served by.
+    app: WireframeApp,
+    /// What `on_connection_setup` observed, in call order.
+    setups: SetupLog,
+    /// Count of connections whose setup hook has run.
+    completed: watch::Receiver<usize>,
+}
+
+/// Build the dialect application and its observation handles.
+#[fixture]
+fn dialect() -> wireframe::app::Result<DialectFixture> {
+    let setups = SetupLog::default();
+    let (counter, completed) = SetupCounter::new();
+    let app = WireframeApp::new()?
         .route(ROUTE, Arc::new(|_: &Envelope| Box::pin(async {})))?
         .with_protocol(DialectProtocol {
-            setups: Arc::clone(setups),
-            completed,
-        }))
+            setups: Arc::clone(&setups),
+            completed: counter,
+        });
+    Ok(DialectFixture {
+        app,
+        setups,
+        completed,
+    })
 }
 
 /// Encode a preamble announcing `client_version`, as the server decodes it.
@@ -198,11 +218,16 @@ fn check_dialect(actual: Dialect, expected: Dialect, connection: &str) -> TestRe
 
 /// Two connections that are open at the same time, having sent different
 /// preambles, each see their own preamble for the whole connection.
+#[rstest]
 #[tokio::test]
-async fn concurrent_connections_branch_on_their_own_preamble() -> TestResult {
-    let setups = SetupLog::default();
-    let (counter, mut completed) = SetupCounter::new();
-    let app = dialect_app(&setups, counter)?;
+async fn concurrent_connections_branch_on_their_own_preamble(
+    dialect: wireframe::app::Result<DialectFixture>,
+) -> TestResult {
+    let DialectFixture {
+        app,
+        setups,
+        mut completed,
+    } = dialect?;
     let server = WireframeServer::from_app(app)
         .workers(1)
         .with_preamble::<HotlinePreamble>();
@@ -235,11 +260,12 @@ async fn concurrent_connections_branch_on_their_own_preamble() -> TestResult {
 
 /// Connection setup receives the preamble for its own connection, and a query
 /// for a type the server never decoded reports nothing.
+#[rstest]
 #[tokio::test]
-async fn connection_setup_receives_the_accepted_preamble() -> TestResult {
-    let setups = SetupLog::default();
-    let (counter, _completed) = SetupCounter::new();
-    let app = dialect_app(&setups, counter)?;
+async fn connection_setup_receives_the_accepted_preamble(
+    dialect: wireframe::app::Result<DialectFixture>,
+) -> TestResult {
+    let DialectFixture { app, setups, .. } = dialect?;
     let server = WireframeServer::from_app(app)
         .workers(1)
         .with_preamble::<HotlinePreamble>();
@@ -267,11 +293,12 @@ async fn connection_setup_receives_the_accepted_preamble() -> TestResult {
 }
 
 /// A server left on the default `()` preamble carries no application value.
+#[rstest]
 #[tokio::test]
-async fn default_preamble_reports_no_application_value() -> TestResult {
-    let setups = SetupLog::default();
-    let (counter, _completed) = SetupCounter::new();
-    let app = dialect_app(&setups, counter)?;
+async fn default_preamble_reports_no_application_value(
+    dialect: wireframe::app::Result<DialectFixture>,
+) -> TestResult {
+    let DialectFixture { app, .. } = dialect?;
     let server = WireframeServer::from_app(app).workers(1);
 
     with_running_server(server, |addr| async move {
