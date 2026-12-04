@@ -137,6 +137,10 @@ records the decision. Four signatures change:
 - **`on_connection_setup` callbacks** take one argument, `|_| async { ... }`,
   and the value they return must be `Sync`.
 
+A `from_fn` callback is the exception: it still receives a request it may own
+in its future. That request is detached from its connection, so read the view
+from `next.connection()`.
+
 Before:
 
 <!-- tested-example: migration-connection-view-before -->

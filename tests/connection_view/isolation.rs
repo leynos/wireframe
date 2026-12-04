@@ -16,8 +16,8 @@ struct Observed {
 
 /// Log in as `name`, then ask each kind of route what it sees.
 ///
-/// The client stays connected until `release` resolves, so the two sessions
-/// are live at the same time for the whole exchange.
+/// The client waits at `both_logged_in` before it asks anything, so the two
+/// sessions are live at the same time for the whole exchange.
 async fn converse(
     address: std::net::SocketAddr,
     name: &str,
@@ -78,11 +78,12 @@ async fn concurrent_connections_observe_their_own_state_in_every_handler() -> Te
     let server = serve().await?;
     let both_logged_in = tokio::sync::Barrier::new(2);
 
-    let (alice_outcome, bob_outcome) = tokio::join!(
+    // `try_join!` drops the other conversation when one fails, so a failed
+    // login reports its error instead of leaving its peer at the barrier.
+    let (alice, bob) = tokio::try_join!(
         converse(server.address, "alice", &both_logged_in),
         converse(server.address, "bob", &both_logged_in),
-    );
-    let (alice, bob) = (alice_outcome?, bob_outcome?);
+    )?;
 
     expect_own_session(&alice, "alice")?;
     expect_own_session(&bob, "bob")?;

@@ -26,6 +26,14 @@ where
     /// in the [`SessionRegistry`](crate::session::SessionRegistry), so setup
     /// may look it up. The view lends no state during setup.
     ///
+    /// Nothing drains the connection's push queues until setup returns, so a
+    /// frame pushed from setup is held and written once the connection
+    /// starts. Queue at most the configured capacity with
+    /// [`PushHandle::try_push`](crate::push::PushHandle::try_push): awaiting
+    /// `push_high_priority` or `push_low_priority` on a full queue from
+    /// inside setup waits for a drain that cannot begin, and the connection
+    /// never starts. Setup is not bounded by a deadline.
+    ///
     /// The returned value is lent to every route handler, streaming handler,
     /// and middleware invocation on the connection through
     /// [`ConnectionView::state`], and is then handed by value to

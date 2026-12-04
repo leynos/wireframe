@@ -549,10 +549,12 @@ handler as well.
 ### What `from_fn` is for
 
 `middleware::from_fn` turns an async function into a `Transform`, which is
-handy for composing services of your own and for testing. However, it produces
-a different service type from the `HandlerService` that `wrap` requires, so
-**it cannot be passed to `WireframeApp::wrap`**. For routed middleware, write a
-`Transform` as above.
+handy for composing services of your own and for testing. The function receives
+a request detached from its connection, and reads the `ConnectionView` from
+`next.connection()`; `next.call` puts the view back on the request it forwards.
+However, it produces a different service type from the `HandlerService` that
+`wrap` requires, so **it cannot be passed to `WireframeApp::wrap`**. For routed
+middleware, write a `Transform` as above.
 
 <!-- tested-example: guide-middleware-from-fn -->
 ```rust
@@ -1159,6 +1161,11 @@ Setup runs once the connection is published, so its argument, a
 address, and `SessionRegistry::get` finds the connection's push handle under
 that identifier. The view lends no state during setup, because the value does
 not exist until setup returns it.
+
+Frames pushed from setup are held until the connection starts, because nothing
+drains its queues before setup returns. Use `try_push`, and queue no more than
+the configured capacity: an awaited push on a full queue waits for a drain that
+cannot begin, and setup has no deadline, so the connection never starts.
 
 ### Reading connection state in a handler
 

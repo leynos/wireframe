@@ -15,8 +15,10 @@ All notable changes to this project will be documented in this file.
   setup value by value, exactly once. `Handler`, `ResponseHandler`, and
   `StreamingHandler` gain the view parameter and let the returned future borrow
   its arguments; `ServiceRequest` gains a lifetime; the `on_connection_setup`
-  callback takes the view and its value must be `Sync`. A push-queue template
-  that cannot be built now fails the connection before setup runs. See
+  callback takes the view and its value must be `Sync`. A `from_fn` callback
+  receives a detached request and reads the view from `Next::connection`. A
+  push-queue template that cannot be built now fails the connection before
+  setup runs. See
   [ADR 028](docs/adrs/adr-0028-lend-connection-identity-and-state-to-handlers.md)
   and the
   [migration guide](docs/v0-4-0-migration-guide.md#handlers-take-a-connection-view).
