@@ -48,6 +48,7 @@ use super::{
     stream_actions::{apply_memory_pressure, expire_finished_assemblies, finish_step},
     stream_diagnostics,
     stream_handles::{DispatchHandles, LoopState},
+    stream_inactivity::Upkeep,
     stream_observed::ObservedAction,
 };
 use crate::{
@@ -174,7 +175,7 @@ where
         // then decide against the same instant.
         let now = Instant::now();
         if self.fail_stalled_body(state, queued.clone(), now).await?
-            || self.expire_due(state, queued.clone()).await?
+            || self.upkeep(state, queued.clone(), Upkeep::Bodies).await?
         {
             return Ok(Step::Closed);
         }
@@ -201,7 +202,7 @@ where
             // admission is driven against a freshly measured budget.
             return Ok(Step::Continue);
         }
-        if self.drain_parked(state, queued.clone()).await? {
+        if self.upkeep(state, queued.clone(), Upkeep::Parked).await? {
             return Ok(Step::Closed);
         }
         let event = self.next_event(state).await;
@@ -275,7 +276,7 @@ where
     /// Dispatch parked messages once the live slot is free.
     ///
     /// Returns `true` when the connection must stop.
-    async fn drain_parked(
+    pub(super) async fn drain_parked(
         &mut self,
         state: &mut LoopState,
         queued: QueuedBytes,

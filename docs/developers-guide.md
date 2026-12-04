@@ -602,9 +602,14 @@ that is still arriving never reaches the deadline, and restores it afterwards.
 
 The loop races `inactivity::expired` in `stream_reads::race_event`, ahead of
 the inbound read, and reports `Event::InactivityDue`. That event does no work:
-`Connection::expire_inactivity`, in `stream_inactivity`, runs at the top of
-every step and is the only place an expiry is delivered, so a connection that
-never reaches the idle race still expires. A frame buffered while the loop was
+`Connection::expire_inactivity`, in `stream_inactivity`, is the only place an
+expiry is delivered, so a connection that never reaches the idle race still
+expires. It runs twice in a step, each time after awaited work that may have
+crossed the deadline and before a buffered frame can be dispatched: `upkeep`
+judges it once stalled and expired bodies have been failed (`Upkeep::Bodies`),
+and again once parked messages have been dispatched (`Upkeep::Parked`). It
+reads the clock itself for that reason. Any new await in the step that precedes
+a frame dispatch needs the same treatment. A frame buffered while the loop was
 busy carries its arrival instant in `InboundFrames::pending_since`: one read
 before the deadline passed is dispatched before the deadline is judged, and one
 read afterwards is not. The decision is applied to the deadline before writing

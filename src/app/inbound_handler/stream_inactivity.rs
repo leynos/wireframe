@@ -34,6 +34,15 @@ use crate::{
     serializer::Serializer,
 };
 
+/// Step upkeep that is followed by a judgement of the inactivity deadline.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Upkeep {
+    /// Apply the memory budget and fail bodies whose assembly expired.
+    Bodies,
+    /// Dispatch parked messages once the live slot is free.
+    Parked,
+}
+
 impl<S, E, R, K, F> Connection<'_, S, E, R, K, F>
 where
     S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync,
@@ -43,31 +52,41 @@ where
     F: FrameCodec,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    /// Expire whatever has fallen due at the top of a step.
+    /// Run one piece of step upkeep, then judge the inactivity deadline.
     ///
-    /// Buffered state is expired first, so a body the read deadline evicted is
-    /// failed before the inactivity deadline can close the connection under
-    /// it.
+    /// Both kinds of upkeep await work that can cross the deadline: failing a
+    /// body waits on its handler, and a parked message's handler runs to
+    /// completion. A frame read meanwhile is buffered. Judging the deadline
+    /// straight afterwards, before the loop moves on, is what stops that frame
+    /// from being dispatched and re-arming a deadline that had already passed;
+    /// it is still dispatched first when the peer sent it before the deadline.
     ///
-    /// The inactivity deadline is judged against the clock as it stands once
-    /// that work is done, not as it stood when the step began. Failing a body
-    /// waits on its handler, and a deadline that passed during the wait would
-    /// otherwise look unexpired: a frame buffered after it would be dispatched
-    /// and re-arm a deadline that had already passed.
+    /// Buffered state is expired before the deadline is judged, so a body the
+    /// read deadline evicted is failed before the connection can be closed
+    /// under it.
     ///
     /// Returns `true` when the connection must stop.
-    pub(super) async fn expire_due(
+    pub(super) async fn upkeep(
         &mut self,
         state: &mut LoopState,
         queued: QueuedBytes,
+        upkeep: Upkeep,
     ) -> io::Result<bool> {
-        if self.expire_bodies(state, queued.clone()).await? {
+        let must_stop = match upkeep {
+            Upkeep::Bodies => self.expire_bodies(state, queued.clone()).await?,
+            Upkeep::Parked => self.drain_parked(state, queued.clone()).await?,
+        };
+        if must_stop {
             return Ok(true);
         }
-        self.expire_inactivity(state, queued, Instant::now()).await
+        self.expire_inactivity(state, queued).await
     }
 
     /// Deliver the inactivity expiry if the deadline has passed.
+    ///
+    /// The clock is read here, at the moment of judgement, rather than taken
+    /// from the step: every caller has just awaited work that may have crossed
+    /// the deadline.
     ///
     /// The protocol's callback runs first and its decision is applied to the
     /// deadline before any frame is written, so a slow write cannot deliver
@@ -82,7 +101,6 @@ where
         &mut self,
         state: &mut LoopState,
         queued: QueuedBytes,
-        now: Instant,
     ) -> io::Result<bool> {
         let Some(timer) = self.inactivity.as_ref() else {
             return Ok(false);
@@ -98,7 +116,7 @@ where
         ) {
             return Ok(false);
         }
-        let Some(idle_for) = timer.expired_for(now) else {
+        let Some(idle_for) = timer.expired_for(Instant::now()) else {
             return Ok(false);
         };
         let mut expiry = InactivityExpiry::new(idle_for);
