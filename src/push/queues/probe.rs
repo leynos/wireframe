@@ -12,11 +12,39 @@ impl<F> PushHandleProbe<F> {
     /// Wrap a handle's shared state for inspection.
     pub(super) const fn new(inner: Arc<PushHandleInner<F>>) -> Self { Self { inner } }
 
-    /// Return the number of frames dropped into the DLQ since the last log flush.
+    /// Return the number of drops the dead-letter queue refused since the last
+    /// report.
+    ///
+    /// A frame the dead-letter queue accepted is not counted, and neither is a
+    /// push made when no dead-letter queue is configured.
     #[must_use]
     pub fn dlq_drop_count(&self) -> usize { self.inner.dead_letter.pending_count() }
 
     /// Return the total number of drops the throttled diagnostic has reported.
+    ///
+    /// Only models whose counts stay below saturation may use this total; a
+    /// saturated report is inspected through `reports` instead.
     #[must_use]
     pub fn dlq_reported_count(&self) -> usize { self.inner.dead_letter.reported_count() }
+
+    /// Return every drop report taken so far, in take order.
+    ///
+    /// Each entry is the reported count and whether it is a lower bound,
+    /// mirroring the warning's `dropped=` and `dropped_lower_bound=` fields.
+    #[must_use]
+    pub fn reports(&self) -> Vec<(usize, bool)> {
+        self.inner
+            .dead_letter
+            .reports()
+            .into_iter()
+            .map(|report| (report.count(), report.is_lower_bound()))
+            .collect()
+    }
+
+    /// Seed the pending drop count before any producer runs.
+    ///
+    /// A model uses this to place the tally at its finite limit without
+    /// recording billions of refusals. It is valid only before producers
+    /// start: a seed racing a refusal or a take is just another interleaving.
+    pub fn seed_pending(&self, pending: usize) { self.inner.dead_letter.seed_pending(pending); }
 }

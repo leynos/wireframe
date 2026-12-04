@@ -14,6 +14,7 @@ use tokio::sync::{Semaphore, mpsc};
 
 mod builder;
 mod dlq;
+mod dlq_tally;
 mod errors;
 mod frame_limit;
 mod handle;
