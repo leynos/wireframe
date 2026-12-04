@@ -1,0 +1,231 @@
+"""Pin ``make check-loom-warnings`` to the checks the scheduled lane needs.
+
+The scheduled Advanced Tests lane builds the library under ``--cfg loom`` with
+warnings denied, and one diagnostic stops it before a model runs. The blocking
+lane runs ``make check-loom-warnings`` from ``ci.yml`` to catch that regression
+per change, so the recipe is part of the contract.
+
+Reading the recipe as commands rather than text matters here for the same
+reasons as in ``makefile_recipe_test``: an ``@echo``, a rule inside an inactive
+conditional, a duplicated rule, a command chained through a shell operator, or
+a flag moved off one command all keep the words a text search looks for while
+the check does nothing. The ``test-ui`` recipe is pinned in
+``makefile_recipe_test``; the reading machinery lives in
+``makefile_recipe_reader``.
+"""
+
+from __future__ import annotations
+
+import shlex
+
+import pytest
+
+from makefile_recipe_reader import (
+    executable_recipe_lines,
+    has_make_conditional,
+    recipe_for,
+)
+from runner_placement_reader import REPO_ROOT
+
+TARGET = "check-loom-warnings"
+LOOM_FLAG = "--cfg=loom"
+WARNING_DENIAL = "-Dwarnings"
+SHELL_OPERATORS = frozenset({"|", "||", "&&", ";", "&"})
+
+
+def _tokens(command: str) -> list[str]:
+    """Split one recipe command into shell words, operators kept apart.
+
+    Parameters
+    ----------
+    command
+        One executable recipe line, with Make variables still unexpanded.
+
+    Returns
+    -------
+    list[str]
+        The command's words, with ``|``, ``;`` and friends as own tokens.
+    """
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="|&;")
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def _features(tokens: list[str]) -> set[str]:
+    """Return the features one cargo command selects.
+
+    Parameters
+    ----------
+    tokens
+        A tokenized cargo command.
+
+    Returns
+    -------
+    set[str]
+        The comma-separated feature names, empty when none are named.
+    """
+    if "--features" not in tokens:
+        return set()
+    index = tokens.index("--features")
+    assert index + 1 < len(tokens), "--features must carry a value"
+    return set(tokens[index + 1].split(","))
+
+
+def _commands(makefile: str) -> list[str]:
+    """Return the commands a ``check-loom-warnings`` rule would run.
+
+    Parameters
+    ----------
+    makefile
+        The Makefile text to read.
+
+    Returns
+    -------
+    list[str]
+        Executable recipe lines, with narration removed.
+
+    Raises
+    ------
+    AssertionError
+        If the rule is missing, duplicated, or carries a Make conditional.
+    """
+    recipe = recipe_for(makefile, TARGET)
+    assert not has_make_conditional(recipe), (
+        f"{TARGET} must not gate a check behind a Make conditional"
+    )
+    return executable_recipe_lines(recipe)
+
+
+def assert_loom_warnings_commands(commands: list[str]) -> None:
+    """Require two warnings-denied Loom library checks, metrics on and off.
+
+    Parameters
+    ----------
+    commands
+        The executable lines of the ``check-loom-warnings`` recipe.
+
+    Raises
+    ------
+    AssertionError
+        If a command is chained through a shell operator, omits either encoded
+        flag, checks something other than the library, or selects the wrong
+        feature set.
+    """
+    assert len(commands) == 2, (
+        f"{TARGET} must run exactly two library checks; found {len(commands)}"
+    )
+    parsed = [_tokens(command) for command in commands]
+    for tokens in parsed:
+        assert not SHELL_OPERATORS.intersection(tokens), (
+            f"{TARGET} must run each check directly, not through a shell "
+            f"operator: {tokens!r}"
+        )
+        assert len(tokens) >= 2, (
+            f"each check must set an environment variable and name a program; "
+            f"got {tokens!r}"
+        )
+        assignment, program, *arguments = tokens
+        name, _, value = assignment.partition("=")
+        assert name == "CARGO_ENCODED_RUSTFLAGS", (
+            f"each check must set CARGO_ENCODED_RUSTFLAGS; got {name!r}"
+        )
+        assert value.startswith("$$(printf ") and "%s\\037%s" in value, (
+            "the encoded flags must be joined with the unit separator, "
+            f"got {value!r}"
+        )
+        assert LOOM_FLAG in value and WARNING_DENIAL in value, (
+            f"each check must pass both {LOOM_FLAG} and {WARNING_DENIAL}; "
+            f"got {value!r}"
+        )
+        assert program == "$(CARGO)", f"each check must run Cargo; got {program!r}"
+        assert arguments[:4] == ["check", "-p", "wireframe", "--lib"], (
+            f"each check must compile the wireframe library; got {arguments!r}"
+        )
+    with_metrics, without_metrics = parsed
+    assert "--no-default-features" not in with_metrics, (
+        "the metrics-enabled check must build the default feature set"
+    )
+    assert _features(with_metrics) == {"pool", "test-support"}, (
+        "the metrics-enabled check must enable pool and test-support; "
+        f"got {_features(with_metrics)!r}"
+    )
+    assert "--no-default-features" in without_metrics, (
+        "the metrics-disabled check must drop the default features"
+    )
+    assert _features(without_metrics) == {
+        "pool",
+        "test-support",
+        "serializer-bincode",
+    }, (
+        "the metrics-disabled check must enable exactly pool, test-support and "
+        f"serializer-bincode; got {_features(without_metrics)!r}"
+    )
+
+
+def test_loom_warnings_target_runs_both_strict_checks() -> None:
+    """The blocking gate compiles the Loom library with warnings denied."""
+    commands = _commands((REPO_ROOT / "Makefile").read_text())
+    assert_loom_warnings_commands(commands)
+
+
+def test_loom_warnings_target_requires_one_unambiguous_rule() -> None:
+    """A duplicated target would let Make run a recipe this check never reads."""
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    duplicated = f"{makefile}\n{TARGET}:\n\t@true\n"
+    with pytest.raises(AssertionError, match="exactly one"):
+        _commands(duplicated)
+
+
+def test_loom_warnings_target_rejects_an_inactive_conditional() -> None:
+    """A rule skipped by Make never checks anything, however clean it reads."""
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    rule = f"{TARGET}: ## Check the Loom library builds with warnings denied\n"
+    commands = _commands(makefile)
+    mutated = makefile.replace(rule, f"ifeq (0,1)\n{rule}", 1)
+    mutated = mutated.replace(f"\t{commands[-1]}\n", f"\t{commands[-1]}\nendif\n", 1)
+    with pytest.raises(AssertionError, match="inside a Make conditional"):
+        _commands(mutated)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "echoed",
+        "missing-denial",
+        "missing-cfg",
+        "default-features",
+        "metrics-enabled-again",
+        "wrong-package",
+        "shell-operator",
+    ],
+)
+def test_loom_warnings_contract_rejects_an_ineffective_recipe(
+    mutation: str,
+) -> None:
+    """Each way of weakening a check is refused rather than read as passing."""
+    makefile = (REPO_ROOT / "Makefile").read_text()
+    commands = _commands(makefile)
+    first, second = commands
+    replacements = {
+        "echoed": (first, f"@echo {first}"),
+        "missing-denial": (first, first.replace(WARNING_DENIAL, "-Cdebuginfo=0")),
+        "missing-cfg": (first, first.replace(LOOM_FLAG, "--cfg=docsrs")),
+        "default-features": (
+            second,
+            second.replace("--no-default-features ", ""),
+        ),
+        "metrics-enabled-again": (
+            second,
+            second.replace(
+                "pool,test-support,serializer-bincode",
+                "pool,test-support,serializer-bincode,metrics",
+            ),
+        ),
+        "wrong-package": (first, first.replace("-p wireframe", "-p wireframe_testing")),
+        "shell-operator": (first, f"{first} | tee /dev/null"),
+    }
+    original, replacement = replacements[mutation]
+    mutated = makefile.replace(original, replacement, 1)
+    assert mutated != makefile, "the mutation must change the recipe"
+    with pytest.raises(AssertionError):
+        assert_loom_warnings_commands(_commands(mutated))
