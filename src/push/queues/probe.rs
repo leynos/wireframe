@@ -1,4 +1,19 @@
 //! Loom-only inspection of a push handle's shared state.
+//!
+//! The Loom models in `crates/wireframe-loom/tests/push_dlq.rs` drive
+//! [`PushHandle`] from concurrent threads, but they must observe the
+//! dead-letter accounting without taking part in a push. This module wraps the
+//! handle's [`PushHandleInner`] for that purpose. It exposes the pending drop
+//! count, the reports the throttled diagnostic has taken, and a seeding hook
+//! that places the finite counter near `usize::MAX` before producers start.
+//!
+//! [`DeadLetterState`] owns the state being inspected. The probe is compiled
+//! only under `cfg(loom)` and is not part of the production API; ordinary tests
+//! reach the same state through `PushQueues` behaviour instead.
+//!
+//! [`PushHandle`]: super::PushHandle
+//! [`PushHandleInner`]: super::PushHandleInner
+//! [`DeadLetterState`]: super::dlq::DeadLetterState
 
 use super::{handle::PushHandleInner, sync::Arc};
 
