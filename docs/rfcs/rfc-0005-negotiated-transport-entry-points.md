@@ -160,8 +160,10 @@ allowed.
 [^1]: [Issue #1023](https://github.com/leynos/wireframe/issues/1023).
 [^2]: [Issue #1015](https://github.com/leynos/wireframe/issues/1015).
 [^3]: mxd pins wireframe v0.3.0;
-      [`src/wireframe/handshake.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/handshake.rs)
-      at `ff8df8d`.
+      [`src/wireframe/codec/frame.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/codec/frame.rs)
+      and [`src/wireframe/handshake.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/handshake.rs)
+      are pinned at `ff8df8d`; the callbacks directly write replies to
+      `TcpStream`.
 [^4]: Hotline protocol documentation at `44ee0e5`,
       [captured handshake boundaries](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#captured-handshake-boundaries)
       and

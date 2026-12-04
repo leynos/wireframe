@@ -103,12 +103,14 @@ Consumer fixtures also establish these observable outcomes:
   close; this does not assert peer receipt. An OpenRA-style slow-peer kick
   covers the final message boundary. The session does not bypass unread bytes
   or a partially written frame (issue #1017).[^2]
-- A MySQL `wait_timeout` fixture arms an inactivity deadline after the adapter
-  completes a logical request. Subsequent raw byte arrival alone does not
-  re-arm it; the session selects on expiry and the adapter can choose its
-  protocol outcome. A PostgreSQL idle-session fixture provides a second
-  consumer. No particular timeout value is required (issue #1021).[^3] RFC 0007
-  owns deadline classes and start points.
+- A MySQL `wait_timeout` trace arms an inactivity deadline after the adapter
+  completes a logical request. Raw byte arrival alone does not re-arm it. A
+  later qualifying logical activity re-arms it, and the trace shows that the
+  previous deadline does not expire the session. The session selects on the new
+  deadline's expiry, and the adapter chooses its protocol outcome. A PostgreSQL
+  idle-session fixture provides a second consumer. No particular timeout value
+  is required (issue #1021).[^3] RFC 0007 owns deadline classes and start
+  points.
 
 mxd, which pins wireframe v0.3.0, illustrates the native-frame workaround in its
 codec.[^4] The Hotline protocol documentation records a login reply with
@@ -206,7 +208,9 @@ decision before implementation.
 [^3]: [Issue #1021](https://github.com/leynos/wireframe/issues/1021).
 [^4]: mxd
       [`src/wireframe/codec/frame.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/codec/frame.rs)
-      at `ff8df8d`.
+      and [`src/wireframe/handshake.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/handshake.rs)
+      at `ff8df8d`; they illustrate the codec round trip and direct callback
+      writes that motivate a sole session writer.
 [^5]: Hotline protocol documentation at `44ee0e5`,
       [transaction IDs, reassembly, and correlation](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#transaction-ids-reassembly-and-correlation).
 [^6]: [ADR 0014](../adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md).

@@ -1020,8 +1020,10 @@ the shared connection-local lifecycle from 20.1.3 and test harness work from
   - Success: fixtures cover differing reply route or type and handler-set
     status, equal-valued identifiers from independent sources, present zero
     and maximum tokens, adapter-consumed completion without a warning, and
-    documented handler-visible context. Apply
-    [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance).
+    documented handler-visible context. Apply the five added consumer-fixture
+    criteria in
+    [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance);
+    qualification of the complete ACP toy remains in 21.8.7.
 - [ ] 21.1.2. Implement configurable length framing required by both toy
   servers. See [RFC 0006](rfcs/rfc-0006-configurable-framing-primitives.md).
   - Cover partial reads, coalesced frames, checked lengths, EOF, and bounded
@@ -1069,8 +1071,10 @@ it with consumers.
     correlation; an external graceful close writes the final accepted frame
     under the bounded local-write contract; selected deadlines include
     adapter-rearmed inactivity that raw byte arrival does not re-arm. Apply
+    the three added driver-level consumer criteria in
     [RFC 0004 acceptance](rfcs/rfc-0004-duplex-session-driver.md#acceptance),
-    including its open ADR decision, and
+    including its open ADR decision; qualification of the complete ACP toy
+    remains in 21.8.7. See
     [#1022](https://github.com/leynos/wireframe/issues/1022),
     [#1017](https://github.com/leynos/wireframe/issues/1017), and
     [#1021](https://github.com/leynos/wireframe/issues/1021).
@@ -1081,11 +1085,12 @@ it with consumers.
   - Requires 21.2.1 and 21.2.2.
   - Success: mxd-specific codec and assembly are not production dependencies
     of Wireframe; its existing push and broadcast behaviour remains validated.
-  - Success: the mxd migration and Hotline toy pass the
-    [RFC 0003 acceptance fixtures](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance)
-    without the `Envelope` and bincode round trip. Each clause also has a
-    non-Hotline fixture, such as Modbus or ACP, using the same public API as
-    21.1.1; no mxd-specific code enters Wireframe production dependencies.
+  - Success: the mxd migration and Hotline toy pass applicable Hotline
+    equivalents of the five added consumer-fixture criteria in
+    [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance)
+    without the `Envelope` and bincode round trip. Separate non-Hotline wire
+    fixtures exercise each criterion through the same public API as 21.1.1.
+    No mxd-specific code enters Wireframe production dependencies.
 
 ### 21.3. Prove generic negotiation and database sessions
 
