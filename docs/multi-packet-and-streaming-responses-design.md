@@ -833,9 +833,11 @@ call:
 
 1. Reads the next length-delimited frame from the transport.
 2. Deserializes it into `P` using the client's configured `Serializer`.
-3. Checks `is_stream_terminator()` — if true, marks the stream as terminated
-   and returns `None`.
-4. Validates the correlation identifier against the expected value.
+3. Checks `is_stream_terminator()`. A terminator whose identifier is absent or
+   matches the request marks the stream as terminated and returns `None`. One
+   stamped for a different request follows the mismatch path instead.
+4. Validates the correlation identifier of a non-terminator frame against the
+   expected value.
 5. Otherwise yields `Ok(frame)`.
 
 The following diagram shows the decision tree inside
@@ -846,10 +848,12 @@ terminated; if so it returns `None` immediately. Otherwise the underlying
 `Err(disconnected)`; (3) `Ready(Err)` — set terminated, return
 `Err(transport error)`; (4) `Ready(Ok(bytes))` — enter `process_frame`, which
 first attempts deserialization (failure sets terminated and returns
-`Err(decode)`). On success it checks `is_stream_terminator` (true sets
-terminated and returns `None`), then validates the correlation ID (mismatch
-sets terminated and returns `Err(StreamCorrelationMismatch)`). If none of those
-conditions apply it yields `Ok(packet)`.
+`Err(decode)`). On success it checks `is_stream_terminator`. A terminator whose
+identifier is absent or matches the request sets terminated and returns `None`;
+one stamped for another request sets terminated and returns
+`Err(StreamCorrelationMismatch)`. A non-terminator frame is then checked
+against the expected correlation ID, with a mismatch terminating the same way.
+If none of those conditions apply it yields `Ok(packet)`.
 
 ```mermaid
 flowchart TD
@@ -874,8 +878,10 @@ flowchart TD
     J_decodeErr --> J1_error[Return Some Err ClientError_decode]
 
     I_deserialize -- yes --> M_checkTerminator{packet.is_stream_terminator?}
-    M_checkTerminator -- yes --> N_setTerminated[Set terminated = true]
+    M_checkTerminator -- yes --> M2_checkTermCid{terminator cid absent or matching?}
+    M2_checkTermCid -- yes --> N_setTerminated[Set terminated = true]
     N_setTerminated --> O_returnNone[Return None]
+    M2_checkTermCid -- no --> L_cidMismatch
 
     M_checkTerminator -- no --> K_checkCid{received_cid == Some expected_cid?}
     K_checkCid -- no --> L_cidMismatch[Set terminated = true]
@@ -924,10 +930,10 @@ a small ergonomic layer for typed item consumption.
 
 `ResponseStream` surfaces two categories of error:
 
-| Error variant                            | Trigger                            |
-| ---------------------------------------- | ---------------------------------- |
-| `ClientError::Wireframe`                 | Transport or decode failure        |
-| `ClientError::StreamCorrelationMismatch` | Frame carries wrong correlation ID |
+| Error variant                            | Trigger                                  |
+| ---------------------------------------- | ---------------------------------------- |
+| `ClientError::Wireframe`                 | Transport or decode failure              |
+| `ClientError::StreamCorrelationMismatch` | Frame or terminator carries a foreign ID |
 
 Once the end-of-stream terminator has been received (or a fatal error has
 occurred), `ResponseStream` returns `None` on all subsequent polls, following
@@ -939,12 +945,16 @@ unchanged, and it terminates once the wrapped `ResponseStream` terminates.
 Mapper-produced `Ok(None)` values do not affect stream termination; they only
 drop the current control frame from the output item stream.
 
-Terminator detection is performed before correlation validation so that
-end-of-stream frames produced by `stream_end_frame` without a per-request
-correlation stamp are handled cleanly. Correlation validation is performed on
-every non-terminator data frame before it is yielded to the consumer. A
-mismatch terminates the stream immediately, because mixed correlation traffic
-indicates a protocol violation that cannot be recovered.
+Terminator detection is performed before the data-frame correlation check so
+that an end-of-stream frame produced by `stream_end_frame` without a
+correlation stamp is handled cleanly. That exemption covers only an absent
+identifier. A terminator that carries one must match the request, and a
+mismatch terminates the stream with `StreamCorrelationMismatch`; accepting it
+would silently truncate the stream and leave the caller unable to tell
+truncation from normal completion. Correlation validation is performed on every
+non-terminator data frame before it is yielded to the consumer. A mismatch
+terminates the stream immediately, because mixed correlation traffic indicates
+a protocol violation that cannot be recovered.
 
 ### 12.5 Back-pressure
 

@@ -31,11 +31,13 @@ use streaming_assertions::{
     assert_recorded_stream,
     assert_streamed_frames,
     assert_teardown_once,
+    assert_terminator_mismatch,
     assert_unit_route_reply,
 };
 use tokio::sync::mpsc;
 use wireframe::{
     app::{Envelope, Handler, Packet, ResponseHandler, WireframeApp},
+    client::ClientError,
     codec::{FrameCodec, LengthDelimitedFrameCodec},
     hooks::{ConnectionContext, WireframeProtocol},
     response::{FrameStream, Response},
@@ -90,19 +92,28 @@ impl Observations {
 struct TerminatingProtocol {
     /// Shared observations updated by the hooks.
     observations: Arc<Observations>,
+    /// Correlation identifier the terminator carries.
+    terminator_correlation: Option<CorrelationId>,
 }
 
 impl TerminatingProtocol {
     /// Build the protocol around a shared observation log.
     ///
-    /// The terminator is an id-zero frame carrying a fixed correlation value.
-    /// The adapter writes the frame the protocol returns unchanged, so this
-    /// value is what reaches the wire; [`ResponseStream`] recognizes a
-    /// terminator before it validates correlation, so clients do not depend on
-    /// a per-request stamp.
+    /// The adapter writes the frame the protocol returns unchanged, so
+    /// `terminator_correlation` is what reaches the wire. `None` is the
+    /// compatibility case: [`ResponseStream`] accepts an unstamped terminator,
+    /// but one stamped for a different request is a correlation error.
     ///
     /// [`ResponseStream`]: wireframe::client::ResponseStream
-    const fn new(observations: Arc<Observations>) -> Self { Self { observations } }
+    const fn new(
+        observations: Arc<Observations>,
+        terminator_correlation: Option<CorrelationId>,
+    ) -> Self {
+        Self {
+            observations,
+            terminator_correlation,
+        }
+    }
 }
 
 impl WireframeProtocol for TerminatingProtocol {
@@ -116,7 +127,7 @@ impl WireframeProtocol for TerminatingProtocol {
     fn stream_end_frame(&self, _ctx: &mut ConnectionContext) -> Option<Self::Frame> {
         // An unencodable terminator is treated as "no terminator"; the test
         // fixture envelope always encodes.
-        terminator_frame().ok()
+        terminator_frame(self.terminator_correlation).ok()
     }
 }
 
@@ -167,13 +178,17 @@ fn echo_handler() -> Handler<StreamTestEnvelope> {
 /// Build the application shared by the streaming scenarios.
 fn build_app(
     observations: &Arc<Observations>,
+    terminator_correlation: Option<CorrelationId>,
 ) -> wireframe::Result<WireframeApp<BincodeSerializer, (), StreamTestEnvelope>> {
     let teardown_observations = Arc::clone(observations);
     WireframeApp::<BincodeSerializer, (), StreamTestEnvelope>::default()
         .route_response(STREAM_ROUTE, streaming_handler())?
         .route_response(SPAWNED_ROUTE, spawned_handler())?
         .route(UNIT_ROUTE, echo_handler())?
-        .with_protocol(TerminatingProtocol::new(Arc::clone(observations)))
+        .with_protocol(TerminatingProtocol::new(
+            Arc::clone(observations),
+            terminator_correlation,
+        ))
         .on_connection_setup(|| async {})?
         .on_connection_teardown(move |()| {
             let teardown_state = Arc::clone(&teardown_observations);
@@ -184,10 +199,13 @@ fn build_app(
 }
 
 /// Start a paired server that shares `observations` across connections.
-async fn start_pair(observations: &Arc<Observations>) -> TestResult<WireframePair> {
+async fn start_pair(
+    observations: &Arc<Observations>,
+    terminator_correlation: Option<CorrelationId>,
+) -> TestResult<WireframePair> {
     let factory_observations = Arc::clone(observations);
     spawn_wireframe_pair(
-        move || build_app(&factory_observations),
+        move || build_app(&factory_observations, terminator_correlation),
         |builder| builder.max_frame_length(MAX_FRAME_LENGTH),
     )
     .await
@@ -205,6 +223,23 @@ async fn collect_stream(
         frames.push(frame?);
     }
     Ok(frames)
+}
+
+/// Send `request` and collect every data frame, plus the terminating error.
+async fn collect_stream_error(
+    pair: &mut WireframePair,
+    request: StreamTestEnvelope,
+) -> TestResult<(Vec<StreamTestEnvelope>, ClientError)> {
+    let client = pair.client_mut()?;
+    let mut stream = client.call_streaming::<StreamTestEnvelope>(request).await?;
+    let mut frames = Vec::new();
+    loop {
+        match stream.next().await {
+            Some(Ok(frame)) => frames.push(frame),
+            Some(Err(error)) => return Ok((frames, error)),
+            None => return Err(TestError::Msg("stream ended before the mismatch".into())),
+        }
+    }
 }
 
 /// Build a request for `route` carrying `correlation`.
@@ -226,8 +261,12 @@ fn request_for(route: u32, correlation: Option<CorrelationId>) -> StreamTestEnve
 }
 
 /// Serialize the id-zero terminator this protocol emits.
-fn terminator_bytes(correlation: CorrelationId) -> TestResult<Vec<u8>> {
-    StreamTestEnvelope::terminator(correlation)
+fn terminator_bytes(correlation: Option<CorrelationId>) -> TestResult<Vec<u8>> {
+    let terminator = correlation.map_or_else(
+        StreamTestEnvelope::terminator_without_correlation,
+        StreamTestEnvelope::terminator,
+    );
+    terminator
         .serialize_to_bytes()
         .map(|bytes| bytes.to_vec())
         .map_err(|error| TestError::Msg(format!("serialize terminator: {error}")))
@@ -237,8 +276,10 @@ fn terminator_bytes(correlation: CorrelationId) -> TestResult<Vec<u8>> {
 ///
 /// The adapter writes this frame unchanged, so the recorded bytes and the
 /// decoded expectations both derive from this single definition.
-fn terminator_frame() -> Result<Bytes, Box<dyn std::error::Error + Send + Sync>> {
-    let payload = terminator_bytes(CorrelationId::new(0))?;
+fn terminator_frame(
+    correlation: Option<CorrelationId>,
+) -> Result<Bytes, Box<dyn std::error::Error + Send + Sync>> {
+    let payload = terminator_bytes(correlation)?;
     Ok(LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH).wrap_payload(Bytes::from(payload)))
 }
 
@@ -255,7 +296,7 @@ fn decode_recorded(frame: &[u8]) -> TestResult<Envelope> {
 #[serial]
 async fn streaming_route_sends_ordered_correlated_frames() -> TestResult {
     let observations = Arc::new(Observations::default());
-    let mut pair = start_pair(&observations).await?;
+    let mut pair = start_pair(&observations, None).await?;
     let correlation = CorrelationId::new(41);
 
     let frames = collect_stream(&mut pair, request_for(STREAM_ROUTE, Some(correlation))).await?;
@@ -269,7 +310,7 @@ async fn streaming_route_sends_ordered_correlated_frames() -> TestResult {
         .iter()
         .map(|frame| decode_recorded(frame))
         .collect::<TestResult<Vec<Envelope>>>()?;
-    let expected_terminator = decode_recorded(&terminator_bytes(CorrelationId::new(0))?)?;
+    let expected_terminator = decode_recorded(&terminator_bytes(None)?)?;
     assert_recorded_stream(&recorded, 3, &expected_terminator, correlation);
 
     pair.shutdown().await?;
@@ -283,7 +324,7 @@ async fn streaming_route_sends_ordered_correlated_frames() -> TestResult {
 #[serial]
 async fn spawned_producer_route_streams_correlated_frames() -> TestResult {
     let observations = Arc::new(Observations::default());
-    let mut pair = start_pair(&observations).await?;
+    let mut pair = start_pair(&observations, None).await?;
     let correlation = CorrelationId::new(57);
 
     let frames = collect_stream(&mut pair, request_for(SPAWNED_ROUTE, Some(correlation))).await?;
@@ -297,10 +338,31 @@ async fn spawned_producer_route_streams_correlated_frames() -> TestResult {
         .map(|frame| decode_recorded(frame))
         .collect::<TestResult<Vec<Envelope>>>()?;
     // The adapter writes the protocol's terminator unchanged, so the recorded
-    // frame is byte-for-byte the frame `stream_end_frame` built, correlation 0
-    // included.
-    let terminator = decode_recorded(&terminator_bytes(CorrelationId::new(0))?)?;
+    // frame is byte-for-byte the frame `stream_end_frame` built.
+    let terminator = decode_recorded(&terminator_bytes(None)?)?;
     assert_recorded_stream(&recorded, 2, &terminator, correlation);
+
+    pair.shutdown().await?;
+    assert_teardown_once(&observations);
+    Ok(())
+}
+
+/// A terminator stamped for another request fails the stream instead of
+/// completing it.
+#[tokio::test]
+#[serial]
+async fn streamed_route_rejects_a_foreign_terminator() -> TestResult {
+    let observations = Arc::new(Observations::default());
+    let foreign = CorrelationId::new(0);
+    let mut pair = start_pair(&observations, Some(foreign)).await?;
+    let correlation = CorrelationId::new(41);
+
+    let (frames, error) =
+        collect_stream_error(&mut pair, request_for(STREAM_ROUTE, Some(correlation))).await?;
+
+    let expected: [&[u8]; 3] = [&[1], &[2], &[3]];
+    assert_streamed_frames(&frames, &expected, correlation, "streamed");
+    assert_terminator_mismatch(correlation, foreign, &error);
 
     pair.shutdown().await?;
     assert_teardown_once(&observations);
@@ -312,7 +374,7 @@ async fn spawned_producer_route_streams_correlated_frames() -> TestResult {
 #[serial]
 async fn unit_route_sends_exactly_one_reply() -> TestResult {
     let observations = Arc::new(Observations::default());
-    let mut pair = start_pair(&observations).await?;
+    let mut pair = start_pair(&observations, None).await?;
     let correlation = CorrelationId::new(63);
     let request = StreamTestEnvelope {
         id: MessageId::new(UNIT_ROUTE),

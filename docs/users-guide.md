@@ -2638,15 +2638,17 @@ If you have already sent the request with `send_envelope`, `receive_streaming`
 takes its correlation identifier and returns the same kind of stream. The
 stream borrows the client exclusively while it exists. Dropping it releases
 that borrow, but does not drain unread response frames. In particular, a later
-`call_streaming` can encounter the earlier response's unchecked terminator and
+`call_streaming` can encounter the earlier response's ID-less terminator and
 appear to end immediately. Drain the stream through its terminator before
 reusing the client. If you abandon the stream, or it yields an error before the
 terminator, close the client and reconnect before sending another request.
 
 The stream checks the identifier on every data frame, yielding
-`ClientError::StreamCorrelationMismatch` and ending if one differs. The
-terminator is not checked, so any terminator ends the stream cleanly. Transport
-and decode failures arrive as `ClientError::Wireframe`.
+`ClientError::StreamCorrelationMismatch` and ending if one differs. A
+terminator is accepted when it carries no identifier or the request's own. One
+stamped for a different request yields the same error, so a frame meant for
+another request cannot pass for a clean ending. Transport and decode failures
+arrive as `ClientError::Wireframe`.
 
 For protocols that interleave data with notices,
 `StreamingResponseExt::typed_with` maps each frame to
@@ -2980,7 +2982,11 @@ behaviour to rely on:
   channel makes its senders wait.
 - **The terminator is not stamped.** It skips fragmentation and serialization,
   and keeps whatever correlation identifier you gave it. `before_send` still
-  sees it, and may change it.
+  sees it, and may change it. A client rejects a terminator whose identifier
+  differs from the request's, so leave it without an identifier unless you can
+  derive the request's own. `stream_end_frame` receives only a
+  `ConnectionContext`, which carries no correlation, so a prepared server
+  connection needs an ID-less terminator.
 - **A protocol error ends the connection.** If the stream yields one, no
   terminator is sent. `handle_error` receives the error when the raised value
   has the installed protocol's `ProtocolError` type, which may be

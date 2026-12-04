@@ -59,6 +59,17 @@ All notable changes to this project will be documented in this file.
   unchanged; the order in which evicted identifiers are reported is unspecified.
   ([#829](https://github.com/leynos/wireframe/issues/829))
 
+- Reject a stream terminator whose correlation identifier names another
+  request. `ResponseStream` used to accept any terminator, so a frame intended
+  for a different request could end the current stream successfully, and the
+  caller could not tell truncation from normal completion. A terminator with no
+  correlation identifier still ends the stream cleanly; one that carries a
+  different identifier now yields `ClientError::StreamCorrelationMismatch`.
+  Protocols that stamp a fixed identifier must omit it instead: a prepared
+  server connection cannot derive the request's own. See the
+  [migration guide](docs/v0-4-0-migration-guide.md#terminators-must-omit-or-match-the-correlation).
+  ([#833](https://github.com/leynos/wireframe/issues/833))
+
 - **Breaking:** Bound concurrent message assemblies and charge their fixed
   overhead. `MessageAssemblyState` caps in-flight assemblies at 64 by default
   on the server path, configurable with
