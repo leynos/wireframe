@@ -131,15 +131,29 @@ fn preflight_reports_the_shortfall_for_counts_beyond_remaining_bytes() {
 
 #[test]
 fn preflight_rejects_stats_count_beyond_the_decoder_budget() {
-    // One above 16 MiB / size_of::<u32>(), the claim bincode makes before it
-    // reads a vector.
-    let count = 4_194_305_u64;
-    let bytes = concat(&[&encode_u64(0), &encode_u32(2), &encode_u64(count)]);
-    let error = decode_frame(&bytes).expect_err("stats count exceeds the decoder budget");
-    assert!(
-        matches!(error, DecodeError::Other(_)),
-        "expected a budget error, got {error:?}"
-    );
+    // Two counts whose vector claim fits the raw limit only if the 8-byte
+    // header-count prefix, 4-byte variant and 8-byte stats-count prefix are
+    // ignored. bincode includes them, so the preflight must reject both.
+    for count in [4_194_301_u64, 4_194_302] {
+        let bytes = concat(&[&encode_u64(0), &encode_u32(2), &encode_u64(count)]);
+        let error = decode_frame(&bytes).expect_err("stats count exceeds the decoder budget");
+        assert!(
+            matches!(error, DecodeError::Other(_)),
+            "expected a budget error for {count}, got {error:?}"
+        );
+    }
+}
+
+#[test]
+fn raw_decoder_rejects_stats_counts_the_preflight_budget_rejects() {
+    for count in [4_194_301_u64, 4_194_302] {
+        let bytes = concat(&[&encode_u64(0), &encode_u32(2), &encode_u64(count)]);
+        let error = Frame::from_bytes(&bytes).expect_err("bincode must reject the claim");
+        assert!(
+            matches!(error, DecodeError::LimitExceeded),
+            "bincode should report LimitExceeded for {count}, got {error:?}"
+        );
+    }
 }
 
 #[test]

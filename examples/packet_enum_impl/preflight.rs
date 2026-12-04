@@ -4,8 +4,9 @@
 //! before it reads any entry. A small payload can therefore declare a huge
 //! [`HashMap`](std::collections::HashMap) and force allocation and
 //! initialization work far beyond its own size. The preflight walks the same
-//! prefix bincode would read and checks every declared count and string length
-//! against the bytes that actually remain.
+//! prefix bincode would read, checks every declared count and string length
+//! against the bytes that actually remain, and mirrors the decoder's
+//! claimed-byte budget for container reservations.
 
 use bincode::{
     config,
@@ -42,8 +43,11 @@ const ALLOWED_VARIANTS: AllowedEnumVariants = AllowedEnumVariants::Range {
 
 /// Validate the encoded [`Frame`] prefix and return its consumed length.
 ///
-/// The check performs no allocation. Trailing bytes after a complete frame are
-/// accepted, matching bincode's prefix-decoding behaviour.
+/// The check performs no allocation. It mirrors bincode's claimed-byte
+/// accounting for length prefixes, strings and container reservations, so an
+/// accepted prefix is also within the bounded decoder's budget. Trailing bytes
+/// after a complete frame are accepted, matching bincode's prefix-decoding
+/// behaviour.
 ///
 /// # Errors
 ///
@@ -78,6 +82,9 @@ pub(crate) fn preflight_frame(bytes: &[u8]) -> Result<usize, DecodeError> {
 fn validate_headers(reader: &mut Reader<'_>) -> Result<(), DecodeError> {
     let declared_headers = reader.read_u64()?;
     let header_count = validate_header_count(reader, declared_headers)?;
+    // bincode also claims `count * size_of::<(String, String)>()` for the map
+    // before unclaiming each entry. `MAX_HEADERS` keeps that transient claim
+    // well under the fixed budget, so tracking the per-entry claims is enough.
     for _ in 0..header_count {
         reader.read_string()?;
         reader.read_string()?;
@@ -111,7 +118,7 @@ fn validate_stats(reader: &mut Reader<'_>) -> Result<(), DecodeError> {
     let declared_count = reader.read_u64()?;
     let count = validate_element_count(reader, declared_count)?;
     for _ in 0..count {
-        reader.read_u32()?;
+        reader.read_element()?;
     }
     Ok(())
 }
@@ -193,18 +200,18 @@ fn validate_header_count(reader: &Reader<'_>, declared: u64) -> Result<usize, De
 
 /// Reject a `Stats` element count the decoder budget or bytes cannot satisfy.
 ///
-/// bincode claims `count * size_of::<u32>()` bytes from the remaining decoder
-/// budget before it reads the vector. The preflight mirrors that claim, using
-/// the bytes already consumed, so it remains a true superset of the full
+/// bincode claims `count * size_of::<u32>()` bytes from its running total
+/// before it reads the vector. The preflight mirrors that claim: the total
+/// includes eight bytes per length prefix, four bytes for the variant, and the
+/// string bytes already walked, so it remains a true superset of the full
 /// decoder even when a caller raises the codec limit.
 fn validate_element_count(reader: &Reader<'_>, declared: u64) -> Result<usize, DecodeError> {
     let count = usize::try_from(declared)
         .map_err(|_| DecodeError::Other("element count does not fit in usize"))?;
-    let remaining_budget = wireframe::codec::MAX_FRAME_LENGTH.saturating_sub(reader.offset());
-    let max_elements = remaining_budget
-        .checked_div(std::mem::size_of::<u32>())
-        .unwrap_or_default();
-    if count > max_elements {
+    let total_claim = count
+        .checked_mul(std::mem::size_of::<u32>())
+        .and_then(|claim| reader.claimed().checked_add(claim));
+    if total_claim.is_none_or(|total| total > wireframe::codec::MAX_FRAME_LENGTH) {
         return Err(DecodeError::Other("stats count exceeds the decoder budget"));
     }
     let available = reader.remaining().len();
@@ -222,28 +229,58 @@ struct Reader<'a> {
     bytes: &'a [u8],
     /// Offset of the next unread byte.
     offset: usize,
+    /// Running total of bytes the bounded decoder would claim.
+    claimed: usize,
 }
 
 impl<'a> Reader<'a> {
     /// Start reading at the beginning of `bytes`.
-    const fn new(bytes: &'a [u8]) -> Self { Self { bytes, offset: 0 } }
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            offset: 0,
+            claimed: 0,
+        }
+    }
 
     /// Number of bytes consumed so far.
     const fn offset(&self) -> usize { self.offset }
+
+    /// Bytes the bounded decoder would have claimed so far.
+    const fn claimed(&self) -> usize { self.claimed }
 
     /// Bytes that have not been consumed yet.
     fn remaining(&self) -> &'a [u8] { self.bytes.get(self.offset..).unwrap_or_default() }
 
     /// Decode one varint `u64` and advance past it.
+    ///
+    /// bincode claims a fixed eight bytes for a `u64`, regardless of the varint
+    /// width on the wire.
     fn read_u64(&mut self) -> Result<u64, DecodeError> {
         let (value, consumed) =
             bincode::decode_from_slice::<u64, _>(self.remaining(), config::standard())?;
         self.advance(consumed)?;
+        self.claim(std::mem::size_of::<u64>())?;
         Ok(value)
     }
 
     /// Decode one varint `u32` and advance past it.
+    ///
+    /// bincode claims a fixed four bytes for a `u32`, regardless of the varint
+    /// width on the wire.
     fn read_u32(&mut self) -> Result<u32, DecodeError> {
+        let (value, consumed) =
+            bincode::decode_from_slice::<u32, _>(self.remaining(), config::standard())?;
+        self.advance(consumed)?;
+        self.claim(std::mem::size_of::<u32>())?;
+        Ok(value)
+    }
+
+    /// Decode one `Stats` element.
+    ///
+    /// The vector loop unclaims each element's in-memory size before decoding
+    /// it, so an element's own claim nets to zero.
+    fn read_element(&mut self) -> Result<u32, DecodeError> {
         let (value, consumed) =
             bincode::decode_from_slice::<u32, _>(self.remaining(), config::standard())?;
         self.advance(consumed)?;
@@ -271,7 +308,20 @@ impl<'a> Reader<'a> {
                 additional: length.saturating_sub(self.remaining().len()),
             })?;
         std::str::from_utf8(value).map_err(|inner| DecodeError::Utf8 { inner })?;
+        self.claim(length)?;
         self.offset = end;
+        Ok(())
+    }
+
+    /// Add `bytes` to the decoder claim total, enforcing the fixed budget.
+    fn claim(&mut self, bytes: usize) -> Result<(), DecodeError> {
+        self.claimed = self
+            .claimed
+            .checked_add(bytes)
+            .ok_or(DecodeError::Other("decoder claim overflow"))?;
+        if self.claimed > wireframe::codec::MAX_FRAME_LENGTH {
+            return Err(DecodeError::Other("decoder claim exceeds the budget"));
+        }
         Ok(())
     }
 
