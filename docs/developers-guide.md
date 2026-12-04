@@ -3770,10 +3770,11 @@ preparation. The third and fourth pass, because the response-handler and
 fallback higher-ranked lifetimes let a handler read request data after an
 asynchronous step instead of copying it up front. The last three fixtures
 prepare successfully and then call `route`, `route_response`, or `fallback` on
-the result, which fails to type check because `PreparedApp` deliberately has no
-route-registration surface and no fallback slot. Preparation fixes the route
-table and the fallback, so a call that changes either belongs on `WireframeApp`
-before `prepare()` rather than on the prepared application.
+the result, which fails to type check because `PreparedApp` deliberately
+exposes no route-registration surface and no method to install or replace a
+fallback after preparation. Preparation fixes the route table and the fallback,
+so a call that changes either belongs on `WireframeApp` before `prepare()`
+rather than on the prepared application.
 
 ### Feature files and step definitions
 
