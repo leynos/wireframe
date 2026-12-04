@@ -47,6 +47,7 @@ use self::{
         assert_seen,
         assert_silent,
         assert_unknown_warning,
+        bounded,
         close_client,
         connect,
         finish_server,
@@ -292,7 +293,7 @@ async fn deprecated_entrypoint_answers_unknown_identifiers_over_a_socket() -> Te
     send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
     let control = read_envelope(&mut client).await?;
     close_client(&mut client).await?;
-    let outcome = server.await?;
+    let outcome = bounded("the server task finishing", server).await??;
     outcome?;
 
     assert_silent(has_reply, "an empty fallback reply must write nothing");
