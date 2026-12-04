@@ -158,6 +158,8 @@ a handler future is still live, so it cannot also be lent to the handler.
 - `ServiceRequest` gains a lifetime and a `connection()` accessor, so routed
   middleware reads the view from the request it is already given. The `Service`
   trait keeps one request argument.
+- `Next` gains `with_connection` and `connection`, which is how a `from_fn`
+  callback reaches the view.
 
 Each alias ties the returned future's lifetime to its arguments, so a handler
 may hold the view, and the state it lends, across an `await`. `Handler<E>`
@@ -233,9 +235,20 @@ example of each step.
 - A push-queue template that cannot be built now fails the connection before
   setup runs, so setup and teardown are both skipped. Previously setup had
   already run and teardown followed.
-- `middleware::from_fn` cannot express a future that borrows the request's
-  connection, for the same reason it cannot already express one that borrows
-  `Next`. Routed middleware is written as a `Transform`.
+- A `middleware::from_fn` callback names one future type for every call, so
+  that future cannot borrow a request whose lifetime varies. The adapter
+  therefore hands the callback a request detached from its connection, and the
+  continuation carries the view: `Next::connection` reads it, and `Next::call`
+  re-attaches it to the forwarded request. A callback whose future owns its
+  request keeps compiling. Routed middleware is written as a `Transform` and
+  reads the view from the request directly.
+- Setup can now reach its own push handle before anything drains the
+  connection's queues. A frame queued from setup is delivered once the
+  connection starts, but an awaited push on a full queue cannot complete, and
+  setup has no deadline. Setup queues with `try_push`, within the configured
+  capacity. Draining during setup would need framing state that
+  [ADR 012](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
+  deliberately builds after setup.
 - The compatibility entry points on an unprepared `WireframeApp` follow the
   same contract, because they share the connection path.
 
@@ -245,6 +258,9 @@ example of each step.
   `WireframeServer` and asserts that one handler observes different state,
   identifiers, and peer addresses on each, across `route`, `route_response`,
   `streaming_route`, and `wrap`, and that teardown receives each value once.
+- `tests/middleware_connection.rs` covers the `from_fn` contract: a callback
+  future that owns its request, the view read from `Next`, and the view
+  restored on the forwarded request.
 - Unit tests in `src/app/connection_view_tests.rs` and
   `src/app/connection_runtime` cover the view's accessors, publication before
   setup, and teardown after a handler panic.
