@@ -203,34 +203,55 @@ fn streamed_handler() -> ResponseHandler<Envelope> {
     })
 }
 
-/// Require streamed data, the terminator, and the follow-ups in that order.
-fn assert_streamed_order(wire: &[Bytes]) -> TestResult {
+/// The five frames of one streamed follow-up exchange, in wire order.
+struct StreamedFrames<'a> {
+    /// First streamed data frame.
+    first: &'a Bytes,
+    /// Second streamed data frame.
+    second: &'a Bytes,
+    /// Protocol terminator.
+    terminator: &'a Bytes,
+    /// First follow-up.
+    first_follow_up: &'a Bytes,
+    /// Second follow-up.
+    second_follow_up: &'a Bytes,
+}
+
+/// Split `wire` into the five frames the streamed scenario expects.
+fn streamed_frames(wire: &[Bytes]) -> Result<StreamedFrames<'_>, TestError> {
     if wire.len() != 5 {
         return Err(TestError::Msg(format!(
             "expected five frames, got {}",
             wire.len()
         )));
     }
-    let first_frame = wire
-        .first()
-        .ok_or_else(|| TestError::Msg("the first streamed frame is missing".into()))?;
-    let second_frame = wire
-        .get(1)
-        .ok_or_else(|| TestError::Msg("the second streamed frame is missing".into()))?;
-    let terminator = wire
-        .get(2)
-        .ok_or_else(|| TestError::Msg("the stream terminator is missing".into()))?;
-    let first_follow_up_frame = wire
-        .get(3)
-        .ok_or_else(|| TestError::Msg("the first follow-up is missing".into()))?;
-    let second_follow_up_frame = wire
-        .get(4)
-        .ok_or_else(|| TestError::Msg("the second follow-up is missing".into()))?;
-    let first = decode_envelope(first_frame)?;
-    let second = decode_envelope(second_frame)?;
-    let terminator_body = marked_body(terminator)?;
-    let first_follow_up = decode_envelope(first_follow_up_frame)?;
-    let second_follow_up = decode_envelope(second_follow_up_frame)?;
+    Ok(StreamedFrames {
+        first: wire
+            .first()
+            .ok_or_else(|| TestError::Msg("the first streamed frame is missing".into()))?,
+        second: wire
+            .get(1)
+            .ok_or_else(|| TestError::Msg("the second streamed frame is missing".into()))?,
+        terminator: wire
+            .get(2)
+            .ok_or_else(|| TestError::Msg("the stream terminator is missing".into()))?,
+        first_follow_up: wire
+            .get(3)
+            .ok_or_else(|| TestError::Msg("the first follow-up is missing".into()))?,
+        second_follow_up: wire
+            .get(4)
+            .ok_or_else(|| TestError::Msg("the second follow-up is missing".into()))?,
+    })
+}
+
+/// Require streamed data, the terminator, and the follow-ups in that order.
+fn assert_streamed_order(wire: &[Bytes]) -> TestResult {
+    let frames = streamed_frames(wire)?;
+    let first = decode_envelope(frames.first)?;
+    let second = decode_envelope(frames.second)?;
+    let terminator_body = marked_body(frames.terminator)?;
+    let first_follow_up = decode_envelope(frames.first_follow_up)?;
+    let second_follow_up = decode_envelope(frames.second_follow_up)?;
     let checks = [
         (
             "every streamed frame must inherit the request correlation",
@@ -239,6 +260,14 @@ fn assert_streamed_order(wire: &[Bytes]) -> TestResult {
         (
             "every streamed frame must inherit the request correlation",
             second.correlation_id() == Some(REQUEST_CORRELATION),
+        ),
+        (
+            "the first streamed frame must keep its payload",
+            first.payload_bytes() == [1],
+        ),
+        (
+            "the second streamed frame must keep its payload",
+            second.payload_bytes() == [2],
         ),
         (
             "the stream terminator must follow the data frames",

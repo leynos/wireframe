@@ -54,11 +54,13 @@ where
     /// `Empty` complete immediately, while `Stream` and `MultiPacket` are
     /// driven by the connection actor.
     ///
-    /// Every reply frame is stamped with the request's correlation id and
-    /// passes through fragmentation, outbound metrics, serialization, codec
-    /// wrapping, and the protocol `before_send` hook. A streamed response is
-    /// driven to completion before the next inbound frame on the connection is
-    /// read. A handler that needs frames written after its reply, carrying
+    /// Every reply frame is stamped with the request's correlation id when the
+    /// request supplied one; otherwise it keeps the identifier its producer
+    /// supplied. It then passes through fragmentation, outbound metrics,
+    /// serialization, codec wrapping, and the protocol `before_send` hook. A
+    /// streamed response is driven to completion before the next inbound frame
+    /// on the connection is read. A handler that needs frames written after its
+    /// reply, carrying
     /// their own correlation identifiers, composes them with
     /// [`Response::with_follow_ups`](crate::response::Response::with_follow_ups);
     /// those follow-ups are written after the reply and its terminator and are
