@@ -40,9 +40,9 @@ fn unexpired_push_inspects_at_most_one_deadline(#[case] live_partials: usize) {
     push_ok(&mut reassembler, first(message_id), &[], base);
     let checks = reassembler.expiry_sweep_checks() - before;
 
-    assert!(
-        checks <= 1,
-        "an unexpired push must inspect at most one deadline, inspected {checks}",
+    assert_eq!(
+        checks, 1,
+        "an unexpired push must inspect exactly one deadline with {live_partials} live partials",
     );
     assert_eq!(
         reassembler.buffered_len(),
