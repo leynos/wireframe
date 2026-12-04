@@ -46,6 +46,13 @@ impl InactivityTimer {
         Some(self.handle.period().saturating_add(overdue))
     }
 
+    /// Return whether the deadline had already passed at `instant`.
+    ///
+    /// A disarmed deadline has never passed.
+    pub(crate) fn passed_by(&self, instant: Instant) -> bool {
+        self.deadline.borrow().is_some_and(|due| due <= instant)
+    }
+
     /// Wait until the deadline passes.
     ///
     /// A re-arm that lands during the wait moves the deadline rather than

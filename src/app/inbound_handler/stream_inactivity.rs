@@ -28,7 +28,7 @@ use crate::{
     codec::FrameCodec,
     connection::PendingPushes,
     frame::FrameMetadata,
-    inactivity::{InactivityDecision, InactivityExpiry, InactivityHandle},
+    inactivity::{InactivityDecision, InactivityExpiry, InactivityHandle, InactivityTimer},
     message::{DecodeWith, EncodeWith},
     request::QueuedBytes,
     serializer::Serializer,
@@ -79,15 +79,20 @@ where
         queued: QueuedBytes,
         now: Instant,
     ) -> io::Result<bool> {
-        // A frame read while a write was pending arrived before this check.
-        // It is dispatched first, so activity the peer produced before the
-        // deadline is counted before the deadline is judged.
-        if self.inbound.pending.is_some() {
-            return Ok(false);
-        }
         let Some(timer) = self.inactivity.as_ref() else {
             return Ok(false);
         };
+        // A frame read while the loop was busy is dispatched before the
+        // deadline is judged, provided the peer sent it before the deadline
+        // passed: activity must be counted first. A frame that arrived after
+        // the deadline cannot rescue it.
+        if buffered_before(
+            self.inbound.pending.is_some(),
+            self.inbound.pending_since,
+            timer,
+        ) {
+            return Ok(false);
+        }
         let Some(idle_for) = timer.expired_for(now) else {
             return Ok(false);
         };
@@ -127,6 +132,14 @@ where
             Step::Failed(error) => Err(error),
         }
     }
+}
+
+/// Return whether a buffered frame arrived before the deadline passed.
+///
+/// A buffered frame with no recorded arrival is given the benefit of the
+/// doubt, so an unknown never discards activity.
+fn buffered_before(is_buffered: bool, read_at: Option<Instant>, timer: &InactivityTimer) -> bool {
+    is_buffered && read_at.is_none_or(|instant| !timer.passed_by(instant))
 }
 
 /// Move the deadline to where the protocol's decision leaves it.

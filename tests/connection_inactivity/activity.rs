@@ -193,10 +193,31 @@ async fn a_connection_without_a_deadline_is_never_closed_for_inactivity() -> Tes
     Ok(())
 }
 
+/// When the peer sends its frame, relative to the deadline a blocked write
+/// carries the connection past.
+#[derive(Clone, Copy, Debug)]
+enum Arrival {
+    /// The frame is sent before the deadline passes.
+    BeforeDeadline,
+    /// The frame is sent after the deadline has passed.
+    AfterDeadline,
+}
+
+/// A frame read during a blocked write is judged by when it arrived.
+///
+/// The stream holds one byte, so a push blocks until the peer reads, and the
+/// connection reads the peer's frame while that write is pending. The frame is
+/// dispatched only once the write completes, after the deadline. Sent before
+/// the deadline it is activity, and the connection gets a full period from its
+/// dispatch; sent after, it cannot rescue a deadline that had already passed.
+#[rstest]
+#[case::sent_before_the_deadline_it_counts(Arrival::BeforeDeadline, PERIOD)]
+#[case::sent_after_the_deadline_it_does_not(Arrival::AfterDeadline, Duration::ZERO)]
 #[tokio::test(start_paused = true)]
-async fn a_frame_read_during_a_blocked_write_counts_before_the_deadline_is_judged() -> TestResult {
-    // The stream holds one byte, so a push blocks until the peer reads, and
-    // the connection reads the peer's frame while that write is pending.
+async fn a_frame_read_during_a_blocked_write_is_judged_by_its_arrival(
+    #[case] arrival: Arrival,
+    #[case] open_for: Duration,
+) -> TestResult {
     let pushes = Captured::<PushHandle<Bytes>>::default();
     let captured = pushes.clone();
     let protocol = ScriptedProtocol::new(&[InactivityDecision::Close], None)
@@ -212,17 +233,20 @@ async fn a_frame_read_during_a_blocked_write_counts_before_the_deadline_is_judge
         .get()?
         .push_high_priority(Bytes::from_static(b"push"))
         .await?;
-    connection.client.write_all(&MALFORMED_FRAME).await?;
-    // The deadline passes with the write still blocked and the frame buffered.
-    // The stall stays inside the grace a blocked push write is allowed, so it
-    // is the deadline, not an abandoned write, that this test observes.
+    if matches!(arrival, Arrival::BeforeDeadline) {
+        connection.client.write_all(&MALFORMED_FRAME).await?;
+    }
+    // The deadline passes with the write still blocked. The stall stays inside
+    // the grace a blocked push write is allowed, so it is the deadline, not an
+    // abandoned write, that this test observes.
     sleep(STALLED_FOR).await;
+    if matches!(arrival, Arrival::AfterDeadline) {
+        connection.client.write_all(&MALFORMED_FRAME).await?;
+    }
     let resumed_at = connection.elapsed();
     let (_received, closed_at) = connection.read_until_closed().await?;
 
-    // The buffered frame is dispatched once the write completes, and only then
-    // is the deadline judged, so the connection gets a full period from there.
-    check_equal(&closed_at, &(resumed_at + PERIOD), "closed at")?;
+    check_equal(&closed_at, &(resumed_at + open_for), "closed at")?;
     check_equal(&connection.finish().await?, &1, "teardown count")?;
     Ok(())
 }
