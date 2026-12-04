@@ -78,4 +78,5 @@ pub(super) fn parse_line(
 }
 
 #[cfg(test)]
+#[path = "line_tests.rs"]
 mod tests;

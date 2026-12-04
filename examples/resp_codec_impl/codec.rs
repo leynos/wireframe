@@ -100,4 +100,5 @@ impl FrameCodec for RespFrameCodec {
 }
 
 #[cfg(test)]
+#[path = "codec_tests.rs"]
 mod tests;
