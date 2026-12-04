@@ -2,6 +2,7 @@
 
 use std::io;
 
+use super::{ClientHookError, FrameOrigin};
 use crate::WireframeError;
 
 /// Protocol-level failures surfaced by client request/response operations.
@@ -88,6 +89,20 @@ pub enum ClientError {
     /// pool is not restarted; callers should discard it and reconnect.
     #[error("client pool scheduler failed")]
     SchedulerFailed,
+    /// A client request hook rejected a frame.
+    ///
+    /// The origin names which hook chain rejected the frame. A rejected
+    /// request before framing leaves the connection reusable; a rejected
+    /// stream chunk after the first frame, or any rejected inbound frame,
+    /// marks the connection for recycling.
+    #[error("client hook rejected {origin}")]
+    HookRejected {
+        /// The kind of frame the hook rejected.
+        origin: FrameOrigin,
+        /// The hook's own failure.
+        #[source]
+        source: ClientHookError,
+    },
 }
 
 impl ClientError {
@@ -124,6 +139,17 @@ impl ClientError {
     /// Pool lifecycle errors describe the pool, not the connection: a lease
     /// refused because the pool closed says nothing about any socket's
     /// protocol state, so none of them require recycling.
+    ///
+    /// A hook rejection is classified by frame origin:
+    ///
+    /// - A rejected [`FrameOrigin::Request`] never reached the transport, so the socket is
+    ///   unchanged and remains reusable.
+    /// - A rejected [`FrameOrigin::StreamChunk`] with index zero has not written any part of the
+    ///   streamed body. Any later chunk follows frames that are already on the wire, so the body is
+    ///   incomplete and the connection must be recycled.
+    /// - [`FrameOrigin::Response`] and [`FrameOrigin::StreamResponse`] have consumed an inbound
+    ///   frame. The bytes are gone whether the hook accepted or rejected them, so the connection is
+    ///   recycled rather than risking a desynchronized stream.
     #[must_use]
     pub const fn should_recycle_connection(&self) -> bool {
         match self {
@@ -133,6 +159,10 @@ impl ClientError {
             | Self::PreambleTimeout
             | Self::CorrelationMismatch { .. }
             | Self::StreamCorrelationMismatch { .. } => true,
+            Self::HookRejected { origin, .. } => !matches!(
+                origin,
+                FrameOrigin::Request | FrameOrigin::StreamChunk { index: 0 }
+            ),
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
@@ -255,6 +285,49 @@ mod tests {
         assert!(
             !error.should_recycle_connection(),
             "a pool lifecycle error must not discard a healthy socket"
+        );
+    }
+
+    #[rstest]
+    #[case::request(FrameOrigin::Request, false)]
+    #[case::stream_chunk_zero(FrameOrigin::StreamChunk { index: 0 }, false)]
+    #[case::stream_chunk_later(FrameOrigin::StreamChunk { index: 1 }, true)]
+    #[case::response(FrameOrigin::Response, true)]
+    #[case::stream_response(FrameOrigin::StreamResponse, true)]
+    fn hook_rejection_recycling_follows_frame_origin(
+        #[case] origin: FrameOrigin,
+        #[case] should_recycle: bool,
+    ) {
+        let error = ClientError::HookRejected {
+            origin,
+            source: ClientHookError::new("rejected"),
+        };
+
+        assert_eq!(
+            error.should_recycle_connection(),
+            should_recycle,
+            "recycling must follow the rejected frame origin: {origin}"
+        );
+    }
+
+    #[test]
+    fn hook_rejection_display_names_direction_and_origin() {
+        let error = ClientError::HookRejected {
+            origin: FrameOrigin::StreamChunk { index: 4 },
+            source: ClientHookError::new("checksum mismatch"),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "client hook rejected outbound stream chunk 4 frame",
+            "the display message must name the direction and origin"
+        );
+        assert_eq!(
+            std::error::Error::source(&error)
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("checksum mismatch"),
+            "the hook's own error must be the source"
         );
     }
 }

@@ -11,6 +11,7 @@ use super::{
     ClientError,
     ResponseStream,
     runtime::ClientStream,
+    send_pipeline::SendContext,
     tracing_helpers::streaming_span,
     tracing_timing::ClientOperation,
 };
@@ -93,11 +94,15 @@ where
             .timing_enabled(ClientOperation::Streaming)
             .then(Instant::now);
 
-        self.serialize_and_send(&request, timing_start, |config, frame_bytes| {
-            let span = streaming_span(config, correlation_id);
-            span.record("frame.bytes", frame_bytes);
-            span
-        })
+        self.serialize_and_send(
+            &request,
+            SendContext::new(Some(correlation_id), timing_start),
+            |config, frame_bytes| {
+                let span = streaming_span(config, correlation_id);
+                span.record("frame.bytes", frame_bytes);
+                span
+            },
+        )
         .await?;
 
         Ok(ResponseStream::new(self, correlation_id))

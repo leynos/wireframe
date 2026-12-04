@@ -41,7 +41,7 @@ pub(crate) struct ClientBuildParts<S, P, C> {
     /// Connection setup and teardown callbacks with their state type.
     pub(crate) lifecycle_hooks: LifecycleHooks<C>,
     /// Request-level callbacks copied into the resulting client.
-    pub(crate) request_hooks: RequestHooks,
+    pub(crate) request_hooks: RequestHooks<C>,
     /// Span and timing configuration copied into the resulting client.
     pub(crate) tracing_config: TracingConfig,
 }
