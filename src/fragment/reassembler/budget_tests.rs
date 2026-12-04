@@ -88,7 +88,7 @@ proptest! {
     }
 
     /// A starting total admitted through the budget's own accounting agrees
-    /// with the shared oracle on the next addition.
+    /// with the shared oracle on the next addition, with and without a cap.
     #[test]
     fn add_bytes_agrees_after_admitting_the_starting_total(
         current in 0usize..=64,
@@ -97,13 +97,19 @@ proptest! {
             (0usize..=3).prop_map(|offset| usize::MAX - offset),
         ],
         headroom in 1usize..=64,
+        capped in any::<bool>(),
     ) {
-        let limit = non_zero(current + headroom);
-        let mut budget = budget_with_limit(limit);
+        let limit = if capped {
+            non_zero(current + headroom)
+        } else {
+            NonZeroUsize::MAX
+        };
+        let max_buffered_bytes = if capped { Some(limit) } else { None };
+        let mut budget = ReassemblyBudget::new(non_zero(usize::MAX), None, max_buffered_bytes);
         prop_assert_eq!(
             budget.add_bytes(current),
             Ok(()),
-            "the constructed starting total is within the cap"
+            "the constructed starting total is admissible"
         );
         let outcome = budget.add_bytes(additional);
         match expected_admission(current, additional, limit) {
