@@ -21,5 +21,7 @@ mod server_harness;
 mod activity;
 #[path = "connection_inactivity/decisions.rs"]
 mod decisions;
+#[path = "connection_inactivity/streaming.rs"]
+mod streaming;
 #[path = "connection_inactivity/tcp.rs"]
 mod tcp;

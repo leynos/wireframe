@@ -14,7 +14,13 @@ use tokio::time::{Instant, advance};
 use crate::{
     app::codec_driver::FramePipeline,
     hooks::ConnectionContext,
-    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle, InactivityTimer},
+    inactivity::{
+        ActivityEvent,
+        InactivityConfig,
+        InactivityHandle,
+        InactivityTimer,
+        ReplySubject,
+    },
 };
 
 /// Period the deadline is configured with.
@@ -32,29 +38,40 @@ fn pipeline_with_deadline() -> (FramePipeline<Bytes>, InactivityTimer) {
     (pipeline, timer)
 }
 
-/// `completed` is offered before the reply ends at [`REPLIED_AT`]; the
-/// deadline must then expire `remaining` later.
+/// A reply ends at [`REPLIED_AT`]; the deadline must expire `remaining` later.
+///
+/// `completed_first` records a completed message when the connection starts,
+/// which is the case that matters most: a message that completed earlier must
+/// not lend its completion to a reply that answers an unfinished request.
 #[rstest]
-#[case::an_early_reply_leaves_the_deadline_alone(None, Duration::from_secs(15))]
-#[case::a_decoded_frame_does_not_earn_the_reply(
-    Some(ActivityEvent::FrameDecoded),
-    Duration::from_secs(15)
-)]
-#[case::the_reply_to_a_completed_message_restarts_the_period(
-    Some(ActivityEvent::MessageCompleted),
+#[case::a_reply_to_a_completed_message_restarts_the_period(
+    ReplySubject::CompletedMessage,
+    false,
     PERIOD
 )]
+#[case::an_early_reply_leaves_the_deadline_alone(
+    ReplySubject::UnfinishedMessage,
+    false,
+    Duration::from_secs(15)
+)]
+#[case::an_early_reply_cannot_borrow_an_earlier_completion(
+    ReplySubject::UnfinishedMessage,
+    true,
+    Duration::from_secs(15)
+)]
 #[tokio::test(start_paused = true)]
-async fn a_reply_restarts_the_period_only_for_a_completed_message(
-    #[case] before_reply: Option<ActivityEvent>,
+async fn a_reply_restarts_the_period_only_when_it_answers_a_completed_message(
+    #[case] subject: ReplySubject,
+    #[case] completed_first: bool,
     #[case] remaining: Duration,
 ) {
     let (mut pipeline, mut timer) = pipeline_with_deadline();
-    if let Some(event) = before_reply {
-        pipeline.record_activity(event);
+    if completed_first {
+        pipeline.record_activity(ActivityEvent::MessageCompleted);
     }
 
     advance(REPLIED_AT).await;
+    pipeline.set_reply_subject(subject);
     pipeline.on_command_end();
     let replied = Instant::now();
     timer.expired().await;
