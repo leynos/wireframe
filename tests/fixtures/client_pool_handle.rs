@@ -1,10 +1,13 @@
 //! `ClientPoolHandleWorld` fixture for `PoolHandle` behavioural scenarios.
 
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    task::Poll,
     time::Duration,
 };
 
@@ -191,12 +194,20 @@ impl ClientPoolHandleWorld {
         wait_for_more_capacity_waits(pool, waits_before).await?;
 
         drop(held);
-        let newcomer = tokio::spawn(acquire_and_record(
+        // Poll the newcomer once while the waiter's pending guard is still
+        // alive, so the scenario provably attempts admission before the actor
+        // can serve the waiter. A spawn alone would leave that to scheduling.
+        let mut newcomer = std::pin::pin!(acquire_and_record(
             pool.handle(),
             "newcomer",
             1,
             Arc::clone(&grants),
         ));
+        if poll_once(newcomer.as_mut()).await.is_ready() {
+            return Err(
+                "the newcomer granted immediately instead of queueing behind the waiter".into(),
+            );
+        }
         waiter.await??;
         newcomer.await??;
         self.record_grants(grants).await
@@ -280,6 +291,15 @@ async fn wait_for_more_capacity_waits(pool: &TestClientPool, waits_before: u64) 
     .await
     .map_err(|_| "the waiter never reached the capacity queue")?;
     Ok(())
+}
+
+/// Poll a future once, returning its first result without yielding.
+///
+/// Spawning a task does not poll it synchronously, so a scenario that needs a
+/// new acquisition to have attempted admission before another task can be
+/// served polls it here instead of relying on scheduler order.
+async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
+    std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
 }
 
 async fn spawn_fifo_waiters(

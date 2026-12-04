@@ -57,7 +57,9 @@ pub(crate) fn observe_push_waits(runtime: &Runtime) {
 /// workload publishes the evidence the label alone cannot: an actor-only row
 /// reports zero immediate grants, and a fast-path row reports one per
 /// acquisition, with the spawn and wait counters still discriminating in both
-/// directions.
+/// directions. The workloads are visited in the same order the Criterion group
+/// registered them, so the event sequence records the executed order beside the
+/// raw timings.
 pub(crate) fn observe_pool_acquisition(runtime: &Runtime) {
     for workload in uncontended_pool_workloads() {
         let measurement = expect_bench(

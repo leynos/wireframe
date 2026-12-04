@@ -1,10 +1,13 @@
 //! Unit tests for the `PoolHandle` fairness API.
 
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    task::Poll,
     time::Duration,
 };
 
@@ -38,6 +41,15 @@ async fn wait_for_capacity_waits(observer: &PoolTaskChurnObserver, target: u64) 
     })
     .await
     .expect("the acquisition should enter the capacity wait before the deadline");
+}
+
+/// Poll a future once, returning its first result without yielding.
+///
+/// Spawning a task does not poll it synchronously, so a test that needs a new
+/// acquisition to have attempted admission before another task can be served
+/// polls it here instead of relying on scheduler order.
+async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
+    std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
 }
 
 #[rustfmt::skip]
@@ -266,14 +278,21 @@ async fn queued_waiter_is_served_before_an_immediate_caller(
     wait_for_capacity_waits(&observer, waits_before + 1).await;
 
     drop(held);
-    // Deliberately no yield here: the newcomer's first poll races the actor,
-    // which is exactly the window the post-probe re-check exists for.
-    let newcomer = tokio::spawn(acquire_and_record(
+    // Poll the newcomer's acquisition once while the queued waiter's pending
+    // guard is still alive. Spawning alone would not guarantee that: the actor
+    // could serve the waiter before the new task is first polled, leaving the
+    // race this test exists to describe unexercised.
+    let mut newcomer = std::pin::pin!(acquire_and_record(
         pool.handle(),
         "newcomer",
         1,
         Arc::clone(&grants),
     ));
+    let first_poll = poll_once(newcomer.as_mut()).await;
+    assert!(
+        first_poll.is_pending(),
+        "the newcomer must enqueue behind the pending waiter instead of granting immediately"
+    );
 
     waiter.await??;
     newcomer.await??;

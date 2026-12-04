@@ -1648,9 +1648,12 @@ work, so the figures are compared only within this capture.
 
 Limitations:
 
-- The two arms ran sequentially in one process, so a host-load trend between
-  them could bias the comparison; the actor arm ran first. The measured load
-  average is stated above.
+- This capture was taken while the generators registered both routes as
+  contiguous blocks, actor-only first, so a host-load trend between them could
+  bias the comparison. The measured load average is stated above. The
+  generators now interleave the routes within each pool size (actor-only then
+  fast path), and the observation events are emitted in that registration
+  order, so a future capture distributes any such drift across both arms.
 - `PoolHarness::measure` includes `settled_alive_tasks` (four consecutive
   settled yields) inside the timed bracket, equally for both arms. That cost is
   harness overhead, not acquisition work, and the isolated re-run repeats it.

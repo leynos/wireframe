@@ -13,8 +13,10 @@ pub const POOL_SIZES: [usize; 3] = [1, 4, 16];
 
 /// Acquisition routes the baseline compares in one binary.
 ///
-/// The actor-only route is the pre-#945 behaviour and runs first, so a
-/// Criterion report reads as the before arm followed by the candidate.
+/// The actor-only route is the pre-#945 behaviour and is listed first, so the
+/// pair for each pool size reads as the before arm followed by the candidate.
+/// The workload builders make the pool size the outer loop, so the routes
+/// alternate rather than running as two contiguous blocks.
 pub const ACQUISITION_STRATEGIES: [PoolAcquisitionStrategy; 2] = [
     PoolAcquisitionStrategy::ActorOnly,
     PoolAcquisitionStrategy::CallerFastPath,
@@ -241,7 +243,10 @@ impl PoolWorkload {
 /// 16-slot pool needs one additional contender for the harness to observe a
 /// capacity wait, so its label records seventeen. Each size is measured once
 /// per route, so the actor-only and fast-path arms share one binary, one
-/// runtime and one host.
+/// runtime and one host. The pool size is the outer loop, so the two routes
+/// alternate within each size; that keeps host drift from falling entirely on
+/// one arm while the report still reads as the before arm followed by the
+/// candidate.
 ///
 /// # Examples
 ///
@@ -251,20 +256,22 @@ impl PoolWorkload {
 /// let workloads = contended_fifo_pool_workloads();
 /// assert_eq!(workloads.len(), 6);
 /// assert_eq!(workloads[0].pool_size, 1);
-/// assert_eq!(workloads[2].contenders, 17);
+/// assert_eq!(workloads[4].contenders, 17);
 /// ```
 #[must_use]
 pub fn contended_fifo_pool_workloads() -> Vec<PoolWorkload> {
-    ACQUISITION_STRATEGIES
+    POOL_SIZES
         .into_iter()
-        .flat_map(|strategy| {
-            POOL_SIZES.map(move |pool_size| PoolWorkload {
-                pool_size,
-                mode: AcquisitionMode::ContendedFifo,
-                contenders: DEFAULT_CONTENDERS.max(pool_size.saturating_add(1)),
-                strategy,
-                ..PoolWorkload::default()
-            })
+        .flat_map(|pool_size| {
+            ACQUISITION_STRATEGIES
+                .into_iter()
+                .map(move |strategy| PoolWorkload {
+                    pool_size,
+                    mode: AcquisitionMode::ContendedFifo,
+                    contenders: DEFAULT_CONTENDERS.max(pool_size.saturating_add(1)),
+                    strategy,
+                    ..PoolWorkload::default()
+                })
         })
         .collect()
 }

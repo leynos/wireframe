@@ -32,7 +32,7 @@ fn fifo_baseline_workloads_cover_each_pool_size_and_can_contend() {
             .iter()
             .map(|workload| workload.pool_size)
             .collect::<Vec<_>>(),
-        [1, 4, 16, 1, 4, 16],
+        [1, 1, 4, 4, 16, 16],
         "each size must appear once per acquisition route"
     );
     assert_eq!(
@@ -40,7 +40,7 @@ fn fifo_baseline_workloads_cover_each_pool_size_and_can_contend() {
             .iter()
             .map(|workload| workload.contenders)
             .collect::<Vec<_>>(),
-        [16, 16, 17, 16, 16, 17],
+        [16, 16, 16, 16, 17, 17],
         "the 16-slot workload needs one extra contender to observe a wait"
     );
     assert!(
@@ -56,13 +56,13 @@ fn fifo_baseline_workloads_cover_each_pool_size_and_can_contend() {
             .collect::<Vec<_>>(),
         [
             PoolAcquisitionStrategy::ActorOnly,
-            PoolAcquisitionStrategy::ActorOnly,
+            PoolAcquisitionStrategy::CallerFastPath,
             PoolAcquisitionStrategy::ActorOnly,
             PoolAcquisitionStrategy::CallerFastPath,
-            PoolAcquisitionStrategy::CallerFastPath,
+            PoolAcquisitionStrategy::ActorOnly,
             PoolAcquisitionStrategy::CallerFastPath,
         ],
-        "the before arm runs first, then the candidate"
+        "the routes must alternate within each pool size"
     );
     for workload in &workloads {
         assert!(
@@ -78,10 +78,10 @@ fn fifo_baseline_workloads_cover_each_pool_size_and_can_contend() {
             .collect::<Vec<_>>(),
         [
             "contended_fifo_pool_1_contenders_16_rounds_8_strategy_actor_only",
-            "contended_fifo_pool_4_contenders_16_rounds_8_strategy_actor_only",
-            "contended_fifo_pool_16_contenders_17_rounds_8_strategy_actor_only",
             "contended_fifo_pool_1_contenders_16_rounds_8_strategy_caller_fast_path",
+            "contended_fifo_pool_4_contenders_16_rounds_8_strategy_actor_only",
             "contended_fifo_pool_4_contenders_16_rounds_8_strategy_caller_fast_path",
+            "contended_fifo_pool_16_contenders_17_rounds_8_strategy_actor_only",
             "contended_fifo_pool_16_contenders_17_rounds_8_strategy_caller_fast_path",
         ],
         "the pinned labels must name the route as well as the parameters"

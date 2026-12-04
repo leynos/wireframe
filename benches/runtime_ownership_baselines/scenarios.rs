@@ -276,16 +276,24 @@ pub(crate) fn configured_preparation_workloads() -> Vec<ConfiguredStartupWorkloa
 /// and belongs to ADR 013 / issue #647; `observe_contended_acquisition` records
 /// its counters under a timeout instead of timing it. See
 /// `docs/runtime-ownership-baselines.md`.
+///
+/// Criterion runs registered benchmarks in registration order, so the pool size
+/// is the outer loop and the two routes alternate within it. Grouping every
+/// actor-only workload before every fast-path workload would let cache, thermal,
+/// or clock drift fall entirely on one route; alternating keeps each size's pair
+/// adjacent while still reading as the before arm followed by the candidate.
 pub(crate) fn uncontended_pool_workloads() -> Vec<PoolWorkload> {
-    ACQUISITION_STRATEGIES
+    POOL_SIZES
         .into_iter()
-        .flat_map(|strategy| {
-            POOL_SIZES.into_iter().map(move |pool_size| PoolWorkload {
-                pool_size,
-                mode: AcquisitionMode::Uncontended,
-                strategy,
-                ..PoolWorkload::default()
-            })
+        .flat_map(|pool_size| {
+            ACQUISITION_STRATEGIES
+                .into_iter()
+                .map(move |strategy| PoolWorkload {
+                    pool_size,
+                    mode: AcquisitionMode::Uncontended,
+                    strategy,
+                    ..PoolWorkload::default()
+                })
         })
         .collect()
 }

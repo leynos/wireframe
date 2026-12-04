@@ -3213,7 +3213,10 @@ the selected route. `ActorOnly` reproduces the pre-#945 mailbox path;
 so a production build compiles the fast path unconditionally. Both routes are
 registered serially in one binary, which holds the toolchain, runtime and host
 fixed, and the measurement reports `immediate_grants` beside scheduler spawns
-and capacity waits. An actor-only row must report zero immediate grants; an
+and capacity waits. The pool size is the outer loop, so the two routes
+alternate within each size rather than running as contiguous blocks; the
+observation events are emitted in that registration order, which is the
+executed order. An actor-only row must report zero immediate grants; an
 uncontended fast-path row must report one per acquisition. The contended
 contender tasks are owned by a guard that aborts and awaits them on a witness
 timeout or a join error, and aborts them when the outer burst timeout drops the
