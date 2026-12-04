@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Configure message assembly independently of transport fragmentation.
+  `WireframeApp::message_assembly` takes a `MessageAssemblyConfig` that sets
+  the largest assembled message (`with_max_message_size`) and the expiry of an
+  incomplete one (`with_expiry`) for an installed `MessageAssembler`, whether
+  or not fragmentation is enabled. An unset field keeps the value derived from
+  fragmentation or from sixteen times the codec's `max_frame_length` and thirty
+  seconds, so existing applications are unaffected. The codec's
+  `max_frame_length` now only needs to describe the largest wire frame, and
+  raising the assembly cap does not grow the read buffer. Derived memory
+  budgets grow to admit an explicit cap; explicit `MemoryBudgets` apply as
+  written. An expiry set with `with_expiry` is clamped between 1 ms and 24
+  hours and cannot be disabled; an expiry inherited from fragmentation is used
+  as written, as before. Every expired assembly increments the new
+  `wireframe_message_assemblies_expired_total` counter, labelled by `kind`
+  (`buffered` or `streaming`). See
+  [ADR 022](docs/adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md).
+  ([#1019](https://github.com/leynos/wireframe/issues/1019))
+
 - Remove the quadratic expiry scan from the inbound fragment reassembler.
   `Reassembler::push_at` now walks a start-time index holding one
   `(started_at, message id)` record per buffered partial, so an unexpired push

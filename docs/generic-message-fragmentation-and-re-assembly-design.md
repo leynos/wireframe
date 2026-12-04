@@ -549,6 +549,16 @@ further rules from [ADR 0021][adr-0021]:
   `WireframeApp::max_concurrent_assemblies` overrides it; directly constructed
   `MessageAssemblyState` values remain uncapped.
 
+The assembled-message size cap and the assembly expiry are configured
+independently of transport fragmentation, per [ADR 0022][adr-0022].
+`WireframeApp::message_assembly` takes a `MessageAssemblyConfig`; an explicit
+value wins, then the fragmentation configuration's `max_message_size` or
+`reassembly_timeout` when fragmentation is enabled, then the frame-derived
+default (sixteen frames, thirty seconds). Derived memory budgets grow to admit
+an explicit cap, while explicit budgets apply as written. The expiry is always
+finite, and every eviction increments
+`wireframe_message_assemblies_expired_total`.
+
 Budget enforcement is shared across the full inbound assembly pipeline:
 
 1. **Per-frame enforcement** rejects any newly arrived frame that would exceed
@@ -585,3 +595,4 @@ failure mode semantics.
 
 [adr-0002]: adrs/adr-0002-streaming-requests-and-shared-message-assembly.md
 [adr-0021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
+[adr-0022]: adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md

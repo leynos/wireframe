@@ -86,10 +86,15 @@ reference when navigating the project's design and architecture material.
   Accepted cap, per-entry charge, running totals, and deadline-indexed expiry
   for message assembly.
 
+- [ADR 022: configure message assembly independently of fragmentation][adr-022]
+  Accepted assembly size cap and expiry settings, their precedence over derived
+  values, and the expiry counter.
+
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
 [adr-020]: adrs/adr-0020-import-netsukes-release-verification-modules.md
 [adr-021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
+[adr-022]: adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md
 
 ## Execution plans
 

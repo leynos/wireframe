@@ -1,6 +1,7 @@
 //! Unit tests for inbound message assembly integration.
 #![cfg(test)]
 
+mod assembly_config;
 mod streaming_first_frame;
 
 use std::{

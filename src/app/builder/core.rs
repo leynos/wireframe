@@ -3,7 +3,7 @@
 //! [`WireframeApp`] holds the routes, streaming handlers, middleware and
 //! configuration the builder modules populate; see [`super::routing`].
 
-use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use tokio::sync::mpsc;
 
@@ -15,6 +15,7 @@ use crate::{
         error::Result,
         lifecycle::{ConnectionSetup, ConnectionTeardown},
         memory_budgets::MemoryBudgets,
+        message_assembly_config::MessageAssemblyConfig,
         middleware_types::{Middleware, StreamingHandler},
     },
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
@@ -89,11 +90,12 @@ pub struct WireframeApp<
     pub(in crate::app) message_assembler: Option<Box<dyn MessageAssembler>>,
     /// Optional byte caps protecting message and connection memory usage.
     pub(in crate::app) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
+    /// Explicit message-assembly limits.
     ///
-    /// `None` means the application has not overridden the derived default of
+    /// An unset field means the application has not overridden the value
+    /// derived from fragmentation, the codec frame length, or
     /// `DEFAULT_MAX_CONCURRENT_ASSEMBLIES`.
-    pub(in crate::app) max_concurrent_assemblies: Option<NonZeroUsize>,
+    pub(in crate::app) message_assembly: MessageAssemblyConfig,
     /// Optional hook consulted when a decoder fails on a live connection.
     pub(in crate::app) recovery_hook: Option<Arc<dyn RecoveryPolicyHook>>,
     /// Global recovery settings such as the consecutive-drop limit.
@@ -127,7 +129,7 @@ where
             fragmentation: None,
             message_assembler: None,
             memory_budgets: None,
-            max_concurrent_assemblies: None,
+            message_assembly: MessageAssemblyConfig::new(),
             recovery_hook: None,
             recovery_config: RecoveryConfig::default(),
         }

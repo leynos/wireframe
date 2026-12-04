@@ -772,8 +772,12 @@ When you write a codec, keep these rules in mind:
 - `wrap_payload` adds any headers the wire format needs.
 - `correlation_id` is for protocols that store it outside the payload. Wireframe
   uses it only when the deserialized envelope lacks an identifier.
-- `max_frame_length` sizes buffers and derives budgets and fragmentation
-  defaults. Both decoder and encoder must enforce the limit.
+- `max_frame_length` bounds a single frame, never a multi-frame message. The
+  codec decides what it measures: `TagCodec` above bounds the payload, so its
+  six-byte header comes on top. Wireframe uses the value to size the read
+  buffer and to derive the budgets, fragmentation defaults and
+  [message-assembly limits](#assembly-size-cap-and-expiry) you have not set
+  yourself. Both decoder and encoder must enforce the limit.
 - Wireframe clones the codec per connection, so make sure `Clone` produces
   independent state if the codec holds any, such as sequence counters.
 
@@ -1512,6 +1516,8 @@ let _app: WireframeApp = WireframeApp::new()
 
 The arguments are bytes per message, per connection, and in flight. Without an
 explicit call, Wireframe derives them from `buffer_capacity`, as Table 4 shows.
+An explicit [assembly size cap](#assembly-size-cap-and-expiry) raises the
+derived values where they would otherwise contradict it.
 
 | Budget                 | Derived value       | With a 1024-byte frame |
 | ---------------------- | ------------------- | ---------------------- |
@@ -1553,6 +1559,80 @@ towards per-frame admission and pressure; `total_buffered_bytes` still reports
 exact payload bytes, and `total_charged_bytes` reports the budget figure.
 Streaming partials carry no entry charge, though their body chunks are metered
 through the connection queue.
+
+#### Assembly size cap and expiry
+
+A protocol with small wire frames and large logical messages needs limits that
+follow the message, not the frame. `MessageAssemblyConfig` sets them for an
+installed `MessageAssembler`, whether or not fragmentation is enabled:
+
+<!-- tested-example: guide-message-assembly-config -->
+```rust
+use std::{num::NonZeroUsize, time::Duration};
+
+use wireframe::{
+    app::{MessageAssemblyConfig, WireframeApp},
+    serializer::BincodeSerializer,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cap = NonZeroUsize::new(1024 * 1024).ok_or("the size cap must be non-zero")?;
+    let config = MessageAssemblyConfig::new()
+        .with_max_message_size(cap)
+        .with_expiry(Duration::from_secs(5));
+    let _app = WireframeApp::<BincodeSerializer>::new()?
+        .buffer_capacity(32 * 1024)
+        .message_assembly(config);
+    Ok(())
+}
+```
+
+The example omits the assembler itself: the limits take effect once you install
+one with `with_message_assembler`, as shown above. Here a 32 KiB frame then
+carries messages of up to 1 MiB, and `buffer_capacity` keeps describing the
+frame: raising the assembly cap does not grow the read buffer. A setting you
+leave unset keeps its derived value, so each limit is the first of:
+
+- your explicit setting: `with_max_message_size` or `with_expiry`;
+- with fragmentation enabled, its `max_message_size` or `reassembly_timeout`;
+  and
+- otherwise, sixteen times the frame size, or 30 seconds.
+
+The size cap interacts with the memory budgets in two ways:
+
+- Without a `memory_budgets` call, a cap above `frame size × 16` raises the
+  derived `bytes_per_message` to the cap, and raises `bytes_per_connection` and
+  `bytes_in_flight` to four times the cap when that exceeds their derived
+  values. A smaller cap leaves the derived budgets alone.
+- With a `memory_budgets` call, your budgets apply as written, and the
+  effective per-message limit is the smaller of the cap and
+  `bytes_per_message`. Set both when you want a large message cap with tight
+  aggregate bounds.
+
+The expiry is the age of a message measured from its first frame, not the gap
+since its latest one. It cannot be disabled: `with_expiry` clamps the value
+between `MIN_MESSAGE_ASSEMBLY_EXPIRY` (1 ms) and `MAX_MESSAGE_ASSEMBLY_EXPIRY`
+(24 hours). A partial message holds its bytes and one concurrent-assembly slot
+until it completes or expires, so an unbounded expiry would let a stalled peer
+hold both for as long as the connection stays open. If your protocol defines no
+deadline, choose a generous one. The clamp applies to the explicit setting
+only: an expiry inherited from a fragmentation `reassembly_timeout` is used as
+written, as it was before.
+
+An expired partial message is dropped, and a streaming handler waiting on one
+receives a timeout error. Each eviction also increments
+`wireframe_message_assemblies_expired_total`, described under
+[metrics](#metrics). Eviction happens when the connection next reads a frame or
+wakes after `read_timeout_ms`, so it can lag the expiry by up to that interval.
+
+`message_assembly` replaces the whole configuration, including a cap set
+earlier through `max_concurrent_assemblies`. To keep all three limits in one
+value, set the concurrent cap on the configuration too, with its own
+`with_max_concurrent_assemblies`; that method changes only the concurrent cap.
+The settings affect inbound assembly only. A reply larger than one frame still
+needs your protocol's framing or fragmentation. See
+[ADR 022](adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md)
+for the reasoning.
 
 #### Concurrent assembly cap
 
@@ -1862,6 +1942,9 @@ Table 6 summarizes the server's defaults.
 | `preamble_timeout`       | 10 seconds              | Bounds a preamble read; on expiry, the failure handler runs and the connection closes. |
 | Decode limit             | 16 MiB                  | Bounds peer-declared container lengths in bundled decoders; fixed.                     |
 | Memory budgets           | 16, 64, 64 × frame size | See [memory budgets](#per-connection-memory-budgets).                                  |
+| Assembly size cap        | 16 × frame size         | The largest assembled message; see [assembly limits](#assembly-size-cap-and-expiry).   |
+| Assembly expiry          | 30 seconds              | Evicts a partial message this long after its first frame; cannot be disabled.          |
+| Concurrent assemblies    | 64                      | See [concurrent assembly cap](#concurrent-assembly-cap).                               |
 | Fragmentation            | Off                     | See [fragmentation](#fragmentation).                                                   |
 
 _Table 6: Server limits and their defaults._
@@ -1946,6 +2029,7 @@ label.
 | `wireframe_connection_panics_total`                       | Counter   | Panicking connection tasks.                              |
 | `wireframe_decode_rejections_total`                       | Counter   | Decode limit rejections, by path and reason.             |
 | `wireframe_preamble_rejections_total`                     | Counter   | Rejected preambles.                                      |
+| `wireframe_message_assemblies_expired_total`              | Counter   | Partial messages evicted at their expiry, by `kind`.     |
 | `wireframe_app_response_sends_total`                      | Counter   | Response send attempts, by `outcome`.                    |
 | `wireframe_application_preparations_total`                | Counter   | Preparation attempts, by `outcome`.                      |
 | `wireframe_application_preparation_duration_seconds`      | Histogram | Preparation time, by `outcome`.                          |
@@ -1967,6 +2051,11 @@ _Table 7: Server metrics._
 A connection counts in `wireframe_connections_active` from `accept` until its
 task ends, so the gauge covers the preamble and teardown, and is released after
 a panic.
+
+The `kind` label of `wireframe_message_assemblies_expired_total` is `buffered`
+for a partial message held for a buffered route and `streaming` for one being
+delivered to a streaming handler. A rising count points to peers that start
+messages and stall, or to an expiry shorter than your slowest honest sender.
 
 The `recovery_policy` label of `wireframe_codec_errors_total` is the policy
 that was applied, rather than the one a hook asked for. The cancellation and
