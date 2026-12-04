@@ -174,8 +174,6 @@ where
     // below. Cloning the protocol for setup would give the connection a second
     // strong reference while setup is pending.
     let mut protocol_hooks = connection.protocol_hooks;
-    // Read before the origin moves into the context the actor is built with.
-    let peer_addr = connection.origin.peer_addr;
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
@@ -209,7 +207,7 @@ where
     };
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
-            .with_peer_address(peer_addr);
+            .with_peer_address(response_actor.actor.peer_addr());
     let outcome = stream_dispatch::run(stream_dispatch::Connection {
         reader: &mut reader,
         sink: &mut sink,
