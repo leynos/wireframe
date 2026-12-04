@@ -2,11 +2,13 @@
 
 use std::{sync::Arc, time::Duration};
 
+use bytes::Bytes;
 use rstest::rstest;
 use tokio::{io::AsyncWriteExt, time::sleep};
 use wireframe::{
     app::{Envelope, Handler},
     inactivity::{ActivityRule, InactivityConfig, InactivityDecision, InactivityHandle},
+    push::PushHandle,
 };
 use wireframe_testing::TestResult;
 
@@ -27,6 +29,12 @@ use crate::{
 
 /// Virtual time into the connection at which each test sends its input.
 const SENT_AT: Duration = Duration::from_secs(45);
+
+/// How long the blocked-write test keeps its peer from reading.
+///
+/// Long enough to carry the connection past its deadline from [`SENT_AT`], and
+/// shorter than the 30 second grace after which a blocked push is abandoned.
+const STALLED_FOR: Duration = Duration::from_secs(20);
 
 /// A complete frame whose payload cannot deserialize as an envelope.
 ///
@@ -181,6 +189,40 @@ async fn a_connection_without_a_deadline_is_never_closed_for_inactivity() -> Tes
 
     // Only the peer's own close ended the connection.
     check_equal(&closed_at, &(PERIOD * 10), "closed at")?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_read_during_a_blocked_write_counts_before_the_deadline_is_judged() -> TestResult {
+    // The stream holds one byte, so a push blocks until the peer reads, and
+    // the connection reads the peer's frame while that write is pending.
+    let pushes = Captured::<PushHandle<Bytes>>::default();
+    let captured = pushes.clone();
+    let protocol = ScriptedProtocol::new(&[InactivityDecision::Close], None)
+        .with_setup(move |handle, _ctx| captured.set(Some(handle.clone())));
+    let mut connection = Connection::start_with_buffer(
+        app(ActivityRule::InboundFrame, silent_handler())?.with_protocol(protocol),
+        1,
+    )
+    .await?;
+
+    sleep(SENT_AT).await;
+    pushes
+        .get()?
+        .push_high_priority(Bytes::from_static(b"push"))
+        .await?;
+    connection.client.write_all(&MALFORMED_FRAME).await?;
+    // The deadline passes with the write still blocked and the frame buffered.
+    // The stall stays inside the grace a blocked push write is allowed, so it
+    // is the deadline, not an abandoned write, that this test observes.
+    sleep(STALLED_FOR).await;
+    let resumed_at = connection.elapsed();
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    // The buffered frame is dispatched once the write completes, and only then
+    // is the deadline judged, so the connection gets a full period from there.
+    check_equal(&closed_at, &(resumed_at + PERIOD), "closed at")?;
     check_equal(&connection.finish().await?, &1, "teardown count")?;
     Ok(())
 }

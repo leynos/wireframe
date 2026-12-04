@@ -104,6 +104,9 @@ where
         let shutdown = self.shutdown;
         let push_lanes_open = actor.has_open_push_lanes();
         let closing = self.close.drain_requested();
+        // A buffered frame is dispatched before the deadline is judged, so the
+        // deadline is left out of a race the buffered frame must win.
+        let deadline = inactivity.as_mut().filter(|_| inbound.pending.is_none());
         let read = read_event(
             inbound,
             reader,
@@ -113,7 +116,7 @@ where
         let work = WorkSources {
             active: state.streams.active.as_mut(),
             push_lanes_open,
-            inactivity: inactivity.as_mut(),
+            inactivity: deadline,
         };
         race_event(actor, work, closing, read).await
     }

@@ -139,7 +139,10 @@ which it may queue frames, and returns an `InactivityDecision`:
 
 A connection with no protocol installed closes on expiry. The decision is
 applied to the deadline before any frame is written, so a slow write cannot
-deliver the same expiry twice.
+deliver the same expiry twice; a re-armed period therefore starts when the hook
+returns. A frame the connection read while a write was pending is dispatched
+before the deadline is judged, so activity that arrived before the deadline is
+counted first.
 
 ### Consequences
 
