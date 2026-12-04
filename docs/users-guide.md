@@ -1947,27 +1947,52 @@ its push lanes, and closes. Queue a farewell to each connection, then call it:
 use std::time::Duration;
 
 use bytes::Bytes;
-use wireframe::{server::ServerShutdown, session::SessionRegistry};
+use wireframe::{
+    push::{PushPolicy, PushPriority},
+    server::ServerShutdown,
+    session::{ConnectionId, SessionRegistry},
+};
 
+/// Queue a farewell where there is room, stop, and report who missed it.
 async fn announce_and_stop(
     registry: &SessionRegistry<Bytes>,
     shutdown: &ServerShutdown,
     farewell: Bytes,
-) -> Result<(), Box<dyn std::error::Error>> {
-    for (_id, handle) in registry.active_handles() {
-        // A connection that has already gone needs no farewell.
-        let _ = handle.push_low_priority(farewell.clone()).await;
+) -> Result<Vec<ConnectionId>, Box<dyn std::error::Error>> {
+    let mut missed = Vec::new();
+    for (id, handle) in registry.active_handles() {
+        // `try_push` never waits, so a full lane or a peer that stopped
+        // reading cannot delay the stop.
+        let queued = handle.try_push(
+            farewell.clone(),
+            PushPriority::Low,
+            PushPolicy::ReturnErrorIfFull,
+        );
+        if queued.is_err() {
+            missed.push(id);
+        }
     }
     shutdown.stop_with_drain(Duration::from_secs(10));
     shutdown.drained().await?;
-    Ok(())
+    Ok(missed)
 }
 ```
 
+The loop covers the connections registered when `active_handles` ran. A
+connection accepted between that call and `stop_with_drain` is drained without
+a farewell, and so is one whose lane was full, whose frame was too large, or
+whose rate limit had no permit; the example reports those. Use the awaited
+pushes only under a timeout of your own, because the drain's deadline does not
+start until `stop_with_drain` is called.
+
 The deadline bounds the whole drain. A peer that stops reading, or a handler
 that never returns, is abandoned when it passes, and the server then stops as
-`stop()` would. Calling `stop()` during the drain ends it early. The first
-deadline wins, and `run` and `run_with_shutdown` have no drain: use `spawn`.
+`stop()` would. A connection still waiting in `on_connection_setup` at the
+deadline is dropped without teardown, because setup produced no state. A
+teardown callback is never cut short, so `drained()` waits for one that is
+slow: bound teardown work yourself. Calling `stop()` during the drain ends it
+early. The first deadline wins, and `run` and `run_with_shutdown` have no
+drain: use `spawn`.
 
 The listener is released as soon as the last accept loop exits, independently
 of in-flight connection tasks. A slow handler can delay `drained()` while the
@@ -3236,12 +3261,16 @@ checked again until the frame is encoded, when it ends the connection.
   may be abandoned if the peer is not reading.
 - **When a connection is closed gracefully**, by a
   [close request](#closing-a-connection) or by `stop_with_drain`, the frames
-  already queued are written before it closes, up to the close's deadline. A
-  push offered afterwards fails with `PushError::Closed`.
+  already queued are written before it closes, up to the close's deadline. The
+  lanes are sealed when the connection reaches its next step boundary, not at
+  the instant of the request: a push offered in between is accepted and
+  written, and one offered after the seal fails with `PushError::Closed`.
 
-An accepted push is therefore not a delivery receipt, and nor is a close that
-reports `CloseOutcome::Flushed`: both describe what the server handed to its
-transport. If a message must arrive, have your protocol acknowledge it.
+An accepted push is therefore not a delivery receipt. Acceptance says only that
+the frame entered a lane, where it may still be waiting. A close that reports
+`CloseOutcome::Flushed` is the later evidence that every accepted frame was
+handed to the transport, and that is still not receipt by the peer. If a
+message must arrive, have your protocol acknowledge it.
 
 ### Push queues
 
@@ -3437,7 +3466,7 @@ task carries out:
 - `CloseMode::Graceful { deadline }` stops reading, lets the handler and reply
   already in flight finish, writes the frames already queued on the push lanes,
   and closes. Requests not yet dispatched are discarded, and a push offered
-  after the connection starts closing fails with `PushError::Closed`. The
+  once the connection has sealed its lanes fails with `PushError::Closed`. The
   deadline bounds the whole close: when it passes, the connection closes as if
   the request had been immediate.
 - `CloseMode::Immediate` cancels the connection's work and closes at once. A

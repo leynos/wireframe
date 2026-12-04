@@ -167,8 +167,17 @@ where
     let frame = timeout(EVENT_TIMEOUT, read_frame(stream))
         .await
         .map_err(|_| "no reply frame arrived in time")??;
+    decode_reply(&frame)
+}
+
+/// Decode one frame as a reply envelope, returning its payload.
+///
+/// # Errors
+///
+/// Returns an error when the frame is not an encoded envelope.
+pub fn decode_reply(frame: &[u8]) -> TestResult<Vec<u8>> {
     let (envelope, _) = BincodeSerializer
-        .deserialize::<Envelope>(&frame)
+        .deserialize::<Envelope>(frame)
         .map_err(|error| format!("decode reply: {error}"))?;
     Ok(envelope.into_parts().into_payload())
 }

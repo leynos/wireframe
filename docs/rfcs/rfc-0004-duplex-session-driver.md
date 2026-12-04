@@ -52,7 +52,7 @@ own session without awaiting it, because the session cannot finish closing
 until that handler returns. Requests are idempotent, an immediate request
 escalates a graceful one, and a request against a session that has already
 ended is a reported no-op. The shipped connection loop already provides this
-contract as an interim capability.[^7] Errors distinguish transport,
+contract as an interim capability.[^1] Errors distinguish transport,
 peer-decode, adapter-contract, application, resource-exhaustion, and shutdown
 failures. Distinct recovery paths must not be collapsed.
 
@@ -108,26 +108,26 @@ Consumer fixtures also establish these observable outcomes:
   notifications deterministically, independent of when the handler future
   yields. Follow-up frames retain their own identifier or its absence instead
   of receiving the request correlation value. The trace documents the chosen
-  order without prescribing a core ordering mechanism (issue #1022).[^1]
+  order without prescribing a core ordering mechanism (issue #1022).[^2]
 - A WebSocket close frame is accepted for graceful close from a task other than
   the connection's own, including server stop routed through the session. A
   fixture confirms the final accepted frame has local write evidence before
   close; this does not assert peer receipt. An OpenRA-style slow-peer kick
   covers the final message boundary. The session does not bypass unread bytes
-  or a partially written frame (issue #1017).[^2]
+  or a partially written frame (issue #1017).[^3]
 - A MySQL `wait_timeout` trace arms an inactivity deadline after the adapter
   completes a logical request. Raw byte arrival alone does not re-arm it. A
   later qualifying logical activity re-arms it, and the trace shows that the
   previous deadline does not expire the session. The session selects on the new
   deadline's expiry, and the adapter chooses its protocol outcome. A PostgreSQL
   idle-session fixture provides a second consumer. No particular timeout value
-  is required (issue #1021).[^3] RFC 0007 owns deadline classes and start
+  is required (issue #1021).[^4] RFC 0007 owns deadline classes and start
   points.
 
 mxd, which pins wireframe v0.3.0, illustrates the native-frame workaround in its
-codec.[^4] The Hotline protocol documentation records a login reply with
+codec.[^5] The Hotline protocol documentation records a login reply with
 follow-up notifications; it motivates the ordering fixture without making
-Hotline policy part of the driver.[^5]
+Hotline policy part of the driver.[^6]
 
 ## Event ordering and invalid actions
 
@@ -209,8 +209,8 @@ Extend that connection-local runtime rather than introduce a parallel actor.
 
 Resolved question: how should session-level graceful close requested by any
 task, including server stop routed through the session, reconcile with ADR
-0014?[^6] Its `stop()` contract permits queued pushes to be discarded and
-pending writes to be abandoned. ADR 024 decides it for the shipped API:[^7]
+0014?[^7] Its `stop()` contract permits queued pushes to be discarded and
+pending writes to be abandoned. ADR 024 decides it for the shipped API:[^1]
 `stop()` keeps that contract, and a separate stop with a drain deadline routes
 a graceful close to every connection, so accepted output is written before the
 worker stop token is cancelled. The final accepted frame is locally written
@@ -219,19 +219,19 @@ partially written frames are preserved. The driver adopts that decision as its
 starting point; refining it for independent lanes and per-operation settlement
 remains this RFC's work.
 
-[^1]: [Issue #1022](https://github.com/leynos/wireframe/issues/1022).
-[^2]: [Issue #1017](https://github.com/leynos/wireframe/issues/1017).
-[^3]: [Issue #1021](https://github.com/leynos/wireframe/issues/1021).
-[^4]: mxd
-      [`src/wireframe/codec/frame.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/codec/frame.rs)
-      and [`src/wireframe/handshake.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/handshake.rs)
-      at `ff8df8d`; they illustrate the codec round trip and direct callback
-      writes that motivate a sole session writer.
-[^5]: Hotline protocol documentation at `44ee0e5`,
-      [transaction IDs, reassembly, and correlation](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#transaction-ids-reassembly-and-correlation).
-[^6]: [ADR 0014](../adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md).
-[^7]: [ADR 024](../adrs/adr-0024-server-initiated-connection-close.md) and
+[^1]: [ADR 024](../adrs/adr-0024-server-initiated-connection-close.md) and
       [issue #1017](https://github.com/leynos/wireframe/issues/1017), which
       delivers close on the shipped `route` and push API: by `PushHandle`, by
       `ConnectionId` through `SessionRegistry`, from a handler through
       `Response::close_after`, and through `ServerShutdown::stop_with_drain`.
+[^2]: [Issue #1022](https://github.com/leynos/wireframe/issues/1022).
+[^3]: [Issue #1017](https://github.com/leynos/wireframe/issues/1017).
+[^4]: [Issue #1021](https://github.com/leynos/wireframe/issues/1021).
+[^5]: mxd
+      [`src/wireframe/codec/frame.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/codec/frame.rs)
+      and [`src/wireframe/handshake.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/handshake.rs)
+      at `ff8df8d`; they illustrate the codec round trip and direct callback
+      writes that motivate a sole session writer.
+[^6]: Hotline protocol documentation at `44ee0e5`,
+      [transaction IDs, reassembly, and correlation](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#transaction-ids-reassembly-and-correlation).
+[^7]: [ADR 0014](../adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md).

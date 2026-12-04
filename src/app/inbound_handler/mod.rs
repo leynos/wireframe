@@ -285,7 +285,13 @@ where
     // codec clone and frame-buffer reservation happen inside `run`, after this
     // await, so a pending setup cannot retain connection memory.
     if let Some(setup) = on_connect {
-        runtime.arm_setup(setup().await);
+        tokio::select! {
+            biased;
+            state = setup() => runtime.arm_setup(state),
+            // A server drain's deadline bounds a setup that has not finished:
+            // it produced no state, so dropping it owes no teardown.
+            () = drain.expired() => return Ok(()),
+        }
     }
 
     // Keep the processing result instead of propagating it with `?`. An early

@@ -1,13 +1,17 @@
 //! A server stop with a drain deadline closes every connection gracefully.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use tokio::{
     net::{TcpSocket, TcpStream},
+    sync::Notify,
     time::{Instant, timeout},
 };
-use wireframe::close::{CloseMode, CloseRequest};
+use wireframe::{
+    app::WireframeApp,
+    close::{CloseMode, CloseRequest},
+};
 use wireframe_testing::TestResult;
 
 use super::support::{
@@ -123,6 +127,45 @@ async fn a_stop_during_a_drain_ends_it_early() -> TestResult {
 
     if handle.request_close(CloseMode::Immediate) != Ok(CloseRequest::AlreadyClosed) {
         return Err("the connection should have ended with the server".into());
+    }
+    drop(client);
+    Ok(())
+}
+
+/// A setup callback that never finishes cannot hold the drain either.
+///
+/// Setup produced no state, so the connection is dropped at the deadline
+/// without a teardown.
+#[tokio::test]
+async fn a_pending_setup_cannot_hold_the_drain_past_its_deadline() -> TestResult {
+    /// Deadline the drain is given.
+    const DEADLINE: Duration = Duration::from_millis(300);
+    /// Slack allowed for the server to observe the deadline and finish.
+    const SLACK: Duration = Duration::from_secs(3);
+
+    let entered = Arc::new(Notify::new());
+    let default_app: WireframeApp = WireframeApp::default();
+    let app = default_app.on_connection_setup({
+        let setup_entered = Arc::clone(&entered);
+        move || {
+            setup_entered.notify_one();
+            std::future::pending::<()>()
+        }
+    })?;
+    let (addr, shutdown) = spawn_server(app).await?;
+    let client = TcpStream::connect(addr).await?;
+    timeout(EVENT_TIMEOUT, entered.notified())
+        .await
+        .map_err(|_| "connection setup never started")?;
+
+    let started = Instant::now();
+    shutdown.stop_with_drain(DEADLINE);
+    timeout(DEADLINE + SLACK, shutdown.drained())
+        .await
+        .map_err(|_| "a pending setup held the drain past its deadline")??;
+
+    if started.elapsed() < DEADLINE {
+        return Err("a pending setup should keep the whole drain deadline".into());
     }
     drop(client);
     Ok(())
