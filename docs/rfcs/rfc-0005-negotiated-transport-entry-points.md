@@ -161,8 +161,8 @@ implementation, without introducing competing readers or writers.
 
 The key risk is upgrading with bytes already prefetched by a codec. The
 contract therefore transfers the actual unread buffer and forbids hidden second
-readers. Existing bincode preamble handling, including an interim server API
-that pairs a decoder with a typed rejection handler, is an example, not the
+readers. Existing bincode preamble handling and the planned interim server API
+that pairs a decoder with a typed rejection handler are examples, not the
 required generic setup abstraction. Revisit ADR 010's transport/frame boundary
 and ADR 012's prepared-app boundary when implementing this RFC; breaking
 replacement is allowed.
