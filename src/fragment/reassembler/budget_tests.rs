@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use super::budget::ReassemblyBudget;
 use crate::{
     fragment::ReassemblyError,
-    test_helpers::budget_cases::{Admission, boundary_case},
+    test_helpers::budget_cases::{Admission, boundary_case, expected_admission},
 };
 
 /// Build a limit that is always non-zero.
@@ -83,6 +83,50 @@ proptest! {
             Admission::Accepted { total } | Admission::Exceeded { attempted: total } => {
                 prop_assert_eq!(outcome, Ok(()));
                 prop_assert_eq!(budget.buffered_bytes(), total);
+            }
+        }
+    }
+
+    /// A starting total admitted through the budget's own accounting agrees
+    /// with the shared oracle on the next addition.
+    #[test]
+    fn add_bytes_agrees_after_admitting_the_starting_total(
+        current in 0usize..=64,
+        additional in prop_oneof![
+            0usize..=128,
+            (0usize..=3).prop_map(|offset| usize::MAX - offset),
+        ],
+        headroom in 1usize..=64,
+    ) {
+        let limit = non_zero(current + headroom);
+        let mut budget = budget_with_limit(limit);
+        prop_assert_eq!(
+            budget.add_bytes(current),
+            Ok(()),
+            "the constructed starting total is within the cap"
+        );
+        let outcome = budget.add_bytes(additional);
+        match expected_admission(current, additional, limit) {
+            Admission::Accepted { total } => {
+                prop_assert_eq!(outcome, Ok(()));
+                prop_assert_eq!(budget.buffered_bytes(), total);
+            }
+            Admission::Exceeded { attempted } => {
+                prop_assert_eq!(
+                    outcome,
+                    Err(ReassemblyError::AggregateBufferCapExceeded { attempted, limit })
+                );
+                prop_assert_eq!(budget.buffered_bytes(), current);
+            }
+            Admission::Unrepresentable => {
+                prop_assert_eq!(
+                    outcome,
+                    Err(ReassemblyError::AggregateBufferCapExceeded {
+                        attempted: usize::MAX,
+                        limit,
+                    })
+                );
+                prop_assert_eq!(budget.buffered_bytes(), current);
             }
         }
     }

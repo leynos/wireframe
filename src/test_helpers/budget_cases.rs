@@ -85,6 +85,7 @@ pub(crate) fn boundary_case() -> impl Strategy<Value = BudgetCase> {
         near_max_additional_equality_case(),
         near_max_additional_overflow_case(),
         near_max_additional_headroom_case(),
+        both_near_max_unrepresentable_case(),
     ]
 }
 
@@ -181,6 +182,27 @@ fn near_max_additional_headroom_case() -> impl Strategy<Value = BudgetCase> {
         limit: NonZeroUsize::MAX,
         boundary: Boundary::Headroom,
     })
+}
+
+/// Generate both operands near `usize::MAX`, which cannot be represented.
+///
+/// The removed independent generators could draw both lengths from the top of
+/// the range at once. Their sum always overflows, so this is the only class
+/// that can arise from two large operands.
+fn both_near_max_unrepresentable_case() -> impl Strategy<Value = BudgetCase> {
+    (
+        0usize..=3,
+        0usize..=3,
+        prop_oneof![1usize..=8, Just(usize::MAX)],
+    )
+        .prop_map(
+            |(accumulated_offset, additional_offset, limit)| BudgetCase {
+                accumulated: usize::MAX - accumulated_offset,
+                additional: usize::MAX - additional_offset,
+                limit: non_zero(limit),
+                boundary: Boundary::Unrepresentable,
+            },
+        )
 }
 
 proptest! {
