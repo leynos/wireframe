@@ -7,10 +7,9 @@
 //! expose the same policy to the app layer's own writes, so a push batch
 //! written by the inbound loop is bounded exactly like the actor's output.
 
-#[cfg(test)]
-use std::sync::Arc;
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
+use log::debug;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -25,6 +24,7 @@ use super::{
 };
 use crate::{
     app::Packet,
+    close::{CloseControl, CloseMode},
     correlation::CorrelatableFrame,
     fragment::{FragmentationConfig, Fragmenter},
     push::FrameLike,
@@ -195,6 +195,41 @@ where
     /// that cannot make progress.
     pub(crate) const fn set_abandon_response_on_shutdown(&mut self, abandon: bool) {
         self.abandon_response_on_shutdown = abandon;
+    }
+
+    /// Install the close control of the server connection this actor serves.
+    ///
+    /// A response that asks for its connection to be closed is delivered by
+    /// the actor, so the actor is where that request is recorded. A standalone
+    /// actor has no connection task that could carry a close out and keeps
+    /// none.
+    pub(crate) fn set_close_control(&mut self, close: Arc<CloseControl>) {
+        self.close = Some(close);
+    }
+
+    /// Carry out the close a reply asked for, once that reply is written.
+    ///
+    /// A standalone actor has no connection task to close, so the request is
+    /// reported and dropped; its caller owns the connection's lifetime.
+    pub(crate) fn close_after_reply(&self, requested: Option<CloseMode>) {
+        let Some(mode) = requested else {
+            return;
+        };
+        // An installed control is attached to a live connection task, so the
+        // only refusal a request can meet does not arise here.
+        let request = self.close.as_ref().map(|close| close.request(mode));
+        debug!(
+            "close requested by a reply: id={:?}, mode={mode:?}, request={request:?}",
+            self.connection_id
+        );
+    }
+
+    /// Whether the connection this actor serves has been asked to close.
+    ///
+    /// Work that has not started must not start once this is true: a graceful
+    /// close writes only what the connection had already accepted.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.close.as_ref().is_some_and(|close| close.is_closing())
     }
 
     /// Replace the deadline source that enforces the idle grace.

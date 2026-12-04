@@ -117,6 +117,7 @@ where
         max_concurrent_assemblies: prepared.max_concurrent_assemblies,
         read_timeout_ms: prepared.read_timeout_ms,
         shutdown,
+        drain: crate::close::DrainSignal::never(),
         push_queues: prepared.push_queues(),
         session_registry: std::sync::Arc::clone(&prepared.session_registry),
         // The scenario talks to the server over an in-memory duplex, so there

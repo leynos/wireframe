@@ -10,6 +10,7 @@ use tracing::Instrument;
 
 use crate::{
     app::{Envelope, Packet, PreparedApp},
+    close::ConnectionStop,
     codec::FrameCodec,
     connection::ActiveConnection,
     frame::FrameMetadata,
@@ -39,8 +40,8 @@ where
     pub(super) hooks: PreambleHooks<T>,
     /// Accept-side guard held for the whole task lifetime.
     pub(super) connection: ActiveConnection,
-    /// Worker shutdown signal; cancelling it stops this connection.
-    pub(super) shutdown: CancellationToken,
+    /// Worker shutdown and drain signals this connection observes.
+    pub(super) stop: ConnectionStop,
 }
 
 /// Spawn a task to process a single TCP connection, logging and discarding any panics.
@@ -112,15 +113,16 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
         app,
         hooks,
         connection,
-        shutdown,
+        stop,
     } = task;
     let _connection = connection;
 
-    let Some(leftover) = complete_handshake(&mut stream, hooks, &shutdown, peer_addr).await else {
+    let Some(leftover) = complete_handshake(&mut stream, hooks, &stop.shutdown, peer_addr).await
+    else {
         return;
     };
     let rewind_stream = RewindStream::new(leftover, stream);
-    handle_app_connection(&app, rewind_stream, shutdown, peer_addr).await;
+    handle_app_connection(&app, rewind_stream, stop, peer_addr).await;
 }
 
 /// Complete the preamble handshake, returning the bytes after the preamble.
@@ -190,7 +192,7 @@ where
 async fn handle_app_connection<Ser, Ctx, E, Codec>(
     app: &PreparedApp<Ser, Ctx, E, Codec>,
     stream: RewindStream<TcpStream>,
-    shutdown: CancellationToken,
+    stop: ConnectionStop,
     peer_addr: Option<SocketAddr>,
 ) where
     Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
@@ -200,7 +202,7 @@ async fn handle_app_connection<Ser, Ctx, E, Codec>(
     Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     if let Err(error) = app
-        .handle_connection_with_shutdown(stream, shutdown, peer_addr)
+        .handle_connection_with_shutdown(stream, stop, peer_addr)
         .await
     {
         warn!("connection task error: {error:?}");

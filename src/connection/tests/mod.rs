@@ -2,6 +2,8 @@
 
 mod availability;
 
+mod close_after;
+
 mod completion;
 
 mod grace;

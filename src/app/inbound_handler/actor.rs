@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::Envelope,
+    close::{CloseControl, ClosedGuard},
     codec::FrameCodec,
     connection::{ConnectionActor, ConnectionChannels, PEER_CLOSED_RESPONSE_GRACE},
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
@@ -42,9 +43,19 @@ pub(super) struct ConnectionResponseActor<F: FrameCodec> {
     /// Actor driven by the inbound frame loop.
     pub(super) actor: ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     /// Strong handle keeping the high- and low-priority queues open.
-    _push_handle: PushHandle<F::Frame>,
+    push_handle: PushHandle<F::Frame>,
     /// Removes the registry entry when the connection ends.
     _registry: RegistryGuard<F::Frame>,
+    /// Publishes the connection's ending to callers awaiting its close.
+    ///
+    /// Declared last so it drops after the registry entry is removed: a caller
+    /// woken by the close then finds no live entry under the identifier.
+    _closed: ClosedGuard,
+}
+
+impl<F: FrameCodec> ConnectionResponseActor<F> {
+    /// Share the close control the connection loop observes.
+    pub(super) fn close_control(&self) -> Arc<CloseControl> { self.push_handle.close_control() }
 }
 
 /// Removes a connection's registry entry on drop.
@@ -170,6 +181,9 @@ where
     // leaving the connection addressing a handle it does not own. Published
     // before setup so the callback can address this connection, and before the
     // actor starts so a push queued during setup is never dropped.
+    // Attached before the handle is published, so no caller can reach a handle
+    // whose close request would be refused as unattached.
+    let closed_guard = ClosedGuard::attach(handle.close_control());
     let connection_id = registry.allocate_and_publish(&handle);
     debug!("session registry entry published: connection_id={connection_id:?}");
     let registry_guard = RegistryGuard::new(Arc::clone(registry), connection_id, handle.clone());
@@ -201,10 +215,12 @@ where
     // bounds every write, which is what prevents a peer that stopped reading
     // from pinning the drain.
     actor.set_abandon_response_on_shutdown(false);
+    actor.set_close_control(handle.close_control());
     let response_actor = ConnectionResponseActor {
         actor,
-        _push_handle: handle,
+        push_handle: handle,
         _registry: registry_guard,
+        _closed: closed_guard,
     };
     Ok((
         response_actor,

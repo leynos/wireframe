@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 #[cfg(loom)]
 use super::probe::PushHandleProbe;
 use super::{
+    CloseControl,
     FrameLike,
     FrameLimits,
     PushError,
@@ -16,6 +17,8 @@ use super::{
     sync::{Arc, Weak},
     waits::{PushWaitCounters, PushWaitCounts},
 };
+
+mod close;
 
 mod lane;
 
@@ -42,6 +45,8 @@ pub(crate) struct PushHandleInner<F> {
     pub(crate) waits: PushWaitCounts,
     /// Payload-size budgets checked before a frame is queued.
     pub(crate) frame_limits: FrameLimits<F>,
+    /// Close intent shared with the connection task that drains these queues.
+    pub(crate) close: Arc<CloseControl>,
 }
 
 /// Cloneable handle used by producers to push frames to a connection.

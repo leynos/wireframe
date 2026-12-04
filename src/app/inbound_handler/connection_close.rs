@@ -1,0 +1,221 @@
+//! Carrying out a requested close on the connection that owns the transport.
+//!
+//! A close is requested from outside the connection task — through a push
+//! handle, the session registry, a response that closes after its reply, or a
+//! server drain — and recorded in the connection's
+//! [`CloseControl`](crate::close::CloseControl). This module is where the
+//! connection task acts on it, in two places:
+//!
+//! - [`run_until_preempted`] wraps the whole connection loop. An immediate close, or a graceful
+//!   close whose deadline has passed, drops the loop future. The loop detaches no task, so dropping
+//!   it cancels a handler that never returns and a write to a peer that stopped reading alike. That
+//!   is what bounds an immediate close without the loop having to observe it at every await.
+//! - [`Connection::close_gracefully`] runs inside the loop, at a step boundary, once a graceful
+//!   close is requested. Work already in flight has finished by then, so only the frames the
+//!   connection accepted earlier remain to be written.
+//!
+//! A server drain is bridged here too: it becomes a graceful close of this
+//! connection, bounded by the server's deadline.
+
+use std::{future::Future, io};
+
+use futures::{Sink, Stream};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+use tracing::debug;
+
+use super::{
+    super::{
+        envelope::{Envelope, Packet},
+        recovery_codec::DecodedItem,
+    },
+    push_service::PushTransport,
+    stream_dispatch::Connection,
+    stream_handles::LoopState,
+    stream_pushes::push_diagnostics,
+    stream_types::Step,
+};
+use crate::{
+    close::{CloseControl, DrainSignal},
+    codec::FrameCodec,
+    connection::{ConnectionActor, write_before_bound},
+    frame::FrameMetadata,
+    message::{DecodeWith, EncodeWith},
+    metrics::PushWriteAbandonReason,
+    serializer::Serializer,
+};
+
+/// Why the connection loop was dropped before it returned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Preemption {
+    /// An immediate close was requested, or a graceful close ran out of time.
+    CloseRequest,
+    /// The server's drain deadline passed.
+    ServerDrain,
+}
+
+impl Preemption {
+    /// Stable label used in structured diagnostics.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::CloseRequest => "close_request",
+            Self::ServerDrain => "server_drain",
+        }
+    }
+}
+
+/// Drive the connection loop until it returns or a close preempts it.
+///
+/// A preempted connection ends cleanly: the close was asked for, so it is not
+/// an error. Dropping `run` releases everything the loop held, and the caller
+/// drops the transport next.
+///
+/// A requested server drain is forwarded to `close` as a graceful close, so
+/// the loop itself observes one close control however the close was asked
+/// for. The server's deadline is watched here as well, because a connection
+/// already draining under a later deadline of its own keeps that deadline.
+pub(super) async fn run_until_preempted<R>(
+    run: R,
+    close: &CloseControl,
+    drain: &DrainSignal,
+) -> io::Result<()>
+where
+    R: Future<Output = io::Result<()>>,
+{
+    tokio::pin!(run);
+    let mut drain_forwarded = false;
+    let preemption = loop {
+        tokio::select! {
+            biased;
+            // A loop that has finished is preferred: a close that lands as the
+            // connection ends on its own must not turn its result into a
+            // preemption.
+            outcome = &mut run => return outcome,
+            () = close.preempted() => break Preemption::CloseRequest,
+            deadline = drain.requested(), if !drain_forwarded => {
+                drain_forwarded = true;
+                forward_drain(close, deadline);
+            }
+            () = drain.expired(), if drain_forwarded => break Preemption::ServerDrain,
+        }
+    };
+    debug!(
+        stage = "connection_close",
+        cause = preemption.as_str(),
+        "connection work cancelled by a close request"
+    );
+    Ok(())
+}
+
+/// Turn a server drain into a graceful close of this connection.
+fn forward_drain(close: &CloseControl, deadline: Instant) {
+    // An attached control cannot refuse the request, and a connection that is
+    // already closing keeps the close it has.
+    let request = close.request_drain_by(deadline);
+    debug!(
+        stage = "connection_close",
+        ?request,
+        "server drain forwarded to the connection"
+    );
+}
+
+impl<S, E, R, K, F> Connection<'_, S, E, R, K, F>
+where
+    S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync,
+    E: Packet,
+    R: Stream<Item = io::Result<DecodedItem<F::Frame>>> + Unpin,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+    Envelope: DecodeWith<S> + EncodeWith<S>,
+{
+    /// Whether a graceful close has been requested for this connection.
+    pub(super) fn is_closing(&self) -> bool { self.close.drain_deadline().is_some() }
+
+    /// Stop reading, write the frames already accepted, and end the loop.
+    ///
+    /// Called at a step boundary, so a buffered handler and the reply it owed
+    /// have already finished. What remains is input that will never be served
+    /// and output that was accepted earlier:
+    ///
+    /// - a request body still arriving is abandoned, because the frames that would complete it are
+    ///   no longer read, and requests parked behind it are discarded with the loop state;
+    /// - the push lanes are sealed and the frames they hold are written, so a producer told its
+    ///   push was accepted still has it delivered, while a later push is refused.
+    ///
+    /// The drain has no bound of its own. The caller's
+    /// [`run_until_preempted`] drops this future when the close's deadline
+    /// passes, and the server stop token still abandons a write that would
+    /// block.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport error raised while writing a queued frame.
+    pub(super) async fn close_gracefully(&mut self, state: &mut LoopState) -> io::Result<Step> {
+        state.streams.abort();
+        let serializer = self.ctx.serializer;
+        let codec = self.ctx.codec;
+        let shutdown = self.shutdown;
+        let flushed = {
+            let Connection {
+                sink,
+                inbound,
+                actor,
+                ..
+            } = self;
+            let mut transport = PushTransport {
+                serializer,
+                codec,
+                sink,
+                pipeline: &mut inbound.pipeline,
+                diagnostics: push_diagnostics::<F>(&**actor),
+            };
+            write_accepted_pushes(&mut transport, &mut **actor, shutdown).await?
+        };
+        if flushed {
+            self.close.record_flushed();
+        }
+        debug!(
+            stage = "connection_close",
+            flushed, "graceful close finished draining accepted output"
+        );
+        Ok(Step::Closed)
+    }
+}
+
+/// Seal the push lanes and write the frames they already hold.
+///
+/// Returns whether every frame reached the transport. A server stop abandons a
+/// write that would block, exactly as it does for any other push, and the
+/// frames behind it are dropped.
+///
+/// Unlike the drain that follows a peer's half-close, no idle grace applies:
+/// the caller asked for this close and gave it a deadline, so that deadline —
+/// enforced by [`run_until_preempted`] — is the bound, and a slow but reading
+/// peer keeps the whole of it.
+async fn write_accepted_pushes<S, K, F>(
+    transport: &mut PushTransport<'_, S, K, F>,
+    actor: &mut ConnectionActor<Envelope, (), F::Frame>,
+    shutdown: &CancellationToken,
+) -> io::Result<bool>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+{
+    let pending = actor.take_pending_pushes();
+    let diagnostics = transport.diagnostics.with_priority(pending.priority);
+    for frame in pending.frames {
+        let started = Instant::now();
+        let write = transport.write(frame);
+        let bound = write_before_bound(write, shutdown, std::future::pending()).await?;
+        if !bound.is_finished() {
+            diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+#[path = "connection_close_tests.rs"]
+mod tests;

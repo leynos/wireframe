@@ -187,6 +187,8 @@ pub struct ConnectionActor<F, E = NoProtocolError, P = F> {
     /// The inbound loop fills this before cancelling [`Self::peer_closed`], so
     /// the cancellation warning can name the cause.
     unobserved_cause: Option<Arc<OnceLock<UnobservedCause>>>,
+    /// Close control of the server connection this actor serves, if any.
+    close: Option<Arc<crate::close::CloseControl>>,
 }
 
 impl<F, E> ConnectionActor<F, E>
@@ -368,6 +370,7 @@ where
             grace_timer: Arc::new(TokioGraceTimer),
             response_correlation: None,
             unobserved_cause: None,
+            close: None,
         };
         // The server owns the connection lifecycle in its accept loop, so only
         // a tracked actor logs an opening that the gauge count accounts for.

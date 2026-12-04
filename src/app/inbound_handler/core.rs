@@ -34,6 +34,7 @@ use super::{
         ConnectionResponseActor,
         build_connection_actor,
     },
+    connection_close::run_until_preempted,
     dispatch::parse_envelope,
     framing::{prepare_connection_framing, report_truncation},
     inbound_frames::{BoundState, build_inbound_frames},
@@ -41,6 +42,7 @@ use super::{
     stream_dispatch::{self, DispatchContext},
 };
 use crate::{
+    close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
@@ -88,6 +90,8 @@ where
     pub(crate) read_timeout_ms: u64,
     /// Server shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
+    /// Server drain signal; requesting it closes this connection gracefully.
+    pub(crate) drain: &'a DrainSignal,
     /// Template cloned to build this connection's push queues.
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry this connection publishes its push handle to.
@@ -208,7 +212,8 @@ where
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
             .with_peer_address(connection.peer_addr);
-    let outcome = stream_dispatch::run(stream_dispatch::Connection {
+    let close = response_actor.close_control();
+    let run = stream_dispatch::run(stream_dispatch::Connection {
         reader: &mut reader,
         sink: &mut sink,
         inbound: &mut inbound,
@@ -216,14 +221,19 @@ where
         ctx: &dispatch,
         shutdown: connection.shutdown,
         peer_eof: &peer_eof,
+        close: &close,
         recovery,
         wait: Duration::from_millis(connection.read_timeout_ms),
-    })
-    .await;
+    });
+    // An immediate close, or a deadline that has passed, drops the loop here.
+    let outcome = run_until_preempted(run, &close, connection.drain).await;
     if let Err(error) = &outcome {
         // The reader still holds what the peer abandoned; report it first.
         report_truncation::<W, F>(&reader, &mut inbound.pipeline, error);
     }
+    // Release the transport before the actor bundle publishes the close, so a
+    // caller woken by it finds the socket already closed.
+    drop((sink, reader));
     outcome
 }
 
