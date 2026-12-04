@@ -82,6 +82,7 @@ pub(crate) fn boundary_case() -> impl Strategy<Value = BudgetCase> {
         equality_or_beyond_case(),
         unrepresentable_case(),
         headroom_case(),
+        near_max_additional_case(),
     ]
 }
 
@@ -144,6 +145,53 @@ fn headroom_case() -> impl Strategy<Value = BudgetCase> {
             boundary: Boundary::Headroom,
         }
     })
+}
+
+/// Generate a case whose addend, rather than its accumulated total, sits near
+/// `usize::MAX`.
+///
+/// The removed size-limit property generated both operands near the top of the
+/// range. This keeps that coverage without duplicating the generator: the
+/// addend is near the maximum, the accumulated value is small, and the case is
+/// either representable or unrepresentable.
+fn near_max_additional_case() -> impl Strategy<Value = BudgetCase> {
+    (0usize..=3, 0usize..=3, 0usize..=1, any::<bool>()).prop_map(
+        |(offset, slack, distance, at_max_limit)| {
+            let additional = usize::MAX - offset;
+            let accumulated = offset + distance;
+            if distance == 0 {
+                let sum = usize::MAX;
+                let limit = if at_max_limit {
+                    NonZeroUsize::MAX
+                } else {
+                    non_zero(sum - slack)
+                };
+                let boundary = if limit.get() == sum {
+                    Boundary::Equality
+                } else {
+                    Boundary::Headroom
+                };
+                BudgetCase {
+                    accumulated,
+                    additional,
+                    limit,
+                    boundary,
+                }
+            } else {
+                let limit = if at_max_limit {
+                    NonZeroUsize::MAX
+                } else {
+                    non_zero(slack + 1)
+                };
+                BudgetCase {
+                    accumulated,
+                    additional,
+                    limit,
+                    boundary: Boundary::Unrepresentable,
+                }
+            }
+        },
+    )
 }
 
 proptest! {

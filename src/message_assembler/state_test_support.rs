@@ -2,35 +2,51 @@
 //!
 //! These live in a child module so the state's public surface stays free of
 //! test-only reads. They compare the incrementally maintained values against
-//! full recomputations.
+//! full recomputations and capture the state a refused admission must leave
+//! untouched.
 
 use super::MessageAssemblyState;
+use crate::message_assembler::{MessageKey, StreamingAssemblyId, accounting::AssemblySnapshot};
 
-/// Snapshot of the buffered ledger, used to prove that a refusal changed
-/// nothing.
+/// Snapshot of one live streaming assembly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LedgerSnapshot {
-    /// Live buffered partial assemblies.
-    pub(crate) buffered_count: usize,
-    /// Running payload total, excluding the per-entry charge.
-    pub(crate) buffered_bytes: usize,
-    /// Charged total, or `None` when the seeded ledger is unrepresentable.
-    pub(crate) charged_bytes: Option<usize>,
-    /// Deadline records in the buffered expiry index.
-    pub(crate) indexed_deadlines: usize,
+pub(crate) struct StreamingSnapshot {
+    /// Message key the assembly is registered under.
+    pub(crate) key: MessageKey,
+    /// Identity that distinguishes it from a reuse of the key.
+    pub(crate) id: StreamingAssemblyId,
+}
+
+/// Snapshot of the buffered and streaming state for refusal assertions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StateSnapshot {
+    /// Buffered partials, ledger totals and the deadline index.
+    pub(crate) buffered: AssemblySnapshot,
+    /// Live streaming assemblies ordered by key.
+    pub(crate) streaming: Vec<StreamingSnapshot>,
+    /// Streaming identities evicted during admission and awaiting reporting.
+    pub(crate) deferred_evictions: Vec<StreamingAssemblyId>,
 }
 
 impl MessageAssemblyState {
-    /// Snapshot the buffered ledger without rescanning the map.
+    /// Snapshot the whole assembly state without rescanning the map.
     ///
     /// Deliberately seeded tests use this instead of a full rescan, because a
     /// seeded ledger intentionally disagrees with the sum of retained partials.
-    pub(crate) fn ledger_snapshot(&self) -> LedgerSnapshot {
-        LedgerSnapshot {
-            buffered_count: self.assemblies.len(),
-            buffered_bytes: self.assemblies.total_buffered_bytes(),
-            charged_bytes: self.assemblies.checked_total_charged_bytes(),
-            indexed_deadlines: self.assemblies.indexed_deadlines(),
+    pub(crate) fn snapshot(&self) -> StateSnapshot {
+        let mut streaming: Vec<_> = self
+            .streaming_assemblies
+            .iter()
+            .map(|(key, partial)| StreamingSnapshot {
+                key: *key,
+                id: partial.id(),
+            })
+            .collect();
+        streaming.sort_by_key(|entry| entry.key);
+        StateSnapshot {
+            buffered: self.assemblies.snapshot(),
+            streaming,
+            deferred_evictions: self.deferred_streaming_evictions.clone(),
         }
     }
 

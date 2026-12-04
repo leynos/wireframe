@@ -118,7 +118,9 @@ pub enum MessageAssemblyError {
         /// Total bytes that would result from accepting the frame. An
         /// unrepresentable total is reported as `usize::MAX`.
         attempted: usize,
-        /// Configured per-connection byte cap.
+        /// Configured per-connection byte cap. When an unrepresentable total
+        /// is refused with no aggregate budget configured, this is
+        /// `NonZeroUsize::MAX`.
         limit: NonZeroUsize,
     },
 

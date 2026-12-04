@@ -18,14 +18,19 @@ use crate::message_assembler::{
     MessageAssemblyError,
     MessageAssemblyState,
     MessageKey,
-    test_helpers::{continuation_header, submit_first, submit_first_at},
+    test_helpers::{
+        continuation_header,
+        continuation_header_untracked,
+        submit_first,
+        submit_first_at,
+    },
 };
 
 include!("../../tests/support/non_zero.rs");
 
-/// A refused first frame leaves the buffered ledger exactly as it was.
+/// A refused first frame leaves the whole assembly state exactly as it was.
 #[test]
-fn refused_first_frame_leaves_the_ledger_unchanged() {
+fn refused_first_frame_leaves_the_state_unchanged() {
     let mut state = MessageAssemblyState::with_budgets(
         nz!(1024),
         Duration::from_secs(30),
@@ -33,7 +38,7 @@ fn refused_first_frame_leaves_the_ledger_unchanged() {
         None,
     );
     submit_first(&mut state, 1, b"abcd", false).expect("exact-fit assembly admitted");
-    let before = state.ledger_snapshot();
+    let before = state.snapshot();
 
     let err =
         submit_first(&mut state, 2, b"abcde", false).expect_err("one entry too many is refused");
@@ -47,7 +52,7 @@ fn refused_first_frame_leaves_the_ledger_unchanged() {
         "the refusal reports the charged total that would have been retained"
     );
     assert_eq!(
-        state.ledger_snapshot(),
+        state.snapshot(),
         before,
         "a refused first frame must not change the ledger"
     );
@@ -89,7 +94,7 @@ fn first_frame_equal_to_a_max_budget_is_admitted(
 fn seeded_unrepresentable_ledger_is_refused_without_budgets() {
     let mut state = MessageAssemblyState::new(nz!(1024), Duration::from_secs(30));
     state.seed_buffered_payload_bytes(usize::MAX - 1);
-    let before = state.ledger_snapshot();
+    let before = state.snapshot();
 
     let err = submit_first(&mut state, 1, b"", false)
         .expect_err("an unrepresentable charged total is refused without budgets");
@@ -103,7 +108,7 @@ fn seeded_unrepresentable_ledger_is_refused_without_budgets() {
         "no-budget overflow fails closed against the maximum limit"
     );
     assert_eq!(
-        state.ledger_snapshot(),
+        state.snapshot(),
         before,
         "the refused admission inserts nothing"
     );
@@ -206,8 +211,8 @@ fn refusal_is_transactional_relative_to_the_post_sweep_state() {
         "the refusal reports an overflow, not a budget comparison"
     );
     assert_eq!(
-        state.ledger_snapshot(),
-        control.ledger_snapshot(),
+        state.snapshot(),
+        control.snapshot(),
         "a refusal preserves the post-sweep state, including the purge it performed"
     );
 }
@@ -239,6 +244,39 @@ fn continuation_overflow_frees_the_assembly() {
         0,
         "the refused continuation frees the assembly"
     );
+    assert_eq!(
+        state.indexed_deadlines(),
+        0,
+        "the deadline record is released"
+    );
+}
+
+/// A continuation is refused when the current total is representable but the
+/// continuation's addition overflows.
+#[test]
+fn continuation_overflow_from_a_representable_total_frees_the_assembly() {
+    let mut state = MessageAssemblyState::new(nz!(1024), Duration::from_secs(30));
+    submit_first(&mut state, 1, b"", false).expect("empty assembly admitted");
+    state.seed_buffered_payload_bytes(usize::MAX - MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES);
+    assert_eq!(
+        state.checked_total_charged_bytes(),
+        Some(usize::MAX),
+        "the seeded current total is representable"
+    );
+
+    let err = state
+        .accept_continuation_frame(&continuation_header_untracked(1, 1, false), b"x")
+        .expect_err("adding the continuation charge overflows");
+    assert_eq!(
+        err,
+        MessageAssemblyError::ConnectionBudgetExceeded {
+            key: MessageKey(1),
+            attempted: usize::MAX,
+            limit: NonZeroUsize::MAX,
+        },
+        "the overflow is reported as the aggregate error"
+    );
+    assert_eq!(state.buffered_count(), 0, "the refusal frees the assembly");
     assert_eq!(
         state.indexed_deadlines(),
         0,

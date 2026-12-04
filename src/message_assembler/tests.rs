@@ -281,3 +281,11 @@ mod expiry_tests;
 
 #[path = "checked_admission_tests.rs"]
 mod checked_admission_tests;
+
+// =============================================================================
+// Expiry and continuation-abort refusal (issue #991) - see
+// expiry_refusal_tests.rs
+// =============================================================================
+
+#[path = "expiry_refusal_tests.rs"]
+mod expiry_refusal_tests;

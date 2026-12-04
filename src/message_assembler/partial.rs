@@ -126,6 +126,18 @@ impl PartialAssembly {
         self.metadata.len().saturating_add(self.body.len())
     }
 
+    /// First-frame metadata retained by this partial.
+    #[cfg(test)]
+    pub(super) fn metadata(&self) -> &[u8] { &self.metadata }
+
+    /// Body bytes accumulated so far.
+    #[cfg(test)]
+    pub(super) fn body(&self) -> &[u8] { &self.body }
+
+    /// Debug rendering of the ordering state.
+    #[cfg(test)]
+    pub(super) fn series_debug(&self) -> String { format!("{:?}", self.series) }
+
     /// Consume the assembly, enforcing any declared total.
     ///
     /// The partial state is always freed. A mismatch is reported instead of

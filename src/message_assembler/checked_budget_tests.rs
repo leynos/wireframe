@@ -231,13 +231,42 @@ const WIDER_LIMIT: NonZeroUsize = match NonZeroUsize::new(20) {
     None => panic!("twenty is non-zero"),
 };
 
+/// A connection limit that the precedence charge still exceeds.
+const CONNECTION_LIMIT: NonZeroUsize = match NonZeroUsize::new(10) {
+    Some(limit) => limit,
+    None => panic!("ten is non-zero"),
+};
+
+/// An in-flight limit tighter than [`CONNECTION_LIMIT`] and the charge.
+const TIGHTER_LIMIT: NonZeroUsize = match NonZeroUsize::new(5) {
+    Some(limit) => limit,
+    None => panic!("five is non-zero"),
+};
+
 #[rstest]
-#[case::connection_first(NonZeroUsize::MIN, NonZeroUsize::MIN, ReportedBudget::Connection)]
-#[case::in_flight_tighter(WIDER_LIMIT, NonZeroUsize::MIN, ReportedBudget::InFlight)]
+#[case::connection_first(
+    NonZeroUsize::MIN,
+    NonZeroUsize::MIN,
+    ReportedBudget::Connection,
+    NonZeroUsize::MIN
+)]
+#[case::in_flight_only(
+    WIDER_LIMIT,
+    NonZeroUsize::MIN,
+    ReportedBudget::InFlight,
+    NonZeroUsize::MIN
+)]
+#[case::both_exceeded_in_flight_tighter(
+    CONNECTION_LIMIT,
+    TIGHTER_LIMIT,
+    ReportedBudget::Connection,
+    CONNECTION_LIMIT
+)]
 fn aggregate_reports_the_documented_precedence(
     #[case] connection_limit: NonZeroUsize,
     #[case] in_flight_limit: NonZeroUsize,
     #[case] reported: ReportedBudget,
+    #[case] expected_limit: NonZeroUsize,
 ) {
     let budgets = AggregateBudgets {
         connection: Some(connection_limit),
@@ -247,7 +276,7 @@ fn aggregate_reports_the_documented_precedence(
         .expect_err("the charge crosses an applicable limit");
     assert_eq!(
         err,
-        reported.error(MessageKey(1), 11, NonZeroUsize::MIN),
+        reported.error(MessageKey(1), 11, expected_limit),
         "the documented budget is reported first: {reported:?}"
     );
 }

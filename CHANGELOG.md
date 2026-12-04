@@ -44,8 +44,13 @@ All notable changes to this project will be documented in this file.
   state with no aggregate budget now fails closed when its charged total cannot
   be represented. A refused first frame adds no partial and no charge to the
   ledger. See
-  [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md)
-  ([#991](https://github.com/leynos/wireframe/issues/991), [#987](https://github.com/leynos/wireframe/issues/987)).
+  [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md).
+
+  Related issues:
+
+  - [#991](https://github.com/leynos/wireframe/issues/991)
+  - [#987](https://github.com/leynos/wireframe/issues/987)
+  - [#825](https://github.com/leynos/wireframe/issues/825)
 
 - Deliver streaming request bodies to route handlers. A route registered with
   `WireframeApp::streaming_route` receives `RequestParts` and a

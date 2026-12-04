@@ -57,6 +57,10 @@ impl AssemblyTracker {
         }
         self.buffered_payload_bytes += bytes;
         self.expiry_index.insert((started_at, key));
+        debug_assert!(
+            self.checked_total_charged_bytes().is_some(),
+            "admission must leave the charged total representable after insert"
+        );
     }
 
     /// Append an admitted continuation body and account for its bytes.
@@ -67,6 +71,10 @@ impl AssemblyTracker {
         };
         partial.push_body(body);
         self.buffered_payload_bytes += body.len();
+        debug_assert!(
+            self.checked_total_charged_bytes().is_some(),
+            "admission must leave the charged total representable after append"
+        );
     }
 
     /// Remove the partial assembly for `key`, releasing its bytes and deadline.
@@ -148,5 +156,60 @@ impl AssemblyTracker {
             .values()
             .map(PartialAssembly::buffered_bytes)
             .sum()
+    }
+}
+
+/// Snapshot of one live buffered partial for refusal assertions.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BufferedSnapshot {
+    /// Message key the partial is registered under.
+    pub(crate) key: MessageKey,
+    /// First-frame metadata retained by the partial.
+    pub(crate) metadata: Vec<u8>,
+    /// Body bytes accumulated so far.
+    pub(crate) body: Vec<u8>,
+    /// Debug rendering of the ordering state.
+    pub(crate) series: String,
+    /// Clock reading at which the assembly began.
+    pub(crate) started_at: Instant,
+}
+
+/// Snapshot of the buffered ledger for refusal assertions.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AssemblySnapshot {
+    /// Live partials ordered by key, with their contents.
+    pub(crate) buffered: Vec<BufferedSnapshot>,
+    /// Running payload total.
+    pub(crate) payload_bytes: usize,
+    /// Charged total, or `None` when the seeded ledger is unrepresentable.
+    pub(crate) charged_bytes: Option<usize>,
+    /// Number of deadline records.
+    pub(crate) deadline_records: usize,
+}
+
+#[cfg(test)]
+impl AssemblyTracker {
+    /// Snapshot every buffered partial and the running totals.
+    pub(crate) fn snapshot(&self) -> AssemblySnapshot {
+        let mut buffered: Vec<_> = self
+            .assemblies
+            .iter()
+            .map(|(key, partial)| BufferedSnapshot {
+                key: *key,
+                metadata: partial.metadata().to_vec(),
+                body: partial.body().to_vec(),
+                series: partial.series_debug(),
+                started_at: partial.started_at(),
+            })
+            .collect();
+        buffered.sort_by_key(|entry| entry.key);
+        AssemblySnapshot {
+            buffered,
+            payload_bytes: self.buffered_payload_bytes,
+            charged_bytes: self.checked_total_charged_bytes(),
+            deadline_records: self.expiry_index.len(),
+        }
     }
 }
