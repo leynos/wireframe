@@ -569,6 +569,43 @@ preamble, idle recycle, and lease-drop steps are unchanged. See
 [ADR 013](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md)
 for the accepted ownership model.
 
+**Annotation (2026-12-04):** Since
+[#945](https://github.com/leynos/wireframe/issues/945), `acquire()` grants from
+the calling task when no actor-routed acquisition is in flight, rather than
+sending a command for every acquisition. The caller probes the rotated slot
+permits, then re-checks the pending gate, lifecycle, and shutdown flag before
+building a lease, so the grant cannot overtake a queued waiter. The mailbox
+command and actor-side slot rotation described above remain the slow path and
+still own admission, fairness, the permit race, and shutdown. The `bb8`
+checkout, preamble, idle recycle, and lease-drop steps are unchanged either way.
+
+For screen readers: the following flowchart shows the two acquisition routes
+that `PoolHandle::acquire` selects between.
+
+```mermaid
+flowchart TD
+    A[Start PoolHandle acquire] --> B{Lifecycle running, shutdown clear, no pending acquisition?}
+    B -->|no| E[Send Acquire command to scheduler]
+    B -->|yes| C[Probe rotated slot permits]
+    C -->|no permit| E
+    C -->|permit taken| D[Post-probe re-check of gate, lifecycle, shutdown]
+    D -->|still clear| F[Build PooledClientLease for the caller]
+    D -->|changed| G[Drop permit and take the slow path]
+    G --> E
+    E --> H[Actor admits and queues the request]
+    H --> I[Actor sweeps permits or races the blocked slots]
+    I --> J[Reply with a lease or a typed error]
+    F --> K[Return lease]
+    J --> K
+```
+
+In text: when the pool is running, not shut down, and no acquisition is
+pending, the caller probes the rotated slot permits. If it takes one, it
+re-checks the same conditions and only then builds the lease. Any change
+rejects the grant, returns the permit, and routes the caller through the
+scheduler. Otherwise the scheduler admits the request to its fairness queue,
+sweeps or races for a permit, and replies with a lease or a typed error.
+
 ## Decision record for 17.3.1
 
 - Decision: ship streaming-response consumption as a trait plus adaptor stream
@@ -618,6 +655,18 @@ for the accepted ownership model.
   - handle fairness is additive above the existing slot-permit budget;
   - the scheduler never bypasses `max_in_flight_per_socket`, serialized socket
     access, or idle recycle behaviour inherited from `17.2.1`.
+
+**Annotation (2026-12-04):** Since
+[#945](https://github.com/leynos/wireframe/issues/945), the scheduling-model
+bullet that calls every `PoolHandle::acquire()` a mailbox command describes
+only the slow path. An uncontended acquisition probes the rotated slot permits
+from the calling task and re-checks the pending gate before granting, so it
+cannot overtake a handle already in the fairness queues. Fast grants do not
+register the handle, so `Drop` sends `DeregisterHandle` only after a mailbox
+acquisition. The fairness policy still decides the rotation among waiting
+handles; a fast grant occurs only while that queue is empty. See the
+[ADR 013 amendment](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md#amendment-2026-12-04-caller-side-immediate-grant-945)
+for the gate and linearization argument.
 
 ### Bounded waiter admission
 
