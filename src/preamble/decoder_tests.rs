@@ -141,7 +141,7 @@ fn completion_mapping_can_return_a_typed_consumer_rejection() {
     }
     .try_map(|_| Err::<(), _>(42_u16));
     assert!(
-        matches!(step, PreambleDecodeStep::Rejected(42_u16)),
+        matches!(step, PreambleDecodeStep::Reject(42_u16)),
         "semantic validation must preserve its typed reason"
     );
 }
@@ -151,7 +151,7 @@ fn incomplete_and_failed_steps_do_not_run_completion_validation() {
     let calls = Cell::new(0);
     let steps = [
         PreambleDecodeStep::<u8, _>::NeedMore { additional: 2 },
-        PreambleDecodeStep::Rejected(7),
+        PreambleDecodeStep::Reject(7),
         PreambleDecodeStep::Malformed(DecodeError::InvalidBooleanValue(2)),
     ];
     let mut mapped = steps.into_iter().map(|step| {
@@ -168,7 +168,7 @@ fn incomplete_and_failed_steps_do_not_run_completion_validation() {
         "retain the shortfall without running validation"
     );
     assert!(
-        matches!(mapped.next(), Some(PreambleDecodeStep::Rejected(7))),
+        matches!(mapped.next(), Some(PreambleDecodeStep::Reject(7))),
         "retain the existing consumer reason"
     );
     assert!(
@@ -200,7 +200,7 @@ fn closure_decoders_preserve_the_consumer_rejection_type() {
         "a closure can accept a complete value"
     );
     assert!(
-        matches!(decoder.decode(&[2]), PreambleDecodeStep::Rejected(42)),
+        matches!(decoder.decode(&[2]), PreambleDecodeStep::Reject(42)),
         "a closure can reject with a typed reason"
     );
 }

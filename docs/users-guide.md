@@ -956,9 +956,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_preamble_decoder(
             |bytes: &[u8]| match bytes.first() {
                 None => PreambleDecodeStep::<(), RejectReason>::NeedMore { additional: 1 },
-                Some(0) => PreambleDecodeStep::Rejected(RejectReason::NoReply),
-                Some(1) => PreambleDecodeStep::Rejected(RejectReason::ReplyA),
-                Some(_) => PreambleDecodeStep::Rejected(RejectReason::ReplyB),
+                Some(0) => PreambleDecodeStep::Reject(RejectReason::NoReply),
+                Some(1) => PreambleDecodeStep::Reject(RejectReason::ReplyA),
+                Some(_) => PreambleDecodeStep::Reject(RejectReason::ReplyB),
             },
             |rejection: &PreambleRejection<RejectReason>, stream| {
                 Box::pin(async move {

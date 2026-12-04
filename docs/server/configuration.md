@@ -145,7 +145,7 @@ For a typed rejection handler, register the decoder and handler together with
 `with_preamble_decoder`. The decoder is synchronous and receives raw buffered
 bytes, beginning with an empty slice. Return
 `PreambleDecodeStep::NeedMore { additional }` to request bytes,
-`Complete { value, consumed }` for success, `Rejected(reason)` for a
+`Complete { value, consumed }` for success, `Reject(reason)` for a
 consumer-defined rejection, or `Malformed(error)` for a bincode decode error.
 The framework owns reads, validates `consumed`, and retains bytes beyond that
 boundary for application processing. Its read buffer is limited to 1 KiB;
@@ -169,11 +169,17 @@ the previous decoder and handler. Calling `with_preamble::<T>()` clears the
 typed pair and both legacy preamble callbacks. The success handler remains
 independent and still runs after successful decoding.
 
-Typed preamble rejections use the `wireframe_decode_rejections_total` counter
-with `path="preamble"` and fixed `reason` labels: `decoder_rejection`,
-`limit_exceeded`, and `decode_error`. Consumer reason values are not metric
-labels. Shutdown can cancel the read or the typed callback, so a reply written
-by the callback is best-effort.
+Consumer decoder rejections use
+`wireframe_preamble_rejections_total{reason="decoder_rejection"}`. Framework
+failures use `wireframe_decode_rejections_total` with `path="preamble"` and
+fixed `reason` labels: `limit_exceeded` or `decode_error`. Each failure records
+only its selected counter. Consumer reason values are not metric labels.
+Shutdown can cancel the read or the typed callback, so a reply written by the
+callback is best-effort.
+
+Both `PreambleDecodeStep` and `PreambleRejection` are non-exhaustive.
+Downstream matches must include a wildcard fallback for future framework
+variants.
 
 `PreambleDecodeStep::try_map` maps a `Complete` step. When that step comes from
 `decode_bincode_prefix`, it runs after bincode has decoded the whole value; a

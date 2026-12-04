@@ -1127,8 +1127,8 @@ also closes the connection.
 
 Registering `WireframeServer::with_preamble_decoder` selects an opt-in typed
 path. A synchronous `PreambleDecoder<T>` maps raw buffered bytes to
-`PreambleDecodeStep`: `NeedMore`, `Complete`, consumer `Rejected`, or
-`Malformed`. `decode_bincode_prefix` adapts bincode to these steps, and
+`PreambleDecodeStep`: `NeedMore`, `Complete`, consumer `Reject`, or `Malformed`.
+`decode_bincode_prefix` adapts bincode to these steps, and
 `PreambleDecodeStep::try_map` can validate a completed value. The paired
 `PreambleRejectionHandler` receives `PreambleRejection<R>`, which keeps the
 consumer reason separate from framework timeout, I/O, size-limit, malformed,
@@ -1149,10 +1149,13 @@ path remains in use.
 
 Keep the read deadline limited to decoding, replay bytes after `consumed`, and
 preserve shutdown cancellation around both the read and best-effort rejection
-reply. Record metrics before invoking the callback and use only fixed reason
-labels. At most one failure handler is invoked for a rejection; shutdown may
-cancel the task before the callback starts or abandon a best-effort reply.
-Consumer reason values must not become metric labels.
+reply. Record metrics before invoking the callback: consumer rejections use
+`wireframe_preamble_rejections_total{reason="decoder_rejection"}`, while
+framework failures use `wireframe_decode_rejections_total{path="preamble"}`
+with the fixed `limit_exceeded` or `decode_error` reason. Record only the
+selected counter for each failure. At most one failure handler is invoked for a
+rejection; shutdown may cancel the task before the callback starts or abandon a
+best-effort reply. Consumer reason values must not become metric labels.
 
 ### Issue #640: local ownership hot paths
 
