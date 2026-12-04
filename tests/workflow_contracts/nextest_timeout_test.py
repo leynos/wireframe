@@ -1,11 +1,12 @@
 """Pin the checked-in nextest timeout policy and prove its ordering.
 
-`compile_tests` gets an eight-minute override while the global ceiling stays at
-ten, and both coverage workflows state a 900 s Cargo watchdog. That policy
-applies to noncoverage nextest runs. The coverage invocation compiles the
-compile-time harnesses out with `cfg(coverage)`, so the watchdog bounds the
-runtime suite there rather than the compile test; the execution paths
-themselves are pinned in `compile_gate_contract_test`.
+The root `compile_tests` and companion `connector_contracts` drivers each get
+an eight-minute override while the global ceiling stays at ten, and both
+coverage workflows state a 900 s Cargo watchdog. That policy applies to
+noncoverage nextest runs. The coverage invocation compiles the compile-time
+harnesses out with `cfg(coverage)`, so the watchdog bounds the runtime suite
+there rather than the compile tests; the execution paths themselves are pinned
+in `compile_gate_contract_test`.
 """
 
 from __future__ import annotations
@@ -27,6 +28,10 @@ from timeout_policy import (
 NEXTEST_CONFIG: Path = REPO_ROOT / ".config" / "nextest.toml"
 COMPILE_TEST_FILTER: str = (
     "package(=wireframe) & binary(=compile_error) & test(=compile_tests)"
+)
+CONNECTOR_TEST_FILTER: str = (
+    "package(=wireframe_testing) & binary(=connector_ui) "
+    "& test(=connector_contracts)"
 )
 
 
@@ -72,22 +77,25 @@ def test_action_timeout_and_coverage_ceiling_are_preserved() -> None:
     assert default["global-timeout"] == "10m"
 
 
-def test_only_the_aggregate_compile_test_gets_the_extended_budget() -> None:
-    """The finite eight-minute override matches only the nested UI suite."""
+def test_only_trybuild_drivers_get_the_extended_budget() -> None:
+    """The finite eight-minute override matches exactly both nested UI suites."""
     default = nextest_config()["profile"]["default"]
     overrides = default["overrides"]
 
-    assert len(overrides) == 1
-    override = overrides[0]
-    assert override["filter"] == COMPILE_TEST_FILTER
-    assert override["slow-timeout"] == {
-        "period": "60s",
-        "terminate-after": 8,
-        "grace-period": "5s",
+    assert len(overrides) == 2
+    assert {override["filter"] for override in overrides} == {
+        COMPILE_TEST_FILTER,
+        CONNECTOR_TEST_FILTER,
     }
-    assert 60 * override["slow-timeout"]["terminate-after"] < 10 * 60, (
-        "the override deadline must stay inside the whole-run ceiling"
-    )
+    for override in overrides:
+        assert override["slow-timeout"] == {
+            "period": "60s",
+            "terminate-after": 8,
+            "grace-period": "5s",
+        }
+        assert 60 * override["slow-timeout"]["terminate-after"] < 10 * 60, (
+            "every override deadline must stay inside the whole-run ceiling"
+        )
 
 
 def assert_no_timeout_violations(
