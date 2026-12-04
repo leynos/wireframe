@@ -223,10 +223,15 @@ baseline and does not require that transfer as an interim capability.
 
 Exercise both buffered assembly and a streaming route. The streaming route
 receives each body chunk as its frame is accepted, without waiting for message
-completion. Wireframe enforces byte budgets, concurrent cap, and expiry; the
-adapter owns only the protocol key and completion rule. Store golden bytes in
-the [RFC 0008 harness](rfc-0008-external-adapter-conformance-harness.md); RFC
-0008 owns the detailed conformance matrix.
+completion. Add streaming cases for exact completion, each terminal
+continuation rejection, and expiry after an accepted chunk. Assert that exact
+completion produces a normal end, while a rejected or expired live series
+delivers an explicit terminal failure distinguishable from normal completion.
+The route must not receive the rejected frame's body as an accepted chunk.
+Wireframe enforces byte budgets, concurrent cap, and expiry; the adapter owns
+only the protocol key and completion rule. Store golden bytes in the
+[RFC 0008 harness](rfc-0008-external-adapter-conformance-harness.md); RFC 0008
+owns the detailed conformance matrix.
 
 ## Staging and open decisions
 
