@@ -778,6 +778,9 @@ These features are opt-in:
 - **`FrameCodec::into_payload_buffer`** hands a received payload to the client
   as a mutable buffer. The default copies, so existing codecs need no change.
   See [Zero-copy payloads](users-guide.md#zero-copy-payloads).
+- **`FrameCodec::max_payload_length`** tells the client how large a
+  `send_streaming` chunk may be. It defaults to `max_frame_length`; override it
+  if the encoder counts bytes the codec adds against its limit.
 - **`WireframeServer::spawn`** runs the server in the background and returns a
   cloneable `ServerShutdown` with `stop()` and `drained()`. See
   [Running servers](users-guide.md#running-servers).

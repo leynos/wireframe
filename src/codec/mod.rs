@@ -134,6 +134,29 @@ pub trait FrameCodec: Send + Sync + Clone + 'static {
 
     /// Maximum frame length this codec will accept.
     fn max_frame_length(&self) -> usize;
+
+    /// Largest payload [`wrap_payload`][Self::wrap_payload] can take while the
+    /// encoder still accepts the resulting frame.
+    ///
+    /// Callers that choose a payload size themselves, such as the client's
+    /// [`send_streaming`](crate::client::WireframeClient::send_streaming),
+    /// budget against this value. The default returns
+    /// [`max_frame_length`][Self::max_frame_length], which is correct for a
+    /// codec whose limit applies to the payload alone.
+    ///
+    /// Override this method when the encoder counts bytes the codec adds
+    /// (a tag, a sequence number, an in-band header) against its limit, and
+    /// return the limit less those bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::codec::{FrameCodec, LengthDelimitedFrameCodec};
+    ///
+    /// let codec = LengthDelimitedFrameCodec::new(128);
+    /// assert_eq!(codec.max_payload_length(), 128);
+    /// ```
+    fn max_payload_length(&self) -> usize { self.max_frame_length() }
 }
 
 #[cfg(test)]

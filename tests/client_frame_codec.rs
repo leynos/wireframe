@@ -39,6 +39,11 @@ use wireframe_testing::{
     spawn_wireframe_server,
 };
 
+#[path = "common/tagging_codec.rs"]
+mod tagging_codec;
+
+use tagging_codec::{TaggingCodec, WRAP_TAG};
+
 /// Frame limit shared by both ends of each round trip.
 const FRAME_LIMIT: usize = 1024;
 
@@ -216,6 +221,54 @@ async fn send_streaming_respects_the_codec_frame_limit(
         usize::try_from(outcome.frames_sent())? == payloads.len(),
         "the outcome must count the frames that reached the wire",
     )
+}
+
+/// Split a byte stream of four-byte big-endian length-prefixed frames.
+fn length_prefixed_frames(wire: &[u8]) -> TestResult<Vec<Vec<u8>>> {
+    let mut decoder = LengthDelimitedFrameCodec::new(FRAME_LIMIT).decoder();
+    let mut buffer = BytesMut::from(wire);
+    let mut frames = Vec::new();
+    while let Some(frame) = decoder.decode(&mut buffer)? {
+        frames.push(frame.to_vec());
+    }
+    ensure(buffer.is_empty(), "the stream must end on a frame boundary")?;
+    Ok(frames)
+}
+
+#[tokio::test]
+async fn send_streaming_leaves_room_for_bytes_the_codec_adds() -> TestResult {
+    // `TaggingCodec` appends one byte while wrapping and its encoder counts
+    // that byte against the limit, so a chunk sized to the whole limit would
+    // be rejected as oversized.
+    const LIMIT: usize = 64;
+    let body: Vec<u8> = (0..200_u8).collect();
+    let (addr, sink) = spawn_byte_sink().await?;
+    let mut client = WireframeClient::builder()
+        .with_codec(TaggingCodec::new(LIMIT))
+        .connect(addr)
+        .await?;
+
+    client
+        .send_streaming(&[], body.as_slice(), SendStreamingConfig::default())
+        .await?;
+    client.close().await;
+
+    let frames = length_prefixed_frames(&sink.await??)?;
+    let largest = frames.iter().map(Vec::len).max().unwrap_or(0);
+    let reassembled: Vec<u8> = frames
+        .iter()
+        .flat_map(|frame| frame.strip_suffix(&[WRAP_TAG]).unwrap_or(frame).to_vec())
+        .collect();
+
+    ensure(
+        largest == LIMIT,
+        format!("largest frame was {largest} bytes, expected the {LIMIT}-byte limit"),
+    )?;
+    ensure(
+        frames.iter().all(|frame| frame.ends_with(&[WRAP_TAG])),
+        "every frame must carry the codec's tag",
+    )?;
+    ensure(reassembled == body, "the frames must reassemble the body")
 }
 
 #[tokio::test]

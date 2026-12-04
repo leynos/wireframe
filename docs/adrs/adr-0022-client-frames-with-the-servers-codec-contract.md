@@ -103,9 +103,17 @@ can do the same.
 
 ### Frame limits
 
-`send_streaming` derives its chunk size from `FrameCodec::max_frame_length`
-instead of from `ClientCodecConfig`, so it respects whichever codec is
-installed.
+`send_streaming` derives its chunk size from the codec instead of from
+`ClientCodecConfig`, so it respects whichever codec is installed.
+
+`FrameCodec::max_frame_length` does not say whether it bounds the payload or
+the whole frame, and existing codecs differ: the MySQL example applies it to
+the payload, while a codec that prepends a sequence number may apply it to the
+frame it emits. A chunk sized to `max_frame_length` would be rejected by the
+second kind. `FrameCodec` therefore gains a provided method,
+`max_payload_length`, that returns the largest payload `wrap_payload` can take
+while the encoder still accepts the frame. Its default is `max_frame_length`,
+and `send_streaming` budgets against it.
 
 ### Scope
 

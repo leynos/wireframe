@@ -11,10 +11,13 @@ All notable changes to this project will be documented in this file.
   and `ResponseStream` gain a trailing codec type parameter that defaults to
   `ClientCodecConfig`, which now implements `FrameCodec`; the default builder's
   type, defaults, and wire format are unchanged. `send_streaming` takes its
-  frame limit from the codec, and `WireframeClient::codec` returns it. The new
-  provided method `FrameCodec::into_payload_buffer` hands a received payload to
-  the client's after-receive hooks; its default copies, so existing codecs need
-  no change. The pooled client keeps the default codec. See
+  chunk limit from the codec's new provided method
+  `FrameCodec::max_payload_length`, which defaults to `max_frame_length` and is
+  overridden by a codec that counts its own bytes against the frame.
+  `WireframeClient::codec` returns the installed codec. The new provided method
+  `FrameCodec::into_payload_buffer` hands a received payload to the client's
+  after-receive hooks; its default copies, so existing codecs need no change.
+  The pooled client keeps the default codec. See
   [ADR 022](docs/adrs/adr-0022-client-frames-with-the-servers-codec-contract.md)
   and the [users' guide](docs/users-guide.md#framing-with-the-servers-codec).
   ([#1027](https://github.com/leynos/wireframe/issues/1027))

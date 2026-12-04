@@ -160,9 +160,9 @@ preserving Rust's ownership rules at the call site.
   default buffer capacity.
 - The client is generic over the server's `FrameCodec` contract, with
   `ClientCodecConfig` as the default implementation, so one codec definition
-  frames both ends of a protocol. `send_streaming` takes its frame limit from
-  the codec. The pooled client, correlation from frame metadata, and
-  client-side fragmentation are outside this decision. See
+  frames both ends of a protocol. `send_streaming` takes its chunk limit from
+  the codec's `max_payload_length`. The pooled client, correlation from frame
+  metadata, and client-side fragmentation are outside this decision. See
   [ADR 022](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md).
 
 ### Connection lifecycle

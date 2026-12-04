@@ -55,4 +55,8 @@ impl FrameCodec for TaggingCodec {
     }
 
     fn max_frame_length(&self) -> usize { self.inner.max_frame_length() }
+
+    // The tag counts against the encoder's limit, so a caller sizing its own
+    // payload must leave room for it.
+    fn max_payload_length(&self) -> usize { self.inner.max_frame_length().saturating_sub(1) }
 }

@@ -140,6 +140,12 @@ where
     /// to `max_frame_length - frame_header.len()` when not explicitly
     /// configured via [`SendStreamingConfig::with_chunk_size`].
     ///
+    /// The limit is the codec's
+    /// [`max_payload_length`](crate::codec::FrameCodec::max_payload_length),
+    /// which equals `max_frame_length` unless the codec counts bytes of its
+    /// own against the frame, so a frame never exceeds what the encoder
+    /// accepts.
+    ///
     /// # Timeout semantics
     ///
     /// When a timeout is configured, it wraps the entire operation. If the
@@ -191,7 +197,7 @@ where
     ) -> Result<SendStreamingOutcome, ClientError> {
         let effective_chunk_size = match effective_chunk_size(
             frame_header.len(),
-            self.codec.max_frame_length(),
+            self.codec.max_payload_length(),
             &config,
         ) {
             Ok(size) => size,

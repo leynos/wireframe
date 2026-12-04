@@ -146,6 +146,9 @@ impl FrameCodec for SeqFrameCodec {
     }
 
     fn max_frame_length(&self) -> usize { self.max_frame_length }
+
+    // The encoder counts the eight sequence bytes against its limit.
+    fn max_payload_length(&self) -> usize { self.max_frame_length.saturating_sub(8) }
 }
 
 #[derive(Debug)]

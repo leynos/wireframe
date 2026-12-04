@@ -774,6 +774,11 @@ When you write a codec, keep these rules in mind:
   uses it only when the deserialized envelope lacks an identifier.
 - `max_frame_length` sizes buffers and derives budgets and fragmentation
   defaults. Both decoder and encoder must enforce the limit.
+- `max_payload_length` is the largest payload `wrap_payload` can take while the
+  encoder still accepts the frame. It defaults to `max_frame_length`. Override
+  it when the encoder counts bytes the codec adds, such as a tag or sequence
+  number, against its limit; the client's `send_streaming` sizes its chunks
+  from it.
 - Wireframe clones the codec per connection, so make sure `Clone` produces
   independent state if the codec holds any, such as sequence counters.
 
@@ -2108,7 +2113,8 @@ A server that calls `WireframeApp::with_codec` no longer speaks the default
 length prefix, so its client needs the same codec. Pass it to `with_codec` on
 the client builder. The client then builds its transport from that codec's
 decoder and encoder, wraps each serialized message with `wrap_payload`, and
-takes its frame limit from the codec's `max_frame_length`:
+takes its limits from the codec: `max_frame_length` sizes the read buffer, and
+`max_payload_length` bounds each `send_streaming` chunk:
 
 <!-- tested-example: guide-client-frame-codec -->
 ```rust,no_run
