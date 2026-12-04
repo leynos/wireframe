@@ -70,8 +70,10 @@ impl<F: FrameLike> PushHandle<F> {
     /// The call awaits if the rate limiter has no available tokens or the
     /// queue is full. It reserves a queue slot first and holds that reservation
     /// while it waits for a permit, so the frame is queued only once both are
-    /// available. If the connection closes before the frame is sent, the call
-    /// returns [`PushError::Closed`]; a permit already drawn is not refunded.
+    /// available. If the connection is observed to be closed before the frame
+    /// is sent, the call returns [`PushError::Closed`]; a permit already drawn
+    /// is not refunded. A closure that races the final send can still return
+    /// `Ok(())` without guaranteed delivery.
     ///
     /// # Errors
     ///
@@ -107,9 +109,11 @@ impl<F: FrameLike> PushHandle<F> {
     ///
     /// Awaits if the rate limiter has no available tokens or the queue is full.
     /// Like [`push_high_priority`](Self::push_high_priority), it holds its
-    /// reserved slot while it waits for a permit. If the connection closes
-    /// before the frame is sent, the call returns [`PushError::Closed`], and a
-    /// permit already drawn is not refunded.
+    /// reserved slot while it waits for a permit. If the connection is observed
+    /// to be closed before the frame is sent, the call returns
+    /// [`PushError::Closed`], and a permit already drawn is not refunded. A
+    /// closure that races the final send can still return `Ok(())` without
+    /// guaranteed delivery.
     ///
     /// # Errors
     ///

@@ -368,7 +368,7 @@ sequenceDiagram
         PushHandle->>RateLimiter: try_acquire(1)
         RateLimiter-->>PushHandle: permit granted or not yet available
     end
-    alt Connection closed before the send
+    alt Closure observed before the send
         PushHandle-->>Producer: Closed
     else Permit acquired
         PushHandle->>PushQueues: send the reserved frame

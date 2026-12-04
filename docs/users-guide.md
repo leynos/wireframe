@@ -3142,18 +3142,19 @@ while its capacity, rate budget, and drop accounting remain per connection.
 
 `push_high_priority` and `push_low_priority` wait for channel capacity, then
 for the rate limit, holding their reserved slot while they wait. If the
-connection closes after a permit is acquired, the push returns
-`PushError::Closed` and that permit is not refunded. `try_push` shares the same
-limit but never waits. It checks in the following order:
+connection is observed to be closed after a permit is acquired, the push returns
+`PushError::Closed` and that permit is not refunded. A closure that races the
+final send can still return `Ok(())` without delivery. `try_push` shares the
+same limit but never waits. It checks in the following order:
 
-| Step                   | Check                    | Outcome                                    |
-| ---------------------- | ------------------------ | ------------------------------------------ |
-| 1                      | Frame size               | `PushError::FrameTooLarge`                 |
-| 2                      | Lane closed              | `PushError::Closed`                        |
-| 3, `ReturnErrorIfFull` | Lane full                | `PushError::QueueFull`                     |
-| 3, `DropIfFull`        | Lane full                | DLQ handoff, or a loss                     |
-| 3, `WarnAndDropIfFull` | Lane full                | Warning, then the same DLQ handoff or loss |
-| 4                      | Lane has room, no permit | `PushError::RateLimited`                   |
+| Step                   | Check                    | Outcome                                            |
+| ---------------------- | ------------------------ | -------------------------------------------------- |
+| 1                      | Frame size               | `PushError::FrameTooLarge`                         |
+| 2                      | Lane closed              | `PushError::Closed`                                |
+| 3, `ReturnErrorIfFull` | Lane full                | `PushError::QueueFull`                             |
+| 3, `DropIfFull`        | Lane full                | `Ok(())` after a DLQ handoff, or after a loss      |
+| 3, `WarnAndDropIfFull` | Lane full                | Warning, then `Ok(())` after a DLQ handoff or loss |
+| 4                      | Lane has room, no permit | `PushError::RateLimited`                           |
 
 _Table 12: `try_push` check order and full-lane policy outcomes._
 
