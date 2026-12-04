@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Remove the quadratic expiry scan from the inbound fragment reassembler.
+  `Reassembler::push_at` now walks a start-time index holding one
+  `(started_at, message id)` record per buffered partial, so an unexpired push
+  inspects one deadline and a sweep costs only the expired prefix plus one
+  check. Previously every fragment re-scanned the whole partial map, costing
+  O(n) per fragment and O(n²) for a run of fragments with distinct identities
+  (CWE-407). The inclusive timeout boundary, first-fragment anchoring,
+  caller-driven purge, and the identifiers reported by `purge_expired` are
+  unchanged; the order in which evicted identifiers are reported is unspecified.
+  ([#829](https://github.com/leynos/wireframe/issues/829))
+
 - **Breaking:** Bound concurrent message assemblies and charge their fixed
   overhead. `MessageAssemblyState` caps in-flight assemblies at 64 by default
   on the server path, configurable with

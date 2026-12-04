@@ -225,6 +225,11 @@ pub trait FragmentStrategy: 'static + Send + Sync {
 }
 ```
 
+The delivered implementation uses `FragmentHeader` with a mandatory `MessageId`
+and `FragmentIndex`; the `FragmentMeta` shape above is a protocol-strategy
+sketch. `Reassembler` retains no total-length hint and grows its payload buffer
+as fragments arrive rather than pre-allocating from one.
+
 ### 4.2 Configuration
 
 Developers will enable fragmentation by adding the `FragmentAdapter` to their
@@ -276,45 +281,58 @@ against errors and attacks.
 2. **Payload Extraction:** Once a header is decoded, the adapter ensures the
    full payload for that fragment is available in the buffer before proceeding.
 
-3. **Multiplexed State Management:**
+3. **Multiplexed State Management:** Every fragment carries a mandatory
+   `MessageId` in its `FragmentHeader`; `Reassembler` has no non-multiplexed
+   single-series mode. The adapter looks the identity up in its `buffers` map.
 
-   - If `meta.msg_id` is `None`, the fragment is treated as a standalone message
-     (if `is_final`) or an error (if not `is_final` and a non-multiplexed
-     reassembly is already in progress).
+   - **New Message:** When the identity is unknown:
 
-   - If `meta.msg_id` is `Some(id)`, the adapter accesses the
-     `reassembly_buffers` map.
+     - A first fragment must carry `FragmentIndex::zero()`; any other index is
+       an ordering error.
 
-   - **New Message (**`.entry().or_insert_with(...)`**):**
+     - If the fragment is final, it is a single-fragment message. It is
+       returned immediately without being buffered or charged against the
+       aggregate caps.
 
-     - If `meta.is_final` is true, this is a single-fragment message. It is
-       passed down the chain immediately without being buffered.
+     - Otherwise, the per-message and aggregate admission checks run before a
+       `PartialMessage` is created. The partial stores the ordering tracker
+       (`FragmentSeries`), the concatenated payload buffer, and the
+       `started_at` timestamp used for expiry. The payload is copied from the
+       fragment on arrival; no total-length hint is retained and the buffer is
+       not pre-allocated from one.
 
-     - If `meta.is_final` is false, a new `PartialMessage` is created. The
-       buffer is pre-allocated if `meta.total_message_len` is `Some`, and
-       `expected_total` stores this hint. The `started_at` timestamp is
-       recorded.
+   - **Continuing Message:**
 
-   - **Continuing Message (**`.get_mut()`**):**
+     - Duplicate fragment indices are suppressed without appending bytes,
+       while indices ahead of the expected position are ordering errors and
+       drop the partial.
 
-     - The `last_sequence` is checked to ensure fragments are monotonic.
-       Duplicate fragments (repeated indices) are suppressed, while
-       out-of-order fragments (indices ahead of the expected position) result
-       in an error and the `PartialMessage` being dropped.
+     - The buffer's potential new size is checked against `max_message_size`
+       and the aggregate caps before the payload is appended. A failure drops
+       the partial and releases its accounting.
 
-     - The buffer's potential new size is checked against `max_message_size`.
-       Exceeding this limit results in an error.
-
-     - The new payload is appended to the buffer.
-
-   - **Final Fragment:** If `meta.is_final` is true, the full payload is
+   - **Final Fragment:** If the fragment is final, the full payload is
      extracted from the `PartialMessage`, the entry is removed from the map,
-     then pass the complete logical frame down the codec chain.
+     and the complete logical frame continues down the codec chain.
 
-4. **Timeout handling:** Purge ownership is explicit. Callers invoke
-   `FragmentAdapter::purge_expired()` according to their scheduling policy.
-   `WireframeApp` invokes this on read-timeout ticks; protocol harnesses and
-   tests can invoke it directly to drive deterministic eviction.
+4. **Timeout handling:** Each buffered partial also contributes one
+   `(started_at, message id)` record to a `BTreeSet` ordered by start time.
+   Insertion and removal helpers keep the map, the byte accounting, and the
+   index in step, so the index always holds exactly one record per live partial
+   and a completed or rejected series cannot leave a stale record behind.
+   `push_at` sweeps expiry before it examines the incoming fragment, and
+   `purge_expired_at` walks only the expired prefix: it compares the earliest
+   start time against the timeout and stops at the first record still inside
+   it. A sweep therefore costs `O((k + 1) log n)` for `k` expired entries
+   instead of `O(n)` over every live partial, and each expired series is
+   inspected once. The comparison is inclusive
+   (`now.saturating_duration_since(started_at) >= timeout`), so a partial
+   expires exactly on its deadline, and a backwards clock reading only keeps
+   partials alive while the timeout is non-zero. Purge ownership remains
+   explicit: callers invoke `FragmentAdapter::purge_expired()` according to
+   their scheduling policy. `WireframeApp` invokes this on read-timeout ticks;
+   protocol harnesses and tests can invoke it directly to drive deterministic
+   eviction. The order in which expired identifiers are reported is unspecified.
 
 ### 5.2 Outbound path (fragmentation)
 
@@ -508,10 +526,14 @@ current `buffer_capacity`, so the same protection model still applies.
 
 The fragment adapter also enforces `max_message_size`, `reassembly_timeout`,
 `max_concurrent_partials`, and `max_buffered_bytes`. The latter two optional
-limits bound the number of incomplete messages and their combined payload
-bytes. An aggregate fragment cap breach aborts the connection immediately;
-per-message failures follow the counted deserialization failure policy. See
-[ADR 0002][adr-0002] for the connection memory-budget model.
+limits bound the number of incomplete messages and their combined payload bytes.
+`max_buffered_bytes` counts retained payload bytes only: per-partial metadata,
+spare `Vec` capacity, and any minimum per-entry charge are excluded.
+`max_concurrent_partials` therefore remains the guard that bounds empty or tiny
+incomplete series that a byte cap would admit cheaply. An aggregate fragment
+cap breach aborts the connection immediately; per-message failures follow the
+counted deserialization failure policy. See [ADR 0002][adr-0002] for the
+connection memory-budget model.
 
 Fragment and message-assembly buffered bytes are summed for pressure decisions,
 including when message assembly is disabled. Message assembly applies two
