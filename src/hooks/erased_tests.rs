@@ -152,6 +152,12 @@ fn adapter_withholds_an_undeclared_error_type() {
         logs_contain("handle_error skipped"),
         "the mismatch must be reported"
     );
+    for type_field in ["raised_type=\"&str\"", "QueryError"] {
+        assert!(
+            logs_contain(type_field),
+            "the mismatch warning must name both types; missing {type_field}"
+        );
+    }
     assert!(
         !logs_contain("undeclared-value-7f3a"),
         "the mismatch warning must name the types, never the error value"

@@ -1750,11 +1750,12 @@ fn main() -> wireframe::Result<()> {
 ```
 
 The error must be `Debug + Send + Sync + 'static`. The application carries it
-from the handler to the hook as an `ErasedProtocolError`, so the two must agree
-on the type, and the compiler does not check that they do. An error of any
-other type is logged as a warning and skips `handle_error`; the reply still
-ends without a terminator and the connection still closes. Cover each route
-that raises an error with a test that raises it.
+from the handler to the hook as an `ErasedProtocolError`, and the hook runs
+when the value inside has the protocol's `ProtocolError` type. The compiler
+does not check that it does. A value of any other type is logged as a warning
+and skips `handle_error`; the reply still ends without a terminator and the
+connection still closes. Cover each route that raises an error with a test that
+raises it.
 
 A protocol that should receive every error, whatever its type, declares
 `type ProtocolError = ErasedProtocolError` and inspects the value with `is`,
@@ -2964,10 +2965,10 @@ behaviour to rely on:
   and keeps whatever correlation identifier you gave it. `before_send` still
   sees it, and may change it.
 - **A protocol error ends the connection.** If the stream yields one, no
-  terminator is sent. `handle_error` receives the error when its type is the
-  installed protocol's `ProtocolError`, which may be
-  [typed](#typed-protocol-errors). An error of any other type skips the hook,
-  unless the protocol declares `ErasedProtocolError` and so accepts them all.
+  terminator is sent. `handle_error` receives the error when the raised value
+  has the installed protocol's `ProtocolError` type, which may be
+  [typed](#typed-protocol-errors), or when the protocol declares
+  `ErasedProtocolError` and so accepts them all. Any other value skips the hook.
 - **A silent producer is bounded once the peer cannot be observed.** After the
   peer closes its sending half, or a further request has been read ahead, each
   wait for the next frame is limited to 30 seconds. On expiry the reply is
