@@ -14,6 +14,7 @@ mod event;
 mod frame;
 mod grace;
 mod init;
+mod install;
 mod interruption;
 mod multi_packet;
 mod observation;
@@ -160,6 +161,12 @@ pub struct ConnectionActor<F, E = NoProtocolError, P = F> {
     command_end_pending: bool,
     /// Whether the response currently being driven reported a protocol error.
     response_failed: bool,
+    /// Frames a streamed or multi-packet reply owes after its terminator.
+    ///
+    /// Empty for every response that supplies no follow-ups. The actor emits
+    /// them after its terminator and before the deferred completion hook; a
+    /// failed, cancelled or replaced output discards them.
+    pending_follow_ups: Vec<F>,
     /// Whether a shutdown signal abandons a response still being driven.
     ///
     /// The direct actor API keeps shutdown precedence; a server connection opts
@@ -359,6 +366,7 @@ where
             peer_addr,
             command_end_pending: false,
             response_failed: false,
+            pending_follow_ups: Vec::new(),
             abandon_response_on_shutdown: true,
             peer_closed: CancellationToken::new(),
             peer_closed_grace: PEER_CLOSED_RESPONSE_GRACE,

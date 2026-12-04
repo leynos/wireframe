@@ -51,6 +51,10 @@ where
         if self.active_output.is_multi_packet() {
             return Err(ConnectionStateError::MultiPacketActive);
         }
+        if stream.is_none() {
+            // Clearing the output also discards the frames it still owed.
+            self.pending_follow_ups.clear();
+        }
         self.active_output = stream.map_or_else(|| ActiveOutput::None, ActiveOutput::Response);
         Ok(())
     }
@@ -99,6 +103,10 @@ where
     ) -> Result<(), ConnectionStateError> {
         if self.active_output.is_response() {
             return Err(ConnectionStateError::ResponseActive);
+        }
+        if channel.is_none() {
+            // Clearing the output also discards the frames it still owed.
+            self.pending_follow_ups.clear();
         }
         self.active_output = channel.map_or_else(
             || ActiveOutput::None,

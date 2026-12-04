@@ -4,6 +4,8 @@ mod availability;
 
 mod completion;
 
+mod follow_ups;
+
 mod grace;
 
 mod grace_warning;
