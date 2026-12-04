@@ -19,7 +19,7 @@ use bytes::Bytes;
 use futures::SinkExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use super::{ClientError, runtime::ClientStream};
+use super::{ClientError, FrameOrigin, runtime::ClientStream};
 use crate::{codec::FrameCodec, serializer::Serializer};
 
 /// Configuration for outbound streaming sends.
@@ -158,6 +158,16 @@ where
     /// failure; the connection SHOULD be terminated and MUST NOT be reused
     /// (see ADR 0002, §4).
     ///
+    /// # Request hooks
+    ///
+    /// The outbound hook chain runs on every emitted header-plus-chunk frame,
+    /// with `FrameOrigin::StreamChunk { index }`. The index is zero-based and
+    /// counts frames already written. A hook may rewrite the frame or reject it
+    /// with `ClientError::HookRejected`. A rejection at index zero has written
+    /// nothing for this operation and leaves the connection reusable; a later
+    /// rejection has already written part of the body, so the connection MUST
+    /// NOT be reused.
+    ///
     /// # Errors
     ///
     /// Returns [`ClientError`] if:
@@ -267,6 +277,18 @@ where
             let mut payload = Vec::with_capacity(header_len + n);
             payload.extend_from_slice(frame_header);
             payload.extend_from_slice(chunk);
+
+            // Run the outbound hook chain on the complete header-plus-chunk
+            // frame, before it becomes immutable `Bytes`. The chunk index is
+            // the number of frames already written, so a rejection at index 0
+            // leaves the connection untouched while a later rejection leaves
+            // a partial body on the wire.
+            let origin = FrameOrigin::StreamChunk { index: frames_sent };
+            if let Err(source) = self.invoke_outbound_hooks(&mut payload, origin, None) {
+                let err = ClientError::HookRejected { origin, source };
+                self.invoke_error_hook(&err).await;
+                return Err(err);
+            }
 
             let frame = self.codec.wrap_payload(Bytes::from(payload));
             if let Err(e) = self.framed.send(frame).await {

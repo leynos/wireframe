@@ -14,12 +14,13 @@
 /// `WireframeApp::rebuild_with_params` and
 /// `docs/builder-pattern-conventions.md`).
 ///
-/// The `lifecycle_hooks` field requires special handling because `LifecycleHooks<C>`
-/// is parameterized by the connection state type. When changing `S` or `P`, the
-/// hooks can be moved directly since `C` is unchanged. When changing `C` via
-/// `on_connection_setup`, a new `LifecycleHooks<C2>` must be constructed.
+/// The hook fields need care because both `LifecycleHooks<C>` and
+/// `RequestHooks<C>` are parameterized by the connection state type. When
+/// changing `S` or `P`, the hooks can be moved directly since `C` is
+/// unchanged. When changing `C` via `on_connection_setup`, the lifecycle
+/// hooks and the request hooks are rebuilt for the new state type.
 macro_rules! builder_field_update {
-    // Serializer change: preserves P and C, moves lifecycle_hooks unchanged
+    // Serializer change: preserves P and C, moves hooks unchanged
     ($self:expr,serializer = $value:expr) => {
         WireframeClientBuilder {
             serializer: $value,
@@ -31,7 +32,7 @@ macro_rules! builder_field_update {
             tracing_config: $self.tracing_config,
         }
     };
-    // Preamble change: preserves S and C, moves lifecycle_hooks unchanged
+    // Preamble change: preserves S and C, moves hooks unchanged
     ($self:expr,preamble_config = $value:expr) => {
         WireframeClientBuilder {
             serializer: $self.serializer,
@@ -39,18 +40,6 @@ macro_rules! builder_field_update {
             socket_options: $self.socket_options,
             preamble_config: $value,
             lifecycle_hooks: $self.lifecycle_hooks,
-            request_hooks: $self.request_hooks,
-            tracing_config: $self.tracing_config,
-        }
-    };
-    // Lifecycle hooks change: preserves S and P, changes C
-    ($self:expr,lifecycle_hooks = $value:expr) => {
-        WireframeClientBuilder {
-            serializer: $self.serializer,
-            codec: $self.codec,
-            socket_options: $self.socket_options,
-            preamble_config: $self.preamble_config,
-            lifecycle_hooks: $value,
             request_hooks: $self.request_hooks,
             tracing_config: $self.tracing_config,
         }
