@@ -109,24 +109,30 @@ impl ConnectionContext {
 /// Trait encapsulating protocol-specific logic and callbacks.
 ///
 /// `WireframeProtocol` declares its own `ProtocolError` type, and
-/// [`crate::app::WireframeApp::with_protocol`] accepts any such type. A
+/// [`crate::app::WireframeApp::with_protocol`] accepts any such type that is
+/// `'static`. A
 /// [`route_fallible_response`](crate::app::WireframeApp::route_fallible_response)
-/// handler raises
-/// the error from a streamed reply as
+/// handler raises the error from a streamed reply as
 /// [`WireframeError::Protocol`](crate::WireframeError::Protocol), and
-/// [`handle_error`](Self::handle_error) receives the typed value. The
-/// application carries the error between the two as an
+/// [`handle_error`](Self::handle_error) receives the typed value. An error
+/// raised that way must be `Debug + Send + Sync + 'static`.
+///
+/// The application carries the error between the two as an
 /// [`ErasedProtocolError`], so the handler and the protocol must agree on the
 /// type: an error of any other type is logged and does not reach the hook.
+/// The exception is a protocol that declares `ErasedProtocolError` as its
+/// `ProtocolError`. It receives every error, whatever type the handler
+/// raised, and inspects the value itself.
 pub trait WireframeProtocol: Send + Sync + 'static {
     /// Frame type written to the socket.
     type Frame: FrameLike;
     /// Custom error type for protocol operations.
     ///
     /// A protocol with no typed errors declares `()`. When the protocol is
-    /// installed via [`crate::app::WireframeApp::with_protocol`], a
-    /// `route_fallible_response` handler must raise this same type for
-    /// [`handle_error`](Self::handle_error) to receive it.
+    /// installed via [`crate::app::WireframeApp::with_protocol`], the type
+    /// must be `'static`, and a `route_fallible_response` handler must raise
+    /// this same type for [`handle_error`](Self::handle_error) to receive it.
+    /// Declare [`ErasedProtocolError`] to receive errors of every type.
     type ProtocolError;
 
     /// Called once when a new connection is established. The provided
@@ -188,9 +194,10 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     ///
     /// The failed stream ends without a terminator and the connection stops
     /// serving requests, so this hook is the protocol's chance to record why.
-    /// On a server connection the value is the one a `route_fallible_response` handler
-    /// raised, provided the handler raised this protocol's `ProtocolError`
-    /// type.
+    /// On a server connection the value is the one a
+    /// `route_fallible_response` handler raised, provided the handler raised
+    /// this protocol's `ProtocolError` type. A protocol whose `ProtocolError`
+    /// is [`ErasedProtocolError`] receives the error whatever its type.
     ///
     /// ```rust
     /// use wireframe::hooks::{ConnectionContext, WireframeProtocol};
