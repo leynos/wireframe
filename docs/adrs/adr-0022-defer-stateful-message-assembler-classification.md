@@ -2,9 +2,9 @@
 
 ## Status
 
-Accepted. The shipped `MessageAssembler` and `FrameHeader` remain unchanged
-until RFC 0007 defines the connection-local assembly boundary and accounting
-contract.
+Accepted on 2026-12-04. The shipped `MessageAssembler` and `FrameHeader` remain
+unchanged until RFC 0007 defines the connection-local assembly boundary and
+accounting contract.
 
 ## Date
 
@@ -77,15 +77,20 @@ does not by itself define how protocol completion or accounting works.
 
 A variant such as “segment for key K carrying N bytes; complete at declared
 total” would put a protocol completion rule in the generic header model. Its
-semantics overlap RFC 0007's proposed accounting and ownership primitives and
-would need to define when an adapter's completion rule can differ.
+semantics overlap RFC 0007's proposed accounting and ownership primitives. It
+would also change ADR 0015's explicit `is_last` completion contract and require
+consumers' exhaustive `FrameHeader` matches to handle the new variant.[^3] It
+would still need to define when an adapter's completion rule can differ.
 
 ### Option D: pass the codec's decoded frame to the assembler
 
-Passing `&F::Frame` would bind the assembler interface to the codec frame type
-or require a new adapter-defined type and conversion boundary. It changes the
-current envelope-payload parsing seam and does not resolve who owns connection
-state or fragment reassembly.
+The `MessageAssembler` trait has no `F` type parameter.[^1] Passing `&F::Frame`
+would require changing the assembler binding or lifecycle, or adding an
+adapter-defined seam. `WireframeApp::with_codec` retains the configured
+assembler when replacing codec type `F` with `F2`.[^8] After transport-fragment
+reassembly, the runtime would also need a defined rule for which original codec
+header accompanies the assembled payload. Passing the frame alone does not
+resolve ownership of connection state.
 
 ### Option E: create one assembler per connection
 
@@ -169,3 +174,5 @@ the future RFC 0007 fixture.
   accounting, deadlines, and the markerless acceptance fixture.
   [RFC 0003](../rfcs/rfc-0003-native-message-adapter-boundary.md) records the
   mxd adapter boundary.
+[^8]: [`WireframeApp::with_codec`](../../src/app/builder/codec.rs) retains the
+  message assembler while replacing the codec type.
