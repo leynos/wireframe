@@ -54,12 +54,12 @@ codec driver rather than sending transport frames through the actor directly.
 
 ## Inventory summary
 
-| Category          | Representative surfaces                                         | Primary files                                                                                          |
-| ----------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `frame-bound`     | `CorrelatableFrame for Vec<u8>`, test-only `Packet for Vec<u8>` | `src/correlation.rs`, `src/connection/test_support.rs`                                                 |
-| `payload-bound`   | Packets, middleware, client request hooks, serializer output    | `src/app/envelope.rs`, `src/middleware/mod.rs`, `src/client/hooks.rs`, `src/serializer.rs`             |
-| `internal-only`   | DLQ sender, response forwarding, preamble replay                | `src/app/builder/core.rs`, `src/app/frame_handling/response.rs`, `src/rewind_stream.rs`                |
-| `docs/tests-only` | Protocol tests, guide examples, design diagrams                 | `tests/wireframe_protocol.rs`, `docs/users-guide.md`, `docs/asynchronous-outbound-messaging-design.md` |
+| Category          | Representative surfaces                                         | Primary files                                                                                                           |
+| ----------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `frame-bound`     | `CorrelatableFrame for Vec<u8>`, test-only `Packet for Vec<u8>` | `src/correlation.rs`, `src/connection/test_support.rs`                                                                  |
+| `payload-bound`   | Packets, middleware, client request hooks, serializer output    | `src/app/envelope.rs`, `src/middleware/mod.rs`, `src/client/hooks.rs`, `src/client/frame_hooks.rs`, `src/serializer.rs` |
+| `internal-only`   | DLQ sender, response forwarding, preamble replay                | `src/app/builder/core.rs`, `src/app/frame_handling/response.rs`, `src/rewind_stream.rs`                                 |
+| `docs/tests-only` | Protocol tests, guide examples, design diagrams                 | `tests/wireframe_protocol.rs`, `docs/users-guide.md`, `docs/asynchronous-outbound-messaging-design.md`                  |
 
 ## Confirmed runtime surfaces
 
@@ -198,15 +198,24 @@ design space:
 #### Client request hooks
 
 - `src/client/hooks.rs` exports
-  `BeforeSendHook = Arc<dyn Fn(&mut Vec<u8>) + Send + Sync>`.
-- `src/client/builder/request_hooks.rs` exposes the same shape through
-  `before_send<F>(...) where F: Fn(&mut Vec<u8>) + Send + Sync + 'static`.
-- `src/client/messaging.rs` applies these hooks via
-  `invoke_before_send_hooks(&self, bytes: &mut Vec<u8>)`.
+  `BeforeSendHook = Arc<dyn Fn(&mut Vec<u8>) + Send + Sync>`,
+  `AfterReceiveHook = Arc<dyn Fn(&mut BytesMut) + Send + Sync>`, and the generic
+  `RequestHooks<C>` chain.
+- `src/client/builder/request_hooks.rs` exposes the legacy shapes through
+  `before_send<F>(...) where F: Fn(&mut Vec<u8>) + Send + Sync + 'static` and
+  `after_receive<F>(...)`, and the contextual shapes through
+  `try_before_send<F>(...)` and `try_after_receive<F>(...)`.
+- `src/client/frame_hooks.rs` defines the opaque
+  `OutboundFrameContext::payload_vec_mut(&mut self) -> &mut Vec<u8>` and
+  `InboundFrameContext::payload_mut(&mut self) -> &mut BytesMut` accessors.
+  Roadmap item `12.2.1` replaces both with the approved editor accessor.
+- `src/client/messaging.rs` applies the chains via
+  `invoke_outbound_hooks(...)` and `invoke_inbound_hooks(...)`.
 
 This is a payload-bound API rather than a literal `Frame = Vec<u8>` bound, but
 it is still a compatibility surface because the client promises mutable access
-to serialized outbound bytes before transport framing.
+to serialized outbound bytes before transport framing and to raw inbound bytes
+before deserialization.
 
 #### Client preamble leftovers
 

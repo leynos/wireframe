@@ -104,6 +104,8 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "migration-assembly-error-match",
     "migration-before-send-order",
     "migration-client-error-match",
+    "migration-client-hooks-after",
+    "migration-client-hooks-before",
     "migration-copied-bytes-after",
     "migration-copied-bytes-before",
     "migration-dependencies",
