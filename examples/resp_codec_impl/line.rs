@@ -93,7 +93,7 @@ mod tests {
 
     use super::{SearchWindow, parse_line};
 
-    /// A scanner result normalised for comparison.
+    /// A scanner result normalized for comparison.
     ///
     /// `io::Error` does not implement `PartialEq`, so error outcomes keep the
     /// kind and rendered message instead.
