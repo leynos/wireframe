@@ -114,9 +114,13 @@ impl InactivityHandle {
     /// # }
     /// ```
     pub fn touch(&self) {
+        let period = self.shared.period;
+        // The clock is read inside the update, so concurrent touches publish
+        // their deadlines in the order they read it: a touch that read the
+        // clock earlier cannot overwrite a later one with an older deadline.
         self.shared
             .deadline
-            .send_replace(deadline_after(self.shared.period));
+            .send_modify(|deadline| *deadline = deadline_after(period));
     }
 
     /// Stop the deadline expiring until it is next armed.

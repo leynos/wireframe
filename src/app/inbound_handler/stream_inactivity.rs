@@ -79,6 +79,12 @@ where
         queued: QueuedBytes,
         now: Instant,
     ) -> io::Result<bool> {
+        // A frame read while a write was pending arrived before this check.
+        // It is dispatched first, so activity the peer produced before the
+        // deadline is counted before the deadline is judged.
+        if self.inbound.pending.is_some() {
+            return Ok(false);
+        }
         let Some(timer) = self.inactivity.as_ref() else {
             return Ok(false);
         };
