@@ -44,6 +44,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-client-connect",
     "guide-client-correlation",
     "guide-client-error-mapping",
+    "guide-client-frame-codec",
     "guide-client-hooks",
     "guide-client-lifecycle",
     "guide-client-pool",

@@ -987,7 +987,9 @@ The loop's own boundaries are worth knowing when reading or extending it:
 
 - `src/app/combined_codec.rs` — `connection_codec` builds the
   `ConnectionCodec` that frames a stream, so the codec's own state stays
-  per-connection.
+  per-connection. It pairs the codec's halves with `CombinedCodec` from
+  `src/codec/combined.rs`, the adapter the client runtime also builds its
+  transport from.
 - `src/app/recovery_codec.rs` — `RecoveryDecoder` turns decoder errors into
   `DecodedItem::Failure` values instead of ending the stream.
 - `src/app/inbound_handler/framing.rs` — `prepare_connection_framing` splits a

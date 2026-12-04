@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Let `WireframeClient` frame with any `FrameCodec`, as the server does.
+  `WireframeClientBuilder::with_codec` installs the codec that
+  `WireframeApp::with_codec` takes, so a protocol with its own framing builds
+  both ends from one definition. `WireframeClient`, `WireframeClientBuilder`,
+  and `ResponseStream` gain a trailing codec type parameter that defaults to
+  `ClientCodecConfig`, which now implements `FrameCodec`; the default builder's
+  type, defaults, and wire format are unchanged. `send_streaming` takes its
+  frame limit from the codec, and `WireframeClient::codec` returns it. The new
+  provided method `FrameCodec::into_payload_buffer` hands a received payload to
+  the client's after-receive hooks; its default copies, so existing codecs need
+  no change. The pooled client keeps the default codec. See
+  [ADR 022](docs/adrs/adr-0022-client-frames-with-the-servers-codec-contract.md)
+  and the [users' guide](docs/users-guide.md#framing-with-the-servers-codec).
+  ([#1027](https://github.com/leynos/wireframe/issues/1027))
+
 - Remove the quadratic expiry scan from the inbound fragment reassembler.
   `Reassembler::push_at` now walks a start-time index holding one
   `(started_at, message id)` record per buffered partial, so an unexpired push

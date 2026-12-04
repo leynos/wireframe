@@ -789,6 +789,12 @@ count. In the decoder, use `BytesMut::split_to(...).freeze()` rather than
 `.to_vec()`. The default `frame_payload_bytes` copies from the `frame_payload`
 slice, so codecs using `Vec<u8>` keep working.
 
+`WireframeClient` takes each received payload through `into_payload_buffer`,
+because its after-receive hooks may rewrite the payload in place. The default
+copies the `frame_payload` slice into a `BytesMut`. Override it when the frame
+owns its payload: `BytesMut::from(frame.payload)` reuses a `Bytes` allocation
+that has no other owner and copies only when the storage is shared.
+
 ### Codec errors
 
 `CodecError` classifies failures as `Framing`, `Protocol`, `Io`, or `Eof`, the
@@ -2005,8 +2011,11 @@ rejected during assembly. Payload bytes are excluded from the logs.
 
 ## The client runtime
 
-`WireframeClient` uses the same framing and serialization layers as the server,
-so both ends of a protocol share one definition.
+`WireframeClient` uses the same framing and serialization contracts as the
+server, so both ends of a protocol share one definition. Its default framing is
+a length prefix that matches the server's default codec; a protocol with its own
+`FrameCodec` installs that codec on the client as well, as
+[Framing with the server's codec](#framing-with-the-servers-codec) describes.
 
 ### Connecting and calling
 
@@ -2076,7 +2085,8 @@ Table 8 lists what you can configure on the builder.
 | Surface            | API                                    | Default                                        | Use when                                             |
 | ------------------ | -------------------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
 | Serializer         | `serializer(...)`                      | `BincodeSerializer`                            | The protocol uses another encoding.                  |
-| Frame codec        | `codec_config(ClientCodecConfig)`      | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.         |
+| Frame limits       | `codec_config(ClientCodecConfig)`      | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.         |
+| Frame codec        | `with_codec(F)`                        | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.         |
 | Socket tuning      | `socket_options(SocketOptions)`        | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.        |
 | Preamble           | `with_preamble(T)`                     | Disabled                                       | The protocol negotiates before framed traffic.       |
 | Preamble timeout   | `preamble_timeout(Duration)`           | Disabled                                       | A stalled handshake should fail fast.                |
@@ -2091,6 +2101,62 @@ Table 8 lists what you can configure on the builder.
 _Table 8: Client builder configuration._
 
 Call `with_preamble` before `preamble_timeout`, or the timeout is ignored.
+
+### Framing with the server's codec
+
+A server that calls `WireframeApp::with_codec` no longer speaks the default
+length prefix, so its client needs the same codec. Pass it to `with_codec` on
+the client builder. The client then builds its transport from that codec's
+decoder and encoder, wraps each serialized message with `wrap_payload`, and
+takes its frame limit from the codec's `max_frame_length`:
+
+<!-- tested-example: guide-client-frame-codec -->
+```rust,no_run
+use wireframe::{
+    app::Envelope,
+    client::WireframeClient,
+    codec::{FrameCodec, examples::MysqlFrameCodec},
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Build the codec once and hand a clone to each end, so the server's
+    // `with_codec` and the client's cannot drift apart.
+    let codec = MysqlFrameCodec::new(4096);
+
+    let mut client = WireframeClient::builder()
+        .with_codec(codec.clone())
+        .connect("127.0.0.1:7878".parse()?)
+        .await?;
+    assert_eq!(client.codec().max_frame_length(), 4096);
+
+    let request = Envelope::new(1, None, b"ping".to_vec());
+    let _reply: Envelope = client.call_correlated(request).await?;
+
+    client.close().await;
+    Ok(())
+}
+```
+
+`with_codec` keeps every other builder setting. The length-prefix settings
+`codec_config`, `max_frame_length`, and `length_format` describe the default
+codec only, so they are unavailable after `with_codec`; configure the
+replacement codec before you pass it in. `WireframeClient::codec` returns the
+installed codec, and `WireframeClient::codec_config` remains for a client on
+the default.
+
+Three limits apply to a client with a replacement codec:
+
+- The client still reads the correlation identifier from the deserialized
+  message. It does not consult `FrameCodec::correlation_id`, so a protocol that
+  carries its identifier only in the frame header cannot use `call_correlated`
+  yet.
+- The client has no fragmentation layer. A message must fit in one frame.
+- `connect_pool` is available on the default codec only.
+
+A type annotation that must accept any codec names it as the fourth parameter:
+`WireframeClient<S, T, C, F>`. Omitting it means the default, so existing
+annotations keep their meaning.
 
 For screen readers: the following sequence diagram shows the client lifecycle:
 connect, optional preamble exchange, message exchange, error handling, and
