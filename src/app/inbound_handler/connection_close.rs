@@ -42,6 +42,7 @@ use crate::{
     codec::FrameCodec,
     connection::{ConnectionActor, write_before_bound},
     frame::FrameMetadata,
+    hooks::ErasedProtocolError,
     message::{DecodeWith, EncodeWith},
     metrics::PushWriteAbandonReason,
     serializer::Serializer,
@@ -234,7 +235,7 @@ where
 /// peer keeps the whole of it.
 async fn write_accepted_pushes<S, K, F>(
     transport: &mut PushTransport<'_, S, K, F>,
-    actor: &mut ConnectionActor<Envelope, (), F::Frame>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     shutdown: &CancellationToken,
 ) -> io::Result<bool>
 where

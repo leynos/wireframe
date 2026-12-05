@@ -160,7 +160,7 @@ where
     W: AsyncRead + AsyncWrite + Send + Unpin,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    let connection = context;
+    let mut connection = context;
     // A child token so the guard below cancels only this connection, while a
     // server shutdown still reaches it through the parent.
     let connection_shutdown = connection.shutdown.child_token();
@@ -169,8 +169,9 @@ where
     // Protocol setup borrows the hooks value that will own this connection's
     // single protocol reference, then that same value moves into the pipeline
     // below. Cloning the protocol for setup would give the connection a second
-    // strong reference while setup is pending.
-    let mut protocol_hooks = connection.protocol_hooks;
+    // strong reference while setup is pending, so the value is taken out of
+    // the context and a default left in its place.
+    let mut protocol_hooks = std::mem::take(&mut connection.protocol_hooks);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
@@ -204,15 +205,7 @@ where
     // callback. The sink-owned pipeline runs `before_send` too, so it must
     // know which connection the callback is running for.
     inbound.pipeline.set_context(connection_context);
-    let dispatch = DispatchContext {
-        routes: connection.routes,
-        streaming_routes: connection.streaming_routes,
-        serializer: connection.serializer,
-        codec: &connection_codec,
-        message_assembler: connection.message_assembler,
-        effective_budgets,
-        read_timeout_ms: connection.read_timeout_ms,
-    };
+    let dispatch = dispatch_context(&connection, &connection_codec, effective_budgets);
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
             .with_peer_address(connection.peer_addr);
@@ -236,6 +229,31 @@ where
         report_truncation::<W, F>(&reader, &mut inbound.pipeline, error);
     }
     outcome
+}
+
+/// Borrow the stream-wide inputs one dispatch context needs.
+///
+/// The dispatch context holds only references and copied budgets, so it is
+/// built from the connection's borrowed inputs rather than owned state.
+fn dispatch_context<'a, S, E, F>(
+    connection: &StreamProcessingContext<'a, S, E, F>,
+    codec: &'a F,
+    effective_budgets: MemoryBudgets,
+) -> DispatchContext<'a, S, E, F>
+where
+    S: Serializer + Send + Sync,
+    E: Packet,
+    F: FrameCodec,
+{
+    DispatchContext {
+        routes: connection.routes,
+        streaming_routes: connection.streaming_routes,
+        serializer: connection.serializer,
+        codec,
+        message_assembler: connection.message_assembler,
+        effective_budgets,
+        read_timeout_ms: connection.read_timeout_ms,
+    }
 }
 
 /// Borrowed inputs for turning one raw frame into a dispatch outcome.

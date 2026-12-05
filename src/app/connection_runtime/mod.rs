@@ -112,6 +112,7 @@ use super::{
     memory_budgets::MemoryBudgets,
 };
 use crate::{
+    close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ErasedProtocolError, ProtocolHooks},
@@ -121,12 +122,6 @@ use crate::{
     push::PushQueuesBuilder,
     serializer::Serializer,
     session::SessionRegistry,
-    close::DrainSignal,
-};
-
-
-};
-};
 };
 
 /// Immutable configuration borrowed by one connection's runtime.

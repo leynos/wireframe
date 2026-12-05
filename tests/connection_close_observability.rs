@@ -17,7 +17,10 @@ mod server_harness;
 use std::{sync::Arc, time::Duration};
 
 use bytes::{BufMut, BytesMut};
-use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+use metrics_util::{
+    CompositeKey,
+    debugging::{DebugValue, DebuggingRecorder, Snapshotter},
+};
 use server_harness::{EVENT_TIMEOUT, read_frame, spawn_server, stop};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -93,6 +96,9 @@ async fn reply_then_close() -> TestResult {
     stop(&shutdown).await
 }
 
+/// One captured metric: its composite key and recorded value.
+type CounterRow = (CompositeKey, DebugValue);
+
 #[test]
 fn a_handler_requested_close_is_neither_logged_nor_counted_as_an_error() -> TestResult {
     let mut logs = LoggerHandle::new();
@@ -105,20 +111,53 @@ fn a_handler_requested_close_is_neither_logged_nor_counted_as_an_error() -> Test
 
     metrics::with_local_recorder(&recorder, || runtime.block_on(reply_then_close()))?;
 
-    let mut saw_frames = false;
-    for (key, _, _, value) in snapshotter.snapshot().into_vec() {
-        let name = key.key().name();
-        let counted = matches!(value, DebugValue::Counter(count) if count > 0);
-        if counted && ERROR_COUNTERS.contains(&name) {
-            return Err(format!("a requested close was counted as an error by {name}").into());
-        }
-        saw_frames |= counted && name == FRAMES_PROCESSED;
+    check_counters(&snapshotter)?;
+    check_logs(&mut logs)
+}
+
+/// Keep the snapshot rows and the values recorded for them.
+fn snapshot_rows(snapshotter: &Snapshotter) -> Vec<CounterRow> {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .map(|(key, _, _, value)| (key, value))
+        .collect()
+}
+
+/// Whether a recorded value is a counter that has moved at least once.
+fn is_counted(value: &DebugValue) -> bool {
+    matches!(value, DebugValue::Counter(count) if *count > 0)
+}
+
+/// The first error counter that recorded a value, if any.
+fn first_error_counter(rows: &[CounterRow]) -> Option<&str> {
+    rows.iter()
+        .find(|(key, value)| is_counted(value) && ERROR_COUNTERS.contains(&key.key().name()))
+        .map(|(key, _)| key.key().name())
+}
+
+/// The positive control: a recorder that captured nothing would make the
+/// zero error counts meaningless.
+fn saw_processed_frames(rows: &[CounterRow]) -> bool {
+    rows.iter()
+        .any(|(key, value)| is_counted(value) && key.key().name() == FRAMES_PROCESSED)
+}
+
+/// Assert the exchange moved no error counter and did count processed frames.
+fn check_counters(snapshotter: &Snapshotter) -> TestResult {
+    let rows = snapshot_rows(snapshotter);
+    if let Some(name) = first_error_counter(&rows) {
+        return Err(format!("a requested close was counted as an error by {name}").into());
     }
-    // The positive control: a recorder that captured nothing would make the
-    // zero error counts above meaningless.
-    if !saw_frames {
+    if !saw_processed_frames(&rows) {
         return Err("the recorder did not observe the exchange's frame counter".into());
     }
+    Ok(())
+}
+
+/// Assert a requested close logged nothing at warning level or above.
+fn check_logs(logs: &mut LoggerHandle) -> TestResult {
     while let Some(record) = logs.pop() {
         if record.level() <= log::Level::Warn {
             return Err(format!(

@@ -75,6 +75,8 @@ mod inbound_frames;
 
 mod peer_watch;
 
+mod process_support;
+
 mod push_service;
 
 mod push_write;
@@ -120,27 +122,18 @@ mod stream_types;
 
 mod stream_upkeep;
 
-#[cfg(feature = "test-support")]
-pub use dispatch::benchmark_decode_envelope;
-
-use super::{
-};
-use crate::{
-    hooks::{ErasedProtocolError, ProtocolHooks},
-};
-
 use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc};
 
 #[cfg(feature = "test-support")]
 pub use dispatch::benchmark_decode_envelope;
-use log::warn;
+use process_support::{SetupOutcome, await_setup, report_outcome};
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     Route,
     builder::{WireframeApp, push::with_codec_frame_limit},
-    connection_runtime::{ConnectionRuntime, InboundConfig},
+    connection_runtime::ConnectionRuntime,
     envelope::{Envelope, Packet},
     lifecycle::{ConnectionSetup, ConnectionTeardown},
     memory_budgets::MemoryBudgets,
@@ -150,7 +143,7 @@ use crate::{
     close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::ProtocolHooks,
+    hooks::{ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
@@ -234,80 +227,26 @@ where
     W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    let ConnectionProcessingContext {
-        routes,
-        streaming_routes,
-        serializer,
-        codec,
-        on_connect,
-        on_disconnect,
-        message_assembler,
-        fragmentation,
-        protocol_hooks,
-        memory_budgets,
-        max_concurrent_assemblies,
-        recovery_hook,
-        recovery_config,
-        read_timeout_ms,
-        shutdown,
-        drain,
-        push_queues,
-        session_registry,
-        peer_addr,
-    } = context;
-
-    let mut runtime = ConnectionRuntime::new(
-        stream,
-        InboundConfig {
-            routes,
-            streaming_routes,
-            serializer,
-            codec,
-            message_assembler,
-            fragmentation,
-            protocol_hooks,
-            memory_budgets,
-            max_concurrent_assemblies,
-            read_timeout_ms,
-            shutdown,
-            drain,
-            push_queues,
-            session_registry,
-            peer_addr,
-            recovery_hook,
-            recovery_config,
-        },
-    );
+    // Setup and teardown surround the runtime, so both are read before the
+    // rest of the context moves into its configuration.
+    let setup = context.on_connect;
+    let teardown = context.on_disconnect;
+    let drain = context.drain;
+    let mut runtime = ConnectionRuntime::new(stream, context.into_inbound_config());
 
     // Setup runs before any frame is read. A setup panic or a dropped setup
     // future leaves the finalizer `NotSetUp`, so teardown is never invoked
     // without state. `ConnectionRuntime::new` only stages the transport: the
     // codec clone and frame-buffer reservation happen inside `run`, after this
     // await, so a pending setup cannot retain connection memory.
-    if let Some(setup) = on_connect {
-        tokio::select! {
-            biased;
-            state = setup() => runtime.arm_setup(state),
-            // A server drain's deadline bounds a setup that has not finished:
-            // it produced no state, so dropping it owes no teardown.
-            () = drain.expired() => return Ok(()),
-        }
+    let SetupOutcome::Ready(state) = await_setup(setup, drain).await else {
+        return Ok(());
+    };
+    if let Some(state) = state {
+        runtime.arm_setup(state);
     }
 
-    // Keep the processing result instead of propagating it with `?`. An early
-    // return here would skip finalization and leak per-connection resources on
-    // decode, protocol, or transport errors.
-    let processing_result = runtime.run(on_disconnect).await;
-
-    if let Err(error) = processing_result {
-        warn!(
-            "connection terminated with error: correlation_id={:?}, error={error:?}",
-            None::<u64>
-        );
-        return Err(error);
-    }
-
-    Ok(())
+    report_outcome(runtime.run(teardown).await)
 }
 
 /// Construct each route's middleware chain from borrowed builder inputs.
