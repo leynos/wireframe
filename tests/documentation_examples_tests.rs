@@ -11,12 +11,16 @@
 
 #[path = "documentation_examples_tests/example_validation.rs"]
 mod example_validation;
+
 #[path = "documentation_examples_tests/links.rs"]
 mod links;
+
 #[path = "common/repo_access.rs"]
 mod repo_access;
+
 #[path = "documentation_examples_tests/shell_commands.rs"]
 mod shell_commands;
+
 #[path = "common/tested_examples.rs"]
 mod tested_examples;
 
@@ -47,6 +51,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-client-frame-codec",
     "guide-client-hooks",
     "guide-client-lifecycle",
+    "guide-client-multiplex",
     "guide-client-pool",
     "guide-client-preamble",
     "guide-client-send-streaming",

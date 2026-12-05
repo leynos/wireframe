@@ -2340,6 +2340,168 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Native correlation and multiplexed sessions
+
+The envelope helpers above need the correlation key inside the serialized
+message, and they borrow the client mutably, so one connection carries one
+outstanding exchange. Protocols that put the key in the frame header, and that
+interleave several requests on one connection, use `client::multiplex` instead.
+It is additive; `WireframeClient` and the pool keep their existing behaviour.
+
+A `FrameCorrelation` adapter says where the key lives. It names the codec's
+frame type and an associated key type, stamps an outbound key into the frame's
+native metadata, and returns the key of an inbound reply. Keys stay native:
+nothing is cast or hashed into `u64`, and payload bytes are never rewritten.
+
+`multiplex` returns a cloneable `MultiplexHandle` and a `MultiplexDriver`. Run
+the driver, normally in its own task; it owns the transport, routes each reply
+to the waiter registered under its key, and settles every waiter when the
+session ends. The driver frames through the supplied `FrameCodec` only, so
+exchange any preamble before handing over the stream.
+
+The caller supplies and owns the keys. A key stays reserved from registration
+until its reply arrives or the session closes; reusing a reserved key fails with
+`ClientError::DuplicateCorrelationKey`, and a full session fails with
+`ClientError::PendingLimitReached { limit }`. The limit includes requests whose
+caller has gone away but whose reply may still arrive, so it bounds memory as
+well as concurrency. `pending_count` reports that occupancy, and
+`unmatched_frames` counts inbound frames that matched no waiter.
+
+`close` fences new calls, settles the outstanding ones and stops the driver.
+When the peer closes, the driver fails, or the host drops the driver future,
+every retained waiter receives `ClientError::SessionClosed { published }`. The
+flag says whether the request may have reached the peer, so an unpublished
+request can be retried without duplicate risk, while a published one must be
+treated as possibly executed. Dropping one call future does not affect the
+others.
+
+<!-- tested-example: guide-client-multiplex -->
+```rust,no_run
+use std::io;
+
+use bytes::{Buf, BufMut, Bytes, BytesMut};
+use tokio_util::codec::{Decoder, Encoder};
+use wireframe::{
+    client::{ClientError, FrameCorrelation, MultiplexConfig, multiplex},
+    codec::FrameCodec,
+};
+
+#[derive(Clone, Debug)]
+struct KeyedFrame {
+    key: u32,
+    payload: Bytes,
+}
+
+/// Frames carry an 8-byte header: the correlation key and the payload length.
+#[derive(Clone, Debug)]
+struct KeyedCodec;
+
+struct KeyedDecoder;
+
+impl Decoder for KeyedDecoder {
+    type Item = KeyedFrame;
+    type Error = io::Error;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<KeyedFrame>, io::Error> {
+        if src.len() < 8 {
+            return Ok(None);
+        }
+        let mut header = &src[..8];
+        let key = header.get_u32();
+        let payload_len = header.get_u32() as usize;
+        if src.len() < 8 + payload_len {
+            return Ok(None);
+        }
+        src.advance(8);
+        let payload = src.split_to(payload_len).freeze();
+        Ok(Some(KeyedFrame { key, payload }))
+    }
+}
+
+struct KeyedEncoder;
+
+impl Encoder<KeyedFrame> for KeyedEncoder {
+    type Error = io::Error;
+
+    fn encode(&mut self, frame: KeyedFrame, dst: &mut BytesMut) -> Result<(), io::Error> {
+        dst.put_u32(frame.key);
+        dst.put_u32(frame.payload.len() as u32);
+        dst.put_slice(&frame.payload);
+        Ok(())
+    }
+}
+
+impl FrameCodec for KeyedCodec {
+    type Frame = KeyedFrame;
+    type Decoder = KeyedDecoder;
+    type Encoder = KeyedEncoder;
+
+    fn decoder(&self) -> KeyedDecoder { KeyedDecoder }
+
+    fn encoder(&self) -> KeyedEncoder { KeyedEncoder }
+
+    fn frame_payload(frame: &KeyedFrame) -> &[u8] { &frame.payload }
+
+    fn wrap_payload(&self, payload: Bytes) -> KeyedFrame { KeyedFrame { key: 0, payload } }
+
+    fn max_frame_length(&self) -> usize { 1024 }
+}
+
+/// The key lives in the header, so stamping never touches the payload.
+#[derive(Clone)]
+struct HeaderKey;
+
+impl FrameCorrelation for HeaderKey {
+    type Frame = KeyedFrame;
+    type Key = u32;
+
+    fn stamp_key(&self, frame: &mut KeyedFrame, key: &u32) { frame.key = *key; }
+
+    fn reply_key(&self, frame: &KeyedFrame) -> Option<u32> { Some(frame.key) }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let stream = tokio::net::TcpStream::connect("127.0.0.1:7878").await?;
+    let (handle, driver) = multiplex(
+        stream,
+        KeyedCodec,
+        HeaderKey,
+        MultiplexConfig::default().max_pending(16),
+    );
+    let driver_task = tokio::spawn(driver.run());
+
+    // The caller chooses the keys; 10 and 11 are outstanding together.
+    let first = handle.clone();
+    let second = handle.clone();
+    let (a, b) = tokio::join!(
+        first.call_payload(10, Bytes::from_static(b"ping")),
+        second.call_payload(11, Bytes::from_static(b"pong")),
+    );
+    println!("outstanding: {}", handle.pending_count());
+
+    for outcome in [a, b] {
+        match outcome {
+            Ok(reply) => println!("{} bytes for key {}", reply.payload.len(), reply.key),
+            Err(ClientError::PendingLimitReached { limit }) => eprintln!("limit {limit}"),
+            Err(ClientError::DuplicateCorrelationKey) => eprintln!("key already in use"),
+            Err(ClientError::SessionClosed { published }) => {
+                eprintln!("session closed (published: {published})");
+            }
+            Err(other) => eprintln!("request failed: {other}"),
+        }
+    }
+
+    handle.close();
+    driver_task.await??;
+    Ok(())
+}
+```
+
+The session does not allocate keys, decide when a key may be reused, or
+classify unsolicited frames; those are protocol decisions. Delivering
+unsolicited inbound frames is tracked separately by issue #1028.
+
 ### Client preamble exchange
 
 `with_preamble` sends a preamble immediately after connecting. To read the
@@ -2796,7 +2958,10 @@ _Table 9: Client pool settings._
 Some behaviour worth knowing:
 
 - **Leases forward requests** rather than exposing a client. Socket I/O stays
-  serialized per connection. `max_in_flight_per_socket` is an admission budget.
+  serialized per connection. `max_in_flight_per_socket` is an admission budget,
+  not parallel writes on one socket; for several outstanding requests on one
+  connection, see
+  [Native correlation and multiplexed sessions](#native-correlation-and-multiplexed-sessions).
 - **Use a lease for split-phase work**, such as `send` followed by `receive`.
   The slot is reserved until `receive` finishes, and calling `call` on that
   lease in between fails and discards the socket. `PoolHandle` does not pin a
