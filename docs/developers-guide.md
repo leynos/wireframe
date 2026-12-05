@@ -1586,6 +1586,16 @@ size limit, and `tests/ui/message_assembly_error_exhaustive_match.rs` pins the
 compile-time break caused by the three new variants, matching the existing
 `ClientError` fixture.
 
+The aggregate check uses the same checked arithmetic. `check_aggregate_budgets`
+starts from `checked_charged_total` — the payload ledger plus one entry charge
+per live partial — and adds the incoming charge. An unrepresentable result is
+rejected with `attempted: usize::MAX`, reporting the connection budget before
+the in-flight budget so the documented precedence is preserved. With neither
+aggregate budget configured, an unrepresentable total still fails closed as
+`ConnectionBudgetExceeded` with a `NonZeroUsize::MAX` limit, and equality with
+a configured limit is admitted. See
+[ADR 021's checked-admission addendum](adrs/adr-0021-bound-concurrent-message-assemblies.md#addendum-2026-12-04-checked-aggregate-admission).
+
 ### Streaming assembly state
 
 `MessageAssemblyState` keeps streaming partials in their own map, so a
@@ -1654,6 +1664,14 @@ by contrast, counts buffered and streaming assemblies together. Admission and
 memory-pressure checks use the charged total so an empty assembly is not free;
 the public payload total keeps its previous meaning.
 
+`AssemblyTracker::checked_total_charged_bytes` returns the charged total as an
+`Option<usize>`, so an unrepresentable total reaches admission as a refusal
+instead of being saturated. The public `total_charged_bytes` wrapper
+debug-asserts that the checked total is representable and falls back to
+`usize::MAX` only for a ledger admission did not produce.
+`PartialAssembly::admit_continuation` therefore takes the checked aggregate
+total as `Option<usize>` and maps `None` to the aggregate overflow error.
+
 The concurrent-assembly cap is checked after the duplicate-key, declared-total,
 and size-limit checks, and after the single-frame return, so those outcomes
 keep their precedence. It counts buffered and streaming assemblies together:
@@ -1668,6 +1686,14 @@ Test-only oracles keep the running state honest. `recompute_buffered_bytes`
 scans the map for the payload total, and `indexed_deadlines` reports the index
 length; the property tests in `accounting_property_tests.rs` require both to
 match the public totals after every generated operation.
+
+The test-only `snapshot()` helper in `state_test_support.rs` captures the
+buffered keys with each partial's metadata, body, series and start time, the
+payload ledger, the charged total, the deadline count, the streaming
+identities, and the deferred-eviction queue. `seed_buffered_payload_bytes` sets
+the running payload total directly, so overflow tests construct numeric ledgers
+without allocating near `usize::MAX`; a seeded ledger deliberately breaks the
+rescan invariant.
 
 ### Fragment reassembly accounting and expiry
 
@@ -3525,6 +3551,17 @@ stuck suite; keep the bound independent of the code under test. Use
 `prop_assert_eq!` on structured values rather than `prop_assert!` on booleans,
 so a shrunk counter-example prints actual against expected. Commit any
 `.proptest-regressions` file proptest writes.
+
+### Shared boundary cases for budget checks
+
+[`src/test_helpers/budget_cases.rs`](../src/test_helpers/budget_cases.rs)
+supplies the shared boundary strategy and checked-addition oracle for the
+byte-budget checks. It generates the four boundary labels — equality, one
+beyond, unrepresentable, and headroom — and the tests compare the per-message
+size check, the aggregate assembly check and `ReassemblyBudget::add_bytes`
+against the same oracle. Near-maximum accumulated values, near-maximum addends,
+and both operands near `usize::MAX` keep the extreme cases reachable without
+allocating payload buffers.
 
 ### Integration-test target layout
 
