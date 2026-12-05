@@ -102,11 +102,18 @@ pub enum ReassemblyError {
         limit: NonZeroUsize,
     },
     /// Retaining the incoming payload would exceed the connection-wide byte cap.
+    ///
+    /// The count is the logical payload length, not the capacity of the
+    /// backing buffer. An aggregate cap breach aborts the connection. When the
+    /// `usize` sum is unrepresentable it is reported as [`usize::MAX`], even if
+    /// no cap is configured; the limit is then [`NonZeroUsize::MAX`].
     #[error("aggregate fragment buffer exceeds cap: {attempted} bytes > {limit} byte limit")]
     AggregateBufferCapExceeded {
-        /// Total buffered bytes that triggered the guard.
+        /// Total buffered bytes that triggered the guard. An unrepresentable
+        /// total is reported as [`usize::MAX`].
         attempted: usize,
-        /// Configured aggregate buffered-byte cap.
+        /// Configured aggregate buffered-byte cap, or [`NonZeroUsize::MAX`]
+        /// when the reassembler is uncapped.
         limit: NonZeroUsize,
     },
 }
