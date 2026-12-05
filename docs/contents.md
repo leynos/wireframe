@@ -91,7 +91,7 @@ reference when navigating the project's design and architecture material.
 - [ADR 023: erase the protocol error at the application builder][adr-023]
   Accepted typed `ProtocolError` support for `with_protocol`, carried between a
   response handler and `handle_error` as an erased value.
-- [ADR 0022](adrs/adr-0022-defer-stateful-message-assembler-classification.md):
+- [ADR 0024](adrs/adr-0024-defer-stateful-message-assembler-classification.md):
   Defers a public extension until RFC 0007 and records the shipped payload-only
   classifier limit.
 
