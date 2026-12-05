@@ -239,10 +239,10 @@ where
     // without state. `ConnectionRuntime::new` only stages the transport: the
     // codec clone and frame-buffer reservation happen inside `run`, after this
     // await, so a pending setup cannot retain connection memory.
-    let SetupOutcome::Ready(state) = await_setup(setup, drain).await else {
+    let SetupOutcome::Ready(setup_state) = await_setup(setup, drain).await else {
         return Ok(());
     };
-    if let Some(state) = state {
+    if let Some(state) = setup_state {
         runtime.arm_setup(state);
     }
 

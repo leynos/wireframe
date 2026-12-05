@@ -66,12 +66,12 @@ pub(super) async fn await_setup<C>(
     setup: Option<&ConnectionSetup<C>>,
     drain: &DrainSignal,
 ) -> SetupOutcome<C> {
-    let Some(setup) = setup else {
+    let Some(hook) = setup else {
         return SetupOutcome::Ready(None);
     };
     tokio::select! {
         biased;
-        state = setup() => SetupOutcome::Ready(Some(state)),
+        state = hook() => SetupOutcome::Ready(Some(state)),
         () = drain.expired() => SetupOutcome::Drained,
     }
 }
