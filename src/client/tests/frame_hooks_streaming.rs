@@ -8,7 +8,12 @@ use std::sync::{
 
 use rstest::rstest;
 
-use super::frame_hooks_support::{counting_error_handler, lock_log, run_stateful_record_test};
+use super::frame_hooks_support::{
+    counting_error_handler,
+    lock_log,
+    run_stateful_test,
+    spawn_record_only_server,
+};
 use crate::client::{ClientError, ClientHookError, FrameOrigin, SendStreamingConfig};
 
 #[tokio::test]
@@ -18,7 +23,7 @@ async fn send_streaming_runs_outbound_hooks_for_every_chunk() {
     let recorded_origins = Arc::clone(&origins);
     let counted = Arc::clone(&legacy_calls);
 
-    let captured = run_stateful_record_test(
+    let captured = run_stateful_test(
         move |builder| {
             builder
                 .before_send(move |_bytes: &mut Vec<u8>| {
@@ -42,6 +47,7 @@ async fn send_streaming_runs_outbound_hooks_for_every_chunk() {
                 Ok(())
             })
         },
+        spawn_record_only_server(),
     )
     .await
     .expect("hook harness");
@@ -81,7 +87,7 @@ async fn send_streaming_rejection_reports_origin_and_recycling(
     let errors = Arc::new(AtomicUsize::new(0));
     let error_counter = Arc::clone(&errors);
 
-    let captured = run_stateful_record_test(
+    let captured = run_stateful_test(
         move |builder| {
             builder
                 .try_before_send(move |ctx| {
@@ -121,6 +127,7 @@ async fn send_streaming_rejection_reports_origin_and_recycling(
                 Ok(())
             })
         },
+        spawn_record_only_server(),
     )
     .await
     .expect("hook harness");

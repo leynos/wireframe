@@ -6,11 +6,18 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use super::frame_hooks_support::{
-    counting_error_handler,
-    lock_log,
-    run_stateful_capture_test,
-    run_stateful_hook_test,
+use rstest::rstest;
+
+use super::{
+    frame_hooks_support::{
+        StatefulTestClient,
+        counting_error_handler,
+        lock_log,
+        run_stateful_hook_test,
+        run_stateful_test,
+    },
+    helpers::TestResult,
+    request_hooks_support::spawn_capturing_server,
 };
 use crate::{
     app::Envelope,
@@ -29,93 +36,102 @@ struct HookState {
     after: u32,
 }
 
-#[tokio::test]
-async fn try_before_send_rejection_is_typed_and_notifies_once() {
-    let errors = Arc::new(AtomicUsize::new(0));
-
-    let captured = run_stateful_capture_test(
-        |builder| {
-            builder
-                .try_before_send(|_ctx| Err(ClientHookError::new("request rejected")))
-                .on_error(counting_error_handler(Arc::clone(&errors)))
-        },
-        |client| {
-            Box::pin(async move {
-                let error = client
-                    .send(&Ping(1))
-                    .await
-                    .expect_err("the hook must reject the request");
-                assert!(
-                    matches!(
-                        error,
-                        ClientError::HookRejected {
-                            origin: FrameOrigin::Request,
-                            ..
-                        }
-                    ),
-                    "expected a request hook rejection, got {error:?}"
-                );
-                assert!(
-                    !error.should_recycle_connection(),
-                    "a request rejected before framing leaves the socket reusable"
-                );
-                Ok(())
-            })
-        },
-    )
-    .await
-    .expect("hook harness");
-
-    assert!(
-        captured.is_empty(),
-        "a rejected request must never reach the server"
-    );
-    assert_eq!(
-        errors.load(Ordering::SeqCst),
-        1,
-        "the error hook must run exactly once"
-    );
+/// Direction selected for the contextual rejection cases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RejectDirection {
+    /// A request rejected before framing.
+    Outbound,
+    /// A response rejected after it was consumed.
+    Inbound,
 }
 
-#[tokio::test]
-async fn try_after_receive_rejection_is_typed_and_notifies_once() {
-    let errors = Arc::new(AtomicUsize::new(0));
+impl RejectDirection {
+    /// Expected origin for this direction.
+    const fn origin(self) -> FrameOrigin {
+        match self {
+            Self::Outbound => FrameOrigin::Request,
+            Self::Inbound => FrameOrigin::Response,
+        }
+    }
 
-    run_stateful_hook_test(
-        |builder| {
-            builder
+    /// Whether the rejection must recycle the connection.
+    const fn should_recycle(self) -> bool { matches!(self, Self::Inbound) }
+
+    /// Number of request frames that may reach the server.
+    const fn sent_frames(self) -> usize {
+        match self {
+            Self::Outbound => 0,
+            Self::Inbound => 1,
+        }
+    }
+}
+
+/// Run the operation for `direction`, returning its hook rejection.
+async fn rejection_result(
+    client: &mut StatefulTestClient<()>,
+    direction: RejectDirection,
+) -> TestResult<ClientError> {
+    match direction {
+        RejectDirection::Outbound => Ok(client
+            .send(&Ping(1))
+            .await
+            .expect_err("the hook must reject the request")),
+        RejectDirection::Inbound => {
+            let request = Envelope::new(1, None, vec![1, 2, 3]);
+            client.send_envelope(request).await?;
+            Ok(client
+                .receive_envelope::<Envelope>()
+                .await
+                .expect_err("the hook must reject the response"))
+        }
+    }
+}
+
+#[rstest]
+#[case::outbound(RejectDirection::Outbound)]
+#[case::inbound(RejectDirection::Inbound)]
+#[tokio::test]
+async fn contextual_rejection_is_typed_and_notifies_once(#[case] direction: RejectDirection) {
+    let errors = Arc::new(AtomicUsize::new(0));
+    let error_counter = Arc::clone(&errors);
+
+    let captured = run_stateful_test(
+        move |builder| match direction {
+            RejectDirection::Outbound => builder
+                .try_before_send(|_ctx| Err(ClientHookError::new("request rejected")))
+                .on_error(counting_error_handler(error_counter)),
+            RejectDirection::Inbound => builder
                 .try_after_receive(|_ctx| Err(ClientHookError::new("response rejected")))
-                .on_error(counting_error_handler(Arc::clone(&errors)))
+                .on_error(counting_error_handler(error_counter)),
         },
-        |client| {
+        move |client| {
             Box::pin(async move {
-                let request = Envelope::new(1, None, vec![1, 2, 3]);
-                client.send_envelope(request).await?;
-                let error = client
-                    .receive_envelope::<Envelope>()
-                    .await
-                    .expect_err("the hook must reject the response");
+                let error = rejection_result(&mut *client, direction).await?;
                 assert!(
                     matches!(
-                        error,
-                        ClientError::HookRejected {
-                            origin: FrameOrigin::Response,
-                            ..
-                        }
+                        &error,
+                        ClientError::HookRejected { origin, .. } if *origin == direction.origin()
                     ),
-                    "expected a response hook rejection, got {error:?}"
+                    "expected a {direction:?} hook rejection, got {error:?}"
                 );
-                assert!(
+                assert_eq!(
                     error.should_recycle_connection(),
-                    "a consumed inbound frame must recycle the socket"
+                    direction.should_recycle(),
+                    "recycling must follow the rejected direction"
                 );
                 Ok(())
             })
         },
+        spawn_capturing_server(),
     )
     .await
     .expect("hook harness");
 
+    assert_eq!(
+        captured.len(),
+        direction.sent_frames(),
+        "only an inbound rejection may have written a request first"
+    );
     assert_eq!(
         errors.load(Ordering::SeqCst),
         1,
@@ -130,7 +146,7 @@ async fn outbound_chain_preserves_registration_order_across_forms() {
     let second = Arc::clone(&log);
     let third = Arc::clone(&log);
 
-    let captured = run_stateful_capture_test(
+    let captured = run_stateful_test(
         move |builder| {
             builder
                 .before_send(move |bytes: &mut Vec<u8>| {
@@ -153,6 +169,7 @@ async fn outbound_chain_preserves_registration_order_across_forms() {
                 Ok(())
             })
         },
+        spawn_capturing_server(),
     )
     .await
     .expect("hook harness");

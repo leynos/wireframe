@@ -22,10 +22,7 @@ use futures::{Future, StreamExt};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe_testing::ServerMode;
 
-use super::{
-    helpers::{TestResult, bind_loopback, spawn_frame_server},
-    request_hooks_support::spawn_capturing_server,
-};
+use super::helpers::{TestResult, bind_loopback, spawn_frame_server};
 use crate::{
     client::{ClientError, WireframeClient, WireframeClientBuilder},
     rewind_stream::RewindStream,
@@ -49,45 +46,11 @@ where
         &'a mut StatefulTestClient<C>,
     ) -> Pin<Box<dyn Future<Output = TestResult> + 'a>>,
 {
-    run_with_server(configure, test_body, spawn_frame_server(ServerMode::Echo)).await
-}
-
-/// Run a stateful hook test against a server that captures every frame.
-pub(super) async fn run_stateful_capture_test<C, F, T>(
-    configure: F,
-    test_body: T,
-) -> TestResult<Vec<Vec<u8>>>
-where
-    C: Send + 'static,
-    F: FnOnce(DefaultBuilder) -> WireframeClientBuilder<BincodeSerializer, (), C>,
-    T: for<'a> FnOnce(
-        &'a mut StatefulTestClient<C>,
-    ) -> Pin<Box<dyn Future<Output = TestResult> + 'a>>,
-{
-    run_with_server(configure, test_body, spawn_capturing_server()).await
-}
-
-/// Run a stateful hook test against a server that records without replying.
-///
-/// `send_streaming` does not read replies. Echoing them would leave unread
-/// data in the client's receive buffer, and dropping the client could send a
-/// reset that discards the last frame before the server records it.
-pub(super) async fn run_stateful_record_test<C, F, T>(
-    configure: F,
-    test_body: T,
-) -> TestResult<Vec<Vec<u8>>>
-where
-    C: Send + 'static,
-    F: FnOnce(DefaultBuilder) -> WireframeClientBuilder<BincodeSerializer, (), C>,
-    T: for<'a> FnOnce(
-        &'a mut StatefulTestClient<C>,
-    ) -> Pin<Box<dyn Future<Output = TestResult> + 'a>>,
-{
-    run_with_server(configure, test_body, spawn_record_only_server()).await
+    run_stateful_test(configure, test_body, spawn_frame_server(ServerMode::Echo)).await
 }
 
 /// Spawn a server that records every received frame without replying.
-async fn spawn_record_only_server() -> TestResult<(
+pub(super) async fn spawn_record_only_server() -> TestResult<(
     SocketAddr,
     tokio::task::JoinHandle<std::io::Result<Vec<Vec<u8>>>>,
 )> {
@@ -105,7 +68,11 @@ async fn spawn_record_only_server() -> TestResult<(
 }
 
 /// Shared harness: start the server, connect, run the body, then reap.
-async fn run_with_server<C, F, T, R, S>(configure: F, test_body: T, server: S) -> TestResult<R>
+pub(super) async fn run_stateful_test<C, F, T, R, S>(
+    configure: F,
+    test_body: T,
+    server: S,
+) -> TestResult<R>
 where
     C: Send + 'static,
     F: FnOnce(DefaultBuilder) -> WireframeClientBuilder<BincodeSerializer, (), C>,

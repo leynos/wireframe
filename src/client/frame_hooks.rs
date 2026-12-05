@@ -28,6 +28,31 @@ use super::{
     hook_error::ClientHookError,
 };
 
+/// Frame labels and connection state shared by both context forms.
+pub(crate) struct ContextSeed<'a, C> {
+    /// Frame kind currently being dispatched.
+    pub(crate) origin: FrameOrigin,
+    /// Correlation identifier known to the caller, when there is one.
+    pub(crate) correlation_id: Option<u64>,
+    /// Connection state produced by `on_connection_setup`, when configured.
+    pub(crate) state: Option<&'a mut C>,
+}
+
+impl<'a, C> ContextSeed<'a, C> {
+    /// Capture the labels and state for one frame dispatch.
+    pub(crate) const fn new(
+        origin: FrameOrigin,
+        correlation_id: Option<u64>,
+        state: Option<&'a mut C>,
+    ) -> Self {
+        Self {
+            origin,
+            correlation_id,
+            state,
+        }
+    }
+}
+
 /// Context passed to a `try_before_send` hook.
 ///
 /// The context is constructed by the client. Its fields are private and it is
@@ -62,31 +87,12 @@ use super::{
 #[non_exhaustive]
 pub struct OutboundFrameContext<'a, C> {
     /// Serialized request bytes after serialization and before framing.
-    payload: &'a mut Vec<u8>,
-    /// Frame kind currently being dispatched.
-    origin: FrameOrigin,
-    /// Correlation identifier known to the caller, when there is one.
-    correlation_id: Option<u64>,
-    /// Connection state produced by `on_connection_setup`, when configured.
-    state: Option<&'a mut C>,
+    pub(crate) payload: &'a mut Vec<u8>,
+    /// Labels and state shared by both context forms.
+    pub(crate) seed: ContextSeed<'a, C>,
 }
 
 impl<'a, C> OutboundFrameContext<'a, C> {
-    /// Construct a context for the dispatch loop.
-    pub(crate) const fn new(
-        payload: &'a mut Vec<u8>,
-        origin: FrameOrigin,
-        correlation_id: Option<u64>,
-        state: Option<&'a mut C>,
-    ) -> Self {
-        Self {
-            payload,
-            origin,
-            correlation_id,
-            state,
-        }
-    }
-
     /// Return the kind of frame being observed.
     ///
     /// # Examples
@@ -99,7 +105,7 @@ impl<'a, C> OutboundFrameContext<'a, C> {
     /// }
     /// ```
     #[must_use]
-    pub const fn origin(&self) -> FrameOrigin { self.origin }
+    pub const fn origin(&self) -> FrameOrigin { self.seed.origin }
 
     /// Return the direction of the frame, which is always outbound.
     ///
@@ -125,7 +131,7 @@ impl<'a, C> OutboundFrameContext<'a, C> {
     /// }
     /// ```
     #[must_use]
-    pub const fn correlation_id(&self) -> Option<u64> { self.correlation_id }
+    pub const fn correlation_id(&self) -> Option<u64> { self.seed.correlation_id }
 
     /// Borrow the connection state produced by `on_connection_setup`.
     ///
@@ -139,7 +145,7 @@ impl<'a, C> OutboundFrameContext<'a, C> {
     /// }
     /// ```
     #[must_use]
-    pub fn state(&self) -> Option<&C> { self.state.as_deref() }
+    pub fn state(&self) -> Option<&C> { self.seed.state.as_deref() }
 
     /// Mutably borrow the connection state produced by `on_connection_setup`.
     ///
@@ -154,7 +160,7 @@ impl<'a, C> OutboundFrameContext<'a, C> {
     ///     }
     /// }
     /// ```
-    pub fn state_mut(&mut self) -> Option<&mut C> { self.state.as_deref_mut() }
+    pub fn state_mut(&mut self) -> Option<&mut C> { self.seed.state.as_deref_mut() }
 
     /// Borrow the serialized payload.
     ///
@@ -222,31 +228,12 @@ impl<'a, C> OutboundFrameContext<'a, C> {
 #[non_exhaustive]
 pub struct InboundFrameContext<'a, C> {
     /// Raw frame bytes read from the transport.
-    payload: &'a mut BytesMut,
-    /// Frame kind currently being dispatched.
-    origin: FrameOrigin,
-    /// Correlation identifier the caller expects, when there is one.
-    correlation_id: Option<u64>,
-    /// Connection state produced by `on_connection_setup`, when configured.
-    state: Option<&'a mut C>,
+    pub(crate) payload: &'a mut BytesMut,
+    /// Labels and state shared by both context forms.
+    pub(crate) seed: ContextSeed<'a, C>,
 }
 
 impl<'a, C> InboundFrameContext<'a, C> {
-    /// Construct a context for the dispatch loop.
-    pub(crate) const fn new(
-        payload: &'a mut BytesMut,
-        origin: FrameOrigin,
-        correlation_id: Option<u64>,
-        state: Option<&'a mut C>,
-    ) -> Self {
-        Self {
-            payload,
-            origin,
-            correlation_id,
-            state,
-        }
-    }
-
     /// Return the kind of frame being observed.
     ///
     /// # Examples
@@ -259,7 +246,7 @@ impl<'a, C> InboundFrameContext<'a, C> {
     /// }
     /// ```
     #[must_use]
-    pub const fn origin(&self) -> FrameOrigin { self.origin }
+    pub const fn origin(&self) -> FrameOrigin { self.seed.origin }
 
     /// Return the direction of the frame, which is always inbound.
     ///
@@ -289,7 +276,7 @@ impl<'a, C> InboundFrameContext<'a, C> {
     /// }
     /// ```
     #[must_use]
-    pub const fn correlation_id(&self) -> Option<u64> { self.correlation_id }
+    pub const fn correlation_id(&self) -> Option<u64> { self.seed.correlation_id }
 
     /// Borrow the connection state produced by `on_connection_setup`.
     ///
@@ -303,7 +290,7 @@ impl<'a, C> InboundFrameContext<'a, C> {
     /// }
     /// ```
     #[must_use]
-    pub fn state(&self) -> Option<&C> { self.state.as_deref() }
+    pub fn state(&self) -> Option<&C> { self.seed.state.as_deref() }
 
     /// Mutably borrow the connection state produced by `on_connection_setup`.
     ///
@@ -318,7 +305,7 @@ impl<'a, C> InboundFrameContext<'a, C> {
     ///     }
     /// }
     /// ```
-    pub fn state_mut(&mut self) -> Option<&mut C> { self.state.as_deref_mut() }
+    pub fn state_mut(&mut self) -> Option<&mut C> { self.seed.state.as_deref_mut() }
 
     /// Borrow the raw frame payload.
     ///

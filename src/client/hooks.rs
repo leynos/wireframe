@@ -13,6 +13,7 @@ use bytes::BytesMut;
 use super::{
     ClientError,
     frame_hooks::{
+        ContextSeed,
         InboundFrameContext,
         OutboundFrameContext,
         TryAfterReceiveHook,
@@ -339,14 +340,20 @@ pub(crate) fn dispatch_outbound_hooks<C>(
 ) -> Result<(), ClientHookError> {
     for entry in entries {
         match entry {
-            OutboundHookEntry::Legacy(hook) => hook(payload),
+            // Route through the canonical loop so the benchmark harness keeps
+            // timing the same legacy dispatch the client executes.
+            OutboundHookEntry::Legacy(hook) => {
+                dispatch_before_send(std::slice::from_ref(hook), payload);
+            }
             OutboundHookEntry::Contextual(hook) => {
-                let mut context = OutboundFrameContext::new(
-                    &mut *payload,
-                    frame.origin,
-                    frame.correlation_id,
-                    state.as_deref_mut(),
-                );
+                let mut context = OutboundFrameContext {
+                    payload: &mut *payload,
+                    seed: ContextSeed::new(
+                        frame.origin,
+                        frame.correlation_id,
+                        state.as_deref_mut(),
+                    ),
+                };
                 hook(&mut context)?;
             }
         }
@@ -368,12 +375,14 @@ pub(crate) fn dispatch_inbound_hooks<C>(
         match entry {
             InboundHookEntry::Legacy(hook) => hook(payload),
             InboundHookEntry::Contextual(hook) => {
-                let mut context = InboundFrameContext::new(
-                    &mut *payload,
-                    frame.origin,
-                    frame.correlation_id,
-                    state.as_deref_mut(),
-                );
+                let mut context = InboundFrameContext {
+                    payload: &mut *payload,
+                    seed: ContextSeed::new(
+                        frame.origin,
+                        frame.correlation_id,
+                        state.as_deref_mut(),
+                    ),
+                };
                 hook(&mut context)?;
             }
         }
