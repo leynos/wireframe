@@ -1,4 +1,10 @@
-//! Unit tests for message assembler header parsing.
+//! Test hub for the message assembler.
+//!
+//! This module declares the child test modules. Header parsing, series and
+//! state tests, budget and aggregate-admission tests (including issue #991),
+//! declared-total and metadata-size tests, running-total and expiry-index
+//! properties, and expiry-refusal tests each live in a sibling file named by
+//! its `#[path]` attribute.
 
 use std::io;
 
