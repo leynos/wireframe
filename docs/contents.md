@@ -97,7 +97,7 @@ reference when navigating the project's design and architecture material.
 [adr-020]: adrs/adr-0020-import-netsukes-release-verification-modules.md
 [adr-021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
 [adr-022]: adrs/adr-0022-client-frames-with-the-servers-codec-contract.md
-[adr-023]: adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md
+[adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
 
 ## Execution plans
 

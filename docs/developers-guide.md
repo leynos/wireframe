@@ -530,7 +530,7 @@ other type is logged and skips the hook, unless the protocol declares
 every `WireframeProtocol` method by hand, so a method added to the trait needs
 a forwarding implementation there and a test through the adapter in
 `tests/server_protocol_hooks.rs`; see
-[ADR 022](adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md).
+[ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md).
 The prepared path invokes `on_connection_setup` once, with the connection's
 `PushHandle`, after the registry entry is published and before the first
 inbound frame is read, so setup can address its own connection or any other

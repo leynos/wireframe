@@ -18,7 +18,7 @@ All notable changes to this project will be documented in this file.
   protocol does not declare is logged as a warning and skips the hook. The
   connection actor's protocol error warning no longer formats the error value,
   which may now be a typed value carrying application data. See
-  [ADR 022](docs/adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md)
+  [ADR 023](docs/adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md)
   and the
   [migration guide](docs/v0-4-0-migration-guide.md#protocol-errors-may-be-typed).
   ([#1024](https://github.com/leynos/wireframe/issues/1024))

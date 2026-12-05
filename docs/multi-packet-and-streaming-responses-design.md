@@ -449,7 +449,7 @@ runs `handle_error` and `on_command_end`, then stops serving requests and
 closes. On that path `handle_error` runs only when the error has the installed
 protocol's `ProtocolError` type, or the protocol declares `ErasedProtocolError`
 and so accepts every type; any other error is logged and skips the hook. See
-[ADR 022](adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md).
+[ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md).
 
 ### 6.3 Cancellation Safety & `Drop` Semantics
 

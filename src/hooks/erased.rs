@@ -9,7 +9,7 @@
 //! raises a typed error, the runtime carries it as an
 //! [`ErasedProtocolError`], and the installed protocol recovers the typed
 //! value before [`WireframeProtocol::handle_error`] runs. See
-//! [ADR 0022](https://github.com/leynos/wireframe/blob/main/docs/adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md).
+//! [ADR 0023](https://github.com/leynos/wireframe/blob/main/docs/adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md).
 
 use std::{
     any::{Any, TypeId},

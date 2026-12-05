@@ -965,7 +965,7 @@ features of the 1.0 release.
   `handle_error` through the pipeline. The value is an `ErasedProtocolError`,
   which the application's protocol adapter downcasts to the protocol's own
   `ProtocolError`
-  ([ADR 022](adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md)).
+  ([ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md)).
   Terminator emission and `on_command_end` run in the inbound handler once the
   actor has finished driving the response: `stream_end_frame`'s frame is
   written without decoding or re-wrapping, because the protocol returns a

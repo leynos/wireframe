@@ -300,7 +300,7 @@ assert!(matches!(hooks, ProtocolHooks::None));
 `protocol()` returns the application's adapter around the installed protocol.
 It still dispatches every hook, but its `handle_error` takes the erased value.
 See [typed protocol errors](users-guide.md#typed-protocol-errors) and
-[ADR 022](adrs/adr-0022-erase-the-protocol-error-at-the-application-builder.md).
+[ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md).
 
 ### Application-owned values beneath `PreparedApp`
 

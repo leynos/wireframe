@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 022: erase the protocol error at the application builder
+# Architectural decision record (ADR) 023: erase the protocol error at the application builder
 
 ## Status
 
