@@ -311,7 +311,7 @@ proptest! {
                 let marker = u8::try_from(index).map_err(|_| {
                     TestCaseError::fail("a generated marker must fit in one byte")
                 })?;
-                let priority = if index % 2 == 0 {
+                let priority = if index.is_multiple_of(2) {
                     PushPriority::High
                 } else {
                     PushPriority::Low

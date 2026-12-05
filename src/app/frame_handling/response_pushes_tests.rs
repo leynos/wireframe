@@ -46,6 +46,9 @@ mod shutdown;
 /// Response the deferred handler returns once it is polled twice.
 const HANDLER_RESPONSE: &str = "handler finished";
 
+/// Extract no close; these handlers never ask for one.
+pub(super) const fn no_close<T>(_handled: &T) -> Option<CloseMode> { None }
+
 /// Owned state that every response-push scenario drives.
 ///
 /// The rig owns each value [`ResponseContext`] borrows, so a test can queue a
@@ -248,7 +251,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call, |_| None);
+        let running = run_handler_with_pushes(&mut ctx, call, no_close);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
@@ -266,7 +269,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
     };
 
     assert_eq!(
-        response.map(|(response, _)| response),
+        response.map(|(reply, _)| reply),
         Some(HANDLER_RESPONSE),
         "the response produced during the write must be returned"
     );
@@ -284,11 +287,6 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
 
 /// A handler response asking for a graceful close.
 const CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Extractor the close test passes for its handler's response type.
-fn closing_handler(_: &&'static str) -> Option<CloseMode> {
-    Some(CloseMode::graceful(CLOSE_DEADLINE))
-}
 
 /// The deadline a handler asks for starts when it returns, not when a blocked
 /// push write finishes.
@@ -311,7 +309,9 @@ async fn a_handler_close_is_recorded_while_its_push_write_is_blocked(
 
     let (response, finished_at) = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call, closing_handler);
+        let running = run_handler_with_pushes(&mut ctx, call, |_: &&'static str| {
+            Some(CloseMode::graceful(CLOSE_DEADLINE))
+        });
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
@@ -362,7 +362,7 @@ async fn an_abandoned_write_discards_the_finished_response(blocked_rig: BlockedR
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call, |_| None);
+        let running = run_handler_with_pushes(&mut ctx, call, no_close);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
