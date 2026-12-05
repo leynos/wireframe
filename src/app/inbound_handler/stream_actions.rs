@@ -153,13 +153,16 @@ where
     Envelope: EncodeWith<S>,
 {
     let mut dispatch = Dispatch::Continue;
-    while let Some(message) = state.pop_parked() {
+    // A requested close — by an earlier reply or from outside — ends dispatch:
+    // the messages still parked were never started. It is checked before each
+    // message is taken, so a close recorded before the drain starts none.
+    while dispatch == Dispatch::Continue && !handles.actor.is_closing() {
+        let Some(message) = state.pop_parked() else {
+            break;
+        };
         // The messages still queued behind this one keep their bytes reserved
         // while it is answered.
         dispatch = dispatch_parked(message, &state.parked, handles.reborrow()).await?;
-        if dispatch == Dispatch::Stop {
-            break;
-        }
     }
     Ok(dispatch)
 }

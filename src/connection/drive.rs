@@ -200,6 +200,14 @@ where
                     .map_err(output_state_error)?;
                 self.drive_response(sink).await
             }
+            close_after @ Response::CloseAfter { .. } => {
+                let (reply, close) = close_after.split_close();
+                // Boxed because the reply is installed through this same
+                // function, and an async fn cannot hold itself inline.
+                let outcome = Box::pin(self.install_response(reply, correlation_id, sink)).await?;
+                self.close_after_reply(close);
+                Ok(outcome)
+            }
         }
     }
 

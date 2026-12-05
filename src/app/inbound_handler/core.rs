@@ -34,6 +34,7 @@ use super::{
         ConnectionResponseActor,
         build_connection_actor,
     },
+    connection_close::run_until_preempted,
     dispatch::parse_envelope,
     framing::{prepare_connection_framing, report_truncation},
     inbound_frames::{BoundState, build_inbound_frames},
@@ -41,6 +42,7 @@ use super::{
     stream_dispatch::{self, DispatchContext},
 };
 use crate::{
+    close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
@@ -88,6 +90,8 @@ where
     pub(crate) read_timeout_ms: u64,
     /// Server shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
+    /// Server drain signal; requesting it closes this connection gracefully.
+    pub(crate) drain: &'a DrainSignal,
     /// Template cloned to build this connection's push queues.
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry this connection publishes its push handle to.
@@ -156,14 +160,7 @@ where
     W: AsyncRead + AsyncWrite + Send + Unpin,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    let connection = context;
-    let (mut sink, mut reader, connection_codec) =
-        prepare_connection_framing(stream, connection.codec).split();
-    let requested_frame_length = connection_codec.max_frame_length();
-    let effective_budgets = frame_handling::resolve_effective_budgets(
-        connection.memory_budgets,
-        requested_frame_length,
-    );
+    let mut connection = context;
     // A child token so the guard below cancels only this connection, while a
     // server shutdown still reaches it through the parent.
     let connection_shutdown = connection.shutdown.child_token();
@@ -172,8 +169,9 @@ where
     // Protocol setup borrows the hooks value that will own this connection's
     // single protocol reference, then that same value moves into the pipeline
     // below. Cloning the protocol for setup would give the connection a second
-    // strong reference while setup is pending.
-    let mut protocol_hooks = connection.protocol_hooks;
+    // strong reference while setup is pending, so the value is taken out of
+    // the context and a default left in its place.
+    let mut protocol_hooks = std::mem::take(&mut connection.protocol_hooks);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
@@ -183,6 +181,17 @@ where
             peer_addr: connection.peer_addr,
         },
     )?;
+    // The transport is declared after the actor bundle, so every exit path —
+    // a return, an unwind, and a dropped connection future alike — releases
+    // it before the bundle's guard publishes the close. A caller woken by
+    // that close therefore finds the socket already closed.
+    let (mut sink, mut reader, connection_codec) =
+        prepare_connection_framing(stream, connection.codec).split();
+    let requested_frame_length = connection_codec.max_frame_length();
+    let effective_budgets = frame_handling::resolve_effective_budgets(
+        connection.memory_budgets,
+        requested_frame_length,
+    );
     let mut inbound = build_inbound_frames::<F>(BoundState {
         fragmentation: connection.fragmentation,
         protocol_hooks,
@@ -196,19 +205,12 @@ where
     // callback. The sink-owned pipeline runs `before_send` too, so it must
     // know which connection the callback is running for.
     inbound.pipeline.set_context(connection_context);
-    let dispatch = DispatchContext {
-        routes: connection.routes,
-        streaming_routes: connection.streaming_routes,
-        serializer: connection.serializer,
-        codec: &connection_codec,
-        message_assembler: connection.message_assembler,
-        effective_budgets,
-        read_timeout_ms: connection.read_timeout_ms,
-    };
+    let dispatch = dispatch_context(&connection, &connection_codec, effective_budgets);
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
             .with_peer_address(connection.peer_addr);
-    let outcome = stream_dispatch::run(stream_dispatch::Connection {
+    let close = response_actor.close_control();
+    let run = stream_dispatch::run(stream_dispatch::Connection {
         reader: &mut reader,
         sink: &mut sink,
         inbound: &mut inbound,
@@ -216,15 +218,42 @@ where
         ctx: &dispatch,
         shutdown: connection.shutdown,
         peer_eof: &peer_eof,
+        close: &close,
         recovery,
         wait: Duration::from_millis(connection.read_timeout_ms),
-    })
-    .await;
+    });
+    // An immediate close, or a deadline that has passed, drops the loop here.
+    let outcome = run_until_preempted(run, &close, connection.drain).await;
     if let Err(error) = &outcome {
         // The reader still holds what the peer abandoned; report it first.
         report_truncation::<W, F>(&reader, &mut inbound.pipeline, error);
     }
     outcome
+}
+
+/// Borrow the stream-wide inputs one dispatch context needs.
+///
+/// The dispatch context holds only references and copied budgets, so it is
+/// built from the connection's borrowed inputs rather than owned state.
+fn dispatch_context<'a, S, E, F>(
+    connection: &StreamProcessingContext<'a, S, E, F>,
+    codec: &'a F,
+    effective_budgets: MemoryBudgets,
+) -> DispatchContext<'a, S, E, F>
+where
+    S: Serializer + Send + Sync,
+    E: Packet,
+    F: FrameCodec,
+{
+    DispatchContext {
+        routes: connection.routes,
+        streaming_routes: connection.streaming_routes,
+        serializer: connection.serializer,
+        codec,
+        message_assembler: connection.message_assembler,
+        effective_budgets,
+        read_timeout_ms: connection.read_timeout_ms,
+    }
 }
 
 /// Borrowed inputs for turning one raw frame into a dispatch outcome.

@@ -791,6 +791,21 @@ are:
   full lane does not wait for itself. A run that has already written a batch
   then observes shutdown before taking another, because its own writes would
   otherwise renew it indefinitely.
+- **Connection close** — `src/close/` holds the public close vocabulary and
+  the crate-private `CloseControl`, the one value a requester and the
+  connection task share. A requester only moves its phase (`Unattached`, `Open`,
+  `Draining`, `Aborting`, `Closed`) and cancels a token; it never touches the
+  transport. `ClosedGuard`, created in `src/app/inbound_handler/actor.rs`
+  before the handle is published, attaches the control and publishes the ending
+  on drop, so every exit path releases a caller awaiting the close.
+  `src/app/inbound_handler/connection_close.rs` is where the connection task
+  acts: `run_until_preempted` drops the whole loop future for an immediate
+  close, an expired deadline, or an expired server drain, and
+  `close_gracefully` seals the lanes and writes what they hold at a step
+  boundary. `DrainSignal` carries a server-wide drain to every connection, and
+  `ConnectionStop` bundles it with the worker stop token on the way from the
+  accept loop. See
+  [ADR 024](adrs/adr-0024-server-initiated-connection-close.md).
 
 [adr-014-addenda]: adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md
 

@@ -14,11 +14,16 @@
 use std::io;
 
 use bytes::Bytes;
-use futures::{Sink, StreamExt};
+use futures::Sink;
 use log::warn;
 use tracing::Instrument;
 
-use super::{CompletionSequence, response_pushes::run_handler_with_pushes};
+use super::{
+    CompletionSequence,
+    response_close::deliver_then_close,
+    response_correlation::inherit_stream_correlation,
+    response_pushes::run_handler_with_pushes,
+};
 use crate::{
     app::{
         Envelope,
@@ -31,7 +36,7 @@ use crate::{
     hooks::ErasedProtocolError,
     message::EncodeWith,
     middleware::{HandlerService, Service, ServiceRequest},
-    response::{FrameStream, Response, WireframeError},
+    response::{Response, WireframeError},
     serializer::Serializer,
 };
 
@@ -112,7 +117,13 @@ where
         }
     };
 
-    let response = resp.take_deferred().map_or_else(
+    // A reply that closes its connection is delivered as the reply it wraps;
+    // the close is applied once that delivery has finished.
+    let (deferred, close) = resp
+        .take_deferred()
+        .map(Response::split_close)
+        .map_or((None, None), |(reply, close)| (Some(reply), close));
+    let response = deferred.map_or_else(
         || {
             let parts = PacketParts::new(request_id, resp.correlation_id(), resp.into_inner())
                 .inherit_correlation(correlation_id);
@@ -126,8 +137,7 @@ where
         correlation_id,
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
-    let outcome = deliver(&mut ctx, delivery, response).await?;
-    Ok(dispatch_after(outcome))
+    deliver_then_close(&mut ctx, delivery, response, close).await
 }
 
 /// Drive one response to its terminator, completion hook, and final outcome.
@@ -135,7 +145,7 @@ where
 /// The `response_delivery` span covers the whole exchange, so the terminator
 /// write and the completion hook it precedes belong to the same span as the
 /// frames they follow.
-async fn deliver<S, K, F>(
+pub(super) async fn deliver<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: DeliverySpan,
     response: Response<Envelope, ErasedProtocolError>,
@@ -288,7 +298,7 @@ where
 /// cannot tell where that stream ended. Serving the buffered request would
 /// make its response read as part of the truncated stream, so both stop
 /// dispatch.
-const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
+pub(super) const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
     match outcome {
         ResponseOutcome::Completed => Dispatch::Continue,
         ResponseOutcome::Failed | ResponseOutcome::Cancelled => Dispatch::Stop,
@@ -296,7 +306,7 @@ const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
 }
 
 /// Bounded identifiers recorded for one response delivery.
-struct DeliverySpan {
+pub(super) struct DeliverySpan {
     /// Message identifier the response answers.
     request_id: u32,
     /// Correlation identifier stamped on the response, when known.
@@ -359,35 +369,6 @@ where
     // it has no finer progress to report than the write itself completing.
     let outcome = ctx.actor.write_frame_bounded(writing, None).await?;
     Ok(outcome == WriteOutcome::Written)
-}
-
-/// Stamp the request correlation identifier onto lazily polled stream items.
-fn inherit_stream_correlation(
-    response: Response<Envelope, ErasedProtocolError>,
-    correlation_id: Option<u64>,
-) -> Response<Envelope, ErasedProtocolError> {
-    match response {
-        Response::Stream(stream) => Response::Stream(inherit_on_stream(stream, correlation_id)),
-        other => other,
-    }
-}
-
-/// Map a frame stream so each item inherits the request correlation.
-fn inherit_on_stream<E>(
-    stream: FrameStream<Envelope, E>,
-    correlation_id: Option<u64>,
-) -> FrameStream<Envelope, E>
-where
-    E: Send + 'static,
-{
-    stream
-        .map(move |item| {
-            item.map(|envelope| {
-                let parts = envelope.into_parts().inherit_correlation(correlation_id);
-                Envelope::from_parts(parts)
-            })
-        })
-        .boxed()
 }
 
 /// Convert an actor installation failure into the inbound loop's I/O error.

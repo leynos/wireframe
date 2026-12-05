@@ -1,0 +1,170 @@
+//! A handler closes the connection it is answering.
+
+use std::{sync::Arc, time::Duration};
+
+use bytes::Bytes;
+use rstest::rstest;
+use tokio::{
+    net::TcpStream,
+    sync::Notify,
+    time::{Instant, timeout},
+};
+use wireframe::{
+    app::{Envelope, ResponseHandler},
+    close::CloseMode,
+    correlation::CorrelatableFrame,
+    response::{FrameStream, Response},
+};
+use wireframe_testing::TestResult;
+
+use super::{
+    FAREWELL,
+    FAREWELL_ROUTE,
+    farewell_handler,
+    support::{
+        self,
+        CloseFixture,
+        DRAIN_DEADLINE,
+        EVENT_TIMEOUT,
+        decode_reply,
+        expect_end_of_stream,
+        only_connection,
+        read_reply,
+        send_request,
+        spawn_server,
+        stop,
+    },
+};
+
+/// A handler closes its own connection after its reply.
+///
+/// The peer reads the reply and then the end of the stream, and teardown runs
+/// once. Both modes are covered: with nothing else queued, a graceful and an
+/// immediate close after the reply look the same to the peer.
+#[rstest]
+#[case::graceful(CloseMode::graceful(DRAIN_DEADLINE))]
+#[case::immediate(CloseMode::Immediate)]
+#[tokio::test]
+async fn a_handler_closes_its_own_connection_after_its_reply(
+    #[case] mode: CloseMode,
+) -> TestResult {
+    let (fixture, app) = CloseFixture::new()?;
+    let (addr, shutdown) =
+        spawn_server(app.route_response(FAREWELL_ROUTE, farewell_handler(mode))?).await?;
+    let mut client = TcpStream::connect(addr).await?;
+
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+
+    if read_reply(&mut client).await? != FAREWELL {
+        return Err("the peer should read the handler's reply before the close".into());
+    }
+    expect_end_of_stream(&mut client).await?;
+    fixture.expect_teardowns(1).await?;
+    stop(&shutdown).await
+}
+
+/// Signal `entered`, wait for `release`, then reply and close gracefully.
+async fn gated_farewell(
+    correlation: Option<u64>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+) -> Response<Envelope, ()> {
+    entered.notify_one();
+    release.notified().await;
+    Response::Single(Envelope::new(
+        FAREWELL_ROUTE,
+        correlation,
+        FAREWELL.to_vec(),
+    ))
+    .close_after(CloseMode::graceful(DRAIN_DEADLINE))
+}
+
+/// Build a handler that holds its reply until the test releases it.
+///
+/// The pause is what lets a test queue a push while the handler is running,
+/// so the push is known to precede the close the handler asks for.
+fn gated_farewell_handler(entered: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
+    Arc::new(move |request: &Envelope| {
+        Box::pin(gated_farewell(
+            request.correlation_id(),
+            Arc::clone(&entered),
+            Arc::clone(&release),
+        ))
+    })
+}
+
+/// Frame pushed while the farewell handler is running.
+const NOTICE: &[u8] = b"notice";
+
+/// A graceful close requested by a handler still writes pushes queued before it.
+#[tokio::test]
+async fn a_handler_requested_graceful_close_writes_pushes_already_queued() -> TestResult {
+    let (fixture, app) = CloseFixture::new()?;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let handler = gated_farewell_handler(Arc::clone(&entered), Arc::clone(&release));
+    let (addr, shutdown) = spawn_server(app.route_response(FAREWELL_ROUTE, handler)?).await?;
+    let mut client = TcpStream::connect(addr).await?;
+    let (_, handle) = only_connection(&fixture.protocol).await?;
+
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+    timeout(EVENT_TIMEOUT, entered.notified())
+        .await
+        .map_err(|_| "the farewell handler never started")?;
+    handle
+        .push_low_priority(Bytes::from_static(NOTICE))
+        .await
+        .map_err(|error| format!("the push should be accepted: {error:?}"))?;
+    release.notify_one();
+
+    // The push and the reply race for the wire while the handler runs, so the
+    // peer may read them in either order; both must arrive before the close.
+    let mut kinds = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let frame = timeout(EVENT_TIMEOUT, support::read_frame(&mut client))
+            .await
+            .map_err(|_| "a frame accepted before the close was not written")??;
+        if frame == NOTICE {
+            kinds.push("push");
+        } else if decode_reply(&frame)? == FAREWELL {
+            kinds.push("reply");
+        } else {
+            return Err(format!("peer read an unexpected frame: {frame:?}").into());
+        }
+    }
+    kinds.sort_unstable();
+    if kinds != ["push", "reply"] {
+        return Err(format!("peer should read one push and one reply, read {kinds:?}").into());
+    }
+    expect_end_of_stream(&mut client).await?;
+    stop(&shutdown).await
+}
+
+/// A graceful deadline also bounds a streamed reply that stops yielding.
+///
+/// The reply never produces a frame, so only the deadline the handler stated
+/// can end it. The connection must close once that deadline has passed.
+#[tokio::test]
+async fn a_graceful_deadline_bounds_a_reply_that_never_yields() -> TestResult {
+    /// Deadline the handler gives its own close.
+    const DEADLINE: Duration = Duration::from_millis(300);
+    let (fixture, app) = CloseFixture::new()?;
+    let handler: ResponseHandler<Envelope> = Arc::new(|_request: &Envelope| {
+        Box::pin(async {
+            let never: FrameStream<Envelope, ()> = Box::pin(futures::stream::pending());
+            Response::Stream(never).close_after(CloseMode::graceful(DEADLINE))
+        })
+    });
+    let (addr, shutdown) = spawn_server(app.route_response(FAREWELL_ROUTE, handler)?).await?;
+    let mut client = TcpStream::connect(addr).await?;
+
+    let started = Instant::now();
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+    expect_end_of_stream(&mut client).await?;
+
+    if started.elapsed() < DEADLINE {
+        return Err("the reply should keep the whole deadline before it is abandoned".into());
+    }
+    fixture.expect_teardowns(1).await?;
+    stop(&shutdown).await
+}
