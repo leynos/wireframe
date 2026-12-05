@@ -173,7 +173,7 @@ async fn unmatched_frames_are_counted() {
 }
 
 #[tokio::test]
-async fn settle_all_reports_each_entrys_publication_state() {
+async fn settle_all_reports_each_entry_publication_state() {
     let table = PendingTable::<u32, u8>::new(3);
     let queued = table.register(1).expect("queued registration");
     let published = table.register(2).expect("published registration");
