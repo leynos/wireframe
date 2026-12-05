@@ -11,6 +11,7 @@ use super::{
     encode_inner,
     encode_u32,
     encode_u64,
+    header_claim_payload,
     huge_header_count_payload,
 };
 use crate::packet_enum_impl::{
@@ -142,6 +143,33 @@ fn preflight_rejects_stats_count_beyond_the_decoder_budget() {
             "expected a budget error for {count}, got {error:?}"
         );
     }
+}
+
+#[test]
+fn preflight_models_outstanding_header_claims() {
+    // The first key pushes the peak claim over the budget while the other 255
+    // map entries are still outstanding; the final claim alone would fit.
+    let rejected = header_claim_payload(16_773_108);
+    let error = decode_frame(&rejected).expect_err("outstanding header claims must be rejected");
+    assert!(
+        matches!(error, DecodeError::Other(_)),
+        "expected a budget error, got {error:?}"
+    );
+    let raw = Frame::from_bytes(&rejected).expect_err("bincode must reject the peak claim");
+    assert!(
+        matches!(raw, DecodeError::LimitExceeded),
+        "bincode should report LimitExceeded, got {raw:?}"
+    );
+
+    // Eight bytes shorter keeps the peak claim exactly at the budget after the
+    // first value's length prefix is claimed.
+    let accepted = header_claim_payload(16_764_952);
+    let (frame, consumed) = decode_frame(&accepted).expect("boundary claim is accepted");
+    assert_eq!(consumed, accepted.len(), "whole payload should be consumed");
+    assert!(
+        matches!(frame.packet, ExamplePacket::Ping),
+        "the accepted frame should decode as Ping"
+    );
 }
 
 #[test]

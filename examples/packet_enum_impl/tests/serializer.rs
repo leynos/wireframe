@@ -7,7 +7,7 @@ use wireframe::{
     serializer::{BincodeSerializer, Serializer},
 };
 
-use super::{CORRELATION_ID, encode_inner, huge_header_count_payload};
+use super::{CORRELATION_ID, encode_inner, header_claim_payload, huge_header_count_payload};
 use crate::packet_enum_impl::{
     app::ROUTE_ID,
     packet::{ExamplePacket, Frame},
@@ -28,6 +28,19 @@ fn serializer_rejects_malformed_route_one_payload() {
     assert!(
         serializer.deserialize::<Envelope>(&wire).is_err(),
         "deserialize must reject route 1"
+    );
+}
+
+#[test]
+fn serializer_rejects_outstanding_header_claims() {
+    let envelope = Envelope::new(ROUTE_ID, None, header_claim_payload(16_773_108));
+    let wire = BincodeSerializer
+        .serialize(&envelope)
+        .expect("encode envelope");
+    let serializer = PacketEnumSerializer::default();
+    assert!(
+        serializer.parse(&wire).is_err(),
+        "route 1 must reject the outstanding map claim"
     );
 }
 

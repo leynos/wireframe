@@ -82,10 +82,10 @@ pub(crate) fn preflight_frame(bytes: &[u8]) -> Result<usize, DecodeError> {
 fn validate_headers(reader: &mut Reader<'_>) -> Result<(), DecodeError> {
     let declared_headers = reader.read_u64()?;
     let header_count = validate_header_count(reader, declared_headers)?;
-    // bincode also claims `count * size_of::<(String, String)>()` for the map
-    // before unclaiming each entry. `MAX_HEADERS` keeps that transient claim
-    // well under the fixed budget, so tracking the per-entry claims is enough.
+    let entry_claim = std::mem::size_of::<(String, String)>();
+    reader.claim(header_count.saturating_mul(entry_claim))?;
     for _ in 0..header_count {
+        reader.unclaim(entry_claim);
         reader.read_string()?;
         reader.read_string()?;
     }
@@ -324,6 +324,12 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
+
+    /// Release `bytes` from the decoder claim total.
+    ///
+    /// bincode unclaims each map entry before decoding it, so the map's
+    /// outstanding entry claims must be released in the same order.
+    const fn unclaim(&mut self, bytes: usize) { self.claimed = self.claimed.saturating_sub(bytes); }
 
     /// Move the cursor forward by `consumed` bytes.
     fn advance(&mut self, consumed: usize) -> Result<(), DecodeError> {

@@ -3072,7 +3072,8 @@ count above `MAX_HEADERS` (256) or above `remaining / 2`, every string length
 above the remaining bytes, a `Stats` count whose vector claim would take the
 decoder's claimed-byte total above `MAX_FRAME_LENGTH`, unknown variants, and
 invalid UTF-8. The claimed total mirrors bincode: eight bytes per length
-prefix, four for the variant, and the walked string bytes. It never returns
+prefix, four for the variant, the walked string bytes, and the header map's
+outstanding entry claims, released one entry at a time. It never returns
 `DecodeError::LimitExceeded`, so the framework's parse fallback still applies,
 and it accepts trailing bytes because bincode decodes a prefix. Keep the walker
 in step with the packet types; the hand-picked cases and the properties in

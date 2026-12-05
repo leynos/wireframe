@@ -65,3 +65,19 @@ fn wire_frame(id: u32, correlation_id: Option<u64>, payload: Vec<u8>) -> Vec<u8>
 
 /// Payload that declares a huge header map without providing any entries.
 fn huge_header_count_payload() -> Vec<u8> { encode_u64(100_000) }
+
+/// Build a 256-header Ping frame whose first key is `key_len` bytes of `a`.
+///
+/// The remaining 255 entries are empty, so the map's outstanding entry claims
+/// stay high while the first key is read.
+fn header_claim_payload(key_len: usize) -> Vec<u8> {
+    let mut bytes = encode_u64(256);
+    bytes.extend(encode_u64(
+        u64::try_from(key_len).expect("key length fits in u64"),
+    ));
+    bytes.extend(std::iter::repeat_n(b'a', key_len));
+    bytes.extend(encode_u64(0));
+    bytes.extend(std::iter::repeat_n(0_u8, 255 * 2));
+    bytes.extend(encode_u32(0));
+    bytes
+}
