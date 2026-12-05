@@ -53,9 +53,9 @@
 //! and the preamble they accepted. The `WireframeApp` compatibility path calls
 //! [`process_connection`] directly from `handle_unprepared_connection_result`,
 //! which is handed a stream rather than an accepted socket, so it passes an
-//! empty origin: its diagnostics name no peer and its context has no preamble. Either way the
-//! connection's push handle is registered before the first frame is read and removed again when the
-//! loop ends.
+//! empty origin: its diagnostics name no peer and its context has no preamble.
+//! Either way the connection's push handle is registered before the first
+//! frame is read and removed again when the loop ends.
 
 mod actor;
 
