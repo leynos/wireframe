@@ -51,6 +51,9 @@ where
         if self.active_output.is_multi_packet() {
             return Err(ConnectionStateError::MultiPacketActive);
         }
+        // Replacing or clearing the output discards any frames it still owed.
+        // A replaced response must not emit the previous one's follow-ups.
+        self.pending_follow_ups.clear();
         self.active_output = stream.map_or_else(|| ActiveOutput::None, ActiveOutput::Response);
         Ok(())
     }
@@ -100,6 +103,9 @@ where
         if self.active_output.is_response() {
             return Err(ConnectionStateError::ResponseActive);
         }
+        // Replacing or clearing the output discards any frames it still owed.
+        // A replaced channel must not emit the previous response's follow-ups.
+        self.pending_follow_ups.clear();
         self.active_output = channel.map_or_else(
             || ActiveOutput::None,
             |rx| {

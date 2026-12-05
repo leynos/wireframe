@@ -544,6 +544,24 @@ padding metadata a custom codec adds outside the payload, which decoding into an
 `Envelope` and re-wrapping would discard. The adapter neither decodes nor
 restamps the frame, so a correlated terminator must be built by the protocol.
 
+A composed `Response::WithFollowUps` is split before the reply is installed.
+The reply travels the path above unchanged; the follow-ups are written after
+the reply and, when it streamed, after the terminator, then the completion hook
+runs. Each follow-up is a complete envelope and shares the reply's pipeline, so
+fragmentation, serialization, `wrap_payload`, `before_send`, and outbound
+metrics all observe it. It is deliberately not stamped with the request
+correlation. A reply that failed or was cancelled writes no follow-ups, and an
+abandoned follow-up write suppresses the completion hook. The
+`response_delivery` span stays open through the follow-ups.
+
+The directly driven actor applies the same split inside `install_response`.
+`Single`, `Vec`, and `Empty` replies append their follow-ups to the same
+buffered batch, so the hook follows the last write. `Stream` and `MultiPacket`
+replies keep the follow-ups in `pending_follow_ups` and emit them after the
+actor-owned terminator, before the deferred `on_command_end`; a protocol error,
+shutdown, or a cleared output discards them so they cannot leak into the next
+response.
+
 The connection actor stores its outbound producer as one `ActiveOutput` value,
 so a response stream and a multi-packet channel cannot both be active. Its
 `AvailableOutput` value selects the matching `select!` branch, and becomes
@@ -578,16 +596,18 @@ its presence.
 Middleware must return the `ServiceResponse` it received to preserve the
 deferred body. Mutating `frame_mut()` edits the response frame and leaves the
 deferred frames untouched. Returning a fresh `ServiceResponse` — for example
-after a short circuit — discards the slot, and the route then emits one frame
-carrying the new response's bytes. Middleware that wraps a response route
-returns `HandlerService::from_service(id, wrapper)` so the wrapper is
-type-erased back into the route chain, and `from_fn` middleware must forward
-the value returned by `Next::call` for the same reason.
+after a short circuit — discards the slot, including any follow-up composition
+it held, and the route then emits one frame carrying the new response's bytes.
+Middleware that wraps a response route returns
+`HandlerService::from_service(id, wrapper)` so the wrapper is type-erased back
+into the route chain, and `from_fn` middleware must forward the value returned
+by `Next::call` for the same reason.
 
 Delivery runs inside a `response_delivery` debug span that records the request
 id, the correlation id, and whether the body streamed. The span stays open
-through the terminator write and the completion hook, and records the final
-`ResponseOutcome` or `transport_error`, so one trace covers the whole exchange.
+through the terminator and follow-up writes and the completion hook, and
+records the final `ResponseOutcome` or `transport_error`, so one trace covers
+the whole exchange.
 
 ### Peer observation and the idle grace
 

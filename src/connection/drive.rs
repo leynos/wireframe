@@ -24,7 +24,7 @@ use crate::{
     correlation::CorrelatableFrame,
     metrics::ResponseCancellationReason,
     push::FrameLike,
-    response::{Response, WireframeError},
+    response::WireframeError,
 };
 
 /// Idle grace granted to a response once the peer can no longer be observed.
@@ -58,6 +58,14 @@ pub(super) enum ResponseInterruption {
     Abandon,
     /// Continue under the bounded drain, which renews the idle grace per event.
     Bounded,
+}
+
+/// Reply frames and the follow-ups written after them in one batch.
+pub(super) struct ResponseBatch<F> {
+    /// Reply frames, stamped with the request correlation.
+    pub(super) replies: Vec<F>,
+    /// Follow-ups, written after the replies without a stamp.
+    pub(super) follow_ups: Vec<F>,
 }
 
 impl<F, E> ConnectionActor<F, E>
@@ -143,64 +151,6 @@ where
         );
         let _ = self.counter.take();
         Ok(())
-    }
-
-    /// Install a handler response and drive it to completion.
-    ///
-    /// `Single`, `Vec`, and `Empty` responses complete immediately: they are
-    /// emitted without a stream terminator and `on_command_end` runs once. A
-    /// write abandoned by shutdown or by the peer's idle grace reports
-    /// [`ResponseOutcome::Cancelled`] and skips the hook.
-    /// `Stream` and `MultiPacket` reuse the existing setters, so the usual
-    /// mutual-exclusion rules apply, and are then driven by
-    /// [`drive_response`](Self::drive_response).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WireframeError::Io`] when another output is already active or
-    /// the sink fails.
-    pub(crate) async fn install_response<S>(
-        &mut self,
-        response: Response<F, E>,
-        correlation_id: Option<u64>,
-        sink: &mut S,
-    ) -> Result<ResponseOutcome, WireframeError<E>>
-    where
-        S: FrameSink<F> + PushSink<P> + Send,
-    {
-        // Diagnostics for a stalled response report the request it belonged to.
-        self.response_correlation = correlation_id;
-        match response {
-            Response::Single(frame) => {
-                let outcome = self
-                    .emit_response_frames(vec![frame], correlation_id, sink)
-                    .await?;
-                Ok(self.finish_immediate_response(outcome))
-            }
-            Response::Vec(frames) => {
-                let outcome = self
-                    .emit_response_frames(frames, correlation_id, sink)
-                    .await?;
-                Ok(self.finish_immediate_response(outcome))
-            }
-            Response::Empty => {
-                ensure_output_idle(&self.active_output)?;
-                self.run_completion_hook();
-                Ok(ResponseOutcome::Completed)
-            }
-            Response::Stream(stream) => {
-                self.response_failed = false;
-                self.set_response(Some(stream))
-                    .map_err(output_state_error)?;
-                self.drive_response(sink).await
-            }
-            Response::MultiPacket(receiver) => {
-                self.response_failed = false;
-                self.set_multi_packet_with_correlation(Some(receiver), correlation_id)
-                    .map_err(output_state_error)?;
-                self.drive_response(sink).await
-            }
-        }
     }
 
     /// Drive the active response output until it completes.
@@ -306,12 +256,15 @@ where
     /// middleware-provided response id must not be cleared by a request that
     /// simply never supplied one.
     ///
+    /// Follow-ups are appended after the reply without the request stamp, so
+    /// the identifier each one carries, including none, is preserved.
+    ///
     /// The write is bounded like any other. A single frame is enough to make a
     /// peer that stopped reading block the connection, and a graceful drain
     /// must not wait for it.
-    async fn emit_response_frames<S>(
+    pub(super) async fn emit_response_frames<S>(
         &mut self,
-        frames: Vec<F>,
+        batch: ResponseBatch<F>,
         correlation_id: Option<u64>,
         sink: &mut S,
     ) -> Result<WriteOutcome, WireframeError<E>>
@@ -319,12 +272,19 @@ where
         S: FrameSink<F> + PushSink<P> + Send,
     {
         ensure_output_idle(&self.active_output)?;
-        let mut out = Vec::with_capacity(frames.len());
-        for mut frame in frames {
+        let ResponseBatch {
+            replies,
+            follow_ups,
+        } = batch;
+        let mut out = Vec::with_capacity(replies.len() + follow_ups.len());
+        for mut frame in replies {
             if let Some(request_correlation) = correlation_id {
                 frame.set_correlation_id(Some(request_correlation));
             }
             self.process_frame_with_hooks_and_metrics(frame, &mut out);
+        }
+        for follow_up in follow_ups {
+            self.process_frame_with_hooks_and_metrics(follow_up, &mut out);
         }
         self.flush_or_cancel(Vec::new(), out, sink).await
     }
@@ -334,7 +294,7 @@ where
     /// The completion hook belongs after a successful write. A cancelled write
     /// leaves a closing connection, so it is reported without the hook, the
     /// same way a cancelled stream is.
-    fn finish_immediate_response(&mut self, outcome: WriteOutcome) -> ResponseOutcome {
+    pub(super) fn finish_immediate_response(&mut self, outcome: WriteOutcome) -> ResponseOutcome {
         if outcome == WriteOutcome::Cancelled {
             return ResponseOutcome::Cancelled;
         }
@@ -362,9 +322,4 @@ fn ensure_output_idle<F, E>(output: &ActiveOutput<F, E>) -> Result<(), Wireframe
         )));
     }
     Ok(())
-}
-
-/// Translate the public state error into the actor's I/O error channel.
-fn output_state_error<E>(error: super::ConnectionStateError) -> WireframeError<E> {
-    WireframeError::Io(io::Error::new(io::ErrorKind::InvalidInput, error))
 }

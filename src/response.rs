@@ -1,8 +1,9 @@
 //! Response and error types for handler outputs.
 //!
 //! `Response` lets handlers return single frames, multiple frames, multi-packet
-//! channels or a stream of frames. `WireframeError` distinguishes transport
-//! errors from protocol errors when streaming.
+//! channels or a stream of frames, optionally followed by frames written after
+//! the reply. `WireframeError` distinguishes transport errors from protocol
+//! errors when streaming.
 //!
 //! # Examples
 //!
@@ -35,6 +36,7 @@ use futures::{Stream, StreamExt, stream};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::response_follow_up_stream::{FollowUpStreamState, next_follow_up_frame};
 pub use crate::{NoProtocolError, WireframeError};
 
 /// A type alias for a type-erased, dynamically dispatched stream of frames.
@@ -94,6 +96,34 @@ pub enum Response<F, E = NoProtocolError> {
     MultiPacket(mpsc::Receiver<F>),
     /// A response with no frames.
     Empty,
+    /// A reply followed by frames written after it.
+    ///
+    /// `reply` is delivered exactly like the response it wraps, including the
+    /// request's correlation identifier. `follow_ups` are written after the
+    /// reply and, for a streamed reply, after its protocol terminator. Each
+    /// follow-up keeps the correlation identifier it already carries,
+    /// including none; the request's identifier is never stamped onto it.
+    ///
+    /// This is the supported way for one handler to emit a correlated reply
+    /// and then uncorrelated notifications on its own connection, as protocols
+    /// such as Hotline require. Ordinary pushes to the connection's push
+    /// queues remain unordered relative to the reply; see
+    /// [`Response::with_follow_ups`].
+    ///
+    /// Middleware that returns a fresh
+    /// [`ServiceResponse`](crate::middleware::ServiceResponse) discards the
+    /// composition along with the rest of the deferred body.
+    ///
+    /// Each follow-up is written as one application frame, so the codec's
+    /// maximum frame length and the `before_send` hook's size rules apply
+    /// exactly as they do to a reply frame; a frame the codec rejects ends the
+    /// connection.
+    WithFollowUps {
+        /// The reply, delivered first.
+        reply: Box<Self>,
+        /// Frames written after the reply, in order.
+        follow_ups: Vec<F>,
+    },
 }
 
 impl<F: std::fmt::Debug, E> std::fmt::Debug for Response<F, E> {
@@ -104,6 +134,74 @@ impl<F: std::fmt::Debug, E> std::fmt::Debug for Response<F, E> {
             Self::Stream(_) => f.write_str("Stream(..)"),
             Self::MultiPacket(_) => f.write_str("MultiPacket(..)"),
             Self::Empty => f.write_str("Empty"),
+            Self::WithFollowUps { reply, follow_ups } => f
+                .debug_struct("WithFollowUps")
+                .field("reply", reply)
+                .field("follow_ups", follow_ups)
+                .finish(),
+        }
+    }
+}
+
+impl<F, E> Response<F, E> {
+    /// Append frames to be written after this response.
+    ///
+    /// The follow-ups are delivered in the order given, after the reply and
+    /// after any protocol stream terminator the reply owes. They are encoded,
+    /// fragmented and passed through the protocol `before_send` hook exactly
+    /// like a reply frame, but they keep the correlation identifier each one
+    /// already carries; the request identifier is not stamped onto them.
+    ///
+    /// Any iterator of frames is accepted, so an array, a `Vec`, or a lazily
+    /// produced sequence all compose the same way. Calling this on a response
+    /// that already carries follow-ups appends to that list rather than nesting
+    /// a second composition, so repeated calls preserve call order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::response::Response;
+    ///
+    /// # type Frame = u8;
+    /// # type Error = ();
+    /// let response: Response<Frame, Error> = Response::Single(1).with_follow_ups([2, 3]);
+    /// // `2` and `3` are written after the reply `1`.
+    /// # let _ = response;
+    /// ```
+    #[must_use]
+    pub fn with_follow_ups(self, follow_ups: impl IntoIterator<Item = F>) -> Self {
+        let frames: Vec<F> = follow_ups.into_iter().collect();
+        match self {
+            Self::WithFollowUps {
+                reply,
+                follow_ups: mut existing,
+            } => {
+                existing.extend(frames);
+                Self::WithFollowUps {
+                    reply,
+                    follow_ups: existing,
+                }
+            }
+            reply => Self::WithFollowUps {
+                reply: Box::new(reply),
+                follow_ups: frames,
+            },
+        }
+    }
+
+    /// Split this response into its reply and the frames owed after it.
+    ///
+    /// Nested compositions are flattened in delivery order: follow-ups
+    /// attached to an inner reply precede those attached to the composition
+    /// around it. The returned reply is never a [`Response::WithFollowUps`].
+    pub(crate) fn into_reply_and_follow_ups(self) -> (Self, Vec<F>) {
+        match self {
+            Self::WithFollowUps { reply, follow_ups } => {
+                let (flattened_reply, mut inner) = reply.into_reply_and_follow_ups();
+                inner.extend(follow_ups);
+                (flattened_reply, inner)
+            }
+            reply => (reply, Vec::new()),
         }
     }
 }
@@ -164,6 +262,17 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
     /// `Response::Vec` with no frames and `Response::Empty` produce an empty
     /// stream.
     ///
+    /// # Flattening a composition loses its correlation distinction
+    ///
+    /// A [`Response::WithFollowUps`] yields its reply frames followed by its
+    /// follow-ups, all as plain frames. The stream carries no record of which
+    /// item was a reply and which was a follow-up, so installing the flattened
+    /// stream as [`Response::Stream`] erases the distinction: the request's
+    /// correlation identifier is stamped onto every item, including the former
+    /// follow-ups, and the stream terminator follows them instead of
+    /// separating them from the reply. Use the composition itself, rather than
+    /// `into_stream`, when the follow-ups must keep their own identifiers.
+    ///
     /// # Examples
     ///
     /// ```
@@ -190,6 +299,14 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
             Self::Stream(s) => s,
             Self::MultiPacket(rx) => ReceiverStream::new(rx).map(Ok).boxed(),
             Self::Empty => stream::empty().boxed(),
+            Self::WithFollowUps { reply, follow_ups } => stream::unfold(
+                FollowUpStreamState::Reply {
+                    stream: reply.into_stream(),
+                    follow_ups,
+                },
+                next_follow_up_frame::<F, E>,
+            )
+            .boxed(),
         }
     }
 }
@@ -273,3 +390,7 @@ mod tests {
         assert_eq!(rx.recv().await, None, "rx.recv().await should equal None");
     }
 }
+
+#[cfg(all(test, not(loom)))]
+#[path = "response_follow_ups_tests.rs"]
+mod follow_up_tests;

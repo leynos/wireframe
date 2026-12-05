@@ -68,8 +68,10 @@ where
                 }
                 state.mark_closed();
                 // Stop polling the response after a protocol error to avoid
-                // double-closing and duplicate `on_command_end` signalling.
+                // double-closing and duplicate `on_command_end` signalling. A
+                // failed reply owes no follow-ups.
                 self.active_output.clear_response();
+                self.pending_follow_ups.clear();
                 self.response_failed = true;
                 self.defer_command_end();
                 crate::metrics::inc_handler_errors();
@@ -87,8 +89,10 @@ where
                     self.process_frame_with_hooks_and_metrics(frame, out);
                     produced = true;
                 }
-                // The terminator is still buffered, so the completion hook
-                // must wait until the sink has written it.
+                // Follow-ups follow the terminator, and both are still
+                // buffered, so the completion hook must wait until the sink
+                // has written them.
+                produced |= self.emit_pending_follow_ups(out);
                 self.defer_command_end();
             }
         }
@@ -106,5 +110,21 @@ where
             return;
         };
         frame.set_correlation_id(Some(correlation_id));
+    }
+
+    /// Append the follow-ups a streamed reply owes after its terminator.
+    ///
+    /// The frames are taken, so a second close emits nothing. Each one passes
+    /// through the actor's own composition without a correlation stamp: the
+    /// identifier the handler supplied is preserved.
+    ///
+    /// Returns `true` when at least one frame was produced.
+    pub(super) fn emit_pending_follow_ups(&mut self, out: &mut Vec<F>) -> bool {
+        let follow_ups = std::mem::take(&mut self.pending_follow_ups);
+        let produced = !follow_ups.is_empty();
+        for frame in follow_ups {
+            self.process_frame_with_hooks_and_metrics(frame, out);
+        }
+        produced
     }
 }
