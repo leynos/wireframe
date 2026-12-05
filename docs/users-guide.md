@@ -1632,9 +1632,11 @@ consumer is told exactly once.
 ## Protocol hooks
 
 `WireframeProtocol` gathers callbacks for a protocol. Install an implementation
-with `with_protocol`, after any `with_codec` call. It must use
-`ProtocolError = ()`, and its frame type must be the codec's frame, which is
-`Bytes` for the default codec:
+with `with_protocol`, after any `with_codec` call. Its frame type must be the
+codec's frame, which is `Bytes` for the default codec. Its `ProtocolError` is
+`()` when the protocol has no [typed errors](#typed-protocol-errors). Otherwise
+it may be any `'static` type, though only a `Debug + Send + Sync + 'static` one
+can be raised by a handler:
 
 <!-- tested-example: guide-protocol-hooks -->
 ```rust
@@ -1694,6 +1696,94 @@ To supply callbacks without a whole protocol, when driving a
 [`ConnectionActor`](#the-connection-actor) yourself, fill in
 `CustomProtocolHooks` and convert it with `.into()`. `ProtocolHooks` is an enum
 of `None`, `Protocol`, and `Custom`.
+
+### Typed protocol errors
+
+A streamed reply fails by yielding `WireframeError::Protocol`. Declare the
+error as the protocol's `ProtocolError`, register the handler that raises it
+with `route_fallible_response`, and `handle_error` receives the value:
+
+<!-- tested-example: guide-typed-protocol-error -->
+```rust
+use std::sync::Arc;
+
+use bytes::Bytes;
+use wireframe::{
+    WireframeError,
+    app::{Envelope, ResponseHandler, WireframeApp},
+    hooks::{ConnectionContext, WireframeProtocol},
+    response::{FrameStream, Response},
+};
+
+const ROWS: u32 = 1;
+
+#[derive(Debug)]
+enum QueryError {
+    Cancelled,
+    RowTooLarge { bytes: usize },
+}
+
+struct Queries;
+
+impl WireframeProtocol for Queries {
+    type Frame = Bytes;
+    type ProtocolError = QueryError;
+
+    fn handle_error(&self, error: QueryError, context: &mut ConnectionContext) {
+        let connection = context.connection_id();
+        match error {
+            QueryError::Cancelled => tracing::info!(?connection, "query cancelled"),
+            QueryError::RowTooLarge { bytes } => {
+                tracing::error!(?connection, bytes, "row exceeded the frame budget");
+            }
+        }
+    }
+}
+
+fn rows() -> ResponseHandler<Envelope, QueryError> {
+    Arc::new(|_request: &Envelope| {
+        Box::pin(async {
+            let frames: FrameStream<Envelope, QueryError> =
+                Box::pin(futures::stream::iter(vec![
+                    Ok(Envelope::new(ROWS, None, b"first".to_vec())),
+                    Err(WireframeError::Protocol(QueryError::RowTooLarge { bytes: 70_000 })),
+                ]));
+            Response::Stream(frames)
+        })
+    })
+}
+
+fn main() -> wireframe::Result<()> {
+    let app: WireframeApp = WireframeApp::new()?.route_fallible_response(ROWS, rows())?;
+    let _app = app.with_protocol(Queries);
+    Ok(())
+}
+```
+
+The error must be `Debug + Send + Sync + 'static`. The application carries it
+from the handler to the hook as an `ErasedProtocolError`, and the hook runs
+when the value inside has the protocol's `ProtocolError` type. The compiler
+does not check that it does. A value of any other type is logged as a warning
+and skips `handle_error`; the reply still ends without a terminator and the
+connection still closes. Cover each route that raises an error with a test that
+raises it.
+
+A protocol that should receive every error, whatever its type, declares
+`type ProtocolError = ErasedProtocolError` and inspects the value with `is`,
+`downcast_ref`, or `downcast`. A handler may likewise raise an
+`ErasedProtocolError`; the hook then runs if the value it wraps has the
+protocol's type.
+
+Wireframe logs that a protocol error ended a reply, and the type names on a
+mismatch, but never the error value. Log the value in `handle_error` if it is
+safe to record.
+
+`route_response` is the same registration with the error fixed to `()`. Keep
+using it for replies that raise no typed error.
+
+`protocol()` and `protocol_hooks()` name `ErasedProtocolError` as their error
+type whatever the protocol declares, because they return the application's
+adapter around it.
 
 ### When a peer vanishes mid-frame
 
@@ -2885,8 +2975,11 @@ behaviour to rely on:
 - **The terminator is not stamped.** It skips fragmentation and serialization,
   and keeps whatever correlation identifier you gave it. `before_send` still
   sees it, and may change it.
-- **A protocol error ends the connection.** If the stream yields one,
-  `handle_error` receives it, and no terminator is sent.
+- **A protocol error ends the connection.** If the stream yields one, no
+  terminator is sent. `handle_error` receives the error when the raised value
+  has the installed protocol's `ProtocolError` type, which may be
+  [typed](#typed-protocol-errors), or when the protocol declares
+  `ErasedProtocolError` and so accepts them all. Any other value skips the hook.
 - **A silent producer is bounded once the peer cannot be observed.** After the
   peer closes its sending half, or a further request has been read ahead, each
   wait for the next frame is limited to 30 seconds. On expiry the reply is
@@ -2958,8 +3051,9 @@ async fn main() {
 `Response`, `FrameStream`, and `ConnectionActor` default their protocol error to
 `NoProtocolError`, so name the parameter only when a stream carries protocol
 failures of its own. `WireframeError` then distinguishes transport failures
-from protocol ones. A `route_response` handler is one such case: it uses `()`,
-to match the protocol installed with `with_protocol`.
+from protocol ones. A `route_response` handler is one such case, and uses `()`.
+A `route_fallible_response` handler names the `ProtocolError` of the protocol
+installed with `with_protocol`, for [typed errors](#typed-protocol-errors).
 
 ### The connection actor
 

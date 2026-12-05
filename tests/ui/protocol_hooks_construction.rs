@@ -11,7 +11,13 @@ use bytes::Bytes;
 use wireframe::{
     app::{Envelope, WireframeApp},
     codec::EofError,
-    hooks::{ConnectionContext, CustomProtocolHooks, ProtocolHooks, WireframeProtocol},
+    hooks::{
+        ConnectionContext,
+        CustomProtocolHooks,
+        ErasedProtocolError,
+        ProtocolHooks,
+        WireframeProtocol,
+    },
     push::PushHandle,
     serializer::BincodeSerializer,
 };
@@ -35,7 +41,7 @@ impl WireframeProtocol for NonUnitErrorProtocol {
 /// trait object, neither of which matches the public contract.
 type ProtocolAccessor = fn(
     &WireframeApp<BincodeSerializer, (), Envelope>,
-) -> Option<Arc<dyn WireframeProtocol<Frame = Bytes, ProtocolError = ()>>>;
+) -> Option<Arc<dyn WireframeProtocol<Frame = Bytes, ProtocolError = ErasedProtocolError>>>;
 
 fn main() {
     // Independently registered callbacks convert into the explicit enum.

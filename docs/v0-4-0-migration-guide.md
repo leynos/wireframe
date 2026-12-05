@@ -21,6 +21,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                      |
 | Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                             |
 | Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                    |
+| Required if called | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                           |
 | Required if called | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)            |
 | Required if called | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                |
 | Required if called | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                      |
@@ -269,6 +270,37 @@ Code that inspected the fields to detect an installed protocol should match on
 signature, and `on_connection_setup` runs at most once for each hooks value.
 `WireframeApp::protocol()` still returns a clone of the application's `Arc`, to
 which each live connection adds exactly one further reference.
+
+### Protocol errors may be typed
+
+`WireframeApp::with_protocol` used to require `ProtocolError = ()`. It now
+accepts any error type. A handler registered with the new
+`route_fallible_response` may raise that type from a streamed reply, and
+`handle_error` receives it. `route_response` is unchanged, and still fixes the
+error to `()`; `ResponseHandler<E>` is now `ResponseHandler<E, PE>` with `PE`
+defaulting to `()`, so existing registrations compile without edits.
+
+The application carries the error as an `ErasedProtocolError`, so `protocol()`
+and `protocol_hooks()` on `WireframeApp` and `PreparedApp` name that type where
+they named `()`. Code that spells out either return type must follow:
+
+<!-- tested-example: migration-erased-protocol-error -->
+```rust
+use bytes::Bytes;
+use wireframe::{
+    app::WireframeApp,
+    hooks::{ErasedProtocolError, ProtocolHooks},
+};
+
+let app: WireframeApp = WireframeApp::new().expect("builder");
+let hooks: ProtocolHooks<Bytes, ErasedProtocolError> = app.protocol_hooks();
+assert!(matches!(hooks, ProtocolHooks::None));
+```
+
+`protocol()` returns the application's adapter around the installed protocol.
+It still dispatches every hook, but its `handle_error` takes the erased value.
+See [typed protocol errors](users-guide.md#typed-protocol-errors) and
+[ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md).
 
 ### Application-owned values beneath `PreparedApp`
 
@@ -556,7 +588,8 @@ them:
   `route` reply. It is not a cleanup guarantee: a cancelled reply skips it, as
   does one whose terminator could not be written.
 - **`handle_error`** receives a protocol error from a streamed reply. The
-  connection then closes. A malformed frame does not reach it.
+  connection then closes. A malformed frame does not reach it. The error
+  [may be typed](#protocol-errors-may-be-typed).
 - **`on_eof`** runs when a peer vanishes part-way through a frame, and not after
   a clean close. A custom codec must return `CodecError::Eof` with
   `EofError::MidHeader` or `EofError::MidFrame` from `decode_eof` to take part.
@@ -935,6 +968,8 @@ tracks the staged plan.
 
 ## Common errors and fixes
 
+- **Error:** ``expected `()`, found `ErasedProtocolError` ``
+  - **Fix:** [name the erased error](#protocol-errors-may-be-typed).
 - **Error:** ``unresolved import `wireframe::extractor` ``
   - **Fix:** [replace the extractor](#removed-extractors-and-app_data).
 - **Error:** ``no method named `app_data` found for struct``

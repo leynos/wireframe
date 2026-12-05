@@ -54,6 +54,7 @@ mod teardown_probe;
 pub mod test_observability;
 pub mod tested_examples;
 pub mod testkit_export;
+pub mod typed_protocol_error;
 pub mod unified_codec;
 mod virtual_time;
 pub mod workspace_manifest;

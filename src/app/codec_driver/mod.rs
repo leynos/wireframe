@@ -31,7 +31,7 @@ use super::{envelope::Envelope, fragmentation_state::FragmentationState};
 use crate::{
     connection::TerminatorCorrelation,
     fragment::{FragmentationConfig, FragmentationError},
-    hooks::{ConnectionContext, ConnectionProtocol, ProtocolHooks},
+    hooks::{ConnectionContext, ConnectionProtocol, ErasedProtocolError, ProtocolHooks},
 };
 
 /// Outbound frame processing pipeline mirroring the connection actor's
@@ -55,7 +55,7 @@ pub(crate) struct FramePipeline<T = Envelope> {
     out: Vec<Envelope>,
     /// Protocol hooks and the single context shared by every hook on this
     /// connection.
-    protocol: ConnectionProtocol<T, ()>,
+    protocol: ConnectionProtocol<T, ErasedProtocolError>,
     /// Correlation policy this pipeline applies to protocol terminators.
     ///
     /// A prepared connection's terminator is a complete codec frame, so the
@@ -99,7 +99,7 @@ impl<T> FramePipeline<T> {
     /// ```
     pub(crate) fn with_hooks(
         fragmentation: Option<FragmentationConfig>,
-        hooks: ProtocolHooks<T, ()>,
+        hooks: ProtocolHooks<T, ErasedProtocolError>,
     ) -> Self {
         Self {
             fragmentation: fragmentation.map(FragmentationState::new),
@@ -128,7 +128,9 @@ impl<T> FramePipeline<T> {
     /// The prepared connection dispatches a protocol error here rather than
     /// through the response actor, so the connection keeps one hook owner and
     /// one context for every protocol callback.
-    pub(crate) fn handle_error(&mut self) { self.protocol.handle_error(()); }
+    pub(crate) fn handle_error(&mut self, error: ErasedProtocolError) {
+        self.protocol.handle_error(error);
+    }
 
     /// Replace the per-connection context passed to protocol hooks.
     ///

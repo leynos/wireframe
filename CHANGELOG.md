@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- **Breaking:** Allow a non-unit `ProtocolError` with
+  `WireframeApp::with_protocol`. The builder no longer requires
+  `ProtocolError = ()`: a handler registered with the new
+  `WireframeApp::route_fallible_response` may raise a typed error from a
+  streamed reply as `WireframeError::Protocol`, and the installed protocol's
+  `handle_error` hook receives the value. `ResponseHandler<E>` becomes
+  `ResponseHandler<E, PE = ()>`; `route_response` keeps its signature and its
+  `()` error, so existing registrations compile unchanged. The application
+  carries the error as the new `wireframe::hooks::ErasedProtocolError`, which
+  `protocol()` and `protocol_hooks()` on `WireframeApp` and `PreparedApp` now
+  name in their return types instead of `()`. A handler that raises a type the
+  protocol does not declare is logged as a warning and skips the hook. The
+  connection actor's protocol error warning no longer formats the error value,
+  which may now be a typed value carrying application data. See
+  [ADR 023](docs/adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md)
+  and the
+  [migration guide](docs/v0-4-0-migration-guide.md#protocol-errors-may-be-typed).
+  ([#1024](https://github.com/leynos/wireframe/issues/1024))
+
 - Let `WireframeClient` frame with any `FrameCodec`, as the server does.
   `WireframeClientBuilder::with_codec` installs the codec that
   `WireframeApp::with_codec` takes, so a protocol with its own framing builds

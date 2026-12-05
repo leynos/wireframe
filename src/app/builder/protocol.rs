@@ -6,7 +6,7 @@ use super::WireframeApp;
 use crate::{
     app::Packet,
     codec::FrameCodec,
-    hooks::{ProtocolHooks, WireframeProtocol},
+    hooks::{ErasedProtocol, ErasedProtocolError, ProtocolHooks, WireframeProtocol},
     message_assembler::MessageAssembler,
     serializer::Serializer,
 };
@@ -36,17 +36,54 @@ where
     /// [`WireframeApp`] bypass `before_send` because they write to a
     /// caller-supplied stream.
     ///
-    /// At present, the protocol must use `ProtocolError = ()`. This keeps the
-    /// protocol object safe for dynamic dispatch, maintains a uniform
-    /// interface across connections, and avoids leaking application-specific
-    /// error types into the builder API.
+    /// The protocol may declare any `'static` `ProtocolError` type. The
+    /// builder is not generic over it: the protocol is stored behind an
+    /// adapter that accepts an [`ErasedProtocolError`] and recovers the typed
+    /// value before calling [`handle_error`](WireframeProtocol::handle_error).
+    /// A [`route_fallible_response`](Self::route_fallible_response) handler
+    /// raises the error from a streamed reply. The error must be
+    /// `Debug + Send + Sync + 'static`. The hook runs when the erased value
+    /// has the protocol's own `ProtocolError` type, whether the handler
+    /// raised that type directly or raised an [`ErasedProtocolError`] that
+    /// wraps it; a value of any other type is logged by type name and skips
+    /// the hook. A protocol that declares [`ErasedProtocolError`] itself
+    /// receives every error.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// use wireframe::{
+    ///     app::WireframeApp,
+    ///     hooks::{ConnectionContext, WireframeProtocol},
+    /// };
+    ///
+    /// #[derive(Debug)]
+    /// struct QueryCancelled;
+    ///
+    /// struct QueryProtocol;
+    ///
+    /// impl WireframeProtocol for QueryProtocol {
+    ///     type Frame = bytes::Bytes;
+    ///     type ProtocolError = QueryCancelled;
+    ///
+    ///     fn handle_error(&self, error: QueryCancelled, _ctx: &mut ConnectionContext) {
+    ///         tracing::warn!(?error, "streamed reply failed");
+    ///     }
+    /// }
+    ///
+    /// let app: WireframeApp = WireframeApp::new()
+    ///     .expect("builder")
+    ///     .with_protocol(QueryProtocol);
+    /// let _ = app;
+    /// ```
     #[must_use]
     pub fn with_protocol<P>(self, protocol: P) -> Self
     where
-        P: WireframeProtocol<Frame = F::Frame, ProtocolError = ()> + 'static,
+        P: WireframeProtocol<Frame = F::Frame>,
+        P::ProtocolError: 'static,
     {
         Self {
-            protocol: Some(Arc::new(protocol)),
+            protocol: Some(Arc::new(ErasedProtocol::new(protocol))),
             ..self
         }
     }
@@ -96,10 +133,14 @@ where
     /// Get a clone of the configured protocol, if any.
     ///
     /// Returns `None` if no protocol was installed via [`with_protocol`](Self::with_protocol).
+    /// The returned object is the builder's adapter around the installed
+    /// protocol, so its `ProtocolError` is [`ErasedProtocolError`] whatever
+    /// type the protocol declares.
     #[must_use]
     pub fn protocol(
         &self,
-    ) -> Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ()>>> {
+    ) -> Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ErasedProtocolError>>>
+    {
         self.protocol.clone()
     }
 
@@ -107,7 +148,7 @@ where
     ///
     /// If no protocol is installed, returns default (no-op) hooks.
     #[must_use]
-    pub fn protocol_hooks(&self) -> ProtocolHooks<F::Frame, ()> {
+    pub fn protocol_hooks(&self) -> ProtocolHooks<F::Frame, ErasedProtocolError> {
         self.protocol
             .as_ref()
             .map_or_else(ProtocolHooks::default, ProtocolHooks::from_protocol)
