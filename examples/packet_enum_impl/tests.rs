@@ -1,8 +1,10 @@
-//! Regression coverage for the example's bounded nested-frame decoding.
+//! Regression coverage for the example's decoding, middleware and log safety.
 //!
 //! The shared encoders below mirror bincode's wire format so the preflight,
 //! serializer and connection suites can craft edge cases that a derived
-//! encoder would never produce.
+//! encoder would never produce. The log-safety suites drive the decode
+//! middleware under a capturing subscriber so peer-controlled chat text cannot
+//! forge extra records (CWE-117).
 
 use bincode::config;
 use wireframe::{app::Envelope, serializer::Serializer};
@@ -10,6 +12,8 @@ use wireframe::{app::Envelope, serializer::Serializer};
 use super::{packet::Frame, serializer::PacketEnumSerializer};
 
 mod connection;
+mod log_safety;
+mod log_safety_properties;
 mod middleware;
 mod preflight;
 mod properties;
