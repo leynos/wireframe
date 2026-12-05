@@ -1155,8 +1155,13 @@ the message assembler sees it. Four limits protect the reassembling side:
 - `max_concurrent_partials` limits incomplete messages per connection.
 - `max_buffered_bytes` caps their total size. It counts retained payload bytes
   only: per-partial metadata, spare buffer capacity, and any minimum per-entry
-  charge are excluded. The concurrent-partial cap is what bounds empty or tiny
-  incomplete series that the byte cap would admit cheaply.
+  charge are excluded. The count is the logical payload length, not the
+  capacity of the backing `Vec`, allocator overhead, or bytes retained after a
+  partial leaves the map. An aggregate total that `usize` cannot represent is
+  rejected rather than saturated: the error reports `attempted: usize::MAX`
+  and, when no cap is configured, `limit: NonZeroUsize::MAX`. The
+  concurrent-partial cap is what bounds empty or tiny incomplete series that
+  the byte cap would admit cheaply.
 
 Exceeding either of the last two closes the connection immediately.
 `for_frame_budget` sets them to `min(frame_budget, 64)` partial messages and
@@ -1565,6 +1570,13 @@ towards per-frame admission and pressure; `total_buffered_bytes` still reports
 exact payload bytes, and `total_charged_bytes` reports the budget figure.
 Streaming partials carry no entry charge, though their body chunks are metered
 through the connection queue.
+
+Aggregate admission uses checked arithmetic. A charged total that `usize`
+cannot represent is rejected instead of saturating: `attempted` is
+`usize::MAX`, and an uncapped state reports `ConnectionBudgetExceeded` with
+`limit: NonZeroUsize::MAX`. The figures are logical payload lengths, not the
+capacity of the backing buffers, allocator overhead, or bytes retained after an
+assembly closes.
 
 #### Concurrent assembly cap
 
