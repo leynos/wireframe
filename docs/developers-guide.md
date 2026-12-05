@@ -1053,7 +1053,7 @@ records the application-wide settings preparation resolved, and
 shutdown token and the `ConnectionOrigin`: the optional peer address and the
 optional preamble the server's success callback accepted, grouped because the
 accept side produces both and the connection's `ConnectionContext` consumes both
-([ADR 022](adrs/adr-0022-carry-the-decoded-preamble-into-the-connection-context.md)).
+([ADR 024](adrs/adr-0024-carry-the-decoded-preamble-into-the-connection-context.md)).
 `StreamProcessingContext` is the subset the frame loop needs, so the loop can
 name the peer in diagnostics and in the recovery hook's `CodecErrorContext`,
 and the actor can register its push handle under a connection identifier. Only

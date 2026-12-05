@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 022: carry the decoded preamble into the connection context
+# Architectural decision record (ADR) 024: carry the decoded preamble into the connection context
 
 ## Status
 

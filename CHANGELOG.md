@@ -16,7 +16,7 @@ All notable changes to this project will be documented in this file.
   Callback signatures are unchanged. Route handlers and middleware do not
   receive the context yet; issue
   [#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. See
-  [ADR 022](docs/adrs/adr-0022-carry-the-decoded-preamble-into-the-connection-context.md).
+  [ADR 024](docs/adrs/adr-0024-carry-the-decoded-preamble-into-the-connection-context.md).
   ([#1015](https://github.com/leynos/wireframe/issues/1015))
 
 - Release the slot's protocol permit when a checked-out pooled operation is
