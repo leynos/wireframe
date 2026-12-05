@@ -2,6 +2,8 @@
 
 use std::num::NonZeroUsize;
 
+use rstest::rstest;
+
 use super::ReassemblyBudget;
 use crate::fragment::ReassemblyError;
 
@@ -32,9 +34,38 @@ fn configured_cap_reports_the_attempted_total_and_policy_limit() {
     );
 }
 
-#[test]
-fn uncapped_ledger_rejects_an_unrepresentable_total() {
-    let mut budget = ReassemblyBudget::new(nz(8), None, None);
+/// How the ledger's domain limit is configured for an overflow case.
+#[derive(Clone, Copy, Debug)]
+enum DomainCap {
+    /// No aggregate cap; the error reports `NonZeroUsize::MAX`.
+    Uncapped,
+    /// The cap is the `usize` domain; the error reports that cap.
+    UsizeDomain,
+}
+
+impl DomainCap {
+    /// The configured cap this case installs.
+    fn cap(self) -> Option<NonZeroUsize> {
+        match self {
+            Self::Uncapped => None,
+            Self::UsizeDomain => Some(nz(usize::MAX)),
+        }
+    }
+
+    /// The limit the rejection must report.
+    fn reported_limit(self) -> NonZeroUsize {
+        match self {
+            Self::Uncapped => NonZeroUsize::MAX,
+            Self::UsizeDomain => nz(usize::MAX),
+        }
+    }
+}
+
+#[rstest]
+#[case::uncapped(DomainCap::Uncapped)]
+#[case::usize_domain(DomainCap::UsizeDomain)]
+fn ledger_rejects_an_unrepresentable_total(#[case] cap: DomainCap) {
+    let mut budget = ReassemblyBudget::new(nz(8), None, cap.cap());
 
     budget
         .add_bytes(usize::MAX)
@@ -47,30 +78,13 @@ fn uncapped_ledger_rejects_an_unrepresentable_total() {
         error,
         ReassemblyError::AggregateBufferCapExceeded {
             attempted: usize::MAX,
-            limit: NonZeroUsize::MAX,
+            limit: cap.reported_limit(),
         },
-        "an uncapped overflow reports the sentinel and the uncapped limit"
+        "an unrepresentable total reports the sentinel and the configured limit"
     );
-    assert_eq!(budget.buffered_bytes(), usize::MAX);
-}
-
-#[test]
-fn configured_domain_limit_rejects_an_unrepresentable_total() {
-    let mut budget = ReassemblyBudget::new(nz(8), None, Some(nz(usize::MAX)));
-
-    budget
-        .add_bytes(usize::MAX)
-        .expect("the configured limit is the usize domain");
-    let error = budget
-        .add_bytes(1)
-        .expect_err("used plus one cannot be represented");
-
     assert_eq!(
-        error,
-        ReassemblyError::AggregateBufferCapExceeded {
-            attempted: usize::MAX,
-            limit: nz(usize::MAX),
-        },
-        "the error must report the configured limit, not the domain limit"
+        budget.buffered_bytes(),
+        usize::MAX,
+        "a rejected reservation must not change the ledger"
     );
 }
