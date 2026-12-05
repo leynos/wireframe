@@ -74,12 +74,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for RewindStream<S> {
                 )));
             }
             self.pos += to_copy;
-            if self.pos < self.leftover.len() || to_copy > 0 {
-                return Poll::Ready(Ok(()));
-            }
+            return Poll::Ready(Ok(()));
         }
 
-        if self.pos >= self.leftover.len() && !self.leftover.is_empty() {
+        // Reached only with pos == leftover.len(): the replay branch returns or errors.
+        if !self.leftover.is_empty() {
             self.leftover.clear();
             self.pos = 0;
         }
@@ -112,15 +111,9 @@ impl<S: Unpin> Unpin for RewindStream<S> {}
 mod tests {
     //! Coverage for rewind-buffer bounds and poll sequencing.
     //!
-    //! Three `poll_read` mutants are equivalent and deliberately left
-    //! unannotated. Mutating the replay-completion guard's `<` to `<=` cannot
-    //! change behaviour because `pos == len` with `to_copy == 0` is
-    //! unreachable after a successful copy; the second disjunct already
-    //! covers the completing copy. Mutating its `>` to `>=` is equivalent
-    //! because `to_copy` is a `usize`, so `to_copy >= 0` always holds.
-    //! Mutating the cleanup guard's `&&` to `||` only clears an already empty
-    //! vector, because the cleanup guard is reached only with
-    //! `pos == len`.
+    //! `poll_read` returns from the replay branch as soon as a copy succeeds,
+    //! so cleanup is reached only with `pos == leftover.len()`. This structure
+    //! removes the guards that would otherwise yield equivalent mutants.
 
     use std::{
         io,
@@ -129,6 +122,7 @@ mod tests {
     };
 
     use futures::task::noop_waker_ref;
+    use rstest::rstest;
     use tokio::io::{AsyncRead, ReadBuf};
 
     use super::*;
@@ -232,10 +226,10 @@ mod tests {
         let mut stream = RewindStream::new(b"abcde".to_vec(), CountingReader::new(b"XYZ"));
 
         // Successive small buffers split the leftover into `ab`, `c` and `de`
-        // without reaching the inner stream. Kills `||` -> `&&` on the
-        // replay-completion guard, and `>=` -> `<` and `!` deletion on the
-        // cleanup guard, each of which would either append inner bytes to the
-        // completing read or retain the cleared leftover.
+        // without reaching the inner stream. Kills `!=` -> `==` on the outer
+        // guard and deletion of `!` on the cleanup guard: the first would
+        // clear the replayed prefix instead of delivering it, the second
+        // would retain the exhausted leftover and stale cursor.
         assert_poll(
             &mut stream,
             2,
@@ -293,64 +287,54 @@ mod tests {
         );
     }
 
-    #[test]
-    fn poll_read_reports_completion_without_appending_inner_bytes() {
+    /// Replay sequences for a completing copy and a zero-capacity poll.
+    ///
+    /// A buffer larger than the leftover delivers exactly the leftover and
+    /// leaves cleanup to the following read. A zero-capacity poll reports
+    /// readiness without touching the inner stream or the cursor.
+    #[rstest]
+    #[case::completion_without_appending_inner_bytes(
+        8,
+        PollExpectation {
+            bytes: b"abc",
+            inner_polls: 0,
+            pos: 3,
+            leftover_len: 3,
+        },
+        8,
+        PollExpectation {
+            bytes: b"XYZ",
+            inner_polls: 1,
+            pos: 0,
+            leftover_len: 0,
+        },
+    )]
+    #[case::zero_capacity_replay_pending(
+        0,
+        PollExpectation {
+            bytes: b"",
+            inner_polls: 0,
+            pos: 0,
+            leftover_len: 3,
+        },
+        8,
+        PollExpectation {
+            bytes: b"abc",
+            inner_polls: 0,
+            pos: 3,
+            leftover_len: 3,
+        },
+    )]
+    fn poll_read_replay_sequence(
+        #[case] first_capacity: usize,
+        #[case] first_expectation: PollExpectation,
+        #[case] second_capacity: usize,
+        #[case] second_expectation: PollExpectation,
+    ) {
         let mut stream = RewindStream::new(b"abc".to_vec(), CountingReader::new(b"XYZ"));
 
-        // A buffer larger than the leftover must deliver exactly the leftover.
-        // Kills `>` -> `==` and `||` -> `&&` on the replay-completion guard:
-        // both fall through when the copy exhausts the leftover, clearing it
-        // and polling the inner stream within the same read.
-        assert_poll(
-            &mut stream,
-            8,
-            PollExpectation {
-                bytes: b"abc",
-                inner_polls: 0,
-                pos: 3,
-                leftover_len: 3,
-            },
-        );
-        assert_poll(
-            &mut stream,
-            8,
-            PollExpectation {
-                bytes: b"XYZ",
-                inner_polls: 1,
-                pos: 0,
-                leftover_len: 0,
-            },
-        );
-    }
-
-    #[test]
-    fn poll_read_makes_no_progress_while_zero_capacity_replay_is_pending() {
-        let mut stream = RewindStream::new(b"abc".to_vec(), CountingReader::new(b"XYZ"));
-
-        // A zero-capacity poll cannot copy, so it must report readiness
-        // without touching the inner stream or the cursor. Kills `<` -> `==`
-        // and `<` -> `>` on the replay-completion guard, which would both fall
-        // through to the inner stream.
-        assert_poll(
-            &mut stream,
-            0,
-            PollExpectation {
-                bytes: b"",
-                inner_polls: 0,
-                pos: 0,
-                leftover_len: 3,
-            },
-        );
-        assert_poll(
-            &mut stream,
-            8,
-            PollExpectation {
-                bytes: b"abc",
-                inner_polls: 0,
-                pos: 3,
-                leftover_len: 3,
-            },
-        );
+        assert_poll(&mut stream, first_capacity, first_expectation);
+        assert_poll(&mut stream, second_capacity, second_expectation);
     }
 
     #[test]
@@ -370,8 +354,8 @@ mod tests {
 
         // Replay is complete, so the next poll clears it before delegating.
         // With no buffer space the inner read yields nothing, but it must be
-        // reached exactly once. Kills `>=` -> `<` and `!` deletion on the
-        // cleanup guard, which would retain the leftover and cursor.
+        // reached exactly once. Deleting `!` on the cleanup guard would retain
+        // the leftover and cursor.
         assert_poll(
             &mut stream,
             0,
