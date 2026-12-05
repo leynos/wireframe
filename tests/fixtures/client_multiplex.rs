@@ -4,11 +4,11 @@
 //! the outcomes a scenario asserts on, so every step stays synchronous. The
 //! peer helpers are shared with the integration tests rather than copied.
 
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
 use bytes::Bytes;
 use rstest::fixture;
-use tokio::{sync::Notify, time::timeout};
+use tokio::{io::DuplexStream, sync::Notify, time::timeout};
 use wireframe::{client::ClientError, codec::examples::HotlineFrame};
 use wireframe_testing::TestError;
 pub use wireframe_testing::TestResult;
@@ -63,36 +63,8 @@ impl ClientMultiplexWorld {
     ///
     /// Returns an error if the peer, the session, or either request fails.
     pub fn issue_reverse_order(&mut self) -> TestResult {
-        let max_pending = self.pending_limit;
         let runtime = self.runtime.handle().clone();
-        let replies = runtime.block_on(async move {
-            let mut session = Session::new(max_pending);
-            let mut peer = session.take_peer()?;
-            let both_received = Arc::new(Notify::new());
-            let release = Arc::new(Notify::new());
-            let peer_both_received = Arc::clone(&both_received);
-            let peer_release = Arc::clone(&release);
-            let peer_task = tokio::spawn(async move {
-                let _first = read_frame(&mut peer).await?;
-                let _second = read_frame(&mut peer).await?;
-                peer_both_received.notify_one();
-                peer_release.notified().await;
-                write_reply(&mut peer, 11, b"eleven").await?;
-                write_reply(&mut peer, 10, b"ten").await?;
-                Ok::<(), std::io::Error>(())
-            });
-            let first = spawn_call(session.handle.clone(), 10, b"ten?");
-            let second = spawn_call(session.handle.clone(), 11, b"eleven?");
-
-            timeout(CALL_TIMEOUT, both_received.notified()).await?;
-            release.notify_one();
-            let first_reply = timeout(CALL_TIMEOUT, first).await???;
-            let second_reply = timeout(CALL_TIMEOUT, second).await???;
-            timeout(CALL_TIMEOUT, peer_task).await???;
-            session.shutdown().await?;
-            Ok::<Vec<Recorded>, TestError>(vec![(10, Ok(first_reply)), (11, Ok(second_reply))])
-        })?;
-        self.replies = replies;
+        self.replies = runtime.block_on(run_reverse_order(self.pending_limit))?;
         Ok(())
     }
 
@@ -103,44 +75,9 @@ impl ClientMultiplexWorld {
     /// Returns an error if the peer, the session, or the surviving request
     /// fails.
     pub fn issue_with_dropped_waiter(&mut self) -> TestResult {
-        let max_pending = self.pending_limit;
         let runtime = self.runtime.handle().clone();
-        let (replies, pending_after_drop) = runtime.block_on(async move {
-            let mut session = Session::new(max_pending);
-            let mut peer = session.take_peer()?;
-            let both_received = Arc::new(Notify::new());
-            let release = Arc::new(Notify::new());
-            let late_reply = Arc::new(Notify::new());
-            let peer_both_received = Arc::clone(&both_received);
-            let peer_release = Arc::clone(&release);
-            let peer_late_reply = Arc::clone(&late_reply);
-            let peer_task = tokio::spawn(async move {
-                let _first = read_frame(&mut peer).await?;
-                let _second = read_frame(&mut peer).await?;
-                peer_both_received.notify_one();
-                peer_release.notified().await;
-                write_reply(&mut peer, 11, b"survivor").await?;
-                peer_late_reply.notified().await;
-                write_reply(&mut peer, 10, b"abandoned").await?;
-                Ok::<(), std::io::Error>(())
-            });
-            let doomed = spawn_call(session.handle.clone(), 10, b"a");
-            let survivor = spawn_call(session.handle.clone(), 11, b"b");
-
-            timeout(CALL_TIMEOUT, both_received.notified()).await?;
-            doomed.abort();
-            let cancelled = doomed.await;
-            check(cancelled.is_err(), "the doomed task must be cancelled")?;
-            release.notify_one();
-
-            let survivor_reply = timeout(CALL_TIMEOUT, survivor).await???;
-            let pending_after_drop = session.handle.pending_count();
-            late_reply.notify_one();
-            wait_for_drain(&session.handle).await?;
-            timeout(CALL_TIMEOUT, peer_task).await???;
-            session.shutdown().await?;
-            Ok::<_, TestError>((vec![(11, Ok(survivor_reply))], pending_after_drop))
-        })?;
+        let (replies, pending_after_drop) =
+            runtime.block_on(run_dropped_waiter(self.pending_limit))?;
         self.replies = replies;
         self.pending_after_drop = Some(pending_after_drop);
         Ok(())
@@ -310,6 +247,111 @@ impl ClientMultiplexWorld {
             .as_ref()
             .map_err(|error| format!("request {key} failed: {error}").into())
     }
+}
+
+/// Notifiers that let a scripted peer rendezvous with its scenario.
+#[derive(Clone)]
+struct PeerSignals {
+    /// Raised by the peer once it has read both requests.
+    both_received: Arc<Notify>,
+    /// Raised by the test when the peer may answer.
+    release: Arc<Notify>,
+    /// Raised by the test when the peer may write its late reply.
+    late_reply: Arc<Notify>,
+}
+
+impl PeerSignals {
+    /// Build an unsignalled set of notifiers.
+    fn new() -> Self {
+        Self {
+            both_received: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+            late_reply: Arc::new(Notify::new()),
+        }
+    }
+}
+
+/// Drive the reverse-order scenario to both replies.
+async fn run_reverse_order(max_pending: usize) -> TestResult<Vec<Recorded>> {
+    let mut session = Session::new(max_pending);
+    let peer = session.take_peer()?;
+    let signals = PeerSignals::new();
+    let peer_task = tokio::spawn(reverse_order_peer(peer, signals.clone()));
+    let first = spawn_call(session.handle.clone(), 10, b"ten?");
+    let second = spawn_call(session.handle.clone(), 11, b"eleven?");
+    let (first_reply, second_reply) = await_reverse_order(first, second, &signals).await?;
+    timeout(CALL_TIMEOUT, peer_task).await???;
+    session.shutdown().await?;
+    Ok(vec![(10, Ok(first_reply)), (11, Ok(second_reply))])
+}
+
+/// Wait for both requests, then release the peer and await both replies.
+async fn await_reverse_order(
+    first: tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>,
+    second: tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>,
+    signals: &PeerSignals,
+) -> TestResult<(HotlineFrame, HotlineFrame)> {
+    timeout(CALL_TIMEOUT, signals.both_received.notified()).await?;
+    signals.release.notify_one();
+    let first_reply = timeout(CALL_TIMEOUT, first).await???;
+    let second_reply = timeout(CALL_TIMEOUT, second).await???;
+    Ok((first_reply, second_reply))
+}
+
+/// Read both requests, then answer the second before the first.
+async fn reverse_order_peer(mut peer: DuplexStream, signals: PeerSignals) -> io::Result<()> {
+    let _first = read_frame(&mut peer).await?;
+    let _second = read_frame(&mut peer).await?;
+    signals.both_received.notify_one();
+    signals.release.notified().await;
+    write_reply(&mut peer, 11, b"eleven").await?;
+    write_reply(&mut peer, 10, b"ten").await
+}
+
+/// Drive the dropped-waiter scenario to the surviving reply.
+async fn run_dropped_waiter(max_pending: usize) -> TestResult<(Vec<Recorded>, usize)> {
+    let mut session = Session::new(max_pending);
+    let peer = session.take_peer()?;
+    let signals = PeerSignals::new();
+    let peer_task = tokio::spawn(dropped_waiter_peer(peer, signals.clone()));
+    let doomed = spawn_call(session.handle.clone(), 10, b"a");
+    let survivor = spawn_call(session.handle.clone(), 11, b"b");
+    let (survivor_reply, pending_after_drop) =
+        await_dropped_waiter(survivor, doomed, &signals, &session.handle).await?;
+    timeout(CALL_TIMEOUT, peer_task).await???;
+    session.shutdown().await?;
+    Ok((vec![(11, Ok(survivor_reply))], pending_after_drop))
+}
+
+/// Drop one waiter, answer the survivor, and keep the abandoned key until its
+/// late reply releases it.
+async fn await_dropped_waiter(
+    survivor: tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>,
+    doomed: tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>,
+    signals: &PeerSignals,
+    handle: &support::Handle,
+) -> TestResult<(HotlineFrame, usize)> {
+    timeout(CALL_TIMEOUT, signals.both_received.notified()).await?;
+    doomed.abort();
+    let cancelled = doomed.await;
+    check(cancelled.is_err(), "the doomed task must be cancelled")?;
+    signals.release.notify_one();
+    let survivor_reply = timeout(CALL_TIMEOUT, survivor).await???;
+    let pending_after_drop = handle.pending_count();
+    signals.late_reply.notify_one();
+    wait_for_drain(handle).await?;
+    Ok((survivor_reply, pending_after_drop))
+}
+
+/// Read both requests, answer the survivor, then answer the abandoned key.
+async fn dropped_waiter_peer(mut peer: DuplexStream, signals: PeerSignals) -> io::Result<()> {
+    let _first = read_frame(&mut peer).await?;
+    let _second = read_frame(&mut peer).await?;
+    signals.both_received.notify_one();
+    signals.release.notified().await;
+    write_reply(&mut peer, 11, b"survivor").await?;
+    signals.late_reply.notified().await;
+    write_reply(&mut peer, 10, b"abandoned").await
 }
 
 /// Wait until the session releases every retained key.
