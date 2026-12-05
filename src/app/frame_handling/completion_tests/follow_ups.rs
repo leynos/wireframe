@@ -36,6 +36,10 @@ use crate::{
     serializer::{BincodeSerializer, Serializer},
 };
 
+/// Upper bound on an abandoned write stopping, so a cancellation regression
+/// fails the test instead of hanging it.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Sink that records each accepted frame and can refuse one write.
 struct FrameRecordingSink {
     /// Serialized frames accepted by the sink, in write order.
@@ -326,8 +330,9 @@ async fn shutdown_abandons_a_follow_up_the_peer_never_accepts() {
         );
 
         shutdown.cancel();
-        driving
+        tokio::time::timeout(STOP_TIMEOUT, driving)
             .await
+            .expect("an abandoned follow-up must stop promptly")
             .expect("an abandoned follow-up is not a transport error")
     };
 
@@ -354,17 +359,28 @@ async fn peer_idle_grace_abandons_a_follow_up_write() {
     let log = EventLog::default();
     let (mut actor, _handle) = build_actor().expect("the actor should build");
     let peer_closed = CancellationToken::new();
-    peer_closed.cancel();
-    actor.set_peer_closed(peer_closed);
+    actor.set_peer_closed(peer_closed.clone());
     actor.set_peer_closed_grace(Duration::ZERO);
     let mut sink = StalledSink {
         log: Arc::clone(&log),
     };
 
     let response = Response::Empty.with_follow_ups([Envelope::new(2, Some(99), vec![1])]);
-    let outcome = run_forward(&mut sink, &mut actor, response, &log)
-        .await
-        .expect("an abandoned follow-up is not a transport error");
+    let outcome = {
+        let mut driving = std::pin::pin!(run_forward(&mut sink, &mut actor, response, &log));
+        assert!(
+            futures::poll!(driving.as_mut()).is_pending(),
+            "the follow-up write must stall before the peer grace is triggered"
+        );
+
+        // The write is now pending, so cancellation exercises the grace bound
+        // rather than stopping the drive before it reaches the follow-up.
+        peer_closed.cancel();
+        tokio::time::timeout(STOP_TIMEOUT, driving)
+            .await
+            .expect("an abandoned follow-up must stop promptly")
+            .expect("an abandoned follow-up is not a transport error")
+    };
 
     assert_eq!(
         outcome,

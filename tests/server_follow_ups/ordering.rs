@@ -163,22 +163,6 @@ async fn collect_composed(yields: bool) -> TestResult<Vec<Envelope>> {
     Ok(decoded)
 }
 
-/// A handler that yields after queuing must produce the same reply and
-/// follow-up order as one that returns at once.
-#[tokio::test]
-async fn yielding_after_queuing_does_not_change_the_reply_order() -> TestResult {
-    let immediate = collect_composed(false).await?;
-    let deferred = collect_composed(true).await?;
-
-    if immediate != deferred {
-        return Err(TestError::Msg(format!(
-            "the yielding handler changed the reply order\nimmediate: {immediate:?}\ndeferred: \
-             {deferred:?}"
-        )));
-    }
-    Ok(())
-}
-
 /// Collect the streamed wire for a handler that may yield after queuing.
 async fn collect_streamed(yields: bool) -> TestResult<Vec<Bytes>> {
     let log = Arc::new(HookLog::default());
@@ -189,20 +173,38 @@ async fn collect_streamed(yields: bool) -> TestResult<Vec<Bytes>> {
     Ok(frames)
 }
 
+/// Require `collect` to produce the same wire whether or not its handler
+/// yields after queuing.
+async fn assert_yield_independent<T, C, Fut>(label: &str, collect: C) -> TestResult
+where
+    T: PartialEq + std::fmt::Debug,
+    C: Fn(bool) -> Fut,
+    Fut: Future<Output = TestResult<T>>,
+{
+    let immediate = collect(false).await?;
+    let deferred = collect(true).await?;
+
+    if immediate == deferred {
+        return Ok(());
+    }
+    Err(TestError::Msg(format!(
+        "the yielding handler changed the {label} order\nimmediate: {immediate:?}\ndeferred: \
+         {deferred:?}"
+    )))
+}
+
+/// A handler that yields after queuing must produce the same reply and
+/// follow-up order as one that returns at once.
+#[tokio::test]
+async fn yielding_after_queuing_does_not_change_the_reply_order() -> TestResult {
+    assert_yield_independent("reply", collect_composed).await
+}
+
 /// A streamed reply keeps its data, terminator and follow-up order regardless
 /// of where the handler's future yields.
 #[tokio::test]
 async fn yielding_after_queuing_does_not_change_the_streamed_reply_order() -> TestResult {
-    let immediate = collect_streamed(false).await?;
-    let deferred = collect_streamed(true).await?;
-
-    if immediate != deferred {
-        return Err(TestError::Msg(format!(
-            "the yielding handler changed the streamed reply order\nimmediate: \
-             {immediate:?}\ndeferred: {deferred:?}"
-        )));
-    }
-    Ok(())
+    assert_yield_independent("streamed reply", collect_streamed).await
 }
 
 /// Reply that streams two frames and then adds two follow-ups.
