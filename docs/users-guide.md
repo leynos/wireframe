@@ -3453,7 +3453,7 @@ assert!(registry.get(&id).is_none(), "a closed connection leaves no handle behin
 
 ### Closing a connection
 
-The server can end one connection without waiting for its peer. Three routes
+The server can end one connection without waiting for its peer. Four routes
 lead to the same close, and each records a request that the connection's own
 task carries out:
 
@@ -3461,8 +3461,10 @@ task carries out:
   `Response::close_after`. The server writes the reply and then closes, so a
   peer that is reading sees the reply followed by the end of the stream. This
   is a normal completion: nothing is logged or counted as an error.
-- **From any other task.** Call `close` or `request_close` on the connection's
-  `PushHandle`, or on the `SessionRegistry` with its `ConnectionId`.
+- **From any task holding the connection's `PushHandle`.** Call `close` or
+  `request_close` on the handle.
+- **From any task holding only its `ConnectionId`.** Call `close` or
+  `request_close` on the `SessionRegistry`.
 - **For every connection at once.** Stop the server with
   [`stop_with_drain`](#shutting-down).
 

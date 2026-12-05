@@ -27,6 +27,7 @@ use crate::{
     app::Envelope,
     close::CloseMode,
     codec::FrameCodec,
+    hooks::ErasedProtocolError,
     message::EncodeWith,
     response::Response,
     serializer::Serializer,
@@ -51,7 +52,7 @@ use crate::{
 pub(super) async fn deliver_then_close<S, K, F>(
     ctx: &mut ResponseContext<'_, S, K, F>,
     delivery: DeliverySpan,
-    response: Response<Envelope, ()>,
+    response: Response<Envelope, ErasedProtocolError>,
     close: Option<CloseMode>,
 ) -> io::Result<Dispatch>
 where

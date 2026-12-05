@@ -215,6 +215,12 @@ where
         }
         Response::MultiPacket(receiver) => Response::MultiPacket(receiver),
         Response::Empty => Response::Empty,
+        // The close request carries no error type of its own; only the reply
+        // it wraps can raise a protocol error, so erase inside it.
+        Response::CloseAfter { reply, mode } => Response::CloseAfter {
+            reply: Box::new(erase_response_error(*reply)),
+            mode,
+        },
     }
 }
 
