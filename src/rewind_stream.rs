@@ -122,6 +122,7 @@ mod tests {
     };
 
     use futures::task::noop_waker_ref;
+    use rstest::rstest;
     use tokio::io::{AsyncRead, ReadBuf};
 
     use super::*;
@@ -286,62 +287,54 @@ mod tests {
         );
     }
 
-    #[test]
-    fn poll_read_reports_completion_without_appending_inner_bytes() {
+    /// Replay sequences for a completing copy and a zero-capacity poll.
+    ///
+    /// A buffer larger than the leftover delivers exactly the leftover and
+    /// leaves cleanup to the following read. A zero-capacity poll reports
+    /// readiness without touching the inner stream or the cursor.
+    #[rstest]
+    #[case::completion_without_appending_inner_bytes(
+        8,
+        PollExpectation {
+            bytes: b"abc",
+            inner_polls: 0,
+            pos: 3,
+            leftover_len: 3,
+        },
+        8,
+        PollExpectation {
+            bytes: b"XYZ",
+            inner_polls: 1,
+            pos: 0,
+            leftover_len: 0,
+        },
+    )]
+    #[case::zero_capacity_replay_pending(
+        0,
+        PollExpectation {
+            bytes: b"",
+            inner_polls: 0,
+            pos: 0,
+            leftover_len: 3,
+        },
+        8,
+        PollExpectation {
+            bytes: b"abc",
+            inner_polls: 0,
+            pos: 3,
+            leftover_len: 3,
+        },
+    )]
+    fn poll_read_replay_sequence(
+        #[case] first_capacity: usize,
+        #[case] first_expectation: PollExpectation,
+        #[case] second_capacity: usize,
+        #[case] second_expectation: PollExpectation,
+    ) {
         let mut stream = RewindStream::new(b"abc".to_vec(), CountingReader::new(b"XYZ"));
 
-        // A buffer larger than the leftover must deliver exactly the leftover.
-        // The completing copy returns without clearing the leftover, so the
-        // inner stream is polled only by the following read.
-        assert_poll(
-            &mut stream,
-            8,
-            PollExpectation {
-                bytes: b"abc",
-                inner_polls: 0,
-                pos: 3,
-                leftover_len: 3,
-            },
-        );
-        assert_poll(
-            &mut stream,
-            8,
-            PollExpectation {
-                bytes: b"XYZ",
-                inner_polls: 1,
-                pos: 0,
-                leftover_len: 0,
-            },
-        );
-    }
-
-    #[test]
-    fn poll_read_makes_no_progress_while_zero_capacity_replay_is_pending() {
-        let mut stream = RewindStream::new(b"abc".to_vec(), CountingReader::new(b"XYZ"));
-
-        // A zero-capacity poll cannot copy, so it must report readiness
-        // without touching the inner stream or the cursor. The replay branch
-        // returns after a successful, possibly empty, copy.
-        assert_poll(
-            &mut stream,
-            0,
-            PollExpectation {
-                bytes: b"",
-                inner_polls: 0,
-                pos: 0,
-                leftover_len: 3,
-            },
-        );
-        assert_poll(
-            &mut stream,
-            8,
-            PollExpectation {
-                bytes: b"abc",
-                inner_polls: 0,
-                pos: 3,
-                leftover_len: 3,
-            },
-        );
+        assert_poll(&mut stream, first_capacity, first_expectation);
+        assert_poll(&mut stream, second_capacity, second_expectation);
     }
 
     #[test]
