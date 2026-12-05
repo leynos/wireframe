@@ -2799,9 +2799,15 @@ Some behaviour worth knowing:
   The slot is reserved until `receive` finishes, and calling `call` on that
   lease in between fails and discards the socket. `PoolHandle` does not pin a
   session to one socket, and does not demultiplex responses.
-- **Interrupted work discards the socket**, so a late response cannot reach the
-  next caller. This covers a cancelled operation and a lease dropped before its
-  reply was read. The next operation reconnects.
+- **Interrupted work discards the socket before reuse**, so a late response
+  cannot reach the next caller. This covers a cancelled checked-out operation
+  and a lease dropped before its reply was read. Cancelling a checked-out
+  operation also clears the lease's pending-response count and releases the
+  slot's protocol gate, so the same retained lease and other leases on that
+  slot make progress; the replacement socket reruns the preamble and setup
+  hooks. The next operation reconnects. Cancelling a checkout blocked while a
+  split-phase reply is still pending keeps the socket and its reservation, so
+  the lease can still read its reply.
 - **Preambles and setup hooks run per socket.** Reuse keeps preamble state, and
   replacing a socket runs them again.
 - **Slots rotate.** Each acquisition starts one slot further round and skips

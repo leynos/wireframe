@@ -26,3 +26,8 @@ Feature: Client pool
     Given client pool cancellation safety is configured
     When client pool cancels a delayed in-flight call
     Then client pool reconnects after cancellation and releases capacity
+
+  Scenario: Client pool recovers a retained lease after cancellation
+    Given client pool retained lease cancellation is configured
+    When client pool cancels an in-flight call but keeps its lease
+    Then client pool keeps the retained lease and the same slot usable

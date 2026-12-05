@@ -1458,6 +1458,14 @@ that reply will arrive on. Drop marks the socket for discard before releasing
 the gate. Completed whole-request operations retain the existing
 `ClientError::should_recycle_connection` policy.
 
+Cancellation is covered by a separate guard around the lease's stored permit.
+The checkout guard is declared after it, so an armed checkout is dropped first
+and clears the pending-response count; the permit guard then returns the permit
+to the slot when no reply is owed. A blocked checkout cancelled while a
+split-phase reply is pending keeps the permit, because the lease still owns
+that reply. `admit_operation` also reuses a stored permit when no reply is
+pending rather than reacquiring the size-one gate.
+
 `ManagedClientConnection` owns its client in an `Option` and takes it once when
 teardown starts. Calls through `client_mut` return a disconnection error after
 that transfer. Dropping a live connection schedules `close()` on the current
