@@ -116,6 +116,7 @@ where
         memory_budgets: prepared.memory_budgets,
         max_concurrent_assemblies: prepared.max_concurrent_assemblies,
         read_timeout_ms: prepared.read_timeout_ms,
+        inactivity: prepared.inactivity,
         shutdown,
         push_queues: prepared.push_queues(),
         session_registry: std::sync::Arc::clone(&prepared.session_registry),

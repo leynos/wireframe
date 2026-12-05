@@ -48,6 +48,7 @@ use super::{
     stream_actions::{apply_memory_pressure, expire_finished_assemblies, finish_step},
     stream_diagnostics,
     stream_handles::{DispatchHandles, LoopState},
+    stream_inactivity::Upkeep,
     stream_observed::ObservedAction,
 };
 use crate::{
@@ -55,6 +56,7 @@ use crate::{
     connection::ConnectionActor,
     frame::FrameMetadata,
     hooks::ErasedProtocolError,
+    inactivity::InactivityTimer,
     message::{DecodeWith, EncodeWith},
     request::QueuedBytes,
     serializer::Serializer,
@@ -110,6 +112,8 @@ where
     pub(super) recovery: RecoveryCoordinator<'a>,
     /// Maximum wait for a handler or a body send while teardown runs.
     pub(super) wait: Duration,
+    /// This connection's inactivity deadline, when one is configured.
+    pub(super) inactivity: Option<InactivityTimer>,
 }
 
 /// Read and process frames until the stream closes or an I/O error occurs.
@@ -170,10 +174,9 @@ where
         // One reading of the clock per step: the stall check and the drive cap
         // then decide against the same instant.
         let now = Instant::now();
-        if self.fail_stalled_body(state, queued.clone(), now).await? {
-            return Ok(Step::Closed);
-        }
-        if self.expire_bodies(state, queued.clone()).await? {
+        if self.fail_stalled_body(state, queued.clone(), now).await?
+            || self.upkeep(state, queued.clone(), Upkeep::Bodies).await?
+        {
             return Ok(Step::Closed);
         }
         match self.drive_admission(state, queued.clone(), now).await? {
@@ -199,7 +202,7 @@ where
             // admission is driven against a freshly measured budget.
             return Ok(Step::Continue);
         }
-        if self.drain_parked(state, queued.clone()).await? {
+        if self.upkeep(state, queued.clone(), Upkeep::Parked).await? {
             return Ok(Step::Closed);
         }
         let event = self.next_event(state).await;
@@ -249,7 +252,7 @@ where
     /// through the peer-observed path where the reader stays reachable.
     ///
     /// Returns `true` when the connection must stop.
-    async fn expire_bodies(
+    pub(super) async fn expire_bodies(
         &mut self,
         state: &mut LoopState,
         queued: QueuedBytes,
@@ -273,7 +276,7 @@ where
     /// Dispatch parked messages once the live slot is free.
     ///
     /// Returns `true` when the connection must stop.
-    async fn drain_parked(
+    pub(super) async fn drain_parked(
         &mut self,
         state: &mut LoopState,
         queued: QueuedBytes,
@@ -321,9 +324,9 @@ where
                 Ok(Step::Continue)
             }
             Event::Pushes(pushes) => self.write_pushes(state, pushes, queued).await,
-            Event::LanesIdle => {
+            Event::LanesIdle | Event::InactivityDue => {
                 // Every push handle has been dropped, so only the inbound read
-                // can produce work from here on.
+                // can produce work; or the next step delivers a due expiry.
                 Ok(Step::Continue)
             }
             Event::Handler(outcome) => {

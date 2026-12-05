@@ -16,6 +16,7 @@ use tokio::time::timeout;
 
 use super::{stream_diagnostics, stream_handles::ChunkBudget};
 use crate::{
+    inactivity::ReplySubject,
     message_assembler::{MessageKey, StreamingAssemblyId},
     metrics::StreamingBodyOutcome,
     request::{AccountedBodySender, SendChunkError},
@@ -63,6 +64,13 @@ pub(super) struct ActiveStream {
     pub(super) handler: HandlerFuture,
     /// Chunk admission in flight.
     pub(super) pending: Option<PendingSend>,
+    /// What a reply written now would answer.
+    ///
+    /// The request is complete once its last chunk has been read from the
+    /// peer, whether or not the handler ever takes that chunk. The body sender
+    /// cannot say so: it is also released when the handler drops its stream,
+    /// which is exactly when a reply answers an unfinished request.
+    pub(super) reply_subject: ReplySubject,
 }
 
 /// One chunk waiting for byte admission and channel capacity.

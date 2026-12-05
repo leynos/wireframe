@@ -26,6 +26,7 @@ use super::{
 use crate::{
     codec::FrameCodec,
     frame::FrameMetadata,
+    inactivity::ActivityEvent,
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssemblyState,
     metrics::StreamingBodyOutcome,
@@ -51,6 +52,9 @@ where
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
     crate::metrics::inc_frames(crate::metrics::Direction::Inbound);
+    handles
+        .pipeline
+        .record_activity(ActivityEvent::FrameDecoded);
     let decoded = decode_frame(frame, state, &mut handles)?;
     route_outcome(decoded, state, handles).await
 }
