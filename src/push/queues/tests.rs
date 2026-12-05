@@ -16,6 +16,9 @@ mod rate_accounting;
 #[path = "tests/rate_permits.rs"]
 mod rate_permits;
 
+#[path = "tests/rate_permits_properties.rs"]
+mod rate_permits_properties;
+
 /// Frame type that deliberately does not implement `Clone`.
 struct NotClone;
 

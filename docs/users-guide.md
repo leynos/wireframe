@@ -2072,7 +2072,7 @@ label.
 | `wireframe_codec_errors_total`                            | Counter   | Decoder failures, by `error_type` and `recovery_policy`. |
 | `wireframe_response_cancellations_total`                  | Counter   | Streamed replies cut short, by `reason`.                 |
 | `wireframe_push_writes_abandoned_total`                   | Counter   | Pushed frames dropped before delivery, by `reason`.      |
-| `wireframe_push_rate_limited_total`                       | Counter   | `try_push` calls refused by the rate limit.              |
+| `wireframe_push_rate_limited_total`                       | Counter   | Only `try_push` calls refused by the rate limit.         |
 | `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`. |
 
 _Table 7: Server metrics._
@@ -3172,11 +3172,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `with_push_queues` takes a template that is cloned for each connection, so each
-has its own capacity, rate limit, and dead-letter routing, and one busy
-connection never delays another. An unusable template fails when the
-application is prepared. Pushes are written alongside replies, and between the
-frames of a streamed one, with high priority first, and each passes through
-`before_send`.
+has its own capacity, rate limit, and dead-letter accounting, and one busy
+connection never delays another. A cloned template shares one DLQ sender, so
+every connection built from it forwards drops to the same sink. An unusable
+template fails when the application is prepared. Pushes are written alongside
+replies, and between the frames of a streamed one, with high priority first,
+and each passes through `before_send`.
 
 Pushes too large for the codec are refused with `PushError::FrameTooLarge` when
 you queue them. A `before_send` hook that enlarges a frame afterwards is not
@@ -3229,12 +3230,54 @@ let (_queues, _handle) = PushQueues::<u8>::builder()
 `build` rejects a zero capacity (`PushConfigError::InvalidCapacity`), and a
 rate of zero or above `MAX_PUSH_RATE` (`PushConfigError::InvalidRate`).
 
+A rate of `r` gives one queue pair a budget of `r` pushes per second. The
+limiter starts with `r` tokens, adds `r` tokens every second, and caps the pool
+at `r`. A producer can therefore send up to `r` frames at once, and each refill
+admits up to `r` more, but the refills follow their own schedule rather than a
+rolling window: a refusal means that no token is available at that moment. Both
+priority lanes, every clone of the handle, and both the awaited and
+non-blocking push styles draw on the same budget. Each connection builds its
+own queue pair, and so has its own limiter: connections do not share a rate
+budget. The limiter governs admission to the queues, not bytes on the wire, so
+the connection actor can still drain a backlog in a burst after a stall.
+
+Cloning a queue template clones its dead-letter queue (DLQ) sender too. Every
+queue pair built from that template therefore forwards drops to the same sink,
+while its capacity, rate budget, and drop accounting remain per connection.
+
 `push_high_priority` and `push_low_priority` wait for channel capacity, then
-for the rate limit. `try_push` shares that limit but never waits. It returns
-`PushError::RateLimited` if there is room but no permit, and otherwise applies a
-`PushPolicy` to a full queue, optionally warning and forwarding to the
-dead-letter queue (DLQ). **`DropIfFull` without a DLQ loses frames, and tells
-the producer it succeeded.** `wireframe_push_drops_total` is how you find out.
+for the rate limit, holding their reserved slot while they wait. If the
+connection is observed to be closed after a permit is acquired, the push returns
+`PushError::Closed` and that permit is not refunded. A closure that races the
+final send can still return `Ok(())` without delivery. `try_push` shares the
+same limit but never waits. It checks in the following order:
+
+| Step                   | Check                    | Outcome                                            |
+| ---------------------- | ------------------------ | -------------------------------------------------- |
+| 1                      | Frame size               | `PushError::FrameTooLarge`                         |
+| 2                      | Lane closed              | `PushError::Closed`                                |
+| 3, `ReturnErrorIfFull` | Lane full                | `PushError::QueueFull`                             |
+| 3, `DropIfFull`        | Lane full                | `Ok(())` after a DLQ handoff, or after a loss      |
+| 3, `WarnAndDropIfFull` | Lane full                | Warning, then `Ok(())` after a DLQ handoff or loss |
+| 4                      | Lane has room, no permit | `PushError::RateLimited`                           |
+
+_Table 12: `try_push` check order and full-lane policy outcomes._
+
+A full lane spends no rate budget. Under `DropIfFull` or `WarnAndDropIfFull`
+the frame is handed to the DLQ if one is configured and its non-blocking send
+succeeds, and is otherwise lost. Only `WarnAndDropIfFull` logs the full-lane
+refusal; a DLQ that refuses the frame triggers the throttled DLQ warning for
+either policy. A rate refusal is not a full lane: it does not apply the drop
+policy, does not send to the DLQ, and consumes the frame, so a retry needs a
+copy. `wireframe_push_rate_limited_total` counts only these `try_push`
+refusals; an awaited push that waits for a permit is not counted.
+**`DropIfFull` without a DLQ loses frames, and tells the producer it
+succeeded.** `wireframe_push_drops_total` is how you find out.
+
+`try_push` can race with a connection closing after its checks: it may then
+consume a permit, return `PushError::RateLimited`, or return `Ok(())` without
+the frame being delivered. `Ok(())` from `try_push` is therefore not a delivery
+receipt.
 
 If the DLQ is itself full or closed, a throttled `DLQ dropped frames` warning
 reports how many frames were lost since the last report, along with the DLQ's
@@ -3371,7 +3414,7 @@ let _app = app
 
 `Drop` discards the frame and reads on, `Quarantine` pauses before reading on,
 and `Disconnect` closes the connection. If you do not override
-`recovery_policy`, it uses `default_recovery_policy`, as shown in Table 12.
+`recovery_policy`, it uses `default_recovery_policy`, as shown in Table 13.
 
 | Error                          | Default policy |
 | ------------------------------ | -------------- |
@@ -3382,7 +3425,7 @@ and `Disconnect` closes the connection. If you do not override
 | Any I/O error                  | Disconnect     |
 | Any `EofError`                 | Disconnect     |
 
-_Table 12: The policies from `default_recovery_policy`._
+_Table 13: The policies from `default_recovery_policy`._
 
 Your choice is escalated to `Disconnect` in three cases, because reading on
 could not help:
@@ -3487,7 +3530,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 ```
 
 Small capacities combined with reader pacing make an application's writes hit
-back-pressure quickly. Table 13 lists the drivers. Many also have a
+back-pressure quickly. Table 14 lists the drivers. Many also have a
 `_with_capacity` form, and `_mut` forms that borrow the application.
 
 | Function family                   | From                | Feeds                               | Returns          |
@@ -3506,7 +3549,7 @@ back-pressure quickly. Table 13 lists the drivers. Many also have a
 | `prepare_and_drive_with_frames`   | `wireframe_testing` | Raw frames, prepared once           | Raw output bytes |
 | `drive_prepared_with_frames`      | `wireframe_testing` | Raw frames, reusing a `PreparedApp` | Raw output bytes |
 
-_Table 13: In-memory test drivers._
+_Table 14: In-memory test drivers._
 
 `encode_payloads_with_codec`, `decode_frames_with_codec`, and
 `extract_payloads` help you compose your own patterns.

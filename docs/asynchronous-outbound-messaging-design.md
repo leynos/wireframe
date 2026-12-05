@@ -338,13 +338,16 @@ impl<F: FrameLike> PushHandle<F> {
     }
 ```
 
-The following sequence diagram illustrates the flow when a producer pushes a
-high-priority frame. It shows how the `PushHandle` coordinates rate-limiting,
-queue availability, and an optional dead-letter queue.
+The following sequence diagram illustrates both push styles. The awaited
+helpers reserve capacity first, hold the reservation while they wait for a
+permit, and send once both are available. The non-blocking `try_push` never
+waits: it applies its configured full-lane policy, or reports `RateLimited`
+when the limiter has no permit.
 
 <!-- markdownlint-disable MD033 -->
-<description>The diagram shows rate-limiting and dead-letter queue fallback
-when enqueueing a frame.</description>
+<description>The diagram shows capacity reservation, rate-limit waiting, and
+dead-letter queue fallback for the awaited and non-blocking push paths.
+</description>
 <!-- markdownlint-enable MD033 -->
 
 ```mermaid
@@ -354,28 +357,45 @@ sequenceDiagram
     participant RateLimiter
     participant PushQueues
     participant DLQ
+
     Producer->>PushHandle: push_high_priority(frame)
     PushHandle->>PushQueues: try_reserve() a queue slot
     alt Queue full
         PushQueues-->>PushHandle: slot reserved once one frees
     end
-    alt Rate-limiting enabled
+    Note over PushHandle,RateLimiter: The reservation is held while waiting.
+    loop Until a permit is available
         PushHandle->>RateLimiter: try_acquire(1)
-        RateLimiter-->>PushHandle: permit granted on the next refill
+        RateLimiter-->>PushHandle: permit granted or not yet available
     end
-    PushHandle->>PushQueues: send the reserved frame
-    alt Queue full
-        alt DLQ configured
+    alt Closure observed before the send
+        PushHandle-->>Producer: Closed
+    else Permit acquired
+        PushHandle->>PushQueues: send the reserved frame
+        PushQueues-->>PushHandle: frame queued
+    end
+
+    Producer->>PushHandle: try_push(frame, priority, policy)
+    alt Frame too large
+        PushHandle-->>Producer: FrameTooLarge
+    else Lane closed
+        PushHandle-->>Producer: Closed
+    else Lane full
+        alt ReturnErrorIfFull
+            PushHandle-->>Producer: QueueFull
+        else DropIfFull or WarnAndDropIfFull
             PushHandle->>DLQ: try_send(frame)
-            alt DLQ full
-                PushHandle->>PushHandle: log warning (throttled)
+            alt DLQ absent, full, or closed
+                PushHandle->>PushHandle: drop the frame and count the loss
             else DLQ accepted
-                DLQ-->>PushHandle: frame queued
+                DLQ-->>PushHandle: frame accepted
             end
-        else No DLQ
-            PushHandle->>PushHandle: log/drop per policy
+            PushHandle-->>Producer: Ok
         end
-    else Enqueued
+    else Lane has room but no permit
+        PushHandle-->>Producer: RateLimited
+    else Lane has room and permit acquired
+        PushHandle->>PushQueues: send the frame
         PushQueues-->>PushHandle: frame queued
     end
 ```
@@ -387,7 +407,9 @@ as the consumer drained it — more than the configured rate on the wire.
 Reserving first delays only the producers that have nowhere to put a frame, and
 every frame still reaches the queue at the configured rate. The corollary is
 that an awaited push holds its slot for as long as it waits, so abandoning the
-future is what releases the slot for another producer.
+future is what releases the slot for another producer. The non-blocking path
+follows the same order without waiting: a full lane is refused or dropped
+before the limiter is consulted, and a rate refusal releases its reservation.
 
 The example below demonstrates pushing frames and returning a streamed
 response. The [`async-stream`](https://docs.rs/async-stream) crate is the
