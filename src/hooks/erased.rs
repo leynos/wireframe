@@ -21,6 +21,7 @@ use futures::StreamExt;
 use super::{ConnectionContext, WireframeProtocol};
 use crate::{
     codec::EofError,
+    inactivity::{InactivityDecision, InactivityExpiry},
     push::PushHandle,
     response::{Response, WireframeError},
 };
@@ -337,6 +338,14 @@ where
 
     fn on_eof(&self, error: &EofError, partial_data: &[u8], ctx: &mut ConnectionContext) {
         self.protocol.on_eof(error, partial_data, ctx);
+    }
+
+    fn on_inactivity_expired(
+        &self,
+        expiry: &mut InactivityExpiry<Self::Frame>,
+        ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        self.protocol.on_inactivity_expired(expiry, ctx)
     }
 }
 
