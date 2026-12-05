@@ -21,6 +21,7 @@ mod frame_origin;
 mod hook_error;
 mod hooks;
 mod messaging;
+mod multiplex;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;
@@ -59,8 +60,13 @@ pub use hooks::{
     ClientConnectionTeardownHandler,
     ClientErrorHandler,
 };
-#[cfg(all(feature = "pool", any(test, feature = "test-support")))]
-pub use pool::PoolAcquisitionStrategy;
+pub use multiplex::{
+    FrameCorrelation,
+    MultiplexConfig,
+    MultiplexDriver,
+    MultiplexHandle,
+    multiplex,
+};
 #[cfg(feature = "pool")]
 pub use pool::{
     ClientPoolConfig,
@@ -119,3 +125,4 @@ pub type ClientPreambleFailureHandler = Arc<
 
 #[cfg(test)]
 mod tests;
+// weave: run 'weave explain src/client/mod.rs' for per-hunk detail, 'weave check' to verify your resolution

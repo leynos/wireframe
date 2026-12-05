@@ -13,6 +13,7 @@ mod frame_hooks_support;
 mod helpers;
 mod lifecycle;
 mod messaging;
+mod multiplex;
 #[cfg(feature = "pool")]
 mod pool;
 #[cfg(feature = "pool")]
