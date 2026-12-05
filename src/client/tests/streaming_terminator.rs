@@ -1,7 +1,7 @@
 //! Regression tests for stream terminator correlation validation.
 //!
-//! A terminator ends a stream only when it carries no correlation identifier
-//! or the request's own. A foreign identifier must surface
+//! A terminator ends a stream cleanly only when it carries no correlation
+//! identifier or the request's own. A foreign identifier must surface
 //! [`ClientError::StreamCorrelationMismatch`] rather than a clean end, so a
 //! frame meant for another request cannot silently truncate the stream.
 
@@ -46,8 +46,8 @@ impl TerminatorCorrelation {
     }
 }
 
-/// A terminator ends the stream only when its correlation identifier is
-/// absent or matches the request.
+/// A terminator ends the stream cleanly only when its correlation identifier
+/// is absent or matches the request.
 #[rstest]
 #[case::matching(TerminatorCorrelation::Matching)]
 #[case::absent(TerminatorCorrelation::Absent)]
@@ -81,7 +81,7 @@ async fn response_stream_validates_terminator_correlation(
         TerminatorCorrelation::Matching | TerminatorCorrelation::Absent => {
             assert!(
                 end.is_none(),
-                "a matching or absent terminator ends the stream"
+                "a matching or absent terminator ends the stream cleanly"
             );
         }
         TerminatorCorrelation::Mismatched => match end {
