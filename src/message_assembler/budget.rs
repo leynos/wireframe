@@ -32,9 +32,12 @@ pub(super) struct AggregateBudgets {
 
 impl AggregateBudgets {
     /// Returns `true` when at least one aggregate budget limit is configured.
-    // Equivalent mutant (`is_enabled` → `true`): a hot-path optimization only;
-    // `check_aggregate_budgets` returns `Ok(())` when both budgets are `None`,
-    // so forcing the gate on changes nothing observable.
+    // The gate only avoids computing a prospective charge when no aggregate
+    // budget is configured. An unrepresentable metadata-plus-body sum is
+    // rejected earlier by `check_size_limit`, and the added entry charge
+    // cannot overflow without retaining an unrealisable payload, so forcing
+    // the gate on changes nothing observable.
+    // Equivalent mutant (`is_enabled` → `true`).
     #[cfg_attr(test, mutants::skip)]
     pub(super) const fn is_enabled(&self) -> bool {
         self.connection.is_some() || self.in_flight.is_some()
@@ -64,6 +67,11 @@ pub(super) struct ContinuationLimits {
 /// dimensions are kept separate so future work (streaming body buffers,
 /// transport buffering) can diverge them.
 ///
+/// A sum that `usize` cannot represent is rejected instead of saturating: it
+/// is reported under the first configured budget, or as
+/// [`MessageAssemblyError::ConnectionBudgetExceeded`] with
+/// `limit: NonZeroUsize::MAX` when neither dimension is configured.
+///
 /// # Errors
 ///
 /// Returns [`MessageAssemblyError::ConnectionBudgetExceeded`] or
@@ -75,7 +83,9 @@ pub(super) const fn check_aggregate_budgets(
     additional_bytes: usize,
     budgets: &AggregateBudgets,
 ) -> Result<(), MessageAssemblyError> {
-    let new_total = current_total.saturating_add(additional_bytes);
+    let Some(new_total) = current_total.checked_add(additional_bytes) else {
+        return Err(overflow_error(key, budgets));
+    };
 
     if let Some(limit) = budgets.connection
         && new_total > limit.get()
@@ -98,6 +108,42 @@ pub(super) const fn check_aggregate_budgets(
     }
 
     Ok(())
+}
+
+/// The error for a charged total that `usize` cannot represent.
+///
+/// The connection budget is checked first, so its error wins when both
+/// dimensions are configured. An uncapped state reports the sentinel under the
+/// connection category with [`NonZeroUsize::MAX`] as the limit, matching the
+/// fragment reassembler's overflow policy.
+pub(super) const fn overflow_error(
+    key: MessageKey,
+    budgets: &AggregateBudgets,
+) -> MessageAssemblyError {
+    if let Some(limit) = budgets.connection {
+        MessageAssemblyError::ConnectionBudgetExceeded {
+            key,
+            attempted: usize::MAX,
+            limit,
+        }
+    } else if let Some(limit) = budgets.in_flight {
+        MessageAssemblyError::InFlightBudgetExceeded {
+            key,
+            attempted: usize::MAX,
+            limit,
+        }
+    } else {
+        uncapped_overflow_error(key)
+    }
+}
+
+/// The overflow error for a ledger with no configured aggregate budgets.
+pub(super) const fn uncapped_overflow_error(key: MessageKey) -> MessageAssemblyError {
+    MessageAssemblyError::ConnectionBudgetExceeded {
+        key,
+        attempted: usize::MAX,
+        limit: NonZeroUsize::MAX,
+    }
 }
 
 /// Check if `accumulated` plus `body_len` would exceed the per-message size

@@ -535,6 +535,59 @@ cap breach aborts the connection immediately; per-message failures follow the
 counted deserialization failure policy. See [ADR 0002][adr-0002] for the
 connection memory-budget model.
 
+#### Retained-byte adapter
+
+Both accounting paths reserve and release their payload bytes through a
+crate-private `retained_bytes` adapter over
+[`bytebudget`](https://docs.rs/bytebudget/latest/bytebudget/). The dependency is
+`bytebudget` `0.0.1-rc.1`: a pre-release with no features and no dependencies,
+`no_std`, Apache-2.0 licensed, and a declared `rust-version` of 1.88.
+Wireframe's own MSRV is 1.95, so the crate builds on every toolchain the
+project supports. The Apache-2.0 dependency is compatible with Wireframe's ISC
+licence; it is recorded here because the dependency is mandatory rather than
+optional.
+
+The adapter owns one `ByteBudget` and is the only place that converts between
+the callers' `usize` domain and the primitive's fixed `u64` accounting domain.
+It provides four roles:
+
+- a checked conversion from `usize` to `ByteCount`;
+- a representable domain limit, so an uncapped ledger still rejects a total
+  that cannot be expressed in `usize`;
+- a non-mutating `check` and a failure-atomic `try_reserve`; and
+- a failure-atomic `release` that reports an over-release instead of
+  wrapping.
+
+Limits, error categories, expiry, and the decision about which bytes to charge
+are Wireframe policy and remain outside the adapter. Fragment reassembly maps
+its optional `max_buffered_bytes` directly onto the primitive limit. Message
+assembly keeps an uncapped, domain-limited payload ledger and applies its
+connection and in-flight limits as policy over the charged total.
+
+Charges are logical payload lengths: bytes written into the retained `Vec`s,
+not their capacity, allocator overhead, or the lifetime of a shared backing
+buffer. Fragment reassembly charges each partial's payload length. Message
+assembly charges the first frame's metadata plus body and each continuation
+body, and separately charges a fixed `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES`
+(64) per live entry against the aggregate budgets; the entry charge is policy
+over a derived total and is not stored in the payload ledger. Streaming
+assemblies retain ordering state only and are excluded from the payload ledger.
+This preserves the existing payload-byte definition.
+
+Both paths use checked arithmetic. A total that `usize` cannot represent is
+rejected rather than saturated: the reported `attempted` value is `usize::MAX`,
+and an uncapped path reports `NonZeroUsize::MAX` as the limit. A configured cap
+is reported unchanged. A failed reservation or insertion leaves the ledger as
+it was. Each recorded charge is released once, on completion, expiry,
+rejection, or cancellation; tearing down an owner drops its ledger with it, and
+there is no custom `Drop` release path. Mutation is not unwind-atomic: if an
+allocation aborts the process, no unwinding release is expected.
+
+This migration does not implement RFC 0007's capacity charging,
+shared-allocation ownership, charge transfer, or retained-after-close
+guarantees. In particular, the ledger does not account for backing allocation
+capacity or for bytes that outlive the assembly that charged them.
+
 Fragment and message-assembly buffered bytes are summed for pressure decisions,
 including when message assembly is disabled. Message assembly applies two
 further rules from [ADR 0021][adr-0021]:

@@ -99,15 +99,20 @@ impl MessageAssemblyState {
 
     /// Total payload and metadata bytes retained across all buffered assemblies.
     ///
-    /// Read from the running total, never recomputed by scanning. Streaming
-    /// assemblies retain no payload and are excluded.
+    /// Read from the running ledger, never recomputed by scanning. The figure
+    /// counts logical payload lengths, not the capacity of the backing `Vec`s,
+    /// allocator overhead, or any shared-buffer lifetime. Streaming assemblies
+    /// retain no payload and are excluded.
     #[must_use]
     pub const fn total_buffered_bytes(&self) -> usize { self.assemblies.total_buffered_bytes() }
 
     /// Bytes charged against the aggregate budgets.
     ///
     /// [`Self::total_buffered_bytes`] plus a fixed per-entry charge, so a
-    /// buffered assembly carrying no payload is not free.
+    /// buffered assembly carrying no payload is not free. A total that
+    /// `usize` cannot represent is reported as [`usize::MAX`]; admission then
+    /// rejects the prospective charge rather than accepting a saturated
+    /// figure.
     ///
     /// # Examples
     ///

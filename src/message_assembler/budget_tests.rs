@@ -19,7 +19,7 @@ use crate::message_assembler::{
     MessageAssemblyError,
     MessageAssemblyState,
     MessageKey,
-    budget::check_size_limit,
+    budget::{AggregateBudgets, check_aggregate_budgets, check_size_limit},
     test_helpers::{continuation_header, first_header},
 };
 
@@ -243,6 +243,113 @@ proptest! {
             Some(total) => prop_assert_eq!(outcome, Ok(total)),
         }
     }
+}
+
+// =============================================================================
+// Aggregate-check overflow and precedence
+// =============================================================================
+
+/// Equality fits; one byte more is rejected under the connection category.
+#[test]
+fn aggregate_check_accepts_equality_and_rejects_one_more() {
+    let budgets = AggregateBudgets {
+        connection: Some(nz!(10)),
+        in_flight: None,
+    };
+    let key = MessageKey(1);
+
+    assert_eq!(check_aggregate_budgets(key, 5, 5, &budgets), Ok(()));
+    assert_eq!(
+        check_aggregate_budgets(key, 5, 6, &budgets),
+        Err(MessageAssemblyError::ConnectionBudgetExceeded {
+            key,
+            attempted: 11,
+            limit: nz!(10),
+        })
+    );
+}
+
+/// The connection budget is checked first, so it wins when both dimensions
+/// would reject the same frame.
+#[test]
+fn aggregate_check_prefers_the_connection_budget() {
+    let budgets = AggregateBudgets {
+        connection: Some(nz!(5)),
+        in_flight: Some(nz!(5)),
+    };
+
+    assert!(matches!(
+        check_aggregate_budgets(MessageKey(2), 4, 2, &budgets),
+        Err(MessageAssemblyError::ConnectionBudgetExceeded { .. })
+    ));
+}
+
+/// Which configured budget must report an unrepresentable total.
+#[derive(Clone, Copy, Debug)]
+enum OverflowCase {
+    /// Both aggregate budgets are configured; connection wins.
+    Connection,
+    /// Only the in-flight budget is configured.
+    InFlight,
+    /// Neither budget is configured.
+    Uncapped,
+}
+
+impl OverflowCase {
+    /// Build the aggregate budgets this case exercises.
+    fn budgets(self) -> AggregateBudgets {
+        match self {
+            Self::Connection => AggregateBudgets {
+                connection: Some(nz!(10)),
+                in_flight: Some(nz!(20)),
+            },
+            Self::InFlight => AggregateBudgets {
+                connection: None,
+                in_flight: Some(nz!(20)),
+            },
+            Self::Uncapped => AggregateBudgets {
+                connection: None,
+                in_flight: None,
+            },
+        }
+    }
+
+    /// The error that must win for this configuration.
+    fn expected(self, key: MessageKey) -> MessageAssemblyError {
+        match self {
+            Self::Connection => MessageAssemblyError::ConnectionBudgetExceeded {
+                key,
+                attempted: usize::MAX,
+                limit: nz!(10),
+            },
+            Self::InFlight => MessageAssemblyError::InFlightBudgetExceeded {
+                key,
+                attempted: usize::MAX,
+                limit: nz!(20),
+            },
+            Self::Uncapped => MessageAssemblyError::ConnectionBudgetExceeded {
+                key,
+                attempted: usize::MAX,
+                limit: NonZeroUsize::MAX,
+            },
+        }
+    }
+}
+
+/// An unrepresentable total is reported under the configured budget, or under
+/// the uncapped connection sentinel when neither dimension is configured.
+#[rstest]
+#[case::connection(OverflowCase::Connection)]
+#[case::in_flight(OverflowCase::InFlight)]
+#[case::uncapped(OverflowCase::Uncapped)]
+fn aggregate_check_reports_overflow_under_the_expected_budget(#[case] case: OverflowCase) {
+    let key = MessageKey(3);
+
+    assert_eq!(
+        check_aggregate_budgets(key, usize::MAX, 1, &case.budgets()),
+        Err(case.expected(key)),
+        "an unrepresentable total must report the configured budget"
+    );
 }
 
 // =============================================================================
