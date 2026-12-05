@@ -1,0 +1,247 @@
+//! Transport-owning driver for a multiplexed client session.
+//!
+//! The driver is the session's only reader, writer and correlation owner. The
+//! host runs it as a single future, typically in its own task, and talks to it
+//! through cloneable [`MultiplexHandle`](super::MultiplexHandle)s. Two loops
+//! share that future: one decodes inbound frames and routes replies to their
+//! waiters, and one encodes submitted requests and flushes them to the peer.
+
+use std::{hash::Hash, pin::Pin, sync::Arc};
+
+use futures::{SinkExt, StreamExt};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf},
+    sync::{Notify, mpsc},
+};
+use tokio_util::codec::{FramedRead, FramedWrite};
+use tracing::{debug, trace};
+
+use super::{adapter::FrameCorrelation, pending::PendingTable};
+use crate::{client::ClientError, codec::FrameCodec};
+
+/// Owns the transport and pending table of a multiplexed client session.
+///
+/// The driver settles every outstanding waiter when it finishes: on a clean
+/// end of file, an explicit [`close`](super::MultiplexHandle::close), the loss
+/// of every handle, a decode or write failure, and when the host drops or
+/// aborts the future. Settlement reports [`ClientError::SessionClosed`] with
+/// each request's publication state.
+///
+/// # Deliberately outside the client pipeline
+///
+/// The driver reads and writes through the supplied [`FrameCodec`] only. It
+/// does not run [`WireframeClient`](crate::client::WireframeClient)'s byte,
+/// lifecycle, or error hooks, and it does not exchange a preamble; the host
+/// must complete any preamble before handing over the stream.
+///
+/// # Examples
+///
+/// ```no_run
+/// use wireframe::client::{FrameCorrelation, MultiplexConfig, multiplex};
+///
+/// # use wireframe::codec::LengthDelimitedFrameCodec;
+/// # #[derive(Clone)]
+/// # struct Adapter;
+/// # impl FrameCorrelation for Adapter {
+/// #     type Frame = bytes::Bytes;
+/// #     type Key = u64;
+/// #     fn stamp_key(&self, _frame: &mut bytes::Bytes, _key: &u64) {}
+/// #     fn reply_key(&self, _frame: &bytes::Bytes) -> Option<u64> { None }
+/// # }
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), wireframe::client::ClientError> {
+/// let stream = tokio::net::TcpStream::connect("127.0.0.1:7878").await?;
+/// let (handle, driver) = multiplex(
+///     stream,
+///     LengthDelimitedFrameCodec::new(1024),
+///     Adapter,
+///     MultiplexConfig::default(),
+/// );
+/// drop(handle);
+/// driver.run().await?;
+/// # Ok(())
+/// # }
+/// ```
+pub struct MultiplexDriver<T, C, A>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    C: FrameCodec,
+    A: FrameCorrelation<Frame = C::Frame>,
+{
+    /// Inbound half of the transport.
+    pub(super) reader: Pin<Box<FramedRead<ReadHalf<T>, C::Decoder>>>,
+    /// Outbound half of the transport.
+    pub(super) writer: Pin<Box<FramedWrite<WriteHalf<T>, C::Encoder>>>,
+    /// Protocol's correlation authority.
+    pub(super) adapter: A,
+    /// Pending replies shared with every handle.
+    pub(super) table: Arc<PendingTable<A::Key, C::Frame>>,
+    /// Requests awaiting a write.
+    pub(super) commands: mpsc::Receiver<(A::Key, C::Frame)>,
+    /// Wakes both loops when a handle requests closure.
+    pub(super) close: Arc<Notify>,
+}
+
+impl<T, C, A> MultiplexDriver<T, C, A>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    C: FrameCodec,
+    A: FrameCorrelation<Frame = C::Frame>,
+{
+    /// Run the session until it terminates.
+    ///
+    /// Returns `Ok(())` for an orderly end: the peer closed, every handle went
+    /// away, or a handle requested closure. Decode, encode, and transport
+    /// failures are returned after every waiter has been settled.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport or codec failure that ended the session. Waiter
+    /// errors are delivered through each handle's call future instead.
+    pub async fn run(mut self) -> Result<(), ClientError> {
+        let guard = SettleOnDrop {
+            table: Arc::clone(&self.table),
+        };
+        let outcome = self.drive().await;
+        self.table.settle_all();
+        if let Err(error) = self.writer.close().await {
+            debug!(%error, "multiplex writer shutdown failed");
+        }
+        drop(guard);
+        outcome
+    }
+
+    /// Poll the reader and writer loops concurrently in this host-driven
+    /// future.
+    async fn drive(&mut self) -> Result<(), ClientError> {
+        let reader =
+            read_loop::<T, C, A>(&mut self.reader, &self.adapter, &self.table, &self.close);
+        let writer = write_loop::<T, C, A>(
+            &mut self.writer,
+            &mut self.commands,
+            &self.table,
+            &self.close,
+        );
+        tokio::pin!(reader, writer);
+        tokio::select! {
+            outcome = &mut reader => outcome,
+            outcome = &mut writer => outcome,
+        }
+    }
+}
+
+/// Settles every waiter if the driver future is dropped before it finishes.
+struct SettleOnDrop<K, F>
+where
+    K: Eq + Hash + Clone,
+{
+    /// Pending table to drain.
+    table: Arc<PendingTable<K, F>>,
+}
+
+impl<K, F> Drop for SettleOnDrop<K, F>
+where
+    K: Eq + Hash + Clone,
+{
+    fn drop(&mut self) { self.table.settle_all(); }
+}
+
+/// Decode inbound frames until the session ends.
+async fn read_loop<T, C, A>(
+    reader: &mut Pin<Box<FramedRead<ReadHalf<T>, C::Decoder>>>,
+    adapter: &A,
+    table: &PendingTable<A::Key, C::Frame>,
+    close: &Notify,
+) -> Result<(), ClientError>
+where
+    T: AsyncRead + Unpin + Send + 'static,
+    C: FrameCodec,
+    A: FrameCorrelation<Frame = C::Frame>,
+{
+    loop {
+        let notified = close.notified();
+        if table.is_closed() {
+            trace!("multiplex read loop observed a closed session");
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            () = notified => {
+                trace!("multiplex read loop observed a close request");
+                return Ok(());
+            }
+            incoming = reader.next() => match incoming {
+                Some(Ok(frame)) => deliver::<C, A>(adapter, table, frame),
+                Some(Err(error)) => return Err(ClientError::from(error)),
+                None => {
+                    debug!("multiplex peer closed its write half");
+                    return Ok(());
+                }
+            },
+        }
+    }
+}
+
+/// Route one decoded frame to its waiter, or count it as unmatched.
+fn deliver<C, A>(adapter: &A, table: &PendingTable<A::Key, C::Frame>, frame: C::Frame)
+where
+    C: FrameCodec,
+    A: FrameCorrelation<Frame = C::Frame>,
+{
+    let Some(key) = adapter.reply_key(&frame) else {
+        table.record_unmatched();
+        trace!("multiplex discarded an inbound frame with no reply key");
+        return;
+    };
+    if table.complete(&key, frame) {
+        trace!(?key, "multiplex delivered a reply");
+    } else {
+        table.record_unmatched();
+        trace!(?key, "multiplex discarded an unmatched reply");
+    }
+}
+
+/// Receive submitted requests and write them in order.
+///
+/// Each request is marked published under the table lock immediately before
+/// its write. A request whose waiter vanished while queued is skipped without
+/// touching the transport. A write failure ends the loop; the frame is never
+/// replayed.
+async fn write_loop<T, C, A>(
+    writer: &mut Pin<Box<FramedWrite<WriteHalf<T>, C::Encoder>>>,
+    commands: &mut mpsc::Receiver<(A::Key, C::Frame)>,
+    table: &PendingTable<A::Key, C::Frame>,
+    close: &Notify,
+) -> Result<(), ClientError>
+where
+    T: AsyncWrite + Unpin + Send + 'static,
+    C: FrameCodec,
+    A: FrameCorrelation<Frame = C::Frame>,
+{
+    loop {
+        let notified = close.notified();
+        if table.is_closed() {
+            trace!("multiplex write loop observed a closed session");
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            () = notified => {
+                trace!("multiplex write loop observed a close request");
+                return Ok(());
+            }
+            command = commands.recv() => {
+                let Some((key, frame)) = command else {
+                    debug!("multiplex lost its last request handle");
+                    return Ok(());
+                };
+                if !table.mark_published(&key) {
+                    trace!(?key, "multiplex skipped a request whose waiter is gone");
+                    continue;
+                }
+                writer.send(frame).await?;
+                trace!(?key, "multiplex wrote a request");
+            },
+        }
+    }
+}

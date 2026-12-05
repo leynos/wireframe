@@ -90,6 +90,31 @@ pub enum ClientError {
     /// pool is not restarted; callers should discard it and reconnect.
     #[error("client pool scheduler failed")]
     SchedulerFailed,
+    /// A multiplexed session refused a request at its pending limit.
+    ///
+    /// The limit counts retained keys, including requests whose waiter has
+    /// gone away but whose reply may still arrive. A later call can succeed
+    /// once a reply releases one of them.
+    #[error("multiplex pending limit reached ({limit})")]
+    PendingLimitReached {
+        /// Maximum number of outstanding requests the session admits.
+        limit: usize,
+    },
+    /// The correlation key is already outstanding on this session.
+    ///
+    /// The caller owns key allocation and reuse; a key stays reserved until
+    /// its reply arrives or the session closes.
+    #[error("correlation key is already pending")]
+    DuplicateCorrelationKey,
+    /// The multiplexed session ended before the request was answered.
+    #[error("multiplexed session closed (published: {published})")]
+    SessionClosed {
+        /// Whether the request may already have reached the peer.
+        ///
+        /// A published request can be retried only if the protocol tolerates a
+        /// duplicate; an unpublished one was never written.
+        published: bool,
+    },
 }
 
 impl ClientError {
@@ -120,6 +145,19 @@ impl ClientError {
     #[cfg(feature = "pool")]
     pub(crate) const fn scheduler_failed() -> Self { Self::SchedulerFailed }
 
+    /// Build the error returned when a multiplexed session is full.
+    pub(crate) const fn pending_limit_reached(limit: usize) -> Self {
+        Self::PendingLimitReached { limit }
+    }
+
+    /// Build the error returned when a correlation key is already outstanding.
+    pub(crate) const fn duplicate_correlation_key() -> Self { Self::DuplicateCorrelationKey }
+
+    /// Build the error returned when a multiplexed session ends.
+    pub(crate) const fn session_closed(published: bool) -> Self {
+        Self::SessionClosed { published }
+    }
+
     /// Return `true` when this error leaves the underlying connection unsafe
     /// to reuse in the pool.
     ///
@@ -134,12 +172,15 @@ impl ClientError {
             | Self::PreambleRead(_)
             | Self::PreambleTimeout
             | Self::CorrelationMismatch { .. }
-            | Self::StreamCorrelationMismatch { .. } => true,
+            | Self::StreamCorrelationMismatch { .. }
+            | Self::SessionClosed { .. } => true,
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
             | Self::PoolClosed
-            | Self::SchedulerFailed => false,
+            | Self::SchedulerFailed
+            | Self::PendingLimitReached { .. }
+            | Self::DuplicateCorrelationKey => false,
         }
     }
 }
