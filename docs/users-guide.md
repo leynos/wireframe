@@ -2189,21 +2189,21 @@ cargo run --example client_echo_login --features examples
 
 Table 8 lists what you can configure on the builder.
 
-| Surface            | API                                            | Default                                        | Use when                                             |
-| ------------------ | ---------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
-| Serializer         | `serializer(...)`                              | `BincodeSerializer`                            | The protocol uses another encoding.                  |
-| Frame limits       | `codec_config(ClientCodecConfig)`              | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.         |
-| Frame codec        | `with_codec(F)`                                | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.         |
-| Socket tuning      | `socket_options(SocketOptions)`                | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.        |
-| Preamble           | `with_preamble(T)`                             | Disabled                                       | The protocol negotiates before framed traffic.       |
-| Preamble timeout   | `preamble_timeout(Duration)`                   | Disabled                                       | A stalled handshake should fail fast.                |
-| Setup hook         | `on_connection_setup(...)`                     | Disabled                                       | You keep per-connection state.                       |
-| Teardown hook      | `on_connection_teardown(...)`                  | Disabled                                       | Closing should flush or release something.           |
-| Error hook         | `on_error(...)`                                | Disabled                                       | Failures should reach your observability.            |
-| Before-send hook   | `before_send(...)`, `try_before_send(...)`     | Disabled                                       | You inspect or change bytes, or reject a frame.      |
-| After-receive hook | `after_receive(...)`, `try_after_receive(...)` | Disabled                                       | You inspect, change, or verify a frame.              |
-| Tracing            | `tracing_config(TracingConfig)`                | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing.   |
-| Pool               | `connect_pool(addr, ClientPoolConfig)`         | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.       |
+| Surface            | API                                            | Default                                        | Use when                                           |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------- | -------------------------------------------------- |
+| Serializer         | `serializer(...)`                              | `BincodeSerializer`                            | The protocol uses another encoding.                |
+| Frame limits       | `codec_config(ClientCodecConfig)`              | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.       |
+| Frame codec        | `with_codec(F)`                                | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.       |
+| Socket tuning      | `socket_options(SocketOptions)`                | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.      |
+| Preamble           | `with_preamble(T)`                             | Disabled                                       | The protocol negotiates before framed traffic.     |
+| Preamble timeout   | `preamble_timeout(Duration)`                   | Disabled                                       | A stalled handshake should fail fast.              |
+| Setup hook         | `on_connection_setup(...)`                     | Disabled                                       | You keep per-connection state.                     |
+| Teardown hook      | `on_connection_teardown(...)`                  | Disabled                                       | Closing should flush or release something.         |
+| Error hook         | `on_error(...)`                                | Disabled                                       | Failures should reach your observability.          |
+| Before-send hook   | `before_send(...)`, `try_before_send(...)`     | Disabled                                       | You inspect or change bytes, or reject a frame.    |
+| After-receive hook | `after_receive(...)`, `try_after_receive(...)` | Disabled                                       | You inspect, change, or verify a frame.            |
+| Tracing            | `tracing_config(TracingConfig)`                | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing. |
+| Pool               | `connect_pool(addr, ClientPoolConfig)`         | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.     |
 
 _Table 8: Client builder configuration._
 
