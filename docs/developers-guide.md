@@ -579,7 +579,7 @@ describes the surrounding reassembly boundary.
 ### Inactivity deadline
 
 `src/inactivity/` owns the per-connection inactivity deadline recorded in
-[ADR 022](adrs/adr-0022-per-connection-inactivity-deadline.md). The deadline is
+[ADR 024](adrs/adr-0024-per-connection-inactivity-deadline.md). The deadline is
 one `Option<tokio::time::Instant>` in a `watch` channel. `InactivityHandle`
 writes it and `InactivityTimer`, which only the connection loop holds, reads it.
 `process_stream` arms the handle before protocol setup runs and stores it in

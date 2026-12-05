@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 022: per-connection inactivity deadline
+# Architectural decision record (ADR) 024: per-connection inactivity deadline
 
 ## Status
 

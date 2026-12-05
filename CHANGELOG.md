@@ -55,7 +55,7 @@ All notable changes to this project will be documented in this file.
   `CustomProtocolHooks` gains a matching `on_inactivity_expired` field, and
   each expiry increments `wireframe_inactivity_expiries_total`.
   `read_timeout_ms` keeps its meaning. See
-  [ADR 022](docs/adrs/adr-0022-per-connection-inactivity-deadline.md) and the
+  [ADR 024](docs/adrs/adr-0024-per-connection-inactivity-deadline.md) and the
   [users' guide](docs/users-guide.md#closing-idle-connections).
   ([#1021](https://github.com/leynos/wireframe/issues/1021))
 

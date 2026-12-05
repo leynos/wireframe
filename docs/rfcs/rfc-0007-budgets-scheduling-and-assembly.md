@@ -156,7 +156,7 @@ through a handle; the session never treats raw byte arrival as activity. The
 session owns the clock and cancellation, selects on the expiry, and delivers it
 on the connection's own task, where the adapter chooses the outcome: write a
 frame, change state, re-arm, disarm, or close. No timeout value is prescribed.
-[ADR 022](../adrs/adr-0022-per-connection-inactivity-deadline.md) records the
+[ADR 024](../adrs/adr-0024-per-connection-inactivity-deadline.md) records the
 shipped form of this class.
 
 Adapters may opt into replacing stale snapshots before publication. An already
