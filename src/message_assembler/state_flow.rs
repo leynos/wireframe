@@ -15,6 +15,7 @@ use super::{
             MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES,
             check_aggregate_budgets,
             check_size_limit,
+            overflow_error,
         },
         error::{MessageAssemblyError, MessageSeriesError, MessageSeriesStatus},
         partial::PartialAssembly,
@@ -124,11 +125,14 @@ impl MessageAssemblyState {
         // are returned above and never counted.  The running total makes this
         // O(1); the gate keeps the arithmetic off a path with no budgets.
         if self.budgets.is_enabled() {
-            let incoming_bytes = input
+            let Some(incoming_bytes) = input
                 .body
                 .len()
-                .saturating_add(input.metadata.len())
-                .saturating_add(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES);
+                .checked_add(input.metadata.len())
+                .and_then(|total| total.checked_add(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES))
+            else {
+                return Err(overflow_error(key, &self.budgets));
+            };
             check_aggregate_budgets(
                 key,
                 self.total_charged_bytes(),
@@ -138,9 +142,11 @@ impl MessageAssemblyState {
         }
 
         // Start new assembly, preserving envelope routing metadata from the
-        // first frame so the completed message is dispatched correctly.
+        // first frame so the completed message is dispatched correctly. The
+        // tracker reserves the retained payload before mutating either
+        // collection, so a failed reservation leaves no partial behind.
         let partial = PartialAssembly::from_first_frame(input, now);
-        self.assemblies.insert(key, partial);
+        self.assemblies.insert(key, partial)?;
 
         Ok(None)
     }
@@ -225,18 +231,14 @@ impl MessageAssemblyState {
             ));
         }
 
-        // Snapshot budget state before the mutable borrow.  The running total
-        // makes this O(1); the gate keeps the arithmetic off a path with no
-        // budgets.
+        // Snapshot budget state before the mutable borrow. The running total
+        // makes this O(1), and an uncapped state still needs the real total so
+        // an unrepresentable sum is rejected instead of wrapping.
         let limits = ContinuationLimits {
             max_message_size: self.max_message_size,
             budgets: self.budgets,
         };
-        let buffered_total = if limits.budgets.is_enabled() {
-            self.total_charged_bytes()
-        } else {
-            0
-        };
+        let buffered_total = self.total_charged_bytes();
 
         let Some(partial) = self.assemblies.get_mut(key) else {
             return Err(MessageAssemblyError::Series(
@@ -259,7 +261,12 @@ impl MessageAssemblyState {
             self.assemblies.take(key);
             return Err(e);
         }
-        self.assemblies.append_body(key, body);
+        if let Err(e) = self.assemblies.append_body(key, body) {
+            // The partial could not be charged. Free it through the same path
+            // as an admission rejection so its previous charge is released.
+            self.assemblies.take(key);
+            return Err(e);
+        }
 
         let MessageSeriesStatus::Complete = status else {
             return Ok(None);

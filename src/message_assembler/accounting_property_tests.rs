@@ -245,11 +245,11 @@ fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> 
         "running payload total diverged from a full rescan"
     );
 
-    let expected_charged = payload.saturating_add(
-        state
-            .buffered_count()
-            .saturating_mul(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES),
-    );
+    let expected_charged = state
+        .buffered_count()
+        .checked_mul(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES)
+        .and_then(|entry_bytes| payload.checked_add(entry_bytes))
+        .unwrap_or(usize::MAX);
     prop_assert_eq!(
         state.total_charged_bytes(),
         expected_charged,
@@ -259,6 +259,10 @@ fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> 
         state.indexed_deadlines(),
         state.buffered_count(),
         "the expiry index must hold one record per live assembly"
+    );
+    prop_assert!(
+        state.buffered_index_matches_live_keys(),
+        "every deadline record must name a live partial with its start time"
     );
     prop_assert_eq!(
         state.indexed_streaming_deadlines(),
