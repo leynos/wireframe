@@ -1,10 +1,13 @@
 //! `ClientPoolHandleWorld` fixture for `PoolHandle` behavioural scenarios.
 
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    task::Poll,
     time::Duration,
 };
 
@@ -154,6 +157,62 @@ impl ClientPoolHandleWorld {
         Ok(())
     }
 
+    /// Queue one session, release the held lease, and race a new caller.
+    ///
+    /// The capacity-wait counter is the admission acknowledgement: the waiter
+    /// is provably queued before the lease is released, so the newcomer's
+    /// arrival is the only thing the test has to race. The newcomer starts
+    /// without a yield, which puts its probe inside the window where the
+    /// post-probe re-check must reject it.
+    pub async fn run_waiter_priority_scenario(
+        &mut self,
+        fairness_policy: PoolFairnessPolicy,
+    ) -> TestResult {
+        self.start_server().await?;
+        self.connect_pool(
+            ClientPoolConfig::default()
+                .pool_size(1)
+                .max_in_flight_per_socket(1)
+                .fairness_policy(fairness_policy),
+        )
+        .await?;
+        let pool = self.pool.as_ref().ok_or("pool missing")?;
+        let observer = pool.task_churn_observer();
+        let grants = Arc::new(Mutex::new(Vec::new()));
+
+        let mut blocker = pool.handle();
+        let held = blocker.acquire().await?;
+        // Snapshot after the untracked blocker acquisition, so the witness
+        // counts only the waits the queued waiter forces.
+        let waits_before = observer.snapshot().capacity_waits;
+        let waiter = tokio::spawn(acquire_and_record(
+            pool.handle(),
+            "waiter",
+            1,
+            Arc::clone(&grants),
+        ));
+        wait_for_more_capacity_waits(pool, waits_before).await?;
+
+        drop(held);
+        // Poll the newcomer once while the waiter's pending guard is still
+        // alive, so the scenario provably attempts admission before the actor
+        // can serve the waiter. A spawn alone would leave that to scheduling.
+        let mut newcomer = std::pin::pin!(acquire_and_record(
+            pool.handle(),
+            "newcomer",
+            1,
+            Arc::clone(&grants),
+        ));
+        if poll_once(newcomer.as_mut()).await.is_ready() {
+            return Err(
+                "the newcomer granted immediately instead of queueing behind the waiter".into(),
+            );
+        }
+        waiter.await??;
+        newcomer.await?;
+        self.record_grants(grants).await
+    }
+
     pub async fn run_warm_reuse_then_idle_recycle_scenario(&mut self) -> TestResult {
         tokio::time::pause();
         self.start_server().await?;
@@ -210,9 +269,37 @@ impl ClientPoolHandleWorld {
 
     pub fn fifo_order_preserved(&self) -> bool { self.grant_order == ["first", "second", "third"] }
 
+    pub fn waiter_priority_preserved(&self) -> bool { self.grant_order == ["waiter", "newcomer"] }
+
     pub fn back_pressure_preserved(&self) -> bool { self.blocked_waiter && self.waiter_recovered }
 
     pub fn warm_reuse_then_recycle_preserved(&self) -> bool { self.warm_reuse_then_recycle }
+}
+
+/// Yield until the pool records one more capacity wait than `waits_before`.
+///
+/// The counter is the admission acknowledgement: it proves the waiter's
+/// command reached the actor and parked, rather than assuming a spawn or a
+/// sleep made that likely.
+async fn wait_for_more_capacity_waits(pool: &TestClientPool, waits_before: u64) -> TestResult {
+    let observer = pool.task_churn_observer();
+    timeout(Duration::from_secs(1), async {
+        while observer.snapshot().capacity_waits <= waits_before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| "the waiter never reached the capacity queue")?;
+    Ok(())
+}
+
+/// Poll a future once, returning its first result without yielding.
+///
+/// Spawning a task does not poll it synchronously, so a scenario that needs a
+/// new acquisition to have attempted admission before another task can be
+/// served polls it here instead of relying on scheduler order.
+async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
+    std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
 }
 
 async fn spawn_fifo_waiters(

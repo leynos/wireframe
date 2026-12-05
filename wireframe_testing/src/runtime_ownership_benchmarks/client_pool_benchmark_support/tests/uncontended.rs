@@ -1,9 +1,8 @@
 //! Bounds on the uncontended fast path: spawns, waits, and the zero case.
 
-use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::{
-    AcquisitionMode,
-    PoolWorkload,
-    measure_pool_acquisition,
+use crate::runtime_ownership_benchmarks::{
+    ACQUISITION_STRATEGIES,
+    client_pool_benchmark_support::{AcquisitionMode, PoolWorkload, measure_pool_acquisition},
 };
 
 #[tokio::test]
@@ -23,6 +22,10 @@ async fn zero_iterations_measures_nothing() {
     assert_eq!(
         measurement.capacity_waits, 0,
         "measurement.capacity_waits should equal 0"
+    );
+    assert_eq!(
+        measurement.immediate_grants, 0,
+        "measurement.immediate_grants should equal 0"
     );
     assert_eq!(
         measurement.construction,
@@ -52,34 +55,51 @@ async fn uncontended_acquisition_spawns_no_scheduler_tasks(
     #[case] pool_size: usize,
     #[case] acquisitions: usize,
 ) {
-    let measurement = measure_pool_acquisition(
-        PoolWorkload {
-            pool_size,
-            mode: AcquisitionMode::Uncontended,
-            acquisitions,
-            contenders: 1,
-        },
-        1,
-    )
-    .await
-    .expect("uncontended measurement failed");
+    for strategy in ACQUISITION_STRATEGIES {
+        let measurement = measure_pool_acquisition(
+            PoolWorkload {
+                pool_size,
+                mode: AcquisitionMode::Uncontended,
+                acquisitions,
+                contenders: 1,
+                strategy,
+            },
+            1,
+        )
+        .await
+        .expect("uncontended measurement failed");
 
-    assert_eq!(
-        measurement.acquisitions,
-        u64::try_from(acquisitions).unwrap_or(u64::MAX),
-        "every requested lease must be granted"
-    );
-    assert_eq!(
-        measurement.scheduler_spawns, 0,
-        "a {acquisitions}-acquisition burst on a {pool_size}-slot pool must reuse the scheduler \
-         task it started at construction"
-    );
-    assert!(
-        !measurement.contended(),
-        "one caller looping {acquisitions} times over a {pool_size}-slot pool never exhausts it, \
-         so it must record no capacity waits; {} recorded",
-        measurement.capacity_waits
-    );
+        assert_eq!(
+            measurement.acquisitions,
+            u64::try_from(acquisitions).unwrap_or(u64::MAX),
+            "every requested lease must be granted on the {strategy:?} arm"
+        );
+        assert_eq!(
+            measurement.scheduler_spawns, 0,
+            "a {acquisitions}-acquisition {strategy:?} burst on a {pool_size}-slot pool must \
+             reuse the scheduler task it started at construction"
+        );
+        assert!(
+            !measurement.contended(),
+            "one caller looping {acquisitions} times over a {pool_size}-slot pool never exhausts \
+             it, so it must record no capacity waits; {} recorded",
+            measurement.capacity_waits
+        );
+        // The counters prove the selector changed the route, not just the
+        // timing: the actor-only arm never grants from the caller, and the
+        // fast-path arm grants every uncontended lease there.
+        match strategy {
+            wireframe::client::PoolAcquisitionStrategy::ActorOnly => assert_eq!(
+                measurement.immediate_grants, 0,
+                "the actor-only arm must route every acquisition through the mailbox"
+            ),
+            wireframe::client::PoolAcquisitionStrategy::CallerFastPath => assert_eq!(
+                measurement.immediate_grants,
+                u64::try_from(acquisitions).unwrap_or(u64::MAX),
+                "every uncontended acquire on the fast-path arm must grant immediately"
+            ),
+        }
+    }
 }
 
 /// The waiting counter is discriminating in the other direction too.
@@ -97,23 +117,26 @@ async fn uncontended_acquisition_records_no_capacity_waits(
     #[case] pool_size: usize,
     #[case] acquisitions: usize,
 ) {
-    let measurement = measure_pool_acquisition(
-        PoolWorkload {
-            pool_size,
-            mode: AcquisitionMode::Uncontended,
-            acquisitions,
-            contenders: 1,
-        },
-        1,
-    )
-    .await
-    .expect("uncontended measurement failed");
+    for strategy in ACQUISITION_STRATEGIES {
+        let measurement = measure_pool_acquisition(
+            PoolWorkload {
+                pool_size,
+                mode: AcquisitionMode::Uncontended,
+                acquisitions,
+                contenders: 1,
+                strategy,
+            },
+            1,
+        )
+        .await
+        .expect("uncontended measurement failed");
 
-    assert_eq!(
-        measurement.capacity_waits, 0,
-        "a single caller that releases before re-acquiring must never park on a {pool_size}-slot \
-         pool"
-    );
+        assert_eq!(
+            measurement.capacity_waits, 0,
+            "a single caller that releases before re-acquiring must never park on a \
+             {pool_size}-slot pool on the {strategy:?} arm"
+        );
+    }
 }
 
 /// A pool owns exactly one scheduler task for its whole life.
@@ -155,6 +178,11 @@ async fn a_pool_starts_exactly_one_scheduler_task(#[case] pool_size: usize) {
         1,
         "sixteen acquisitions must not start another scheduler task"
     );
+    assert_eq!(
+        observer.immediate_grants(),
+        16,
+        "the default pool must grant every uncontended acquisition from the caller"
+    );
     pool.close().await;
 }
 
@@ -169,31 +197,34 @@ async fn a_pool_starts_exactly_one_scheduler_task(#[case] pool_size: usize) {
 #[case(16)]
 #[tokio::test]
 async fn acquisition_phase_does_not_leak_pool_construction_tasks(#[case] pool_size: usize) {
-    let measurement = measure_pool_acquisition(
-        PoolWorkload {
-            pool_size,
-            mode: AcquisitionMode::Uncontended,
-            acquisitions: 16,
-            contenders: 1,
-        },
-        1,
-    )
-    .await
-    .expect("uncontended measurement failed");
+    for strategy in ACQUISITION_STRATEGIES {
+        let measurement = measure_pool_acquisition(
+            PoolWorkload {
+                pool_size,
+                mode: AcquisitionMode::Uncontended,
+                acquisitions: 16,
+                contenders: 1,
+                strategy,
+            },
+            1,
+        )
+        .await
+        .expect("uncontended measurement failed");
 
-    // The two readings bracket the acquisition, not the construction: the
-    // `before` sample is taken once the pool is already built, so the eagerly
-    // connected tasks and the pool's persistent scheduler task sit on both sides
-    // of the subtraction and cancel. `<= 0` is affordable here because
-    // `#[tokio::test]` defaults to a current-thread runtime, where this gauge is
-    // deterministic; the same assertion made on a multi-thread runtime would be
-    // reading the whole runtime's scheduler.
-    assert!(
-        measurement.alive_task_delta() <= 0,
-        "acquisition must not leave tasks behind: delta {} on a {pool_size}-slot pool (before {}, \
-         after {})",
-        measurement.alive_task_delta(),
-        measurement.alive_tasks_before,
-        measurement.alive_tasks_after
-    );
+        // The two readings bracket the acquisition, not the construction: the
+        // `before` sample is taken once the pool is already built, so the
+        // eagerly connected tasks and the pool's persistent scheduler task sit
+        // on both sides of the subtraction and cancel. `<= 0` is affordable
+        // here because `#[tokio::test]` defaults to a current-thread runtime,
+        // where this gauge is deterministic; the same assertion made on a
+        // multi-thread runtime would be reading the whole runtime's scheduler.
+        assert!(
+            measurement.alive_task_delta() <= 0,
+            "acquisition must not leave tasks behind: delta {} on a {pool_size}-slot pool on the \
+             {strategy:?} arm (before {}, after {})",
+            measurement.alive_task_delta(),
+            measurement.alive_tasks_before,
+            measurement.alive_tasks_after
+        );
+    }
 }

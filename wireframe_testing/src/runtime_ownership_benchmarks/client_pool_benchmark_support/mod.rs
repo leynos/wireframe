@@ -7,12 +7,18 @@
 //!
 //! # Measured task churn
 //!
-//! Each pool starts exactly one scheduler task when it is constructed. Every
-//! acquisition is a command to that task, and every release is a permit drop
-//! that the task's in-flight race observes, so a measured acquisition phase
+//! Each pool starts exactly one scheduler task when it is constructed. An
+//! uncontended acquisition may grant from the calling task, and every other
+//! acquisition is a command to that task; a release is a permit drop that the
+//! task's in-flight race observes. A measured acquisition phase therefore
 //! spawns **no** further tasks. `scheduler_spawns` is a lifetime counter on the
 //! pool, so the assertion is a delta of zero over a phase; a non-zero delta now
 //! means a regression to spawn-on-demand servicing.
+//!
+//! `immediate_grants` distinguishes the routes. The actor-only arm must report
+//! zero caller-side grants; an uncontended fast-path phase reports one per
+//! acquisition, and a contended fast-path burst reports at least the
+//! scaffolding leases it takes to exhaust the pool.
 //!
 //! Earlier baselines recorded one or two spawns per burst, when every lease
 //! release kicked a transient service worker. Those figures are retained in
@@ -32,7 +38,7 @@
 //! the contended assertion counts the waiting rather than inferring it from the
 //! shape of the burst.
 //!
-//! Both counters come from the pool under measurement rather than from the
+//! Every counter comes from the pool under measurement rather than from the
 //! process: `WireframeClientPool::task_churn_observer` hands back a read-only
 //! handle onto that one pool's counters, so a delta cannot absorb churn from a
 //! pool another test is driving concurrently. An earlier revision kept them in a
@@ -94,6 +100,7 @@ pub use measurement::{
     measure_pool_acquisition,
 };
 pub use workload::{
+    ACQUISITION_STRATEGIES,
     AcquisitionMode,
     CONTENDED_ROUNDS_PER_CONTENDER,
     DEFAULT_ACQUISITIONS,

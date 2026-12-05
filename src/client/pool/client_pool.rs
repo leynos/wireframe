@@ -71,6 +71,11 @@ where
         let core = Arc::new(PoolCore::new(slots.into_boxed_slice()));
         let churn = Arc::new(PoolTaskChurnCounts::default());
         let (scheduler, task) = scheduler::start(&core, fairness_policy, max_waiters, churn);
+        // Test-support builds can pin the whole pool to the actor-only route.
+        // The status is shared by every handle, so selecting it here covers
+        // handles created later without touching the acquire path.
+        #[cfg(any(test, feature = "test-support"))]
+        scheduler.set_acquisition_strategy(pool_config.acquisition_strategy_value());
         Ok(Self {
             core,
             scheduler,
@@ -142,7 +147,7 @@ where
     #[must_use]
     pub fn handle(&self) -> PoolHandle<S, P, C> {
         let handle_id = self.scheduler.allocate_handle_id();
-        PoolHandle::new(self.scheduler.clone(), handle_id)
+        PoolHandle::new(self.scheduler.clone(), Arc::clone(&self.core), handle_id)
     }
 
     /// Acquire one pooled-client lease.
@@ -274,3 +279,7 @@ where
 #[cfg(test)]
 #[path = "client_pool_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "client_pool_fast_path_tests.rs"]
+mod fast_path_tests;

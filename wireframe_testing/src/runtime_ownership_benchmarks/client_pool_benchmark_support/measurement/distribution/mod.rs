@@ -74,6 +74,8 @@ pub struct ContendedLatency {
     failures: Vec<String>,
     /// Scheduler churn the sampled bursts cost, folded across the run.
     churn: PoolTaskChurn,
+    /// Leases granted by the caller-side immediate path across the run.
+    immediate_grants: u64,
 }
 
 impl ContendedLatency {
@@ -99,6 +101,11 @@ impl ContendedLatency {
     /// Fold one burst's churn into the run's total.
     pub(super) const fn push_churn(&mut self, churn: PoolTaskChurn) {
         self.churn = self.churn.saturating_add(churn);
+    }
+
+    /// Fold one burst's caller-side immediate grants into the run's total.
+    pub(super) const fn push_immediate_grants(&mut self, grants: u64) {
+        self.immediate_grants = self.immediate_grants.saturating_add(grants);
     }
 
     /// Bursts that produced a lease and contributed a sample.
@@ -168,6 +175,22 @@ impl ContendedLatency {
     /// ```
     #[must_use]
     pub const fn churn(&self) -> PoolTaskChurn { self.churn }
+
+    /// Leases granted by the caller-side immediate path across the run.
+    ///
+    /// The actor-only arm reports zero; a caller-fast-path run reports the
+    /// grants that never became mailbox traffic, including the scaffolding
+    /// leases a burst takes to exhaust the pool.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe_testing::runtime_ownership_benchmarks::ContendedLatency;
+    ///
+    /// assert_eq!(ContendedLatency::default().immediate_grants(), 0);
+    /// ```
+    #[must_use]
+    pub const fn immediate_grants(&self) -> u64 { self.immediate_grants }
 
     /// The fastest successful burst, or `None` if none succeeded.
     #[must_use]

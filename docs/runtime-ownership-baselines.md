@@ -1503,6 +1503,171 @@ lease, so a later operation on that lease self-waits. It is independent of the
 socket-safety invariant in #548 and is filed as
 [#943](https://github.com/leynos/wireframe/issues/943).
 
+## Caller fast-path capture (2026-12-04)
+
+This capture closes the evidence obligation of
+[#945](https://github.com/leynos/wireframe/issues/945) and records the tree
+after the caller-side immediate grant restored by that change. It is a
+*same-binary* comparison: both acquisition routes are compiled into one
+benchmark binary and run back to back on one runtime and host, so the toolchain
+and load differences that confounded the earlier cross-revision pair are held
+fixed.
+
+The before arm is `PoolAcquisitionStrategy::ActorOnly`, which reproduces the
+pre-#945 route: every acquisition is a mailbox command. The after arm is
+`PoolAcquisitionStrategy::CallerFastPath`, which probes the rotated slot
+permits from the calling task and re-checks the pending gate, lifecycle, and
+shutdown flag before granting. The selector is `test-support`-only and appears
+in every workload label, so the two arms cannot overwrite each other in
+Criterion. The historical capture this supersedes is
+[Final runtime-ownership capture (2026-11-26)](#final-runtime-ownership-capture-2026-11-26),
+whose cross-toolchain uncontended pair first recorded the regression; the
+actor topology it describes is
+[Issue #647: persistent scheduler actor](#issue-647-persistent-scheduler-actor).
+
+### Capture arms and environment
+
+| Capture | Route            | Covers                                            |
+| ------- | ---------------- | ------------------------------------------------- |
+| Before  | `ActorOnly`      | Mailbox command for every acquisition, as in #647 |
+| After   | `CallerFastPath` | Caller-side probe with the pending-gate re-check  |
+
+Both arms ran in one process from one build of
+`4f09bf93dd54a1e616df324a9f1cfbdbb3f5d3a1`, on the named baseline machine: AMD
+Ryzen 9 3900 (12 cores, 24 hardware threads), 125 GiB, Rocky Linux 10.2, kernel
+`6.12.0-211.62.1.el10_2`. The toolchain was `nightly-2026-12-02`; the host was
+shared with other agents' builds, and its one-minute load average was 23.37 at
+the start and 18.32 at the end of the capture. Both commands ran:
+
+```sh
+make bench-runtime-ownership
+cargo bench --bench runtime_ownership_baselines --features test-support,pool -- pool/acquisition
+```
+
+The first command times the uncontended workloads and records allocation
+counts; the second re-runs only the pool group. Criterion's sample budget is
+the one the binaries pin: 20 samples for timings and 10 for allocations. The
+contended observations sample 20 bursts per workload with a 30-second burst
+timeout. No failed burst is retried into a latency sample.
+
+The isolated re-run reproduced the pair independently: the actor-only arm
+measured 3.3669, 3.3904, and 3.1078 ms against 33.307, 31.896, and 30.914 µs
+for the fast path at one, four, and sixteen slots, or 101×, 106×, and 100×. It
+also completed 20 of 20 contended bursts on both arms with zero scheduler
+spawns, and is the run quoted where the two captures differ in detail.
+
+### Uncontended acquisition
+
+A 256-acquisition burst from one caller. Per-acquisition figures divide the
+estimate by 256.
+
+| Workload                                                                      | Lower     | Estimate  | Upper     | Per acquisition |
+| ----------------------------------------------------------------------------- | --------- | --------- | --------- | --------------- |
+| `uncontended_pool_1_acquisitions_256_contenders_1_strategy_actor_only`        | 2.8958 ms | 3.0046 ms | 3.1084 ms | 11.74 µs        |
+| `uncontended_pool_4_acquisitions_256_contenders_1_strategy_actor_only`        | 2.8104 ms | 2.8755 ms | 2.9592 ms | 11.23 µs        |
+| `uncontended_pool_16_acquisitions_256_contenders_1_strategy_actor_only`       | 3.0598 ms | 3.1053 ms | 3.1712 ms | 12.13 µs        |
+| `uncontended_pool_1_acquisitions_256_contenders_1_strategy_caller_fast_path`  | 31.330 µs | 32.015 µs | 32.593 µs | 0.125 µs        |
+| `uncontended_pool_4_acquisitions_256_contenders_1_strategy_caller_fast_path`  | 32.747 µs | 34.007 µs | 34.859 µs | 0.133 µs        |
+| `uncontended_pool_16_acquisitions_256_contenders_1_strategy_caller_fast_path` | 30.535 µs | 31.314 µs | 32.065 µs | 0.122 µs        |
+
+*Table: Uncontended pool acquisition, same-binary capture. The per-acquisition
+column divides the estimate by 256.*
+
+### Contended acquisition
+
+Every row was sampled as a bounded observation. `Immediate grants` is the
+caller-side counter; the actor-only arm must report zero.
+
+| Workload                                                                        | Attempts | Successes | Failures | Scheduler spawns | Capacity waits | Immediate grants | Min        | Median     | p90         | Max         | Mean        |
+| ------------------------------------------------------------------------------- | -------- | --------- | -------- | ---------------- | -------------- | ---------------- | ---------- | ---------- | ----------- | ----------- | ----------- |
+| `contended_fifo_pool_1_contenders_16_rounds_8_strategy_actor_only`              | 20       | 20        | 0        | 0                | 2841           | 0                | 402.026 µs | 622.19 µs  | 1.563126 ms | 1.686388 ms | 838.162 µs  |
+| `contended_fifo_pool_4_contenders_16_rounds_8_strategy_actor_only`              | 20       | 20        | 0        | 0                | 1498           | 0                | 288.625 µs | 416.077 µs | 2.858996 ms | 4.144607 ms | 1.239489 ms |
+| `contended_fifo_pool_16_contenders_17_rounds_8_strategy_actor_only`             | 20       | 20        | 0        | 0                | 359            | 0                | 528.838 µs | 557.569 µs | 1.559515 ms | 3.049859 ms | 891.121 µs  |
+| `contended_fifo_pool_1_contenders_16_rounds_8_strategy_caller_fast_path`        | 20       | 20        | 0        | 0                | 1709           | 1178             | 138.513 µs | 483.638 µs | 649.98 µs   | 826.594 µs  | 454.27 µs   |
+| `contended_fifo_pool_4_contenders_16_rounds_8_strategy_caller_fast_path`        | 20       | 20        | 0        | 0                | 320            | 2640             | 117.572 µs | 149.182 µs | 586.489 µs  | 1.384793 ms | 272.002 µs  |
+| `contended_fifo_pool_16_contenders_17_rounds_8_strategy_caller_fast_path`       | 20       | 20        | 0        | 0                | 340            | 3040             | 97.321 µs  | 125.612 µs | 355.326 µs  | 653.84 µs   | 182.015 µs  |
+| `contended_round_robin_pool_4_contenders_16_rounds_8_strategy_actor_only`       | 20       | 20        | 0        | 0                | 2660           | 0                | 304.955 µs | 329.355 µs | 340.426 µs  | 460.898 µs  | 334.696 µs  |
+| `contended_round_robin_pool_4_contenders_16_rounds_8_strategy_caller_fast_path` | 20       | 20        | 0        | 0                | 320            | 2640             | 85.732 µs  | 96.711 µs  | 111.192 µs  | 2.167775 ms | 201.743 µs  |
+
+*Table: Contended pool acquisition, same-binary capture. No burst failed, so no
+failure message is carried. `Scheduler spawns` is the pool's per-run churn
+counter, which reads zero because the single construction spawn is outside the
+observed window.*
+
+### Fast-path allocation counts
+
+Process-global allocation deltas over four iterations per window, with pool
+construction outside the window. Compare only across rows of this binary and
+this capture; the counter includes runtime and harness work.
+
+| Workload                                                                      | Allocations |
+| ----------------------------------------------------------------------------- | ----------- |
+| `uncontended_pool_1_acquisitions_256_contenders_1_strategy_actor_only`        | 2053        |
+| `uncontended_pool_4_acquisitions_256_contenders_1_strategy_actor_only`        | 2053        |
+| `uncontended_pool_16_acquisitions_256_contenders_1_strategy_actor_only`       | 2053        |
+| `uncontended_pool_1_acquisitions_256_contenders_1_strategy_caller_fast_path`  | 1024        |
+| `uncontended_pool_4_acquisitions_256_contenders_1_strategy_caller_fast_path`  | 1024        |
+| `uncontended_pool_16_acquisitions_256_contenders_1_strategy_caller_fast_path` | 1024        |
+| `contended_fifo_pool_1_contenders_16_rounds_8_strategy_actor_only`            | 5875        |
+| `contended_fifo_pool_4_contenders_16_rounds_8_strategy_actor_only`            | 3265        |
+| `contended_fifo_pool_16_contenders_17_rounds_8_strategy_actor_only`           | 2310        |
+| `contended_fifo_pool_1_contenders_16_rounds_8_strategy_caller_fast_path`      | 2043        |
+| `contended_fifo_pool_4_contenders_16_rounds_8_strategy_caller_fast_path`      | 1075        |
+| `contended_fifo_pool_16_contenders_17_rounds_8_strategy_caller_fast_path`     | 1181        |
+
+*Table: Pool allocation observations, same-binary capture.*
+
+### Fast-path interpretation
+
+The same-binary pair removes the cross-toolchain and cross-host confound of the
+2026-11-26 capture. At one, four, and sixteen slots the actor-only arm
+estimates 3.0046, 2.8755, and 3.1053 ms for the 256-acquisition burst (11.74,
+11.23, and 12.13 µs per acquisition), reproducing the microsecond-class cost
+recorded historically. The fast-path arm estimates 32.015, 34.007, and 31.314
+µs (0.125, 0.133, and 0.122 µs per acquisition), reductions of 93.9×, 84.6×,
+and 99.2× at one, four, and sixteen slots. The uncontended regression is
+therefore attributable to the acquisition route rather than to the earlier
+toolchain or host load.
+
+Contention is unchanged in reliability and still served by the one scheduler
+task: both arms completed 20 of 20 bursts at every contended workload, with
+zero scheduler spawns during the acquisition window. The actor-only arm
+reported zero immediate grants; the fast-path arm reported 1178, 2640, and 3040
+at the FIFO sizes and 2640 under round-robin. Capacity waits remain the
+contention witness and are recorded in every contended row. The fast-path arm
+also recorded lower contended medians at every workload in this capture, but
+that is an observation from a shared host rather than a claim that the route
+was designed to make contention cheaper.
+
+The allocation rows show 2053 allocations for the actor-only uncontended window
+against 1024 for the fast path, and 5875/3265/2310 against 2043/1075/1181 for
+the contended FIFO windows. The fast path allocates no command or reply
+channel, which is the intended difference; the remaining count is runtime,
+metrics, and harness work. The counter is process-global and includes that
+work, so the figures are compared only within this capture.
+
+Limitations:
+
+- This capture was taken while the generators registered both routes as
+  contiguous blocks, actor-only first, so a host-load trend between them could
+  bias the comparison. The measured load average is stated above. The
+  generators now interleave the routes within each pool size (actor-only then
+  fast path), and the observation events are emitted in that registration
+  order, so a future capture distributes any such drift across both arms.
+- `PoolHarness::measure` includes `settled_alive_tasks` (four consecutive
+  settled yields) inside the timed bracket, equally for both arms. That cost is
+  harness overhead, not acquisition work, and the isolated re-run repeats it.
+- Criterion estimates are wall-clock samples with confidence bounds, not
+  thresholds. No continuous-integration job gates on them.
+- Allocation counts are process-global deltas that include runtime and harness
+  work. Compare rows of this binary and this capture only; the counting
+  allocator differs from the allocator used in the historical captures.
+- Contended timings are bounded observations rather than Criterion samples, and
+  failed bursts are counted instead of retried into the samples.
+- The fast-path arm's immediate-grant count includes the scaffolding leases
+  taken to exhaust the pool, so it witnesses the route rather than counting
+  only the measured churn rounds.
+
 ## Instrumentation sensitivity
 
 A baseline is worthless if the counter behind it cannot move. Three controls

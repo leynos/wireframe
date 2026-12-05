@@ -1374,15 +1374,51 @@ Pool admission uses `ClientPoolConfig::max_waiters` to bound queued
 acquisitions. It prunes cancelled requests before counting them and rejects
 excess requests with `ClientError::PoolSaturated` without recycling a socket.
 Each pool owns exactly one scheduler task, defined in
-`client::pool::scheduler`; acquisition is a mailbox command to that task, and
-the task holds at most one outstanding slot-permit race on the pool's behalf. A
-closed pool resolves queued and later acquisitions with
+`client::pool::scheduler`. An uncontended acquisition grants immediately from
+the calling task; when the pending gate is not clear it takes the mailbox
+command path, and the task holds at most one outstanding slot-permit race on
+the pool's behalf. A closed pool resolves queued and later acquisitions with
 `ClientError::PoolClosed`, and an abnormally terminated task reports
 `ClientError::SchedulerFailed`. See the
 [client-pool design](wireframe-client-design.md#bounded-waiter-admission) for
 the full contract. Acquire deadlines and waiter/rejection telemetry remain
 deferred under
 [ADR 013](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md).
+
+Since [#945](https://github.com/leynos/wireframe/issues/945), an uncontended
+`PoolHandle::acquire` is a caller-side immediate grant. The handle keeps an
+`Arc<PoolCore>` beside its scheduler handle, so it can probe the rotated slot
+permits without a mailbox round trip; the core reference creates no ownership
+cycle because `PoolCore` owns no handle, sender, or queue. Before probing, and
+again after a permit is taken, the caller reads
+`SchedulerStatus::pending_acquisitions` with sequentially consistent ordering.
+Every actor-routed acquisition increments that counter before its lifecycle
+check and send, and decrements it when its reply arrives, its send fails, or
+its future is dropped. The second read is the fast path's linearization point:
+if the lifecycle is no longer running, shutdown has been published, or any
+acquisition is pending, the permit is dropped and the caller uses the unchanged
+actor path. A concurrent pending increment therefore takes priority over the
+probe, so a queued waiter is never overtaken.
+
+`PoolCore::try_acquire_permit` is recorded as `mode="immediate"` whether the
+caller or the actor's sweep performed it. A probe that holds a permit while
+another caller enqueues can make that caller record a `capacity_waits`
+increment and can park the actor's permit race; dropping the rejected permit
+wakes the race, so the work is delayed rather than lost. Fast grants never
+register the handle or enter a fairness queue. `PoolHandle::drop` sends
+`DeregisterHandle` only when the handle has sent at least one `Acquire`, so an
+idle `pool.acquire()` performs no actor-side registration or deregistration.
+
+The deterministic seam `PoolCore::fast_path_after_probe` (test builds only)
+pauses a probe between the permit and the re-check.
+`client_pool_fast_path_tests` uses barriers through it for pending-increment,
+close, and scheduler-failure interleavings, and
+`core_tests/fast_path_sequences` generates the same protocol over the real
+core. Under `test-support`, `ClientPoolConfig::acquisition_strategy` selects
+`PoolAcquisitionStrategy::ActorOnly` to reproduce the pre-#945 route in the
+same benchmark binary; production builds compile the fast path unconditionally
+with no runtime branch. The benchmark workload label records the selected
+route, so an actor-only row and a fast-path row can never collide in Criterion.
 
 Slot selection rotates over indices rather than owning `Arc<PoolSlot>` values.
 `PoolCore::ordered_slot_indices` reads `next_slot` exactly once per non-empty
@@ -3170,6 +3206,22 @@ itself and reports a latency distribution with the failures counted beside it,
 rather than letting one failure abort the run; the recorded numbers, the
 environment they were taken in, and the regression policy are in
 [runtime-ownership baselines](runtime-ownership-baselines.md).
+
+Every pool workload carries a `PoolAcquisitionStrategy`, and its label records
+the selected route. `ActorOnly` reproduces the pre-#945 mailbox path;
+`CallerFastPath` is production behaviour. The selector is `test-support` only,
+so a production build compiles the fast path unconditionally. Both routes are
+registered serially in one binary, which holds the toolchain, runtime and host
+fixed, and the measurement reports `immediate_grants` beside scheduler spawns
+and capacity waits. The pool size is the outer loop, so the two routes
+alternate within each size rather than running as contiguous blocks; the
+observation events are emitted in that registration order, which is the
+executed order. An actor-only row must report zero immediate grants; an
+uncontended fast-path row must report one per acquisition. The contended
+contender tasks are owned by a guard that aborts and awaits them on a witness
+timeout or a join error, and aborts them when the outer burst timeout drops the
+burst future, so a failed burst cannot leave a contender competing in the next
+one.
 
 Fragment transport integration tests import
 `tests/common/fragment_helpers/mod.rs` as a facade. Keep the public re-export

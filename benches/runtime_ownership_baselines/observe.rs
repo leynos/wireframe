@@ -13,10 +13,16 @@ use wireframe_testing::runtime_ownership_benchmarks::{
     CONTENDED_LATENCY_SAMPLES,
     ContendedLatency,
     measure_contended_latency,
+    measure_pool_acquisition,
     measure_push,
 };
 
-use crate::scenarios::{contended_pool_workloads, expect_bench, push_workloads};
+use crate::scenarios::{
+    contended_pool_workloads,
+    expect_bench,
+    push_workloads,
+    uncontended_pool_workloads,
+};
 
 /// Emit each push workload's awaited-wait counters as an observation.
 ///
@@ -40,6 +46,33 @@ pub(crate) fn observe_push_waits(runtime: &Runtime) {
             awaited_capacity_waits = measurement.awaited_capacity_waits,
             capacity_probes = measurement.capacity_probes,
             "push awaited-wait observation"
+        );
+    }
+}
+
+/// Emit each uncontended pool workload's route and counters.
+///
+/// The Criterion group times both acquisition routes but cannot report their
+/// counters inside the benchmark id. One extra one-iteration measurement per
+/// workload publishes the evidence the label alone cannot: an actor-only row
+/// reports zero immediate grants, and a fast-path row reports one per
+/// acquisition, with the spawn and wait counters still discriminating in both
+/// directions. The workloads are visited in the same order the Criterion group
+/// registered them, so the event sequence records the executed order beside the
+/// raw timings.
+pub(crate) fn observe_pool_acquisition(runtime: &Runtime) {
+    for workload in uncontended_pool_workloads() {
+        let measurement = expect_bench(
+            runtime.block_on(measure_pool_acquisition(workload, 1)),
+            "uncontended pool observation failed",
+        );
+        tracing::info!(
+            workload = %workload.label(),
+            acquisitions = measurement.acquisitions,
+            immediate_grants = measurement.immediate_grants,
+            scheduler_spawns = measurement.scheduler_spawns,
+            capacity_waits = measurement.capacity_waits,
+            "uncontended pool acquisition observation"
         );
     }
 }
@@ -69,6 +102,7 @@ fn report_contended_success(label: &str, latency: &ContendedLatency) {
         failures = latency.failure_count(),
         scheduler_spawns = churn.scheduler_spawns,
         capacity_waits = churn.capacity_waits,
+        immediate_grants = latency.immediate_grants(),
         min = ?latency.min(),
         median = ?latency.median(),
         p90 = ?latency.p90(),

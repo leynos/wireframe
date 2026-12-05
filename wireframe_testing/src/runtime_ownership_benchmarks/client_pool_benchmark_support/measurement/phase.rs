@@ -44,6 +44,8 @@ pub(super) struct PhaseOutcome {
     pub(super) granted: u64,
     /// Scheduler and capacity-wait churn the phase accumulated.
     pub(super) churn: PoolTaskChurn,
+    /// Leases granted by the caller-side immediate path during the phase.
+    pub(super) immediate_grants: u64,
     /// Live tasks immediately before the phase.
     pub(super) alive_before: usize,
     /// Live tasks once the phase has settled.
@@ -63,6 +65,9 @@ impl PhaseOutcome {
         Self {
             granted: self.granted,
             churn: running.churn.saturating_add(self.churn),
+            immediate_grants: running
+                .immediate_grants
+                .saturating_add(self.immediate_grants),
             alive_before: running.alive_before,
             alive_after: self.alive_after,
         }
@@ -81,6 +86,7 @@ impl PhaseOutcome {
         Self {
             granted,
             churn,
+            immediate_grants: 0,
             alive_before,
             alive_after: alive_before,
         }
@@ -108,6 +114,7 @@ pub(super) async fn acquisition_phase(
     observer: &PoolTaskChurnObserver,
 ) -> Result<PhaseOutcome, String> {
     let churn_before = observer.snapshot();
+    let immediate_before = observer.immediate_grants();
     let alive_before = super::alive_tasks();
 
     let granted = if workload.mode.is_contended() {
@@ -128,6 +135,7 @@ pub(super) async fn acquisition_phase(
     Ok(PhaseOutcome {
         granted,
         churn: observer.snapshot().since(churn_before),
+        immediate_grants: observer.immediate_grants().saturating_sub(immediate_before),
         alive_before,
         alive_after,
     })
@@ -152,6 +160,7 @@ pub(super) const fn finish(
         construction,
         scheduler_spawns: outcome.churn.scheduler_spawns,
         capacity_waits: outcome.churn.capacity_waits,
+        immediate_grants: outcome.immediate_grants,
         alive_tasks_before: outcome.alive_before,
         alive_tasks_after: outcome.alive_after,
     }
