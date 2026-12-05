@@ -146,6 +146,7 @@ fn build_reserved_actor(
             PushQueues {
                 high_priority_rx,
                 low_priority_rx,
+                seal: crate::push::queues::seal::new_gate(),
             },
             handle,
         ),

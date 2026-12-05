@@ -131,8 +131,11 @@ pub enum CloseOutcome {
     /// Every frame the connection had accepted was handed to the transport
     /// before it closed.
     ///
-    /// This is local transport evidence only. It does not prove the peer read
-    /// the frames.
+    /// The drain and a producer's final enqueue share a gate, so a push that
+    /// races the seal is refused with
+    /// [`PushError::Closed`](crate::push::PushError::Closed) rather than
+    /// accepted into a lane the drain has already left. This is local
+    /// transport evidence only. It does not prove the peer read the frames.
     Flushed,
     /// The connection closed without that evidence.
     ///

@@ -32,6 +32,7 @@ mod lane;
 /// - `limiter` – optional rate-limiter enforcing the queue pair's push budget.
 /// - `dead_letter` – drop destination and diagnostics for discarded frames.
 /// - `waits` – what this handle's awaited pushes had to wait for.
+/// - `seal` – gate making the final enqueue atomic with the drain's seal.
 pub(crate) struct PushHandleInner<F> {
     /// Sender for urgent frames, preserving priority at the actor boundary.
     pub(crate) high_prio_tx: mpsc::Sender<F>,
@@ -47,6 +48,8 @@ pub(crate) struct PushHandleInner<F> {
     pub(crate) frame_limits: FrameLimits<F>,
     /// Close intent shared with the connection task that drains these queues.
     pub(crate) close: Arc<CloseControl>,
+    /// Gate serialising the final enqueue with the drain's seal.
+    pub(crate) seal: Arc<super::seal::SealGate>,
 }
 
 /// Cloneable handle used by producers to push frames to a connection.
@@ -75,10 +78,10 @@ impl<F: FrameLike> PushHandle<F> {
     /// The call awaits if the rate limiter has no available tokens or the
     /// queue is full. It reserves a queue slot first and holds that reservation
     /// while it waits for a permit, so the frame is queued only once both are
-    /// available. If the connection is observed to be closed before the frame
-    /// is sent, the call returns [`PushError::Closed`]; a permit already drawn
-    /// is not refunded. A closure that races the final send can still return
-    /// `Ok(())` without guaranteed delivery.
+    /// available. If the connection closes before the frame is sent, the call
+    /// returns [`PushError::Closed`]; a permit already drawn is not refunded.
+    /// The final check and send are atomic with a close-time drain, so a push
+    /// that returns `Ok(())` is one the drain can still write.
     ///
     /// # Errors
     ///
@@ -116,9 +119,9 @@ impl<F: FrameLike> PushHandle<F> {
     /// Like [`push_high_priority`](Self::push_high_priority), it holds its
     /// reserved slot while it waits for a permit. If the connection is observed
     /// to be closed before the frame is sent, the call returns
-    /// [`PushError::Closed`], and a permit already drawn is not refunded. A
-    /// closure that races the final send can still return `Ok(())` without
-    /// guaranteed delivery.
+    /// [`PushError::Closed`], and a permit already drawn is not refunded. The
+    /// final check and send are atomic with a close-time drain, so a push that
+    /// returns `Ok(())` is one the drain can still write.
     ///
     /// # Errors
     ///
@@ -208,12 +211,13 @@ impl<F: FrameLike> PushHandle<F> {
     /// dead-letter queue. The frame has been consumed, so a retry needs a copy
     /// of it.
     ///
-    /// The lane can close between the closure check and the send. When that
-    /// happens this method may consume a permit, return
-    /// [`PushError::RateLimited`], or return `Ok(())` even though the frame is
-    /// never delivered. `Ok(())` is not a delivery receipt: the connection may
-    /// still be closing, and the frame may be discarded before it reaches the
-    /// wire.
+    /// The lane can close while this call reserves capacity or draws a permit.
+    /// When that happens the frame is refused with [`PushError::Closed`], or
+    /// with [`PushError::RateLimited`] if the limiter refused it first, and it
+    /// is never queued. The final check and send are atomic with a close-time
+    /// drain, so `Ok(())` means the frame entered a lane the drain will still
+    /// write. It is not a peer delivery receipt: the frame may wait, and a
+    /// write may still be abandoned.
     ///
     /// # Errors
     ///
@@ -299,6 +303,12 @@ impl<F: FrameLike> PushHandle<F> {
                     // queue exactly as it was.
                     drop(permit);
                     return Err(PushError::RateLimited);
+                }
+                // The final check and send are atomic with the drain's seal, so
+                // a frame this call accepts is one the drain can still write.
+                let _seal = super::seal::enter(&self.0.seal);
+                if tx.is_closed() {
+                    return Err(PushError::Closed);
                 }
                 permit.send(frame);
                 Ok(())
