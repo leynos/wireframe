@@ -3054,10 +3054,44 @@ TCP server examples that share the standard
 tracing and the current-thread Tokio runtime explicitly, then use
 `WireframeServer::from_app` for server preparation, listener binding,
 connection spawning, and shutdown-aware accept loops. Keep example-specific
-address parsing, app construction, handlers, and middleware in the example file.
+address parsing in the example file. When an example needs its own tests, its
+app construction, handlers, and middleware may move into a sibling `#[path]`
+module so the test target exercises the same builder the server runs;
+`examples/packet_enum.rs` uses `examples/packet_enum_impl/` this way.
 `tracing-subscriber` and the Prometheus exporter are development dependencies
 for examples, tests, and doctests; applications supply their own tracing
 subscriber and exporter.
+
+### Nested-payload validation in `packet_enum`
+
+`examples/packet_enum_impl/preflight.rs` validates the encoded inner `Frame`
+before bincode decodes it. The walker must mirror bincode's prefix reads for the
+`Frame` field and variant order: a varint header count, two strings per
+header, a `u32` variant, and then the variant payload. It rejects a header
+count above `MAX_HEADERS` (256) or above `remaining / 2`, every string length
+above the remaining bytes, a `Stats` count whose vector claim would take the
+decoder's claimed-byte total above `MAX_FRAME_LENGTH`, unknown variants, and
+invalid UTF-8. The claimed total mirrors bincode: eight bytes per length
+prefix, four for the variant, the walked string bytes, and the header map's
+outstanding entry claims, released one entry at a time. It never returns
+`DecodeError::LimitExceeded`, so the framework's parse fallback still applies,
+and it accepts trailing bytes because bincode decodes a prefix. Keep the walker
+in step with the packet types; the hand-picked cases and the properties in
+`tests/preflight.rs` and `tests/properties.rs` compare it with the raw decoder.
+
+The example's `serializer.rs` implements `Serializer` directly rather than
+`MessageCompatibilitySerializer`, because the blanket adapters would overlap
+the concrete `Envelope` adapters. `FrameMetadata::parse` and `DecodeWith`
+decode the outer envelope, then run the allocation-free preflight for route 1.
+Validation therefore runs once per codec frame and assumes the example has no
+fragmentation or message assembly; a protocol that splits one message across
+frames must validate the reassembled payload instead. A rejection is an
+envelope decode failure, so it counts towards the connection's ten-failure
+malformed-input limit. `DecodeMiddleware` performs the single full decode
+needed for logging and fails closed without forwarding an undecodable payload.
+
+This subsection records the boundary decision for the example; a separate ADR
+is not warranted for example-only code.
 
 Clippy rejects `std::env::var`, `var_os`, `vars`, `vars_os`, `set_var`,
 `remove_var`, and `set_current_dir` through the disallowed-methods list in

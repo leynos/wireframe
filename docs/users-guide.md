@@ -606,6 +606,17 @@ are a decoding error. The limit relies on bincode's accounting, and is not a
 general allocator quota, so protocols with further resource needs should
 validate peer input themselves.
 
+The fixed budget is also not relative to the size of the input. A small frame
+can declare a container length just below 16 MiB and make the decoder reserve
+and initialize that capacity before it discovers the entry bytes are missing.
+Protocols that nest a second encoded payload inside an envelope should validate
+the peer-declared counts and string lengths against the bytes that remain
+before decoding. The `packet_enum` example does this in its serializer: it
+walks the inner frame without allocating, rejects header counts above its
+policy cap or above the remaining bytes, and turns the rejection into a
+connection-level decode failure so the per-connection malformed-input limit
+applies.
+
 ## Custom frame codecs
 
 The default codec is a 4-byte big-endian length prefix, with a 1024-byte
