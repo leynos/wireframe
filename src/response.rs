@@ -171,7 +171,7 @@ impl<F, E> Response<F, E> {
     /// handler applied last, so it wins. This is the non-consuming twin of
     /// [`Self::split_close`].
     #[must_use]
-    pub(crate) fn close_mode(&self) -> Option<CloseMode> {
+    pub(crate) const fn close_mode(&self) -> Option<CloseMode> {
         match self {
             Self::CloseAfter { mode, .. } => Some(*mode),
             _ => None,
