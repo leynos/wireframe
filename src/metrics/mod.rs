@@ -75,6 +75,7 @@ pub use pool_scheduler::POOL_SCHEDULER_FAILURES;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use pool_scheduler::inc_pool_scheduler_failure;
 pub use preamble_rejections::PREAMBLE_REJECTIONS;
+#[cfg(not(loom))]
 pub(crate) use preamble_rejections::{PreambleRejectionReason, inc_preamble_rejection};
 pub use push_writes::{PUSH_DROPS, PUSH_RATE_LIMITED, PUSH_WRITES_ABANDONED};
 pub(crate) use push_writes::{PushDropOutcome, PushWriteAbandonReason, inc_push_rate_limited};

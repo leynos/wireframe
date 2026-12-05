@@ -23,6 +23,10 @@ use std::io;
 use bytes::{Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder};
 
+// The combined adapter serves the client runtime and a test-only application
+// driver; both are compiled out under `cfg(loom)`, so the module would be dead
+// code there.
+#[cfg(not(loom))]
 pub(crate) mod combined;
 pub mod error;
 mod length_delimited;
