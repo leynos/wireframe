@@ -60,27 +60,33 @@ pub(crate) async fn send_data_frames<T>(
     }
 }
 
-/// Send `count` data frames followed by a terminator.
-pub(crate) async fn send_data_and_terminator<T>(
+/// Send one terminator frame.
+async fn send_terminator<T>(
     framed: &mut Framed<T, LengthDelimitedCodec>,
-    cid: CorrelationId,
-    count: usize,
+    terminator: &StreamTestEnvelope,
 ) where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    send_data_frames(framed, cid, count).await;
-    let term = StreamTestEnvelope::terminator(cid);
-    if let Ok(encoded) = term.serialize_to_bytes() {
+    if let Ok(encoded) = terminator.serialize_to_bytes() {
         drop(framed.send(encoded).await);
     }
 }
 
+/// Send `count` data frames followed by `terminator`.
+pub(crate) async fn send_data_and_terminator<T>(
+    framed: &mut Framed<T, LengthDelimitedCodec>,
+    cid: CorrelationId,
+    count: usize,
+    terminator: &StreamTestEnvelope,
+) where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    send_data_frames(framed, cid, count).await;
+    send_terminator(framed, terminator).await;
+}
+
 fn stream_terminator() -> StreamTestEnvelope {
-    StreamTestEnvelope {
-        id: MessageId::new(0),
-        correlation_id: None,
-        payload: Payload::new(vec![]),
-    }
+    StreamTestEnvelope::terminator_without_correlation()
 }
 
 fn hooks_with_stream_end() -> ProtocolHooks<StreamTestEnvelope, ()> {
