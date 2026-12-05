@@ -74,12 +74,11 @@ impl<S: AsyncRead + Unpin> AsyncRead for RewindStream<S> {
                 )));
             }
             self.pos += to_copy;
-            if self.pos < self.leftover.len() || to_copy > 0 {
-                return Poll::Ready(Ok(()));
-            }
+            return Poll::Ready(Ok(()));
         }
 
-        if self.pos >= self.leftover.len() && !self.leftover.is_empty() {
+        // Reached only with pos == leftover.len(): the replay branch returns or errors.
+        if !self.leftover.is_empty() {
             self.leftover.clear();
             self.pos = 0;
         }
@@ -112,15 +111,9 @@ impl<S: Unpin> Unpin for RewindStream<S> {}
 mod tests {
     //! Coverage for rewind-buffer bounds and poll sequencing.
     //!
-    //! Three `poll_read` mutants are equivalent and deliberately left
-    //! unannotated. Mutating the replay-completion guard's `<` to `<=` cannot
-    //! change behaviour because `pos == len` with `to_copy == 0` is
-    //! unreachable after a successful copy; the second disjunct already
-    //! covers the completing copy. Mutating its `>` to `>=` is equivalent
-    //! because `to_copy` is a `usize`, so `to_copy >= 0` always holds.
-    //! Mutating the cleanup guard's `&&` to `||` only clears an already empty
-    //! vector, because the cleanup guard is reached only with
-    //! `pos == len`.
+    //! `poll_read` returns from the replay branch as soon as a copy succeeds,
+    //! so cleanup is reached only with `pos == leftover.len()`. This structure
+    //! removes the guards that would otherwise yield equivalent mutants.
 
     use std::{
         io,
@@ -232,10 +225,10 @@ mod tests {
         let mut stream = RewindStream::new(b"abcde".to_vec(), CountingReader::new(b"XYZ"));
 
         // Successive small buffers split the leftover into `ab`, `c` and `de`
-        // without reaching the inner stream. Kills `||` -> `&&` on the
-        // replay-completion guard, and `>=` -> `<` and `!` deletion on the
-        // cleanup guard, each of which would either append inner bytes to the
-        // completing read or retain the cleared leftover.
+        // without reaching the inner stream. Kills `!=` -> `==` on the outer
+        // guard and deletion of `!` on the cleanup guard: the first would
+        // clear the replayed prefix instead of delivering it, the second
+        // would retain the exhausted leftover and stale cursor.
         assert_poll(
             &mut stream,
             2,
@@ -298,9 +291,8 @@ mod tests {
         let mut stream = RewindStream::new(b"abc".to_vec(), CountingReader::new(b"XYZ"));
 
         // A buffer larger than the leftover must deliver exactly the leftover.
-        // Kills `>` -> `==` and `||` -> `&&` on the replay-completion guard:
-        // both fall through when the copy exhausts the leftover, clearing it
-        // and polling the inner stream within the same read.
+        // The completing copy returns without clearing the leftover, so the
+        // inner stream is polled only by the following read.
         assert_poll(
             &mut stream,
             8,
@@ -328,9 +320,8 @@ mod tests {
         let mut stream = RewindStream::new(b"abc".to_vec(), CountingReader::new(b"XYZ"));
 
         // A zero-capacity poll cannot copy, so it must report readiness
-        // without touching the inner stream or the cursor. Kills `<` -> `==`
-        // and `<` -> `>` on the replay-completion guard, which would both fall
-        // through to the inner stream.
+        // without touching the inner stream or the cursor. The replay branch
+        // returns after a successful, possibly empty, copy.
         assert_poll(
             &mut stream,
             0,
@@ -370,8 +361,8 @@ mod tests {
 
         // Replay is complete, so the next poll clears it before delegating.
         // With no buffer space the inner read yields nothing, but it must be
-        // reached exactly once. Kills `>=` -> `<` and `!` deletion on the
-        // cleanup guard, which would retain the leftover and cursor.
+        // reached exactly once. Deleting `!` on the cleanup guard would retain
+        // the leftover and cursor.
         assert_poll(
             &mut stream,
             0,
