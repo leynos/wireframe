@@ -12,7 +12,6 @@
 //! the snapshot and is written, or the producer observes the closed lane and
 //! reports [`PushError::Closed`](crate::push::PushError::Closed).
 
-#[cfg(not(loom))]
 use std::sync::PoisonError;
 
 use super::sync::{Arc, Mutex};
@@ -21,7 +20,8 @@ use super::sync::{Arc, Mutex};
 ///
 /// Loom resolves the mutex to its own when the crate is built with
 /// `--cfg loom`, so a model of this race explores the interleavings rather
-/// than treating the gate as opaque.
+/// than treating the gate as opaque. Loom's mutex mirrors the standard
+/// library's `LockResult`, so one implementation serves both builds.
 pub(crate) type SealGate = Mutex<()>;
 
 /// Build a gate no producer or drain holds yet.
@@ -31,11 +31,6 @@ pub(crate) fn new_gate() -> Arc<SealGate> { Arc::new(Mutex::new(())) }
 ///
 /// The critical sections on both sides are non-blocking, so the guard is
 /// never held across an await.
-#[cfg(not(loom))]
 pub(crate) fn enter(gate: &SealGate) -> impl Drop + '_ {
     gate.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// Hold the gate for the caller's scope.
-#[cfg(loom)]
-pub(crate) fn enter(gate: &SealGate) -> impl Drop + '_ { gate.lock() }
