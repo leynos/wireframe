@@ -7,7 +7,6 @@
 
 use std::{
     io,
-    net::SocketAddr,
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -17,31 +16,28 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     sync::watch,
-    time::{Duration, timeout},
+    time::timeout,
 };
 use wireframe::{
     app::{Envelope, WireframeApp},
     hooks::{ConnectionContext, WireframeProtocol},
     push::PushHandle,
-    serializer::{BincodeSerializer, Serializer},
     server::WireframeServer,
     session::ConnectionId,
 };
-use wireframe_testing::{TestResult, decode_frames, encode_frame};
+use wireframe_testing::{TestResult, decode_frames};
 
 use crate::support::{
     HotlinePreamble,
     OtherPreamble,
+    ROUTE,
     SetupCounter,
+    WAIT_LIMIT,
+    connect_announcing,
+    request_frame,
     wait_for_setups,
     with_running_server,
 };
-
-/// Route every test request is sent to.
-const ROUTE: u32 = 1;
-
-/// Upper bound on any single client step, so a regression fails, not hangs.
-const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// First client version that speaks the modern dialect in these tests.
 const MODERN_SINCE: u16 = 2;
@@ -155,41 +151,12 @@ fn dialect() -> wireframe::app::Result<DialectFixture> {
     })
 }
 
-/// Encode a preamble announcing `client_version`, as the server decodes it.
-fn preamble_bytes(client_version: u16) -> TestResult<Vec<u8>> {
-    let config = bincode::config::standard()
-        .with_big_endian()
-        .with_fixed_int_encoding();
-    let preamble = HotlinePreamble {
-        magic: HotlinePreamble::MAGIC,
-        min_version: 1,
-        client_version,
-    };
-    Ok(bincode::encode_to_vec(preamble, config)?)
-}
-
-/// Encode one request frame for [`ROUTE`].
-fn request_frame() -> TestResult<Vec<u8>> {
-    let envelope = Envelope::new(ROUTE, Some(7), vec![b'X']);
-    let encoded = BincodeSerializer.serialize(&envelope)?;
-    let mut codec = WireframeApp::<BincodeSerializer, (), Envelope>::default().length_codec();
-    Ok(encode_frame(&mut codec, encoded)?)
-}
-
-/// Connect and complete the handshake, leaving the connection open.
-async fn connect_announcing(addr: SocketAddr, client_version: u16) -> TestResult<TcpStream> {
-    let mut stream = timeout(STEP_TIMEOUT, TcpStream::connect(addr)).await??;
-    stream.write_all(&preamble_bytes(client_version)?).await?;
-    stream.flush().await?;
-    Ok(stream)
-}
-
 /// Send one request and return the dialect its reply was stamped with.
 async fn request_dialect(mut stream: TcpStream) -> TestResult<Dialect> {
     stream.write_all(&request_frame()?).await?;
     stream.shutdown().await?;
     let mut response = Vec::new();
-    timeout(STEP_TIMEOUT, stream.read_to_end(&mut response)).await??;
+    timeout(WAIT_LIMIT, stream.read_to_end(&mut response)).await??;
     let frames = decode_frames(&response)?;
     let [frame] = frames.as_slice() else {
         return Err(format!("expected one reply frame, got {}", frames.len()).into());
@@ -302,7 +269,7 @@ async fn default_preamble_reports_no_application_value(
     let server = WireframeServer::from_app(app).workers(1);
 
     with_running_server(server, |addr| async move {
-        let stream = timeout(STEP_TIMEOUT, TcpStream::connect(addr)).await??;
+        let stream = timeout(WAIT_LIMIT, TcpStream::connect(addr)).await??;
         check_dialect(request_dialect(stream).await?, Dialect::Unknown, "plain")
     })
     .await

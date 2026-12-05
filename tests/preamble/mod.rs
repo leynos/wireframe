@@ -8,6 +8,8 @@ mod basic;
 mod callbacks;
 #[path = "carried.rs"]
 mod carried;
+#[path = "isolation.rs"]
+mod isolation;
 #[path = "responses.rs"]
 mod responses;
 #[path = "retention.rs"]
