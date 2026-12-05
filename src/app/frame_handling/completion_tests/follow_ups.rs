@@ -11,12 +11,23 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     task::{Context, Poll},
+    time::Duration,
 };
 
 use bytes::Bytes;
 use futures::{Sink, StreamExt};
+use tokio_util::sync::CancellationToken;
 
-use super::{Dispatch, EventLog, build_actor, events, forward, run_forward};
+use super::{
+    Dispatch,
+    EventLog,
+    StalledSink,
+    build_actor,
+    build_actor_with,
+    events,
+    forward,
+    run_forward,
+};
 use crate::{
     app::Envelope,
     connection::ConnectionActor,
@@ -290,5 +301,83 @@ async fn a_cancelled_reply_skips_its_follow_ups() {
     assert!(
         events(&log).is_empty(),
         "a cancelled reply writes no terminator, no follow-up, and no hook"
+    );
+}
+
+/// A follow-up the peer never accepts is abandoned at shutdown, and the
+/// completion hook is suppressed.
+#[tokio::test]
+async fn shutdown_abandons_a_follow_up_the_peer_never_accepts() {
+    let log = EventLog::default();
+    let shutdown = CancellationToken::new();
+    let (mut actor, _handle) = build_actor_with(shutdown.clone()).expect("the actor should build");
+    let mut sink = StalledSink {
+        log: Arc::clone(&log),
+    };
+
+    // An empty reply writes no terminator, so a pending drive proves the
+    // follow-up write itself is what stalled.
+    let response = Response::Empty.with_follow_ups([Envelope::new(2, Some(99), vec![1])]);
+    let outcome = {
+        let mut driving = std::pin::pin!(run_forward(&mut sink, &mut actor, response, &log));
+        assert!(
+            futures::poll!(driving.as_mut()).is_pending(),
+            "the follow-up write must stall before shutdown is requested"
+        );
+
+        shutdown.cancel();
+        driving
+            .await
+            .expect("an abandoned follow-up is not a transport error")
+    };
+
+    assert_eq!(
+        outcome,
+        Dispatch::Stop,
+        "a cancelled follow-up must stop the loop before it serves another frame"
+    );
+    let observed = events(&log);
+    assert!(
+        !observed.contains(&"send"),
+        "the abandoned follow-up must never reach the sink: {observed:?}"
+    );
+    assert!(
+        !observed.contains(&"command_end"),
+        "a cancelled follow-up must not run the completion hook: {observed:?}"
+    );
+}
+
+/// A follow-up write abandoned by the peer's idle grace also suppresses the
+/// completion hook.
+#[tokio::test]
+async fn peer_idle_grace_abandons_a_follow_up_write() {
+    let log = EventLog::default();
+    let (mut actor, _handle) = build_actor().expect("the actor should build");
+    let peer_closed = CancellationToken::new();
+    peer_closed.cancel();
+    actor.set_peer_closed(peer_closed);
+    actor.set_peer_closed_grace(Duration::ZERO);
+    let mut sink = StalledSink {
+        log: Arc::clone(&log),
+    };
+
+    let response = Response::Empty.with_follow_ups([Envelope::new(2, Some(99), vec![1])]);
+    let outcome = run_forward(&mut sink, &mut actor, response, &log)
+        .await
+        .expect("an abandoned follow-up is not a transport error");
+
+    assert_eq!(
+        outcome,
+        Dispatch::Stop,
+        "an expired peer grace must stop the loop before it serves another frame"
+    );
+    let observed = events(&log);
+    assert!(
+        !observed.contains(&"send"),
+        "the abandoned follow-up must never reach the sink: {observed:?}"
+    );
+    assert!(
+        !observed.contains(&"command_end"),
+        "a grace-abandoned follow-up must not run the completion hook: {observed:?}"
     );
 }

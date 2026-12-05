@@ -1,10 +1,11 @@
 //! End-to-end coverage for `Response::with_follow_ups`.
 //!
 //! The wire order of a reply and the frames it causes must not depend on where
-//! a handler's future happens to yield. [`ordering`] drives two handlers with
-//! identical output through a real server connection, one of which suspends
-//! once before returning, and compares every decoded frame; it also covers a
-//! streamed reply, whose terminator must precede the follow-ups.
+//! a handler's future happens to yield. [`ordering`] drives handlers that queue
+//! a push and build identical output through a real server connection; one
+//! suspends once after queuing and one returns at once, and their reply and
+//! follow-up frames must match. It also repeats the comparison with a streamed
+//! reply, whose terminator must precede the follow-ups.
 //! [`gated_transport`] holds the transport after the reply prefix and queues a
 //! push from another task, so a concurrent push can only reach the wire at a
 //! frame boundary.

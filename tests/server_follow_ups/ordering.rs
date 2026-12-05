@@ -1,9 +1,11 @@
 //! Yield-independent ordering of a reply and its follow-ups.
 //!
-//! Two handlers return identical compositions; one suspends once before it
-//! returns. Both are driven through a real server connection and their decoded
-//! frames must match. A second scenario streams its reply and proves the
-//! terminator precedes the follow-ups.
+//! Each handler queues a push and builds its composition, then either returns
+//! at once or suspends once before returning. The push may land on either side
+//! of the reply, because ordinary own-connection push order is unspecified;
+//! the reply and its follow-ups must keep the same order and identifiers in
+//! both cases. A second comparison repeats this with a streamed reply, whose
+//! terminator must precede the follow-ups.
 
 use std::{
     future::Future,
@@ -24,6 +26,7 @@ use wireframe::{
 use wireframe_testing::{TestError, TestResult};
 
 use crate::{
+    CONCURRENT_PUSH,
     FIRST_FOLLOW_UP,
     OTHER_CORRELATION,
     REPLY_PAYLOAD,
@@ -44,17 +47,34 @@ use crate::{
     hook_recorder::HookLog,
 };
 
-/// Handler that returns the composition without suspending.
-fn immediate_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| Box::pin(async { composed_response() }))
+/// Queue one push through the handle connection setup made reachable.
+async fn queue_push(log: &HookLog) {
+    let handle = log
+        .push_handle()
+        .expect("connection setup must capture the push handle");
+    handle
+        .push_high_priority(Bytes::from_static(CONCURRENT_PUSH))
+        .await
+        .expect("the push must be accepted");
 }
 
-/// Handler that suspends once before returning the same composition.
-fn deferred_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
-        Box::pin(async {
-            PendingOnce::default().await;
-            composed_response()
+/// Handler that queues a push and builds `response` before optionally
+/// suspending once.
+fn queued_handler(
+    recorder: &Arc<HookLog>,
+    yields: bool,
+    build: fn() -> Response<Envelope, ()>,
+) -> ResponseHandler<Envelope> {
+    let shared = Arc::clone(recorder);
+    Arc::new(move |_request: &Envelope| {
+        let handler_log = Arc::clone(&shared);
+        Box::pin(async move {
+            let response = build();
+            queue_push(&handler_log).await;
+            if yields {
+                PendingOnce::default().await;
+            }
+            response
         })
     })
 }
@@ -79,29 +99,122 @@ impl Future for PendingOnce {
     }
 }
 
-/// Run `handler` on a real server connection and decode `count` frames.
-async fn collect_envelopes(
+/// Run `handler` on a real server connection and read `count` raw frames.
+///
+/// `log` must be the same recorder the handler captured, because connection
+/// setup stores the push handle there.
+async fn collect_wire(
+    log: &Arc<HookLog>,
     handler: ResponseHandler<Envelope>,
     count: usize,
-) -> TestResult<Vec<Envelope>> {
-    let log = Arc::new(HookLog::default());
+    terminator: Option<Bytes>,
+) -> TestResult<Vec<Bytes>> {
     let (ended_tx, ended_rx) = oneshot::channel();
-    let app = build_app(&log, None, ended_tx, handler)?;
+    let app = build_app(log, terminator, ended_tx, handler)?;
     let server = start_server(app).await?;
     let mut client = TcpStream::connect(server.addr).await?;
     client.write_all(&build_request(ROUTE)?).await?;
     let mut frames = Framed::new(client, client_codec().decoder());
 
-    let mut decoded = Vec::with_capacity(count);
+    let mut wire = Vec::with_capacity(count);
     for _ in 0..count {
-        let frame = next_frame(&mut frames).await?;
-        decoded.push(decode_envelope(&frame)?);
+        wire.push(next_frame(&mut frames).await?);
     }
 
     drop(frames);
     await_connection_end(ended_rx).await?;
     server.stop().await?;
+    Ok(wire)
+}
+
+/// Remove the single push frame from `wire`, failing on any other count.
+///
+/// The push is allowed anywhere because its order relative to the reply is
+/// unspecified; what matters is that it arrives once and never inside a frame.
+fn strip_pushes(wire: &[Bytes]) -> TestResult<Vec<Bytes>> {
+    let mut remaining = Vec::with_capacity(wire.len());
+    let mut pushes = 0;
+    for frame in wire {
+        if marked_body(frame)? == CONCURRENT_PUSH {
+            pushes += 1;
+        } else {
+            remaining.push(frame.clone());
+        }
+    }
+    if pushes != 1 {
+        return Err(TestError::Msg(format!(
+            "expected exactly one push frame, got {pushes}"
+        )));
+    }
+    Ok(remaining)
+}
+
+/// Collect the single-reply wire for a handler that may yield after queuing.
+async fn collect_composed(yields: bool) -> TestResult<Vec<Envelope>> {
+    let log = Arc::new(HookLog::default());
+    let handler = queued_handler(&log, yields, composed_response);
+    let wire = collect_wire(&log, handler, 4, None).await?;
+    let frames = strip_pushes(&wire)?;
+    let decoded = frames
+        .iter()
+        .map(decode_envelope)
+        .collect::<TestResult<Vec<Envelope>>>()?;
+    assert_envelope_order(&decoded)?;
     Ok(decoded)
+}
+
+/// A handler that yields after queuing must produce the same reply and
+/// follow-up order as one that returns at once.
+#[tokio::test]
+async fn yielding_after_queuing_does_not_change_the_reply_order() -> TestResult {
+    let immediate = collect_composed(false).await?;
+    let deferred = collect_composed(true).await?;
+
+    if immediate != deferred {
+        return Err(TestError::Msg(format!(
+            "the yielding handler changed the reply order\nimmediate: {immediate:?}\ndeferred: \
+             {deferred:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Collect the streamed wire for a handler that may yield after queuing.
+async fn collect_streamed(yields: bool) -> TestResult<Vec<Bytes>> {
+    let log = Arc::new(HookLog::default());
+    let handler = queued_handler(&log, yields, streamed_response);
+    let wire = collect_wire(&log, handler, 6, Some(Bytes::from_static(b"END"))).await?;
+    let frames = strip_pushes(&wire)?;
+    assert_streamed_order(&frames)?;
+    Ok(frames)
+}
+
+/// A streamed reply keeps its data, terminator and follow-up order regardless
+/// of where the handler's future yields.
+#[tokio::test]
+async fn yielding_after_queuing_does_not_change_the_streamed_reply_order() -> TestResult {
+    let immediate = collect_streamed(false).await?;
+    let deferred = collect_streamed(true).await?;
+
+    if immediate != deferred {
+        return Err(TestError::Msg(format!(
+            "the yielding handler changed the streamed reply order\nimmediate: \
+             {immediate:?}\ndeferred: {deferred:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Reply that streams two frames and then adds two follow-ups.
+fn streamed_response() -> Response<Envelope, ()> {
+    let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![
+        Ok(Envelope::new(ROUTE, None, vec![1])),
+        Ok(Envelope::new(ROUTE, None, vec![2])),
+    ]));
+    Response::Stream(stream).with_follow_ups([
+        Envelope::new(ROUTE, Some(OTHER_CORRELATION), vec![3]),
+        Envelope::new(ROUTE, None, vec![4]),
+    ])
 }
 
 /// Require the reply and both follow-ups in their declared order.
@@ -141,66 +254,6 @@ fn assert_envelope_order(frames: &[Envelope]) -> TestResult {
         )));
     }
     Ok(())
-}
-
-/// A handler that yields once before returning must produce the same wire
-/// order as one that returns immediately.
-#[tokio::test]
-async fn yielding_after_queuing_does_not_change_the_wire_order() -> TestResult {
-    let immediate = collect_envelopes(immediate_handler(), 3).await?;
-    let deferred = collect_envelopes(deferred_handler(), 3).await?;
-
-    assert_envelope_order(&immediate)?;
-    if immediate != deferred {
-        return Err(TestError::Msg(format!(
-            "the yielding handler changed the wire order\nimmediate: {immediate:?}\ndeferred: \
-             {deferred:?}"
-        )));
-    }
-    Ok(())
-}
-
-/// A streamed reply writes its terminator before its follow-ups.
-#[tokio::test]
-async fn a_streamed_reply_terminates_before_its_follow_ups() -> TestResult {
-    let log = Arc::new(HookLog::default());
-    let (ended_tx, ended_rx) = oneshot::channel();
-    let app = build_app(
-        &log,
-        Some(Bytes::from_static(b"END")),
-        ended_tx,
-        streamed_handler(),
-    )?;
-    let server = start_server(app).await?;
-    let mut client = TcpStream::connect(server.addr).await?;
-    client.write_all(&build_request(ROUTE)?).await?;
-    let mut frames = Framed::new(client, client_codec().decoder());
-
-    let mut wire = Vec::with_capacity(5);
-    for _ in 0..5 {
-        wire.push(next_frame(&mut frames).await?);
-    }
-
-    drop(frames);
-    await_connection_end(ended_rx).await?;
-    server.stop().await?;
-    assert_streamed_order(&wire)
-}
-
-/// Handler that streams two frames and then adds two follow-ups.
-fn streamed_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
-        Box::pin(async {
-            let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![
-                Ok(Envelope::new(ROUTE, None, vec![1])),
-                Ok(Envelope::new(ROUTE, None, vec![2])),
-            ]));
-            Response::Stream(stream).with_follow_ups(vec![
-                Envelope::new(ROUTE, Some(OTHER_CORRELATION), vec![3]),
-                Envelope::new(ROUTE, None, vec![4]),
-            ])
-        })
-    })
 }
 
 /// The five frames of one streamed follow-up exchange, in wire order.

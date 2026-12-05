@@ -152,9 +152,10 @@ impl<F, E> Response<F, E> {
     /// like a reply frame, but they keep the correlation identifier each one
     /// already carries; the request identifier is not stamped onto them.
     ///
-    /// Calling this on a response that already carries follow-ups appends to
-    /// that list rather than nesting a second composition, so repeated calls
-    /// preserve call order.
+    /// Any iterator of frames is accepted, so an array, a `Vec`, or a lazily
+    /// produced sequence all compose the same way. Calling this on a response
+    /// that already carries follow-ups appends to that list rather than nesting
+    /// a second composition, so repeated calls preserve call order.
     ///
     /// # Examples
     ///
@@ -163,18 +164,19 @@ impl<F, E> Response<F, E> {
     ///
     /// # type Frame = u8;
     /// # type Error = ();
-    /// let response: Response<Frame, Error> = Response::Single(1).with_follow_ups(vec![2, 3]);
+    /// let response: Response<Frame, Error> = Response::Single(1).with_follow_ups([2, 3]);
     /// // `2` and `3` are written after the reply `1`.
     /// # let _ = response;
     /// ```
     #[must_use]
-    pub fn with_follow_ups(self, follow_ups: Vec<F>) -> Self {
+    pub fn with_follow_ups(self, follow_ups: impl IntoIterator<Item = F>) -> Self {
+        let frames: Vec<F> = follow_ups.into_iter().collect();
         match self {
             Self::WithFollowUps {
                 reply,
                 follow_ups: mut existing,
             } => {
-                existing.extend(follow_ups);
+                existing.extend(frames);
                 Self::WithFollowUps {
                     reply,
                     follow_ups: existing,
@@ -182,7 +184,7 @@ impl<F, E> Response<F, E> {
             }
             reply => Self::WithFollowUps {
                 reply: Box::new(reply),
-                follow_ups,
+                follow_ups: frames,
             },
         }
     }
@@ -259,6 +261,17 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
     ///
     /// `Response::Vec` with no frames and `Response::Empty` produce an empty
     /// stream.
+    ///
+    /// # Flattening a composition loses its correlation distinction
+    ///
+    /// A [`Response::WithFollowUps`] yields its reply frames followed by its
+    /// follow-ups, all as plain frames. The stream carries no record of which
+    /// item was a reply and which was a follow-up, so installing the flattened
+    /// stream as [`Response::Stream`] erases the distinction: the request's
+    /// correlation identifier is stamped onto every item, including the former
+    /// follow-ups, and the stream terminator follows them instead of
+    /// separating them from the reply. Use the composition itself, rather than
+    /// `into_stream`, when the follow-ups must keep their own identifiers.
     ///
     /// # Examples
     ///

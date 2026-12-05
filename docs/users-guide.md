@@ -3038,12 +3038,16 @@ discards any other deferred body. Pushes from other tasks may interleave with
 the reply and its follow-ups, but only at frame boundaries; a push is never
 spliced into the middle of a frame.
 
-Wireframe client calls read the next frame, so `call_correlated` reports a
-mismatch when a follow-up arrives instead of the reply. An application that
-expects follow-ups must demultiplex them with knowledge of its protocol. A
-handler cannot otherwise obtain its own connection's `PushHandle`; the handle
-reaches application code through `on_connection_setup` or the session registry
-(see [#1014](https://github.com/leynos/wireframe/issues/1014)).
+Wireframe client calls read exactly one frame and compare its correlation
+identifier with the request's. A follow-up is not demultiplexed for you: one
+that carries a different identifier makes `call_correlated` return
+`ClientError::CorrelationMismatch`, while one that carries the request's
+identifier is returned as the reply. A decoding failure is reported before the
+correlation check. An application that expects follow-ups must therefore
+demultiplex them with knowledge of its protocol. A handler cannot otherwise
+obtain its own connection's `PushHandle`; the handle reaches application code
+through `on_connection_setup` or the session registry (see
+[#1014](https://github.com/leynos/wireframe/issues/1014)).
 
 #### Pushes, closing, and shutdown
 
