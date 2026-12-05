@@ -66,7 +66,8 @@
 //! # Termination
 //!
 //! The driver settles every retained waiter with
-//! [`ClientError::SessionClosed`] when it ends, whether that is a clean end of
+//! [`ClientError::SessionClosed`](crate::client::ClientError::SessionClosed)
+//! when it ends, whether that is a clean end of
 //! file, an explicit [`MultiplexHandle::close`], the loss of every handle, a
 //! decode or write failure, or the host dropping the driver future.
 
@@ -96,7 +97,7 @@ use crate::codec::FrameCodec;
 /// Returns a cloneable handle and the driver future that owns the stream. The
 /// host must run the driver, normally by spawning it, for requests to make
 /// progress; dropping the future settles every waiter with
-/// [`ClientError::SessionClosed`].
+/// [`ClientError::SessionClosed`](crate::client::ClientError::SessionClosed).
 ///
 /// The stream must already have completed any preamble or handshake: the
 /// session frames immediately and runs none of
@@ -107,8 +108,8 @@ use crate::codec::FrameCodec;
 ///
 /// # Examples
 ///
-/// See the [module documentation](self) for a complete session over a
-/// connected stream.
+/// The module documentation carries a complete session over a connected
+/// stream.
 pub fn multiplex<T, C, A>(
     stream: T,
     codec: C,
