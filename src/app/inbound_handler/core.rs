@@ -12,7 +12,8 @@
 //!
 //! Push queues and the stop token arrive through [`StreamProcessingContext`]:
 //! the queue template, the connection's child shutdown token, the
-//! [`SessionRegistry`](crate::session::SessionRegistry), and the peer address.
+//! [`SessionRegistry`](crate::session::SessionRegistry), and the
+//! [`ConnectionOrigin`] the accept side resolved.
 
 use std::{collections::HashMap, num::NonZeroUsize, sync::Arc, time::Duration};
 

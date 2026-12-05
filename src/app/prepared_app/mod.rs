@@ -319,7 +319,7 @@ where
     /// peer the preamble hooks were given and protocol hooks can read the
     /// accepted preamble. Callers outside the server keep using
     /// [`Self::handle_connection_result`], whose token is never cancelled and
-    /// which has neither to report.
+    /// which has no accept side to report.
     pub(crate) async fn handle_connection_with_shutdown<W>(
         &self,
         stream: W,
