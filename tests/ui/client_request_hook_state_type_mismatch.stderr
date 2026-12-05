@@ -17,15 +17,15 @@ help: the trait `for<'ctx, 'payload> Fn(&'ctx mut OutboundFrameContext<'payload,
    |                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: expected type with signature `for<'ctx, 'payload> fn(&'ctx mut OutboundFrameContext<'payload, String>)`
            found closure with signature `fn(&mut OutboundFrameContext<'_, u32>)`
-note: required by a bound in `client::builder::request_hooks::<impl WireframeClientBuilder<S, P, C>>::try_before_send`
+note: required by a bound in `client::builder::request_hooks::<impl WireframeClientBuilder<S, P, C, F>>::try_before_send`
   --> src/client/builder/request_hooks.rs
    |
-   |   impl<S, P, C> WireframeClientBuilder<S, P, C>
+   |   impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 ...
-   |       pub fn try_before_send<F>(mut self, f: F) -> Self
+   |       pub fn try_before_send<H>(mut self, f: H) -> Self
    |       where
-   |           F: for<'ctx, 'payload> Fn(
+   |           H: for<'ctx, 'payload> Fn(
    |  ____________^
    | |                 &'ctx mut OutboundFrameContext<'payload, C>,
    | |             ) -> Result<(), ClientHookError>
-   | |____________________________________________^ required by this bound in `client::builder::request_hooks::<impl WireframeClientBuilder<S, P, C>>::try_before_send`
+   | |____________________________________________^ required by this bound in `client::builder::request_hooks::<impl WireframeClientBuilder<S, P, C, F>>::try_before_send`
