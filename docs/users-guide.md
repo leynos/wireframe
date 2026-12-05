@@ -3038,9 +3038,9 @@ discards any other deferred body. Pushes from other tasks may interleave with
 the reply and its follow-ups, but only at frame boundaries; a push is never
 spliced into the middle of a frame.
 
-Wireframe client calls read exactly one frame and compare its correlation
-identifier with the request's. A follow-up is not demultiplexed for you: one
-that carries a different identifier makes `call_correlated` return
+`WireframeClient::call_correlated` reads exactly one frame and compares its
+correlation identifier with the request's. A follow-up is not demultiplexed for
+you: one that carries a different identifier makes the call return
 `ClientError::CorrelationMismatch`, while one that carries the request's
 identifier is returned as the reply. A decoding failure is reported before the
 correlation check. An application that expects follow-ups must therefore
