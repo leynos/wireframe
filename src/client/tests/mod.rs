@@ -4,6 +4,7 @@ mod error_handling;
 mod helpers;
 mod lifecycle;
 mod messaging;
+mod multiplex;
 #[cfg(feature = "pool")]
 mod pool;
 #[cfg(feature = "pool")]
