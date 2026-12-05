@@ -72,11 +72,11 @@ fn deadline_bound_handler(
 ) -> ResponseHandler<Envelope> {
     Arc::new(move |request: &Envelope| {
         let correlation = request.correlation_id();
-        let entered = Arc::clone(&entered);
-        let release = Arc::clone(&release);
+        let handler_entered = Arc::clone(&entered);
+        let handler_release = Arc::clone(&release);
         Box::pin(async move {
-            entered.notify_one();
-            release.notified().await;
+            handler_entered.notify_one();
+            handler_release.notified().await;
             Response::Single(Envelope::new(
                 FAREWELL_ROUTE,
                 correlation,
