@@ -33,6 +33,26 @@ use crate::{
     serializer::Serializer,
 };
 
+/// The close a delivered reply asks for, and when its deadline started.
+///
+/// Grouped because the two travel together: the instant is the handler's
+/// return, and it means nothing without the mode that started a deadline.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ReplyClose {
+    /// Close the handler asked for, if any.
+    mode: Option<CloseMode>,
+    /// When the handler returned; a graceful deadline runs from here.
+    started: Instant,
+}
+
+impl ReplyClose {
+    /// Pair a requested close with the instant the handler returned.
+    #[must_use]
+    pub(super) const fn new(mode: Option<CloseMode>, started: Instant) -> Self {
+        Self { mode, started }
+    }
+}
+
 /// Deliver `response`, then apply the close its handler asked for, if any.
 ///
 /// With no close this is plain delivery. An immediate close has no deadline,
@@ -53,7 +73,7 @@ pub(super) async fn deliver_then_close<S, K, F>(
     ctx: &mut ResponseContext<'_, S, K, F>,
     delivery: DeliverySpan,
     response: Response<Envelope, ErasedProtocolError>,
-    close: Option<CloseMode>,
+    close: ReplyClose,
 ) -> io::Result<Dispatch>
 where
     S: Serializer + Send + Sync,
@@ -61,19 +81,20 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
-    let Some(CloseMode::Graceful { deadline }) = close else {
+    let ReplyClose { mode, started } = close;
+    let Some(CloseMode::Graceful { deadline }) = mode else {
         let outcome = deliver(ctx, delivery, response).await?;
-        ctx.actor.close_after_reply(close);
+        ctx.actor.close_after_reply(mode);
         return Ok(dispatch_after(outcome));
     };
-    let started = Instant::now();
-    let delivered = tokio::time::timeout(deadline, deliver(ctx, delivery, response)).await;
+    let reply_window = deadline.saturating_sub(started.elapsed());
+    let delivered = tokio::time::timeout(reply_window, deliver(ctx, delivery, response)).await;
     let Ok(outcome) = delivered else {
         ctx.actor.close_after_reply(Some(CloseMode::Immediate));
         return Ok(Dispatch::Stop);
     };
-    let remaining = deadline.saturating_sub(started.elapsed());
+    let drain_window = deadline.saturating_sub(started.elapsed());
     ctx.actor
-        .close_after_reply(Some(CloseMode::graceful(remaining)));
+        .close_after_reply(Some(CloseMode::graceful(drain_window)));
     Ok(dispatch_after(outcome?))
 }

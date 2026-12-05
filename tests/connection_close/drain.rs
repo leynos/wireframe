@@ -1,10 +1,10 @@
 //! A server stop with a drain deadline closes every connection gracefully.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use tokio::{
-    net::{TcpSocket, TcpStream},
+    net::TcpStream,
     sync::Notify,
     time::{Instant, timeout},
 };
@@ -14,15 +14,18 @@ use wireframe::{
 };
 use wireframe_testing::TestResult;
 
-use super::support::{
-    CloseFixture,
-    DRAIN_DEADLINE,
-    EVENT_TIMEOUT,
-    expect_end_of_stream,
-    expect_frame,
-    only_connection,
-    spawn_server,
-    wait_until_registry_empty,
+use super::{
+    stalled_peer::{MAX_FRAME_LENGTH, connect_stalled_peer},
+    support::{
+        CloseFixture,
+        DRAIN_DEADLINE,
+        EVENT_TIMEOUT,
+        expect_end_of_stream,
+        expect_frame,
+        only_connection,
+        spawn_server,
+        wait_until_registry_empty,
+    },
 };
 
 /// A server stop with a drain deadline writes frames queued before the stop.
@@ -60,44 +63,6 @@ async fn a_draining_stop_writes_frames_queued_to_idle_connections() -> TestResul
         .map_err(|_| "the drain should finish once every peer has been served")??;
     fixture.expect_teardowns(PEERS).await?;
     wait_until_registry_empty(&fixture.registry).await
-}
-
-/// Payload larger than the buffers a loopback write could drain.
-const IN_FLIGHT: usize = 16 * 1024 * 1024 - 1;
-/// Maximum frame length accepted by the stalled peer's connection codec.
-const MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
-/// Client receive buffer, small enough to stall the write after one window.
-const RECEIVE_BUFFER: u32 = 4096;
-
-/// Connect a peer that never reads, and queue a frame it cannot absorb.
-///
-/// The client asks for a tiny receive buffer, so a frame far larger than the
-/// socket buffers stays in flight for as long as the server keeps writing it.
-/// Only a bound on the server's side can end that write.
-async fn connect_stalled_peer(fixture: &CloseFixture, addr: SocketAddr) -> TestResult<TcpStream> {
-    // The socket's family has to follow the listener's; see the matching note
-    // in `server_push_shutdown.rs`.
-    let socket = match addr {
-        SocketAddr::V4(_) => TcpSocket::new_v4()?,
-        SocketAddr::V6(_) => TcpSocket::new_v6()?,
-    };
-    socket.set_recv_buffer_size(RECEIVE_BUFFER)?;
-    let client = socket.connect(addr).await?;
-    let (_, handle) = only_connection(&fixture.protocol).await?;
-    handle
-        .push_high_priority(Bytes::from(vec![b'p'; IN_FLIGHT]))
-        .await
-        .map_err(|error| format!("the pending push should be accepted: {error:?}"))?;
-    // Peeking consumes nothing, so the peer still never reads; a byte to peek
-    // at proves the server has started the write that is about to block.
-    let mut first = [0u8; 1];
-    let peeked = timeout(EVENT_TIMEOUT, client.peek(&mut first))
-        .await
-        .map_err(|_| "the server never started writing the queued frame")??;
-    if peeked == 0 {
-        return Err("the server closed the connection without writing the queued frame".into());
-    }
-    Ok(client)
 }
 
 /// A peer that does not read cannot hold the drain past the deadline.

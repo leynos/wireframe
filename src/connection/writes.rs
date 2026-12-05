@@ -95,7 +95,8 @@ pub(super) enum Output<F, P> {
 /// # Examples
 ///
 /// ```ignore
-/// let bound = write_before_bound(write_push(ctx, frame), &shutdown, grace).await?;
+/// let write = frame_sink.send_push(frame);
+/// let bound = write_before_bound(write, &shutdown, grace).await?;
 /// if !bound.is_finished() {
 ///     return Ok(None);
 /// }

@@ -165,6 +165,19 @@ impl<F, E> Response<F, E> {
         }
     }
 
+    /// The close this response asks for, if any.
+    ///
+    /// Nested requests collapse to one: the outermost mode is the one the
+    /// handler applied last, so it wins. This is the non-consuming twin of
+    /// [`Self::split_close`].
+    #[must_use]
+    pub(crate) fn close_mode(&self) -> Option<CloseMode> {
+        match self {
+            Self::CloseAfter { mode, .. } => Some(*mode),
+            _ => None,
+        }
+    }
+
     /// Separate the reply from the close it asks for, if any.
     ///
     /// Nested requests collapse to one: the outermost mode is the one the

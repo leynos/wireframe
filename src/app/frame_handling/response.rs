@@ -11,7 +11,7 @@
 //! protocol `before_send` hook. The streaming dispatch modules reuse this path
 //! for every reply their handlers produce.
 
-use std::io;
+use std::{convert::Infallible, io};
 
 use bytes::Bytes;
 use futures::Sink;
@@ -20,7 +20,7 @@ use tracing::Instrument;
 
 use super::{
     CompletionSequence,
-    response_close::deliver_then_close,
+    response_close::{ReplyClose, deliver_then_close},
     response_correlation::inherit_stream_correlation,
     response_pushes::run_handler_with_pushes,
 };
@@ -31,11 +31,12 @@ use crate::{
         PacketParts,
         codec_driver::{ActorFrameSink, send_native_frame},
     },
+    close::CloseMode,
     codec::FrameCodec,
     connection::{ResponseOutcome, TerminatorCorrelation, WriteOutcome},
     hooks::ErasedProtocolError,
     message::EncodeWith,
-    middleware::{HandlerService, Service, ServiceRequest},
+    middleware::{HandlerService, Service, ServiceRequest, ServiceResponse},
     response::{Response, WireframeError},
     serializer::Serializer,
 };
@@ -103,7 +104,9 @@ where
     let request_id = env.id;
     let correlation_id = env.correlation_id;
     let request = ServiceRequest::new(env.payload, correlation_id);
-    let Some(handled) = run_handler_with_pushes(&mut ctx, service.call(request)).await? else {
+    let Some((handled, finished_at)) =
+        run_handler_with_pushes(&mut ctx, service.call(request), deferred_close_mode).await?
+    else {
         // Shutdown abandoned the handler while one of its pushes blocked. No
         // response was delivered, so the connection stops here.
         return Ok(Dispatch::Stop);
@@ -137,7 +140,23 @@ where
         correlation_id,
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
-    deliver_then_close(&mut ctx, delivery, response, close).await
+    deliver_then_close(
+        &mut ctx,
+        delivery,
+        response,
+        ReplyClose::new(close, finished_at),
+    )
+    .await
+}
+
+/// The close a deferred handler response asks for, if any.
+///
+/// The handler service is infallible, so only an `Ok` response can carry one.
+fn deferred_close_mode(handled: &Result<ServiceResponse, Infallible>) -> Option<CloseMode> {
+    handled
+        .as_ref()
+        .ok()
+        .and_then(ServiceResponse::deferred_close_mode)
 }
 
 /// Drive one response to its terminator, completion hook, and final outcome.

@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use super::ResponseContext;
 use crate::{
     app::{PushWriteDiagnostics, codec_driver::ActorFrameSink},
+    close::CloseMode,
     codec::FrameCodec,
     connection::{PendingPushes, PushSink},
     metrics::PushWriteAbandonReason,
@@ -40,7 +41,8 @@ use crate::{
 pub(super) async fn run_handler_with_pushes<Resp, S, K, F>(
     ctx: &mut ResponseContext<'_, S, K, F>,
     call: impl Future<Output = Resp>,
-) -> io::Result<Option<Resp>>
+    close_mode: fn(&Resp) -> Option<CloseMode>,
+) -> io::Result<Option<(Resp, Instant)>>
 where
     S: Serializer + Send + Sync,
     K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
@@ -61,10 +63,14 @@ where
     let mut handler = HandlerRun {
         call: std::pin::pin!(call),
         finished: None,
+        finished_at: None,
+        close_mode,
     };
     loop {
         match run_step(ctx, &mut handler, &mut flow, &bounds).await? {
-            LoopStep::Response(response) => return Ok(Some(response)),
+            LoopStep::Response(response, finished_at) => {
+                return Ok(Some((response, finished_at)));
+            }
             LoopStep::Abandoned => return Ok(None),
             LoopStep::Continue => flow.delivered_push = true,
         }
@@ -88,7 +94,10 @@ struct HandlerFlow {
 /// What the handler/push loop must do after one pass.
 enum LoopStep<Resp> {
     /// The handler finished, so its response ends the run.
-    Response(Resp),
+    ///
+    /// The instant is when the handler returned, which is the start of any
+    /// close deadline the response carries.
+    Response(Resp, Instant),
     /// A push write was abandoned, so the connection must stop.
     Abandoned,
     /// Keep draining the lanes and polling the handler.
@@ -108,7 +117,9 @@ where
     F: FrameCodec,
 {
     let pending = match wait_for_batch(ctx, handler, flow, bounds).await {
-        LaneBatch::Response(response) => return Ok(LoopStep::Response(response)),
+        LaneBatch::Response(response) => {
+            return Ok(LoopStep::Response(response, Instant::now()));
+        }
         LaneBatch::Abandoned => return Ok(LoopStep::Abandoned),
         LaneBatch::Frames(pending) => pending,
     };
@@ -123,10 +134,11 @@ where
 /// The response is taken only once the frames already drawn from the lane are
 /// written, so a queued push is never lost behind a finishing handler.
 fn finished_step<Resp>(handler: &mut HandlerRun<'_, impl Future<Output = Resp>>) -> LoopStep<Resp> {
-    handler
-        .finished
-        .take()
-        .map_or_else(|| LoopStep::Continue, LoopStep::Response)
+    let Some(response) = handler.finished.take() else {
+        return LoopStep::Continue;
+    };
+    let finished_at = handler.finished_at.unwrap_or_else(Instant::now);
+    LoopStep::Response(response, finished_at)
 }
 
 /// Either the next batch of queued pushes, or the handler's response.
@@ -236,6 +248,14 @@ struct HandlerRun<'a, Fut: Future> {
     call: Pin<&'a mut Fut>,
     /// Response captured when the handler finished during a push write.
     finished: Option<Fut::Output>,
+    /// When the response was captured, which starts any close deadline.
+    finished_at: Option<Instant>,
+    /// Reads the close a response asks for, if any.
+    ///
+    /// A function pointer keeps the run independent of the response type, so
+    /// the connection can record a handler's close as soon as it is produced
+    /// rather than after a blocked push write finishes.
+    close_mode: fn(&Fut::Output) -> Option<CloseMode>,
 }
 
 impl<Fut: Future> HandlerRun<'_, Fut> {
@@ -299,7 +319,19 @@ where
     Fut: Future,
 {
     let started = Instant::now();
-    let writing = write_push(ctx, frame);
+    // The transport is borrowed field by field so the actor stays available:
+    // a close the handler asks for is recorded while this write is still
+    // blocked, so its deadline can preempt the write through the connection
+    // loop rather than starting once the write happens to finish.
+    let ResponseContext {
+        serializer,
+        codec,
+        sink,
+        pipeline,
+        actor,
+    } = ctx;
+    let mut frame_sink = ActorFrameSink::new(*serializer, *codec, &mut **sink, &mut **pipeline);
+    let writing = frame_sink.send_push(frame);
     tokio::pin!(writing);
     let deadline = grace_after_observation(terms.unobserved, terms.grace);
     tokio::pin!(deadline);
@@ -330,6 +362,15 @@ where
             }
         };
         if let Some(pending) = response {
+            handler.finished_at = Some(Instant::now());
+            // Only a graceful request is recorded here. Its deadline must
+            // start now so the loop can bound this blocked write; an immediate
+            // close is applied after the reply is delivered, because an
+            // immediate close still delivers its reply in full.
+            let mode = (handler.close_mode)(&pending);
+            if matches!(mode, Some(CloseMode::Graceful { .. })) {
+                (**actor).close_after_reply(mode);
+            }
             handler.finished = Some(pending);
         }
     }
@@ -346,26 +387,4 @@ where
 pub(super) async fn grace_after_observation(unobserved: &CancellationToken, grace: Duration) {
     unobserved.cancelled().await;
     tokio::time::sleep(grace).await;
-}
-
-/// Write one drained push frame through the connection's transport sink.
-///
-/// A push is already encoded for the wire, so the sink applies only the
-/// `before_send` hook and the transport write.
-async fn write_push<S, K, F>(
-    ctx: &mut ResponseContext<'_, S, K, F>,
-    frame: F::Frame,
-) -> io::Result<()>
-where
-    S: Serializer + Send + Sync,
-    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
-    F: FrameCodec,
-{
-    let mut sink = ActorFrameSink::new(
-        ctx.serializer,
-        ctx.codec,
-        &mut *ctx.sink,
-        &mut *ctx.pipeline,
-    );
-    sink.send_push(frame).await
 }

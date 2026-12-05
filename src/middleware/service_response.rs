@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::FrameContainer;
-use crate::{app::Envelope, hooks::ErasedProtocolError, response::Response};
+use crate::{app::Envelope, close::CloseMode, hooks::ErasedProtocolError, response::Response};
 
 /// Shared take-once slot holding a route's explicit response body.
 ///
@@ -107,6 +107,20 @@ impl ServiceResponse {
     pub(crate) fn take_deferred(&self) -> Option<Response<Envelope, ErasedProtocolError>> {
         let slot = self.deferred.as_ref()?;
         slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// The close the deferred response asks for, if any.
+    ///
+    /// Borrows the body rather than taking it. A handler's close deadline runs
+    /// from the moment it returns, which can be while a push write is still in
+    /// flight, so the connection needs to read the mode before the body is
+    /// consumed for delivery.
+    pub(crate) fn deferred_close_mode(&self) -> Option<CloseMode> {
+        let slot = self.deferred.as_ref()?;
+        slot.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(Response::close_mode)
     }
 
     /// Borrow the inner frame bytes.

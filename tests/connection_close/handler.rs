@@ -21,6 +21,7 @@ use super::{
     FAREWELL,
     FAREWELL_ROUTE,
     farewell_handler,
+    stalled_peer::{MAX_FRAME_LENGTH, connect_stalled_client, queue_unreadable_push},
     support::{
         self,
         CloseFixture,
@@ -60,6 +61,64 @@ async fn a_handler_closes_its_own_connection_after_its_reply(
     }
     expect_end_of_stream(&mut client).await?;
     fixture.expect_teardowns(1).await?;
+    stop(&shutdown).await
+}
+
+/// A handler that replies and asks for a short graceful close once released.
+fn deadline_bound_handler(
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    deadline: Duration,
+) -> ResponseHandler<Envelope> {
+    Arc::new(move |request: &Envelope| {
+        let correlation = request.correlation_id();
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            Response::Single(Envelope::new(
+                FAREWELL_ROUTE,
+                correlation,
+                FAREWELL.to_vec(),
+            ))
+            .close_after(CloseMode::graceful(deadline))
+        })
+    })
+}
+
+/// A blocked push cannot hold a handler's close past its deadline.
+///
+/// The handler returns a graceful close while a push write has stalled on a
+/// peer that stopped reading. The deadline starts when the handler returns, so
+/// the connection must end within it rather than waiting for the write to
+/// drain.
+#[tokio::test]
+async fn a_blocked_push_cannot_outlive_the_handler_close_deadline() -> TestResult {
+    /// Deadline the handler asks its connection to honour.
+    const DEADLINE: Duration = Duration::from_millis(300);
+    /// Slack allowed for the server to observe the deadline and finish.
+    const SLACK: Duration = Duration::from_secs(3);
+
+    let (fixture, app) = CloseFixture::with_max_frame_length(MAX_FRAME_LENGTH)?;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let handler = deadline_bound_handler(Arc::clone(&entered), Arc::clone(&release), DEADLINE);
+    let (addr, shutdown) = spawn_server(app.route_response(FAREWELL_ROUTE, handler)?).await?;
+    let mut client = connect_stalled_client(addr).await?;
+
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+    timeout(EVENT_TIMEOUT, entered.notified())
+        .await
+        .map_err(|_| "the farewell handler never started")?;
+    queue_unreadable_push(&fixture, &client).await?;
+
+    release.notify_one();
+    timeout(DEADLINE + SLACK, fixture.expect_teardowns(1))
+        .await
+        .map_err(|_| "a blocked push held the handler's close past its deadline")??;
+
+    drop(client);
     stop(&shutdown).await
 }
 

@@ -16,6 +16,9 @@
 #[path = "common/connection_close_support.rs"]
 mod support;
 
+#[path = "common/stalled_peer.rs"]
+mod stalled_peer;
+
 #[path = "connection_close/drain.rs"]
 mod drain;
 #[path = "connection_close/external.rs"]

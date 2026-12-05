@@ -19,12 +19,13 @@ use std::{
 };
 
 use futures::Sink;
-use tokio::sync::oneshot;
+use tokio::{sync::oneshot, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{ResponseContext, response_pushes::run_handler_with_pushes};
 use crate::{
     app::{Envelope, codec_driver::FramePipeline},
+    close::{CloseControl, CloseMode},
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
     push::{PushConfigError, PushError, PushHandle, PushPolicy, PushPriority, PushQueues},
@@ -247,7 +248,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, |_| None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
@@ -265,7 +266,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
     };
 
     assert_eq!(
-        response,
+        response.map(|(response, _)| response),
         Some(HANDLER_RESPONSE),
         "the response produced during the write must be returned"
     );
@@ -278,6 +279,73 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
         rig.sink.written.first().map(|frame| frame.tag),
         Some(7),
         "the frame that reached the transport must be the queued push"
+    );
+}
+
+/// A handler response asking for a graceful close.
+const CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Extractor the close test passes for its handler's response type.
+fn closing_handler(_: &&'static str) -> Option<CloseMode> {
+    Some(CloseMode::graceful(CLOSE_DEADLINE))
+}
+
+/// The deadline a handler asks for starts when it returns, not when a blocked
+/// push write finishes.
+///
+/// The handler resolves while its push write is still waiting for the peer, so
+/// the close must already be recorded: the connection loop bounds the write by
+/// that deadline, and starting it only after the write would let a peer that
+/// stopped reading hold the connection open past the handler's limit.
+#[rstest::rstest]
+#[tokio::test]
+async fn a_handler_close_is_recorded_while_its_push_write_is_blocked(
+    blocked_rig: BlockedRigFixture,
+) {
+    let (mut rig, release) = blocked_rig.expect("the rig's queues build");
+    let control = Arc::new(CloseControl::new());
+    control.attach();
+    rig.actor.set_close_control(Arc::clone(&control));
+    let finished = Arc::new(AtomicBool::new(false));
+    let call = DeferredHandler::new(Arc::clone(&finished));
+
+    let (response, finished_at) = {
+        let mut ctx = rig.context();
+        let running = run_handler_with_pushes(&mut ctx, call, closing_handler);
+        tokio::pin!(running);
+        assert!(
+            futures::poll!(running.as_mut()).is_pending(),
+            "the write must still be waiting for the peer"
+        );
+        assert!(
+            control.drain_deadline().is_some(),
+            "the handler's close must be recorded before the write finishes"
+        );
+
+        let released_at = Instant::now();
+        release
+            .send(())
+            .expect("the handler run still holds the release channel");
+        let (response, finished_at) = running
+            .await
+            .expect("the release lets the write finish")
+            .expect("the handler produced its response");
+        assert!(
+            finished_at <= released_at,
+            "the close deadline must start when the handler returned"
+        );
+        (response, finished_at)
+    };
+
+    assert_eq!(response, HANDLER_RESPONSE);
+    assert!(
+        finished_at <= Instant::now(),
+        "the recorded completion precedes the assertion"
+    );
+    assert_eq!(
+        rig.sink.written.len(),
+        1,
+        "the queued push must reach the transport"
     );
 }
 
@@ -294,7 +362,7 @@ async fn an_abandoned_write_discards_the_finished_response(blocked_rig: BlockedR
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, |_| None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
