@@ -295,7 +295,7 @@ async fn queued_waiter_is_served_before_an_immediate_caller(
     );
 
     waiter.await??;
-    newcomer.await??;
+    newcomer.await?;
 
     let observed = grants.lock().await.clone();
     assert_eq!(

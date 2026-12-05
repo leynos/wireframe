@@ -209,7 +209,7 @@ impl ClientPoolHandleWorld {
             );
         }
         waiter.await??;
-        newcomer.await??;
+        newcomer.await?;
         self.record_grants(grants).await
     }
 
