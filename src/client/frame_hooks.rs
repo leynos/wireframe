@@ -92,7 +92,7 @@ pub struct OutboundFrameContext<'a, C> {
     pub(crate) seed: ContextSeed<'a, C>,
 }
 
-impl<'a, C> OutboundFrameContext<'a, C> {
+impl<C> OutboundFrameContext<'_, C> {
     /// Return the kind of frame being observed.
     ///
     /// # Examples
@@ -233,7 +233,7 @@ pub struct InboundFrameContext<'a, C> {
     pub(crate) seed: ContextSeed<'a, C>,
 }
 
-impl<'a, C> InboundFrameContext<'a, C> {
+impl<C> InboundFrameContext<'_, C> {
     /// Return the kind of frame being observed.
     ///
     /// # Examples
