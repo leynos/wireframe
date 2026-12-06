@@ -2392,6 +2392,9 @@ struct KeyedFrame {
     payload: Bytes,
 }
 
+/// Largest payload either direction accepts.
+const MAX_FRAME_LENGTH: usize = 1024;
+
 /// Frames carry an 8-byte header: the correlation key and the payload length.
 #[derive(Clone, Debug)]
 struct KeyedCodec;
@@ -2409,6 +2412,9 @@ impl Decoder for KeyedDecoder {
         let mut header = &src[..8];
         let key = header.get_u32();
         let payload_len = header.get_u32() as usize;
+        if payload_len > MAX_FRAME_LENGTH {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        }
         if src.len() < 8 + payload_len {
             return Ok(None);
         }
@@ -2424,8 +2430,13 @@ impl Encoder<KeyedFrame> for KeyedEncoder {
     type Error = io::Error;
 
     fn encode(&mut self, frame: KeyedFrame, dst: &mut BytesMut) -> Result<(), io::Error> {
+        if frame.payload.len() > MAX_FRAME_LENGTH {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame too large"));
+        }
+        let payload_len = u32::try_from(frame.payload.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame too large"))?;
         dst.put_u32(frame.key);
-        dst.put_u32(frame.payload.len() as u32);
+        dst.put_u32(payload_len);
         dst.put_slice(&frame.payload);
         Ok(())
     }
@@ -2444,7 +2455,7 @@ impl FrameCodec for KeyedCodec {
 
     fn wrap_payload(&self, payload: Bytes) -> KeyedFrame { KeyedFrame { key: 0, payload } }
 
-    fn max_frame_length(&self) -> usize { 1024 }
+    fn max_frame_length(&self) -> usize { MAX_FRAME_LENGTH }
 }
 
 /// The key lives in the header, so stamping never touches the payload.

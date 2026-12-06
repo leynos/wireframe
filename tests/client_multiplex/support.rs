@@ -97,6 +97,13 @@ pub(super) fn parse_header(frame: &[u8]) -> Result<WireHeader, String> {
     })
 }
 
+/// Return the transaction identifier from a complete Hotline frame.
+pub(super) fn frame_key(frame: &[u8]) -> io::Result<u32> {
+    parse_header(frame)
+        .map(|header| header.transaction_id)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 /// One running session and its in-memory peer.
 pub(super) struct Session {
     /// Cloneable client handle.

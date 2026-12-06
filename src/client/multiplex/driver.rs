@@ -6,17 +6,21 @@
 //! share that future: one decodes inbound frames and routes replies to their
 //! waiters, and one encodes submitted requests and flushes them to the peer.
 
-use std::{hash::Hash, pin::Pin, sync::Arc};
+use std::{pin::Pin, sync::Arc, time::Duration};
 
 use futures::{SinkExt, StreamExt};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf},
     sync::{Notify, mpsc},
+    time::timeout,
 };
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tracing::{debug, trace};
 
-use super::{adapter::FrameCorrelation, pending::PendingTable};
+use super::{
+    adapter::FrameCorrelation,
+    pending::{PendingTable, RegistrationId},
+};
 use crate::{client::ClientError, codec::FrameCodec};
 
 /// Owns the transport and pending table of a multiplexed client session.
@@ -77,7 +81,7 @@ where
     /// Pending replies shared with every handle.
     pub(super) table: Arc<PendingTable<A::Key, C::Frame>>,
     /// Requests awaiting a write.
-    pub(super) commands: mpsc::Receiver<(A::Key, C::Frame)>,
+    pub(super) commands: mpsc::Receiver<(A::Key, C::Frame, RegistrationId)>,
     /// Wakes both loops when a handle requests closure.
     pub(super) close: Arc<Notify>,
 }
@@ -99,15 +103,13 @@ where
     /// Returns the transport or codec failure that ended the session. Waiter
     /// errors are delivered through each handle's call future instead.
     pub async fn run(mut self) -> Result<(), ClientError> {
-        let guard = SettleOnDrop {
-            table: Arc::clone(&self.table),
-        };
         let outcome = self.drive().await;
         self.table.settle_all();
-        if let Err(error) = self.writer.close().await {
-            debug!(%error, "multiplex writer shutdown failed");
+        match timeout(WRITER_CLOSE_TIMEOUT, self.writer.close()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => debug!(%error, "multiplex writer shutdown failed"),
+            Err(_) => debug!("multiplex writer shutdown timed out"),
         }
-        drop(guard);
         outcome
     }
 
@@ -130,19 +132,19 @@ where
     }
 }
 
-/// Settles every waiter if the driver future is dropped before it finishes.
-struct SettleOnDrop<K, F>
-where
-    K: Eq + Hash + Clone,
-{
-    /// Pending table to drain.
-    table: Arc<PendingTable<K, F>>,
-}
+/// Bound the final flush so a peer that stops reading cannot stall the driver.
+const WRITER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-impl<K, F> Drop for SettleOnDrop<K, F>
+impl<T, C, A> Drop for MultiplexDriver<T, C, A>
 where
-    K: Eq + Hash + Clone,
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    C: FrameCodec,
+    A: FrameCorrelation<Frame = C::Frame>,
 {
+    /// Settle every waiter when the driver is dropped, polled or not.
+    ///
+    /// Settlement is idempotent, so the explicit call in [`run`](Self::run) and
+    /// this drop path cannot double-settle an entry.
     fn drop(&mut self) { self.table.settle_all(); }
 }
 
@@ -209,7 +211,7 @@ where
 /// replayed.
 async fn write_loop<T, C, A>(
     writer: &mut Pin<Box<FramedWrite<WriteHalf<T>, C::Encoder>>>,
-    commands: &mut mpsc::Receiver<(A::Key, C::Frame)>,
+    commands: &mut mpsc::Receiver<(A::Key, C::Frame, RegistrationId)>,
     table: &PendingTable<A::Key, C::Frame>,
     close: &Notify,
 ) -> Result<(), ClientError>
@@ -231,12 +233,12 @@ where
                 return Ok(());
             }
             command = commands.recv() => {
-                let Some((key, frame)) = command else {
+                let Some((key, frame, registration)) = command else {
                     debug!("multiplex lost its last request handle");
                     return Ok(());
                 };
-                if !table.mark_published(&key) {
-                    trace!(?key, "multiplex skipped a request whose waiter is gone");
+                if !table.mark_published(&key, registration) {
+                    trace!(?key, "multiplex skipped a stale or abandoned request");
                     continue;
                 }
                 writer.send(frame).await?;

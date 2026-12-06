@@ -52,8 +52,20 @@ impl EntryState {
     }
 }
 
+/// Identity of one registration, distinct from any later reuse of its key.
+///
+/// A queued command can outlive the registration that created it: the waiter
+/// is dropped while the request is still queued, its key is released, and a new
+/// request claims the same key. The stale command must not publish the new
+/// entry, so each registration carries an identity that the driver checks when
+/// it consumes the command and the waiter checks when it abandons the entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RegistrationId(u64);
+
 /// One outstanding request and the channel that settles it.
 struct Entry<F> {
+    /// Registration that created this entry.
+    registration: RegistrationId,
     /// Current lifecycle state.
     state: EntryState,
     /// Settles the waiter exactly once.
@@ -70,6 +82,8 @@ struct TableState<K, F> {
     entries: HashMap<K, Entry<F>>,
     /// Frames that matched no deliverable waiter.
     unmatched_frames: usize,
+    /// Next registration identity to hand out.
+    next_registration: u64,
 }
 
 /// Shared pending-reply table.
@@ -93,6 +107,7 @@ where
                 settled: false,
                 entries: HashMap::new(),
                 unmatched_frames: 0,
+                next_registration: 0,
             }),
         }
     }
@@ -123,10 +138,13 @@ where
         if state.entries.len() >= self.max_pending {
             return Err(ClientError::pending_limit_reached(self.max_pending));
         }
+        let registration = RegistrationId(state.next_registration);
+        state.next_registration = state.next_registration.wrapping_add(1);
         let (reply, receiver) = oneshot::channel();
         state.entries.insert(
             key.clone(),
             Entry {
+                registration,
                 state: EntryState::Queued,
                 reply,
             },
@@ -134,27 +152,30 @@ where
         Ok(PendingWaiter {
             table: self,
             key,
+            registration,
             receiver: Some(receiver),
             armed: true,
         })
     }
 
-    /// Mark a queued key as published, under the table lock.
+    /// Mark the registration's queued key as published, under the table lock.
     ///
-    /// Returns `false` when the entry is gone, which tells the driver to skip
-    /// the write: the waiter dropped before the request was due to be sent.
-    /// Published and abandoned keys return `true`; an abandoned request is
-    /// still owed to the peer.
-    pub(crate) fn mark_published(&self, key: &K) -> bool {
+    /// Returns `false` when no entry belongs to `registration`, which tells the
+    /// driver to skip the write. The entry may be gone because the waiter
+    /// dropped before the request was due to be sent, or because the key was
+    /// released and re-registered by a different request; the stale command
+    /// must not publish that replacement. Published and abandoned registrations
+    /// return `true`; an abandoned request is still owed to the peer.
+    pub(crate) fn mark_published(&self, key: &K, registration: RegistrationId) -> bool {
         let mut state = self.lock();
         match state.entries.get_mut(key) {
-            Some(entry) => {
+            Some(entry) if entry.registration == registration => {
                 if entry.state == EntryState::Queued {
                     entry.state = EntryState::Published;
                 }
                 true
             }
-            None => false,
+            Some(_) | None => false,
         }
     }
 
@@ -186,10 +207,16 @@ where
     ///
     /// A queued entry is removed because its frame will never be written. A
     /// published entry is retained as abandoned until its reply arrives or the
-    /// session closes.
-    pub(crate) fn abandon(&self, key: &K) {
+    /// session closes. An entry created by a later registration of the same key
+    /// is left alone: the dropping waiter no longer owns it.
+    pub(crate) fn abandon(&self, key: &K, registration: RegistrationId) {
         let mut state = self.lock();
-        let Some(current) = state.entries.get(key).map(|entry| entry.state) else {
+        let Some(current) = state
+            .entries
+            .get(key)
+            .filter(|entry| entry.registration == registration)
+            .map(|entry| entry.state)
+        else {
             return;
         };
         match current.after_abandon() {
@@ -267,6 +294,8 @@ where
     table: &'a PendingTable<K, F>,
     /// Key of the entry this waiter owns.
     key: K,
+    /// Registration that created the entry.
+    registration: RegistrationId,
     /// Reply channel, taken when the waiter starts waiting.
     receiver: Option<oneshot::Receiver<Result<F, ClientError>>>,
     /// Whether dropping this waiter should reconcile the entry.
@@ -277,6 +306,9 @@ impl<K, F> PendingWaiter<'_, K, F>
 where
     K: Eq + Hash + Clone,
 {
+    /// Return the identity of the registration this waiter owns.
+    pub(crate) const fn registration(&self) -> RegistrationId { self.registration }
+
     /// Wait for the request's settlement.
     ///
     /// A channel that closes without a settlement means the driver vanished
@@ -303,7 +335,7 @@ where
 {
     fn drop(&mut self) {
         if self.armed {
-            self.table.abandon(&self.key);
+            self.table.abandon(&self.key, self.registration);
         }
     }
 }

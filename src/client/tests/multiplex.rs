@@ -102,7 +102,11 @@ async fn dropping_a_queued_waiter_releases_its_capacity() {
 async fn dropping_a_published_waiter_retains_its_key() {
     let table = PendingTable::<u32, u8>::new(2);
     let published = table.register(7).expect("registration");
-    assert!(table.mark_published(&7), "the entry must publish");
+    let registration = published.registration();
+    assert!(
+        table.mark_published(&7, registration),
+        "the entry must publish"
+    );
     drop(published);
 
     assert_eq!(
@@ -121,7 +125,8 @@ async fn dropping_a_published_waiter_retains_its_key() {
 async fn a_late_reply_releases_an_abandoned_key() {
     let table = PendingTable::<u32, u8>::new(1);
     let abandoned = table.register(9).expect("registration");
-    assert!(table.mark_published(&9));
+    let registration = abandoned.registration();
+    assert!(table.mark_published(&9, registration));
     drop(abandoned);
 
     assert!(
@@ -153,12 +158,59 @@ async fn a_reply_to_a_queued_key_is_not_delivered() {
 async fn mark_published_reports_a_missing_entry() {
     let table = PendingTable::<u32, u8>::new(1);
     let queued = table.register(3).expect("registration");
+    let registration = queued.registration();
     drop(queued);
 
     assert!(
-        !table.mark_published(&3),
+        !table.mark_published(&3, registration),
         "the driver must skip a write whose waiter is gone"
     );
+}
+
+#[tokio::test]
+async fn a_stale_command_cannot_publish_a_reused_key() {
+    let table = PendingTable::<u32, u8>::new(2);
+    let stale = table.register(4).expect("first registration");
+    let stale_registration = stale.registration();
+    drop(stale);
+
+    let replacement = table.register(4).expect("the key is reusable");
+    let replacement_registration = replacement.registration();
+    assert!(
+        !table.mark_published(&4, stale_registration),
+        "the queued command of a cancelled request must not publish its replacement"
+    );
+    assert_eq!(
+        table.pending_count(),
+        1,
+        "the replacement must still be queued"
+    );
+
+    assert!(table.mark_published(&4, replacement_registration));
+    assert!(table.complete(&4, 9), "the replacement's reply must arrive");
+    let reply = replacement.wait().await.expect("the replacement resolves");
+    assert_eq!(reply, 9, "the replacement must receive its own reply");
+}
+
+#[tokio::test]
+async fn a_stale_waiter_drop_cannot_abandon_a_replacement() {
+    let table = PendingTable::<u32, u8>::new(2);
+    let original = table.register(6).expect("first registration");
+    let stale_registration = original.registration();
+    assert!(table.mark_published(&6, stale_registration));
+    assert!(table.complete(&6, 1), "the first reply removes the entry");
+
+    let replacement = table.register(6).expect("the key is reusable");
+    let replacement_registration = replacement.registration();
+    table.abandon(&6, stale_registration);
+    assert_eq!(
+        table.pending_count(),
+        1,
+        "a stale waiter drop must leave the replacement alone"
+    );
+
+    table.abandon(&6, replacement_registration);
+    assert_eq!(table.pending_count(), 0);
 }
 
 #[tokio::test]
@@ -177,9 +229,11 @@ async fn settle_all_reports_each_entry_publication_state() {
     let table = PendingTable::<u32, u8>::new(3);
     let queued = table.register(1).expect("queued registration");
     let published = table.register(2).expect("published registration");
-    assert!(table.mark_published(&2));
+    let published_registration = published.registration();
+    assert!(table.mark_published(&2, published_registration));
     let abandoned = table.register(3).expect("abandoned registration");
-    assert!(table.mark_published(&3));
+    let abandoned_registration = abandoned.registration();
+    assert!(table.mark_published(&3, abandoned_registration));
     drop(abandoned);
 
     table.settle_all();

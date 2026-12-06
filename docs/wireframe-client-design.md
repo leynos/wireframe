@@ -826,6 +826,13 @@ between registration and the write, and the driver's mark either observes the
 entry and writes, or finds it gone and skips. An entry cannot be abandoned
 before it is published.
 
+Each registration also carries an identity, because a queued command can
+outlive the registration that created it: the waiter is dropped, its key is
+released, and a new request claims the same key. The driver publishes only the
+registration named by the command, and a waiter abandons only the registration
+it owns. A stale command is therefore skipped even when its key is live again,
+and a late waiter drop cannot touch the replacement.
+
 Occupancy includes abandoned keys, so `pending_count` is an admission figure and
 `max_pending` bounds memory as well as concurrency. A reply removes its entry,
 including an abandoned one. Frames that carry no reply key, or a key with no

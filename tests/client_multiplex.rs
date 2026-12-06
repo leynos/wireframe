@@ -16,16 +16,22 @@ use bytes::Bytes;
 use support::{
     CALL_TIMEOUT,
     HEADER_LEN,
+    HotlineIds,
     Session,
     check,
     check_eq,
     check_session_closed,
+    frame_key,
     parse_header,
     read_frame,
     write_reply,
 };
 use tokio::{sync::Notify, time::timeout};
-use wireframe::{client::ClientError, serializer::BincodeSerializer};
+use wireframe::{
+    byte_order::write_network_u32,
+    client::ClientError,
+    serializer::BincodeSerializer,
+};
 use wireframe_testing::TestResult;
 
 #[tokio::test]
@@ -72,12 +78,15 @@ async fn replies_are_routed_out_of_order_to_their_waiters() -> TestResult {
     let peer_both_received = Arc::clone(&both_received);
     let peer_release = Arc::clone(&release);
     let peer_task = tokio::spawn(async move {
-        let _first = read_frame(&mut peer).await?;
-        let _second = read_frame(&mut peer).await?;
+        // Record the order the requests arrive in, so the replies are
+        // guaranteed to leave in the opposite order whatever the scheduler
+        // does with the two calling tasks.
+        let first_key = frame_key(&read_frame(&mut peer).await?)?;
+        let second_key = frame_key(&read_frame(&mut peer).await?)?;
         peer_both_received.notify_one();
         peer_release.notified().await;
-        write_reply(&mut peer, 11, b"eleven").await?;
-        write_reply(&mut peer, 10, b"ten").await?;
+        write_reply(&mut peer, second_key, &write_network_u32(second_key)).await?;
+        write_reply(&mut peer, first_key, &write_network_u32(first_key)).await?;
         Ok::<(), std::io::Error>(())
     });
 
@@ -104,15 +113,23 @@ async fn replies_are_routed_out_of_order_to_their_waiters() -> TestResult {
 
     let first_reply = timeout(CALL_TIMEOUT, first).await???;
     let second_reply = timeout(CALL_TIMEOUT, second).await???;
-    check_eq(first_reply.transaction_id, 10, "first reply key")?;
-    check(
-        first_reply.payload == Bytes::from_static(b"ten"),
-        "first reply",
+    check_eq(
+        first_reply.transaction_id,
+        10,
+        "first reply must match its key",
     )?;
-    check_eq(second_reply.transaction_id, 11, "second reply key")?;
     check(
-        second_reply.payload == Bytes::from_static(b"eleven"),
-        "second reply",
+        first_reply.payload == Bytes::copy_from_slice(&write_network_u32(10)),
+        "first reply must carry the payload addressed to its key",
+    )?;
+    check_eq(
+        second_reply.transaction_id,
+        11,
+        "second reply must match its key",
+    )?;
+    check(
+        second_reply.payload == Bytes::copy_from_slice(&write_network_u32(11)),
+        "second reply must carry the payload addressed to its key",
     )?;
 
     timeout(CALL_TIMEOUT, peer_task).await???;
@@ -246,6 +263,34 @@ async fn aborting_the_driver_settles_every_waiter() -> TestResult {
 }
 
 #[tokio::test]
+async fn dropping_an_unpolled_driver_settles_every_waiter() -> TestResult {
+    let (client, _peer) = tokio::io::duplex(4096);
+    let (handle, driver) = wireframe::client::multiplex(
+        client,
+        wireframe::codec::examples::HotlineFrameCodec::new(1024),
+        HotlineIds,
+        wireframe::client::MultiplexConfig::default(),
+    );
+    let call_handle = handle.clone();
+    let call =
+        tokio::spawn(async move { call_handle.call_payload(1, Bytes::from_static(b"x")).await });
+    timeout(CALL_TIMEOUT, async {
+        while handle.pending_count() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+
+    drop(driver);
+
+    let error = timeout(CALL_TIMEOUT, call)
+        .await??
+        .expect_err("dropping an unpolled driver must settle the waiter");
+    check_session_closed(&error, false)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn pending_limit_rejects_a_second_call() -> TestResult {
     let mut session = Session::new(1);
     let mut peer = session.take_peer()?;
@@ -253,15 +298,21 @@ async fn pending_limit_rejects_a_second_call() -> TestResult {
     let first = tokio::spawn(async move { handle.call_payload(1, Bytes::from_static(b"a")).await });
     let _request = timeout(CALL_TIMEOUT, read_frame(&mut peer)).await??;
 
-    match session
-        .handle
-        .call_payload(2, Bytes::from_static(b"b"))
-        .await
+    match timeout(
+        CALL_TIMEOUT,
+        session.handle.call_payload(2, Bytes::from_static(b"b")),
+    )
+    .await
     {
-        Err(ClientError::PendingLimitReached { limit }) => {
+        Ok(Err(ClientError::PendingLimitReached { limit })) => {
             check_eq(limit, 1, "pending limit")?;
         }
-        other => return Err(format!("expected PendingLimitReached, got {other:?}").into()),
+        Ok(other) => {
+            return Err(format!("expected PendingLimitReached, got {other:?}").into());
+        }
+        Err(_) => {
+            return Err("the over-limit call was admitted and never returned".into());
+        }
     }
     check_eq(session.handle.pending_count(), 1, "one request pending")?;
 
