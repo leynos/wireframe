@@ -16,7 +16,14 @@ use tokio::{
 };
 use tokio_util::codec::Encoder;
 use wireframe::{
-    client::{FrameCorrelation, MultiplexConfig, MultiplexHandle, multiplex},
+    client::{
+        ClientError,
+        FrameCorrelation,
+        MultiplexConfig,
+        MultiplexDriver,
+        MultiplexHandle,
+        multiplex,
+    },
     codec::{
         FrameCodec,
         examples::{HotlineFrame, HotlineFrameCodec},
@@ -34,6 +41,15 @@ use fallible_check_eq::check_eq;
 
 /// Bound every wait so a routing bug fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(5);
+/// Codec used by the metric tests.
+type Codec = HotlineFrameCodec;
+/// One multiplexed session and its driver.
+type Session = (
+    MultiplexHandle<Codec, HotlineIds>,
+    MultiplexDriver<tokio::io::DuplexStream, Codec, HotlineIds>,
+);
+/// One pending call.
+type Call = tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>;
 /// Bytes in a Hotline frame header.
 const HEADER_LEN: usize = 20;
 
@@ -233,10 +249,29 @@ async fn reply_completion(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error
 async fn concurrent_sessions(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
     const SESSIONS: usize = 8;
     let expected = f64::from(u32::try_from(SESSIONS).unwrap_or(u32::MAX));
+    let (sessions, calls) = start_sessions(SESSIONS)?;
+    wait_all_registered(&sessions).await?;
+    check_eq(
+        pending_gauge(snapshotter),
+        Some(expected),
+        "every session contributes to the one gauge",
+    )?;
 
-    let mut sessions = Vec::with_capacity(SESSIONS);
-    let mut calls = Vec::with_capacity(SESSIONS);
-    for index in 0..SESSIONS {
+    cancel_calls(calls).await;
+    require_all_released(&sessions)?;
+    check_eq(
+        pending_gauge(snapshotter),
+        Some(0.0),
+        "all cancellations return the gauge to zero",
+    )?;
+    Ok(())
+}
+
+/// Start `count` unpolled sessions, each with one queued call.
+fn start_sessions(count: usize) -> Result<(Vec<Session>, Vec<Call>), Box<dyn Error>> {
+    let mut sessions = Vec::with_capacity(count);
+    let mut calls = Vec::with_capacity(count);
+    for index in 0..count {
         let key = u32::try_from(index).map_err(|_| "session key overflow")?;
         let (client, _peer) = duplex(4096);
         let (handle, driver) = multiplex(
@@ -256,35 +291,33 @@ async fn concurrent_sessions(snapshotter: &Snapshotter) -> Result<(), Box<dyn Er
         sessions.push((handle, driver));
         calls.push(call);
     }
+    Ok((sessions, calls))
+}
 
-    for (handle, _) in &sessions {
+/// Wait until every session retains its one entry.
+async fn wait_all_registered(sessions: &[Session]) -> Result<(), Box<dyn Error>> {
+    for (handle, _) in sessions {
         wait_pending(handle, 1).await?;
     }
-    check_eq(
-        pending_gauge(snapshotter),
-        Some(expected),
-        "every session contributes to the one gauge",
-    )?;
+    Ok(())
+}
 
+/// Require every session to have released its queued entry.
+fn require_all_released(sessions: &[Session]) -> Result<(), Box<dyn Error>> {
+    for (handle, _) in sessions {
+        check_eq(handle.pending_count(), 0, "queued entries are released")?;
+    }
+    Ok(())
+}
+
+/// Abort every call and await its cancellation.
+async fn cancel_calls(calls: Vec<Call>) {
     for call in &calls {
         call.abort();
     }
     for call in calls {
         let _aborted = call.await;
     }
-    for (handle, _) in &sessions {
-        check_eq(handle.pending_count(), 0, "queued entries are released")?;
-    }
-    check_eq(
-        pending_gauge(snapshotter),
-        Some(0.0),
-        "all cancellations return the gauge to zero",
-    )?;
-
-    for (_, driver) in sessions {
-        drop(driver);
-    }
-    Ok(())
 }
 
 /// Wait until `handle` retains `expected` entries.
