@@ -3046,10 +3046,11 @@ the reply rules that apply to frames the classifier chooses as replies.
 
 Routed operations need the client and the router borrowed together, so
 `PooledClientLease` does not expose them: a lease checks out a socket for one
-operation and returns it before the caller can hold a router across calls. Use
-a dedicated `WireframeClient` for a connection that must receive pushes, or
-keep using the lease's split-phase `send_envelope` and `receive_envelope`
-methods.
+operation and returns it before the caller can hold a router across calls. A
+lease's split-phase `send_envelope` and `receive_envelope` methods are not a
+safe substitute either: `receive_envelope` cannot tell a push from the reply,
+and a successful receive releases the lease's reply reservation. Use a dedicated
+`WireframeClient` for a connection that must receive pushes.
 
 ### Client pools
 

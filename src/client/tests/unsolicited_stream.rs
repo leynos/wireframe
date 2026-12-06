@@ -6,7 +6,10 @@
 
 use std::{
     pin::Pin,
-    sync::atomic::AtomicU64,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -342,12 +345,17 @@ async fn a_burst_beyond_the_per_poll_budget_yields_the_executor() {
     timeout(std::time::Duration::from_secs(5), ready.notified())
         .await
         .expect("the writer finishes its burst");
-    let waker = futures::task::noop_waker();
+    let wake_flag = Arc::new(WakeFlag(AtomicBool::new(false)));
+    let waker = futures::task::waker(Arc::clone(&wake_flag));
     let mut context = Context::from_waker(&waker);
 
     assert!(
         matches!(Pin::new(&mut stream).poll_next(&mut context), Poll::Pending),
         "the first poll consumes the budget and yields"
+    );
+    assert!(
+        wake_flag.0.load(Ordering::SeqCst),
+        "the budget exit must request another poll"
     );
     assert_eq!(
         drain(&mut sink),
@@ -368,6 +376,13 @@ async fn a_burst_beyond_the_per_poll_budget_yields_the_executor() {
     );
 
     writer.await.expect("writer task");
+}
+
+/// Records whether a stream asked to be polled again.
+struct WakeFlag(AtomicBool);
+
+impl futures::task::ArcWake for WakeFlag {
+    fn wake_by_ref(arc_self: &Arc<Self>) { arc_self.0.store(true, Ordering::SeqCst); }
 }
 
 /// Drain every currently queued sink item and count it.
