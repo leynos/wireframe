@@ -95,10 +95,28 @@ All notable changes to this project will be documented in this file.
   identifier, correlation identifier, and payload, may return any `Response`
   variant including `Response::Empty`, and does not run `wrap` middleware.
   Without a fallback, unmatched identifiers are logged and dropped as before.
-  Streaming request bodies keep their existing refusal. See
+  The fallback never receives a streaming body; only an identifier registered
+  with `streaming_route` opens one. See
   [ADR 024](docs/adrs/adr-0024-unknown-route-fallback-handler.md) and the
   [users' guide](docs/users-guide.md#fallback-handlers).
   ([#1016](https://github.com/leynos/wireframe/issues/1016))
+
+- **Fixed:** Reject unrepresentable aggregate assembly totals instead of
+  saturating them into the configured limit. The charged total and the incoming
+  first-frame charge now use checked multiplication and addition, so a sum
+  beyond `usize::MAX` fails with the existing connection or in-flight budget
+  error and `attempted: usize::MAX`. Equality with a limit is still admitted,
+  the connection budget is still reported before the in-flight budget, and a
+  state with no aggregate budget now fails closed when its charged total cannot
+  be represented. A refused first frame adds no partial and no charge to the
+  ledger. See
+  [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md).
+
+  Related issues:
+
+  - [#991](https://github.com/leynos/wireframe/issues/991)
+  - [#987](https://github.com/leynos/wireframe/issues/987)
+  - [#825](https://github.com/leynos/wireframe/issues/825)
 
 - Deliver streaming request bodies to route handlers. A route registered with
   `WireframeApp::streaming_route` receives `RequestParts` and a

@@ -26,7 +26,13 @@ use super::{FragmentHeader, FragmentSeries, FragmentStatus, MessageId, Reassembl
 use crate::message::Message;
 
 mod budget;
+
+#[cfg(test)]
+#[path = "budget_tests.rs"]
+mod budget_tests;
+
 mod first_fragment;
+
 #[cfg(test)]
 mod test_support;
 

@@ -170,6 +170,13 @@ jobs:
         run: make test-feature-gate
       - name: Pool without metrics compile check
         run: make test-pool-no-metrics
+      # The scheduled Loom lane fails before a model runs when a diagnostic
+      # trips its warnings-denied build. This reproduces that configuration
+      # for both feature sets here, where a regression is caught per change
+      # rather than the following night.
+      - name: Loom library warnings
+        timeout-minutes: 20
+        run: make check-loom-warnings
       # The contract test proves the prohibition is present in every target
       # root; these probes prove the compiler enforces it.
       - name: Unsafe-code prohibition probes

@@ -1665,7 +1665,9 @@ validates the declaration first. A contradiction reports
 `DeclaredTotalTooSmall` or `DeclaredTotalMismatch` even when the frame also
 exceeds the cap. Once the declaration is valid, the runtime rejects an
 oversized first frame with `MessageTooLarge` before buffering it. The cap also
-applies to every continuation.
+applies to every continuation. The per-message check uses checked arithmetic:
+equality with the cap is admitted, and a size that `usize` cannot represent is
+rejected as `usize::MAX`.
 
 Each buffered partial is also charged a fixed
 `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64 bytes) against the aggregate
@@ -1674,6 +1676,16 @@ towards per-frame admission and pressure; `total_buffered_bytes` still reports
 exact payload bytes, and `total_charged_bytes` reports the budget figure.
 Streaming partials carry no entry charge, though their body chunks are metered
 through the connection queue.
+
+The aggregate check uses the same checked arithmetic. A charged total exactly
+equal to a limit is admitted, and one byte beyond it is rejected. A total that
+`usize` cannot represent is rejected with `attempted` set to `usize::MAX`, even
+when a limit is `NonZeroUsize::MAX` or no aggregate budget is configured. When
+both budgets apply, the connection budget is reported first. A refused first
+frame admits nothing, while a refused continuation frees its partial assembly.
+Admission sweeps expired assemblies before it decides, so a refusal preserves
+the post-sweep state. See
+[ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 #### Concurrent assembly cap
 

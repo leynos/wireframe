@@ -688,7 +688,9 @@ The pieces are:
   `client_framing(&codec)` builds it by pairing `codec.decoder()` and
   `codec.encoder()` with `CombinedCodec` from `src/codec/combined.rs`. Unlike
   the server's `ConnectionCodec`, it does not wrap the decoder in
-  `RecoveryDecoder`: a client decode failure ends the call with a `ClientError`.
+  `RecoveryDecoder`: a client decode failure ends the call with a
+  `ClientError`. The `combined` module is absent from `cfg(loom)` builds, where
+  this client runtime is compiled out.
 - `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F>` carries the
   codec from the builder to the connection and sizes the initial read buffer
   from `max_frame_length`.
@@ -1071,7 +1073,9 @@ The loop's own boundaries are worth knowing when reading or extending it:
   `ConnectionCodec` that frames a stream, so the codec's own state stays
   per-connection. It pairs the codec's halves with `CombinedCodec` from
   `src/codec/combined.rs`, the adapter the client runtime also builds its
-  transport from.
+  transport from. This test-only driver is compiled only in test builds, and
+  the client runtime is absent from `cfg(loom)` builds, so the adapter's module
+  is absent from a Loom dependency build.
 - `src/app/recovery_codec.rs` — `RecoveryDecoder` turns decoder errors into
   `DecodedItem::Failure` values instead of ending the stream.
 - `src/app/inbound_handler/framing.rs` — `prepare_connection_framing` splits a
@@ -1619,6 +1623,16 @@ size limit, and `tests/ui/message_assembly_error_exhaustive_match.rs` pins the
 compile-time break caused by the three new variants, matching the existing
 `ClientError` fixture.
 
+The aggregate check uses the same checked arithmetic. `check_aggregate_budgets`
+starts from `checked_charged_total` — the payload ledger plus one entry charge
+per live partial — and adds the incoming charge. An unrepresentable result is
+rejected with `attempted: usize::MAX`, reporting the connection budget before
+the in-flight budget so the documented precedence is preserved. With neither
+aggregate budget configured, an unrepresentable total still fails closed as
+`ConnectionBudgetExceeded` with a `NonZeroUsize::MAX` limit, and equality with
+a configured limit is admitted. See
+[ADR 021's checked-admission addendum](adrs/adr-0021-bound-concurrent-message-assemblies.md#addendum-2026-12-04-checked-aggregate-admission).
+
 ### Streaming assembly state
 
 `MessageAssemblyState` keeps streaming partials in their own map, so a
@@ -1687,6 +1701,14 @@ by contrast, counts buffered and streaming assemblies together. Admission and
 memory-pressure checks use the charged total so an empty assembly is not free;
 the public payload total keeps its previous meaning.
 
+`AssemblyTracker::checked_total_charged_bytes` returns the charged total as an
+`Option<usize>`, so an unrepresentable total reaches admission as a refusal
+instead of being saturated. The public `total_charged_bytes` wrapper
+debug-asserts that the checked total is representable and falls back to
+`usize::MAX` only for a ledger admission did not produce.
+`PartialAssembly::admit_continuation` therefore takes the checked aggregate
+total as `Option<usize>` and maps `None` to the aggregate overflow error.
+
 The concurrent-assembly cap is checked after the duplicate-key, declared-total,
 and size-limit checks, and after the single-frame return, so those outcomes
 keep their precedence. It counts buffered and streaming assemblies together:
@@ -1701,6 +1723,14 @@ Test-only oracles keep the running state honest. `recompute_buffered_bytes`
 scans the map for the payload total, and `indexed_deadlines` reports the index
 length; the property tests in `accounting_property_tests.rs` require both to
 match the public totals after every generated operation.
+
+The test-only `snapshot()` helper in `state_test_support.rs` captures the
+buffered keys with each partial's metadata, body, series and start time, the
+payload ledger, the charged total, the deadline count, the streaming
+identities, and the deferred-eviction queue. `seed_buffered_payload_bytes` sets
+the running payload total directly, so overflow tests construct numeric ledgers
+without allocating near `usize::MAX`; a seeded ledger deliberately breaks the
+rescan invariant.
 
 ### Fragment reassembly accounting and expiry
 
@@ -2074,6 +2104,13 @@ Use the Makefile targets as the contributor entrypoint for routine validation:
 - `make test-pool-no-metrics` checks the `pool,serializer-bincode` feature set
   with default features disabled and warnings denied. The required `build-test`
   CI job runs it in the `Pool without metrics compile check` step.
+- `make check-loom-warnings` compiles the library under `--cfg=loom` with
+  warnings denied, once with the default features plus `pool,test-support` and
+  once with `--no-default-features` for the metrics-disabled configuration. The
+  required `build-test` job runs it in the `Loom library warnings` step. The
+  scheduled Advanced Tests lane builds the metrics-enabled configuration
+  overnight, and one diagnostic there stops the lane before a model runs; this
+  target catches that regression per change instead.
 - `make test-release-scripts` runs the release scripts' tests and doctests:
   pytest with `--doctest-modules` over `scripts/release`, on Python 3.14 through
   `uv run --no-project --python 3.14` with `pytest>=8` and `hypothesis>=6`, so
@@ -3359,6 +3396,19 @@ metric recording support. These items remain available in ordinary builds under
 their existing feature gates; Loom builds omit APIs and metric implementations
 that depend on runtime facilities outside the model.
 
+Issue #1010 extends the boundary to the diagnostics the warnings-denied Loom
+build found. Under `cfg(loom)`, the combined codec module
+(`src/codec/combined.rs`, `CombinedCodec`) is excluded: the client runtime is
+compiled out under `cfg(loom)`, and the test-only application driver is
+compiled only in test builds. The preamble rejection reason, its label helper
+and both `inc_preamble_rejection` variants are also excluded, while the public
+`wireframe::metrics::PREAMBLE_REJECTIONS` name stays available.
+`DecodeRejectionReason::as_str` is gated where a Loom build without metrics
+would leave it uncalled. `make check-loom-warnings` compiles the library under
+`cfg(loom)` with warnings denied in both feature configurations, so an item
+that loses its only consumer fails in the blocking lane rather than the
+scheduled one.
+
 What Loom schedules, and what it cannot, decides what the models may assert:
 
 | Shared push-path state                 | Type under `cfg(loom)`                          | Scheduled by Loom |
@@ -3607,6 +3657,17 @@ stuck suite; keep the bound independent of the code under test. Use
 `prop_assert_eq!` on structured values rather than `prop_assert!` on booleans,
 so a shrunk counter-example prints actual against expected. Commit any
 `.proptest-regressions` file proptest writes.
+
+### Shared boundary cases for budget checks
+
+[`src/test_helpers/budget_cases.rs`](../src/test_helpers/budget_cases.rs)
+supplies the shared boundary strategy and checked-addition oracle for the
+byte-budget checks. It generates the four boundary labels — equality, one
+beyond, unrepresentable, and headroom — and the tests compare the per-message
+size check, the aggregate assembly check and `ReassemblyBudget::add_bytes`
+against the same oracle. Near-maximum accumulated values, near-maximum addends,
+and both operands near `usize::MAX` keep the extreme cases reachable without
+allocating payload buffers.
 
 ### Integration-test target layout
 

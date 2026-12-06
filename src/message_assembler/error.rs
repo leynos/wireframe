@@ -115,9 +115,12 @@ pub enum MessageAssemblyError {
     ConnectionBudgetExceeded {
         /// Message key whose frame triggered the guard.
         key: MessageKey,
-        /// Total bytes that would result from accepting the frame.
+        /// Total bytes that would result from accepting the frame. An
+        /// unrepresentable total is reported as `usize::MAX`.
         attempted: usize,
-        /// Configured per-connection byte cap.
+        /// Configured per-connection byte cap. When an unrepresentable total
+        /// is refused with no aggregate budget configured, this is
+        /// `NonZeroUsize::MAX`.
         limit: NonZeroUsize,
     },
 
@@ -126,7 +129,8 @@ pub enum MessageAssemblyError {
     InFlightBudgetExceeded {
         /// Message key whose frame triggered the guard.
         key: MessageKey,
-        /// Total bytes that would result from accepting the frame.
+        /// Total bytes that would result from accepting the frame. An
+        /// unrepresentable total is reported as `usize::MAX`.
         attempted: usize,
         /// Configured in-flight byte cap.
         limit: NonZeroUsize,
