@@ -17,11 +17,14 @@ use metrics::{counter, gauge};
 #[cfg(feature = "metrics")]
 static PENDING_TOTAL: Mutex<usize> = Mutex::new(0);
 
-/// Gauge of requests retained by a multiplexed session, abandoned keys
-/// included.
+/// Gauge of requests retained by every multiplexed session in the process,
+/// abandoned keys included.
+///
+/// The gauge is process-wide; use `PendingTable::pending_count` through a
+/// session handle for one session's occupancy.
 ///
 /// ```plaintext
-/// # HELP wireframe_multiplex_pending_requests Requests retained by a multiplexed session.
+/// # HELP wireframe_multiplex_pending_requests Requests retained by all multiplexed sessions.
 /// # TYPE wireframe_multiplex_pending_requests gauge
 /// wireframe_multiplex_pending_requests 3
 /// ```
@@ -50,10 +53,6 @@ pub(crate) fn set_pending(count: usize) {
     let value = f64::from(u32::try_from(count).unwrap_or(u32::MAX));
     gauge!(MULTIPLEX_PENDING).set(value);
 }
-
-/// Record the current retained-entry count.
-#[cfg(not(feature = "metrics"))]
-pub(crate) fn set_pending(_count: usize) {}
 
 /// Record one retained entry across all sessions.
 #[cfg(feature = "metrics")]
