@@ -259,4 +259,3 @@ mod legacy;
 
 #[path = "property_tests.rs"]
 mod properties;
-// weave: run 'weave explain src/preamble/tests.rs' for per-hunk detail, 'weave check' to verify your resolution
