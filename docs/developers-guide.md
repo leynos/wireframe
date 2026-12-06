@@ -3120,7 +3120,8 @@ The `Chat` arm logs peer-controlled text as structured fields:
 record `user` and `msg` through the Debug (`?`) modifier. Debug escaping keeps
 CR, LF, and other control characters inside the single rendered log record, so
 peer text cannot forge extra line-oriented records (CWE-117). Cover changes to
-this contract in `tests/log_safety.rs` and its property companion.
+this contract in `examples/packet_enum_impl/tests/log_safety.rs` and its
+property companion.
 
 This subsection records the boundary decision for the example; a separate ADR
 is not warranted for example-only code.
