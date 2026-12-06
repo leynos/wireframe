@@ -22,6 +22,12 @@ mod close;
 
 mod lane;
 
+#[cfg(test)]
+mod test_hook;
+
+#[cfg(test)]
+pub(crate) use self::test_hook::TestHook;
+
 /// Shared state for [`PushHandle`].
 ///
 /// Holds the high- and low-priority channels alongside an optional rate
@@ -57,10 +63,6 @@ pub(crate) struct PushHandleInner<F> {
     #[cfg(test)]
     pub(crate) test_hook: std::sync::Mutex<Option<TestHook>>,
 }
-
-/// Callback installed by a test to synchronize a `try_push` interleaving.
-#[cfg(test)]
-pub(crate) type TestHook = Arc<dyn Fn(&'static str) + Send + Sync>;
 
 /// Cloneable handle used by producers to push frames to a connection.
 pub struct PushHandle<F>(Arc<PushHandleInner<F>>);
@@ -385,33 +387,6 @@ impl<F: FrameLike> PushHandle<F> {
     /// Returns [`PushError::FrameTooLarge`] when the payload exceeds the limit.
     fn check_frame_len(&self, frame: &F) -> Result<(), PushError> {
         self.0.frame_limits.check(frame)
-    }
-
-    /// Install a test hook invoked at named points inside `try_push`.
-    ///
-    /// Reserved for forcing the reservation-versus-seal interleavings in unit
-    /// tests; the hook is never compiled into a non-test build.
-    #[cfg(test)]
-    pub(crate) fn set_test_hook(&self, hook: Option<TestHook>) {
-        *self
-            .0
-            .test_hook
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
-    }
-
-    /// Run the installed test hook for `point`, if there is one.
-    #[cfg(test)]
-    fn run_test_hook(&self, point: &'static str) {
-        let installed = self
-            .0
-            .test_hook
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(callback) = installed {
-            callback(point);
-        }
     }
 
     /// Downgrade to a `Weak` reference for storage in a registry.

@@ -16,6 +16,8 @@ mod push_ordering;
 
 mod seal_gate;
 
+mod seal_reservation;
+
 mod shutdown_drain;
 
 mod stream_correlation;
