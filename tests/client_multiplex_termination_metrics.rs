@@ -118,10 +118,16 @@ fn termination_paths_emit_their_reason() {
             .build()
             .expect("build runtime");
         runtime.block_on(async {
-            closed_path(&snapshotter).await.expect("closed path");
-            eof_path(&snapshotter).await.expect("peer eof path");
-            handles_path(&snapshotter).await.expect("handles path");
-            read_failure_path(&snapshotter).await.expect("read failure");
+            for ending in [
+                Ending::Closed,
+                Ending::PeerEof,
+                Ending::HandlesDropped,
+                Ending::ReadError,
+            ] {
+                ending_path(&snapshotter, ending)
+                    .await
+                    .expect("termination path");
+            }
             write_failure_path(&snapshotter)
                 .await
                 .expect("write failure");
@@ -130,58 +136,52 @@ fn termination_paths_emit_their_reason() {
     });
 }
 
-/// An explicit close records `closed`.
-async fn closed_path(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
-    let (client, _peer) = duplex(4096);
-    let (handle, driver) = session(client);
-    let task = tokio::spawn(driver.run());
-    handle.close();
-    let outcome = timeout(WAIT, task).await??;
-    outcome?;
-    check_eq(termination_count(snapshotter, "closed"), 1, "closed")?;
-    Ok(())
+/// How a session ends in the termination scenarios.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// An explicit close.
+    Closed,
+    /// The peer closes its stream.
+    PeerEof,
+    /// Every handle is dropped.
+    HandlesDropped,
+    /// The peer sends an undecodable frame.
+    ReadError,
 }
 
-/// Peer EOF records `peer_eof`.
-async fn eof_path(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
-    let (client, peer) = duplex(4096);
-    let (_handle, driver) = session(client);
-    let task = tokio::spawn(driver.run());
-    drop(peer);
-    let outcome = timeout(WAIT, task).await??;
-    outcome?;
-    check_eq(termination_count(snapshotter, "peer_eof"), 1, "peer_eof")?;
-    Ok(())
+impl Ending {
+    /// Return the termination label this ending records.
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::PeerEof => "peer_eof",
+            Self::HandlesDropped => "handles_dropped",
+            Self::ReadError => "read_error",
+        }
+    }
 }
 
-/// Losing every handle records `handles_dropped`.
-async fn handles_path(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
-    let (client, _peer) = duplex(4096);
-    let (handle, driver) = session(client);
-    let task = tokio::spawn(driver.run());
-    drop(handle);
-    let outcome = timeout(WAIT, task).await??;
-    outcome?;
-    check_eq(
-        termination_count(snapshotter, "handles_dropped"),
-        1,
-        "handles_dropped",
-    )?;
-    Ok(())
-}
-
-/// A malformed inbound frame records `read_error`.
-async fn read_failure_path(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
+/// Drive one termination scenario and assert its label.
+async fn ending_path(snapshotter: &Snapshotter, ending: Ending) -> Result<(), Box<dyn Error>> {
     let (client, mut peer) = duplex(4096);
-    let (_handle, driver) = session(client);
+    let (handle, driver) = session(client);
     let task = tokio::spawn(driver.run());
-    peer.write_all(&malformed_frame()).await?;
+    match ending {
+        Ending::Closed => handle.close(),
+        Ending::PeerEof => drop(peer),
+        Ending::HandlesDropped => drop(handle),
+        Ending::ReadError => peer.write_all(&malformed_frame()).await?,
+    }
     let outcome = timeout(WAIT, task).await??;
-    check(outcome.is_err(), "a decode failure must fail run")?;
+    if matches!(ending, Ending::ReadError) {
+        check(outcome.is_err(), "a decode failure must fail run")?;
+    } else {
+        outcome?;
+    }
     check_eq(
-        termination_count(snapshotter, "read_error"),
+        termination_count(snapshotter, ending.reason()),
         1,
-        "read_error",
+        ending.reason(),
     )?;
     Ok(())
 }
