@@ -57,12 +57,14 @@ pub enum ClientError {
         /// The correlation ID received in the response.
         received: Option<u64>,
     },
-    /// A data frame within a streaming response carried a correlation ID that
-    /// does not match the request.
+    /// A data frame or terminator within a streaming response carried a
+    /// correlation ID that does not match the request.
     ///
     /// This error is returned by
     /// [`ResponseStream`](crate::client::ResponseStream) when a data frame
-    /// arrives with an unexpected correlation identifier.
+    /// arrives with an unexpected correlation identifier, or when a
+    /// terminator is stamped for a different request. A terminator without a
+    /// correlation identifier ends the stream cleanly.
     #[rustfmt::skip]
     #[error("correlation ID mismatch in streaming response: expected {expected:?}, received {received:?}")]
     StreamCorrelationMismatch {

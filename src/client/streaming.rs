@@ -37,8 +37,14 @@ where
     ///
     /// The terminator frame (identified by
     /// [`Packet::is_stream_terminator`]) is consumed internally and is not
-    /// yielded to the caller. The stream returns `None` once the terminator
-    /// is received.
+    /// yielded to the caller. A terminator whose identifier is absent or
+    /// matches the request ends the stream with `None`.
+    ///
+    /// Every data frame must carry the request's correlation identifier. A
+    /// terminator may omit it, because protocols are not required to stamp
+    /// their end-of-stream marker; a terminator carrying a different
+    /// identifier yields [`ClientError::StreamCorrelationMismatch`] and then
+    /// ends the stream.
     ///
     /// Back-pressure propagates naturally through TCP flow control: if the
     /// caller reads slowly, the server's writes stall.
@@ -117,9 +123,14 @@ where
     /// already sent the request via [`send_envelope`](Self::send_envelope)
     /// or [`send`](Self::send) and knows the correlation identifier.
     ///
-    /// The returned [`ResponseStream`] validates that every inbound frame
+    /// The returned [`ResponseStream`] validates that every inbound data frame
     /// carries the given `correlation_id` and terminates when a frame
     /// satisfying [`Packet::is_stream_terminator`] arrives.
+    ///
+    /// A terminator without a correlation identifier ends the stream cleanly.
+    /// One stamped for a different request yields
+    /// [`ClientError::StreamCorrelationMismatch`], so a foreign terminator
+    /// cannot look like normal completion.
     ///
     /// # Examples
     ///

@@ -560,6 +560,11 @@ then calls `on_command_end`. Writing the native frame keeps tag, length, or
 padding metadata a custom codec adds outside the payload, which decoding into an
 `Envelope` and re-wrapping would discard. The adapter neither decodes nor
 restamps the frame, so a correlated terminator must be built by the protocol.
+`stream_end_frame` receives only a `ConnectionContext`, which carries no
+request correlation, so a prepared protocol cannot stamp a terminator for the
+request it is ending. The client therefore accepts an ID-less terminator as
+clean completion, and a prepared protocol must emit one: a fixed non-matching
+identifier is rejected with `ClientError::StreamCorrelationMismatch`.
 
 The connection actor stores its outbound producer as one `ActiveOutput` value,
 so a response stream and a multi-packet channel cannot both be active. Its
