@@ -7,7 +7,7 @@
 
 use proptest::prelude::*;
 
-use super::log_safety::{Observation, RecordedAs, decode_chat};
+use super::log_safety::{CapturedField, Observation, RecordedAs, decode_chat};
 
 /// Strategy for peer text, weighted towards record-breaking control characters.
 fn peer_text() -> impl Strategy<Value = String> {
@@ -35,69 +35,74 @@ fn record_breaker() -> impl Strategy<Value = char> {
 
 /// Assert one observation keeps peer text within a single log record.
 fn assert_log_safety(observed: &Observation, user: &str, msg: &str) -> Result<(), TestCaseError> {
+    assert_structured_fields(&observed.events, user, msg)?;
+    assert_single_record(&observed.output)
+}
+
+/// Assert exactly one event carries the static message and Debug peer fields.
+fn assert_structured_fields(
+    events: &[Vec<CapturedField>],
+    user: &str,
+    msg: &str,
+) -> Result<(), TestCaseError> {
     prop_assert_eq!(
-        observed.events.len(),
+        events.len(),
         1,
         "one chat frame must produce exactly one event"
     );
-    let [event] = observed.events.as_slice() else {
+    let Some(event) = events.first() else {
         return Err(TestCaseError::fail("no captured event"));
     };
-    let message = event.iter().find(|field| field.name == "message");
-    let Some(message) = message else {
-        return Err(TestCaseError::fail("no `message` field"));
+    let expected_user = format!("{user:?}");
+    let expected_msg = format!("{msg:?}");
+    assert_debug_field(event, "message", "chat message")?;
+    assert_debug_field(event, "user", &expected_user)?;
+    assert_debug_field(event, "msg", &expected_msg)
+}
+
+/// Assert one captured field is Debug-formatted with the expected rendering.
+fn assert_debug_field(
+    event: &[CapturedField],
+    name: &str,
+    expected: &str,
+) -> Result<(), TestCaseError> {
+    let field = event.iter().find(|field| field.name == name);
+    let Some(field) = field else {
+        return Err(TestCaseError::fail(format!("no `{name}` field")));
     };
     prop_assert_eq!(
-        message.recorded_as,
+        field.recorded_as,
         RecordedAs::Debug,
-        "the static message must arrive through record_debug"
+        "`{}` must arrive through record_debug",
+        name
     );
     prop_assert_eq!(
-        message.value.as_str(),
-        "chat message",
-        "the message must not interpolate peer text"
+        field.value.as_str(),
+        expected,
+        "`{}` must be recorded in Debug form",
+        name
     );
+    Ok(())
+}
 
-    for (name, expected) in [("user", user), ("msg", msg)] {
-        let field = event.iter().find(|field| field.name == name);
-        let Some(field) = field else {
-            return Err(TestCaseError::fail(format!("no `{name}` field")));
-        };
-        prop_assert_eq!(
-            field.recorded_as,
-            RecordedAs::Debug,
-            "`{}` must arrive through record_debug",
-            name
-        );
-        let expected_value = format!("{expected:?}");
-        prop_assert_eq!(
-            field.value.as_str(),
-            expected_value.as_str(),
-            "`{}` must be recorded in Debug form",
-            name
-        );
-    }
-
-    let text = String::from_utf8_lossy(&observed.output);
+/// Assert the rendered output is exactly one control-free record.
+fn assert_single_record(output: &[u8]) -> Result<(), TestCaseError> {
+    let text = String::from_utf8_lossy(output);
     let controls: Vec<char> = text.chars().filter(|ch| ch.is_control()).collect();
     prop_assert_eq!(
-        controls.as_slice(),
-        ['\n'].as_slice(),
+        controls,
+        ['\n'],
         "only the record terminator may be a control character: {:?}",
         text
     );
     prop_assert_eq!(
-        observed
-            .output
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count(),
+        output.iter().filter(|byte| **byte == b'\n').count(),
         1,
         "output must hold exactly one record: {:?}",
         text
     );
     prop_assert_eq!(
-        observed.output.last(),
+        output.last(),
         Some(&b'\n'),
         "the record must be newline-terminated: {:?}",
         text
