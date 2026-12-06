@@ -136,7 +136,15 @@ impl WireframeProtocol for PushProtocol {
 }
 
 /// Build the application shared by both scenarios.
-fn build_app(protocol: PushProtocol, gate: Arc<Gate>) -> wireframe::Result<WireframeApp> {
+///
+/// The streaming route yields its first frame, then waits for `gate` before
+/// yielding the second. `first_frame` is notified between them so the test can
+/// push a notification between two reply frames.
+fn build_app(
+    protocol: PushProtocol,
+    gate: Arc<Gate>,
+    first_frame: Arc<Notify>,
+) -> wireframe::Result<WireframeApp> {
     let call_gate = Arc::clone(&gate);
     let call_handler: Handler<Envelope> = Arc::new(move |_request: &Envelope| {
         let handler_gate = Arc::clone(&call_gate);
@@ -147,12 +155,13 @@ fn build_app(protocol: PushProtocol, gate: Arc<Gate>) -> wireframe::Result<Wiref
 
     let stream_handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope| {
         let stream_gate = Arc::clone(&gate);
+        let first_frame = Arc::clone(&first_frame);
         Box::pin(async move {
             let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
+                yield Envelope::new(STREAM_ROUTE, None, vec![10]);
+                first_frame.notify_one();
                 stream_gate.wait().await;
-                for payload in [10_u8, 20] {
-                    yield Envelope::new(STREAM_ROUTE, None, vec![payload]);
-                }
+                yield Envelope::new(STREAM_ROUTE, None, vec![20]);
             });
             Response::Stream(stream)
         })
@@ -222,7 +231,7 @@ async fn push_and_observe(
 async fn call_returns_the_reply_after_routing_a_live_push() {
     let protocol = PushProtocol::default();
     let gate = Arc::new(Gate::new());
-    let app = build_app(protocol.clone(), Arc::clone(&gate)).expect("app");
+    let app = build_app(protocol.clone(), Arc::clone(&gate), Arc::new(Notify::new())).expect("app");
     let (addr, shutdown) = spawn_server(app).await.expect("server");
     let mut client = WireframeClient::builder()
         .connect(addr)
@@ -266,7 +275,13 @@ async fn call_returns_the_reply_after_routing_a_live_push() {
 async fn stream_completes_after_routing_a_live_push() {
     let protocol = PushProtocol::default();
     let gate = Arc::new(Gate::new());
-    let app = build_app(protocol.clone(), Arc::clone(&gate)).expect("app");
+    let first_frame = Arc::new(Notify::new());
+    let app = build_app(
+        protocol.clone(),
+        Arc::clone(&gate),
+        Arc::clone(&first_frame),
+    )
+    .expect("app");
     let (addr, shutdown) = spawn_server(app).await.expect("server");
     let mut client = WireframeClient::builder()
         .connect(addr)
@@ -286,7 +301,12 @@ async fn stream_completes_after_routing_a_live_push() {
         Ok::<_, wireframe::client::ClientError>(frames)
     };
     let pushed_frame = notification(b"news");
-    let pushed = push_and_observe(&protocol, &mut sink, &pushed_frame, &gate);
+    let pushed = async {
+        // Wait until the first reply frame has been yielded, so the push lands
+        // between the two stream frames rather than before the stream starts.
+        first_frame.notified().await;
+        push_and_observe(&protocol, &mut sink, &pushed_frame, &gate).await
+    };
     let (frames_result, push_result) =
         timeout(EVENT_TIMEOUT, async { tokio::join!(collect, pushed) })
             .await
