@@ -6,6 +6,7 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use futures::{StreamExt, stream};
+use proptest::prelude::*;
 use rstest::rstest;
 use tokio::{
     io::AsyncWriteExt,
@@ -122,6 +123,76 @@ fn the_pair_projection_keeps_the_primary_error(#[case] cleanup_failed: bool) {
     match failure.into_primary() {
         TestError::Msg(message) => assert_eq!(message, SENTINEL, "pair error kept"),
         other => panic!("unexpected projection: {other:?}"),
+    }
+}
+
+/// Prefix the combined error gives the connector cause.
+const CONNECTOR_PREFIX: &str = "connector failed: ";
+/// Marker the combined error uses for the shutdown cause.
+const SHUTDOWN_MARKER: &str = "; server shutdown also failed: ";
+
+/// Strategy for two non-empty messages where neither contains the other.
+fn disjoint_causes() -> impl Strategy<Value = (String, String)> { ("[a-m]{1,12}", "[n-z]{1,12}") }
+
+proptest! {
+    /// A dual failure names arbitrary disjoint causes in order.
+    #[test]
+    fn a_dual_failure_orders_arbitrary_disjoint_causes(
+        (primary, secondary) in disjoint_causes(),
+    ) {
+        let failure = ConnectFailure {
+            primary: TestError::Msg(primary.clone()),
+            shutdown: Some(TestError::Msg(secondary.clone())),
+        };
+        let TestError::Msg(message) = failure.into_test_error() else {
+            return Err(TestCaseError::fail(
+                "a dual failure must project to a message",
+            ));
+        };
+        let cause = message.get(CONNECTOR_PREFIX.len()..);
+        prop_assert!(cause.is_some_and(|rest| rest.starts_with(&primary)));
+        let shutdown_cause = message
+            .find(SHUTDOWN_MARKER)
+            .and_then(|at| message.get(at + SHUTDOWN_MARKER.len()..));
+        prop_assert_eq!(shutdown_cause, Some(secondary.as_str()));
+    }
+
+    /// A clean drain preserves arbitrary primary errors in both projections.
+    #[test]
+    fn a_clean_drain_preserves_arbitrary_primary_errors(
+        message in "[a-z]{1,16}",
+        is_io in any::<bool>(),
+    ) {
+        let primary = || {
+            if is_io {
+                TestError::Io(io::Error::other(message.clone()))
+            } else {
+                TestError::Msg(message.clone())
+            }
+        };
+        let projected = ConnectFailure {
+            primary: primary(),
+            shutdown: None,
+        }
+        .into_test_error();
+        let kept = ConnectFailure {
+            primary: primary(),
+            shutdown: None,
+        }
+        .into_primary();
+        match (&projected, &kept) {
+            (TestError::Msg(first), TestError::Msg(second)) => {
+                prop_assert_eq!(first, &message);
+                prop_assert_eq!(second, &message);
+                prop_assert!(!is_io);
+            }
+            (TestError::Io(first), TestError::Io(second)) => {
+                prop_assert_eq!(first.to_string(), message.clone());
+                prop_assert_eq!(second.to_string(), message.clone());
+                prop_assert!(is_io);
+            }
+            _ => prop_assert!(false, "the projection changed the variant"),
+        }
     }
 }
 
