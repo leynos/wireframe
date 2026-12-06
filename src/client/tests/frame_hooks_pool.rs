@@ -141,6 +141,7 @@ fn assert_replacement_connection(
 /// A stateless rejection could look safe to reuse, but a hook can still
 /// advance state captured in its closure before a later hook rejects. The
 /// socket must be discarded regardless of whether the client has setup state.
+#[rstest]
 #[tokio::test]
 async fn stateless_request_rejection_recycles() -> TestResult {
     let server = PoolTestServer::start().await?;
