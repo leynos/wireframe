@@ -13,13 +13,7 @@
 //! carried without middleware transformation, so a streaming route never
 //! enters a prepared service chain.
 
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use monotony::{MonotonicClock, StdMonotonicClock};
 use tokio::{
@@ -28,6 +22,7 @@ use tokio::{
 };
 use tracing::Instrument as _;
 
+use self::time_source::SystemPreparationTimeSource;
 use super::{
     PrepareError,
     builder::{
@@ -53,6 +48,8 @@ use crate::{
 };
 
 mod accessors;
+
+mod time_source;
 
 mod compat;
 
@@ -141,17 +138,6 @@ trait PreparationTimeSource {
 
     /// Return the elapsed duration since a captured preparation point.
     fn elapsed(&self, started_at: Self::StartedAt) -> Duration;
-}
-
-/// Production time source backed by the monotonic standard-library clock.
-struct SystemPreparationTimeSource;
-
-impl PreparationTimeSource for SystemPreparationTimeSource {
-    type StartedAt = Instant;
-
-    fn start(&self) -> Self::StartedAt { Instant::now() }
-
-    fn elapsed(&self, started_at: Self::StartedAt) -> Duration { started_at.elapsed() }
 }
 
 impl<S, C, E, F> WireframeApp<S, C, E, F>
