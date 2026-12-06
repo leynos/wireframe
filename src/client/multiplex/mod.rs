@@ -104,7 +104,9 @@ use crate::codec::FrameCodec;
 /// [`WireframeClient`](crate::client::WireframeClient)'s lifecycle hooks.
 ///
 /// The submission channel is sized from `config.max_pending_value()`, so the
-/// pending bound is the only admission control.
+/// pending bound is the only admission control. One adapter instance is shared
+/// by the handle and the driver, so state the adapter keeps is observed by
+/// both directions.
 ///
 /// # Examples
 ///
@@ -119,12 +121,14 @@ pub fn multiplex<T, C, A>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     C: FrameCodec,
-    A: FrameCorrelation<Frame = C::Frame> + Clone,
+    A: FrameCorrelation<Frame = C::Frame>,
 {
     let max_pending = config.max_pending_value();
     let table = Arc::new(PendingTable::new(max_pending));
     let (commands, command_rx) = mpsc::channel(max_pending);
+    let (handle_loss, handle_loss_rx) = mpsc::channel(1);
     let close = Arc::new(Notify::new());
+    let shared_adapter = Arc::new(adapter);
     let (read_half, write_half) = split(stream);
     let reader = Box::pin(FramedRead::new(read_half, codec.decoder()));
     let writer = Box::pin(FramedWrite::new(write_half, codec.encoder()));
@@ -132,16 +136,18 @@ where
         table: Arc::clone(&table),
         commands,
         codec,
-        adapter: Arc::new(adapter.clone()),
+        adapter: Arc::clone(&shared_adapter),
         close: Arc::clone(&close),
+        handle_loss,
     };
     let driver = MultiplexDriver {
         reader,
         writer,
-        adapter,
+        adapter: shared_adapter,
         table,
         commands: command_rx,
         close,
+        handle_loss: handle_loss_rx,
     };
     (handle, driver)
 }

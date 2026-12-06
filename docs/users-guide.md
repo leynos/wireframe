@@ -2357,7 +2357,8 @@ nothing is cast or hashed into `u64`, and payload bytes are never rewritten.
 the driver, normally in its own task; it owns the transport, routes each reply
 to the waiter registered under its key, and settles every waiter when the
 session ends. The driver frames through the supplied `FrameCodec` only, so
-exchange any preamble before handing over the stream.
+exchange any preamble before handing over the stream. One adapter instance is
+shared by the handle and the driver, so an adapter may keep state.
 
 The caller supplies and owns the keys. A key stays reserved from registration
 until its reply arrives or the session closes; reusing a reserved key fails with

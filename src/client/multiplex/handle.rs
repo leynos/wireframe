@@ -73,6 +73,8 @@ where
     pub(super) adapter: Arc<A>,
     /// Wakes the driver when closure is requested.
     pub(super) close: Arc<Notify>,
+    /// Signals the driver when the last handle is dropped.
+    pub(super) handle_loss: mpsc::Sender<()>,
 }
 
 impl<C, A> MultiplexHandle<C, A>
@@ -326,6 +328,7 @@ where
             codec: self.codec.clone(),
             adapter: Arc::clone(&self.adapter),
             close: Arc::clone(&self.close),
+            handle_loss: self.handle_loss.clone(),
         }
     }
 }

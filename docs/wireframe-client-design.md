@@ -793,7 +793,8 @@ native metadata, and returns the key of an inbound reply (or `None` when the
 frame is not a reply candidate). The payload is never rewritten, and the key is
 never cast or hashed into `u64`, which keeps the adapter consistent with RFC
 0003's native-identifier rule. The trait is independent of `Packet`, `Envelope`
-and the bincode serializers.
+and the bincode serializers. One adapter instance is shared by the driver and
+every handle, so state it keeps is seen by both directions.
 
 ### Driver, handles and the pending table
 
@@ -843,11 +844,13 @@ key; classification belongs to issue #1028.
 ### Settlement
 
 The driver settles every retained waiter exactly once. It ends on peer EOF, a
-decode or write failure, an explicit `close()`, or the loss of every handle. In
-each case it settles the table, shuts down the write half, and returns an error
-only for a transport or codec failure. A drop guard settles the table if the
-host drops or aborts the driver future, so neither cancellation nor task
-shutdown can strand a waiter.
+decode or write failure, an explicit `close()`, or the loss of every handle.
+Handle loss is signalled independently of command consumption, so a write
+blocked on a peer that stops reading cannot delay termination. In each case it
+settles the table, shuts down the write half, and returns an error only for a
+transport or codec failure. A drop guard settles the table if the host drops or
+aborts the driver future, so neither cancellation nor task shutdown can strand
+a waiter.
 
 Settlement reports `ClientError::SessionClosed { published }`. The flag is
 state-derived: a queued entry was never written, while a published or abandoned

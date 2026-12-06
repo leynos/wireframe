@@ -16,6 +16,10 @@ use std::{fmt::Debug, hash::Hash};
 /// must therefore agree with the peer's protocol, not with any wireframe
 /// envelope: the session never adds or rewrites payload bytes.
 ///
+/// The session shares one adapter instance between its driver and every
+/// handle, so any state the adapter keeps is observed by both stamping and
+/// reply matching.
+///
 /// # Reply classification
 ///
 /// [`reply_key`](Self::reply_key) returns `None` for a frame that is not a
