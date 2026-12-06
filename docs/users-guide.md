@@ -2513,13 +2513,18 @@ never reach either chain.
 Rejecting a frame returns `ClientHookError` from the hook. The caller receives
 [`ClientError::HookRejected`](https://docs.rs/wireframe/latest/wireframe/client/enum.ClientError.html)
 carrying the origin and the hook's own error, and the error hook runs exactly
-once before the rejection is returned. A pooled client never reuses the
-connection after a hook rejection: `ClientError::should_recycle_connection()`
-returns `true` for every rejection. An earlier hook in the chain may have
-changed the connection state, or state captured in its closure, and the client
-cannot prove that the peer observed the same state. A later `StreamChunk` also
-leaves a partial body on the wire, and any inbound `Response` or
-`StreamResponse` has already consumed a frame.
+once before the rejection is returned. The connection must not be reused after
+a hook rejection: `ClientError::should_recycle_connection()` returns `true` for
+every rejection. An earlier hook in the chain may have changed the connection
+state, or state captured in its closure, and the client cannot prove that the
+peer observed the same state. A later `StreamChunk` also leaves a partial body
+on the wire, and any inbound `Response` or `StreamResponse` has already
+consumed a frame.
+
+A pooled client acts on that classification and discards the socket. A direct
+client is not closed automatically, so its caller must close and reconnect
+before sending again; reconnecting does not reset state captured in a hook
+closure.
 
 Recycling rebuilds only the state produced by `on_connection_setup`: the next
 connection reruns the setup handler. The hook chain itself is registered once

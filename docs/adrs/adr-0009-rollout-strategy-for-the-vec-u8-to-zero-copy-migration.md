@@ -403,9 +403,10 @@ changing the existing aliases:
   `InboundFrameContext` and return `ClientHookError`. The contexts expose the
   frame origin, direction, correlation identifier, connection state, and
   payload. A rejection becomes `ClientError::HookRejected { origin, source }`
-  and runs the error hook once. Every rejection recycles the connection,
+  and runs the error hook once. Every rejection marks the connection unusable,
   because an earlier hook may have changed connection state, or state captured
-  in its closure, that the peer has not seen. Recycling reruns
+  in its closure, that the peer has not seen. A pooled client recycles the
+  socket; a direct client's caller must close and reconnect. Recycling reruns
   `on_connection_setup`; state captured in a hook closure is shared across
   reconnections and is not reset by the client.
 - Legacy and contextual hooks share one registration-ordered chain per

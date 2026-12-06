@@ -163,11 +163,13 @@ where
     /// The outbound hook chain runs on every emitted header-plus-chunk frame,
     /// with `FrameOrigin::StreamChunk { index }`. The index is zero-based and
     /// counts frames already written in the current operation. A hook may
-    /// rewrite the frame or reject it with `ClientError::HookRejected`. A
-    /// rejection at index zero has written nothing for this operation; it
-    /// leaves the connection reusable only when the client has no connection
-    /// state. A later rejection has already written part of the body, so the
-    /// connection MUST NOT be reused.
+    /// rewrite the frame or reject it with `ClientError::HookRejected`.
+    /// Every rejection leaves the connection unusable: an earlier hook may
+    /// have changed state the peer has not seen, and a rejection after index
+    /// zero has already written part of the body. A pooled client recycles
+    /// the socket; a direct client is not closed automatically, so its caller
+    /// must close and reconnect before sending again. Reconnecting does not
+    /// reset state captured in a hook closure.
     ///
     /// The error hook is invoked after the send loop returns, outside the
     /// configured timeout. A rejection therefore keeps its `HookRejected`

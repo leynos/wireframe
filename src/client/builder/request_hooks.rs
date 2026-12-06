@@ -108,9 +108,12 @@ where
     ///
     /// Returning [`ClientHookError`] rejects the frame. The caller receives
     /// `ClientError::HookRejected`, and the error hook runs once before the
-    /// rejection is returned. A rejection always recycles the connection: an
-    /// earlier hook may have changed connection state, or state captured in
-    /// its closure, that the peer has not seen.
+    /// rejection is returned. The connection must not be reused afterwards:
+    /// an earlier hook may have changed connection state, or state captured
+    /// in its closure, that the peer has not seen. A pooled client recycles
+    /// the socket; a direct client is not closed automatically, so its caller
+    /// must close and reconnect before sending again. Reconnecting does not
+    /// reset state captured in a hook closure.
     ///
     /// Hooks execute in registration order, interleaved with legacy
     /// [`before_send`](Self::before_send) hooks. Registering a setup handler
@@ -156,9 +159,11 @@ where
     ///
     /// Returning [`ClientHookError`] rejects the frame. Ordinary `receive` and
     /// `call` rejections surface as `ClientError::HookRejected` after the error
-    /// hook runs; an inbound rejection always recycles the connection. A
-    /// rejection inside `ResponseStream` is yielded as the stream's terminal
-    /// error, after the error hook completes.
+    /// hook runs. The connection must not be reused afterwards, because the
+    /// frame was consumed: a pooled client recycles the socket, while a direct
+    /// client's caller must close and reconnect. A rejection inside
+    /// `ResponseStream` is yielded as the stream's terminal error, after the
+    /// error hook completes.
     ///
     /// Hooks execute in registration order, interleaved with legacy
     /// [`after_receive`](Self::after_receive) hooks. Registering a setup

@@ -716,12 +716,13 @@ silently:
 - **Hooks can reject a frame.** `try_before_send` and `try_after_receive`
   receive an opaque context and return `ClientHookError`. A rejection becomes
   `ClientError::HookRejected { origin, source }`, and the error hook runs once
-  before the caller sees it. Every hook rejection recycles the connection,
-  because an earlier hook may have changed state the peer has not seen; only a
-  fresh connection reruns `on_connection_setup`. State captured in a hook
-  closure is shared across reconnections and is not reset, so hooks that keep
-  protocol state must move it into the connection state, validate before
-  mutating, or roll it back before returning `Err`.
+  before the caller sees it. The connection must not be reused afterwards,
+  because an earlier hook may have changed state the peer has not seen; a
+  pooled client recycles the socket, while a direct client's caller must close
+  and reconnect. Only a fresh connection reruns `on_connection_setup`. State
+  captured in a hook closure is shared across reconnections and is not reset,
+  so hooks that keep protocol state must move it into the connection state,
+  validate before mutating, or roll it back before returning `Err`.
 - **Hooks can read setup state.** The context's `state()` and `state_mut()`
   borrow the value returned by `on_connection_setup`. Registering a setup
   handler changes the state type: legacy hooks survive in order, while

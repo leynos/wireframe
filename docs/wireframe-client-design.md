@@ -290,13 +290,15 @@ framing; inbound hooks run after de-framing and before deserialization.
 **Rejection and recycling**: A contextual hook returns `ClientHookError` to
 reject the frame. The client wraps it in
 `ClientError::HookRejected { origin, source }`, runs the error hook exactly
-once, and returns the error. Every hook rejection recycles the connection: an
-earlier hook may have changed the connection state through `state_mut()`, or
-state captured in its closure, and the client cannot prove the peer observed
-the same state. Recycling reruns `on_connection_setup`, which rebuilds the
-state the client owns. State captured in a hook closure is shared by every
-connection built from the same builder and is never reset by recycling; the
-users' guide states the resulting contract for hooks that keep protocol state.
+once, and returns the error. Every hook rejection marks the connection
+unusable: an earlier hook may have changed the connection state through
+`state_mut()`, or state captured in its closure, and the client cannot prove
+the peer observed the same state. A pooled client's lease recycles the socket;
+a direct client is not closed automatically, so its caller must close and
+reconnect. Recycling reruns `on_connection_setup`, which rebuilds the state the
+client owns. State captured in a hook closure is shared by every connection
+built from the same builder and is never reset by recycling; the users' guide
+states the resulting contract for hooks that keep protocol state.
 
 **Stream terminal errors**: `ResponseStream` owns one pending notification
 future. A decode error, correlation mismatch, hook rejection, I/O error, or EOF

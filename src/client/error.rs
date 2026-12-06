@@ -94,10 +94,12 @@ pub enum ClientError {
     /// A client request hook rejected a frame.
     ///
     /// The origin names which hook chain rejected the frame. The connection
-    /// is never reused: an earlier hook may have changed connection state or
-    /// state captured in its closure, and the client cannot prove the peer
+    /// must not be reused: an earlier hook may have changed connection state
+    /// or state captured in its closure, and the client cannot prove the peer
     /// observed the same state. Only a fresh connection, which reruns
-    /// `on_connection_setup`, resets the state the client owns.
+    /// `on_connection_setup`, resets the state the client owns. A pooled
+    /// client recycles the socket; a direct client's caller must close and
+    /// reconnect before sending again.
     #[error("client hook rejected {origin}")]
     HookRejected {
         /// The kind of frame the hook rejected.
@@ -143,9 +145,12 @@ impl ClientError {
     /// refused because the pool closed says nothing about any socket's
     /// protocol state, so none of them require recycling.
     ///
-    /// A hook rejection always recycles. An earlier hook in the chain may
-    /// have mutated the connection state, or state captured in its closure,
-    /// and the client cannot prove that the peer observed the same state.
+    /// A hook rejection always reports that the connection must be discarded.
+    /// An earlier hook in the chain may have mutated the connection state, or
+    /// state captured in its closure, and the client cannot prove that the
+    /// peer observed the same state. The pool acts on this classification; a
+    /// direct client is not closed automatically, so its caller must close and
+    /// reconnect after a rejection.
     #[must_use]
     pub const fn should_recycle_connection(&self) -> bool {
         match self {
