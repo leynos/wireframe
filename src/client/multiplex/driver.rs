@@ -97,8 +97,9 @@ where
     /// Run the session until it terminates.
     ///
     /// Returns `Ok(())` for an orderly end: the peer closed, every handle went
-    /// away, or a handle requested closure. Decode, encode, and transport
-    /// failures are returned after every waiter has been settled.
+    /// away and no retained entry remains, or a handle requested closure.
+    /// Decode, encode, and transport failures are returned after every waiter
+    /// has been settled.
     ///
     /// # Errors
     ///
@@ -126,19 +127,44 @@ where
             &self.table,
             &self.close,
         );
-        let handles = await_handle_loss(&mut self.handle_loss);
-        tokio::pin!(reader, writer, handles);
-        tokio::select! {
-            outcome = &mut reader => outcome,
-            outcome = &mut writer => outcome,
-            () = &mut handles => {
-                // No waiter can survive the last handle, so stop even while a
-                // write is blocked on a peer that neither reads nor closes.
-                debug!("multiplex lost its last request handle");
-                Ok(())
+        let handle_loss = await_handle_loss(&mut self.handle_loss);
+        tokio::pin!(reader, writer, handle_loss);
+        let mut handles_gone = false;
+        let mut writer_done = false;
+        loop {
+            // Create the drain future before checking occupancy, so a removal
+            // that races with the check still wakes this loop.
+            let drained = self.table.drained();
+            if handles_gone && self.table.pending_count() == 0 {
+                return Ok(());
+            }
+            tokio::select! {
+                outcome = &mut reader => return outcome,
+                outcome = &mut writer, if !writer_done => {
+                    writer_done = true;
+                    match outcome {
+                        Ok(WriterEnd::Closed) => return Ok(()),
+                        Ok(WriterEnd::HandlesGone) => handles_gone = true,
+                        Err(error) => return Err(error),
+                    }
+                }
+                () = &mut handle_loss, if !handles_gone => {
+                    debug!("multiplex lost its last request handle");
+                    handles_gone = true;
+                }
+                () = drained, if handles_gone => {}
             }
         }
     }
+}
+
+/// Why the write loop stopped without a transport failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WriterEnd {
+    /// Every handle is gone; no further commands can arrive.
+    HandlesGone,
+    /// A handle requested closure.
+    Closed,
 }
 
 /// Resolve when every request handle has been dropped.
@@ -230,7 +256,7 @@ async fn write_loop<T, C, A>(
     commands: &mut mpsc::Receiver<(A::Key, C::Frame, RegistrationId)>,
     table: &PendingTable<A::Key, C::Frame>,
     close: &Notify,
-) -> Result<(), ClientError>
+) -> Result<WriterEnd, ClientError>
 where
     T: AsyncWrite + Unpin + Send + 'static,
     C: FrameCodec,
@@ -240,18 +266,18 @@ where
         let notified = close.notified();
         if table.is_closed() {
             trace!("multiplex write loop observed a closed session");
-            return Ok(());
+            return Ok(WriterEnd::Closed);
         }
         tokio::select! {
             biased;
             () = notified => {
                 trace!("multiplex write loop observed a close request");
-                return Ok(());
+                return Ok(WriterEnd::Closed);
             }
             command = commands.recv() => {
                 let Some((key, frame, registration)) = command else {
                     debug!("multiplex lost its last request handle");
-                    return Ok(());
+                    return Ok(WriterEnd::HandlesGone);
                 };
                 if !table.mark_published(&key, registration) {
                     trace!(?key, "multiplex skipped a stale or abandoned request");

@@ -1,4 +1,4 @@
-//! A driver must stop when the last handle goes, even while a write blocks.
+//! After the last handle goes, the driver finishes only once the table drains.
 
 use std::time::Duration;
 
@@ -13,14 +13,47 @@ use wireframe::{
 };
 use wireframe_testing::TestResult;
 
-use crate::support::{CALL_TIMEOUT, HotlineIds};
+use crate::support::{CALL_TIMEOUT, HotlineIds, check, read_frame, write_reply};
 
-/// A peer that neither reads nor closes cannot keep the driver alive once
-/// every request handle is dropped.
+/// A retained published key keeps the driver reading until its late reply
+/// retires it, even though every handle is gone.
 #[tokio::test]
-async fn losing_the_last_handle_stops_a_blocked_writer() -> TestResult {
-    // The duplex buffer is smaller than the frame, so the driver's write
-    // blocks while this peer refuses to read.
+async fn last_handle_loss_waits_for_a_retained_reply() -> TestResult {
+    let (client, mut peer) = duplex(4096);
+    let (handle, driver) = multiplex(
+        client,
+        HotlineFrameCodec::new(1024),
+        HotlineIds,
+        MultiplexConfig::default(),
+    );
+    let mut driver_task = tokio::spawn(driver.run());
+    let call_handle = handle.clone();
+    let call =
+        tokio::spawn(async move { call_handle.call_payload(1, Bytes::from_static(b"x")).await });
+    let _request = timeout(CALL_TIMEOUT, read_frame(&mut peer)).await??;
+    call.abort();
+    let _aborted = call.await;
+    drop(handle);
+
+    check(
+        timeout(Duration::from_millis(100), &mut driver_task)
+            .await
+            .is_err(),
+        "the retained key must keep the driver alive",
+    )?;
+
+    write_reply(&mut peer, 1, b"late").await?;
+    let outcome = timeout(CALL_TIMEOUT, driver_task).await??;
+    outcome?;
+    Ok(())
+}
+
+/// A blocked write also keeps the driver alive after the last handle goes;
+/// closing the peer is the terminating event.
+#[tokio::test]
+async fn a_blocked_write_survives_until_the_peer_closes() -> TestResult {
+    // The duplex buffer is smaller than the frame, so the write blocks while
+    // this peer refuses to read further.
     let (client, mut peer) = duplex(64);
     let (handle, driver) = multiplex(
         client,
@@ -28,7 +61,7 @@ async fn losing_the_last_handle_stops_a_blocked_writer() -> TestResult {
         HotlineIds,
         MultiplexConfig::default(),
     );
-    let driver_task = tokio::spawn(driver.run());
+    let mut driver_task = tokio::spawn(driver.run());
     let call_handle = handle.clone();
     let call = tokio::spawn(async move {
         call_handle
@@ -49,9 +82,14 @@ async fn losing_the_last_handle_stops_a_blocked_writer() -> TestResult {
     let _aborted = call.await;
     drop(handle);
 
-    // The final flush waits for the writer deadline, so allow more than the
-    // ordinary call timeout.
-    let outcome = timeout(Duration::from_secs(30), driver_task).await??;
-    outcome?;
+    check(
+        timeout(Duration::from_millis(100), &mut driver_task)
+            .await
+            .is_err(),
+        "the abandoned key must keep the driver alive while the write blocks",
+    )?;
+
+    drop(peer);
+    let _terminated = timeout(CALL_TIMEOUT, driver_task).await??;
     Ok(())
 }
