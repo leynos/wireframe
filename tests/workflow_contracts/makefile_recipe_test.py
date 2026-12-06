@@ -7,14 +7,21 @@ conditional, a second `test-ui` rule that replaces the first, a harness moved
 under a later target, or the Loom `--cfg=loom` flag moved onto the root command
 all leave the text intact while the harness never runs. The checks here read the
 recipe as commands and refuse each of those shapes.
+
+The recipe-reading machinery lives in `makefile_recipe_reader`; the Loom
+warning-denied recipe is pinned in `loom_warnings_recipe_test`.
 """
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
+from makefile_recipe_reader import (
+    conditional_depth,
+    executable_recipe_lines,
+    has_make_conditional,
+    recipe_for,
+)
 from runner_placement_reader import REPO_ROOT
 
 ROOT_HARNESS_COMMAND = "$(CARGO) test --test compile_error"
@@ -22,80 +29,6 @@ LOOM_HARNESS_COMMAND = (
     'CARGO_ENCODED_RUSTFLAGS="--cfg=loom" $(CARGO) test -p wireframe_testing'
     " --test loom_api_surface --features runtime-benchmarks"
 )
-
-#: Make directives that can make a recipe line conditional. A harness behind
-#: one of these may never run, so the contract refuses the recipe outright.
-_MAKE_CONDITIONAL: re.Pattern[str] = re.compile(
-    r"^(?:ifeq|ifneq|ifdef|ifndef|else|endif)\b"
-)
-
-#: The directives that open and close a conditional block. A whole rule written
-#: inside one is not conditional *in its recipe*: the recipe reads clean while
-#: Make skips the rule entirely, so the enclosing block is checked separately.
-_CONDITIONAL_OPEN: re.Pattern[str] = re.compile(r"^(?:ifeq|ifneq|ifdef|ifndef)\b")
-_CONDITIONAL_CLOSE: re.Pattern[str] = re.compile(r"^endif\b")
-
-
-def conditional_depth(makefile: str, limit: int) -> int:
-    """Return how many Make conditionals enclose the line at ``limit``.
-
-    Only column-zero directives count. A tab-indented line is recipe text that
-    Make hands to the shell, which is why the recipe check reads it instead.
-
-    Parameters
-    ----------
-    makefile
-        The whole Makefile text.
-    limit
-        Character index in ``makefile`` to stop reading at.
-
-    Returns
-    -------
-    int
-        The nesting depth of the enclosing conditional blocks.
-    """
-    depth = 0
-    for line in makefile[:limit].splitlines():
-        if line.startswith("\t"):
-            continue
-        if _CONDITIONAL_OPEN.match(line):
-            depth += 1
-        elif _CONDITIONAL_CLOSE.match(line):
-            depth -= 1
-    return depth
-
-#: A ``test-ui`` rule at the start of a line. GNU Make warns about a duplicate
-#: target and runs the last recipe, so the contract must see every rule.
-_UI_TARGET_RULE: re.Pattern[str] = re.compile(r"^test-ui:", re.MULTILINE)
-
-
-def _recipe_body(remainder: str) -> str:
-    """Return the tab-indented recipe lines at the start of ``remainder``.
-
-    ``remainder`` begins part-way through the target line, so its first line is
-    dropped. GNU Make ignores blank lines and comment lines inside a recipe, so
-    those do not end it; the recipe ends at the first line that is neither blank,
-    a comment, nor tab-indented. That line may be another target with no blank
-    line in between, whose commands are not part of this recipe.
-
-    Parameters
-    ----------
-    remainder
-        Makefile text from the end of the ``test-ui:`` matcher onwards.
-
-    Returns
-    -------
-    str
-        The recipe lines, each keeping its leading tab and newline.
-    """
-    lines = remainder.splitlines(keepends=True)[1:]
-    body: list[str] = []
-    for line in lines:
-        if line.startswith("\t"):
-            body.append(line)
-        elif line.strip() and not line.lstrip().startswith("#"):
-            break
-    return "".join(body)
 
 
 def ui_recipe(makefile: str) -> str:
@@ -116,19 +49,9 @@ def ui_recipe(makefile: str) -> str:
     ------
     AssertionError
         If the Makefile declares no ``test-ui`` rule, more than one, or a rule
-        that sits inside a Make conditional. GNU Make replaces an earlier
-        recipe with a later one, so reading the first rule would check a recipe
-        the build does not run; a rule inside an inactive conditional never
-        runs at all, however clean its recipe reads.
+        that sits inside a Make conditional.
     """
-    rules = list(_UI_TARGET_RULE.finditer(makefile))
-    assert len(rules) == 1, (
-        f"the Makefile must declare exactly one test-ui rule, found {len(rules)}"
-    )
-    assert conditional_depth(makefile, rules[0].start()) == 0, (
-        "the test-ui rule must not sit inside a Make conditional"
-    )
-    return _recipe_body(makefile[rules[0].end() :])
+    return recipe_for(makefile, "test-ui")
 
 
 def ui_target_body() -> str:
@@ -141,50 +64,6 @@ def ui_target_body() -> str:
         line.
     """
     return ui_recipe((REPO_ROOT / "Makefile").read_text())
-
-
-def executable_recipe_lines(target: str) -> list[str]:
-    """Return the commands a Makefile recipe actually runs.
-
-    Comments and ``echo`` lines document or narrate a command. Counting them
-    would let an edit replace a harness invocation with an announcement of one
-    and still satisfy the contract.
-
-    Parameters
-    ----------
-    target : str
-        Recipe text, with one command per line.
-
-    Returns
-    -------
-    list[str]
-        Executable commands, with the leading ``@`` removed.
-    """
-    stripped = (line.strip() for line in target.splitlines())
-    commands = [
-        line.removeprefix("@")
-        for line in stripped
-        if line and not line.startswith("#")
-    ]
-    return [command for command in commands if not command.startswith("echo")]
-
-
-def has_make_conditional(target: str) -> bool:
-    """Return whether a recipe contains a Make conditional directive.
-
-    Parameters
-    ----------
-    target : str
-        Recipe text, with one line per recipe line.
-
-    Returns
-    -------
-    bool
-        ``True`` when any line is a Make conditional directive.
-    """
-    return any(
-        _MAKE_CONDITIONAL.match(line.strip()) for line in target.splitlines()
-    )
 
 
 def assert_ui_target_keeps_harnesses(target: str) -> None:
@@ -226,12 +105,27 @@ def test_ui_target_keeps_both_harnesses() -> None:
             "test-ui:\n\t@true\n\ntest-ui:\n\t@echo nothing to run\n",
             id="duplicate",
         ),
+        pytest.param(
+            "test-ui:\n\t@true\n\ntest-ui :\n\t@echo nothing to run\n",
+            id="duplicate-spaced",
+        ),
     ],
 )
 def test_ui_target_requires_one_unambiguous_rule(makefile: str) -> None:
     """A missing or repeated ``test-ui`` rule is refused, not guessed at."""
     with pytest.raises(AssertionError, match="exactly one"):
         ui_recipe(makefile)
+
+
+def test_executable_recipe_lines_refuses_backslash_continuations() -> None:
+    """A continued narration line cannot become a separate command.
+
+    Make folds the two physical lines into one shell command, so filtering
+    only the first would let ``@echo`` hide the check on the next line.
+    """
+    recipe = "@echo built \\\n    && $(CARGO) test\n"
+    with pytest.raises(AssertionError, match="continuation"):
+        executable_recipe_lines(recipe)
 
 
 #: A ``test-ui`` rule whose harnesses sit under a later target, with no blank
@@ -332,6 +226,20 @@ def test_conditional_depth_counts_only_enclosing_blocks() -> None:
     rule = makefile.index("test-ui:")
     assert conditional_depth(makefile, rule) == 0, (
         "a closed block and a recipe-text directive must not count"
+    )
+
+
+def test_conditional_depth_counts_space_indented_directives() -> None:
+    """GNU Make accepts leading spaces before a conditional directive."""
+    makefile = (
+        " ifeq (0,1)\n"
+        " test-ui:\n"
+        f"\t{ROOT_HARNESS_COMMAND}\n"
+        " endif\n"
+    )
+    rule = makefile.index("test-ui:")
+    assert conditional_depth(makefile, rule) == 1, (
+        "a space-indented conditional must enclose the rule"
     )
 
 

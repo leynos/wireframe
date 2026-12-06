@@ -56,8 +56,13 @@ pub(crate) enum DecodeRejectionReason {
     DecodeError,
 }
 
+#[cfg(any(feature = "metrics", not(loom)))]
 impl DecodeRejectionReason {
     /// Return the stable metric label for this rejection reason.
+    ///
+    /// The label is read by the counter when metrics are enabled and by the
+    /// server's tracing fields whenever the server is compiled, so only a
+    /// Loom build without metrics leaves it uncalled.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::LimitExceeded => "limit_exceeded",
