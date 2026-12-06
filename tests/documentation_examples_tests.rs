@@ -94,6 +94,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-shared-state",
     "guide-state-max-concurrent-assemblies",
     "guide-streaming-request-handler",
+    "guide-testing-connector",
     "guide-testing-dependencies",
     "guide-testing-fixtures",
     "guide-testing-observability",

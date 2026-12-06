@@ -3695,8 +3695,52 @@ async fn main() -> TestResult<()> {
 ```
 
 `pair.client_mut()` gives you the client. `spawn_wireframe_pair_default` uses
-default client settings. If the client cannot connect, the server is torn down,
-so nothing leaks into later tests.
+default client settings. If the client cannot connect, the server is stopped
+and its drain awaited before the client's error is returned, so nothing leaks
+into later tests.
+
+### A caller-supplied connector
+
+`wireframe_testing::spawn_wireframe_server_and_connect` composes a ready server
+with any protocol-specific client. It accepts a configured but unbound
+`WireframeServer` and one asynchronous connector closure. The helper starts the
+server, passes the bound loopback address to the connector once, and returns
+the running handle and the connector's client together:
+
+<!-- tested-example: guide-testing-connector -->
+```rust,no_run
+use wireframe::{app::WireframeApp, server::WireframeServer};
+use wireframe_testing::{TestResult, spawn_wireframe_server_and_connect};
+
+async fn example() -> TestResult<()> {
+    let (mut server, peer) = spawn_wireframe_server_and_connect(
+        WireframeServer::new(|| -> WireframeApp { WireframeApp::default() }),
+        |addr| async move { Ok(tokio::net::TcpStream::connect(addr).await?) },
+    )
+    .await?;
+
+    // Use the caller's protocol client here.
+    drop(peer);
+    server.shutdown().await?;
+    Ok(())
+}
+```
+
+The connector owns the protocol details: it may perform a typed handshake,
+build a client through a type-changing builder method, or return a client that
+is not a `WireframeClient` at all. The helper adds no lifetime, `Send`,
+`Clone`, or teardown bound to the connector or its client. Closing the client
+belongs to its owner, which then calls `shutdown().await` on the handle.
+
+If the connector fails, the helper stops the server and awaits its drain before
+resolving. A clean drain returns the connector's error unchanged; the wait is
+bounded by the server's configured shutdown timeout (five seconds for the
+default harness options), and a timed-out drain leaves in-flight work to finish
+on its own, returning a `TestError::Msg` that names the connector failure first
+and the shutdown failure second. A clean drain keeps the connector's own typed
+error, for example `TestError::Client`. Cancelling the helper future while the
+connector is still running drops the running handle, which requests shutdown
+without waiting; the listener is released once the accept loops exit.
 
 ### Counting allocations
 
