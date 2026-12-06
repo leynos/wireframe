@@ -329,9 +329,9 @@ obligation. Waiting for compiler admission consumes no retry.
 
 ### Tolerance outcome (2026-12-03)
 
-Measured on the delivered tree against the rebased target `ebca7a33` with the
-commands above (earlier rebase bases were `56b0ab58` and `bfb3b1d8`; the
-pre-rebase implementation base was `9fee5ca4`):
+Measured on the delivered tree against the rebased target `62188f48` with the
+commands above (earlier rebase bases were `ebca7a33`, `56b0ab58` and
+`bfb3b1d8`; the pre-rebase implementation base was `9fee5ca4`):
 
 - files: 35 (budget 25)
 - code: +1,992 / -144 = net 1,848 (budget 1,000)
@@ -556,6 +556,13 @@ operator directed this branch to be merged, ratifying the recorded breach.
       disjoint causes, and clean-drain preservation for both variants in both
       projections. The operator directed the merge on 6 December 2026,
       ratifying the recorded tolerance breach.
+- [x] (2026-12-06) Rebased onto `62188f48` after main advanced. The replay was
+      patch-identical for every commit; the four registration lines in
+      `tests/fixtures/mod.rs`, `tests/scenarios/mod.rs`, `tests/steps/mod.rs`
+      and `tests/documentation_examples_tests.rs` were restored explicitly
+      after a semantic merge driver auto-resolved them away. Re-gating and
+      re-publication follow on this base; earlier assessments are superseded by
+      the resulting candidate.
 
 ## Surprises and discoveries
 
