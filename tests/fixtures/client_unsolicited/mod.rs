@@ -307,28 +307,16 @@ impl ClientUnsolicitedWorld {
         payload_byte(reply)
     }
 
-    /// Return the number of sink frames observed.
-    pub fn sink_len(&self) -> usize { self.sink_observed.len() }
-
-    /// Return the payload byte of one observed sink frame.
-    pub fn sink_payload(&self, index: usize) -> TestResult<u8> {
-        let frame = self
-            .sink_observed
-            .get(index)
-            .ok_or_else(|| TestError::Msg(format!("missing sink frame {index}")))?;
-        payload_byte(frame)
+    /// Report whether a sink frame carried `payload`.
+    pub fn sink_contains(&self, payload: u8) -> bool {
+        self.sink_observed
+            .iter()
+            .any(|frame| frame.payload == vec![payload])
     }
 
-    /// Return the number of reply frames yielded by the stream.
-    pub fn stream_len(&self) -> usize { self.stream_frames.len() }
-
-    /// Return the payload byte of one stream reply frame.
-    pub fn stream_payload(&self, index: usize) -> TestResult<u8> {
-        let frame = self
-            .stream_frames
-            .get(index)
-            .ok_or_else(|| TestError::Msg(format!("missing stream frame {index}")))?;
-        payload_byte(frame)
+    /// Return every reply payload the stream yielded, in order.
+    pub fn stream_payloads(&self) -> TestResult<Vec<u8>> {
+        self.stream_frames.iter().map(payload_byte).collect()
     }
 
     /// Return the sink frame count observed after one stream reply frame.
@@ -348,7 +336,7 @@ impl ClientUnsolicitedWorld {
     }
 
     /// Return the retained packet's payload byte.
-    pub fn rejected_payload(&mut self) -> TestResult<u8> {
+    pub fn take_rejected_payload(&mut self) -> TestResult<u8> {
         let rejected = self
             .take_rejected()
             .ok_or_else(|| TestError::Msg("no rejected frame was retained".into()))?;

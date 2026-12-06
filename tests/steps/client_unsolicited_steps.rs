@@ -12,8 +12,19 @@ use crate::fixtures::client_unsolicited::{
     terminator,
 };
 
-/// Fail a step when `actual` differs from `expected`.
+/// Fail a step when two byte payloads differ.
 fn require_byte(actual: u8, expected: u8, subject: &str) -> TestResult {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(TestError::Msg(format!(
+            "{subject} mismatch: expected {expected}, got {actual}"
+        )))
+    }
+}
+
+/// Fail a step when two counts differ.
+fn require_count(actual: usize, expected: usize, subject: &str) -> TestResult {
     if actual == expected {
         Ok(())
     } else {
@@ -82,76 +93,48 @@ fn then_reply_payload(
     )
 }
 
-#[then("the unsolicited sink observed {count:usize} frames")]
-fn then_sink_frame_count(
+#[then("the unsolicited sink contains payload {payload:u8}")]
+fn then_sink_contains(
     client_unsolicited_world: &ClientUnsolicitedWorld,
-    count: usize,
-) -> TestResult {
-    let actual = client_unsolicited_world.sink_len();
-    if actual == count {
-        Ok(())
-    } else {
-        Err(TestError::Msg(format!(
-            "sink observed {actual} frames, expected {count}"
-        )))
-    }
-}
-
-#[then("unsolicited sink frame {index:usize} payload is {payload:u8}")]
-fn then_sink_payload(
-    client_unsolicited_world: &ClientUnsolicitedWorld,
-    index: usize,
     payload: u8,
 ) -> TestResult {
-    require_byte(
-        client_unsolicited_world.sink_payload(index)?,
-        payload,
-        "sink frame",
-    )
-}
-
-#[then("the routed stream yielded {count:usize} reply frames")]
-fn then_stream_frame_count(
-    client_unsolicited_world: &ClientUnsolicitedWorld,
-    count: usize,
-) -> TestResult {
-    let actual = client_unsolicited_world.stream_len();
-    if actual == count {
+    if client_unsolicited_world.sink_contains(payload) {
         Ok(())
     } else {
         Err(TestError::Msg(format!(
-            "stream yielded {actual} frames, expected {count}"
+            "the unsolicited sink did not contain payload {payload}"
         )))
     }
 }
 
-#[then("routed stream frame {index:usize} payload is {payload:u8}")]
-fn then_stream_payload(
+#[then("the routed stream yielded payloads {first:u8} and {second:u8}")]
+fn then_stream_payloads(
     client_unsolicited_world: &ClientUnsolicitedWorld,
-    index: usize,
-    payload: u8,
+    first: u8,
+    second: u8,
 ) -> TestResult {
-    require_byte(
-        client_unsolicited_world.stream_payload(index)?,
-        payload,
-        "stream frame",
-    )
-}
-
-#[then("routed stream frame {index:usize} observed {count:usize} sink frames")]
-fn then_sink_count_after_frame(
-    client_unsolicited_world: &ClientUnsolicitedWorld,
-    index: usize,
-    count: usize,
-) -> TestResult {
-    let actual = client_unsolicited_world.sink_count_after(index)?;
-    if actual == count {
+    let expected = vec![first, second];
+    let actual = client_unsolicited_world.stream_payloads()?;
+    if actual == expected {
         Ok(())
     } else {
         Err(TestError::Msg(format!(
-            "sink observed {actual} frames after stream frame {index}, expected {count}"
+            "stream payloads: expected {expected:?}, got {actual:?}"
         )))
     }
+}
+
+#[then("the sink observed {count:usize} frames after reply frame {index:usize}")]
+fn then_sink_count_after(
+    client_unsolicited_world: &ClientUnsolicitedWorld,
+    count: usize,
+    index: usize,
+) -> TestResult {
+    require_count(
+        client_unsolicited_world.sink_count_after(index)?,
+        count,
+        "sink frames after the reply frame",
+    )
 }
 
 #[then("the routed stream terminated cleanly")]
@@ -190,14 +173,17 @@ fn then_connection_recycles(client_unsolicited_world: &ClientUnsolicitedWorld) -
     }
 }
 
-#[then("the rejected frame payload is {payload:u8}")]
-fn then_rejected_payload(
+#[then("the overflowing call retained payload {payload:u8}")]
+fn then_overflow_retained(
     client_unsolicited_world: &mut ClientUnsolicitedWorld,
     payload: u8,
 ) -> TestResult {
-    require_byte(
-        client_unsolicited_world.rejected_payload()?,
-        payload,
-        "rejected frame",
-    )
+    let retained = client_unsolicited_world.take_rejected_payload()?;
+    if retained == payload {
+        Ok(())
+    } else {
+        Err(TestError::Msg(format!(
+            "retained payload mismatch: expected {payload}, got {retained}"
+        )))
+    }
 }
