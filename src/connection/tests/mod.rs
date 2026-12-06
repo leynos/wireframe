@@ -14,6 +14,8 @@ pub(super) mod installed_output;
 
 mod push_ordering;
 
+mod seal_gate;
+
 mod shutdown_drain;
 
 mod stream_correlation;

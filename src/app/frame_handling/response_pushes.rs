@@ -8,23 +8,23 @@
 //! still connected, so the handler keeps being polled during that write rather
 //! than waiting for the transport.
 
-use std::{future::Future, io, pin::Pin, time::Duration};
+use std::{future::Future, io, time::Duration};
 
 use futures::Sink;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::ResponseContext;
+use super::{
+    ResponseContext,
+    response_pushes_watch::{HandlerRun, slot_filled},
+};
 use crate::{
-    app::{Envelope, Packet, PushWriteDiagnostics, codec_driver::ActorFrameSink},
+    app::{PushWriteDiagnostics, codec_driver::ActorFrameSink},
     close::CloseMode,
     codec::FrameCodec,
-    connection::{ConnectionActor, PendingPushes, PushSink},
-    correlation::CorrelatableFrame,
-    hooks::ErasedProtocolError,
+    connection::{PendingPushes, PushSink},
     metrics::PushWriteAbandonReason,
     middleware::DeferredSlot,
-    push::FrameLike,
     serializer::Serializer,
 };
 
@@ -254,78 +254,6 @@ where
     F: FrameCodec,
 {
     PushWriteDiagnostics::new(ctx.actor.connection_id(), ctx.actor.peer_addr())
-}
-
-/// The handler future plus a response it produced during a push write.
-///
-/// A push write can block on a peer that stopped reading while the peer is
-/// still observed, so the handler keeps being polled during the write. Once it
-/// completes, its response is stored here and the future is never polled
-/// again, because polling a completed future is not allowed.
-struct HandlerRun<'a, Fut: Future> {
-    /// Handler future, polled until it completes.
-    call: Pin<&'a mut Fut>,
-    /// Response captured when the handler finished during a push write.
-    finished: Option<Fut::Output>,
-    /// When the response was captured, which starts any close deadline.
-    finished_at: Option<Instant>,
-    /// Reads the close a response asks for, if any.
-    ///
-    /// A function pointer keeps the run independent of the response type, so
-    /// the connection can record a handler's close as soon as it is produced
-    /// rather than after a blocked push write finishes.
-    close_mode: fn(&Fut::Output) -> Option<CloseMode>,
-    /// Slot a route handler publishes its response through.
-    ///
-    /// The handler's response exists here as soon as the route service builds
-    /// it, even while post-handler middleware still runs, so its close can be
-    /// recorded before the chain returns.
-    close_slot: Option<DeferredSlot>,
-    /// Whether the slot's close has yet to be recorded.
-    watching_close: bool,
-}
-
-impl<Fut: Future> HandlerRun<'_, Fut> {
-    /// Resolve with the handler's response unless it already finished.
-    ///
-    /// The future stays pending once the response is stored, so this can stay
-    /// one arm of a `select!` without polling the completed handler again.
-    async fn poll_while_running(&mut self) -> Fut::Output {
-        if self.finished.is_some() {
-            return std::future::pending().await;
-        }
-        self.call.as_mut().await
-    }
-
-    /// Whether a route handler's close has yet to be recorded.
-    const fn is_watching_close(&self) -> bool { self.watching_close }
-
-    /// Record the close a route handler published behind its middleware.
-    ///
-    /// The slot is filled by the route service as soon as the handler returns,
-    /// so this bounds middleware that is still awaiting. An immediate close is
-    /// left for delivery, because it delivers its reply in full.
-    fn record_route_close<P>(
-        &mut self,
-        actor: &mut ConnectionActor<Envelope, ErasedProtocolError, P>,
-    ) where
-        P: FrameLike + CorrelatableFrame + Packet,
-    {
-        if !self.watching_close {
-            return;
-        }
-        self.watching_close = false;
-        let close = self.close_slot.as_ref().and_then(DeferredSlot::close);
-        actor.close_after_reply_started(close);
-    }
-}
-
-/// Wait for a route handler's published response, if a slot exists.
-async fn slot_filled(slot: Option<&DeferredSlot>) {
-    match slot {
-        Some(slot) => slot.filled().await,
-        None => std::future::pending().await,
-    }
 }
 
 /// Terms governing a push write made while a handler runs.
