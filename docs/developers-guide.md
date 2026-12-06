@@ -2991,7 +2991,12 @@ connection spawning, and shutdown-aware accept loops. Keep example-specific
 address parsing, app construction, handlers, and middleware in the example file.
 `tracing-subscriber` and the Prometheus exporter are development dependencies
 for examples, tests, and doctests; applications supply their own tracing
-subscriber and exporter.
+subscriber and exporter. `memchr` is likewise a root development dependency
+(`Cargo.toml`, `[dev-dependencies]`, `memchr = "2.7"`): the RESP example uses
+`memchr::memmem::find` for its bounded CRLF search in
+`examples/resp_codec_impl/line.rs`, and the dependency stays out of the runtime
+`[dependencies]` table, which
+`tests/workflow_contracts/dependency_scoping_test.py` enforces.
 
 Clippy rejects `std::env::var`, `var_os`, `vars`, `vars_os`, `set_var`,
 `remove_var`, and `set_current_dir` through the disallowed-methods list in
