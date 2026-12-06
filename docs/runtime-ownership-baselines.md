@@ -1498,10 +1498,12 @@ large observed difference from one uncontrolled pair, filed as
 [#945](https://github.com/leynos/wireframe/issues/945) so it is not lost.
 
 One liveness gap was found while adding retained-lease coverage: a cancelled
-whole-request call or blocked checkout leaves the slot's protocol permit in the
-lease, so a later operation on that lease self-waits. It is independent of the
-socket-safety invariant in #548 and is filed as
-[#943](https://github.com/leynos/wireframe/issues/943).
+whole-request call or blocked checkout left the slot's protocol permit in the
+lease, so a later operation on that lease self-waited. It was independent of
+the socket-safety invariant in #548 and was tracked by
+[#943](https://github.com/leynos/wireframe/issues/943); it is fixed for
+[#827](https://github.com/leynos/wireframe/issues/827) by the permit guard and
+its retained-lease regressions in `src/client/pool/lease_cancellation_tests.rs`.
 
 ## Caller fast-path capture (2026-12-04)
 

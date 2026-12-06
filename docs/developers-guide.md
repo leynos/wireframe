@@ -513,14 +513,31 @@ The prepared actor receives no protocol hooks at all: it is built in the
 actor's no-hook mode, so it holds no `ProtocolHooks` value and no
 `ConnectionProtocol`. The error hook, the stream terminator, and the completion
 hook all run through the pipeline's single owner as part of `forward_response`;
-no callback is dispatched twice. The prepared path invokes
-`on_connection_setup` once, with the connection's `PushHandle`, after the
-registry entry is published and before the first inbound frame is read, so
-setup can address its own connection or any other live one and can queue a push
-ahead of the first request. `on_eof` runs once when the peer abandons a frame
-part-way through, and never for a clean close at a frame boundary. The
-application-level connection setup and teardown callbacks registered on
-`WireframeApp` are separate hooks.
+no callback is dispatched twice. Because the actor cannot run the error hook,
+it keeps the protocol error that failed its latest response, and
+`complete_response` takes it with `take_unreported_protocol_error` and hands it
+to `FramePipeline::handle_error`.
+
+The application path names one protocol error type throughout:
+`ErasedProtocolError`. `WireframeApp::route_fallible_response` wraps the
+handler when the route is registered, and the wrapper erases each typed error
+as the connection polls the reply stream. `route_response` delegates to it with
+the error fixed to `()`, and `with_protocol` stores the protocol behind the
+crate-private `ErasedProtocol` adapter, which downcasts the value to the
+protocol's own `ProtocolError` before it calls `handle_error`. An error of any
+other type is logged and skips the hook, unless the protocol declares
+`ErasedProtocolError` itself and so accepts every error. The adapter forwards
+every `WireframeProtocol` method by hand, so a method added to the trait needs
+a forwarding implementation there and a test through the adapter in
+`tests/server_protocol_hooks.rs`; see
+[ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md).
+The prepared path invokes `on_connection_setup` once, with the connection's
+`PushHandle`, after the registry entry is published and before the first
+inbound frame is read, so setup can address its own connection or any other
+live one and can queue a push ahead of the first request. `on_eof` runs once
+when the peer abandons a frame part-way through, and never for a clean close at
+a frame boundary. The application-level connection setup and teardown callbacks
+registered on `WireframeApp` are separate hooks.
 
 `on_eof` dispatch belongs to the connection loop in
 `src/app/inbound_handler/core.rs`; the actor never sees a read error. Framing
@@ -543,6 +560,11 @@ then calls `on_command_end`. Writing the native frame keeps tag, length, or
 padding metadata a custom codec adds outside the payload, which decoding into an
 `Envelope` and re-wrapping would discard. The adapter neither decodes nor
 restamps the frame, so a correlated terminator must be built by the protocol.
+`stream_end_frame` receives only a `ConnectionContext`, which carries no
+request correlation, so a prepared protocol cannot stamp a terminator for the
+request it is ending. The client therefore accepts an ID-less terminator as
+clean completion, and a prepared protocol must emit one: a fixed non-matching
+identifier is rejected with `ClientError::StreamCorrelationMismatch`.
 
 The connection actor stores its outbound producer as one `ActiveOutput` value,
 so a response stream and a multi-packet channel cannot both be active. Its
@@ -1476,6 +1498,14 @@ with a pending response, because recycling would discard the very connection
 that reply will arrive on. Drop marks the socket for discard before releasing
 the gate. Completed whole-request operations retain the existing
 `ClientError::should_recycle_connection` policy.
+
+Cancellation is covered by a separate guard around the lease's stored permit.
+The checkout guard is declared after it, so an armed checkout is dropped first
+and clears the pending-response count; the permit guard then returns the permit
+to the slot when no reply is owed. A blocked checkout cancelled while a
+split-phase reply is pending keeps the permit, because the lease still owns
+that reply. `admit_operation` also reuses a stored permit when no reply is
+pending rather than reacquiring the size-one gate.
 
 `ManagedClientConnection` owns its client in an `Option` and takes it once when
 teardown starts. Calls through `client_mut` return a disconnection error after
@@ -3090,10 +3120,44 @@ TCP server examples that share the standard
 tracing and the current-thread Tokio runtime explicitly, then use
 `WireframeServer::from_app` for server preparation, listener binding,
 connection spawning, and shutdown-aware accept loops. Keep example-specific
-address parsing, app construction, handlers, and middleware in the example file.
+address parsing in the example file. When an example needs its own tests, its
+app construction, handlers, and middleware may move into a sibling `#[path]`
+module so the test target exercises the same builder the server runs;
+`examples/packet_enum.rs` uses `examples/packet_enum_impl/` this way.
 `tracing-subscriber` and the Prometheus exporter are development dependencies
 for examples, tests, and doctests; applications supply their own tracing
 subscriber and exporter.
+
+### Nested-payload validation in `packet_enum`
+
+`examples/packet_enum_impl/preflight.rs` validates the encoded inner `Frame`
+before bincode decodes it. The walker must mirror bincode's prefix reads for the
+`Frame` field and variant order: a varint header count, two strings per
+header, a `u32` variant, and then the variant payload. It rejects a header
+count above `MAX_HEADERS` (256) or above `remaining / 2`, every string length
+above the remaining bytes, a `Stats` count whose vector claim would take the
+decoder's claimed-byte total above `MAX_FRAME_LENGTH`, unknown variants, and
+invalid UTF-8. The claimed total mirrors bincode: eight bytes per length
+prefix, four for the variant, the walked string bytes, and the header map's
+outstanding entry claims, released one entry at a time. It never returns
+`DecodeError::LimitExceeded`, so the framework's parse fallback still applies,
+and it accepts trailing bytes because bincode decodes a prefix. Keep the walker
+in step with the packet types; the hand-picked cases and the properties in
+`tests/preflight.rs` and `tests/properties.rs` compare it with the raw decoder.
+
+The example's `serializer.rs` implements `Serializer` directly rather than
+`MessageCompatibilitySerializer`, because the blanket adapters would overlap
+the concrete `Envelope` adapters. `FrameMetadata::parse` and `DecodeWith`
+decode the outer envelope, then run the allocation-free preflight for route 1.
+Validation therefore runs once per codec frame and assumes the example has no
+fragmentation or message assembly; a protocol that splits one message across
+frames must validate the reassembled payload instead. A rejection is an
+envelope decode failure, so it counts towards the connection's ten-failure
+malformed-input limit. `DecodeMiddleware` performs the single full decode
+needed for logging and fails closed without forwarding an undecodable payload.
+
+This subsection records the boundary decision for the example; a separate ADR
+is not warranted for example-only code.
 
 Clippy rejects `std::env::var`, `var_os`, `vars`, `vars_os`, `set_var`,
 `remove_var`, and `set_current_dir` through the disallowed-methods list in

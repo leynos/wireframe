@@ -18,7 +18,7 @@ use crate::{
         middleware_types::{Middleware, StreamingHandler},
     },
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
-    hooks::WireframeProtocol,
+    hooks::{ErasedProtocolError, WireframeProtocol},
     message_assembler::MessageAssembler,
     push::PushQueuesBuilder,
     serializer::{BincodeSerializer, Serializer},
@@ -62,7 +62,7 @@ pub struct WireframeApp<
     pub(in crate::app) on_disconnect: Option<Box<ConnectionTeardown<C>>>,
     /// Optional protocol hook used to customize frame-level processing.
     pub(in crate::app) protocol:
-        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ()>>>,
+        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ErasedProtocolError>>>,
     /// Legacy dead-letter sink for pushes that cannot be delivered.
     ///
     /// Superseded by [`Self::push_queues`], whose dead-letter queue carries

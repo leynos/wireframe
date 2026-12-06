@@ -28,6 +28,7 @@ use crate::{
     },
     codec::FrameCodec,
     connection::{ResponseOutcome, TerminatorCorrelation, WriteOutcome},
+    hooks::ErasedProtocolError,
     message::EncodeWith,
     middleware::{HandlerService, Service, ServiceRequest},
     response::{FrameStream, Response, WireframeError},
@@ -137,7 +138,7 @@ where
 async fn deliver<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: DeliverySpan,
-    response: Response<Envelope, ()>,
+    response: Response<Envelope, ErasedProtocolError>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -213,7 +214,7 @@ where
 async fn write_response<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: &DeliverySpan,
-    response: Response<Envelope, ()>,
+    response: Response<Envelope, ErasedProtocolError>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -246,10 +247,9 @@ where
     let sequence = CompletionSequence::for_outcome(outcome, delivery.is_streaming);
     // A failed stream stopped on a protocol error. Reporting it before the
     // completion hook keeps both callbacks on the connection's single hook
-    // owner and context; the actor cannot dispatch it because it deliberately
-    // holds no protocol reference of its own.
+    // owner and context.
     if sequence.reports_error() {
-        ctx.pipeline.handle_error();
+        ctx.report_protocol_error();
     }
     // The pipeline owns the connection's context, so every callback below sees
     // the same connection identifier as `before_send`.
@@ -309,7 +309,7 @@ struct DeliverySpan {
 async fn drive_through_actor<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: &DeliverySpan,
-    response: Response<Envelope, ()>,
+    response: Response<Envelope, ErasedProtocolError>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -363,9 +363,9 @@ where
 
 /// Stamp the request correlation identifier onto lazily polled stream items.
 fn inherit_stream_correlation(
-    response: Response<Envelope, ()>,
+    response: Response<Envelope, ErasedProtocolError>,
     correlation_id: Option<u64>,
-) -> Response<Envelope, ()> {
+) -> Response<Envelope, ErasedProtocolError> {
     match response {
         Response::Stream(stream) => Response::Stream(inherit_on_stream(stream, correlation_id)),
         other => other,
@@ -391,7 +391,7 @@ where
 }
 
 /// Convert an actor installation failure into the inbound loop's I/O error.
-fn install_error(failure: WireframeError<()>) -> io::Error {
+fn install_error(failure: WireframeError<ErasedProtocolError>) -> io::Error {
     match failure {
         WireframeError::Io(error) => error,
         other => io::Error::other(format!("failed to install handler response: {other:?}")),

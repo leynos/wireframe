@@ -19,7 +19,7 @@ use super::*;
 use crate::{
     app::combined_codec::{ConnectionCodec, connection_codec},
     codec::{LengthDelimitedFrameCodec, MIN_FRAME_LENGTH},
-    hooks::{ConnectionContext, CustomProtocolHooks},
+    hooks::{ConnectionContext, CustomProtocolHooks, ErasedProtocolError},
     serializer::{BincodeSerializer, Serializer},
 };
 
@@ -71,7 +71,7 @@ fn framed_pair() -> FramedPair {
 }
 
 /// Build hooks whose `before_send` appends [`MARKER`] and counts calls.
-fn marker_hooks(counter: &Arc<AtomicUsize>) -> ProtocolHooks<Bytes, ()> {
+fn marker_hooks(counter: &Arc<AtomicUsize>) -> ProtocolHooks<Bytes, ErasedProtocolError> {
     let call_counter = Arc::clone(counter);
     CustomProtocolHooks {
         before_send: Some(Box::new(
@@ -91,7 +91,7 @@ fn marker_hooks(counter: &Arc<AtomicUsize>) -> ProtocolHooks<Bytes, ()> {
 ///
 /// Used to pin down what happens when a hook ignores the frame-length
 /// contract.
-fn growing_hooks(extra: usize) -> ProtocolHooks<Bytes, ()> {
+fn growing_hooks(extra: usize) -> ProtocolHooks<Bytes, ErasedProtocolError> {
     CustomProtocolHooks {
         before_send: Some(Box::new(
             move |frame: &mut Bytes, _ctx: &mut ConnectionContext| {

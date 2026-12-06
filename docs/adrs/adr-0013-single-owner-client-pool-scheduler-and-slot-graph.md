@@ -1007,3 +1007,22 @@ scheduler spawns.
   amendment and the implementation it records. The uncontended regression is
   measured with a same-binary before/after run rather than against the earlier
   cross-toolchain capture.
+
+### Addendum (2026-12-05): #827 retained-lease permit fix
+
+The liveness gap recorded above is fixed for
+[#827](https://github.com/leynos/wireframe/issues/827). `ProtocolPermitGuard`
+releases the lease's stored protocol permit when a cancelled operation leaves
+no reply pending; a blocked checkout cancelled while a split-phase reply is
+still pending keeps its reservation, and `admit_operation` reuses a stored
+permit when no reply is pending. The regressions are
+`cancelled_checked_out_call_allows_same_lease_to_progress`,
+`cancelled_checked_out_call_allows_second_lease_to_progress`, and
+`checkout_cancellation_without_pending_response_releases_protocol_permit` in
+`src/client/pool/lease_cancellation_tests.rs`, plus the `client_pool.feature`
+scenario "Client pool recovers a retained lease after cancellation".
+
+**Follow-up status (2026-12-05):** the deferred #943 self-wait follow-up is
+closed by the #827 fix recorded in this addendum; see
+[#943](https://github.com/leynos/wireframe/issues/943) and
+[#827](https://github.com/leynos/wireframe/issues/827).

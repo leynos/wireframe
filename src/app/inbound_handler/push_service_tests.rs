@@ -28,7 +28,7 @@ use crate::{
         PEER_CLOSED_RESPONSE_GRACE,
         UntrackedActorInit,
     },
-    hooks::{ConnectionContext, ProtocolHooks},
+    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
     push::{PushConfigError, PushHandle, PushQueues},
 };
 
@@ -64,7 +64,10 @@ fn empty_inbound() -> InboundFrames<Bytes, Bytes> {
 }
 
 /// Untracked actor paired with the handle that keeps its push lanes open.
-type ActorFixture = (ConnectionActor<Envelope, (), Bytes>, PushHandle<Bytes>);
+type ActorFixture = (
+    ConnectionActor<Envelope, ErasedProtocolError, Bytes>,
+    PushHandle<Bytes>,
+);
 
 /// Build an untracked actor with room for the frames these tests queue.
 ///
@@ -114,7 +117,13 @@ const ACCEPTED_PAYLOAD: &[u8] = b"accepted";
 /// Returns [`PushConfigError`] if the lane capacities are rejected.
 fn build_reserved_actor(
     shutdown: &CancellationToken,
-) -> Result<(ConnectionActor<Envelope, (), Bytes>, HeldReservations), PushConfigError> {
+) -> Result<
+    (
+        ConnectionActor<Envelope, ErasedProtocolError, Bytes>,
+        HeldReservations,
+    ),
+    PushConfigError,
+> {
     let (_unused_queues, handle) = PushQueues::<Bytes>::builder()
         .high_capacity(LANE_CAPACITY)
         .low_capacity(LANE_CAPACITY)

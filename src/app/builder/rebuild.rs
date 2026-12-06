@@ -10,7 +10,7 @@ use super::WireframeApp;
 use crate::{
     app::{envelope::Packet, lifecycle::ConnectionSetup, memory_budgets::MemoryBudgets},
     codec::FrameCodec,
-    hooks::WireframeProtocol,
+    hooks::{ErasedProtocolError, WireframeProtocol},
     message_assembler::MessageAssembler,
     push::PushQueuesBuilder,
     serializer::Serializer,
@@ -28,7 +28,8 @@ pub(super) struct RebuildParams<S2, F2: FrameCodec> {
     /// Codec to carry into the rebuilt application type.
     pub(super) codec: F2,
     /// Protocol hook whose frame type matches the replacement codec.
-    pub(super) protocol: Option<Arc<dyn WireframeProtocol<Frame = F2::Frame, ProtocolError = ()>>>,
+    pub(super) protocol:
+        Option<Arc<dyn WireframeProtocol<Frame = F2::Frame, ProtocolError = ErasedProtocolError>>>,
     /// Push-queue template matching the replacement codec's frame type.
     pub(super) push_queues: Option<PushQueuesBuilder<F2::Frame>>,
     /// Registry matching the replacement codec's frame type.
