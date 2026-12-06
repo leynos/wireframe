@@ -9,7 +9,11 @@ use std::{io, sync::Arc};
 use bytes::Bytes;
 use rstest::fixture;
 use tokio::{io::DuplexStream, sync::Notify, time::timeout};
-use wireframe::{client::ClientError, codec::examples::HotlineFrame};
+use wireframe::{
+    byte_order::write_network_u32,
+    client::ClientError,
+    codec::examples::HotlineFrame,
+};
 use wireframe_testing::TestError;
 pub use wireframe_testing::TestResult;
 
@@ -17,7 +21,7 @@ pub use wireframe_testing::TestResult;
 #[expect(dead_code, reason = "one shared peer fixture serves both test crates")]
 mod support;
 
-use support::{CALL_TIMEOUT, Session, check, check_eq, read_frame, write_reply};
+use support::{CALL_TIMEOUT, Session, check, check_eq, frame_key, read_frame, write_reply};
 
 /// One recorded request outcome, keyed by its correlation identifier.
 type Recorded = (u32, Result<HotlineFrame, ClientError>);
@@ -121,11 +125,13 @@ impl ClientMultiplexWorld {
             let mut peer = session.take_peer()?;
             let first = spawn_call(session.handle.clone(), 1, b"a");
             let _request = timeout(CALL_TIMEOUT, read_frame(&mut peer)).await??;
-            let limit_error = session
-                .handle
-                .call_payload(2, Bytes::from_static(b"b"))
-                .await
-                .err();
+            let limit_error = timeout(
+                CALL_TIMEOUT,
+                session.handle.call_payload(2, Bytes::from_static(b"b")),
+            )
+            .await
+            .map_err(|_| "the over-limit request was admitted and never returned")?
+            .err();
             session.handle.close();
             let first_settled = timeout(CALL_TIMEOUT, first).await??;
             session.await_driver().await?;
@@ -143,12 +149,16 @@ impl ClientMultiplexWorld {
     /// Returns an error if a reply is missing, failed, or has the wrong
     /// payload.
     pub fn verify_reverse_order(&self) -> TestResult {
+        let ten = self.reply_for(10)?;
+        check_eq(ten.transaction_id, 10, "reply must match its key")?;
         check(
-            self.reply_for(10)?.payload == Bytes::from_static(b"ten"),
+            ten.payload == Bytes::copy_from_slice(&write_network_u32(10)),
             "key 10 must receive the frame addressed to it",
         )?;
+        let eleven = self.reply_for(11)?;
+        check_eq(eleven.transaction_id, 11, "reply must match its key")?;
         check(
-            self.reply_for(11)?.payload == Bytes::from_static(b"eleven"),
+            eleven.payload == Bytes::copy_from_slice(&write_network_u32(11)),
             "key 11 must receive the frame addressed to it",
         )?;
         Ok(())
@@ -300,12 +310,14 @@ async fn await_reverse_order(
 
 /// Read both requests, then answer the second before the first.
 async fn reverse_order_peer(mut peer: DuplexStream, signals: PeerSignals) -> io::Result<()> {
-    let _first = read_frame(&mut peer).await?;
-    let _second = read_frame(&mut peer).await?;
+    // Record the order the requests arrive in, so the replies are guaranteed
+    // to leave in the opposite order whatever the scheduler does.
+    let first_key = frame_key(&read_frame(&mut peer).await?)?;
+    let second_key = frame_key(&read_frame(&mut peer).await?)?;
     signals.both_received.notify_one();
     signals.release.notified().await;
-    write_reply(&mut peer, 11, b"eleven").await?;
-    write_reply(&mut peer, 10, b"ten").await
+    write_reply(&mut peer, second_key, &write_network_u32(second_key)).await?;
+    write_reply(&mut peer, first_key, &write_network_u32(first_key)).await
 }
 
 /// Drive the dropped-waiter scenario to the surviving reply.

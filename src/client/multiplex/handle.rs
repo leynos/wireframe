@@ -10,7 +10,10 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tokio::sync::{Notify, mpsc};
 
-use super::{adapter::FrameCorrelation, pending::PendingTable};
+use super::{
+    adapter::FrameCorrelation,
+    pending::{PendingTable, RegistrationId},
+};
 use crate::{
     client::ClientError,
     codec::FrameCodec,
@@ -63,7 +66,7 @@ where
     /// Pending replies shared with the driver and every clone.
     pub(super) table: Arc<PendingTable<A::Key, C::Frame>>,
     /// Requests awaiting a write.
-    pub(super) commands: mpsc::Sender<(A::Key, C::Frame)>,
+    pub(super) commands: mpsc::Sender<(A::Key, C::Frame, RegistrationId)>,
     /// Codec used to wrap payloads into frames.
     pub(super) codec: C,
     /// Protocol's correlation authority.
@@ -114,8 +117,14 @@ where
         mut frame: C::Frame,
     ) -> Result<C::Frame, ClientError> {
         let waiter = self.table.register(key.clone())?;
+        let registration = waiter.registration();
         self.adapter.stamp_key(&mut frame, &key);
-        if self.commands.send((key, frame)).await.is_err() {
+        if self
+            .commands
+            .send((key, frame, registration))
+            .await
+            .is_err()
+        {
             return Err(ClientError::session_closed(false));
         }
         waiter.wait().await
