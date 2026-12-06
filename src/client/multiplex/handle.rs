@@ -17,7 +17,7 @@ use super::{
 use crate::{
     client::ClientError,
     codec::FrameCodec,
-    message::{DecodeWith, DeserializeContext, EncodeWith},
+    message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
 
@@ -216,8 +216,8 @@ where
             .serialize(request)
             .map_err(ClientError::Serialize)?;
         let frame = self.call_payload(key, Bytes::from(payload)).await?;
-        let context = DeserializeContext::empty();
-        let (response, _) = Resp::decode_with(serializer, C::frame_payload(&frame), &context)
+        let (response, _) = serializer
+            .deserialize::<Resp>(C::frame_payload(&frame))
             .map_err(ClientError::decode)?;
         Ok(response)
     }

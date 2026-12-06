@@ -1,5 +1,7 @@
 //! Bounded configuration for multiplexed client sessions.
 
+use tokio::sync::Semaphore;
+
 /// Admits enough concurrent work to be useful without unbounded growth.
 const DEFAULT_MAX_PENDING: usize = 64;
 
@@ -25,6 +27,14 @@ const DEFAULT_MAX_PENDING: usize = 64;
 ///         .max_pending_value(),
 ///     1
 /// );
+///
+/// // Above Tokio's channel bound, the value is clamped rather than panicking.
+/// assert_eq!(
+///     MultiplexConfig::default()
+///         .max_pending(usize::MAX)
+///         .max_pending_value(),
+///     tokio::sync::Semaphore::MAX_PERMITS
+/// );
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MultiplexConfig {
@@ -43,10 +53,18 @@ impl Default for MultiplexConfig {
 impl MultiplexConfig {
     /// Set the maximum number of outstanding requests.
     ///
-    /// Values below `1` are clamped to `1`.
+    /// Values below `1` are clamped to `1`. Values above Tokio's channel
+    /// capacity bound, [`Semaphore::MAX_PERMITS`], are clamped to that bound
+    /// so session construction cannot panic.
     #[must_use]
     pub const fn max_pending(mut self, limit: usize) -> Self {
-        self.max_pending = if limit == 0 { 1 } else { limit };
+        self.max_pending = if limit == 0 {
+            1
+        } else if limit > Semaphore::MAX_PERMITS {
+            Semaphore::MAX_PERMITS
+        } else {
+            limit
+        };
         self
     }
 

@@ -268,6 +268,8 @@ struct PeerSignals {
     release: Arc<Notify>,
     /// Raised by the test when the peer may write its late reply.
     late_reply: Arc<Notify>,
+    /// Raised by the test when the peer may stop and close its stream.
+    peer_release: Arc<Notify>,
 }
 
 impl PeerSignals {
@@ -277,6 +279,7 @@ impl PeerSignals {
             both_received: Arc::new(Notify::new()),
             release: Arc::new(Notify::new()),
             late_reply: Arc::new(Notify::new()),
+            peer_release: Arc::new(Notify::new()),
         }
     }
 }
@@ -352,6 +355,9 @@ async fn await_dropped_waiter(
     let pending_after_drop = handle.pending_count();
     signals.late_reply.notify_one();
     wait_for_drain(handle).await?;
+    // Release the peer only after the drain was observed, so the zero count
+    // cannot be attributed to EOF settlement.
+    signals.peer_release.notify_one();
     Ok((survivor_reply, pending_after_drop))
 }
 
@@ -363,7 +369,9 @@ async fn dropped_waiter_peer(mut peer: DuplexStream, signals: PeerSignals) -> io
     signals.release.notified().await;
     write_reply(&mut peer, 11, b"survivor").await?;
     signals.late_reply.notified().await;
-    write_reply(&mut peer, 10, b"abandoned").await
+    write_reply(&mut peer, 10, b"abandoned").await?;
+    signals.peer_release.notified().await;
+    Ok(())
 }
 
 /// Wait until the session releases every retained key.

@@ -5,7 +5,7 @@
 //! end-to-end acceptance criteria live in `tests/client_multiplex.rs`.
 
 use super::super::multiplex::pending::PendingTable;
-use crate::client::ClientError;
+use crate::client::{ClientError, MultiplexConfig};
 
 /// Assert that `error` is a session close with the expected publication state.
 fn assert_session_closed(error: &ClientError, expected_published: bool) {
@@ -29,6 +29,28 @@ where
         Ok(_) => panic!("the settled waiter must not yield a reply"),
         Err(error) => error,
     }
+}
+
+#[test]
+fn pending_limit_is_clamped_to_the_channel_bound() {
+    assert_eq!(
+        MultiplexConfig::default()
+            .max_pending(0)
+            .max_pending_value(),
+        1
+    );
+    assert_eq!(
+        MultiplexConfig::default()
+            .max_pending(8)
+            .max_pending_value(),
+        8
+    );
+    assert_eq!(
+        MultiplexConfig::default()
+            .max_pending(usize::MAX)
+            .max_pending_value(),
+        tokio::sync::Semaphore::MAX_PERMITS
+    );
 }
 
 #[tokio::test]
