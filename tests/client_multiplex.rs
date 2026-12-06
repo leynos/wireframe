@@ -214,15 +214,17 @@ async fn dropping_one_waiter_does_not_strand_the_other() -> TestResult {
     session.shutdown().await
 }
 
-/// Issue one request and wait until the peer has read it.
+/// Issue one request under `key` and wait until the peer has read it.
 async fn start_outstanding_call(
     session: &mut Session,
     peer: &mut tokio::io::DuplexStream,
+    key: u32,
 ) -> TestResult<
     tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
 > {
     let handle = session.handle.clone();
-    let call = tokio::spawn(async move { handle.call_payload(1, Bytes::from_static(b"x")).await });
+    let call =
+        tokio::spawn(async move { handle.call_payload(key, Bytes::from_static(b"x")).await });
     let _request = timeout(CALL_TIMEOUT, read_frame(peer)).await??;
     Ok(call)
 }
@@ -241,11 +243,12 @@ async fn expect_settled(
 async fn peer_eof_settles_every_waiter() -> TestResult {
     let mut session = Session::new(4);
     let mut peer = session.take_peer()?;
-    let call = start_outstanding_call(&mut session, &mut peer).await?;
+    let first = start_outstanding_call(&mut session, &mut peer, 1).await?;
+    let second = start_outstanding_call(&mut session, &mut peer, 2).await?;
     drop(peer);
 
-    let error = expect_settled(call).await?;
-    check_session_closed(&error, true)?;
+    check_session_closed(&expect_settled(first).await?, true)?;
+    check_session_closed(&expect_settled(second).await?, true)?;
     session.await_driver().await
 }
 
@@ -282,14 +285,15 @@ async fn close_settles_every_waiter() -> TestResult {
 async fn aborting_the_driver_settles_every_waiter() -> TestResult {
     let mut session = Session::new(4);
     let mut peer = session.take_peer()?;
-    let call = start_outstanding_call(&mut session, &mut peer).await?;
+    let first = start_outstanding_call(&mut session, &mut peer, 1).await?;
+    let second = start_outstanding_call(&mut session, &mut peer, 2).await?;
 
     let driver = session.take_driver()?;
     driver.abort();
     let _aborted = driver.await;
 
-    let error = expect_settled(call).await?;
-    check_session_closed(&error, true)?;
+    check_session_closed(&expect_settled(first).await?, true)?;
+    check_session_closed(&expect_settled(second).await?, true)?;
     Ok(())
 }
 

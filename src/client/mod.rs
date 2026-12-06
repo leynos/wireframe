@@ -17,7 +17,7 @@ mod connect_parts;
 mod error;
 mod hooks;
 mod messaging;
-mod multiplex;
+pub mod multiplex;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;
