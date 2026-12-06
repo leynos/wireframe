@@ -785,6 +785,42 @@ registration order across mixed hook forms, and inbound hooks running before
 deserialization. Add a case there when a new dispatch property matters, and a
 focused test beside it for each covered path.
 
+## Client multiplex session boundary
+
+`client::multiplex` adds an initiating-role session beside the sequential
+client. Its internal boundary is deliberately narrow:
+
+- `src/client/multiplex/adapter.rs` defines `FrameCorrelation`, the only place
+  that stamps a native key into a frame or reads a reply key from one. Keys
+  stay native and never enter the routing envelope.
+- `src/client/multiplex/config.rs` holds the single `MultiplexConfig` bound.
+- `src/client/multiplex/pending.rs` owns the pending table. Admission rejects a
+  closed session, then a duplicate key, then overflow at `max_pending`. Entries
+  move from Queued to Published under the table lock immediately before a
+  write, and a waiter that goes away after publication leaves an Abandoned key
+  that is retained until its reply or settlement. Each registration carries an
+  identity so a stale queued command cannot publish a replaced key.
+- `src/client/multiplex/driver.rs` is the sole reader, writer and correlation
+  owner. The host must complete any preamble before handing over the stream;
+  the driver frames through the supplied `FrameCodec` and runs none of the
+  sequential client's hooks.
+- `src/client/multiplex/handle.rs` is the cloneable submitting side; it emits a
+  debug-level `multiplex_call` span carrying the key and result.
+- `src/metrics/client_multiplex.rs` owns the session metrics. Labels are fixed,
+  the pending gauge is process-wide, and emission is gated by the `metrics`
+  feature.
+
+Settlement ends every retained waiter once with `SessionClosed { published }`.
+The flag reflects whether the request may have reached the peer. Settlement
+runs on a clean end of file, a transport or codec failure, an explicit close,
+the loss of every handle after the table drains, and through a drop guard when
+the host drops the driver future. A session-termination counter records the
+reason.
+
+The full model, including the publication race and the RFC 0004 relationship,
+is in the
+[client design](wireframe-client-design.md#native-correlation-and-multiplexed-sessions).
+
 ## Server push path
 
 Each accepted connection has its own push path, from the stored template to the

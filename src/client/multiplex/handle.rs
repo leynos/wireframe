@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use tokio::sync::{Notify, mpsc};
+use tracing::Instrument;
 
 use super::{
     adapter::FrameCorrelation,
@@ -114,7 +115,18 @@ where
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn call_frame(
+    pub async fn call_frame(&self, key: A::Key, frame: C::Frame) -> Result<C::Frame, ClientError> {
+        let span = tracing::debug_span!("multiplex_call", key = ?key);
+        let outcome = self
+            .call_frame_inner(key, frame)
+            .instrument(span.clone())
+            .await;
+        span.record("result", if outcome.is_ok() { "ok" } else { "err" });
+        outcome
+    }
+
+    /// Run one call inside its span.
+    async fn call_frame_inner(
         &self,
         key: A::Key,
         mut frame: C::Frame,

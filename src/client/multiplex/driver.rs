@@ -15,13 +15,13 @@ use tokio::{
     time::timeout,
 };
 use tokio_util::codec::{FramedRead, FramedWrite};
-use tracing::{debug, trace};
+use tracing::{Instrument, debug, trace, warn};
 
 use super::{
     adapter::FrameCorrelation,
     pending::{PendingTable, RegistrationId},
 };
-use crate::{client::ClientError, codec::FrameCodec};
+use crate::{client::ClientError, codec::FrameCodec, metrics::inc_termination};
 
 /// Owns the transport and pending table of a multiplexed client session.
 ///
@@ -86,6 +86,8 @@ where
     pub(super) close: Arc<Notify>,
     /// Resolves when the last request handle is dropped, even mid-write.
     pub(super) handle_loss: mpsc::Receiver<()>,
+    /// Whether `run` reached its termination path.
+    pub(super) terminated: bool,
 }
 
 impl<T, C, A> MultiplexDriver<T, C, A>
@@ -106,7 +108,10 @@ where
     /// Returns the transport or codec failure that ended the session. Waiter
     /// errors are delivered through each handle's call future instead.
     pub async fn run(mut self) -> Result<(), ClientError> {
-        let outcome = self.drive().await;
+        let span = tracing::debug_span!("multiplex_session", result = tracing::field::Empty);
+        let outcome = self.drive().instrument(span.clone()).await;
+        span.record("result", if outcome.is_ok() { "ok" } else { "err" });
+        self.terminated = true;
         // Release a submitter still waiting on a full command channel; its
         // waiter has already been settled or is about to be.
         self.commands.close();
@@ -142,19 +147,26 @@ where
             // Create the drain future before checking occupancy, so a removal
             // that races with the check still wakes this loop.
             let drained = self.table.drained();
-            let should_stop =
-                self.table.is_closed() || (handles_gone && self.table.pending_count() == 0);
-            if should_stop {
+            let stop = stop_reason(
+                self.table.is_closed(),
+                handles_gone,
+                self.table.pending_count(),
+            );
+            if let Some(reason) = stop {
+                end_ok(reason);
                 return Ok(());
             }
             tokio::select! {
                 outcome = &mut reader => return outcome,
                 outcome = &mut writer, if !writer_done => {
                     writer_done = true;
-                    outcome?;
+                    handle_writer_end(outcome)?;
                     handles_gone = true;
                 }
-                () = &mut close => return Ok(()),
+                () = &mut close => {
+                    end_ok("closed");
+                    return Ok(());
+                }
                 () = &mut handle_loss, if !handles_gone => {
                     debug!("multiplex lost its last request handle");
                     handles_gone = true;
@@ -163,6 +175,40 @@ where
             }
         }
     }
+}
+
+/// Return the reason the session should stop, if it should.
+const fn stop_reason(closed: bool, handles_gone: bool, pending: usize) -> Option<&'static str> {
+    if closed {
+        Some("closed")
+    } else if handles_gone && pending == 0 {
+        Some("handles_dropped")
+    } else {
+        None
+    }
+}
+
+/// Record a write-loop end, keeping the error as the primary cause.
+fn handle_writer_end(outcome: Result<(), ClientError>) -> Result<(), ClientError> {
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            end_err("write_error", &error);
+            Err(error)
+        }
+    }
+}
+
+/// Record an orderly session termination.
+fn end_ok(reason: &'static str) {
+    inc_termination(reason);
+    debug!(reason, "multiplex session terminated");
+}
+
+/// Record a session termination caused by a transport or codec failure.
+fn end_err(reason: &'static str, error: &ClientError) {
+    inc_termination(reason);
+    warn!(%error, reason, "multiplex session terminated by failure");
 }
 
 /// Resolve when every request handle has been dropped.
@@ -185,7 +231,13 @@ where
     ///
     /// Settlement is idempotent, so the explicit call in [`run`](Self::run) and
     /// this drop path cannot double-settle an entry.
-    fn drop(&mut self) { self.table.settle_all(); }
+    fn drop(&mut self) {
+        if !self.terminated {
+            inc_termination("driver_dropped");
+            debug!("multiplex driver dropped before termination");
+        }
+        self.table.settle_all();
+    }
 }
 
 /// Decode inbound frames until the stream ends.
@@ -202,11 +254,16 @@ where
     loop {
         let Some(incoming) = reader.next().await else {
             debug!("multiplex peer closed its write half");
+            end_ok("peer_eof");
             return Ok(());
         };
         match incoming {
             Ok(frame) => deliver::<C, A>(adapter, table, frame),
-            Err(error) => return Err(ClientError::from(error)),
+            Err(source) => {
+                let error = ClientError::from(source);
+                end_err("read_error", &error);
+                return Err(error);
+            }
         }
     }
 }
