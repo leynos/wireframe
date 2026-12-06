@@ -176,13 +176,20 @@ bounds the reply, any middleware still running after the handler returned, and
 the drain behind them: a streamed reply still being written when the deadline
 passes is abandoned, and the connection closes immediately. The route service
 publishes the handler's response to the connection as soon as it is built, so
-the loop can enforce the deadline while post-handler middleware is pending,
-including when middleware rebuilds the request. Middleware that replaces the
-response discards its body but does not cancel the close: a graceful close
-keeps the handler's deadline and bounds the replacement, and an immediate close
-is applied after the replacement is written. A handler must not await
-`PushHandle::close` on its own connection, because the connection cannot finish
-closing until the handler returns.
+the loop can enforce the deadline while post-handler middleware is pending. The
+connection hands the route a shared slot: middleware that rebuilds the request
+in the same task finds it through the task-local. Tokio task-locals do not
+follow a `tokio::spawn` child, so a route call forwarded into a spawned task
+cannot publish there; its reply still carries its own close, so forwarding that
+reply preserves it, but the deadline cannot bound middleware that waits outside
+the connection's task. A middleware that calls the route more than once keeps
+every response: each call publishes its own entry and the reply takes the entry
+its own call published, so a second body or close cannot overwrite the first.
+Middleware that replaces the response discards its body but does not cancel the
+close: a graceful close keeps the handler's deadline and bounds the
+replacement, and an immediate close is applied after the replacement is
+written. A handler must not await `PushHandle::close` on its own connection,
+because the connection cannot finish closing until the handler returns.
 
 Only routes registered with `route_response` return a `Response`. Giving every
 handler and middleware a connection scope is the subject of issue

@@ -5,14 +5,20 @@
 //! between a producer's closure check and its send, establish that the other
 //! side has started before asserting it is blocked, and cover both outcomes:
 //! a frame accepted inside the gate reaches the drain, and a push attempted
-//! after the seal is refused.
+//! after the seal is refused. A final case parks a producer on the rate
+//! limiter while it holds a reserved queue slot, seals the lanes underneath it,
+//! and checks that the wake observes the seal rather than sending.
 
 use std::{sync::Arc, time::Duration};
+
+use tokio_util::sync::CancellationToken;
 
 use super::push_ordering::actor_with_lanes;
 use crate::{
     app::Envelope,
-    push::{PushError, PushPolicy, PushPriority, queues::seal},
+    connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
+    hooks::{ConnectionContext, ProtocolHooks},
+    push::{PushError, PushHandle, PushPolicy, PushPriority, PushQueues, queues::seal},
 };
 
 /// How long a blocked call is observed before the gate is released.
@@ -151,6 +157,67 @@ fn the_drain_waits_for_a_producer_inside_the_gate() {
             "the queued frame is drained"
         );
     });
+}
+
+/// Lanes whose rate limiter admits one push per second.
+///
+/// The second push reserves queue capacity and then parks waiting for a rate
+/// permit, which is the state a producer holds across a seal.
+fn rate_limited_lanes()
+-> Result<(ConnectionActor<Envelope, ()>, PushHandle<Envelope>), crate::push::PushConfigError> {
+    let (queues, handle) = PushQueues::<Envelope>::builder()
+        .high_capacity(4)
+        .low_capacity(4)
+        .rate(Some(1))
+        .build()?;
+    let actor = ConnectionActor::new_untracked(UntrackedActorInit {
+        channels: ConnectionChannels::new(queues, handle.clone()),
+        response: None,
+        shutdown: CancellationToken::new(),
+        hooks: ProtocolHooks::default(),
+        ctx: ConnectionContext::default(),
+    });
+    Ok((actor, handle))
+}
+
+/// A producer holding a reservation across the seal is refused.
+///
+/// The producer reserves queue capacity, then parks waiting for a rate permit.
+/// While it waits, the drain seals the lanes. The reservation it still holds
+/// must not turn into a send into a lane nothing will read: waking must
+/// observe the closed lane and report [`PushError::Closed`]. Time is paused so
+/// the parked state and the wake are deterministic rather than timing-based.
+#[tokio::test(start_paused = true)]
+async fn a_reservation_held_across_the_seal_is_refused() {
+    let (mut actor, handle) = rate_limited_lanes().expect("the queues build");
+    handle
+        .push_high_priority(Envelope::new(0, None, vec![1]))
+        .await
+        .expect("the first push takes the rate token");
+
+    // This push reserves capacity, then parks for a refill while holding it.
+    let push = handle.push_high_priority(Envelope::new(0, None, vec![2]));
+    tokio::pin!(push);
+    assert!(
+        futures::poll!(push.as_mut()).is_pending(),
+        "the producer must park holding its reservation"
+    );
+
+    // The drain seals while that reservation is held.
+    let drained = actor.take_pending_pushes();
+    assert_eq!(
+        drained.frames.len(),
+        1,
+        "the frame accepted before the seal is drained"
+    );
+
+    // Waking after the permit poll interval must observe the sealed lane.
+    tokio::time::advance(Duration::from_millis(20)).await;
+    assert_eq!(
+        futures::poll!(push.as_mut()),
+        std::task::Poll::Ready(Err(PushError::Closed)),
+        "a reservation held across the seal must be refused, not sent"
+    );
 }
 
 /// A push attempted after the seal is refused on both paths.

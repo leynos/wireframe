@@ -124,8 +124,10 @@ impl<E: Packet> Service for ResponseRouteService<E> {
     async fn call(&self, mut req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
         // The connection supplies the slot so it can read a close the handler
         // asks for while post-handler middleware is still running. Middleware
-        // that rebuilds the request drops the carried slot, so the connection
-        // also publishes it for the duration of the call.
+        // that rebuilds the request in the same task drops the carried slot,
+        // so the connection also publishes it for the duration of the call.
+        // A rebuild inside a spawned task sees neither: see the middleware
+        // module docs for that boundary.
         let deferred = req
             .take_deferred_slot()
             .or_else(|| CONNECTION_CLOSE.try_with(DeferredSlot::clone).ok())
@@ -133,11 +135,11 @@ impl<E: Packet> Service for ResponseRouteService<E> {
         let correlation_id = req.correlation_id();
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
         let response = (self.handler.as_ref())(&env).await;
-        deferred.fill(response);
-        Ok(ServiceResponse::with_deferred(
-            Vec::new(),
+        let ticket = deferred.publish(response);
+        Ok(ServiceResponse::with_published(
             correlation_id,
-            deferred.into_body(),
+            &deferred,
+            ticket,
         ))
     }
 }

@@ -118,7 +118,7 @@ impl Future for PublishingHandler {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.published {
             self.published = true;
-            self.slot.fill(
+            self.slot.publish(
                 Response::Single(Envelope::new(7, None, vec![7]))
                     .close_after(CloseMode::graceful(CLOSE_DEADLINE)),
             );

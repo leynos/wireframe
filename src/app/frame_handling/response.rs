@@ -113,8 +113,10 @@ where
     let close_slot = DeferredSlot::new();
     let request =
         ServiceRequest::new(env.payload, correlation_id).with_deferred_slot(close_slot.clone());
-    // The scope also lets a middleware that rebuilds the request reach the
-    // connection's slot.
+    // The scope lets a middleware that rebuilds the request in this task reach
+    // the connection's slot. A rebuild forwarded into a spawned task does not
+    // see the scope, so middleware that spawns must copy the slot onto the
+    // rebuilt request itself; `DeferredSlot` is a shared handle for that.
     let call = CONNECTION_CLOSE.scope(close_slot.clone(), service.call(request));
     let Some((handled, finished_at)) = run_handler_with_pushes(
         &mut ctx,
@@ -143,6 +145,7 @@ where
     // handler asked for must still apply, so the slot is read first: a
     // replacement leaves the handler's response there.
     let handler_close = close_slot.close();
+    let handler_started = resp.deferred_started().or_else(|| close_slot.started());
     let (deferred, delivered_close) = resp
         .take_deferred()
         .map(Response::split_close)
@@ -161,12 +164,7 @@ where
         correlation_id,
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
-    let close = effective_reply_close(
-        delivered_close,
-        handler_close,
-        close_slot.started(),
-        finished_at,
-    );
+    let close = effective_reply_close(delivered_close, handler_close, handler_started, finished_at);
     deliver_then_close(&mut ctx, delivery, response, close).await
 }
 

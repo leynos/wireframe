@@ -77,8 +77,13 @@ impl<Fut: Future> HandlerRun<'_, Fut> {
         if !self.watching_close {
             return;
         }
-        self.watching_close = false;
         let close = self.close_slot.as_ref().and_then(DeferredSlot::close);
+        // Keep watching until a close is actually published: a middleware may
+        // call the route more than once, and only the call that asks for a
+        // close should stop the watch.
+        if close.is_some() {
+            self.watching_close = false;
+        }
         actor.close_after_reply_started(close);
     }
 }
