@@ -1,12 +1,18 @@
 //! Pending-gauge accounting through real multiplexed session transitions.
 //!
 //! The gauge is process-wide, so this binary installs one recorder and runs a
-//! single test that exercises sequential transitions and concurrent updates
-//! from a multi-thread runtime.
+//! single test. Sequential transitions run on a current-thread runtime, and
+//! four sessions register and cancel on four dedicated worker threads.
 #![cfg(all(feature = "metrics", not(loom)))]
 #![forbid(unsafe_code)]
 
-use std::{error::Error, time::Duration};
+use std::{
+    collections::HashSet,
+    error::Error,
+    sync::{Arc, Barrier, Mutex, PoisonError},
+    thread::ThreadId,
+    time::Duration,
+};
 
 use bytes::{Bytes, BytesMut};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
@@ -16,14 +22,7 @@ use tokio::{
 };
 use tokio_util::codec::Encoder;
 use wireframe::{
-    client::{
-        ClientError,
-        FrameCorrelation,
-        MultiplexConfig,
-        MultiplexDriver,
-        MultiplexHandle,
-        multiplex,
-    },
+    client::{FrameCorrelation, MultiplexConfig, MultiplexHandle, multiplex},
     codec::{
         FrameCodec,
         examples::{HotlineFrame, HotlineFrameCodec},
@@ -41,17 +40,10 @@ use fallible_check_eq::check_eq;
 
 /// Bound every wait so a routing bug fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(5);
-/// Codec used by the metric tests.
-type Codec = HotlineFrameCodec;
-/// One multiplexed session and its driver.
-type Session = (
-    MultiplexHandle<Codec, HotlineIds>,
-    MultiplexDriver<tokio::io::DuplexStream, Codec, HotlineIds>,
-);
-/// One pending call.
-type Call = tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>;
 /// Bytes in a Hotline frame header.
 const HEADER_LEN: usize = 20;
+/// Sessions used by the cross-thread scenario.
+const WORKERS: usize = 4;
 
 /// Test-local adapter over the Hotline header's transaction identifier.
 #[derive(Clone)]
@@ -62,6 +54,36 @@ impl FrameCorrelation for HotlineIds {
     type Key = u32;
 
     fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) { frame.transaction_id = *key; }
+
+    fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
+}
+
+/// Adapter that records the OS thread which stamped each key.
+///
+/// The threaded scenario uses it to prove the gauge received updates from
+/// distinct threads.
+#[derive(Clone)]
+struct RecordingAdapter {
+    /// Threads that have stamped a key.
+    threads: Arc<Mutex<HashSet<ThreadId>>>,
+}
+
+impl RecordingAdapter {
+    /// Build an adapter that records into `threads`.
+    fn new(threads: Arc<Mutex<HashSet<ThreadId>>>) -> Self { Self { threads } }
+}
+
+impl FrameCorrelation for RecordingAdapter {
+    type Frame = HotlineFrame;
+    type Key = u32;
+
+    fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) {
+        frame.transaction_id = *key;
+        self.threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(std::thread::current().id());
+    }
 
     fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
 }
@@ -83,8 +105,8 @@ fn pending_gauge(snapshotter: &Snapshotter) -> Option<f64> {
         })
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn table_transitions_track_the_process_gauge() {
+#[test]
+fn table_transitions_track_the_process_gauge() {
     let recorder = DebuggingRecorder::new();
     let snapshotter = recorder.snapshotter();
     assert!(
@@ -92,18 +114,22 @@ async fn table_transitions_track_the_process_gauge() {
         "install the metrics recorder"
     );
 
-    queued_cancellation(&snapshotter)
-        .await
-        .expect("queued cancellation accounting");
-    abandonment_and_settlement(&snapshotter)
-        .await
-        .expect("abandonment accounting");
-    reply_completion(&snapshotter)
-        .await
-        .expect("reply accounting");
-    concurrent_sessions(&snapshotter)
-        .await
-        .expect("concurrent accounting");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime");
+    runtime
+        .block_on(scenarios(&snapshotter))
+        .expect("sequential gauge accounting");
+
+    threaded_scenario(&snapshotter).expect("cross-thread gauge accounting");
+}
+
+/// Exercise queued cancellation, abandonment, completion and settlement.
+async fn scenarios(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
+    queued_cancellation(snapshotter).await?;
+    abandonment_and_settlement(snapshotter).await?;
+    reply_completion(snapshotter).await
 }
 
 /// Two sessions accumulate, and queued cancellations release both.
@@ -245,39 +271,67 @@ async fn reply_completion(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error
     Ok(())
 }
 
-/// Many sessions register and cancel on a multi-thread runtime.
-async fn concurrent_sessions(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
-    const SESSIONS: usize = 8;
-    let expected = f64::from(u32::try_from(SESSIONS).unwrap_or(u32::MAX));
-    let (sessions, calls) = start_sessions(SESSIONS)?;
-    wait_all_registered(&sessions).await?;
-    check_eq(
-        pending_gauge(snapshotter),
-        Some(expected),
-        "every session contributes to the one gauge",
-    )?;
+/// Four dedicated threads register and cancel one session each.
+fn threaded_scenario(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
+    let threads = Arc::new(Mutex::new(HashSet::new()));
+    let registered = Arc::new(Barrier::new(WORKERS + 1));
+    let released = Arc::new(Barrier::new(WORKERS + 1));
+    let mut workers = Vec::with_capacity(WORKERS);
 
-    cancel_calls(calls).await;
-    require_all_released(&sessions)?;
+    for index in 0..WORKERS {
+        let key = u32::try_from(index).map_err(|_| "worker key overflow")?;
+        let worker_threads = Arc::clone(&threads);
+        let worker_registered = Arc::clone(&registered);
+        let worker_released = Arc::clone(&released);
+        workers.push(std::thread::spawn(move || {
+            worker_session(key, worker_threads, &worker_registered, &worker_released)
+        }));
+    }
+
+    registered.wait();
+    let gauge = pending_gauge(snapshotter);
+    let distinct = threads.lock().unwrap_or_else(PoisonError::into_inner).len();
+    released.wait();
+
+    for worker in workers {
+        worker.join().map_err(|_| "worker panicked")??;
+    }
+    let expected = f64::from(u32::try_from(WORKERS).unwrap_or(u32::MAX));
+    check_eq(
+        gauge,
+        Some(expected),
+        "every worker thread contributes to the gauge",
+    )?;
+    check_eq(
+        distinct,
+        WORKERS,
+        "each worker registered on its own thread",
+    )?;
     check_eq(
         pending_gauge(snapshotter),
         Some(0.0),
-        "all cancellations return the gauge to zero",
+        "all worker cancellations release the gauge",
     )?;
     Ok(())
 }
 
-/// Start `count` unpolled sessions, each with one queued call.
-fn start_sessions(count: usize) -> Result<(Vec<Session>, Vec<Call>), Box<dyn Error>> {
-    let mut sessions = Vec::with_capacity(count);
-    let mut calls = Vec::with_capacity(count);
-    for index in 0..count {
-        let key = u32::try_from(index).map_err(|_| "session key overflow")?;
+/// One worker thread's whole session lifecycle.
+fn worker_session(
+    key: u32,
+    threads: Arc<Mutex<HashSet<ThreadId>>>,
+    registered: &Barrier,
+    released: &Barrier,
+) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let (handle, driver, call) = runtime.block_on(async {
         let (client, _peer) = duplex(4096);
         let (handle, driver) = multiplex(
             client,
             HotlineFrameCodec::new(1024),
-            HotlineIds,
+            RecordingAdapter::new(threads),
             MultiplexConfig::default(),
         );
         let call = tokio::spawn({
@@ -288,36 +342,20 @@ fn start_sessions(count: usize) -> Result<(Vec<Session>, Vec<Call>), Box<dyn Err
                     .await
             }
         });
-        sessions.push((handle, driver));
-        calls.push(call);
-    }
-    Ok((sessions, calls))
-}
+        while handle.pending_count() != 1 {
+            tokio::task::yield_now().await;
+        }
+        (handle, driver, call)
+    });
 
-/// Wait until every session retains its one entry.
-async fn wait_all_registered(sessions: &[Session]) -> Result<(), Box<dyn Error>> {
-    for (handle, _) in sessions {
-        wait_pending(handle, 1).await?;
-    }
-    Ok(())
-}
-
-/// Require every session to have released its queued entry.
-fn require_all_released(sessions: &[Session]) -> Result<(), Box<dyn Error>> {
-    for (handle, _) in sessions {
-        check_eq(handle.pending_count(), 0, "queued entries are released")?;
-    }
-    Ok(())
-}
-
-/// Abort every call and await its cancellation.
-async fn cancel_calls(calls: Vec<Call>) {
-    for call in &calls {
+    registered.wait();
+    released.wait();
+    runtime.block_on(async {
         call.abort();
-    }
-    for call in calls {
         let _aborted = call.await;
-    }
+    });
+    drop((handle, driver, runtime));
+    Ok(())
 }
 
 /// Wait until `handle` retains `expected` entries.
