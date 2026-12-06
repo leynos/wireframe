@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{MessageKey, budget::MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES, partial::PartialAssembly};
+use super::{MessageKey, budget::checked_charged_total, partial::PartialAssembly};
 
 /// Partial assemblies plus their running byte total and deadline index.
 #[derive(Debug, Default)]
@@ -55,8 +55,16 @@ impl AssemblyTracker {
             self.buffered_payload_bytes -= previous.buffered_bytes();
             self.expiry_index.remove(&(previous.started_at(), key));
         }
+        debug_assert!(
+            self.buffered_payload_bytes.checked_add(bytes).is_some(),
+            "admission must prove the payload addition representable before insert"
+        );
         self.buffered_payload_bytes += bytes;
         self.expiry_index.insert((started_at, key));
+        debug_assert!(
+            self.checked_total_charged_bytes().is_some(),
+            "admission must leave the charged total representable after insert"
+        );
     }
 
     /// Append an admitted continuation body and account for its bytes.
@@ -65,8 +73,18 @@ impl AssemblyTracker {
             debug_assert!(false, "continuation body appended without a live partial");
             return;
         };
+        debug_assert!(
+            self.buffered_payload_bytes
+                .checked_add(body.len())
+                .is_some(),
+            "admission must prove the payload addition representable before append"
+        );
         partial.push_body(body);
         self.buffered_payload_bytes += body.len();
+        debug_assert!(
+            self.checked_total_charged_bytes().is_some(),
+            "admission must leave the charged total representable after append"
+        );
     }
 
     /// Remove the partial assembly for `key`, releasing its bytes and deadline.
@@ -104,17 +122,40 @@ impl AssemblyTracker {
     ///
     /// Retained payload plus a fixed per-entry cost for every live partial, so
     /// an assembly carrying no payload still consumes budget.
+    ///
+    /// Admission refuses an unrepresentable charged total, so a state that
+    /// admission produced always has a representable one. Seeded or otherwise
+    /// corrupted state falls back to saturation; debug builds assert the
+    /// invariant first.
     pub(super) fn total_charged_bytes(&self) -> usize {
-        self.buffered_payload_bytes.saturating_add(
-            self.assemblies
-                .len()
-                .saturating_mul(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES),
-        )
+        let charged = self.checked_total_charged_bytes();
+        debug_assert!(
+            charged.is_some(),
+            "charged bytes must be representable once admission has accepted them"
+        );
+        charged.unwrap_or(usize::MAX)
+    }
+
+    /// Bytes charged against aggregate budgets, or `None` when unrepresentable.
+    ///
+    /// This is the input aggregate admission compares: it carries the overflow
+    /// signal instead of erasing it through saturation.
+    pub(super) fn checked_total_charged_bytes(&self) -> Option<usize> {
+        checked_charged_total(self.buffered_payload_bytes, self.assemblies.len())
     }
 
     /// Number of deadline records, which must equal the live partial count.
     #[cfg(test)]
     pub(super) fn indexed_deadlines(&self) -> usize { self.expiry_index.len() }
+
+    /// Seed the running payload total without retaining payload bytes.
+    ///
+    /// Test-only: overflow tests construct numeric ledgers directly instead of
+    /// allocating buffers near `usize::MAX`.
+    #[cfg(test)]
+    pub(super) const fn seed_buffered_payload_bytes(&mut self, bytes: usize) {
+        self.buffered_payload_bytes = bytes;
+    }
 
     /// Recompute retained bytes by scanning the map.
     ///
@@ -125,5 +166,60 @@ impl AssemblyTracker {
             .values()
             .map(PartialAssembly::buffered_bytes)
             .sum()
+    }
+}
+
+/// Snapshot of one live buffered partial for refusal assertions.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BufferedSnapshot {
+    /// Message key the partial is registered under.
+    pub(crate) key: MessageKey,
+    /// First-frame metadata retained by the partial.
+    pub(crate) metadata: Vec<u8>,
+    /// Body bytes accumulated so far.
+    pub(crate) body: Vec<u8>,
+    /// Debug rendering of the ordering state.
+    pub(crate) series: String,
+    /// Clock reading at which the assembly began.
+    pub(crate) started_at: Instant,
+}
+
+/// Snapshot of the buffered ledger for refusal assertions.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AssemblySnapshot {
+    /// Live partials ordered by key, with their contents.
+    pub(crate) buffered: Vec<BufferedSnapshot>,
+    /// Running payload total.
+    pub(crate) payload_bytes: usize,
+    /// Charged total, or `None` when the seeded ledger is unrepresentable.
+    pub(crate) charged_bytes: Option<usize>,
+    /// Number of deadline records.
+    pub(crate) deadline_records: usize,
+}
+
+#[cfg(test)]
+impl AssemblyTracker {
+    /// Snapshot every buffered partial and the running totals.
+    pub(crate) fn snapshot(&self) -> AssemblySnapshot {
+        let mut buffered: Vec<_> = self
+            .assemblies
+            .iter()
+            .map(|(key, partial)| BufferedSnapshot {
+                key: *key,
+                metadata: partial.metadata().to_vec(),
+                body: partial.body().to_vec(),
+                series: partial.series_debug(),
+                started_at: partial.started_at(),
+            })
+            .collect();
+        buffered.sort_by_key(|entry| entry.key);
+        AssemblySnapshot {
+            buffered,
+            payload_bytes: self.buffered_payload_bytes,
+            charged_bytes: self.checked_total_charged_bytes(),
+            deadline_records: self.expiry_index.len(),
+        }
     }
 }

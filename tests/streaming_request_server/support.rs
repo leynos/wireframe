@@ -204,7 +204,17 @@ pub(crate) async fn connect(address: SocketAddr) -> TestResult<Client> {
 
 /// Send one envelope frame carrying `payload` to `route`.
 pub(crate) async fn send_envelope(client: &mut Client, route: u32, payload: &[u8]) -> TestResult {
-    let envelope = Envelope::new(route, Some(1), payload.to_vec());
+    send_envelope_with(client, route, 1, payload).await
+}
+
+/// Send one envelope frame carrying `payload` and `correlation_id`.
+pub(crate) async fn send_envelope_with(
+    client: &mut Client,
+    route: u32,
+    correlation_id: u64,
+    payload: &[u8],
+) -> TestResult {
+    let envelope = Envelope::new(route, Some(correlation_id), payload.to_vec());
     let encoded = BincodeSerializer.serialize(&envelope)?;
     bounded("sending a request frame", client.send(Bytes::from(encoded))).await??;
     Ok(())

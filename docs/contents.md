@@ -91,7 +91,10 @@ reference when navigating the project's design and architecture material.
 - [ADR 023: erase the protocol error at the application builder][adr-023]
   Accepted typed `ProtocolError` support for `with_protocol`, carried between a
   response handler and `handle_error` as an erased value.
-- [ADR 024: server-initiated connection close][adr-024]
+- [ADR 024: answer unknown routes with a fallback handler][adr-024] Accepted
+  optional application-wide fallback for buffered messages whose identifier has
+  no registered route.
+- [ADR 025: server-initiated connection close][adr-025]
   Accepted graceful and immediate close by push handle, connection identifier,
   handler response, and server stop with a drain deadline.
 
@@ -101,7 +104,8 @@ reference when navigating the project's design and architecture material.
 [adr-021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
 [adr-022]: adrs/adr-0022-client-frames-with-the-servers-codec-contract.md
 [adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
-[adr-024]: adrs/adr-0024-server-initiated-connection-close.md
+[adr-024]: adrs/adr-0024-unknown-route-fallback-handler.md
+[adr-025]: adrs/adr-0025-server-initiated-connection-close.md
 
 ## Execution plans
 

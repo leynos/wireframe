@@ -65,6 +65,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-custom-envelope",
     "guide-decode-eof",
     "guide-dependencies",
+    "guide-fallback-route-example",
     "guide-first-server",
     "guide-fragmentation-config",
     "guide-fragmenter",

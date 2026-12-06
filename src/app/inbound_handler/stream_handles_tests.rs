@@ -142,6 +142,7 @@ fn measure_with(assembly: &mut Option<MessageAssemblyState>, parked: &ParkedQueu
     let ctx = DispatchContext {
         routes: &routes,
         streaming_routes: &streaming_routes,
+        fallback: None,
         serializer: &serializer,
         codec: &codec,
         message_assembler: None,

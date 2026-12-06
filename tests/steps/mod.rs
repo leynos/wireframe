@@ -26,6 +26,7 @@ mod codec_test_harness_steps;
 mod connection_close_steps;
 mod correlation_steps;
 mod derived_memory_budgets_steps;
+mod fallback_route_steps;
 mod formal_tooling_steps;
 mod fragment_steps;
 mod interleaved_push_queues_steps;

@@ -39,6 +39,7 @@ where
         InboundConfig {
             routes: self.routes,
             streaming_routes: self.streaming_routes,
+            fallback: self.fallback,
             serializer: self.serializer,
             codec: self.codec,
             message_assembler: self.message_assembler,

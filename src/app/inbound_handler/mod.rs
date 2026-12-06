@@ -26,6 +26,8 @@
 //! - `connection_close` carries out a requested close: it preempts the loop for an immediate close
 //!   or an expired deadline, and drains accepted output for a graceful one.
 //! - `dispatch` decodes one frame's payload into an envelope.
+//! - `buffered_route` selects the registered service or the application fallback for one buffered
+//!   message.
 //! - `framing` and `peer_watch` prepare the transport halves and observe the peer while a response
 //!   is written.
 //! - `tests` covers envelope decoding, decode-failure diagnostics, and the unprepared compatibility
@@ -55,6 +57,8 @@
 //! ends.
 
 mod actor;
+
+mod buffered_route;
 
 mod compat;
 
@@ -137,7 +141,7 @@ use super::{
     envelope::{Envelope, Packet},
     lifecycle::{ConnectionSetup, ConnectionTeardown},
     memory_budgets::MemoryBudgets,
-    middleware_types::{Middleware, StreamingHandler},
+    middleware_types::{Middleware, ResponseHandler, StreamingHandler},
 };
 use crate::{
     close::DrainSignal,
@@ -167,6 +171,8 @@ where
     pub(crate) routes: &'a HashMap<u32, HandlerService<E>>,
     /// Streaming handlers keyed by message identifier.
     pub(crate) streaming_routes: &'a HashMap<u32, StreamingHandler>,
+    /// Optional handler consulted when a buffered message matches no route.
+    pub(crate) fallback: Option<&'a ResponseHandler<E>>,
     /// Serializer shared by all frames on the connection.
     pub(crate) serializer: &'a S,
     /// Codec configuration shared by all frames on the connection.

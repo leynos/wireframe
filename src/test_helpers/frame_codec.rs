@@ -31,6 +31,11 @@ pub struct TestCodec {
     counter: Arc<AtomicUsize>,
 }
 
+impl Default for TestCodec {
+    /// Use a frame budget large enough for the shared test payloads.
+    fn default() -> Self { Self::new(1024) }
+}
+
 impl TestCodec {
     /// Create a new test codec with the given maximum frame length.
     #[must_use]
