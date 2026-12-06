@@ -15,7 +15,7 @@ use wireframe_testing::TestResult;
 
 use crate::support::{CALL_TIMEOUT, check, check_eq, read_frame, write_reply};
 
-/// An adapter that recognises only keys stamped into this instance.
+/// An adapter that recognizes only keys stamped into this instance.
 ///
 /// Cloning copies the key set, so a session that cloned the adapter for its
 /// driver would discard every reply.
@@ -84,7 +84,7 @@ async fn stateful_adapter_is_shared_between_handle_and_driver() -> TestResult {
     let reply = timeout(CALL_TIMEOUT, call).await???;
     check(
         reply.payload == Bytes::from_static(b"pong"),
-        "the driver must recognise the key its shared adapter stamped",
+        "the driver must recognize the key its shared adapter stamped",
     )?;
     check_eq(handle.unmatched_frames(), 0, "no reply may be discarded")?;
 
