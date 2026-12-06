@@ -109,8 +109,7 @@ where
     /// errors are delivered through each handle's call future instead.
     pub async fn run(mut self) -> Result<(), ClientError> {
         let span = tracing::debug_span!("multiplex_session", result = tracing::field::Empty);
-        let outcome = self.drive().instrument(span.clone()).await;
-        span.record("result", if outcome.is_ok() { "ok" } else { "err" });
+        let drive = self.drive().instrument(span.clone()).await;
         self.terminated = true;
         // Release a submitter still waiting on a full command channel; its
         // waiter has already been settled or is about to be.
@@ -119,18 +118,20 @@ where
         let shutdown = match timeout(WRITER_CLOSE_TIMEOUT, self.writer.close()).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
-                debug!(%error, "multiplex writer shutdown failed");
+                warn!(%error, "multiplex writer shutdown failed");
                 Err(ClientError::from(error))
             }
             Err(_) => {
-                debug!("multiplex writer shutdown timed out");
+                warn!("multiplex writer shutdown timed out");
                 Err(ClientError::from(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "multiplex writer shutdown timed out",
                 )))
             }
         };
-        outcome.and(shutdown)
+        let outcome = drive.and(shutdown);
+        span.record("result", if outcome.is_ok() { "ok" } else { "err" });
+        outcome
     }
 
     /// Poll the reader and writer loops concurrently in this host-driven

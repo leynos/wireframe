@@ -116,7 +116,11 @@ where
     /// # }
     /// ```
     pub async fn call_frame(&self, key: A::Key, frame: C::Frame) -> Result<C::Frame, ClientError> {
-        let span = tracing::debug_span!("multiplex_call", key = ?key);
+        let span = tracing::debug_span!(
+            "multiplex_call",
+            key = ?key,
+            result = tracing::field::Empty
+        );
         let outcome = self
             .call_frame_inner(key, frame)
             .instrument(span.clone())
