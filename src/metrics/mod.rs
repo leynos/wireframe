@@ -55,12 +55,7 @@ mod streaming_bodies;
 
 pub use app_response_sends::APP_RESPONSE_SENDS;
 pub(crate) use app_response_sends::{AppResponseSendOutcome, inc_app_response_send};
-pub use client_multiplex::{
-    MULTIPLEX_PENDING,
-    MULTIPLEX_REJECTIONS,
-    MULTIPLEX_SETTLEMENTS,
-    MULTIPLEX_UNMATCHED_FRAMES,
-};
+pub use client_multiplex::*;
 pub(crate) use client_multiplex::{
     inc_rejection,
     inc_settlement,
@@ -237,9 +232,11 @@ impl Direction {
 }
 
 
+
 /// Increment the active connections gauge.
 #[cfg(feature = "metrics")]
 pub fn inc_connections() { gauge!(CONNECTIONS_ACTIVE).increment(1.0); }
+
 
 
 /// Increment the active connections gauge.
@@ -249,9 +246,11 @@ pub fn inc_connections() { gauge!(CONNECTIONS_ACTIVE).increment(1.0); }
 pub fn inc_connections() {}
 
 
+
 /// Decrement the active connections gauge.
 #[cfg(feature = "metrics")]
 pub fn dec_connections() { gauge!(CONNECTIONS_ACTIVE).decrement(1.0); }
+
 
 
 /// Decrement the active connections gauge.
@@ -261,11 +260,13 @@ pub fn dec_connections() { gauge!(CONNECTIONS_ACTIVE).decrement(1.0); }
 pub fn dec_connections() {}
 
 
+
 /// Record a processed frame for the given direction.
 #[cfg(feature = "metrics")]
 pub fn inc_frames(direction: Direction) {
     counter!(FRAMES_PROCESSED, "direction" => direction.as_str()).increment(1);
 }
+
 
 
 /// Record a processed frame for the given direction.
@@ -275,9 +276,11 @@ pub fn inc_frames(direction: Direction) {
 pub fn inc_frames(_direction: Direction) {}
 
 
+
 /// Record a deserialization error.
 #[cfg(feature = "metrics")]
 pub fn inc_deser_errors() { counter!(ERRORS_TOTAL, "kind" => "deserialization").increment(1); }
+
 
 
 /// Record a deserialization error.
@@ -287,9 +290,11 @@ pub fn inc_deser_errors() { counter!(ERRORS_TOTAL, "kind" => "deserialization").
 pub fn inc_deser_errors() {}
 
 
+
 /// Record a handler error.
 #[cfg(feature = "metrics")]
 pub fn inc_handler_errors() { counter!(ERRORS_TOTAL, "kind" => "handler").increment(1); }
+
 
 
 /// Record a handler error.
@@ -297,6 +302,7 @@ pub fn inc_handler_errors() { counter!(ERRORS_TOTAL, "kind" => "handler").increm
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
 pub fn inc_handler_errors() {}
+
 
 
 /// Record a panicking connection task.
@@ -319,11 +325,13 @@ pub fn inc_handler_errors() {}
 pub fn inc_connection_panics() { counter!(CONNECTION_PANICS).increment(1); }
 
 
+
 /// Record a panicking connection task.
 ///
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
 pub fn inc_connection_panics() {}
+
 
 
 /// Record a recovered client pool bookkeeping lock poison event.
@@ -333,11 +341,13 @@ pub fn inc_pool_bookkeeping_poison_recoveries() {
 }
 
 
+
 /// Record a recovered client pool bookkeeping lock poison event.
 ///
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
 pub fn inc_pool_bookkeeping_poison_recoveries() {}
+
 
 
 
@@ -375,11 +385,13 @@ pub fn inc_codec_error(error_type: &'static str, recovery_policy: &'static str) 
     .increment(1);
 }
 
+
 /// Record a codec error with its type and recovery policy.
 ///
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
 pub fn inc_codec_error(_error_type: &'static str, _recovery_policy: &'static str) {}
+
 
 
 /// Record an application preparation outcome and its elapsed duration.
@@ -391,6 +403,7 @@ pub(crate) fn record_application_preparation(outcome: PreparationOutcome, elapse
 }
 
 
+
 /// Record an application preparation outcome and its elapsed duration.
 ///
 /// This function is a no-op when the `metrics` feature is disabled.
@@ -398,9 +411,11 @@ pub(crate) fn record_application_preparation(outcome: PreparationOutcome, elapse
 pub(crate) fn record_application_preparation(_outcome: PreparationOutcome, _elapsed: Duration) {}
 
 
+
 /// Record a connection handled by an immutable prepared application.
 #[cfg(feature = "metrics")]
 pub(crate) fn inc_prepared_connection_uses() { counter!(PREPARED_CONNECTION_USES).increment(1); }
+
 
 
 /// Record a connection handled by an immutable prepared application.
@@ -410,11 +425,13 @@ pub(crate) fn inc_prepared_connection_uses() { counter!(PREPARED_CONNECTION_USES
 pub(crate) fn inc_prepared_connection_uses() {}
 
 
+
 /// Record a server-supervisor cancellation request with a bounded reason.
 #[cfg(all(feature = "metrics", not(loom)))]
 pub(crate) fn inc_server_supervisor_cancellation(reason: ServerCancellationReason) {
     counter!(SERVER_SUPERVISOR_CANCELLATIONS, "reason" => reason.as_str()).increment(1);
 }
+
 
 
 /// Record a server-supervisor cancellation request with a bounded reason.
@@ -424,11 +441,13 @@ pub(crate) fn inc_server_supervisor_cancellation(reason: ServerCancellationReaso
 pub(crate) fn inc_server_supervisor_cancellation(_reason: ServerCancellationReason) {}
 
 
+
 /// Record an accept loop that exited after supervisor cancellation.
 #[cfg(all(feature = "metrics", not(loom)))]
 pub(crate) fn inc_server_accept_loop_exit(reason: ServerCancellationReason) {
     counter!(SERVER_ACCEPT_LOOPS_EXITED, "reason" => reason.as_str()).increment(1);
 }
+
 
 
 /// Record an accept loop that exited after supervisor cancellation.
