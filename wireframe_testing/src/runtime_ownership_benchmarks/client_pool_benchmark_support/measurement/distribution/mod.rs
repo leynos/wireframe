@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use wireframe::client::PoolTaskChurn;
 
-use super::harness::PoolHarness;
+use super::{contenders::BurstError, harness::PoolHarness};
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload::PoolWorkload;
 
 /// How many failure messages a distribution retains verbatim.
@@ -270,8 +270,8 @@ impl ContendedLatency {
 pub async fn measure_contended_latency(
     workload: PoolWorkload,
     samples: usize,
-) -> Result<ContendedLatency, String> {
-    workload.validate()?;
+) -> Result<ContendedLatency, BurstError> {
+    workload.validate().map_err(BurstError::Burst)?;
     if samples == 0 {
         // Nothing is measured, so nothing needs a live peer. Answering before
         // the harness exists matches how `measure_pool_acquisition` treats its
@@ -280,7 +280,9 @@ pub async fn measure_contended_latency(
         return Ok(ContendedLatency::default());
     }
 
-    let harness = PoolHarness::build(workload).await?;
+    let harness = PoolHarness::build(workload)
+        .await
+        .map_err(BurstError::Burst)?;
     let measured = harness.sample_bursts(samples).await;
     // Close before deciding what to report, so a sampling failure still tears
     // the pool down. The samples are already taken, so closing first cannot

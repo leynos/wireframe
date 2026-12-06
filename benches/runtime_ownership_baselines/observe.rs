@@ -9,12 +9,15 @@
 
 use tokio::runtime::Runtime;
 use wireframe_testing::runtime_ownership_benchmarks::{
+    BurstError,
     CONTENDED_BURST_TIMEOUT,
     CONTENDED_LATENCY_SAMPLES,
     ContendedLatency,
+    ContendedObservation,
     measure_contended_latency,
     measure_pool_acquisition,
     measure_push,
+    observe_contended_workloads,
 };
 
 use crate::scenarios::{
@@ -126,14 +129,6 @@ fn report_contended_failure(label: &str, error: &str) {
     );
 }
 
-/// Emit the outcome of one contended sampling run as a structured event.
-fn report_contended_outcome(label: &str, outcome: Result<ContendedLatency, String>) {
-    match outcome {
-        Ok(latency) => report_contended_success(label, &latency),
-        Err(error) => report_contended_failure(label, &error),
-    }
-}
-
 /// Sample contended acquisition as a bounded, untimed observation.
 ///
 /// This deliberately does not register a Criterion group. Sustained contention
@@ -148,15 +143,34 @@ fn report_contended_outcome(label: &str, outcome: Result<ContendedLatency, Strin
 /// whether contended bursts genuinely enter the scheduler's slow path, and what
 /// task churn they cost. They are reported per run, beside the distribution
 /// rather than as a substitute for it.
-pub(crate) fn observe_contended_acquisition(runtime: &Runtime) {
-    for workload in contended_pool_workloads() {
-        let label = workload.label();
-        let outcome = runtime.block_on(measure_contended_latency(
-            workload,
-            CONTENDED_LATENCY_SAMPLES,
-        ));
-        report_contended_outcome(&label, outcome);
-    }
+/// # Errors
+///
+/// Returns a [`BurstError::Cleanup`] failure that stopped the observation
+/// sequence because contender termination could not be proved.
+pub(crate) fn observe_contended_acquisition(runtime: &Runtime) -> Result<(), BurstError> {
+    observe_contended_workloads(
+        contended_pool_workloads(),
+        |workload| {
+            runtime.block_on(measure_contended_latency(
+                workload,
+                CONTENDED_LATENCY_SAMPLES,
+            ))
+        },
+        |workload, observation| {
+            let label = workload.label();
+            match observation {
+                ContendedObservation::Success(latency) => {
+                    report_contended_success(&label, latency);
+                }
+                ContendedObservation::Failure(error) => report_contended_failure(&label, error),
+                ContendedObservation::Cleanup(error) => tracing::error!(
+                    workload = %label,
+                    %error,
+                    "contended observation stopped after a cleanup failure"
+                ),
+            }
+        },
+    )
 }
 
 /// Install a subscriber for the benchmark's own events only.

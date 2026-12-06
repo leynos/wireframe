@@ -105,5 +105,8 @@ fn main() {
 
     observe_push_waits(&runtime);
     observe_pool_acquisition(&runtime);
-    observe_contended_acquisition(&runtime);
+    expect_bench(
+        observe_contended_acquisition(&runtime),
+        "contended pool observation failed",
+    );
 }

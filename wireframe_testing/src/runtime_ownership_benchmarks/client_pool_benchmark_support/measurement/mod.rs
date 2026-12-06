@@ -33,6 +33,7 @@ mod contended;
 mod contenders;
 mod distribution;
 mod harness;
+mod observation;
 mod phase;
 
 use std::time::Duration;
@@ -48,11 +49,12 @@ pub(super) use contended::{
     contended_round_bounded_witnessed,
     run_burst_with_timeout,
 };
-pub(super) use contenders::BurstError;
+pub use contenders::BurstError;
 #[cfg(test)]
 pub(super) use contenders::{BurstContenders, ContenderWitness, abort_and_join_contenders};
 pub use distribution::{CONTENDED_LATENCY_SAMPLES, ContendedLatency, measure_contended_latency};
 pub use harness::PoolHarness;
+pub use observation::{ContendedObservation, observe_contended_workloads};
 use wireframe::client::ClientError;
 
 use super::workload::{PoolMeasurement, PoolWorkload};

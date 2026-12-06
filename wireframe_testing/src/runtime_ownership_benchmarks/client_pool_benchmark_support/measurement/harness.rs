@@ -171,7 +171,7 @@ impl PoolHarness {
     /// its contenders stopped. Individual burst failures are recorded on the
     /// returned distribution rather than propagated; a cleanup failure stops
     /// the run so the pool is not reused.
-    pub async fn sample_bursts(&self, samples: usize) -> Result<ContendedLatency, String> {
+    pub async fn sample_bursts(&self, samples: usize) -> Result<ContendedLatency, BurstError> {
         let mut latency = ContendedLatency::default();
         for _ in 0..samples {
             let churn_before = self.observer.snapshot();
@@ -192,12 +192,12 @@ impl PoolHarness {
                 Err(BurstError::Burst(error)) => latency.push_failure(error),
                 // Cleanup could not prove the contenders stopped, so reusing
                 // this pool would contaminate every later sample.
-                Err(BurstError::Cleanup(error)) => return Err(error),
+                Err(BurstError::Cleanup(error)) => return Err(BurstError::Cleanup(error)),
             }
             // Settle between bursts for the same reason the phase bracket does:
             // a task the released capacity touched is still being polled, and
             // the next burst must not inherit its exit.
-            settled_alive_tasks().await?;
+            settled_alive_tasks().await.map_err(BurstError::Burst)?;
         }
         Ok(latency)
     }

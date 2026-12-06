@@ -92,12 +92,15 @@ mod workload;
 mod tests;
 
 pub use measurement::{
+    BurstError,
     CONTENDED_BURST_TIMEOUT,
     CONTENDED_LATENCY_SAMPLES,
     ContendedLatency,
+    ContendedObservation,
     PoolHarness,
     measure_contended_latency,
     measure_pool_acquisition,
+    observe_contended_workloads,
 };
 pub use workload::{
     ACQUISITION_STRATEGIES,
