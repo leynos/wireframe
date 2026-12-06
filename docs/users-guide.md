@@ -2636,10 +2636,19 @@ unsolicited inbound frames is tracked separately by issue #1028.
 With the `metrics` feature enabled, the session emits
 `wireframe_multiplex_pending_requests` (a gauge of retained entries across
 every multiplexed session in the process),
-`wireframe_multiplex_unmatched_frames_total`, and two labelled counters:
-`wireframe_multiplex_settlements_total` by `published`, and
+`wireframe_multiplex_unmatched_frames_total`, and three labelled counters:
+`wireframe_multiplex_settlements_total` by `published`,
 `wireframe_multiplex_rejections_total` by `reason` (`closed`, `duplicate`, or
-`limit`). Use `pending_count` and `pending_limit` for one session's occupancy.
+`limit`), and `wireframe_multiplex_session_terminations_total` by `reason`
+(`peer_eof`, `closed`, `handles_dropped`, `read_error`, `write_error`, or
+`driver_dropped`). Use `pending_count` and `pending_limit` for one session's
+occupancy.
+
+Each call runs under a debug-level `multiplex_call` span carrying the
+correlation key and the `ok` or `err` result, and the driver runs under a
+`multiplex_session` span that records the same. Read and write failures are
+logged at `warn`. Multiplex sessions do not take a `TracingConfig`; the
+sequential client's configuration remains the only level control.
 
 ### Client preamble exchange
 
