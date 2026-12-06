@@ -103,9 +103,13 @@ fn run_isolation_case(versions: &[u16]) -> TestCaseResult {
         .enable_all()
         .build()
         .map_err(|error| TestCaseError::fail(error.to_string()))?;
-    let case = runtime
-        .block_on(timeout(CASE_LIMIT, exercise_isolation(versions)))
-        .map_err(|_| TestCaseError::fail(format!("case exceeded {CASE_LIMIT:?}")))?;
+    // The timer must be created inside the runtime: `timeout` panics with
+    // "there is no reactor running" when built beforehand.
+    let case = runtime.block_on(async {
+        timeout(CASE_LIMIT, exercise_isolation(versions))
+            .await
+            .map_err(|_| TestCaseError::fail(format!("case exceeded {CASE_LIMIT:?}")))
+    })?;
     case.map_err(|error| TestCaseError::fail(error.to_string()))
 }
 
