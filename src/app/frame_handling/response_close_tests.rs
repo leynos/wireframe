@@ -59,34 +59,15 @@ fn a_delivered_close_wins() {
     assert_eq!(close.started(), started);
 }
 
-/// A replacement discards the body, not the handler's immediate close.
-#[test]
-fn a_replacement_keeps_the_handlers_immediate_close() {
+/// A replacement keeps the handler's close, whatever mode it asked for.
+#[rstest::rstest]
+#[case::immediate(CloseMode::Immediate)]
+#[case::graceful(CloseMode::graceful(std::time::Duration::from_secs(5)))]
+fn a_replacement_keeps_the_handlers_close(#[case] mode: CloseMode) {
     let started = Instant::now();
     let finished = started + std::time::Duration::from_secs(1);
-    let close = effective_reply_close(
-        None,
-        Some((CloseMode::Immediate, started)),
-        Some(started),
-        finished,
-    );
-    assert_eq!(close.mode(), Some(CloseMode::Immediate));
-    assert_eq!(close.started(), started);
-}
-
-/// A replacement keeps the handler's graceful close and its deadline.
-#[test]
-fn a_replacement_keeps_the_handlers_graceful_deadline() {
-    let started = Instant::now();
-    let finished = started + std::time::Duration::from_secs(1);
-    let deadline = std::time::Duration::from_secs(5);
-    let close = effective_reply_close(
-        None,
-        Some((CloseMode::graceful(deadline), started)),
-        Some(started),
-        finished,
-    );
-    assert_eq!(close.mode(), Some(CloseMode::graceful(deadline)));
+    let close = effective_reply_close(None, Some((mode, started)), Some(started), finished);
+    assert_eq!(close.mode(), Some(mode));
     assert_eq!(close.started(), started);
 }
 
@@ -221,24 +202,12 @@ async fn replacement_close(delay: bool) -> (Vec<Bytes>, Option<Instant>) {
 }
 
 /// A same-poll replacement keeps the handler's close.
+#[rstest::rstest]
+#[case::same_poll(false)]
+#[case::delayed(true)]
 #[tokio::test]
-async fn a_same_poll_replacement_delivers_and_closes() {
-    let (frames, deadline) = replacement_close(false).await;
-    assert_eq!(frames.len(), 1, "only the replacement is written");
-    assert!(
-        frames[0].contains(&b'R'),
-        "the replacement's bytes are delivered"
-    );
-    assert!(
-        deadline.is_some(),
-        "the handler's graceful close still applies"
-    );
-}
-
-/// A delayed replacement keeps the handler's close too.
-#[tokio::test]
-async fn a_delayed_replacement_delivers_and_closes() {
-    let (frames, deadline) = replacement_close(true).await;
+async fn a_replacement_delivers_and_keeps_the_handlers_close(#[case] delay: bool) {
+    let (frames, deadline) = replacement_close(delay).await;
     assert_eq!(frames.len(), 1, "only the replacement is written");
     assert!(
         frames[0].contains(&b'R'),
