@@ -284,5 +284,8 @@ proptest! {
         for op in ops {
             model.apply(op)?;
         }
+        // The table retains abandoned entries; drain them so the process-wide
+        // gauge does not leak into other tests.
+        table.settle_all();
     }
 }
