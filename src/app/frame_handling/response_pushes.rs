@@ -16,11 +16,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::ResponseContext;
 use crate::{
-    app::{PushWriteDiagnostics, codec_driver::ActorFrameSink},
+    app::{Packet, PushWriteDiagnostics, codec_driver::ActorFrameSink},
     close::CloseMode,
     codec::FrameCodec,
-    connection::{PendingPushes, PushSink},
+    connection::{ConnectionActor, PendingPushes, PushSink},
+    correlation::CorrelatableFrame,
     metrics::PushWriteAbandonReason,
+    middleware::DeferredSlot,
+    push::FrameLike,
     serializer::Serializer,
 };
 
@@ -42,6 +45,7 @@ pub(super) async fn run_handler_with_pushes<Resp, S, K, F>(
     ctx: &mut ResponseContext<'_, S, K, F>,
     call: impl Future<Output = Resp>,
     close_mode: fn(&Resp) -> Option<CloseMode>,
+    close_slot: Option<DeferredSlot>,
 ) -> io::Result<Option<(Resp, Instant)>>
 where
     S: Serializer + Send + Sync,
@@ -60,11 +64,14 @@ where
         lanes_open: ctx.actor.has_open_push_lanes(),
         delivered_push: false,
     };
+    let watching_close = close_slot.is_some();
     let mut handler = HandlerRun {
         call: std::pin::pin!(call),
         finished: None,
         finished_at: None,
         close_mode,
+        close_slot,
+        watching_close,
     };
     loop {
         match run_step(ctx, &mut handler, &mut flow, &bounds).await? {
@@ -178,9 +185,17 @@ where
         if !flow.lanes_open {
             return LaneBatch::Response(handler.poll_while_running().await);
         }
+        let watch = handler.close_slot.clone();
+        let watching = handler.is_watching_close();
+        let mut close_published = false;
         tokio::select! {
             biased;
             response = handler.poll_while_running() => return LaneBatch::Response(response),
+            () = slot_filled(watch.as_ref()), if watching => {
+                // Recorded after the select releases its borrows: the handler
+                // future holds a mutable borrow for the whole select.
+                close_published = true;
+            }
             () = bounds.shutdown.cancelled(), if flow.delivered_push => {
                 // Queued pushes are dropped rather than flushed once the
                 // connection stops, and the handler is abandoned with them.
@@ -194,6 +209,9 @@ where
                 }
                 flow.lanes_open = false;
             }
+        }
+        if close_published {
+            handler.record_route_close(&mut *ctx.actor);
         }
     }
 }
@@ -256,6 +274,14 @@ struct HandlerRun<'a, Fut: Future> {
     /// the connection can record a handler's close as soon as it is produced
     /// rather than after a blocked push write finishes.
     close_mode: fn(&Fut::Output) -> Option<CloseMode>,
+    /// Slot a route handler publishes its response through.
+    ///
+    /// The handler's response exists here as soon as the route service builds
+    /// it, even while post-handler middleware still runs, so its close can be
+    /// recorded before the chain returns.
+    close_slot: Option<DeferredSlot>,
+    /// Whether the slot's close has yet to be recorded.
+    watching_close: bool,
 }
 
 impl<Fut: Future> HandlerRun<'_, Fut> {
@@ -268,6 +294,36 @@ impl<Fut: Future> HandlerRun<'_, Fut> {
             return std::future::pending().await;
         }
         self.call.as_mut().await
+    }
+
+    /// Whether a route handler's close has yet to be recorded.
+    const fn is_watching_close(&self) -> bool { self.watching_close }
+
+    /// Record the close a route handler published behind its middleware.
+    ///
+    /// The slot is filled by the route service as soon as the handler returns,
+    /// so this bounds middleware that is still awaiting. An immediate close is
+    /// left for delivery, because it delivers its reply in full.
+    fn record_route_close<P>(
+        &mut self,
+        actor: &mut ConnectionActor<Envelope, ErasedProtocolError, P>,
+    ) where
+        P: FrameLike + CorrelatableFrame + Packet,
+    {
+        if !self.watching_close {
+            return;
+        }
+        self.watching_close = false;
+        let close = self.close_slot.as_ref().and_then(DeferredSlot::close);
+        actor.close_after_reply_started(close);
+    }
+}
+
+/// Wait for a route handler's published response, if a slot exists.
+async fn slot_filled(slot: Option<&DeferredSlot>) {
+    match slot {
+        Some(slot) => slot.filled().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -335,7 +391,10 @@ where
     tokio::pin!(writing);
     let deadline = grace_after_observation(terms.unobserved, terms.grace);
     tokio::pin!(deadline);
+    let watch = handler.close_slot.clone();
     loop {
+        let watching = handler.is_watching_close();
+        let mut close_published = false;
         let response = tokio::select! {
             biased;
             // A ready write is preferred, matching the actor's own rule: output
@@ -346,6 +405,10 @@ where
                 return Ok(PushWrite::Written);
             }
             response = handler.poll_while_running() => Some(response),
+            () = slot_filled(watch.as_ref()), if watching => {
+                close_published = true;
+                None
+            }
             () = terms.shutdown.cancelled() => {
                 terms.diagnostics.record_abandonment(
                     PushWriteAbandonReason::Shutdown,
@@ -361,6 +424,9 @@ where
                 return Ok(PushWrite::Abandoned);
             }
         };
+        if close_published {
+            handler.record_route_close(&mut **actor);
+        }
         if let Some(pending) = response {
             handler.finished_at = Some(Instant::now());
             // Only a graceful request is recorded here. Its deadline must

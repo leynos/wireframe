@@ -42,7 +42,16 @@ pub(crate) use self::{
 const FAR_FUTURE: Duration = Duration::from_hours(24 * 365 * 30);
 
 /// Resolve a relative deadline against the clock, clamped to [`FAR_FUTURE`].
-fn deadline_after(deadline: Duration) -> Instant { Instant::now() + deadline.min(FAR_FUTURE) }
+fn deadline_after(deadline: Duration) -> Instant { deadline_from(Instant::now(), deadline) }
+
+/// Resolve `deadline` from an explicit start, clamped to [`FAR_FUTURE`].
+///
+/// A handler's deadline starts when it built its response, which can precede
+/// the request that records it, so the start is passed in rather than read
+/// from the clock here.
+pub(crate) fn deadline_from(started: Instant, deadline: Duration) -> Instant {
+    started + deadline.min(FAR_FUTURE)
+}
 
 /// How a connection should be closed.
 ///

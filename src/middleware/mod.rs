@@ -11,6 +11,7 @@ mod service_response_tests;
 
 use async_trait::async_trait;
 
+pub(crate) use self::service_response::DeferredSlot;
 pub use self::{handler_service::HandlerService, service_response::ServiceResponse};
 
 /// Generic container for request and response frame data.
@@ -45,6 +46,11 @@ pub struct ServiceRequest {
     inner: FrameContainer<Vec<u8>>,
     /// Correlation metadata preserved across middleware transformations.
     correlation_id: Option<u64>,
+    /// Slot a response-building route publishes its reply through.
+    ///
+    /// The connection creates it so a handler's close deadline can start when
+    /// the handler returns, even while post-handler middleware still runs.
+    deferred: Option<DeferredSlot>,
 }
 
 impl ServiceRequest {
@@ -54,8 +60,19 @@ impl ServiceRequest {
         Self {
             inner: FrameContainer::new(frame),
             correlation_id,
+            deferred: None,
         }
     }
+
+    /// Attach the slot a response-building route publishes its reply through.
+    #[must_use]
+    pub(crate) fn with_deferred_slot(mut self, slot: DeferredSlot) -> Self {
+        self.deferred = Some(slot);
+        self
+    }
+
+    /// Take the publish slot, leaving the request without one.
+    pub(crate) fn take_deferred_slot(&mut self) -> Option<DeferredSlot> { self.deferred.take() }
 
     /// Borrow the underlying frame bytes.
     #[must_use]

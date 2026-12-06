@@ -28,7 +28,9 @@ use crate::{
     close::{CloseControl, CloseMode},
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
+    middleware::DeferredSlot,
     push::{PushConfigError, PushError, PushHandle, PushPolicy, PushPriority, PushQueues},
+    response::Response,
     serializer::BincodeSerializer,
     test_helpers::frame_codec::{TestCodec, TestFrame},
 };
@@ -251,7 +253,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call, no_close);
+        let running = run_handler_with_pushes(&mut ctx, call, no_close, None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
@@ -309,9 +311,12 @@ async fn a_handler_close_is_recorded_while_its_push_write_is_blocked(
 
     let (response, finished_at) = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call, |_: &&'static str| {
-            Some(CloseMode::graceful(CLOSE_DEADLINE))
-        });
+        let running = run_handler_with_pushes(
+            &mut ctx,
+            call,
+            |_: &&'static str| Some(CloseMode::graceful(CLOSE_DEADLINE)),
+            None,
+        );
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
@@ -349,6 +354,95 @@ async fn a_handler_close_is_recorded_while_its_push_write_is_blocked(
     );
 }
 
+/// A handler whose response is published before the chain returns.
+///
+/// Models post-handler middleware: the route handler has built its close-after
+/// response, but the chain is still awaiting something else. The slot is
+/// filled on the first poll, so the connection can read the close while this
+/// future stays pending.
+struct PublishingHandler {
+    /// Slot the route service would publish through.
+    slot: DeferredSlot,
+    /// Fires when the remaining middleware finishes.
+    release: oneshot::Receiver<()>,
+    /// Whether the response has been published.
+    published: bool,
+    /// Whether the middleware has been released.
+    released: bool,
+}
+
+impl Future for PublishingHandler {
+    type Output = &'static str;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if !self.published {
+            self.published = true;
+            self.slot.fill(
+                Response::Single(Envelope::new(7, None, vec![7]))
+                    .close_after(CloseMode::graceful(CLOSE_DEADLINE)),
+            );
+        }
+        if !self.released {
+            match Pin::new(&mut self.release).poll(cx) {
+                Poll::Ready(Ok(()) | Err(_)) => self.released = true,
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        Poll::Ready(HANDLER_RESPONSE)
+    }
+}
+
+/// A route handler's close deadline bounds post-handler middleware.
+///
+/// The handler has built its close-after response, but middleware is still
+/// awaiting. The deadline must already be recorded, so the connection loop can
+/// preempt that middleware when it passes.
+#[rstest::rstest]
+#[tokio::test]
+async fn a_handler_close_is_recorded_before_post_handler_middleware_returns(
+    blocked_rig: BlockedRigFixture,
+) {
+    let (mut rig, release_sink) = blocked_rig.expect("the rig's queues build");
+    let control = Arc::new(CloseControl::new());
+    control.attach();
+    rig.actor.set_close_control(Arc::clone(&control));
+    let slot = DeferredSlot::new();
+    let (release, released) = oneshot::channel();
+    let call = PublishingHandler {
+        slot: slot.clone(),
+        release: released,
+        published: false,
+        released: false,
+    };
+
+    let response = {
+        let mut ctx = rig.context();
+        let running = run_handler_with_pushes(&mut ctx, call, no_close, Some(slot));
+        tokio::pin!(running);
+        assert!(
+            futures::poll!(running.as_mut()).is_pending(),
+            "the middleware must still be running"
+        );
+        assert!(
+            control.drain_deadline().is_some(),
+            "the handler's close must be recorded while middleware is pending"
+        );
+
+        release
+            .send(())
+            .expect("the run still holds the release channel");
+        release_sink
+            .send(())
+            .expect("the rig still holds the sink release");
+        running
+            .await
+            .expect("the release lets the run finish")
+            .expect("the handler produced its response")
+    };
+
+    assert_eq!(response.0, HANDLER_RESPONSE);
+}
+
 /// An abandoned push write stops the connection, even with a finished handler.
 #[rstest::rstest]
 #[tokio::test]
@@ -362,7 +456,7 @@ async fn an_abandoned_write_discards_the_finished_response(blocked_rig: BlockedR
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call, no_close);
+        let running = run_handler_with_pushes(&mut ctx, call, no_close, None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),

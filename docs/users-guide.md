@@ -1961,8 +1961,8 @@ async fn announce_and_stop(
 ) -> Result<Vec<ConnectionId>, Box<dyn std::error::Error>> {
     let mut missed = Vec::new();
     for (id, handle) in registry.active_handles() {
-        // `try_push` never waits, so a full lane or a peer that stopped
-        // reading cannot delay the stop.
+        // `try_push` does not await capacity, so a full lane or a peer that
+        // stopped reading cannot delay the stop.
         let queued = handle.try_push(
             farewell.clone(),
             PushPriority::Low,
@@ -3325,10 +3325,13 @@ while its capacity, rate budget, and drop accounting remain per connection.
 
 `push_high_priority` and `push_low_priority` wait for channel capacity, then
 for the rate limit, holding their reserved slot while they wait. If the
-connection is observed to be closed after a permit is acquired, the push returns
-`PushError::Closed` and that permit is not refunded. A closure that races the
-final send can still return `Ok(())` without delivery. `try_push` shares the
-same limit but never waits. It checks in the following order:
+connection closes before the frame is sent, the push returns
+`PushError::Closed` and that permit is not refunded. The final closure check
+and send are atomic with a close-time drain, so a push that returns `Ok(())` is
+one the drain will still write. `try_push` shares the same limit but never
+awaits capacity or the rate limiter; its final send may briefly block while the
+seal gate is held by another enqueue or a drain. It checks in the following
+order:
 
 | Step                   | Check                    | Outcome                                            |
 | ---------------------- | ------------------------ | -------------------------------------------------- |
@@ -3352,10 +3355,11 @@ refusals; an awaited push that waits for a permit is not counted.
 **`DropIfFull` without a DLQ loses frames, and tells the producer it
 succeeded.** `wireframe_push_drops_total` is how you find out.
 
-`try_push` can race with a connection closing after its checks: it may then
-consume a permit, return `PushError::RateLimited`, or return `Ok(())` without
-the frame being delivered. `Ok(())` from `try_push` is therefore not a delivery
-receipt.
+`try_push` can race with a connection closing while it reserves capacity or
+draws a permit: it may then consume a permit or return
+`PushError::RateLimited`. A frame it enqueues is one the drain will write,
+because the final check and send are atomic with the seal. It is still not a
+delivery receipt: the frame may wait, and a write may still be abandoned.
 
 If the DLQ is itself full or closed, a throttled `DLQ dropped frames` warning
 reports how many frames were lost since the last report, along with the DLQ's
@@ -3582,9 +3586,10 @@ fn main() -> wireframe::Result<()> {
 ```
 
 A graceful deadline given to `close_after` runs from the moment the handler
-returns, so it covers the reply as well as the drain behind it. A streamed
-reply still being written when the deadline passes is abandoned, and the
-connection closes at once.
+builds its response, so it covers the reply, any middleware still running after
+the handler returned, and the drain behind them. A streamed reply still being
+written when the deadline passes is abandoned, and the connection closes at
+once.
 
 **A handler must not await `close` on its own connection**: the connection
 cannot finish closing until the handler returns. Use `Response::close_after`, or

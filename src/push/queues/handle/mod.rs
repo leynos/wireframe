@@ -195,8 +195,11 @@ impl<F: FrameLike> PushHandle<F> {
     /// Attempt to push a frame with the given priority and policy.
     ///
     /// Unlike [`push_high_priority`](Self::push_high_priority) and
-    /// [`push_low_priority`](Self::push_low_priority), this method never waits.
-    /// It checks, in this order:
+    /// [`push_low_priority`](Self::push_low_priority), this method does not
+    /// await capacity or the rate limiter. The final send may briefly block
+    /// while the connection's seal gate is held by a concurrent enqueue or a
+    /// close-time drain; that critical section never awaits. It checks, in this
+    /// order:
     ///
     /// 1. the frame's encoded size against the configured and codec limits;
     /// 2. whether the lane is closed;
@@ -214,10 +217,13 @@ impl<F: FrameLike> PushHandle<F> {
     /// The lane can close while this call reserves capacity or draws a permit.
     /// When that happens the frame is refused with [`PushError::Closed`], or
     /// with [`PushError::RateLimited`] if the limiter refused it first, and it
-    /// is never queued. The final check and send are atomic with a close-time
-    /// drain, so `Ok(())` means the frame entered a lane the drain will still
-    /// write. It is not a peer delivery receipt: the frame may wait, and a
-    /// write may still be abandoned.
+    /// is never queued. When the frame is enqueued, the final check and send
+    /// are atomic with a close-time drain, so a frame that entered a lane is
+    /// one the drain will still write. `Ok(())` also covers a frame that
+    /// [`PushPolicy::DropIfFull`] or [`PushPolicy::WarnAndDropIfFull`]
+    /// deliberately dropped or dead-lettered on a full lane, so it is not by
+    /// itself evidence that the frame was queued. It is not a peer delivery
+    /// receipt: the frame may wait, and a write may still be abandoned.
     ///
     /// # Errors
     ///

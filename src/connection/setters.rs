@@ -10,7 +10,7 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use log::debug;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
@@ -205,6 +205,31 @@ where
     /// none.
     pub(crate) fn set_close_control(&mut self, close: Arc<CloseControl>) {
         self.close = Some(close);
+    }
+
+    /// Record a close a route handler asked for before its middleware returned.
+    ///
+    /// Only a graceful deadline is enforced here. It starts when the handler
+    /// built its response, which can be while post-handler middleware still
+    /// runs, so the connection loop bounds that middleware by the deadline.
+    /// An immediate close is still applied after delivery, because an
+    /// immediate close delivers its reply in full.
+    pub(crate) fn close_after_reply_started(&self, close: Option<(CloseMode, Instant)>) {
+        let Some((mode, started)) = close else {
+            return;
+        };
+        let CloseMode::Graceful { deadline } = mode else {
+            return;
+        };
+        let at = crate::close::deadline_from(started, deadline);
+        let request = self.close.as_ref().map(|close| close.request_drain_by(at));
+        debug!(
+            concat!(
+                "close requested by a reply before its middleware returned: ",
+                "id={:?}, mode={mode:?}, request={request:?}"
+            ),
+            self.connection_id
+        );
     }
 
     /// Carry out the close a reply asked for, once that reply is written.

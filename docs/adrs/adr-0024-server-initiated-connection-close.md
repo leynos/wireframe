@@ -171,11 +171,15 @@ close that cannot happen.
 delivers the reply exactly as it would unwrapped, and the connection actor
 records the close once the reply has been written. It is reported as a normal
 completion: nothing is logged at warning level or counted as an error. A
-graceful deadline runs from the moment the handler returns, so it bounds the
-reply as well as the drain behind it: a streamed reply still being written when
-the deadline passes is abandoned, and the connection closes immediately. A
-handler must not await `PushHandle::close` on its own connection, because the
-connection cannot finish closing until the handler returns.
+graceful deadline runs from the moment the handler builds its response, so it
+bounds the reply, any middleware still running after the handler returned, and
+the drain behind them: a streamed reply still being written when the deadline
+passes is abandoned, and the connection closes immediately. The route service
+publishes the handler's response to the connection as soon as it is built, so
+the loop can enforce the deadline while post-handler middleware is pending;
+middleware that replaces the response does not cancel the close. A handler must
+not await `PushHandle::close` on its own connection, because the connection
+cannot finish closing until the handler returns.
 
 Only routes registered with `route_response` return a `Response`. Giving every
 handler and middleware a connection scope is the subject of issue

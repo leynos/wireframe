@@ -36,7 +36,7 @@ use crate::{
     connection::{ResponseOutcome, TerminatorCorrelation, WriteOutcome},
     hooks::ErasedProtocolError,
     message::EncodeWith,
-    middleware::{HandlerService, Service, ServiceRequest, ServiceResponse},
+    middleware::{DeferredSlot, HandlerService, Service, ServiceRequest, ServiceResponse},
     response::{Response, WireframeError},
     serializer::Serializer,
 };
@@ -103,9 +103,19 @@ where
 {
     let request_id = env.id;
     let correlation_id = env.correlation_id;
-    let request = ServiceRequest::new(env.payload, correlation_id);
-    let Some((handled, finished_at)) =
-        run_handler_with_pushes(&mut ctx, service.call(request), deferred_close_mode).await?
+    // The route handler publishes its response into this slot as soon as it
+    // builds it, so a close deadline can start before post-handler middleware
+    // returns.
+    let close_slot = DeferredSlot::new();
+    let request =
+        ServiceRequest::new(env.payload, correlation_id).with_deferred_slot(close_slot.clone());
+    let Some((handled, finished_at)) = run_handler_with_pushes(
+        &mut ctx,
+        service.call(request),
+        deferred_close_mode,
+        Some(close_slot.clone()),
+    )
+    .await?
     else {
         // Shutdown abandoned the handler while one of its pushes blocked. No
         // response was delivered, so the connection stops here.
@@ -140,11 +150,14 @@ where
         correlation_id,
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
+    // The handler's deadline starts when its response was built, which the
+    // slot records even if middleware ran on afterwards.
+    let started = close_slot.started().unwrap_or(finished_at);
     deliver_then_close(
         &mut ctx,
         delivery,
         response,
-        ReplyClose::new(close, finished_at),
+        ReplyClose::new(close, started),
     )
     .await
 }
