@@ -132,20 +132,20 @@ fn builder_rebuilds_keep_the_fallback() {
         .expect("the default application should build")
         .fallback(fallback_handler());
 
-    let codec_app = app.with_codec(crate::codec::LengthDelimitedFrameCodec::new(4096));
+    let codec_app = app.with_codec(crate::test_helpers::frame_codec::TestCodec::default());
     assert!(
         codec_app.fallback.is_some(),
         "a codec change must not drop the fallback"
     );
 
-    let serializer_app = codec_app.serializer(crate::serializer::BincodeSerializer);
+    let serializer_app = codec_app.serializer(RebuildSerializer);
     assert!(
         serializer_app.fallback.is_some(),
         "a serializer change must not drop the fallback"
     );
 
     let hooked_app = serializer_app
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|| async { 0_u8 })
         .expect("the setup hook should register");
     assert!(
         hooked_app.fallback.is_some(),
@@ -153,43 +153,67 @@ fn builder_rebuilds_keep_the_fallback() {
     );
 }
 
+/// A distinct serializer type proving rebuilds preserve the fallback across a
+/// type change. Its encoding methods are never exercised by these tests.
+#[derive(Clone, Copy, Debug, Default)]
+struct RebuildSerializer;
+
+impl crate::serializer::Serializer for RebuildSerializer {
+    fn serialize<M>(&self, _value: &M) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>>
+    where
+        M: crate::message::EncodeWith<Self>,
+    {
+        Err("the rebuild serializer is not used for encoding".into())
+    }
+
+    fn deserialize<M>(
+        &self,
+        _bytes: &[u8],
+    ) -> Result<(M, usize), Box<dyn std::error::Error + Send + Sync>>
+    where
+        M: crate::message::DecodeWith<Self>,
+    {
+        Err("the rebuild serializer is not used for decoding".into())
+    }
+}
+
 /// Apply a codec change while keeping the builder's other parameters generic.
 fn with_test_codec<S, C, E, F>(
     app: WireframeApp<S, C, E, F>,
-) -> WireframeApp<S, C, E, crate::codec::LengthDelimitedFrameCodec>
+) -> WireframeApp<S, C, E, crate::test_helpers::frame_codec::TestCodec>
 where
     S: crate::serializer::Serializer + Send + Sync,
     C: Send + 'static,
     E: Packet,
     F: crate::codec::FrameCodec,
 {
-    app.with_codec(crate::codec::LengthDelimitedFrameCodec::new(4096))
+    app.with_codec(crate::test_helpers::frame_codec::TestCodec::default())
 }
 
 /// Apply a serializer change while keeping the builder's other parameters
 /// generic.
 fn with_test_serializer<S, C, E, F>(
     app: WireframeApp<S, C, E, F>,
-) -> WireframeApp<crate::serializer::BincodeSerializer, C, E, F>
+) -> WireframeApp<RebuildSerializer, C, E, F>
 where
     S: crate::serializer::Serializer + Send + Sync,
     C: Send + 'static,
     E: Packet,
     F: crate::codec::FrameCodec + Default,
 {
-    app.serializer(crate::serializer::BincodeSerializer)
+    app.serializer(RebuildSerializer)
 }
 
 /// Apply a connection-state change while keeping the builder's other
 /// parameters generic.
-fn with_test_setup<S, C, E, F>(app: WireframeApp<S, C, E, F>) -> WireframeApp<S, (), E, F>
+fn with_test_setup<S, C, E, F>(app: WireframeApp<S, C, E, F>) -> WireframeApp<S, u8, E, F>
 where
     S: crate::serializer::Serializer + Send + Sync,
     C: Send + 'static,
     E: Packet,
     F: crate::codec::FrameCodec,
 {
-    app.on_connection_setup(|| async {})
+    app.on_connection_setup(|| async { 0_u8 })
         .expect("the setup hook should register")
 }
 

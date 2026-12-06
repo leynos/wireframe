@@ -82,6 +82,40 @@ proptest! {
         }
     }
 
+    /// A registered identifier anywhere in the `u32` range wins.
+    #[test]
+    fn a_registered_identifier_wins_across_the_identifier_range(
+        incoming in any::<u32>(),
+        extra_ids in prop::collection::vec(any::<u32>(), 0..6),
+    ) {
+        let mut routes = route_table(&extra_ids);
+        routes.insert(incoming, registered(incoming));
+        let fallback = empty_handler();
+        let selection = select_buffered_route(&routes, Some(&fallback), incoming)
+            .expect("the registered identifier must select");
+        prop_assert!(selection.is_registered(), "a registered route must win");
+        prop_assert_eq!(selection.service().id(), incoming);
+    }
+
+    /// An unregistered identifier anywhere in the `u32` range uses the
+    /// fallback.
+    #[test]
+    fn an_unregistered_identifier_uses_the_fallback_across_the_identifier_range(
+        registered_ids in prop::collection::vec(any::<u32>(), 0..6),
+        incoming in any::<u32>(),
+    ) {
+        let mut routes = route_table(&registered_ids);
+        routes.remove(&incoming);
+        let fallback = empty_handler();
+        let selection = select_buffered_route(&routes, Some(&fallback), incoming)
+            .expect("the fallback must answer");
+        prop_assert!(
+            !selection.is_registered(),
+            "an unregistered id must use the fallback"
+        );
+        prop_assert_eq!(selection.service().id(), incoming);
+    }
+
     /// A fallback selection is built per dispatch, not shared between calls.
     #[test]
     fn each_fallback_selection_carries_its_own_incoming_identifier(
