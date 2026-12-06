@@ -18,6 +18,7 @@ fn compile_tests() {
     t.pass("tests/ui/client_const_api.rs");
     t.pass("tests/ui/client_request_hook_forms.rs");
     t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
+    t.pass("tests/ui/client_multiplex_api.rs");
     t.pass("tests/ui/codec_shared_const_api.rs");
     t.pass("tests/ui/const_config_docs_example.rs");
     t.pass("tests/ui/fragment_const_api.rs");
@@ -121,3 +122,4 @@ fn trybuild_target_directory(cargo: &str) -> Result<Utf8PathBuf, Box<dyn Error>>
 }
 // weave: run 'weave explain tests/compile_error.rs' for per-hunk detail, 'weave check' to verify
 // your resolution
+// weave: run 'weave explain tests/compile_error.rs' for per-hunk detail, 'weave check' to verify your resolution
