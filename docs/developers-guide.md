@@ -3120,6 +3120,13 @@ envelope decode failure, so it counts towards the connection's ten-failure
 malformed-input limit. `DecodeMiddleware` performs the single full decode
 needed for logging and fails closed without forwarding an undecodable payload.
 
+The `Chat` arm logs peer-controlled text as structured fields:
+`info!(user = ?user, msg = ?msg, "chat message")`. Keep the message static and
+record `user` and `msg` through the Debug (`?`) modifier. Debug escaping keeps
+CR, LF, and other control characters inside the single rendered log record, so
+peer text cannot forge extra line-oriented records (CWE-117). Cover changes to
+this contract in `tests/log_safety.rs` and its property companion.
+
 This subsection records the boundary decision for the example; a separate ADR
 is not warranted for example-only code.
 
