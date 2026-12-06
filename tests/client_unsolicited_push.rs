@@ -155,11 +155,11 @@ fn build_app(
 
     let stream_handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope| {
         let stream_gate = Arc::clone(&gate);
-        let first_frame = Arc::clone(&first_frame);
+        let handler_first_frame = Arc::clone(&first_frame);
         Box::pin(async move {
             let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
                 yield Envelope::new(STREAM_ROUTE, None, vec![10]);
-                first_frame.notify_one();
+                handler_first_frame.notify_one();
                 stream_gate.wait().await;
                 yield Envelope::new(STREAM_ROUTE, None, vec![20]);
             });
