@@ -36,7 +36,7 @@ use support::{
     read_frame,
     write_reply,
 };
-use tokio::{sync::Notify, time::timeout};
+use tokio::{io::AsyncReadExt, sync::Notify, time::timeout};
 use wireframe::{byte_order::write_network_u32, client::ClientError};
 use wireframe_testing::TestResult;
 
@@ -382,8 +382,8 @@ async fn dropping_an_unpolled_driver_settles_every_waiter() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_close_fence_settles_a_queued_request_before_the_driver_starts() -> TestResult {
-    let (client, _peer) = tokio::io::duplex(4096);
+async fn a_close_fence_wins_over_ready_work() -> TestResult {
+    let (client, mut peer) = tokio::io::duplex(4096);
     let (handle, driver) = wireframe::client::multiplex(
         client,
         wireframe::codec::examples::HotlineFrameCodec::new(1024),
@@ -400,15 +400,26 @@ async fn a_close_fence_settles_a_queued_request_before_the_driver_starts() -> Te
     })
     .await?;
 
+    // A reply is ready in the transport before the driver is polled.
+    write_reply(&mut peer, 1, b"early").await?;
     handle.close();
     let driver_task = tokio::spawn(driver.run());
 
     let error = timeout(CALL_TIMEOUT, call)
         .await??
-        .expect_err("close must settle the queued waiter");
+        .expect_err("the ready reply must not resolve a fenced waiter");
     check_session_closed(&error, false)?;
     let outcome = timeout(CALL_TIMEOUT, driver_task).await??;
     outcome?;
+
+    // The queued request never reached the wire.
+    let mut written = Vec::new();
+    timeout(CALL_TIMEOUT, peer.read_to_end(&mut written)).await??;
+    check_eq(
+        written.len(),
+        0,
+        "the fence must prevent the queued request from being written",
+    )?;
     Ok(())
 }
 
