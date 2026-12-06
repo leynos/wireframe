@@ -1558,7 +1558,7 @@ for the fast path at one, four, and sixteen slots, or 101×, 106×, and 100×. I
 also completed 20 of 20 contended bursts on both arms with zero scheduler
 spawns, and is the run quoted where the two captures differ in detail.
 
-### Uncontended acquisition
+### Uncontended acquisition (verification)
 
 A 256-acquisition burst from one caller. Per-acquisition figures divide the
 estimate by 256.
@@ -1575,7 +1575,7 @@ estimate by 256.
 *Table: Uncontended pool acquisition, same-binary capture. The per-acquisition
 column divides the estimate by 256.*
 
-### Contended acquisition
+### Contended acquisition (verification)
 
 Every row was sampled as a bounded observation. `Immediate grants` is the
 caller-side counter; the actor-only arm must report zero.
@@ -1669,6 +1669,88 @@ Limitations:
 - The fast-path arm's immediate-grant count includes the scaffolding leases
   taken to exhaust the pool, so it witnesses the route rather than counting
   only the measured churn rounds.
+
+## Review-fix verification capture (2026-12-06)
+
+This capture re-runs the same-binary pool comparison after the #945 review
+fixes. `PoolHandle` now holds a `Weak<PoolCore>` and upgrades it for one probe,
+so an idle handle cannot keep sockets alive after `close()`, and the contended
+harness aborts and awaits every contender when its outer timeout fires. The
+capture was taken from commit `7d2b5efd` on the review-fix tree.
+
+The host was the named baseline machine: AMD Ryzen 9 3900 (12 cores, 24
+hardware threads), 125 GiB, Rocky Linux 10.2, kernel `6.12.0-211.62.1.el10_2`.
+The toolchain was `rustc 1.102.0-nightly (852931e6d 2026-12-01)`. The host was
+shared with other agents' builds; its one-minute load average was 35.82 at the
+start of the run time, against 23.15 before an immediately preceding run of the
+same tree state. The command was:
+
+```sh
+cargo bench --bench runtime_ownership_baselines --features test-support,pool -- pool/acquisition
+```
+
+### Uncontended acquisition
+
+A 256-acquisition burst from one caller. Per-acquisition figures divide the
+estimate by 256.
+
+| Workload                                                                      | Lower     | Estimate  | Upper     | Per acquisition |
+| ----------------------------------------------------------------------------- | --------- | --------- | --------- | --------------- |
+| `uncontended_pool_1_acquisitions_256_contenders_1_strategy_actor_only`        | 4.2602 ms | 4.5903 ms | 4.8552 ms | 17.93 µs        |
+| `uncontended_pool_4_acquisitions_256_contenders_1_strategy_actor_only`        | 3.5429 ms | 3.6768 ms | 3.8285 ms | 14.36 µs        |
+| `uncontended_pool_16_acquisitions_256_contenders_1_strategy_actor_only`       | 2.8810 ms | 3.0064 ms | 3.1476 ms | 11.74 µs        |
+| `uncontended_pool_1_acquisitions_256_contenders_1_strategy_caller_fast_path`  | 44.862 µs | 46.609 µs | 48.985 µs | 0.182 µs        |
+| `uncontended_pool_4_acquisitions_256_contenders_1_strategy_caller_fast_path`  | 38.963 µs | 39.398 µs | 40.112 µs | 0.154 µs        |
+| `uncontended_pool_16_acquisitions_256_contenders_1_strategy_caller_fast_path` | 53.732 µs | 66.934 µs | 81.245 µs | 0.261 µs        |
+
+*Table: Uncontended pool acquisition at the review-fix head. The
+per-acquisition column divides the estimate by 256. The 16-slot fast-path
+interval is wide under the measured load.*
+
+The fast-path estimates are 0.154–0.261 µs per acquisition against 11.74–17.93
+µs for the actor-only arm, ratios of 93.3×, 98.5×, and 44.9× at one, four, and
+sixteen slots. An immediately preceding run of the same production path at load
+average 23.15 measured 0.129–0.148 µs against 11.22–13.90 µs, or 86.9×–104.0×,
+which corroborates the pair despite the noisier committed run. The
+weak-reference upgrade therefore keeps the fast path in the sub-microsecond
+range; the earlier 0.122–0.133 µs figures are not directly comparable because
+the host load differs.
+
+### Contended acquisition
+
+Every row was sampled as a bounded observation. `Immediate grants` is the
+caller-side counter; the actor-only arm must report zero.
+
+| Workload                                                                        | Attempts | Successes | Failures | Scheduler spawns | Capacity waits | Immediate grants | Min        | Median      | p90         | Max          | Mean        |
+| ------------------------------------------------------------------------------- | -------- | --------- | -------- | ---------------- | -------------- | ---------------- | ---------- | ----------- | ----------- | ------------ | ----------- |
+| `contended_fifo_pool_1_contenders_16_rounds_8_strategy_actor_only`              | 20       | 20        | 0        | 0                | 2829           | 0                | 360.975 µs | 736.651 µs  | 4.160984 ms | 5.692198 ms  | 1.75878 ms  |
+| `contended_fifo_pool_4_contenders_16_rounds_8_strategy_actor_only`              | 20       | 20        | 0        | 0                | 2021           | 0                | 601.979 µs | 904.224 µs  | 4.188274 ms | 5.008977 ms  | 1.600684 ms |
+| `contended_fifo_pool_16_contenders_17_rounds_8_strategy_actor_only`             | 20       | 20        | 0        | 0                | 459            | 0                | 664.411 µs | 1.187998 ms | 4.234985 ms | 4.601821 ms  | 1.731592 ms |
+| `contended_fifo_pool_1_contenders_16_rounds_8_strategy_caller_fast_path`        | 20       | 20        | 0        | 0                | 488            | 2410             | 158.542 µs | 676.741 µs  | 3.350102 ms | 3.985512 ms  | 1.331404 ms |
+| `contended_fifo_pool_4_contenders_16_rounds_8_strategy_caller_fast_path`        | 20       | 20        | 0        | 0                | 320            | 2640             | 168.512 µs | 610.88 µs   | 2.214054 ms | 3.789079 ms  | 1.011815 ms |
+| `contended_fifo_pool_16_contenders_17_rounds_8_strategy_caller_fast_path`       | 20       | 20        | 0        | 0                | 340            | 3040             | 612.349 µs | 652.94 µs   | 4.019772 ms | 13.070502 ms | 2.046713 ms |
+| `contended_round_robin_pool_4_contenders_16_rounds_8_strategy_actor_only`       | 20       | 20        | 0        | 0                | 2094           | 0                | 739.942 µs | 896.024 µs  | 3.812009 ms | 4.026373 ms  | 1.686655 ms |
+| `contended_round_robin_pool_4_contenders_16_rounds_8_strategy_caller_fast_path` | 20       | 20        | 0        | 0                | 320            | 2640             | 153.042 µs | 310.835 µs  | 629.469 µs  | 1.159628 ms  | 396.797 µs  |
+
+*Table: Contended pool acquisition at the review-fix head. Both arms completed
+all 20 bursts with zero scheduler spawns, and the actor-only arm reported zero
+immediate grants.*
+
+The timeout cleanup is covered separately:
+`a_timed_out_burst_reaps_every_contender` asserts `live == 0` and
+`completed == 0` immediately after the timeout, and
+`a_failed_burst_leaves_no_contender_behind` asserts `live == 0` and
+`completed == 1` for the refused contender before the capacity probe.
+
+Limitations:
+
+- This run's host load was higher than the preceding capture, and the 16-slot
+  fast-path interval is correspondingly wide. The ratios are observations from
+  a shared host, not thresholds.
+- Allocation counts were not re-run in this verification; the 2026-12-04
+  allocation table remains the allocation evidence for its tree.
+- Contended timings are bounded observations rather than Criterion samples, and
+  failed bursts would be counted rather than retried into the samples.
 
 ## Instrumentation sensitivity
 

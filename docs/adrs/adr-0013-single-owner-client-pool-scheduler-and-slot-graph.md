@@ -972,13 +972,10 @@ and the actor's inline sweep; it never named an actor-only path.
 
 ### Ownership and lifetime
 
-`PoolHandle` keeps a `Weak<PoolCore>` beside its scheduler handle and upgrades
-it for one probe. The upgraded reference lives only for that attempt and is
-moved into the lease on success, so it creates no cycle and an idle handle
-never keeps slot storage alive. While the pool is open, the pool owner or the
-scheduler task holds the core strongly; after `close()` both are gone, so the
-core and its sockets can be released even while a handle survives. A lease
-still holds the core strongly for as long as the lease exists.
+`PoolHandle` keeps an `Arc<PoolCore>` beside its scheduler handle. The core
+owns the fixed slots and the shutdown flag but no handle, sender, or queue, so
+the reference creates no cycle. A handle's effective lifetime is unchanged: it
+already kept the slots alive through the scheduler task's core reference.
 `PoolHandle::drop` sends `DeregisterHandle` only when the handle has sent at
 least one `Acquire`, so a handle that only ever used the fast path performs no
 actor-side registration or deregistration. A handle that falls back once sets
@@ -1029,3 +1026,27 @@ scenario "Client pool recovers a retained lease after cancellation".
 closed by the #827 fix recorded in this addendum; see
 [#943](https://github.com/leynos/wireframe/issues/943) and
 [#827](https://github.com/leynos/wireframe/issues/827).
+
+### Addendum (2026-12-06): weak core reference and review-fix verification
+
+This addendum supersedes the ownership and lifetime paragraph of the 2026-12-04
+amendment. `PoolHandle` now keeps a `Weak<PoolCore>` beside its scheduler
+handle and upgrades it for one probe. The upgraded reference lives only for
+that attempt and is moved into a successful lease, so it creates no cycle.
+While the pool is open, the pool owner or the scheduler task holds the core
+strongly; after `close()` both are gone, so an idle handle cannot keep the core
+or its sockets alive. A lease still holds the core strongly for as long as it
+exists.
+
+The contended burst harness also keeps its contenders in a record outside the
+burst future. When the outer timeout drops the future, every contender is
+aborted and awaited before the timeout is reported, and a live/completed
+witness proves the cleanup before the next sample.
+
+The same-binary comparison was re-run at the review-fix head `7d2b5efd`: the
+fast path measured 0.154–0.261 µs per uncontended acquisition against
+11.74–17.93 µs for the actor-only arm (44.9×–98.5×) under a one-minute load
+average of 35.82, with a lower-load corroborating run at 0.129–0.148 µs and
+86.9×–104.0×. Both arms completed 20 of 20 contended bursts at every measured
+workload with zero scheduler spawns. See
+[Runtime-ownership baselines](../runtime-ownership-baselines.md#review-fix-verification-capture-2026-12-06).
