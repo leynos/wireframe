@@ -20,8 +20,10 @@ static PENDING_TOTAL: Mutex<usize> = Mutex::new(0);
 /// Gauge of requests retained by every multiplexed session in the process,
 /// abandoned keys included.
 ///
-/// The gauge is process-wide; use `PendingTable::pending_count` through a
-/// session handle for one session's occupancy.
+/// The gauge is process-wide; use
+/// [`MultiplexHandle::pending_count`](crate::client::MultiplexHandle::pending_count)
+/// and [`MultiplexHandle::pending_limit`](crate::client::MultiplexHandle::pending_limit)
+/// for one session's occupancy.
 ///
 /// ```plaintext
 /// # HELP wireframe_multiplex_pending_requests Requests retained by all multiplexed sessions.
