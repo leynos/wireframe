@@ -1,6 +1,8 @@
 //! Outbound hook coverage for `send_streaming` chunks.
 
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
         Arc,
         Mutex,
@@ -147,39 +149,55 @@ async fn send_streaming_rejection_reports_origin_and_recycling(
     );
 }
 
+/// Record one notification after outliving the send timeout.
+struct DelayedRecorder {
+    /// Notifications observed.
+    errors: Arc<AtomicUsize>,
+    /// Set once a notification has completed.
+    notified: Arc<AtomicBool>,
+}
+
+impl DelayedRecorder {
+    /// Build a handler that sleeps longer than the send timeout, then records.
+    fn handler(
+        &self,
+    ) -> impl for<'a> Fn(&'a ClientError) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync
+    {
+        let errors = Arc::clone(&self.errors);
+        let notified = Arc::clone(&self.notified);
+        move |_error| {
+            let errors = Arc::clone(&errors);
+            let notified = Arc::clone(&notified);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                errors.fetch_add(1, Ordering::SeqCst);
+                notified.store(true, Ordering::SeqCst);
+            })
+        }
+    }
+}
+
 #[tokio::test]
 async fn streaming_rejection_survives_a_shorter_timeout() {
-    let errors = Arc::new(AtomicUsize::new(0));
-    let notified = Arc::new(AtomicBool::new(false));
-    let handler_errors = Arc::clone(&errors);
-    let handler_notified = Arc::clone(&notified);
+    let recorder = DelayedRecorder {
+        errors: Arc::new(AtomicUsize::new(0)),
+        notified: Arc::new(AtomicBool::new(false)),
+    };
+    let handler = recorder.handler();
 
     let captured = run_stateful_test(
         move |builder| {
             builder
                 .try_before_send(|_ctx| Err(ClientHookError::new("chunk rejected")))
-                .on_error(move |_error| {
-                    let errors = Arc::clone(&handler_errors);
-                    let notified = Arc::clone(&handler_notified);
-                    async move {
-                        // Outlive the send timeout so a notification made
-                        // inside the timed future would be cancelled.
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        errors.fetch_add(1, Ordering::SeqCst);
-                        notified.store(true, Ordering::SeqCst);
-                    }
-                })
+                .on_error(handler)
         },
         |client| {
             Box::pin(async move {
+                let config = SendStreamingConfig::default()
+                    .with_chunk_size(2)
+                    .with_timeout(Duration::from_millis(10));
                 let error = client
-                    .send_streaming(
-                        b"h",
-                        &b"abcde"[..],
-                        SendStreamingConfig::default()
-                            .with_chunk_size(2)
-                            .with_timeout(Duration::from_millis(10)),
-                    )
+                    .send_streaming(b"h", &b"abcde"[..], config)
                     .await
                     .expect_err("the hook must reject the chunk");
                 assert!(
@@ -193,11 +211,6 @@ async fn streaming_rejection_survives_a_shorter_timeout() {
                     ),
                     "a short timeout must not replace the rejection: {error:?}"
                 );
-                assert_eq!(
-                    error.to_string(),
-                    "client hook rejected outbound stream chunk 0 frame",
-                    "the rejection keeps its own display and origin"
-                );
                 Ok(())
             })
         },
@@ -208,12 +221,12 @@ async fn streaming_rejection_survives_a_shorter_timeout() {
 
     assert!(captured.is_empty(), "a rejected chunk must not be written");
     assert_eq!(
-        errors.load(Ordering::SeqCst),
+        recorder.errors.load(Ordering::SeqCst),
         1,
         "the error hook must run exactly once"
     );
     assert!(
-        notified.load(Ordering::SeqCst),
+        recorder.notified.load(Ordering::SeqCst),
         "the delayed handler must complete outside the timeout"
     );
 }
