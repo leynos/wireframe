@@ -348,6 +348,48 @@ async fn dropping_an_unpolled_driver_settles_every_waiter() -> TestResult {
         HotlineIds,
         wireframe::client::MultiplexConfig::default(),
     );
+    let first_handle = handle.clone();
+    let first =
+        tokio::spawn(async move { first_handle.call_payload(1, Bytes::from_static(b"x")).await });
+    let second_handle = handle.clone();
+    let second = tokio::spawn(async move {
+        second_handle
+            .call_payload(2, Bytes::from_static(b"y"))
+            .await
+    });
+    timeout(CALL_TIMEOUT, async {
+        while handle.pending_count() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+
+    drop(driver);
+
+    check_session_closed(
+        &timeout(CALL_TIMEOUT, first)
+            .await??
+            .expect_err("dropping an unpolled driver must settle the first waiter"),
+        false,
+    )?;
+    check_session_closed(
+        &timeout(CALL_TIMEOUT, second)
+            .await??
+            .expect_err("dropping an unpolled driver must settle the second waiter"),
+        false,
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_close_fence_settles_a_queued_request_before_the_driver_starts() -> TestResult {
+    let (client, _peer) = tokio::io::duplex(4096);
+    let (handle, driver) = wireframe::client::multiplex(
+        client,
+        wireframe::codec::examples::HotlineFrameCodec::new(1024),
+        HotlineIds,
+        wireframe::client::MultiplexConfig::default(),
+    );
     let call_handle = handle.clone();
     let call =
         tokio::spawn(async move { call_handle.call_payload(1, Bytes::from_static(b"x")).await });
@@ -358,12 +400,15 @@ async fn dropping_an_unpolled_driver_settles_every_waiter() -> TestResult {
     })
     .await?;
 
-    drop(driver);
+    handle.close();
+    let driver_task = tokio::spawn(driver.run());
 
     let error = timeout(CALL_TIMEOUT, call)
         .await??
-        .expect_err("dropping an unpolled driver must settle the waiter");
+        .expect_err("close must settle the queued waiter");
     check_session_closed(&error, false)?;
+    let outcome = timeout(CALL_TIMEOUT, driver_task).await??;
+    outcome?;
     Ok(())
 }
 
