@@ -3149,6 +3149,15 @@ targets, direct unit tests, and BDD fixtures should import the workload matrix,
 measurement helpers, fragmentation helpers, and allocation-label helpers from
 that module instead of coupling to files under `tests/common` with `#[path]`.
 
+The RESP example has a dedicated line-search benchmark, `resp_line_search`
+(`benches/resp_line_search.rs`), registered with
+`required-features = ["examples"]`. Run it with
+`RUSTFLAGS="-D warnings" cargo bench --features examples --bench resp_line_search`;
+it times `parse_frame` on `+OK\r\n` and on a 1024-byte frame (a 1021-byte body
+plus the prefix and CRLF), and writes Criterion baselines under the
+`resp/line_search` group. The recorded figures, timed boundary, and non-claims
+are in [RESP line-search baseline](resp-line-search-baseline.md).
+
 Two of the zero-copy gates assert rather than report, and neither belongs to
 `bench-codec`, because neither depends on host load. The first is
 `wireframe_testing/tests/copied_bytes.rs`, which checks the per-seam
