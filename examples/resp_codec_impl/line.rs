@@ -45,6 +45,9 @@ impl SearchWindow {
             search_len,
         }
     }
+
+    /// Whether a tail longer than the candidate count exceeds the line cap.
+    const fn is_exceeded_by(self, tail_len: usize) -> bool { tail_len > self.candidates }
 }
 
 /// Return the smaller of two lengths in a `const` context.
@@ -63,18 +66,17 @@ pub(super) fn parse_line(
     let searchable = tail
         .get(..window.search_len)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "line bounds"))?;
-    match memchr::memmem::find(searchable, b"\r\n") {
-        Some(position) => {
-            let line = tail
-                .get(..position)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "line bounds"))?;
-            Ok(Some((line, start + position + 2)))
-        }
-        None if tail.len() > window.candidates => {
+    let Some(position) = memchr::memmem::find(searchable, b"\r\n") else {
+        return if window.is_exceeded_by(tail.len()) {
             Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"))
-        }
-        None => Ok(None),
-    }
+        } else {
+            Ok(None)
+        };
+    };
+    let line = tail
+        .get(..position)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "line bounds"))?;
+    Ok(Some((line, start + position + 2)))
 }
 
 #[cfg(test)]
