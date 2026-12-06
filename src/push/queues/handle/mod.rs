@@ -50,7 +50,17 @@ pub(crate) struct PushHandleInner<F> {
     pub(crate) close: Arc<CloseControl>,
     /// Gate serializing the final enqueue with the drain's seal.
     pub(crate) seal: Arc<super::seal::SealGate>,
+    /// Test hook invoked at named points inside `try_push`.
+    ///
+    /// Only compiled for unit tests, where it lets a test force the
+    /// reservation-versus-seal interleavings rather than racing for them.
+    #[cfg(test)]
+    pub(crate) test_hook: std::sync::Mutex<Option<TestHook>>,
 }
+
+/// Callback installed by a test to synchronize a `try_push` interleaving.
+#[cfg(test)]
+pub(crate) type TestHook = Arc<dyn Fn(&'static str) + Send + Sync>;
 
 /// Cloneable handle used by producers to push frames to a connection.
 pub struct PushHandle<F>(Arc<PushHandleInner<F>>);
@@ -310,9 +320,16 @@ impl<F: FrameLike> PushHandle<F> {
                     drop(permit);
                     return Err(PushError::RateLimited);
                 }
+                // Test-only synchronization points: the first sits after the
+                // reservation and before the gate, the second inside the gate.
+                // A test uses them to force an interleaving instead of racing.
+                #[cfg(test)]
+                self.run_test_hook("try_reserved");
                 // The final check and send are atomic with the drain's seal, so
                 // a frame this call accepts is one the drain can still write.
                 let _seal = super::seal::enter(&self.0.seal);
+                #[cfg(test)]
+                self.run_test_hook("try_in_gate");
                 if tx.is_closed() {
                     return Err(PushError::Closed);
                 }
@@ -368,6 +385,33 @@ impl<F: FrameLike> PushHandle<F> {
     /// Returns [`PushError::FrameTooLarge`] when the payload exceeds the limit.
     fn check_frame_len(&self, frame: &F) -> Result<(), PushError> {
         self.0.frame_limits.check(frame)
+    }
+
+    /// Install a test hook invoked at named points inside `try_push`.
+    ///
+    /// Reserved for forcing the reservation-versus-seal interleavings in unit
+    /// tests; the hook is never compiled into a non-test build.
+    #[cfg(test)]
+    pub(crate) fn set_test_hook(&self, hook: Option<TestHook>) {
+        *self
+            .0
+            .test_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
+
+    /// Run the installed test hook for `point`, if there is one.
+    #[cfg(test)]
+    fn run_test_hook(&self, point: &'static str) {
+        let installed = self
+            .0
+            .test_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(callback) = installed {
+            callback(point);
+        }
     }
 
     /// Downgrade to a `Weak` reference for storage in a registry.

@@ -222,6 +222,8 @@ impl<F: FrameLike> PushQueues<F> {
             waits: PushWaitCounts::default(),
             frame_limits,
             close: Arc::new(CloseControl::new()),
+            #[cfg(test)]
+            test_hook: std::sync::Mutex::new(None),
         };
         Ok((
             Self {

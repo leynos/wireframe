@@ -133,63 +133,13 @@ impl Future for PublishingHandler {
     }
 }
 
-/// A handler that publishes an immediate close, then a graceful one.
-///
-/// Models middleware that calls the route twice: the first call asks for an
-/// immediate close, which records no deadline, and the second asks for a
-/// graceful one while the middleware remains pending.
-struct ImmediateThenGraceful {
-    /// Slot both calls publish through.
-    slot: DeferredSlot,
-    /// Fires when the second call should publish.
-    publish_graceful: oneshot::Receiver<()>,
-    /// Fires when the middleware finishes.
-    release: oneshot::Receiver<()>,
-    /// Publication stage the future has reached.
-    stage: u8,
-    /// Whether the middleware has been released.
-    released: bool,
-}
-
-impl Future for ImmediateThenGraceful {
-    type Output = &'static str;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.stage == 0 {
-            self.stage = 1;
-            self.slot.publish(
-                Response::Single(Envelope::new(7, None, vec![1])).close_after(CloseMode::Immediate),
-            );
-        }
-        if self.stage == 1 {
-            match Pin::new(&mut self.publish_graceful).poll(cx) {
-                Poll::Ready(Ok(()) | Err(_)) => self.stage = 2,
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        if self.stage == 2 {
-            self.stage = 3;
-            self.slot.publish(
-                Response::Single(Envelope::new(7, None, vec![2]))
-                    .close_after(CloseMode::graceful(CLOSE_DEADLINE)),
-            );
-        }
-        if !self.released {
-            match Pin::new(&mut self.release).poll(cx) {
-                Poll::Ready(Ok(()) | Err(_)) => self.released = true,
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        Poll::Ready(HANDLER_RESPONSE)
-    }
-}
-
 /// An immediate close does not hide a later graceful deadline.
 ///
-/// The first call records no deadline, so the watch must continue; when the
-/// second call publishes a graceful close, its deadline must be recorded even
-/// though middleware is still pending. Otherwise the connection could outlive
-/// the deadline the second call stated.
+/// Both calls publish while the handler future stays pending, as a middleware
+/// that awaits between route calls does. The first call records no deadline,
+/// so the watch must continue; when the second publishes a graceful close, its
+/// deadline must be recorded even though middleware is still pending.
+/// Otherwise the connection could outlive the deadline the second call stated.
 #[rstest::rstest]
 #[tokio::test]
 async fn an_immediate_close_does_not_hide_a_later_graceful_deadline(
@@ -200,19 +150,22 @@ async fn an_immediate_close_does_not_hide_a_later_graceful_deadline(
     control.attach();
     rig.actor.set_close_control(Arc::clone(&control));
     let slot = DeferredSlot::new();
-    let (publish_graceful, publish_graceful_rx) = oneshot::channel();
     let (release, released) = oneshot::channel();
-    let call = ImmediateThenGraceful {
-        slot: slot.clone(),
-        publish_graceful: publish_graceful_rx,
-        release: released,
-        stage: 0,
-        released: false,
+    let call = async move {
+        // The sender may be dropped; either way the handler finishes.
+        released.await.unwrap_or(());
+        HANDLER_RESPONSE
     };
+
+    // The first route call asks for an immediate close, which records no
+    // deadline.
+    slot.publish(
+        Response::Single(Envelope::new(7, None, vec![1])).close_after(CloseMode::Immediate),
+    );
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call, no_close, Some(slot));
+        let running = run_handler_with_pushes(&mut ctx, call, no_close, Some(slot.clone()));
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
@@ -223,9 +176,12 @@ async fn an_immediate_close_does_not_hide_a_later_graceful_deadline(
             "an immediate close records no deadline"
         );
 
-        publish_graceful
-            .send(())
-            .expect("the run still holds the publish channel");
+        // The second route call asks for a graceful close while the middleware
+        // is still pending.
+        slot.publish(
+            Response::Single(Envelope::new(7, None, vec![2]))
+                .close_after(CloseMode::graceful(CLOSE_DEADLINE)),
+        );
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
             "the middleware must still be pending after the second call"
