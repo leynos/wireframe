@@ -35,20 +35,25 @@ use wireframe_testing::{ServerMode, process_frame};
 const MARKER_BYTE: u8 = 0xff;
 
 /// Client type alias for request hook tests.
-type TestClient = WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>;
+pub(crate) type TestClient =
+    WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>;
 
 /// Test world for client request hook scenarios.
 #[derive(Debug)]
 pub struct ClientRequestHooksWorld {
-    addr: Option<SocketAddr>,
-    server: Option<JoinHandle<()>>,
-    capturing_server: Option<JoinHandle<Vec<Vec<u8>>>>,
-    client: Option<TestClient>,
-    before_send_count: Arc<AtomicUsize>,
-    after_receive_count: Arc<AtomicUsize>,
-    marker_log: Arc<Mutex<Vec<u8>>>,
-    received_payload: Option<Vec<u8>>,
-    runtime: tokio::runtime::Runtime,
+    pub(crate) addr: Option<SocketAddr>,
+    pub(crate) server: Option<JoinHandle<()>>,
+    pub(crate) capturing_server: Option<JoinHandle<Vec<Vec<u8>>>>,
+    pub(crate) client: Option<TestClient>,
+    pub(crate) before_send_count: Arc<AtomicUsize>,
+    pub(crate) after_receive_count: Arc<AtomicUsize>,
+    pub(crate) marker_log: Arc<Mutex<Vec<u8>>>,
+    pub(crate) received_payload: Option<Vec<u8>>,
+    /// Error captured by a scenario that expects a hook rejection.
+    pub(crate) hook_rejection: Option<wireframe::client::ClientError>,
+    /// Frame origins observed by a contextual outbound hook.
+    pub(crate) stream_origins: Arc<Mutex<Vec<wireframe::client::FrameOrigin>>>,
+    pub(crate) runtime: tokio::runtime::Runtime,
 }
 
 impl Drop for ClientRequestHooksWorld {
@@ -84,6 +89,8 @@ pub fn client_request_hooks_world() -> TestResult<ClientRequestHooksWorld> {
         after_receive_count: Arc::new(AtomicUsize::new(0)),
         marker_log: Arc::new(Mutex::new(Vec::new())),
         received_payload: None,
+        hook_rejection: None,
+        stream_origins: Arc::new(Mutex::new(Vec::new())),
     })
 }
 
@@ -107,7 +114,10 @@ impl ClientRequestHooksWorld {
 
             while let Some(Ok(bytes)) = framed.next().await {
                 let Some(response_bytes) = process_frame(ServerMode::Echo, &bytes) else {
-                    break;
+                    // Streaming scenarios send protocol frames that are not
+                    // envelopes. Keep reading rather than tearing down the
+                    // socket before the operation finishes.
+                    continue;
                 };
                 if framed.send(Bytes::from(response_bytes)).await.is_err() {
                     break;
@@ -153,7 +163,7 @@ impl ClientRequestHooksWorld {
     ///
     /// # Errors
     /// Returns an error if server address is missing or connection fails.
-    async fn connect_with_hooks<F>(&mut self, configure: F) -> TestResult
+    pub(crate) async fn connect_with_hooks<F>(&mut self, configure: F) -> TestResult
     where
         F: FnOnce(
             wireframe::client::WireframeClientBuilder,

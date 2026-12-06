@@ -8,8 +8,32 @@ use std::time::Instant;
 use futures::SinkExt;
 use tracing::{Instrument, Span};
 
-use super::{ClientError, WireframeClient, runtime::ClientStream, tracing_config::TracingConfig};
+use super::{
+    ClientError,
+    FrameOrigin,
+    WireframeClient,
+    runtime::ClientStream,
+    tracing_config::TracingConfig,
+};
 use crate::{codec::FrameCodec, message::EncodeWith, serializer::Serializer};
+
+/// Context for one outbound request frame.
+pub(crate) struct SendContext {
+    /// Correlation identifier the caller stamped on the request, when known.
+    pub(crate) correlation_id: Option<u64>,
+    /// Optional timing start for the operation.
+    pub(crate) timing_start: Option<Instant>,
+}
+
+impl SendContext {
+    /// Build the context for one outbound request.
+    pub(crate) const fn new(correlation_id: Option<u64>, timing_start: Option<Instant>) -> Self {
+        Self {
+            correlation_id,
+            timing_start,
+        }
+    }
+}
 
 impl<S, T, C, F> WireframeClient<S, T, C, F>
 where
@@ -18,16 +42,26 @@ where
     F: FrameCodec,
 {
     /// Serialize a value, run outbound hooks, and send the resulting frame.
+    ///
+    /// The context carries the correlation identifier the caller stamped on
+    /// the request, when the caller has one, and the optional timing start.
+    /// Plain `send` has no identifier; the envelope and streaming APIs pass
+    /// the value they generated. A contextual hook rejection returns
+    /// [`ClientError::HookRejected`] before any frame is framed or written.
     pub(crate) async fn serialize_and_send<M, SpanFn>(
         &mut self,
         value: &M,
-        timing_start: Option<Instant>,
+        context: SendContext,
         span_for_frame: SpanFn,
     ) -> Result<(), ClientError>
     where
         M: EncodeWith<S>,
         SpanFn: FnOnce(&TracingConfig, usize) -> Span,
     {
+        let SendContext {
+            correlation_id,
+            timing_start,
+        } = context;
         let mut bytes = match self.serializer.serialize(value) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -44,7 +78,18 @@ where
         // as a serializer copy.
         crate::benchmark_counters::record_serialized(bytes.len());
 
-        self.invoke_before_send_hooks(&mut bytes);
+        if let Err(source) =
+            self.invoke_outbound_hooks(&mut bytes, FrameOrigin::Request, correlation_id)
+        {
+            let err = ClientError::HookRejected {
+                origin: FrameOrigin::Request,
+                connection_reusable: self.connection_state.is_none(),
+                source,
+            };
+            super::tracing_helpers::emit_timing_event(timing_start);
+            self.invoke_error_hook(&err).await;
+            return Err(err);
+        }
         let span = span_for_frame(&self.tracing_config, bytes.len());
         let send_result = async {
             // Go through the counter's hand-off rather than `Bytes::from`, so

@@ -3,7 +3,15 @@
 use std::sync::Arc;
 
 use super::WireframeClientBuilder;
-use crate::serializer::Serializer;
+use crate::{
+    client::{
+        ClientHookError,
+        InboundFrameContext,
+        OutboundFrameContext,
+        hooks::{InboundHookEntry, OutboundHookEntry},
+    },
+    serializer::Serializer,
+};
 
 impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
@@ -15,6 +23,11 @@ where
     /// Each hook receives a mutable reference to the serialized bytes, allowing
     /// inspection or modification (e.g., prepending an authentication token,
     /// incrementing a metrics counter).
+    ///
+    /// This legacy form cannot fail and cannot see connection state. Use
+    /// [`try_before_send`](Self::try_before_send) when a frame must be
+    /// rejected or the hook must read the state produced by
+    /// `on_connection_setup`.
     ///
     /// # Examples
     ///
@@ -38,7 +51,9 @@ where
     where
         H: Fn(&mut Vec<u8>) + Send + Sync + 'static,
     {
-        self.request_hooks.before_send.push(Arc::new(f));
+        self.request_hooks
+            .before_send
+            .push(OutboundHookEntry::Legacy(Arc::new(f)));
         self
     }
 
@@ -48,6 +63,11 @@ where
     /// Multiple hooks may be registered; they execute in registration order.
     /// Each hook receives a mutable reference to the raw frame bytes, allowing
     /// inspection or modification before the deserializer processes them.
+    ///
+    /// This legacy form cannot fail and cannot see connection state. Use
+    /// [`try_after_receive`](Self::try_after_receive) when a frame must be
+    /// rejected or the hook must read the state produced by
+    /// `on_connection_setup`.
     ///
     /// # Examples
     ///
@@ -72,7 +92,105 @@ where
     where
         H: Fn(&mut bytes::BytesMut) + Send + Sync + 'static,
     {
-        self.request_hooks.after_receive.push(Arc::new(f));
+        self.request_hooks
+            .after_receive
+            .push(InboundHookEntry::Legacy(Arc::new(f)));
+        self
+    }
+
+    /// Register a fallible, context-aware outbound hook.
+    ///
+    /// The hook runs after serialization and before framing for every request
+    /// frame and for every `send_streaming` chunk. It receives an
+    /// [`OutboundFrameContext`] carrying the frame origin, any known
+    /// correlation identifier, the payload, and the connection state produced
+    /// by `on_connection_setup`.
+    ///
+    /// Returning [`ClientHookError`] rejects the frame. The caller receives
+    /// `ClientError::HookRejected`, and the error hook runs once before the
+    /// rejection is returned. The rejection records whether the connection is
+    /// reusable: a stateless client may reuse it after a request rejection,
+    /// while a stateful client recycles.
+    ///
+    /// Hooks execute in registration order, interleaved with legacy
+    /// [`before_send`](Self::before_send) hooks. Registering a setup handler
+    /// after a contextual hook drops the contextual hook, because its state
+    /// type no longer matches; legacy hooks are kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::client::{ClientHookError, WireframeClientBuilder};
+    ///
+    /// let builder = WireframeClientBuilder::new().try_before_send(|ctx| {
+    ///     if ctx.payload().is_empty() {
+    ///         return Err(ClientHookError::new("empty requests are not allowed"));
+    ///     }
+    ///     ctx.payload_vec_mut().push(0xff);
+    ///     Ok(())
+    /// });
+    /// let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn try_before_send<H>(mut self, f: H) -> Self
+    where
+        H: for<'ctx, 'payload> Fn(
+                &'ctx mut OutboundFrameContext<'payload, C>,
+            ) -> Result<(), ClientHookError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.request_hooks
+            .before_send
+            .push(OutboundHookEntry::Contextual(Arc::new(f)));
+        self
+    }
+
+    /// Register a fallible, context-aware inbound hook.
+    ///
+    /// The hook runs after a frame is read and before deserialization. It
+    /// receives an [`InboundFrameContext`] carrying the frame origin, the
+    /// expected correlation identifier when one is known, the payload, and the
+    /// connection state produced by `on_connection_setup`.
+    ///
+    /// Returning [`ClientHookError`] rejects the frame. Ordinary `receive` and
+    /// `call` rejections surface as `ClientError::HookRejected` after the error
+    /// hook runs; an inbound rejection always recycles the connection. A
+    /// rejection inside `ResponseStream` is yielded as the stream's terminal
+    /// error, after the error hook completes.
+    ///
+    /// Hooks execute in registration order, interleaved with legacy
+    /// [`after_receive`](Self::after_receive) hooks. Registering a setup
+    /// handler after a contextual hook drops the contextual hook, because its
+    /// state type no longer matches; legacy hooks are kept.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::client::{ClientHookError, WireframeClientBuilder};
+    ///
+    /// let builder = WireframeClientBuilder::new().try_after_receive(|ctx| {
+    ///     if ctx.payload().is_empty() {
+    ///         return Err(ClientHookError::new("empty responses are not allowed"));
+    ///     }
+    ///     Ok(())
+    /// });
+    /// let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn try_after_receive<H>(mut self, f: H) -> Self
+    where
+        H: for<'ctx, 'payload> Fn(
+                &'ctx mut InboundFrameContext<'payload, C>,
+            ) -> Result<(), ClientHookError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.request_hooks
+            .after_receive
+            .push(InboundHookEntry::Contextual(Arc::new(f)));
         self
     }
 }

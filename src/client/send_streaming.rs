@@ -19,7 +19,7 @@ use bytes::Bytes;
 use futures::SinkExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use super::{ClientError, runtime::ClientStream};
+use super::{ClientError, FrameOrigin, runtime::ClientStream};
 use crate::{codec::FrameCodec, serializer::Serializer};
 
 /// Configuration for outbound streaming sends.
@@ -158,6 +158,21 @@ where
     /// failure; the connection SHOULD be terminated and MUST NOT be reused
     /// (see ADR 0002, §4).
     ///
+    /// # Request hooks
+    ///
+    /// The outbound hook chain runs on every emitted header-plus-chunk frame,
+    /// with `FrameOrigin::StreamChunk { index }`. The index is zero-based and
+    /// counts frames already written in the current operation. A hook may
+    /// rewrite the frame or reject it with `ClientError::HookRejected`. A
+    /// rejection at index zero has written nothing for this operation; it
+    /// leaves the connection reusable only when the client has no connection
+    /// state. A later rejection has already written part of the body, so the
+    /// connection MUST NOT be reused.
+    ///
+    /// The error hook is invoked after the send loop returns, outside the
+    /// configured timeout. A rejection therefore keeps its `HookRejected`
+    /// identity and is notified even when the handler outlives the deadline.
+    ///
     /// # Errors
     ///
     /// Returns [`ClientError`] if:
@@ -210,7 +225,7 @@ where
             }
         };
 
-        match config.timeout {
+        let result = match config.timeout {
             Some(duration) => match tokio::time::timeout(
                 duration,
                 self.send_streaming_inner(frame_header, body_reader, effective_chunk_size),
@@ -222,19 +237,24 @@ where
                     // Shut down the write side so buffered codec state cannot
                     // leak into subsequent operations on this connection.
                     drop(self.framed.get_mut().shutdown().await);
-                    let err = ClientError::from(io::Error::new(
+                    Err(ClientError::from(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "streaming send timed out",
-                    ));
-                    self.invoke_error_hook(&err).await;
-                    Err(err)
+                    )))
                 }
             },
             None => {
                 self.send_streaming_inner(frame_header, body_reader, effective_chunk_size)
                     .await
             }
+        };
+
+        // Notify outside the timeout. A hook rejection must be reported as
+        // such even when its error handler outlives a configured deadline.
+        if let Err(ref err) = result {
+            self.invoke_error_hook(err).await;
         }
+        result
     }
 
     /// Core loop: read chunks from `body_reader` and send framed packets.
@@ -252,10 +272,7 @@ where
             let n = match read_chunk(&mut body_reader, &mut buf).await {
                 ReadChunk::Eof => break,
                 ReadChunk::Bytes(n) => n,
-                ReadChunk::Err(e) => {
-                    self.invoke_error_hook(&e).await;
-                    return Err(e);
-                }
+                ReadChunk::Err(e) => return Err(e),
             };
 
             let chunk = buf.get(..n).ok_or_else(|| {
@@ -268,11 +285,24 @@ where
             payload.extend_from_slice(frame_header);
             payload.extend_from_slice(chunk);
 
+            // Run the outbound hook chain on the complete header-plus-chunk
+            // frame, before it becomes immutable `Bytes`. The chunk index is
+            // the number of frames already written in this operation, so a
+            // rejection at index 0 leaves the wire untouched while a later
+            // rejection leaves a partial body on it.
+            let origin = FrameOrigin::StreamChunk { index: frames_sent };
+            if let Err(source) = self.invoke_outbound_hooks(&mut payload, origin, None) {
+                let connection_reusable = self.connection_state.is_none() && frames_sent == 0;
+                return Err(ClientError::HookRejected {
+                    origin,
+                    connection_reusable,
+                    source,
+                });
+            }
+
             let frame = self.codec.wrap_payload(Bytes::from(payload));
             if let Err(e) = self.framed.send(frame).await {
-                let err = ClientError::from(e);
-                self.invoke_error_hook(&err).await;
-                return Err(err);
+                return Err(ClientError::from(e));
             }
             frames_sent += 1;
         }

@@ -36,6 +36,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                      |
 | Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                        |
 | Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                       |
+| Review if enabled  | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)       |
 | Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare) |
 | Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                         |
 | Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                             |
@@ -684,6 +685,72 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Client request hooks are fallible and cover streaming
+
+Existing `before_send` and `after_receive` closures still compile unchanged,
+but the hook chain around them grew in three ways that can change behaviour
+silently:
+
+- **`send_streaming` now runs the outbound chain for every chunk.** Each chunk
+  was previously written straight to the transport. A hook that counts or
+  rewrites frames now sees streamed bodies, including a frame's protocol
+  header. A hook that enlarges a chunk is not clamped; keep the result within
+  the codec's maximum frame length.
+- **Hooks can reject a frame.** `try_before_send` and `try_after_receive`
+  receive an opaque context and return `ClientHookError`. A rejection becomes
+  `ClientError::HookRejected { origin, source }`, and the error hook runs once
+  before the caller sees it. The rejection carries a `connection_reusable`
+  flag: a request or first-chunk rejection is reusable only when the client has
+  no connection state and the operation wrote no frame. A stateful client
+  recycles, because a contextual hook may have changed state the peer has not
+  seen. Every later chunk and every inbound rejection forces recycling.
+- **Hooks can read setup state.** The context's `state()` and `state_mut()`
+  borrow the value returned by `on_connection_setup`. Registering a setup
+  handler changes the state type: legacy hooks survive in order, while
+  contextual hooks typed on the previous state are dropped.
+
+Before, an inbound transform could only rewrite bytes and hope deserialization
+failed:
+
+<!-- tested-example: migration-client-hooks-before -->
+```rust,no_run
+use wireframe::client::WireframeClientBuilder;
+
+let builder = WireframeClientBuilder::new().after_receive(|bytes: &mut bytes::BytesMut| {
+    if bytes.first() != Some(&0x7f) {
+        // The hook cannot reject the frame, so corrupt it and hope decoding fails.
+        bytes.clear();
+    }
+});
+let _ = builder;
+```
+
+After, the same check rejects the frame with a typed error and can consult
+per-connection state:
+
+<!-- tested-example: migration-client-hooks-after -->
+```rust,no_run
+use wireframe::client::{ClientHookError, WireframeClientBuilder};
+
+let builder = WireframeClientBuilder::new()
+    .on_connection_setup(|| async { 0_usize })
+    .try_after_receive(|ctx| {
+        if ctx.payload().first() != Some(&0x7f) {
+            return Err(ClientHookError::new("bad frame marker"));
+        }
+        if let Some(requests) = ctx.state_mut() {
+            *requests += 1;
+        }
+        Ok(())
+    });
+let _ = builder;
+```
+
+A `ResponseStream` now yields a terminal decode, correlation, I/O, or hook
+error only after its error-hook notification completes. Dropping the stream
+before then cancels the notification, and a `typed_with` mapper error does not
+run the error hook.
+
 ### Metrics that mean something new
 
 - **`wireframe_connections_active`** counts accepted connections, from `accept`
@@ -962,6 +1029,7 @@ tracks the staged plan.
 - [ ] Check preambles, trailing bytes, and declared body lengths.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
+- [ ] Review client request hooks for streamed frames and new rejections.
 - [ ] Update dashboards, alerts, and log scraping.
 - [ ] Declare exporter and subscriber dependencies used indirectly.
 - [ ] Move off the deprecated methods.

@@ -383,3 +383,50 @@ requirements.
 
 [serializer-output-plan]:
 ../execplans/issue-538-plan-zero-copy-serializer-output-migration.md
+
+### Contextual client request hooks for issue #1032 — 2026-12-04
+
+This addendum records a compatible addition beside the accepted rollout policy.
+It does not revise the accepted helper set or deprecation discipline, and it
+does not mark roadmap item `12.2.1` complete.
+
+Issue [#1032] adds fallible, context-aware client request hooks without
+changing the existing aliases:
+
+- `BeforeSendHook` and `AfterReceiveHook` keep their current signatures, so
+  the accepted statement that existing `Fn(&mut Vec<u8>)` hooks keep compiling
+  holds unchanged. The addition does not take up the optional `from_vec_fn`
+  adapter constructor described above; the aliases themselves remain the
+  compatibility path.
+- `WireframeClientBuilder::try_before_send` and `try_after_receive` register
+  contextual hooks that receive an opaque `OutboundFrameContext` or
+  `InboundFrameContext` and return `ClientHookError`. The contexts expose the
+  frame origin, direction, correlation identifier, connection state, and
+  payload. A rejection becomes
+  `ClientError::HookRejected { origin, connection_reusable, source }` and runs
+  the error hook once. The reuse flag is conservative: a rejection is reusable
+  only when the client has no connection state and the operation has written no
+  frame, because a contextual hook may change state that the peer has not seen.
+- Legacy and contextual hooks share one registration-ordered chain per
+  direction. Registering `on_connection_setup` changes the connection state
+  type, retains legacy hooks in order, and drops contextual hooks typed on the
+  previous state.
+- Outbound hooks now run on every `send_streaming` chunk, including the first.
+  `index` counts frames already written in the current operation. A rejection
+  at index zero is reusable only for a stateless client; any stateful client,
+  any later chunk rejection, and every inbound rejection force recycling.
+- `ResponseStream` yields a terminal error only after its error-hook
+  notification completes. Dropping the stream early cancels the notification.
+
+The contextual payload accessors (`OutboundFrameContext::payload_vec_mut` and
+`InboundFrameContext::payload_mut`) are the surfaces roadmap item `12.2.1`
+replaces with the approved byte editor. `12.2.1` adds that accessor and
+deprecates both contextual accessors for one release. It also re-types
+`BeforeSendHook`; `AfterReceiveHook` already uses `BytesMut` and stays
+unchanged. Together these make `12.2.1` the single signature-changing release.
+Opaque, non-exhaustive contexts are also the extension point for the typed
+frame or frame metadata planned by issue [#1027], so a later accessor does not
+require another hook signature change.
+
+[#1032]: https://github.com/leynos/wireframe/issues/1032
+[#1027]: https://github.com/leynos/wireframe/issues/1027
