@@ -63,6 +63,9 @@ mod buffered_route;
 mod compat;
 
 mod connection_close;
+#[cfg(all(test, not(loom)))]
+#[path = "connection_close_stalled_tests.rs"]
+mod connection_close_stalled_tests;
 
 mod recovery;
 // The connection-local runtime drives the same frame loop from outside this

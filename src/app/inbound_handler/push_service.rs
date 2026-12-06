@@ -163,6 +163,7 @@ where
         if !written.may_continue() {
             return Ok(false);
         }
+        actor.accepted_frame_written();
     }
     if !peer_closed {
         return Ok(true);
@@ -219,6 +220,7 @@ where
         if !finish_write(write.as_mut(), shutdown, diagnostics).await? {
             return Ok(false);
         }
+        actor.accepted_frame_written();
     }
     Ok(true)
 }

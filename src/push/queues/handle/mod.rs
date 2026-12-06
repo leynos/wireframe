@@ -336,6 +336,7 @@ impl<F: FrameLike> PushHandle<F> {
                     return Err(PushError::Closed);
                 }
                 permit.send(frame);
+                self.0.close.frame_queued();
                 Ok(())
             }
             Err(mpsc::error::TrySendError::Full(())) => {

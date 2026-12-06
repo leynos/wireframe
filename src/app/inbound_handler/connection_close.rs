@@ -81,15 +81,17 @@ impl Preemption {
 /// the loop itself observes one close control however the close was asked
 /// for. The server's deadline is watched here as well, because a connection
 /// already draining under a later deadline of its own keeps that deadline.
-pub(super) async fn run_until_preempted<R>(
+pub(super) async fn run_until_preempted_with<R>(
     run: R,
     close: &CloseControl,
     drain: &DrainSignal,
+    diagnostics: crate::app::PushWriteDiagnostics,
 ) -> io::Result<()>
 where
     R: Future<Output = io::Result<()>>,
 {
     tokio::pin!(run);
+    let started = std::time::Instant::now();
     let mut drain_forwarded = false;
     let preemption = loop {
         tokio::select! {
@@ -113,12 +115,50 @@ where
         Preemption::CloseRequest => ClosePreemptionCause::CloseRequest,
         Preemption::ServerDrain => ClosePreemptionCause::ServerDrain,
     });
+    report_discarded(diagnostics, close, started);
     debug!(
         stage = "connection_close",
         cause = preemption.as_str(),
         "connection work cancelled by a close request"
     );
     Ok(())
+}
+
+/// Drive the loop with no discard diagnostics.
+///
+/// The unit tests exercise preemption without a server connection, so there is
+/// no identity to attach to a discarded-frame report.
+#[cfg(test)]
+pub(super) async fn run_until_preempted<R>(
+    run: R,
+    close: &CloseControl,
+    drain: &DrainSignal,
+) -> io::Result<()>
+where
+    R: std::future::Future<Output = io::Result<()>>,
+{
+    run_until_preempted_with(
+        run,
+        close,
+        drain,
+        crate::app::PushWriteDiagnostics::new(None, None),
+    )
+    .await
+}
+
+/// Report accepted frames a preempting close dropped before the writer ran.
+///
+/// The writer takes the same count when it observes the deadline first, so
+/// each frame is reported once.
+fn report_discarded(
+    diagnostics: crate::app::PushWriteDiagnostics,
+    close: &CloseControl,
+    started: std::time::Instant,
+) {
+    let discarded = close.take_undelivered();
+    if discarded > 0 {
+        diagnostics.record_close_deadline(started.elapsed(), discarded);
+    }
 }
 
 /// Turn a server drain into a graceful close of this connection.
@@ -246,7 +286,7 @@ where
 /// the caller asked for this close and gave it a deadline, so that deadline —
 /// enforced by [`run_until_preempted`] — is the bound, and a slow but reading
 /// peer keeps the whole of it.
-async fn write_accepted_pushes<S, K, F>(
+pub(super) async fn write_accepted_pushes<S, K, F>(
     transport: &mut PushTransport<'_, S, K, F>,
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     shutdown: &CancellationToken,
@@ -266,21 +306,44 @@ where
         let bound = write_before_bound(write, shutdown, until_close(deadline)).await?;
         if !bound.is_finished() {
             if bound.is_grace_expired() {
-                diagnostics.record_close_deadline(started.elapsed(), remaining);
+                record_deadline_discards::<F>(diagnostics, actor, started, remaining);
             } else {
                 diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
             }
             return Ok(false);
         }
+        actor.accepted_frame_written();
         remaining = remaining.saturating_sub(1);
     }
     Ok(true)
 }
 
+/// Report the frames a close deadline discarded and count them once.
+fn record_deadline_discards<F>(
+    diagnostics: crate::app::PushWriteDiagnostics,
+    actor: &ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    started: Instant,
+    remaining: usize,
+) where
+    F: FrameCodec,
+{
+    let discarded = actor.take_undelivered_frames().max(remaining);
+    if discarded > 0 {
+        diagnostics.record_close_deadline(started.elapsed(), discarded);
+    }
+}
+
 /// Complete when the close deadline passes, or never when there is none.
 async fn until_close(deadline: Option<Instant>) {
     match deadline {
-        Some(at) => tokio::time::sleep_until(at).await,
+        Some(at) => {
+            // A deadline that has already passed must abandon the write on
+            // this poll rather than after a timer tick, so a preempting close
+            // cannot drop the loop before the frames are reported.
+            if at > Instant::now() {
+                tokio::time::sleep_until(at).await;
+            }
+        }
         None => std::future::pending().await,
     }
 }

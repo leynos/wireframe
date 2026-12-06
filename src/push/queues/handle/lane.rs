@@ -94,6 +94,7 @@ impl<F: FrameLike> PushHandle<F> {
             return Err(PushError::Closed);
         }
         permit.send(frame);
+        self.0.close.frame_queued();
         debug!("frame pushed: priority={priority:?}");
         Ok(())
     }

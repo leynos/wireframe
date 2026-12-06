@@ -35,7 +35,7 @@ use super::{
         ConnectionResponseActor,
         build_connection_actor,
     },
-    connection_close::run_until_preempted,
+    connection_close::run_until_preempted_with,
     dispatch::parse_envelope,
     framing::{prepare_connection_framing, report_truncation},
     inbound_frames::{BoundState, build_inbound_frames},
@@ -213,6 +213,7 @@ where
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
             .with_peer_address(connection.peer_addr);
     let close = response_actor.close_control();
+    let diagnostics = super::stream_pushes::push_diagnostics::<F>(&response_actor.actor);
     let run = stream_dispatch::run(stream_dispatch::Connection {
         reader: &mut reader,
         sink: &mut sink,
@@ -226,7 +227,7 @@ where
         wait: Duration::from_millis(connection.read_timeout_ms),
     });
     // An immediate close, or a deadline that has passed, drops the loop here.
-    let outcome = run_until_preempted(run, &close, connection.drain).await;
+    let outcome = run_until_preempted_with(run, &close, connection.drain, diagnostics).await;
     if let Err(error) = &outcome {
         // The reader still holds what the peer abandoned; report it first.
         report_truncation::<W, F>(&reader, &mut inbound.pipeline, error);

@@ -22,7 +22,7 @@ use std::sync::{
     Mutex,
     MutexGuard,
     PoisonError,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use tokio::time::Instant;
@@ -67,6 +67,8 @@ pub(crate) struct CloseControl {
     closed: CancellationToken,
     /// Set by the connection task once every accepted frame was written.
     flushed: AtomicBool,
+    /// Accepted push frames that have not reached the transport yet.
+    queued: AtomicUsize,
 }
 
 impl Default for CloseControl {
@@ -82,6 +84,7 @@ impl CloseControl {
             aborting: CancellationToken::new(),
             closed: CancellationToken::new(),
             flushed: AtomicBool::new(false),
+            queued: AtomicUsize::new(0),
         }
     }
 
@@ -236,6 +239,26 @@ impl CloseControl {
         }
     }
 
+    /// Count one frame accepted into a push lane.
+    pub(crate) fn frame_queued(&self) { self.queued.fetch_add(1, Ordering::AcqRel); }
+
+    /// Count one accepted frame that reached the transport.
+    pub(crate) fn frame_written(&self) {
+        // The pinned nightly renamed `fetch_update` to `try_update`; Loom's
+        // atomics still expose only the old name, so each build uses its own.
+        // A write larger than the count would only arise from a producer that
+        // never counted its frame, so a saturated zero is left untouched.
+        let _update = self
+            .queued
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+    }
+
+    /// Take the accepted frames that never reached the transport.
+    ///
+    /// The counter is cleared, so whichever path observes the deadline first
+    /// reports the discarded frames exactly once.
+    pub(crate) fn take_undelivered(&self) -> usize { self.queued.swap(0, Ordering::AcqRel) }
+
     /// Record that every accepted frame reached the transport.
     ///
     /// Called by the connection task when a graceful drain completes. The
@@ -247,6 +270,7 @@ impl CloseControl {
     fn finish(&self) {
         let flushed = self.flushed.load(Ordering::Acquire);
         let requested = matches!(*self.phase(), Phase::Draining(_) | Phase::Aborting);
+        self.queued.store(0, Ordering::Release);
         *self.phase() = Phase::Closed { flushed };
         if requested {
             let outcome = if flushed {

@@ -62,15 +62,18 @@ pub(crate) enum CloseRequestKind {
     /// An immediate close.
     Immediate,
     /// A server-wide drain forwarded to each connection.
+    #[cfg(not(loom))]
     Drain,
 }
 
 impl CloseRequestKind {
     /// Return the stable `mode` label for this request.
+    #[cfg(feature = "metrics")]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Graceful => "graceful",
             Self::Immediate => "immediate",
+            #[cfg(not(loom))]
             Self::Drain => "drain",
         }
     }
@@ -91,6 +94,7 @@ pub(crate) enum CloseOutcomeKind {
 
 impl CloseOutcomeKind {
     /// Return the stable `outcome` label.
+    #[cfg(feature = "metrics")]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Flushed => "flushed",
@@ -112,6 +116,7 @@ pub(crate) enum ClosePreemptionCause {
 
 impl ClosePreemptionCause {
     /// Return the stable `cause` label.
+    #[cfg(feature = "metrics")]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::CloseRequest => "close_request",

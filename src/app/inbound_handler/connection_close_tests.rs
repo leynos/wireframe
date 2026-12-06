@@ -93,7 +93,7 @@ async fn an_accepted_immediate_close_gives_the_loop_no_further_poll() {
         async move {
             // A poll here stands for a blocked write resuming after the close.
             was_polled.store(true, Ordering::Release);
-            Err(io::Error::other("transport failed"))
+            Err::<(), io::Error>(io::Error::other("transport failed"))
         }
     };
 

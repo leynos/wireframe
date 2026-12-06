@@ -257,8 +257,13 @@ where
         let progress = sink.progress();
         match item {
             Output::Push(push) => {
-                self.write_one(sink.send_push(push), progress.as_deref())
-                    .await
+                let outcome = self
+                    .write_one(sink.send_push(push), progress.as_deref())
+                    .await?;
+                if outcome == WriteOutcome::Written {
+                    self.accepted_frame_written();
+                }
+                Ok(outcome)
             }
             Output::Frame(frame) => {
                 self.write_one(sink.send_frame(frame), progress.as_deref())

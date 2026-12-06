@@ -207,6 +207,20 @@ where
         self.close = Some(close);
     }
 
+    /// Count one accepted push frame that reached the transport.
+    pub(crate) fn accepted_frame_written(&self) {
+        if let Some(close) = &self.close {
+            close.frame_written();
+        }
+    }
+
+    /// Take the accepted push frames that never reached the transport.
+    pub(crate) fn take_undelivered_frames(&self) -> usize {
+        self.close
+            .as_ref()
+            .map_or(0, |close| close.take_undelivered())
+    }
+
     /// Record a close a route handler asked for before its middleware returned.
     ///
     /// Only a graceful deadline is enforced here. It starts when the handler
