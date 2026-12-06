@@ -18,6 +18,8 @@ enum Op {
     Register(u32),
     /// Mark the registration for `key` as published.
     Publish(u32),
+    /// Attempt publication with a stale registration for `key`.
+    PublishStale(u32),
     /// Deliver a reply for `key`.
     Complete(u32),
     /// Drop the waiter for `key`.
@@ -57,6 +59,7 @@ fn op_strategy() -> impl Strategy<Value = Op> {
     prop_oneof![
         4 => (0_u32..4).prop_map(Op::Register),
         2 => (0_u32..4).prop_map(Op::Publish),
+        2 => (0_u32..4).prop_map(Op::PublishStale),
         2 => (0_u32..4).prop_map(Op::Complete),
         2 => (0_u32..4).prop_map(Op::Abandon),
         1 => Just(Op::Fence),
@@ -72,6 +75,8 @@ struct Model<'a> {
     states: HashMap<u32, State>,
     /// Registration identity for each retained key.
     registrations: HashMap<u32, RegistrationId>,
+    /// Most recent retired registration identity for each key.
+    stale_ids: HashMap<u32, RegistrationId>,
     /// Live waiters; abandoned keys have no waiter.
     waiters: HashMap<u32, PendingWaiter<'a, u32, u8>>,
     /// Admission bound.
@@ -87,6 +92,7 @@ impl<'a> Model<'a> {
             table,
             states: HashMap::new(),
             registrations: HashMap::new(),
+            stale_ids: HashMap::new(),
             waiters: HashMap::new(),
             limit,
             closed: false,
@@ -98,6 +104,7 @@ impl<'a> Model<'a> {
         match op {
             Op::Register(key) => self.register(key)?,
             Op::Publish(key) => self.publish(key)?,
+            Op::PublishStale(key) => self.publish_stale(key)?,
             Op::Complete(key) => self.complete(key)?,
             Op::Abandon(key) => self.abandon(key)?,
             Op::Fence => self.fence(),
@@ -164,6 +171,15 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
+    /// Attempt publication with a retired registration for `key`.
+    fn publish_stale(&mut self, key: u32) -> Result<(), TestCaseError> {
+        let Some(&stale) = self.stale_ids.get(&key) else {
+            return Ok(());
+        };
+        prop_assert!(!self.table.mark_published(&key, stale));
+        Ok(())
+    }
+
     /// Attempt a reply delivery and compare it with the model.
     fn complete(&mut self, key: u32) -> Result<(), TestCaseError> {
         let current = self.states.get(&key).copied();
@@ -173,17 +189,37 @@ impl<'a> Model<'a> {
             return Ok(());
         }
         match current {
-            Some(State::Published) => prop_assert!(delivered),
+            Some(State::Published) => self.complete_published(key, delivered)?,
             Some(State::Queued) => prop_assert!(!delivered),
-            Some(State::Abandoned) => prop_assert!(!delivered),
+            Some(State::Abandoned) => {
+                prop_assert!(!delivered);
+                self.retire(key);
+            }
             None => prop_assert!(!delivered),
         }
-        if current.is_some() {
-            self.states.remove(&key);
-            self.registrations.remove(&key);
-            self.waiters.remove(&key);
-        }
         Ok(())
+    }
+
+    /// Check a delivered reply and retire the completed registration.
+    fn complete_published(&mut self, key: u32, delivered: bool) -> Result<(), TestCaseError> {
+        prop_assert!(delivered);
+        let Some(waiter) = self.waiters.remove(&key) else {
+            return Err(TestCaseError::fail("a published entry has a waiter"));
+        };
+        match futures::executor::block_on(waiter.wait()) {
+            Ok(value) => prop_assert_eq!(value, 9),
+            Err(_) => return Err(TestCaseError::fail("the reply must be delivered")),
+        }
+        self.retire(key);
+        Ok(())
+    }
+
+    /// Retire the registration and state for `key`.
+    fn retire(&mut self, key: u32) {
+        if let Some(registration) = self.registrations.remove(&key) {
+            self.stale_ids.insert(key, registration);
+        }
+        self.states.remove(&key);
     }
 
     /// Drop the waiter for `key` and update the model.
@@ -199,7 +235,7 @@ impl<'a> Model<'a> {
             self.states.insert(key, State::Abandoned);
         } else {
             // A queued entry is removed, releasing the key.
-            self.registrations.remove(&key);
+            self.retire(key);
         }
         Ok(())
     }
@@ -226,7 +262,10 @@ impl<'a> Model<'a> {
                 }
                 _ => return Err(TestCaseError::fail("settlement must fail the waiter")),
             }
-            self.registrations.remove(&key);
+            self.states.remove(&key);
+            if let Some(registration) = self.registrations.remove(&key) {
+                self.stale_ids.insert(key, registration);
+            }
         }
         self.states.clear();
         self.registrations.clear();
