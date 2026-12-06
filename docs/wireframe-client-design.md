@@ -991,11 +991,11 @@ yielded once and then the stream is fused.
 
 ### Stream terminator correlation (#833)
 
-Issue [#833](https://github.com/leynos/wireframe/issues/833) landed before
-this change and applies the same terminator contract to the legacy
-`ResponseStream`: a terminator is accepted when it carries no identifier or the
-request's own, and one stamped for a different request yields
-`StreamCorrelationMismatch`. The routed path uses that rule unchanged.
+Issue [#833](https://github.com/leynos/wireframe/issues/833) landed before this
+change and applies the same terminator contract to the legacy `ResponseStream`:
+a terminator is accepted when it carries no identifier or the request's own,
+and one stamped for a different request yields `StreamCorrelationMismatch`. The
+routed path uses that rule unchanged.
 
 The table's routed outcomes apply only when the classifier returns `Reply`.
 With the bundled classifier, a non-terminator carrying `None` is unsolicited
