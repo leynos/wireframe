@@ -132,11 +132,14 @@ releases the socket and the connection task.
 The opt-out does not by itself make the server speak first. A non-empty
 preamble is read before the server writes anything, so a server-first protocol
 whose preamble is non-empty still needs its greeting from an outer layer that
-runs before the preamble read. A preamble that encodes to no bytes, such as a
-unit `()`, is decoded from an empty buffer without reading from the peer, so
-the default deadline is never reached and the connection proceeds straight to
-application handling. Only a non-empty preamble makes the server wait for the
-client.
+runs before the preamble read. With the default bincode decoder, a preamble
+that encodes to no bytes, such as a unit `()`, is decoded from an empty buffer
+without reading from the peer, so the default deadline is never reached and the
+connection proceeds straight to application handling. Only a non-empty preamble
+makes the default decoder wait for the client. A typed decoder registered with
+`with_preamble_decoder` follows its own decode steps: if it returns
+`PreambleDecodeStep::NeedMore` for an empty buffer, the framework reads from
+the client and the server waits.
 
 The deadline covers only the preamble read: the success and failure callbacks
 and application message handling run outside it.
