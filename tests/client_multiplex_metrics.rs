@@ -9,7 +9,7 @@
 use std::{
     collections::HashSet,
     error::Error,
-    sync::{Arc, Barrier, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError, mpsc},
     thread::ThreadId,
     time::Duration,
 };
@@ -44,6 +44,10 @@ const WAIT: Duration = Duration::from_secs(5);
 const HEADER_LEN: usize = 20;
 /// Sessions used by the cross-thread scenario.
 const WORKERS: usize = 4;
+/// Release gate shared by the main thread and every worker.
+type Release = Arc<(Mutex<bool>, Condvar)>;
+/// Readiness report from one worker.
+type Ready = mpsc::Sender<Result<(), String>>;
 
 /// Test-local adapter over the Hotline header's transaction identifier.
 #[derive(Clone)]
@@ -274,27 +278,39 @@ async fn reply_completion(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error
 /// Four dedicated threads register and cancel one session each.
 fn threaded_scenario(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
     let threads = Arc::new(Mutex::new(HashSet::new()));
-    let registered = Arc::new(Barrier::new(WORKERS + 1));
-    let released = Arc::new(Barrier::new(WORKERS + 1));
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let release: Release = Arc::new((Mutex::new(false), Condvar::new()));
     let mut workers = Vec::with_capacity(WORKERS);
 
     for index in 0..WORKERS {
         let key = u32::try_from(index).map_err(|_| "worker key overflow")?;
         let worker_threads = Arc::clone(&threads);
-        let worker_registered = Arc::clone(&registered);
-        let worker_released = Arc::clone(&released);
+        let worker_ready = ready_tx.clone();
+        let worker_release = Arc::clone(&release);
         workers.push(std::thread::spawn(move || {
-            worker_session(key, worker_threads, &worker_registered, &worker_released)
+            worker_session(key, worker_threads, &worker_ready, &worker_release)
         }));
     }
+    drop(ready_tx);
 
-    registered.wait();
+    let mut failures = Vec::new();
+    for _ in 0..WORKERS {
+        match ready_rx.recv_timeout(WAIT) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => failures.push(error),
+            Err(error) => failures.push(format!("worker readiness: {error}")),
+        }
+    }
+
     let gauge = pending_gauge(snapshotter);
     let distinct = threads.lock().unwrap_or_else(PoisonError::into_inner).len();
-    released.wait();
+    release_workers(&release);
 
     for worker in workers {
         worker.join().map_err(|_| "worker panicked")??;
+    }
+    if !failures.is_empty() {
+        return Err(format!("worker failures: {}", failures.join("; ")).into());
     }
     let expected = f64::from(u32::try_from(WORKERS).unwrap_or(u32::MAX));
     check_eq(
@@ -315,18 +331,32 @@ fn threaded_scenario(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Release every worker from the cancellation barrier.
+fn release_workers(release: &Release) {
+    let (lock, cvar) = &**release;
+    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    cvar.notify_all();
+}
+
 /// One worker thread's whole session lifecycle.
 fn worker_session(
     key: u32,
     threads: Arc<Mutex<HashSet<ThreadId>>>,
-    registered: &Barrier,
-    released: &Barrier,
+    ready: &Ready,
+    release: &Release,
 ) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|error| error.to_string())?;
-    let (handle, driver, call) = runtime.block_on(async {
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let message = error.to_string();
+            let _sent = ready.send(Err(message.clone()));
+            return Err(message);
+        }
+    };
+    let (handle, driver, call, registered) = runtime.block_on(async {
         let (client, _peer) = duplex(4096);
         let (handle, driver) = multiplex(
             client,
@@ -342,20 +372,48 @@ fn worker_session(
                     .await
             }
         });
-        while handle.pending_count() != 1 {
-            tokio::task::yield_now().await;
-        }
-        (handle, driver, call)
+        let registered = timeout(WAIT, async {
+            while handle.pending_count() != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        (handle, driver, call, registered)
     });
+    if registered.is_err() {
+        let message = "worker registration timed out".to_owned();
+        let _sent = ready.send(Err(message.clone()));
+        return Err(message);
+    }
+    if ready.send(Ok(())).is_err() {
+        return Err("the main thread stopped listening".to_owned());
+    }
 
-    registered.wait();
-    released.wait();
+    wait_for_release(release)?;
     runtime.block_on(async {
         call.abort();
         let _aborted = call.await;
     });
+    if handle.pending_count() != 0 {
+        return Err("queued entry was not released on cancellation".to_owned());
+    }
     drop((handle, driver, runtime));
     Ok(())
+}
+
+/// Park until the main thread releases the workers.
+fn wait_for_release(release: &Release) -> Result<(), String> {
+    let (lock, cvar) = &**release;
+    let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let (released_guard, outcome) = cvar
+        .wait_timeout_while(guard, WAIT, |released| !*released)
+        .unwrap_or_else(PoisonError::into_inner);
+    drop(released_guard);
+    if outcome.timed_out() {
+        Err("worker release timed out".to_owned())
+    } else {
+        Ok(())
+    }
 }
 
 /// Wait until `handle` retains `expected` entries.
