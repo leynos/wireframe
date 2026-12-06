@@ -859,7 +859,9 @@ entry may have reached the peer. A caller can retry an unpublished request
 without protocol-level duplicate risk and must treat a published one as
 possibly executed. `close()` also fences admission immediately, so a call that
 starts after the close fails with `published: false` rather than waiting for
-the driver.
+the driver. The fence wins over racing work: it prevents a queued request from
+being published and a ready reply from being delivered, so those entries settle
+through `settle_all` instead.
 
 The caller owns key allocation and reuse. The session validates neither width
 nor wrap-around, and it does not skip reserved values; those policies belong to
