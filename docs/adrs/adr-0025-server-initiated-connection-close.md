@@ -188,11 +188,15 @@ its own call published, so a second body or close cannot overwrite the first.
 Middleware that replaces the response discards its body but does not cancel the
 close: a graceful close keeps the handler's deadline and bounds the
 replacement, and an immediate close is applied after the replacement is
-written. A handler must not await `PushHandle::close` on its own connection,
+written. A graceful close is recorded before the reply is delivered, so its
+deadline bounds that delivery; an immediate handler close is applied after the
+reply has been written, because an immediate close still delivers its reply in
+full. A handler must not await `PushHandle::close` on its own connection,
 because the connection cannot finish closing until the handler returns.
 
-Only routes registered with `route_response` return a `Response`. Giving every
-handler and middleware a connection scope is the subject of issue
+Only routes registered with `route_response` or `route_fallible_response`, and
+the application's fallback handler, return a `Response`. Giving every handler
+and middleware a connection scope is the subject of issue
 [#1014](https://github.com/leynos/wireframe/issues/1014); when it exists, it
 can expose the same control.
 

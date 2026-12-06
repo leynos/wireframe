@@ -10,7 +10,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 use wireframe::{
-    app::{Envelope, ResponseHandler},
+    app::{Envelope, ResponseHandler, WireframeApp},
     close::CloseMode,
     correlation::CorrelatableFrame,
     response::{FrameStream, Response},
@@ -37,11 +37,26 @@ use super::{
     },
 };
 
-/// A handler closes its own connection after its reply.
+/// Serve `app`, send one farewell request, and expect a close after its reply.
 ///
 /// The peer reads the reply and then the end of the stream, and teardown runs
-/// once. Both modes are covered: with nothing else queued, a graceful and an
-/// immediate close after the reply look the same to the peer.
+/// once. With nothing else queued, a graceful and an immediate close after the
+/// reply look the same to the peer.
+async fn assert_farewell_closes(fixture: &CloseFixture, app: WireframeApp) -> TestResult {
+    let (addr, shutdown) = spawn_server(app).await?;
+    let mut client = TcpStream::connect(addr).await?;
+
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+
+    if read_reply(&mut client).await? != FAREWELL {
+        return Err("the peer should read the reply before the close".into());
+    }
+    expect_end_of_stream(&mut client).await?;
+    fixture.expect_teardowns(1).await?;
+    stop(&shutdown).await
+}
+
+/// A handler closes its own connection after its reply.
 #[rstest]
 #[case::graceful(CloseMode::graceful(DRAIN_DEADLINE))]
 #[case::immediate(CloseMode::Immediate)]
@@ -50,18 +65,24 @@ async fn a_handler_closes_its_own_connection_after_its_reply(
     #[case] mode: CloseMode,
 ) -> TestResult {
     let (fixture, app) = CloseFixture::new()?;
-    let (addr, shutdown) =
-        spawn_server(app.route_response(FAREWELL_ROUTE, farewell_handler(mode))?).await?;
-    let mut client = TcpStream::connect(addr).await?;
+    let app = app.route_response(FAREWELL_ROUTE, farewell_handler(mode))?;
+    assert_farewell_closes(&fixture, app).await
+}
 
-    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
-
-    if read_reply(&mut client).await? != FAREWELL {
-        return Err("the peer should read the handler's reply before the close".into());
-    }
-    expect_end_of_stream(&mut client).await?;
-    fixture.expect_teardowns(1).await?;
-    stop(&shutdown).await
+/// A fallback handler closes the connection after its reply.
+///
+/// No route is registered, so the buffered dispatch reaches the application's
+/// fallback. Its `Response::close_after` must be delivered like any other
+/// reply.
+#[rstest]
+#[case::graceful(CloseMode::graceful(DRAIN_DEADLINE))]
+#[case::immediate(CloseMode::Immediate)]
+#[tokio::test]
+async fn a_fallback_handler_closes_the_connection_after_its_reply(
+    #[case] mode: CloseMode,
+) -> TestResult {
+    let (fixture, app) = CloseFixture::new()?;
+    assert_farewell_closes(&fixture, app.fallback(farewell_handler(mode))).await
 }
 
 /// A handler that replies and asks for a short graceful close once released.
