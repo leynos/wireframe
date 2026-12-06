@@ -1,4 +1,8 @@
 //! Pending-gauge accounting through real multiplexed session transitions.
+//!
+//! The gauge is process-wide, so this binary installs one recorder and runs a
+//! single test that exercises sequential transitions and concurrent updates
+//! from a multi-thread runtime.
 #![cfg(all(feature = "metrics", not(loom)))]
 #![forbid(unsafe_code)]
 
@@ -63,26 +67,27 @@ fn pending_gauge(snapshotter: &Snapshotter) -> Option<f64> {
         })
 }
 
-#[test]
-fn table_transitions_track_the_process_gauge() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn table_transitions_track_the_process_gauge() {
     let recorder = DebuggingRecorder::new();
     let snapshotter = recorder.snapshotter();
-    metrics::with_local_recorder(&recorder, || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("build runtime");
-        runtime
-            .block_on(scenarios(&snapshotter))
-            .expect("gauge accounting");
-    });
-}
+    assert!(
+        metrics::set_global_recorder(recorder).is_ok(),
+        "install the metrics recorder"
+    );
 
-/// Exercise queued cancellation, abandonment, completion and settlement.
-async fn scenarios(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
-    queued_cancellation(snapshotter).await?;
-    abandonment_and_settlement(snapshotter).await?;
-    reply_completion(snapshotter).await
+    queued_cancellation(&snapshotter)
+        .await
+        .expect("queued cancellation accounting");
+    abandonment_and_settlement(&snapshotter)
+        .await
+        .expect("abandonment accounting");
+    reply_completion(&snapshotter)
+        .await
+        .expect("reply accounting");
+    concurrent_sessions(&snapshotter)
+        .await
+        .expect("concurrent accounting");
 }
 
 /// Two sessions accumulate, and queued cancellations release both.
@@ -95,8 +100,8 @@ async fn queued_cancellation(snapshotter: &Snapshotter) -> Result<(), Box<dyn Er
         MultiplexConfig::default(),
     );
     let call_a = tokio::spawn({
-        let handle = handle_a.clone();
-        async move { handle.call_payload(1, Bytes::from_static(b"a")).await }
+        let call_handle = handle_a.clone();
+        async move { call_handle.call_payload(1, Bytes::from_static(b"a")).await }
     });
     wait_pending(&handle_a, 1).await?;
     check_eq(pending_gauge(snapshotter), Some(1.0), "one queued entry")?;
@@ -109,8 +114,8 @@ async fn queued_cancellation(snapshotter: &Snapshotter) -> Result<(), Box<dyn Er
         MultiplexConfig::default(),
     );
     let call_b = tokio::spawn({
-        let handle = handle_b.clone();
-        async move { handle.call_payload(2, Bytes::from_static(b"b")).await }
+        let call_handle = handle_b.clone();
+        async move { call_handle.call_payload(2, Bytes::from_static(b"b")).await }
     });
     wait_pending(&handle_b, 1).await?;
     check_eq(
@@ -221,6 +226,64 @@ async fn reply_completion(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error
     handle.close();
     let outcome = timeout(WAIT, driver_task).await??;
     outcome?;
+    Ok(())
+}
+
+/// Many sessions register and cancel on a multi-thread runtime.
+async fn concurrent_sessions(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
+    const SESSIONS: usize = 8;
+    let expected = f64::from(u32::try_from(SESSIONS).unwrap_or(u32::MAX));
+
+    let mut sessions = Vec::with_capacity(SESSIONS);
+    let mut calls = Vec::with_capacity(SESSIONS);
+    for index in 0..SESSIONS {
+        let key = u32::try_from(index).map_err(|_| "session key overflow")?;
+        let (client, _peer) = duplex(4096);
+        let (handle, driver) = multiplex(
+            client,
+            HotlineFrameCodec::new(1024),
+            HotlineIds,
+            MultiplexConfig::default(),
+        );
+        let call = tokio::spawn({
+            let call_handle = handle.clone();
+            async move {
+                call_handle
+                    .call_payload(key, Bytes::from_static(b"x"))
+                    .await
+            }
+        });
+        sessions.push((handle, driver));
+        calls.push(call);
+    }
+
+    for (handle, _) in &sessions {
+        wait_pending(handle, 1).await?;
+    }
+    check_eq(
+        pending_gauge(snapshotter),
+        Some(expected),
+        "every session contributes to the one gauge",
+    )?;
+
+    for call in &calls {
+        call.abort();
+    }
+    for call in calls {
+        let _aborted = call.await;
+    }
+    for (handle, _) in &sessions {
+        check_eq(handle.pending_count(), 0, "queued entries are released")?;
+    }
+    check_eq(
+        pending_gauge(snapshotter),
+        Some(0.0),
+        "all cancellations return the gauge to zero",
+    )?;
+
+    for (_, driver) in sessions {
+        drop(driver);
+    }
     Ok(())
 }
 

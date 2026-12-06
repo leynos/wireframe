@@ -2518,11 +2518,12 @@ classify unsolicited frames; those are protocol decisions. Delivering
 unsolicited inbound frames is tracked separately by issue #1028.
 
 With the `metrics` feature enabled, the session emits
-`wireframe_multiplex_pending_requests` (a gauge of retained entries),
+`wireframe_multiplex_pending_requests` (a gauge of retained entries across
+every multiplexed session in the process),
 `wireframe_multiplex_unmatched_frames_total`, and two labelled counters:
 `wireframe_multiplex_settlements_total` by `published`, and
 `wireframe_multiplex_rejections_total` by `reason` (`closed`, `duplicate`, or
-`limit`).
+`limit`). Use `pending_count` and `pending_limit` for one session's occupancy.
 
 ### Client preamble exchange
 
