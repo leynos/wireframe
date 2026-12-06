@@ -281,11 +281,10 @@ proptest! {
     ) {
         let table = PendingTable::<u32, u8>::new(limit);
         let mut model = Model::new(&table, limit);
-        for op in ops {
-            model.apply(op)?;
-        }
+        let outcome = ops.into_iter().try_for_each(|op| model.apply(op));
         // The table retains abandoned entries; drain them so the process-wide
-        // gauge does not leak into other tests.
+        // gauge does not leak into other tests, even when a case fails.
         table.settle_all();
+        outcome?;
     }
 }
