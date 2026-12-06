@@ -105,12 +105,27 @@ def test_ui_target_keeps_both_harnesses() -> None:
             "test-ui:\n\t@true\n\ntest-ui:\n\t@echo nothing to run\n",
             id="duplicate",
         ),
+        pytest.param(
+            "test-ui:\n\t@true\n\ntest-ui :\n\t@echo nothing to run\n",
+            id="duplicate-spaced",
+        ),
     ],
 )
 def test_ui_target_requires_one_unambiguous_rule(makefile: str) -> None:
     """A missing or repeated ``test-ui`` rule is refused, not guessed at."""
     with pytest.raises(AssertionError, match="exactly one"):
         ui_recipe(makefile)
+
+
+def test_executable_recipe_lines_refuses_backslash_continuations() -> None:
+    """A continued narration line cannot become a separate command.
+
+    Make folds the two physical lines into one shell command, so filtering
+    only the first would let ``@echo`` hide the check on the next line.
+    """
+    recipe = "@echo built \\\n    && $(CARGO) test\n"
+    with pytest.raises(AssertionError, match="continuation"):
+        executable_recipe_lines(recipe)
 
 
 #: A ``test-ui`` rule whose harnesses sit under a later target, with no blank

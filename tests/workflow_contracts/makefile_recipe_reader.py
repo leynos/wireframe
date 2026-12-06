@@ -114,7 +114,7 @@ def recipe_for(makefile: str, target: str) -> str:
         the build does not run; a rule inside an inactive conditional never
         runs at all, however clean its recipe reads.
     """
-    rule = re.compile(rf"^{re.escape(target)}:", re.MULTILINE)
+    rule = re.compile(rf"^{re.escape(target)}[ \t]*:", re.MULTILINE)
     rules = list(rule.finditer(makefile))
     assert len(rules) == 1, (
         f"the Makefile must declare exactly one {target} rule, found {len(rules)}"
@@ -133,6 +133,10 @@ def executable_recipe_lines(recipe: str) -> list[str]:
     satisfy the contract. The silent ``@`` is removed before the narration
     check, so ``@echo`` and ``@# note`` are both refused.
 
+    Backslash continuations are refused rather than joined: Make folds the
+    continuation into one shell command, so a narration line ending in ``\\``
+    would otherwise hide the command on the following physical line.
+
     Parameters
     ----------
     recipe
@@ -145,7 +149,12 @@ def executable_recipe_lines(recipe: str) -> list[str]:
     """
     commands: list[str] = []
     for line in recipe.splitlines():
-        command = line.strip().removeprefix("@")
+        stripped = line.strip()
+        assert not stripped.endswith("\\"), (
+            "recipe continuations are not supported by this contract; "
+            f"join the command onto one line: {line!r}"
+        )
+        command = stripped.removeprefix("@")
         if not command or command.startswith(("#", "echo")):
             continue
         commands.append(command)
