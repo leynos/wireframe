@@ -114,7 +114,10 @@ impl ClientRequestHooksWorld {
 
             while let Some(Ok(bytes)) = framed.next().await {
                 let Some(response_bytes) = process_frame(ServerMode::Echo, &bytes) else {
-                    break;
+                    // Streaming scenarios send protocol frames that are not
+                    // envelopes. Keep reading rather than tearing down the
+                    // socket before the operation finishes.
+                    continue;
                 };
                 if framed.send(Bytes::from(response_bytes)).await.is_err() {
                     break;
