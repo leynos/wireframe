@@ -53,10 +53,12 @@ impl ReplyClose {
     }
 
     /// The close the reply asks for, if any.
+    #[cfg(test)]
     #[must_use]
     pub(super) const fn mode(&self) -> Option<CloseMode> { self.mode }
 
     /// The instant any graceful deadline runs from.
+    #[cfg(test)]
     #[must_use]
     pub(super) const fn started(&self) -> Instant { self.started }
 }

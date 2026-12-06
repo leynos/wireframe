@@ -183,13 +183,15 @@ pub(super) fn effective_reply_close(
     handler_started: Option<Instant>,
     finished_at: Instant,
 ) -> ReplyClose {
-    match delivered {
-        Some(mode) => ReplyClose::new(Some(mode), handler_started.unwrap_or(finished_at)),
-        None => handler.map_or_else(
-            || ReplyClose::new(None, finished_at),
-            |(mode, started)| ReplyClose::new(Some(mode), started),
-        ),
-    }
+    delivered.map_or_else(
+        || {
+            handler.map_or_else(
+                || ReplyClose::new(None, finished_at),
+                |(mode, started)| ReplyClose::new(Some(mode), started),
+            )
+        },
+        |mode| ReplyClose::new(Some(mode), handler_started.unwrap_or(finished_at)),
+    )
 }
 
 /// The close a deferred handler response asks for, if any.
