@@ -44,9 +44,7 @@ const WAIT: Duration = Duration::from_secs(5);
 const HEADER_LEN: usize = 20;
 /// Sessions used by the cross-thread scenario.
 const WORKERS: usize = 4;
-/// Release gate shared by the main thread and every worker.
-type Release = Arc<(Mutex<bool>, Condvar)>;
-/// Readiness report from one worker.
+/// Readiness or cancellation report from one worker.
 type Ready = mpsc::Sender<Result<(), String>>;
 
 /// Test-local adapter over the Hotline header's transaction identifier.
@@ -275,43 +273,88 @@ async fn reply_completion(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error
     Ok(())
 }
 
-/// Four dedicated threads register and cancel one session each.
+/// A one-shot gate with a bounded wait.
+struct Gate {
+    /// Set once the gate is released.
+    released: Mutex<bool>,
+    /// Wakes waiting workers when the gate is released.
+    condvar: Condvar,
+}
+
+impl Gate {
+    /// Build a closed gate.
+    const fn new() -> Self {
+        Self {
+            released: Mutex::new(false),
+            condvar: Condvar::new(),
+        }
+    }
+
+    /// Wait for release, failing instead of blocking forever.
+    fn wait(&self) -> Result<(), String> {
+        let guard = self.released.lock().unwrap_or_else(PoisonError::into_inner);
+        let (released_guard, outcome) = self
+            .condvar
+            .wait_timeout_while(guard, WAIT, |released| !*released)
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(released_guard);
+        if outcome.timed_out() {
+            Err("gate wait timed out".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Release every waiter.
+    fn release(&self) {
+        *self.released.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.condvar.notify_all();
+    }
+}
+
+/// Four dedicated threads register, cancel and only then drop their drivers.
 fn threaded_scenario(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
     let threads = Arc::new(Mutex::new(HashSet::new()));
     let (ready_tx, ready_rx) = mpsc::channel();
-    let release: Release = Arc::new((Mutex::new(false), Condvar::new()));
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    let cancel_gate = Arc::new(Gate::new());
+    let drop_gate = Arc::new(Gate::new());
     let mut workers = Vec::with_capacity(WORKERS);
 
     for index in 0..WORKERS {
         let key = u32::try_from(index).map_err(|_| "worker key overflow")?;
         let worker_threads = Arc::clone(&threads);
-        let worker_ready = ready_tx.clone();
-        let worker_release = Arc::clone(&release);
+        let coordination = Coordination {
+            ready: ready_tx.clone(),
+            cancelled: cancel_tx.clone(),
+            cancel_gate: Arc::clone(&cancel_gate),
+            drop_gate: Arc::clone(&drop_gate),
+        };
         workers.push(std::thread::spawn(move || {
-            worker_session(key, worker_threads, &worker_ready, &worker_release)
+            worker_session(key, worker_threads, coordination)
         }));
     }
     drop(ready_tx);
+    drop(cancel_tx);
 
-    let mut failures = Vec::new();
-    for _ in 0..WORKERS {
-        match ready_rx.recv_timeout(WAIT) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => failures.push(error),
-            Err(error) => failures.push(format!("worker readiness: {error}")),
-        }
-    }
-
+    let mut failures = collect_reports(&ready_rx, "readiness");
     let gauge = pending_gauge(snapshotter);
     let distinct = threads.lock().unwrap_or_else(PoisonError::into_inner).len();
-    release_workers(&release);
+    cancel_gate.release();
+
+    failures.extend(collect_reports(&cancel_rx, "cancellation"));
+    let cancelled_gauge = pending_gauge(snapshotter);
+    drop_gate.release();
 
     for worker in workers {
-        worker.join().map_err(|_| "worker panicked")??;
+        if worker.join().map_err(|_| "worker panicked").is_err() {
+            failures.push("worker panicked".to_owned());
+        }
     }
     if !failures.is_empty() {
         return Err(format!("worker failures: {}", failures.join("; ")).into());
     }
+
     let expected = f64::from(u32::try_from(WORKERS).unwrap_or(u32::MAX));
     check_eq(
         gauge,
@@ -324,27 +367,55 @@ fn threaded_scenario(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
         "each worker registered on its own thread",
     )?;
     check_eq(
+        cancelled_gauge,
+        Some(0.0),
+        "cancellation releases the aggregate before driver drop",
+    )?;
+    check_eq(
         pending_gauge(snapshotter),
         Some(0.0),
-        "all worker cancellations release the gauge",
+        "driver drops leave the gauge at zero",
     )?;
     Ok(())
 }
 
-/// Release every worker from the cancellation barrier.
-fn release_workers(release: &Release) {
-    let (lock, cvar) = &**release;
-    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    cvar.notify_all();
+/// Collect every worker report for one phase, bounded by `WAIT` per report.
+fn collect_reports(receiver: &mpsc::Receiver<Result<(), String>>, phase: &str) -> Vec<String> {
+    let mut failures = Vec::new();
+    for _ in 0..WORKERS {
+        match receiver.recv_timeout(WAIT) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => failures.push(format!("{phase}: {error}")),
+            Err(error) => failures.push(format!("{phase}: {error}")),
+        }
+    }
+    failures
+}
+
+/// Coordination handles shared by the main thread and one worker.
+struct Coordination {
+    /// Readiness report channel.
+    ready: Ready,
+    /// Cancellation report channel.
+    cancelled: Ready,
+    /// Gate released when workers may cancel.
+    cancel_gate: Arc<Gate>,
+    /// Gate released when workers may drop their drivers.
+    drop_gate: Arc<Gate>,
 }
 
 /// One worker thread's whole session lifecycle.
 fn worker_session(
     key: u32,
     threads: Arc<Mutex<HashSet<ThreadId>>>,
-    ready: &Ready,
-    release: &Release,
+    coordination: Coordination,
 ) -> Result<(), String> {
+    let Coordination {
+        ready,
+        cancelled,
+        cancel_gate,
+        drop_gate,
+    } = coordination;
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -389,33 +460,26 @@ fn worker_session(
         return Err("the main thread stopped listening".to_owned());
     }
 
-    wait_for_release(release)?;
+    if let Err(error) = cancel_gate.wait() {
+        let _sent = cancelled.send(Err(error.clone()));
+        return Err(error);
+    }
     runtime.block_on(async {
         call.abort();
         let _aborted = call.await;
     });
-    if handle.pending_count() != 0 {
-        return Err("queued entry was not released on cancellation".to_owned());
-    }
-    drop((handle, driver, runtime));
-    Ok(())
-}
-
-/// Park until the main thread releases the workers.
-fn wait_for_release(release: &Release) -> Result<(), String> {
-    let (lock, cvar) = &**release;
-    let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let (released_guard, outcome) = cvar
-        .wait_timeout_while(guard, WAIT, |released| !*released)
-        .unwrap_or_else(PoisonError::into_inner);
-    drop(released_guard);
-    if outcome.timed_out() {
-        Err("worker release timed out".to_owned())
-    } else {
+    let released = if handle.pending_count() == 0 {
         Ok(())
+    } else {
+        Err("queued entry was not released on cancellation".to_owned())
+    };
+    if cancelled.send(released.clone()).is_err() {
+        return Err("the main thread stopped listening".to_owned());
     }
+    drop_gate.wait()?;
+    drop((handle, driver, runtime));
+    released
 }
-
 /// Wait until `handle` retains `expected` entries.
 async fn wait_pending(
     handle: &MultiplexHandle<HotlineFrameCodec, HotlineIds>,
