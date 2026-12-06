@@ -181,10 +181,11 @@ where
 
     /// Deliver `frame` to the waiter for `key`.
     ///
-    /// Returns `false` when no deliverable waiter exists. A queued key is not
-    /// deliverable: its request has not been marked for writing, so the frame
-    /// cannot be that request's reply. Deliveries remove the entry, including
-    /// an abandoned one, which releases its capacity.
+    /// Returns `true` only when the reply reached a waiter. A queued key is
+    /// not deliverable: its request has not been marked for writing, so the
+    /// frame cannot be that request's reply. A reply for an abandoned key is
+    /// consumed to release the key, but it reached no waiter, so it is
+    /// reported as unmatched.
     pub(crate) fn complete(&self, key: &K, frame: F) -> bool {
         let mut state = self.lock();
         let is_deliverable = state
@@ -197,10 +198,11 @@ where
         let Some(entry) = state.entries.remove(key) else {
             return false;
         };
-        if entry.reply.send(Ok(frame)).is_err() {
+        let delivered = entry.reply.send(Ok(frame)).is_ok();
+        if !delivered {
             trace!("multiplex dropped a reply for an abandoned waiter");
         }
-        true
+        delivered
     }
 
     /// Record that the waiter for `key` stopped listening.

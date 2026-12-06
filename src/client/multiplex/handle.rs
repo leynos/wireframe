@@ -267,8 +267,9 @@ where
 
     /// Return how many inbound frames matched no waiter.
     ///
-    /// The count covers frames the adapter marked as non-replies and replies
-    /// whose key was unknown or not yet published.
+    /// The count covers frames the adapter marked as non-replies, replies
+    /// whose key was unknown or not yet published, and replies whose waiter
+    /// had already gone away.
     ///
     /// # Examples
     ///

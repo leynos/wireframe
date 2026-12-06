@@ -204,6 +204,11 @@ async fn dropping_one_waiter_does_not_strand_the_other() -> TestResult {
         }
     })
     .await?;
+    check_eq(
+        session.handle.unmatched_frames(),
+        1,
+        "the late reply reached no waiter and is unmatched",
+    )?;
     peer_hold.notify_one();
     timeout(CALL_TIMEOUT, peer_task).await???;
     session.shutdown().await
