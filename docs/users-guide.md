@@ -2500,12 +2500,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 These are the exact covered paths:
 
-| Origin                               | When it runs                                                                                                                             |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                                                 |
+| Origin                               | When it runs                                                                                                                                                     |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                                                                         |
 | `FrameOrigin::StreamChunk { index }` | Every frame emitted by `send_streaming`, including the first. `index` is zero-based and counts frames already written in the current `send_streaming` operation. |
-| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                                            |
-| `FrameOrigin::StreamResponse`        | Every frame read by `ResponseStream`, including the terminator. The context's `correlation_id()` is the identifier the request expects.  |
+| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                                                                    |
+| `FrameOrigin::StreamResponse`        | Every frame read by `ResponseStream`, including the terminator. The context's `correlation_id()` is the identifier the request expects.                          |
 
 The preamble is not hooked. Frames written or read during the preamble exchange
 never reach either chain.

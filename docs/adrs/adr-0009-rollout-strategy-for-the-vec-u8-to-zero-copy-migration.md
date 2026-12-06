@@ -406,8 +406,7 @@ changing the existing aliases:
   `ClientError::HookRejected { origin, connection_reusable, source }` and runs
   the error hook once. The reuse flag is conservative: a rejection is reusable
   only when the client has no connection state and the operation has written no
-  frame, because a contextual hook may change state that the peer has not
-  seen.
+  frame, because a contextual hook may change state that the peer has not seen.
 - Legacy and contextual hooks share one registration-ordered chain per
   direction. Registering `on_connection_setup` changes the connection state
   type, retains legacy hooks in order, and drops contextual hooks typed on the
@@ -424,11 +423,10 @@ The contextual payload accessors (`OutboundFrameContext::payload_vec_mut` and
 replaces with the approved byte editor. `12.2.1` adds that accessor and
 deprecates both contextual accessors for one release. It also re-types
 `BeforeSendHook`; `AfterReceiveHook` already uses `BytesMut` and stays
-unchanged. Together these make `12.2.1` the single signature-changing
-release. Opaque,
-non-exhaustive contexts are also the extension point for the typed frame or
-frame metadata planned by issue [#1027], so a later accessor does not require
-another hook signature change.
+unchanged. Together these make `12.2.1` the single signature-changing release.
+Opaque, non-exhaustive contexts are also the extension point for the typed
+frame or frame metadata planned by issue [#1027], so a later accessor does not
+require another hook signature change.
 
 [#1032]: https://github.com/leynos/wireframe/issues/1032
 [#1027]: https://github.com/leynos/wireframe/issues/1027
