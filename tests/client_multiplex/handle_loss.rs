@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::{io::duplex, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, duplex},
+    time::timeout,
+};
 use wireframe::{
     client::{MultiplexConfig, multiplex},
     codec::examples::HotlineFrameCodec,
@@ -18,7 +21,7 @@ use crate::support::{CALL_TIMEOUT, HotlineIds};
 async fn losing_the_last_handle_stops_a_blocked_writer() -> TestResult {
     // The duplex buffer is smaller than the frame, so the driver's write
     // blocks while this peer refuses to read.
-    let (client, _peer) = duplex(64);
+    let (client, mut peer) = duplex(64);
     let (handle, driver) = multiplex(
         client,
         HotlineFrameCodec::new(1024),
@@ -38,6 +41,10 @@ async fn losing_the_last_handle_stops_a_blocked_writer() -> TestResult {
         }
     })
     .await?;
+    // Wait for the driver to start writing, so the write is blocked rather
+    // than still sitting in the command queue.
+    let mut first_byte = [0_u8; 1];
+    timeout(CALL_TIMEOUT, peer.read_exact(&mut first_byte)).await??;
     call.abort();
     let _aborted = call.await;
     drop(handle);
