@@ -153,10 +153,13 @@ impl Session {
 
     /// Await the driver task and require an orderly end.
     pub(super) async fn await_driver(&mut self) -> TestResult {
-        let Some(driver) = self.driver.take() else {
+        let Some(driver) = self.driver.as_mut() else {
             return Ok(());
         };
         let outcome = timeout(CALL_TIMEOUT, driver).await??;
+        // Remove only a completed handle, so `Drop` can still abort the task
+        // when this wait times out or is cancelled.
+        self.driver = None;
         outcome?;
         Ok(())
     }
