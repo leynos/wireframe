@@ -51,6 +51,14 @@ impl ReplyClose {
     pub(super) const fn new(mode: Option<CloseMode>, started: Instant) -> Self {
         Self { mode, started }
     }
+
+    /// The close the reply asks for, if any.
+    #[must_use]
+    pub(super) const fn mode(&self) -> Option<CloseMode> { self.mode }
+
+    /// The instant any graceful deadline runs from.
+    #[must_use]
+    pub(super) const fn started(&self) -> Instant { self.started }
 }
 
 /// Deliver `response`, then apply the close its handler asked for, if any.

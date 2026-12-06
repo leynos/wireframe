@@ -113,8 +113,9 @@ impl DeferredSlot {
 /// Cloning shares that take-once body slot, so the first consumer takes the
 /// body and later clones see none; equality and `Debug` ignore the body's
 /// contents. Middleware that constructs a fresh `ServiceResponse` discards the
-/// deferred body, but a graceful close that body asked for is not cancelled:
-/// the connection may already be counting down the close's deadline.
+/// deferred body, but a close that body asked for still applies: a graceful
+/// close keeps the deadline the handler stated and bounds the replacement, and
+/// an immediate close is applied after the replacement is written.
 #[derive(Default)]
 pub struct ServiceResponse {
     /// Payload returned by a handler and later encoded for transport.

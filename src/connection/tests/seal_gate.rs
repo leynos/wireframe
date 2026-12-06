@@ -2,21 +2,32 @@
 //!
 //! The gate makes a producer's final enqueue and the drain's snapshot mutually
 //! exclusive. These tests hold the gate directly, modelling the instant
-//! between a producer's closure check and its send, and show that both push
-//! paths and the drain wait for it rather than crossing it.
+//! between a producer's closure check and its send, establish that the other
+//! side has started before asserting it is blocked, and cover both outcomes:
+//! a frame accepted inside the gate reaches the drain, and a push attempted
+//! after the seal is refused.
 
 use std::{sync::Arc, time::Duration};
 
 use super::push_ordering::actor_with_lanes;
 use crate::{
     app::Envelope,
-    push::{PushPolicy, PushPriority, queues::seal},
+    push::{PushError, PushPolicy, PushPriority, queues::seal},
 };
 
-// The seal gate makes a producer's final enqueue and the drain's snapshot
-// mutually exclusive. Holding the gate models the instant between a producer's
-// closure check and its send: the producer must wait, and the frame it then
-// accepts must reach the drain.
+/// How long a blocked call is observed before the gate is released.
+///
+/// The producer signals that it is about to call, then this pause gives it time
+/// to reach the gate, so a missing result means the gate blocked it rather than
+/// that the thread never started.
+const BLOCKED_OBSERVATION: Duration = Duration::from_millis(100);
+
+/// The seal gate makes a producer's final enqueue and the drain's snapshot
+/// mutually exclusive.
+///
+/// Holding the gate models the instant between a producer's closure check and
+/// its send: the producer must wait, and the frame it then accepts must reach
+/// the drain.
 #[test]
 fn a_producer_waits_for_the_seal_gate() {
     let (mut actor, handle) = actor_with_lanes().expect("the queues build");
@@ -24,16 +35,21 @@ fn a_producer_waits_for_the_seal_gate() {
     let guard = seal::enter(&gate);
     let frame = Envelope::new(0, None, vec![9]);
     let (tx, rx) = std::sync::mpsc::channel();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
 
     std::thread::scope(|scope| {
         let producer = &handle;
         scope.spawn(move || {
+            started_tx.send(()).ok();
             let pushed =
                 producer.try_push(frame, PushPriority::High, PushPolicy::ReturnErrorIfFull);
             tx.send(pushed).ok();
         });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the producer starts");
         assert!(
-            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            rx.recv_timeout(BLOCKED_OBSERVATION).is_err(),
             "the producer must wait for the seal gate"
         );
         drop(guard);
@@ -51,8 +67,9 @@ fn a_producer_waits_for_the_seal_gate() {
     );
 }
 
-// The awaited push shares the same gate as `try_push`, so it also waits for
-// the drain's seal to pass before it enqueues.
+/// The awaited push shares the same gate as `try_push`.
+///
+/// It therefore also waits for the drain's seal to pass before it enqueues.
 #[test]
 fn an_awaited_push_waits_for_the_seal_gate() {
     let (mut actor, handle) = actor_with_lanes().expect("the queues build");
@@ -60,6 +77,7 @@ fn an_awaited_push_waits_for_the_seal_gate() {
     let guard = seal::enter(&gate);
     let frame = Envelope::new(0, None, vec![9]);
     let (tx, rx) = std::sync::mpsc::channel();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
 
     std::thread::scope(|scope| {
         let producer = &handle;
@@ -68,11 +86,15 @@ fn an_awaited_push_waits_for_the_seal_gate() {
                 .enable_all()
                 .build()
                 .expect("the test runtime builds");
+            started_tx.send(()).ok();
             let pushed = runtime.block_on(producer.push_high_priority(frame));
             tx.send(pushed).ok();
         });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the producer starts");
         assert!(
-            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            rx.recv_timeout(BLOCKED_OBSERVATION).is_err(),
             "the awaited push must wait for the seal gate"
         );
         drop(guard);
@@ -90,9 +112,11 @@ fn an_awaited_push_waits_for_the_seal_gate() {
     );
 }
 
-// The drain waits for a producer that is already inside the gate, so a frame
-// accepted there cannot slip past the snapshot. Holding the gate models a
-// producer that has reserved capacity and is about to send.
+/// The drain waits for a producer that is already inside the gate.
+///
+/// The frame queued before the gate is the accepted outcome this case keeps:
+/// holding the gate models a producer whose reservation and send are in
+/// progress, so the snapshot must wait and the frame must still be taken.
 #[test]
 fn the_drain_waits_for_a_producer_inside_the_gate() {
     let (mut actor, handle) = actor_with_lanes().expect("the queues build");
@@ -103,15 +127,20 @@ fn the_drain_waits_for_a_producer_inside_the_gate() {
     let gate = Arc::clone(&actor.seal);
     let guard = seal::enter(&gate);
     let (tx, rx) = std::sync::mpsc::channel();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
 
     std::thread::scope(|scope| {
         let drain_actor = &mut actor;
         scope.spawn(move || {
+            started_tx.send(()).ok();
             let drained = drain_actor.take_pending_pushes().frames.len();
             tx.send(drained).ok();
         });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the drain starts");
         assert!(
-            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            rx.recv_timeout(BLOCKED_OBSERVATION).is_err(),
             "the drain must wait for a producer inside the seal gate"
         );
         drop(guard);
@@ -122,4 +151,36 @@ fn the_drain_waits_for_a_producer_inside_the_gate() {
             "the queued frame is drained"
         );
     });
+}
+
+/// A push attempted after the seal is refused on both paths.
+///
+/// The other outcome a racing producer can meet is refusal, so a frame is never
+/// accepted into a lane the drain has already left.
+#[test]
+fn a_push_after_the_seal_is_refused_in_both_paths() {
+    let (mut actor, handle) = actor_with_lanes().expect("the queues build");
+    let _sealed = actor.take_pending_pushes();
+
+    let refused = handle.try_push(
+        Envelope::new(0, None, vec![1]),
+        PushPriority::High,
+        PushPolicy::ReturnErrorIfFull,
+    );
+    assert_eq!(
+        refused,
+        Err(PushError::Closed),
+        "try_push is refused after the seal"
+    );
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the test runtime builds");
+    let refused = runtime.block_on(handle.push_high_priority(Envelope::new(0, None, vec![2])));
+    assert_eq!(
+        refused,
+        Err(PushError::Closed),
+        "the awaited push is refused after the seal"
+    );
 }

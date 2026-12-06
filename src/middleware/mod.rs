@@ -5,6 +5,9 @@
 //! [`from_fn`] to create middleware from an async function.
 
 mod handler_service;
+#[cfg(all(test, not(loom)))]
+#[path = "handler_service_tests.rs"]
+mod handler_service_tests;
 mod service_response;
 #[cfg(all(test, not(loom)))]
 mod service_response_tests;
@@ -13,6 +16,15 @@ use async_trait::async_trait;
 
 pub(crate) use self::service_response::DeferredSlot;
 pub use self::{handler_service::HandlerService, service_response::ServiceResponse};
+
+tokio::task_local! {
+    /// Slot the connection watches for a route handler's close.
+    ///
+    /// Middleware may rebuild a [`ServiceRequest`], which drops the slot the
+    /// request carried, so the connection also publishes the slot here for the
+    /// route service to find while it builds the response.
+    pub(crate) static CONNECTION_CLOSE: DeferredSlot;
+}
 
 /// Generic container for request and response frame data.
 #[derive(Debug, Default)]

@@ -3589,7 +3589,9 @@ A graceful deadline given to `close_after` runs from the moment the handler
 builds its response, so it covers the reply, any middleware still running after
 the handler returned, and the drain behind them. A streamed reply still being
 written when the deadline passes is abandoned, and the connection closes at
-once.
+once. If middleware replaces the response, the close still applies: a graceful
+close bounds the replacement by the handler's deadline, and an immediate close
+is applied after the replacement is written.
 
 **A handler must not await `close` on its own connection**: the connection
 cannot finish closing until the handler returns. Use `Response::close_after`, or

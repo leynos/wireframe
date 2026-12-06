@@ -16,6 +16,7 @@ use std::{convert::Infallible, io};
 use bytes::Bytes;
 use futures::Sink;
 use log::warn;
+use tokio::time::Instant;
 use tracing::Instrument;
 
 use super::{
@@ -32,7 +33,14 @@ use crate::{
     connection::{ResponseOutcome, TerminatorCorrelation},
     hooks::ErasedProtocolError,
     message::EncodeWith,
-    middleware::{DeferredSlot, HandlerService, Service, ServiceRequest, ServiceResponse},
+    middleware::{
+        CONNECTION_CLOSE,
+        DeferredSlot,
+        HandlerService,
+        Service,
+        ServiceRequest,
+        ServiceResponse,
+    },
     response::Response,
     serializer::Serializer,
 };
@@ -105,9 +113,12 @@ where
     let close_slot = DeferredSlot::new();
     let request =
         ServiceRequest::new(env.payload, correlation_id).with_deferred_slot(close_slot.clone());
+    // The scope also lets a middleware that rebuilds the request reach the
+    // connection's slot.
+    let call = CONNECTION_CLOSE.scope(close_slot.clone(), service.call(request));
     let Some((handled, finished_at)) = run_handler_with_pushes(
         &mut ctx,
-        service.call(request),
+        call,
         deferred_close_mode,
         Some(close_slot.clone()),
     )
@@ -127,8 +138,12 @@ where
     };
 
     // A reply that closes its connection is delivered as the reply it wraps;
-    // the close is applied once that delivery has finished.
-    let (deferred, close) = resp
+    // the close is applied once that delivery has finished. A middleware that
+    // replaces the response discards the deferred body, but a close the
+    // handler asked for must still apply, so the slot is read first: a
+    // replacement leaves the handler's response there.
+    let handler_close = close_slot.close();
+    let (deferred, delivered_close) = resp
         .take_deferred()
         .map(Response::split_close)
         .map_or((None, None), |(reply, close)| (Some(reply), close));
@@ -146,16 +161,35 @@ where
         correlation_id,
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
-    // The handler's deadline starts when its response was built, which the
-    // slot records even if middleware ran on afterwards.
-    let started = close_slot.started().unwrap_or(finished_at);
-    deliver_then_close(
-        &mut ctx,
-        delivery,
-        response,
-        ReplyClose::new(close, started),
-    )
-    .await
+    let close = effective_reply_close(
+        delivered_close,
+        handler_close,
+        close_slot.started(),
+        finished_at,
+    );
+    deliver_then_close(&mut ctx, delivery, response, close).await
+}
+
+/// Choose the close a delivered reply applies.
+///
+/// A close on the delivered response wins, because middleware may add one.
+/// When the delivered response carries none, a close the handler asked for
+/// still applies even if middleware replaced the body; its deadline keeps the
+/// instant the handler built its response. `finished_at` is the fallback start
+/// when neither carries a close.
+pub(super) fn effective_reply_close(
+    delivered: Option<CloseMode>,
+    handler: Option<(CloseMode, Instant)>,
+    handler_started: Option<Instant>,
+    finished_at: Instant,
+) -> ReplyClose {
+    match delivered {
+        Some(mode) => ReplyClose::new(Some(mode), handler_started.unwrap_or(finished_at)),
+        None => handler.map_or_else(
+            || ReplyClose::new(None, finished_at),
+            |(mode, started)| ReplyClose::new(Some(mode), started),
+        ),
+    }
 }
 
 /// The close a deferred handler response asks for, if any.
