@@ -23,7 +23,7 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, futures::Notified, oneshot};
 use tracing::trace;
 
 use crate::client::ClientError;
@@ -92,6 +92,8 @@ pub(crate) struct PendingTable<K, F> {
     max_pending: usize,
     /// All mutable state.
     inner: Mutex<TableState<K, F>>,
+    /// Signalled whenever the last retained entry is removed.
+    drained: Notify,
 }
 
 impl<K, F> PendingTable<K, F>
@@ -109,6 +111,7 @@ where
                 unmatched_frames: 0,
                 next_registration: 0,
             }),
+            drained: Notify::new(),
         }
     }
 
@@ -198,6 +201,10 @@ where
         let Some(entry) = state.entries.remove(key) else {
             return false;
         };
+        let was_last = state.entries.is_empty();
+        if was_last {
+            self.drained.notify_waiters();
+        }
         let delivered = entry.reply.send(Ok(frame)).is_ok();
         if !delivered {
             trace!("multiplex dropped a reply for an abandoned waiter");
@@ -221,15 +228,15 @@ where
         else {
             return;
         };
-        match current.after_abandon() {
-            Some(next) => {
-                if let Some(entry) = state.entries.get_mut(key) {
-                    entry.state = next;
-                }
+        let Some(next) = current.after_abandon() else {
+            state.entries.remove(key);
+            if state.entries.is_empty() {
+                self.drained.notify_waiters();
             }
-            None => {
-                state.entries.remove(key);
-            }
+            return;
+        };
+        if let Some(entry) = state.entries.get_mut(key) {
+            entry.state = next;
         }
     }
 
@@ -266,6 +273,9 @@ where
 
     /// Return whether admission has closed.
     pub(crate) fn is_closed(&self) -> bool { self.lock().closed }
+
+    /// Return a future that resolves after the last retained entry is removed.
+    pub(crate) fn drained(&self) -> Notified<'_> { self.drained.notified() }
 
     /// Return the number of retained entries, abandoned keys included.
     pub(crate) fn pending_count(&self) -> usize { self.lock().entries.len() }
