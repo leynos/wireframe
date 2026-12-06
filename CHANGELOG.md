@@ -48,6 +48,20 @@ All notable changes to this project will be documented in this file.
   and the [users' guide](docs/users-guide.md#framing-with-the-servers-codec).
   ([#1027](https://github.com/leynos/wireframe/issues/1027))
 
+- Adopt `bytebudget` for retained payload byte accounting. Fragment
+  reassembly and message assembly now reserve and release payload bytes through
+  one crate-private adapter over `bytebudget` `0.0.1-rc.1`, which is a new
+  mandatory dependency. Charges remain logical payload lengths;
+  `max_buffered_bytes` and the message-assembly aggregate budgets keep their
+  existing meanings. Message-assembly aggregate arithmetic is now checked: a
+  charged total that `usize` cannot represent is rejected as an overflow
+  instead of saturating, and an uncapped state reports
+  `ConnectionBudgetExceeded` with `attempted: usize::MAX` and
+  `limit: NonZeroUsize::MAX`. This is a behaviour change for totals that exceed
+  `usize`; error variants and the `usize` accessors are unchanged, so there is
+  no source-breaking API change.
+  ([#988](https://github.com/leynos/wireframe/issues/988))
+
 - Remove the quadratic expiry scan from the inbound fragment reassembler.
   `Reassembler::push_at` now walks a start-time index holding one
   `(started_at, message id)` record per buffered partial, so an unexpired push

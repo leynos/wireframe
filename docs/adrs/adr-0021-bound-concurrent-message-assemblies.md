@@ -98,7 +98,13 @@ Admission and memory-pressure checks use the charged total. A new first frame
 charges its metadata, its body, and one overhead; a continuation charges only
 the incoming body because the entry already exists. `total_buffered_bytes`
 remains the exact retained payload, and its public meaning does not change.
-Arithmetic saturates rather than wrapping.
+Aggregate arithmetic is checked: a total that `usize` cannot represent is
+rejected as an overflow instead of saturating. The connection budget is checked
+first; when neither aggregate budget is configured, the overflow is reported as
+`ConnectionBudgetExceeded` with `attempted: usize::MAX` and
+`limit: NonZeroUsize::MAX`. The payload ledger itself uses `bytebudget` through
+a crate-private adapter, which applies the same checked conversion and release
+discipline to the `usize`/`u64` boundary.
 
 ### Concurrent-assembly cap
 
@@ -167,3 +173,14 @@ the same bytes twice. The buffered and streaming paths stay in separate modules
   shared message assembly.
 - [ADR 015](adr-0015-declared-total-body-length-is-authoritative.md): the
   declared total is authoritative.
+
+## Addendum (2026-12-04): checked aggregate arithmetic
+
+The sentence "Arithmetic saturates rather than wrapping" in the per-entry
+charge section is superseded. The behaviour above is the current contract; this
+addendum preserves the original statement as history and records the change
+made by issue [#988](https://github.com/leynos/wireframe/issues/988). Aggregate
+admission now uses checked addition, rejects an unrepresentable total with the
+sentinel described in the decision outcome, and shares its payload ledger with
+the fragment reassembler through the `bytebudget` adapter. The per-entry
+charge, the public accessors, and the error precedence are unchanged.
