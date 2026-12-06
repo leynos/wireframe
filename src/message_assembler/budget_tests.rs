@@ -360,6 +360,13 @@ fn aggregate_check_reports_overflow_under_the_expected_budget(#[case] case: Over
 mod enforcement;
 
 // =============================================================================
+// First-frame domain-overflow admission — see overflow_admission_tests.rs
+// =============================================================================
+
+#[path = "overflow_admission_tests.rs"]
+mod overflow_admission;
+
+// =============================================================================
 // Concurrent-assembly cap tests — see concurrency_cap_tests.rs
 // =============================================================================
 

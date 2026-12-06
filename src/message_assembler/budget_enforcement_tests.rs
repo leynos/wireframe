@@ -1,12 +1,8 @@
 //! Budget enforcement tests: connection, in-flight, dual, isolation,
 //! headroom reclamation, and single-frame bypass.
 
-use std::{
-    num::NonZeroUsize,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use bytebudget::ByteCount;
 use rstest::rstest;
 
 use super::{
@@ -385,40 +381,4 @@ fn wall_clock_purge_evicts_expired_assembly() {
     );
     assert_eq!(state.buffered_count(), 0, "purge empties the buffer");
     assert_eq!(state.total_buffered_bytes(), 0, "purge releases bytes");
-}
-
-/// With no configured budgets, an unrepresentable charged total must still be
-/// rejected by first-frame admission rather than being accepted through the
-/// ledger's saturated retained length.
-#[test]
-fn uncapped_first_frame_rejects_an_unrepresentable_charged_total() {
-    let mut state = MessageAssemblyState::new(nz!(1024), Duration::from_secs(30));
-    state.seed_synthetic_retained_bytes(ByteCount::MAX);
-    let before = (
-        state.total_buffered_bytes(),
-        state.total_charged_bytes(),
-        state.buffered_count(),
-    );
-
-    let error = submit_first(&mut state, 1, &[0_u8], false)
-        .expect_err("the charged total cannot be represented");
-
-    assert_eq!(
-        error,
-        MessageAssemblyError::ConnectionBudgetExceeded {
-            key: MessageKey(1),
-            attempted: usize::MAX,
-            limit: NonZeroUsize::MAX,
-        },
-        "an uncapped overflow reports the sentinel"
-    );
-    assert_eq!(
-        (
-            state.total_buffered_bytes(),
-            state.total_charged_bytes(),
-            state.buffered_count(),
-        ),
-        before,
-        "a rejected first frame must not mutate accounting"
-    );
 }
