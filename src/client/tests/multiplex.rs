@@ -152,13 +152,13 @@ async fn a_late_reply_releases_an_abandoned_key() {
     drop(abandoned);
 
     assert!(
-        table.complete(&9, 42),
-        "a reply must match the abandoned key"
+        !table.complete(&9, 42),
+        "a reply that reaches no waiter is unmatched"
     );
     assert_eq!(
         table.pending_count(),
         0,
-        "the late reply must release the key"
+        "the late reply must still release the key"
     );
     let _reused = table.register(9).expect("the key must be reusable");
 }
