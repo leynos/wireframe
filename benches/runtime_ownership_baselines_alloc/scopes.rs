@@ -282,6 +282,7 @@ pub(crate) fn allocation_scopes(runtime: &Runtime) -> Vec<AllocationScope<'_>> {
                 label: workload.label(),
                 count: Box::new(move || {
                     count_pool_acquisition_window(runtime, workload, iterations)
+                        .map_err(|error| error.to_string())
                 }),
                 replay: Box::new(move || run_pool_acquisition(runtime, workload, iterations)),
             }),

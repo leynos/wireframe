@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use wireframe_testing::{
     benchmark_alloc_support::count_allocations,
-    runtime_ownership_benchmarks::{PoolHarness, PoolWorkload},
+    runtime_ownership_benchmarks::{MeasurementError, PoolHarness, PoolWorkload},
 };
 
 use crate::{probes::expect_bench, scopes::ALLOCATION_ITERATIONS};
@@ -66,18 +66,29 @@ pub(crate) fn count_pool_acquisition_window(
     runtime: &Runtime,
     workload: PoolWorkload,
     iterations: u64,
-) -> Result<usize, String> {
+) -> Result<usize, MeasurementError> {
     // Outside the window: construction and warm-up.
-    let harness = runtime.block_on(PoolHarness::build(workload))?;
+    let harness = runtime
+        .block_on(PoolHarness::build(workload))
+        .map_err(MeasurementError::Failed)?;
+    // `count_allocations` has a `String` boundary, so keep the typed failure
+    // in a side channel and return it unchanged after the window closes.
+    let mut failure = None;
     let counted = count_allocations(|| {
         runtime
             .block_on(harness.measure(iterations))
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(|error| {
+                failure = Some(error);
+                "pool measurement failed".to_owned()
+            })
     });
     // Outside the window: teardown.
     runtime.block_on(harness.close());
-    counted
+    match counted {
+        Ok(allocations) => Ok(allocations),
+        Err(message) => Err(failure.unwrap_or(MeasurementError::Failed(message))),
+    }
 }
 
 /// Take one reading from each window over the same workload.
@@ -95,7 +106,8 @@ fn pool_bracket_readings(
     workload: PoolWorkload,
     iterations: u64,
 ) -> Result<(usize, usize), String> {
-    let bracketed = count_pool_acquisition_window(runtime, workload, iterations)?;
+    let bracketed = count_pool_acquisition_window(runtime, workload, iterations)
+        .map_err(|error| error.to_string())?;
     // The whole-window reading is about the count, not the clock: this call
     // exists to be the unbracketed comparison, so its duration is discarded
     // rather than reported.

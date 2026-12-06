@@ -56,7 +56,11 @@ pub(super) use contenders::{BurstContenders, ContenderWitness, abort_and_join_co
 pub use distribution::{CONTENDED_LATENCY_SAMPLES, ContendedLatency, measure_contended_latency};
 pub use error::MeasurementError;
 pub use harness::PoolHarness;
-pub use observation::{ContendedObservation, observe_contended_workloads};
+pub use observation::{
+    ContendedObservation,
+    observe_contended_allocations,
+    observe_contended_workloads,
+};
 use wireframe::client::ClientError;
 
 use super::workload::{PoolMeasurement, PoolWorkload};
@@ -186,7 +190,7 @@ pub(super) async fn acquire_round(
 ///     measure_pool_acquisition,
 /// };
 ///
-/// # async fn example() -> Result<(), String> {
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let measurement = measure_pool_acquisition(
 ///     PoolWorkload {
 ///         pool_size: 4,

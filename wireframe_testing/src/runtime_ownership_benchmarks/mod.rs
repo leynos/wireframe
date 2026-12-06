@@ -65,6 +65,7 @@ pub use client_pool_benchmark_support::{
     contended_fifo_pool_workloads,
     measure_contended_latency,
     measure_pool_acquisition,
+    observe_contended_allocations,
     observe_contended_workloads,
 };
 pub use connection_actor_benchmark_support::{

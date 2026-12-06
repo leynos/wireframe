@@ -9,7 +9,11 @@ use std::{hint::black_box, time::Duration};
 
 use criterion::{BenchmarkId, Criterion};
 use tokio::runtime::Runtime;
-use wireframe_testing::runtime_ownership_benchmarks::contended_fifo_pool_workloads;
+use wireframe_testing::runtime_ownership_benchmarks::{
+    MeasurementError,
+    contended_fifo_pool_workloads,
+    observe_contended_allocations,
+};
 
 use crate::{
     pool_bracket::count_pool_acquisition_window,
@@ -82,14 +86,6 @@ fn report_contended_failure(label: &str, error: &str) {
     );
 }
 
-/// Emit one contended allocation count, or the reason it could not be taken.
-fn report_contended_allocations(label: &str, outcome: Result<usize, String>) {
-    match outcome {
-        Ok(allocations) => report_contended_success(label, allocations),
-        Err(error) => report_contended_failure(label, &error),
-    }
-}
-
 /// Record FIFO contended allocation counts across the baseline pool sizes.
 ///
 /// Run once after Criterion has finished, so a failure is reported rather than
@@ -97,12 +93,24 @@ fn report_contended_allocations(label: &str, outcome: Result<usize, String>) {
 /// uncontended pool scope uses, so the two are comparable; only the repetition
 /// and the timing are dropped, because repetition is what the acquire-path defect
 /// makes unreliable. See `docs/runtime-ownership-baselines.md`.
-pub(crate) fn observe_contended_pool_allocations(runtime: &Runtime) {
-    for workload in contended_fifo_pool_workloads() {
-        let label = workload.label();
-        let outcome = count_pool_acquisition_window(runtime, workload, ALLOCATION_ITERATIONS);
-        report_contended_allocations(&label, outcome);
-    }
+/// # Errors
+///
+/// Returns a cleanup failure that stopped the sequence before the next
+/// workload started.
+pub(crate) fn observe_contended_pool_allocations(
+    runtime: &Runtime,
+) -> Result<(), MeasurementError> {
+    observe_contended_allocations(
+        contended_fifo_pool_workloads(),
+        |workload| count_pool_acquisition_window(runtime, workload, ALLOCATION_ITERATIONS),
+        |workload, outcome| {
+            let label = workload.label();
+            match outcome {
+                Ok(allocations) => report_contended_success(&label, allocations),
+                Err(error) => report_contended_failure(&label, error),
+            }
+        },
+    )
 }
 
 /// Install a subscriber for the allocation binary's own events only.

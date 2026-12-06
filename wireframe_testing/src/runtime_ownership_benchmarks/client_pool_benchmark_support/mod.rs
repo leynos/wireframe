@@ -101,6 +101,7 @@ pub use measurement::{
     PoolHarness,
     measure_contended_latency,
     measure_pool_acquisition,
+    observe_contended_allocations,
     observe_contended_workloads,
 };
 pub use workload::{
