@@ -21,7 +21,6 @@ use std::time::Duration;
 use metrics::{counter, gauge, histogram};
 
 mod app_response_sends;
-
 mod client_multiplex;
 mod client_pool;
 #[cfg(all(feature = "pool", not(loom)))]
@@ -32,34 +31,23 @@ pub(crate) use client_pool::{
     inc_pool_acquisition,
 };
 mod decode_rejections;
-
 mod pool_scheduler;
-
 mod preamble_rejections;
-
 mod push_writes;
-
 mod response_delivery;
-
 #[cfg(not(loom))]
 mod server_cancellation;
 #[cfg(not(loom))]
 pub(crate) use server_cancellation::ServerCancellationReason;
 
 mod server_startup;
-
 mod server_supervisor;
 
 mod streaming_bodies;
 
 pub use app_response_sends::APP_RESPONSE_SENDS;
 pub(crate) use app_response_sends::{AppResponseSendOutcome, inc_app_response_send};
-pub use client_multiplex::{
-    MULTIPLEX_PENDING,
-    MULTIPLEX_REJECTIONS,
-    MULTIPLEX_SETTLEMENTS,
-    MULTIPLEX_UNMATCHED_FRAMES,
-};
+pub use client_multiplex::*;
 pub(crate) use client_multiplex::{
     inc_rejection,
     inc_settlement,
