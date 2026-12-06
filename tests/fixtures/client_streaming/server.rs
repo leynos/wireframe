@@ -20,10 +20,13 @@ use super::{
 };
 
 /// Send a single frame with a mismatched correlation ID.
+///
+/// Returns `false` when the frame cannot be serialized or written.
 pub(crate) async fn send_mismatch_frame<T>(
     framed: &mut Framed<T, LengthDelimitedCodec>,
     cid: CorrelationId,
-) where
+) -> bool
+where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let bad = StreamTestEnvelope::data(
@@ -31,58 +34,74 @@ pub(crate) async fn send_mismatch_frame<T>(
         CorrelationId::new(cid.get() + 999),
         Payload::new(vec![99]),
     );
-    if let Ok(encoded) = bad.serialize_to_bytes() {
-        drop(framed.send(encoded).await);
-    }
+    let Ok(encoded) = bad.serialize_to_bytes() else {
+        return false;
+    };
+    framed.send(encoded).await.is_ok()
 }
 
 /// Send `count` data frames with payload `[1], [2], ..., [count]`.
+///
+/// Returns `false` when a frame cannot be built, serialized, or written.
 pub(crate) async fn send_data_frames<T>(
     framed: &mut Framed<T, LengthDelimitedCodec>,
     cid: CorrelationId,
     count: usize,
-) where
+) -> bool
+where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     for i in 1..=count {
-        let Ok(id) = u32::try_from(i) else { break };
+        let Ok(id) = u32::try_from(i) else {
+            return false;
+        };
         let Ok(payload_byte) = u8::try_from(i) else {
-            break;
+            return false;
         };
         let frame =
             StreamTestEnvelope::data(MessageId::new(id), cid, Payload::new(vec![payload_byte]));
         let Ok(encoded) = frame.serialize_to_bytes() else {
-            break;
+            return false;
         };
         if framed.send(encoded).await.is_err() {
-            break;
+            return false;
         }
     }
+    true
 }
 
 /// Send one terminator frame.
+///
+/// Returns `false` when the frame cannot be serialized or written.
 async fn send_terminator<T>(
     framed: &mut Framed<T, LengthDelimitedCodec>,
     terminator: &StreamTestEnvelope,
-) where
+) -> bool
+where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    if let Ok(encoded) = terminator.serialize_to_bytes() {
-        drop(framed.send(encoded).await);
-    }
+    let Ok(encoded) = terminator.serialize_to_bytes() else {
+        return false;
+    };
+    framed.send(encoded).await.is_ok()
 }
 
 /// Send `count` data frames followed by `terminator`.
+///
+/// Returns `false` when any frame fails to build, serialize, or write.
 pub(crate) async fn send_data_and_terminator<T>(
     framed: &mut Framed<T, LengthDelimitedCodec>,
     cid: CorrelationId,
     count: usize,
     terminator: &StreamTestEnvelope,
-) where
+) -> bool
+where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    send_data_frames(framed, cid, count).await;
-    send_terminator(framed, terminator).await;
+    if !send_data_frames(framed, cid, count).await {
+        return false;
+    }
+    send_terminator(framed, terminator).await
 }
 
 fn stream_terminator() -> StreamTestEnvelope {

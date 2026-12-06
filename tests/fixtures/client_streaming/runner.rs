@@ -129,8 +129,7 @@ where
         }
         _ => return false,
     };
-    send_data_and_terminator(framed_transport, cid, data_count, &terminator).await;
-    true
+    send_data_and_terminator(framed_transport, cid, data_count, &terminator).await
 }
 
 /// Send the scripted control-interleaved sequence.
@@ -176,13 +175,9 @@ where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     match mode {
-        StreamingServerMode::Mismatch => {
-            send_mismatch_frame(framed_transport, cid).await;
-            true
-        }
+        StreamingServerMode::Mismatch => send_mismatch_frame(framed_transport, cid).await,
         StreamingServerMode::Disconnect { data_count } => {
-            send_data_frames(framed_transport, cid, data_count).await;
-            true
+            send_data_frames(framed_transport, cid, data_count).await
         }
         StreamingServerMode::SharedRateLimit => {
             send_shared_rate_limit_frames(framed_transport, cid).await
