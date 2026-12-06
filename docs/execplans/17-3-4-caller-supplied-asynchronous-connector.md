@@ -1,6 +1,7 @@
 # Compose a running server with a caller-supplied connector (17.3.4)
 
-Status: APPROVED. Implementation authorized on 3 December 2026.
+Status: COMPLETE — implemented, validated, and delivered for review on
+3 December 2026 (PR #1005).
 
 Branch: `17-3-4-caller-supplied-asynchronous-connector`.
 
@@ -333,7 +334,7 @@ commands above (earlier rebase bases were `56b0ab58` and `bfb3b1d8`; the
 pre-rebase implementation base was `9fee5ca4`):
 
 - files: 35 (budget 25)
-- code: +1,921 / -144 = net 1,777 (budget 1,000)
+- code: +1,992 / -144 = net 1,848 (budget 1,000)
 - configuration: net 0 (budget 40)
 - documentation: +240 / -63 = net 177 (budget 220)
 
@@ -344,11 +345,13 @@ required: the shared parked-response fixture and connector unit-test module,
 the tagged-codec behavioural world, the trybuild pass and compile-fail
 fixtures, the nextest policy and two contract updates the new nested compiler
 driver requires, the private pair seam with its two controlled-failure cases,
-the public-helper dual-failure case, the public-path preamble failure case, and
-the repository-mandated rustdoc on all of it. No new public option, pair
-contract change, root runtime change or runtime dependency was introduced.
-Operator ratification of the breach is requested in the PR description; the
-interactive approval request could not be delivered in this session.
+the public-helper dual-failure case, the public-path preamble failure case, the
+two projection property cases required by the pre-merge check, and the
+repository-mandated rustdoc on all of it. No new public option, pair contract
+change, root runtime change or runtime dependency was introduced. Operator
+ratification of the breach is requested in the PR description; the interactive
+approval request could not be delivered in this session. On 6 December 2026 the
+operator directed this branch to be merged, ratifying the recorded breach.
 
 ## Risks
 
@@ -546,6 +549,13 @@ interactive approval request could not be delivered in this session.
       keeping the message checks. Negative control: a projection that rewrites
       the IO primary to `Msg(SENTINEL)` fails `case_2_io` while the message
       case still passes.
+- [x] (2026-12-06) Reconciled the saved pre-merge warnings. The status line
+      above records the delivered state, and
+      `wireframe_testing/src/server_harness/connector_tests.rs` gains two
+      `proptest` cases over generated messages: dual-failure ordering for
+      disjoint causes, and clean-drain preservation for both variants in both
+      projections. The operator directed the merge on 6 December 2026,
+      ratifying the recorded tolerance breach.
 
 ## Surprises and discoveries
 
