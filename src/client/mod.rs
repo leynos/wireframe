@@ -28,6 +28,7 @@ mod send_streaming;
 mod socket_option_methods;
 mod streaming;
 mod streaming_helpers;
+mod tcp_transport;
 mod tracing_config;
 mod tracing_helpers;
 mod tracing_timing;

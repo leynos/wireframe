@@ -29,6 +29,7 @@ use super::{
 use crate::{
     codec::FrameCodec,
     connection::ConnectionActor,
+    hooks::ErasedProtocolError,
     message_assembler::{MessageAssemblyState, MessageKey, StreamingAssemblyId},
     request::{QueuedBytes, RequestParts},
     serializer::Serializer,
@@ -56,7 +57,7 @@ where
     /// Write half the connection actor drives.
     pub(super) sink: &'a mut K,
     /// Actor that schedules and delivers every reply.
-    pub(super) actor: &'a mut ConnectionActor<Envelope, (), F::Frame>,
+    pub(super) actor: &'a mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     /// Connection-wide byte account, shared with every body on this
     /// connection so a pre-filled body is charged against the same budget as
     /// an incrementally delivered one.

@@ -11,7 +11,7 @@ use rstest::rstest;
 
 use crate::{
     WireframeError,
-    app::{Envelope, Handler, ResponseHandler, StreamingHandler, WireframeApp},
+    app::{Envelope, Handler, Packet, ResponseHandler, StreamingHandler, WireframeApp},
     request::{RequestBodyStream, RequestParts},
     response::Response,
 };
@@ -153,6 +153,79 @@ fn builder_rebuilds_keep_the_fallback() {
     );
 }
 
+/// Apply a codec change while keeping the builder's other parameters generic.
+fn with_test_codec<S, C, E, F>(
+    app: WireframeApp<S, C, E, F>,
+) -> WireframeApp<S, C, E, crate::codec::LengthDelimitedFrameCodec>
+where
+    S: crate::serializer::Serializer + Send + Sync,
+    C: Send + 'static,
+    E: Packet,
+    F: crate::codec::FrameCodec,
+{
+    app.with_codec(crate::codec::LengthDelimitedFrameCodec::new(4096))
+}
+
+/// Apply a serializer change while keeping the builder's other parameters
+/// generic.
+fn with_test_serializer<S, C, E, F>(
+    app: WireframeApp<S, C, E, F>,
+) -> WireframeApp<crate::serializer::BincodeSerializer, C, E, F>
+where
+    S: crate::serializer::Serializer + Send + Sync,
+    C: Send + 'static,
+    E: Packet,
+    F: crate::codec::FrameCodec + Default,
+{
+    app.serializer(crate::serializer::BincodeSerializer)
+}
+
+/// Apply a connection-state change while keeping the builder's other
+/// parameters generic.
+fn with_test_setup<S, C, E, F>(app: WireframeApp<S, C, E, F>) -> WireframeApp<S, (), E, F>
+where
+    S: crate::serializer::Serializer + Send + Sync,
+    C: Send + 'static,
+    E: Packet,
+    F: crate::codec::FrameCodec,
+{
+    app.on_connection_setup(|| async {})
+        .expect("the setup hook should register")
+}
+
+/// Apply each named rebuild in order, asserting the fallback survives.
+macro_rules! assert_transitions {
+    ($app:expr, $($step:ident),+ $(,)?) => {{
+        let app = $app;
+        $(
+            let app = $step(app);
+            assert!(
+                app.fallback.is_some(),
+                "a builder rebuild must not drop the fallback"
+            );
+        )+
+        drop(app);
+    }};
+}
+
+proptest::proptest! {
+    /// Every ordering of the three type-changing rebuilds keeps the fallback.
+    #[test]
+    fn every_builder_transition_order_keeps_the_fallback(order in 0_u8..6) {
+        let app: WireframeApp = WireframeApp::new()
+            .expect("the default application should build")
+            .fallback(fallback_handler());
+        match order {
+            0 => assert_transitions!(app, with_test_codec, with_test_serializer, with_test_setup),
+            1 => assert_transitions!(app, with_test_codec, with_test_setup, with_test_serializer),
+            2 => assert_transitions!(app, with_test_serializer, with_test_codec, with_test_setup),
+            3 => assert_transitions!(app, with_test_serializer, with_test_setup, with_test_codec),
+            4 => assert_transitions!(app, with_test_setup, with_test_codec, with_test_serializer),
+            _ => assert_transitions!(app, with_test_setup, with_test_serializer, with_test_codec),
+        }
+    }
+}
+
 /// Replacing the codec keeps every registered streaming route.
 ///
 /// A `StreamingHandler` takes the request parts and the body stream and
@@ -172,4 +245,43 @@ fn replacing_the_codec_keeps_streaming_routes() {
         replaced.streaming_handlers.contains_key(&ROUTE_ID),
         "a codec change must not unregister a streaming route"
     );
+}
+
+/// A handler written inline, naming no error type, still registers.
+///
+/// `route_response` fixes the handler's protocol error to `()`. Were it
+/// generic over the error instead, this call would leave the parameter
+/// unconstrained and stop compiling, so the test guards the signature as much
+/// as the registration.
+#[test]
+fn route_response_accepts_an_inline_handler_without_an_error_type() {
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .route_response(
+            ROUTE_ID,
+            Arc::new(|request: &Envelope| {
+                Box::pin(async move { Response::Single(Envelope::new(request.id, None, vec![1])) })
+            }),
+        )
+        .expect("the inline handler should register");
+
+    assert!(app.handlers.contains_key(&ROUTE_ID));
+}
+
+/// A handler that names a typed protocol error shares the route table.
+#[test]
+fn route_fallible_response_registers_beside_route_response() {
+    let typed: ResponseHandler<Envelope, std::num::ParseIntError> =
+        Arc::new(|_request: &Envelope| Box::pin(async { Response::Empty }));
+    let unit: ResponseHandler<Envelope> =
+        Arc::new(|_request: &Envelope| Box::pin(async { Response::Empty }));
+
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .route_fallible_response(ROUTE_ID, typed)
+        .expect("the typed handler should register")
+        .route_response(ROUTE_ID + 1, unit)
+        .expect("the unit handler should register");
+
+    assert_eq!(app.handlers.len(), 2);
 }

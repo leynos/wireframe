@@ -31,7 +31,13 @@ use crate::{
     app::{Envelope, codec_driver::FramePipeline},
     codec::FrameCodec,
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, ProtocolHooks, WireframeProtocol},
+    hooks::{
+        ConnectionContext,
+        ErasedProtocol,
+        ErasedProtocolError,
+        ProtocolHooks,
+        WireframeProtocol,
+    },
     middleware::{HandlerService, Service, ServiceRequest, ServiceResponse},
     push::{PushConfigError, PushHandle, PushQueues},
     response::{FrameStream, Response},
@@ -161,7 +167,7 @@ impl Service for FinishedStreamService {
     type Error = Infallible;
 
     async fn call(&self, _req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
-        let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
+        let stream: FrameStream<Envelope, ErasedProtocolError> = futures::stream::empty().boxed();
         Ok(ServiceResponse::with_deferred(
             Vec::new(),
             None,
@@ -199,7 +205,7 @@ impl Sink<TaggedFrame> for RecordingSink {
 
 /// Actor fixture paired with the push handle that keeps its queues open.
 type ActorFixture = (
-    ConnectionActor<Envelope, (), TaggedFrame>,
+    ConnectionActor<Envelope, ErasedProtocolError, TaggedFrame>,
     PushHandle<TaggedFrame>,
 );
 
@@ -260,10 +266,10 @@ pub(super) async fn forward_finished_stream_with(
     let serializer = BincodeSerializer;
     let mut sink = RecordingSink::default();
     let service = HandlerService::<Envelope>::from_service(7, FinishedStreamService);
-    let protocol: Arc<TaggingProtocol> = Arc::new(TaggingProtocol {
+    let protocol = Arc::new(ErasedProtocol::new(TaggingProtocol {
         completion_probe,
         before_send_probe,
-    });
+    }));
     let mut pipeline: FramePipeline<TaggedFrame> =
         FramePipeline::with_hooks(None, ProtocolHooks::from_protocol(&protocol));
 

@@ -38,6 +38,7 @@ use crate::{
     codec::FrameCodec,
     connection::ConnectionActor,
     frame::FrameMetadata,
+    hooks::ErasedProtocolError,
     message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
@@ -146,7 +147,7 @@ impl<'a> ReadBounds<'a> {
 /// other two exactly as it would with the branch omitted. Keeping one race
 /// means the ordering that favours pushes cannot drift between the two cases.
 async fn race_event<Fr, D>(
-    actor: &mut ConnectionActor<Envelope, (), Fr>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, Fr>,
     active: Option<&mut ActiveStream>,
     push_lanes_open: bool,
     read: D,

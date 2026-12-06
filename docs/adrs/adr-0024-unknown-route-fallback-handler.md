@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 022: answer unknown routes with a fallback handler
+# Architectural decision record (ADR) 024: answer unknown routes with a fallback handler
 
 ## Status
 

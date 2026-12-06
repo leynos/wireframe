@@ -7,7 +7,7 @@
 /// parameter changes, struct update syntax (`..self`) cannot be used, so fields
 /// must be copied explicitly.
 ///
-/// Use this macro for small builders with a limited number of fields (six in
+/// Use this macro for small builders with a limited number of fields (seven in
 /// this case) and single-field updates per method. For larger builders with
 /// many coordinated updates, prefer a dedicated helper method to keep the
 /// reconstruction logic centralized and easier to audit (see
@@ -23,7 +23,7 @@ macro_rules! builder_field_update {
     ($self:expr,serializer = $value:expr) => {
         WireframeClientBuilder {
             serializer: $value,
-            codec_config: $self.codec_config,
+            codec: $self.codec,
             socket_options: $self.socket_options,
             preamble_config: $self.preamble_config,
             lifecycle_hooks: $self.lifecycle_hooks,
@@ -35,7 +35,7 @@ macro_rules! builder_field_update {
     ($self:expr,preamble_config = $value:expr) => {
         WireframeClientBuilder {
             serializer: $self.serializer,
-            codec_config: $self.codec_config,
+            codec: $self.codec,
             socket_options: $self.socket_options,
             preamble_config: $value,
             lifecycle_hooks: $self.lifecycle_hooks,
@@ -47,7 +47,7 @@ macro_rules! builder_field_update {
     ($self:expr,lifecycle_hooks = $value:expr) => {
         WireframeClientBuilder {
             serializer: $self.serializer,
-            codec_config: $self.codec_config,
+            codec: $self.codec,
             socket_options: $self.socket_options,
             preamble_config: $self.preamble_config,
             lifecycle_hooks: $value,

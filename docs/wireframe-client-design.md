@@ -23,11 +23,15 @@ A new `WireframeClient` type manages a single connection to a server. It mirrors
 
 - Connect to a `TcpStream`, applying `SocketOptions` before the handshake.
 - Optionally, send a preamble using the existing `Preamble` helpers.
-- Encode outgoing messages using the selected `Serializer` and
+- Encode outgoing messages using the selected `Serializer` and the selected
+  `FrameCodec`. The default is `ClientCodecConfig`, which frames with
   `tokio_util::codec::LengthDelimitedCodec` (4‑byte big‑endian prefix by
   default; configurable). Configure the codec’s `max_frame_length` on both the
   inbound (decode) and outbound (encode) paths to match the server’s frame
-  capacity; otherwise, frames larger than the configured limit will fail.
+  capacity; otherwise, frames larger than the configured limit will fail. A
+  server that installs its own codec with `WireframeApp::with_codec` is paired
+  with a client that passes the same codec to
+  `WireframeClientBuilder::with_codec`.
 - Decode incoming frames into typed responses.
 - Expose async `send` and `receive` operations.
 
@@ -52,8 +56,8 @@ let client = WireframeClient::builder()
 ```
 
 The same `Serializer` trait used by the server is reused here, ensuring
-messages are encoded consistently while framing is handled by the
-length‑delimited codec.
+messages are encoded consistently while framing is handled by the selected
+`FrameCodec`, a length‑delimited codec by default.
 
 ### Client configuration reference
 
@@ -61,6 +65,7 @@ length‑delimited codec.
 | ---------------- | -------------------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Serializer       | `WireframeClient::builder().serializer(...)` | `BincodeSerializer`                                         | Client and server must share a non-default encoding contract.              |
 | Codec framing    | `codec_config(ClientCodecConfig)`            | 4-byte big-endian length prefix, 1024-byte max frame length | Align with server `buffer_capacity` and protocol frame size limits.        |
+| Frame codec      | `with_codec(F)`                              | `ClientCodecConfig`                                         | The server frames with its own `FrameCodec`.                               |
 | Socket tuning    | `socket_options(SocketOptions)`              | OS defaults                                                 | Enable `TCP_NODELAY`, keepalive, or buffer sizing policies.                |
 | Preamble payload | `with_preamble(T)`                           | Disabled                                                    | Protocol requires version or capability negotiation before framed traffic. |
 | Preamble timeout | `preamble_timeout(Duration)`                 | No timeout unless configured                                | Fail fast when servers stall during preamble exchange.                     |
@@ -79,9 +84,10 @@ let request = Login { username: "guest".into() };
 let response: LoginAck = client.call(&request).await?;
 ```
 
-Internally, this uses the `Serializer` to encode the request, sends it through
-the length‑delimited codec, then waits for a frame, decodes it, and
-deserializes the response type.
+Internally, this uses the `Serializer` to encode the request, wraps the bytes
+with the codec's `wrap_payload` and sends the frame, then waits for a frame,
+takes its payload with `into_payload_buffer`, and deserializes the response
+type.
 
 #### Request/response error mapping
 
@@ -152,6 +158,12 @@ preserving Rust's ownership rules at the call site.
   length, clamping the frame length to match server bounds (64 bytes to 16 MiB).
 - The default `max_frame_length` is 1024 bytes to mirror the server builder’s
   default buffer capacity.
+- The client is generic over the server's `FrameCodec` contract, with
+  `ClientCodecConfig` as the default implementation, so one codec definition
+  frames both ends of a protocol. `send_streaming` takes its chunk limit from
+  the codec's `max_payload_length`. The pooled client, correlation from frame
+  metadata, and client-side fragmentation are outside this decision. See
+  [ADR 022](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md).
 
 ### Connection lifecycle
 
@@ -487,6 +499,12 @@ cargo run --example client_echo_login --features examples
   - each checked-out connection remains guarded until its operation completes;
     dropping an in-flight operation marks the socket broken before it can
     return to the pool;
+  - cancelling a checked-out operation clears the lease's pending-response
+    count and releases the lease-owned protocol permit, so the same retained
+    lease and other leases on the slot can make progress; the replacement
+    socket reruns the preamble and setup hooks;
+  - cancelling a checkout that was blocked while a split-phase reply is still
+    pending keeps the reservation, because the lease still owns that reply;
   - completed operations disarm that guard, then the existing recyclable-error
     policy decides whether a failed socket must be discarded;
   - a lease tracks successful split-phase sends until matching receives

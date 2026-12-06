@@ -27,7 +27,7 @@ use crate::{
     app::Envelope,
     codec::FrameCodec,
     connection::{ConnectionActor, ConnectionChannels, PEER_CLOSED_RESPONSE_GRACE},
-    hooks::{ConnectionContext, ProtocolHooks},
+    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
     push::{FrameLike, PushHandle, PushQueuesBuilder},
     session::{ConnectionId, SessionRegistry},
 };
@@ -40,7 +40,7 @@ use crate::{
 /// so lookups succeed exactly while this connection is live.
 pub(super) struct ConnectionResponseActor<F: FrameCodec> {
     /// Actor driven by the inbound frame loop.
-    pub(super) actor: ConnectionActor<Envelope, (), F::Frame>,
+    pub(super) actor: ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     /// Strong handle keeping the high- and low-priority queues open.
     _push_handle: PushHandle<F::Frame>,
     /// Removes the registry entry when the connection ends.
@@ -117,7 +117,7 @@ where
     /// Borrowed rather than owned so setup dispatches through the one strong
     /// protocol reference the hooks already hold. The caller moves the same
     /// value into the connection's pipeline after this call returns.
-    pub(super) protocol_hooks: &'a mut ProtocolHooks<F::Frame, ()>,
+    pub(super) protocol_hooks: &'a mut ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Token cancelled when the connection loop exits.
     pub(super) shutdown: CancellationToken,
     /// Registry the connection publishes its push handle to.
@@ -221,7 +221,7 @@ where
 /// when the loop stops polling the read half, so the actor's cancellation
 /// warning can name the cause.
 pub(super) fn observe_peer<P>(
-    actor: &mut ConnectionActor<Envelope, (), P>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, P>,
     peer_eof: &CancellationToken,
 ) -> (
     CancellationToken,

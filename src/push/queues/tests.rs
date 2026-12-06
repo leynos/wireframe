@@ -9,8 +9,15 @@ use crate::push::{PushError, PushPolicy, PushPriority};
 #[path = "tests/drop_metrics.rs"]
 mod drop_metrics;
 
+#[cfg(feature = "metrics")]
+#[path = "tests/rate_accounting.rs"]
+mod rate_accounting;
+
 #[path = "tests/rate_permits.rs"]
 mod rate_permits;
+
+#[path = "tests/rate_permits_properties.rs"]
+mod rate_permits_properties;
 
 /// Frame type that deliberately does not implement `Clone`.
 struct NotClone;

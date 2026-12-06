@@ -26,7 +26,7 @@ use super::{ResponseContext, response_pushes::run_handler_with_pushes};
 use crate::{
     app::{Envelope, codec_driver::FramePipeline},
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, ProtocolHooks},
+    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
     push::{PushConfigError, PushError, PushHandle, PushPolicy, PushPriority, PushQueues},
     serializer::BincodeSerializer,
     test_helpers::frame_codec::{TestCodec, TestFrame},
@@ -53,7 +53,7 @@ const HANDLER_RESPONSE: &str = "handler finished";
 /// scenario varies.
 struct HandlerRig<S> {
     /// Actor whose push lanes and shutdown token the run observes.
-    actor: ConnectionActor<Envelope, (), TestFrame>,
+    actor: ConnectionActor<Envelope, ErasedProtocolError, TestFrame>,
     /// Handle that queues pushes for the test or the handler.
     handle: PushHandle<TestFrame>,
     /// Transport the run writes to.

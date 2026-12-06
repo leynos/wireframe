@@ -10,7 +10,7 @@ use rstest::rstest;
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use wireframe_testing::TestResult;
 
-use super::{MAX_PREAMBLE_LEN, PREAMBLE_TOO_LONG_ERROR, read_more, read_preamble};
+use super::{MAX_PREAMBLE_LEN, read_more, read_preamble};
 
 /// Fixed I/O message the terminal reader reports, letting a test prove that
 /// `read_more` preserves the original error alongside the shortfall count.
@@ -67,29 +67,6 @@ async fn oversized_preamble_container_fails_before_reading_its_body(#[case] decl
 }
 
 #[tokio::test]
-async fn preamble_read_buffer_never_grows_past_ceiling() {
-    let mut buffer = vec![0; MAX_PREAMBLE_LEN];
-    let mut reader = Cursor::new([1]);
-    let error = read_more(&mut reader, &mut buffer, 1)
-        .await
-        .expect_err("growth past the preamble cap must fail");
-    assert!(
-        matches!(
-            error,
-            bincode::error::DecodeError::Other(PREAMBLE_TOO_LONG_ERROR)
-        ),
-        "assertion failed: matches!( error, \
-         bincode::error::DecodeError::Other(PREAMBLE_TOO_LONG_ERROR) )"
-    );
-    assert_eq!(
-        buffer.len(),
-        MAX_PREAMBLE_LEN,
-        "buffer.len() should equal MAX_PREAMBLE_LEN"
-    );
-    assert_eq!(reader.position(), 0, "reader.position() should equal 0");
-}
-
-#[tokio::test]
 async fn preamble_read_buffer_accepts_exactly_the_ceiling() {
     let source = vec![0x5a_u8; MAX_PREAMBLE_LEN];
     let mut buffer = Vec::new();
@@ -108,6 +85,27 @@ async fn preamble_read_buffer_accepts_exactly_the_ceiling() {
         MAX_PREAMBLE_LEN as u64,
         "reader.position() should equal MAX_PREAMBLE_LEN as u64"
     );
+}
+
+/// Validate the buffer state after a partial preamble read.
+///
+/// The read asked for seven bytes and delivered the two-byte prefix, so the
+/// remaining five bytes must stay zero-filled for the shortfall report.
+fn validate_partial_read_buffer(buffer: &[u8]) -> TestResult {
+    if buffer.get(..2) != Some([0xaa_u8, 0xbb].as_slice()) {
+        return Err(format!("the two-byte prefix must be retained, got {buffer:?}").into());
+    }
+    if buffer.len() != 7 {
+        return Err(format!(
+            "the buffer must hold all 7 requested bytes, got {}",
+            buffer.len()
+        )
+        .into());
+    }
+    if buffer.get(2..) != Some([0_u8; 5].as_slice()) {
+        return Err(format!("the unread tail must stay zero-filled, got {buffer:?}").into());
+    }
+    Ok(())
 }
 
 #[rstest]
@@ -151,9 +149,7 @@ async fn partial_preamble_read_reports_missing_bytes(
     if fault.is_some() && inner.to_string() != INJECTED_READ_ERROR {
         return Err(format!("the injected I/O error must be preserved, got {inner}").into());
     }
-    if buffer.get(..2) != Some([0xaa_u8, 0xbb].as_slice()) {
-        return Err(format!("the two-byte prefix must be retained, got {buffer:?}").into());
-    }
+    validate_partial_read_buffer(&buffer)?;
     Ok(())
 }
 

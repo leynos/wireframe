@@ -11,12 +11,16 @@
 
 #[path = "documentation_examples_tests/example_validation.rs"]
 mod example_validation;
+
 #[path = "documentation_examples_tests/links.rs"]
 mod links;
+
 #[path = "common/repo_access.rs"]
 mod repo_access;
+
 #[path = "documentation_examples_tests/shell_commands.rs"]
 mod shell_commands;
+
 #[path = "common/tested_examples.rs"]
 mod tested_examples;
 
@@ -44,6 +48,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-client-connect",
     "guide-client-correlation",
     "guide-client-error-mapping",
+    "guide-client-frame-codec",
     "guide-client-hooks",
     "guide-client-lifecycle",
     "guide-client-pool",
@@ -102,12 +107,14 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-testing-reassembly",
     "guide-testing-slow-io",
     "guide-tracing-subscriber",
+    "guide-typed-protocol-error",
     "migration-assembly-error-match",
     "migration-before-send-order",
     "migration-client-error-match",
     "migration-copied-bytes-after",
     "migration-copied-bytes-before",
     "migration-dependencies",
+    "migration-erased-protocol-error",
     "migration-extractors-after",
     "migration-extractors-before",
     "migration-fragmentation-config",

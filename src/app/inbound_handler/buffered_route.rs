@@ -10,8 +10,12 @@
 
 use std::collections::HashMap;
 
-use super::super::{Packet, ResponseHandler, Route};
+use super::super::{Packet, ResponseHandler, Route, middleware_types::erase_handler_error};
 use crate::middleware::HandlerService;
+
+#[cfg(test)]
+#[path = "buffered_route_tests.rs"]
+mod tests;
 
 /// The service chosen to answer one buffered message.
 pub(super) enum BufferedRoute<'a, E: Packet> {
@@ -29,6 +33,10 @@ impl<E: Packet> BufferedRoute<'_, E> {
             Self::Fallback(service) => service,
         }
     }
+
+    /// Return whether a registered route answered instead of the fallback.
+    #[cfg(test)]
+    pub(super) const fn is_registered(&self) -> bool { matches!(self, Self::Registered(_)) }
 
     /// Report a fallback dispatch with the message's correlation identifier.
     pub(super) fn log_fallback_dispatch(&self, correlation_id: Option<u64>) {
@@ -59,6 +67,6 @@ pub(super) fn select_buffered_route<'a, E: Packet>(
     let handler = fallback?.clone();
     Some(BufferedRoute::Fallback(HandlerService::from_owned_route(
         incoming_id,
-        Route::Response(handler),
+        Route::Response(erase_handler_error(handler)),
     )))
 }

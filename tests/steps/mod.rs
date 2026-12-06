@@ -6,6 +6,7 @@
 mod budget_cleanup_steps;
 mod budget_enforcement_steps;
 mod budget_transitions_steps;
+mod client_frame_codec_steps;
 mod client_lifecycle_steps;
 mod client_messaging_steps;
 mod client_pair_harness_steps;
@@ -50,6 +51,7 @@ mod streaming_request_steps;
 mod test_observability_steps;
 mod tested_examples_steps;
 mod testkit_export_steps;
+mod typed_protocol_error_steps;
 mod unified_codec_steps;
 mod workspace_manifest_steps;
 mod zero_copy_baseline_steps;

@@ -1,9 +1,53 @@
 //! Codec configuration methods for `WireframeClientBuilder`.
 
 use super::WireframeClientBuilder;
-use crate::{client::ClientCodecConfig, frame::LengthFormat, serializer::Serializer};
+use crate::{
+    client::ClientCodecConfig,
+    codec::FrameCodec,
+    frame::LengthFormat,
+    serializer::Serializer,
+};
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+where
+    S: Serializer + Send + Sync,
+{
+    /// Replace the frame codec used for framing I/O.
+    ///
+    /// Pass the same [`FrameCodec`] that the server installs with
+    /// [`WireframeApp::with_codec`](crate::app::WireframeApp::with_codec) so
+    /// both ends of the connection share one framing definition. Every other
+    /// builder setting is kept.
+    ///
+    /// The length-prefix settings ([`codec_config`](Self::codec_config),
+    /// [`max_frame_length`](Self::max_frame_length), and
+    /// [`length_format`](Self::length_format)) describe
+    /// [`ClientCodecConfig`] only, so they are unavailable once a codec of
+    /// another type is selected; configure that codec before passing it in.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::{client::WireframeClientBuilder, codec::examples::MysqlFrameCodec};
+    ///
+    /// let builder = WireframeClientBuilder::new().with_codec(MysqlFrameCodec::new(4096));
+    /// let _ = builder;
+    /// ```
+    #[must_use]
+    pub fn with_codec<F2: FrameCodec>(self, codec: F2) -> WireframeClientBuilder<S, P, C, F2> {
+        WireframeClientBuilder {
+            serializer: self.serializer,
+            codec,
+            socket_options: self.socket_options,
+            preamble_config: self.preamble_config,
+            lifecycle_hooks: self.lifecycle_hooks,
+            request_hooks: self.request_hooks,
+            tracing_config: self.tracing_config,
+        }
+    }
+}
+
+impl<S, P, C> WireframeClientBuilder<S, P, C, ClientCodecConfig>
 where
     S: Serializer + Send + Sync,
 {
@@ -20,7 +64,7 @@ where
     /// ```
     #[must_use]
     pub const fn codec_config(mut self, codec_config: ClientCodecConfig) -> Self {
-        self.codec_config = codec_config;
+        self.codec = codec_config;
         self
     }
 
@@ -36,7 +80,7 @@ where
     /// ```
     #[must_use]
     pub fn max_frame_length(mut self, max_frame_length: usize) -> Self {
-        self.codec_config = self.codec_config.max_frame_length(max_frame_length);
+        self.codec = self.codec.max_frame_length(max_frame_length);
         self
     }
 
@@ -52,7 +96,7 @@ where
     /// ```
     #[must_use]
     pub const fn length_format(mut self, length_format: LengthFormat) -> Self {
-        self.codec_config = self.codec_config.length_format(length_format);
+        self.codec = self.codec.length_format(length_format);
         self
     }
 }

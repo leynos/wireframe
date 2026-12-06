@@ -44,7 +44,7 @@ use super::{
 use crate::{
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::WireframeProtocol,
+    hooks::{ErasedProtocolError, WireframeProtocol},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     metrics::{self, PreparationOutcome},
@@ -99,7 +99,7 @@ pub struct PreparedApp<
     /// reference through `ProtocolHooks`. See the ownership inventory in the
     /// developers' guide.
     pub(in crate::app) protocol:
-        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ()>>>,
+        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ErasedProtocolError>>>,
     /// Optional assembler for protocol messages spread across several frames.
     ///
     /// Owned by the prepared root and borrowed as `&dyn MessageAssembler`; a

@@ -11,7 +11,7 @@ use futures::future::BoxFuture;
 use super::{ClientError, WireframeClientBuilder};
 use crate::serializer::Serializer;
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
     P: Encode + Send + Sync + 'static,

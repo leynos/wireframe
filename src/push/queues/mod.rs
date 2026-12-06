@@ -14,6 +14,7 @@ use tokio::sync::{Semaphore, mpsc};
 
 mod builder;
 mod dlq;
+mod dlq_tally;
 mod errors;
 mod frame_limit;
 mod handle;
@@ -61,13 +62,25 @@ pub enum PushPriority {
 }
 
 /// Behaviour when a push queue is full.
+///
+/// The policy applies only to the non-blocking
+/// [`PushHandle::try_push`](crate::push::PushHandle::try_push), and only when
+/// its lane is full. The awaited push helpers wait for capacity instead. A
+/// rate-limit refusal is not a full lane and never applies a drop policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushPolicy {
-    /// Return an error to the caller if the queue is full.
+    /// Return [`PushError::QueueFull`](crate::push::PushError::QueueFull) to
+    /// the caller.
     ReturnErrorIfFull,
-    /// Silently drop the frame.
+    /// Drop the frame.
+    ///
+    /// A configured dead-letter queue is offered the frame first. The handoff
+    /// is non-blocking, so a full or closed queue loses the frame; the loss is
+    /// counted in `wireframe_push_drops_total`.
     DropIfFull,
-    /// Drop the frame but emit a log warning.
+    /// Drop the frame after logging a warning.
+    ///
+    /// The dead-letter handoff behaves as for [`PushPolicy::DropIfFull`].
     WarnAndDropIfFull,
 }
 

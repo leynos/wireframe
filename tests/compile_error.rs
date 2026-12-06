@@ -37,10 +37,15 @@ fn compile_tests() {
     t.pass("tests/ui/response_handler_borrows_request.rs");
     t.pass("tests/ui/fallback_borrows_request.rs");
     t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
+    t.pass("tests/ui/typed_protocol_error.rs");
+    t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");
     t.compile_fail("tests/ui/zero_test_budget.rs");
     t.pass("tests/ui/client_error_wildcard_match.rs");
     t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
     t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
+    t.pass("tests/ui/client_with_codec.rs");
+    t.compile_fail("tests/ui/client_codec_setter_after_with_codec.rs");
+    t.compile_fail("tests/ui/client_codec_config_on_custom_codec.rs");
     t.compile_fail("tests/ui/message_assembly_error_exhaustive_match.rs");
     t.pass("tests/ui/wireframe_testing_exports.rs");
     t.pass("tests/ui/connection_context_default_construction.rs");
@@ -57,6 +62,11 @@ fn compile_tests() {
     // runs with `--all-features`, which is where this case gets its coverage.
     #[cfg(feature = "test-support")]
     t.pass("tests/ui/client_pool_test_support_api.rs");
+    // The pooled client only exists with the `pool` feature. Without it the
+    // fixture would fail for the wrong reason, so it runs where the method is
+    // present and the codec bound is what rejects the call.
+    #[cfg(feature = "pool")]
+    t.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
 }
 
 /// Pin the v0.6 fallible scenario signature and strict missing-step validation.
@@ -107,3 +117,5 @@ fn trybuild_target_directory(cargo: &str) -> Result<Utf8PathBuf, Box<dyn Error>>
         .ok_or_else(|| io::Error::other("cargo metadata omitted target_directory"))?;
     Ok(Utf8PathBuf::from(target))
 }
+// weave: run 'weave explain tests/compile_error.rs' for per-hunk detail, 'weave check' to verify
+// your resolution

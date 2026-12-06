@@ -12,6 +12,7 @@
 //! - [`pushes`] covers server-initiated pushes and handle closure.
 //! - [`stream_push`] covers a push queued while a streamed response is in flight.
 //! - [`setup`] covers a push queued at setup and setup ordering against the first read.
+//! - [`typed_error`] covers a non-unit protocol error reaching `handle_error`.
 //!
 //! [`WireframeProtocol`]: wireframe::hooks::WireframeProtocol
 //! [`WireframeServer`]: wireframe::server::WireframeServer
@@ -39,3 +40,5 @@ mod pushes;
 mod setup;
 #[path = "server_protocol_hooks/stream_push.rs"]
 mod stream_push;
+#[path = "server_protocol_hooks/typed_error.rs"]
+mod typed_error;

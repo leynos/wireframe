@@ -2,13 +2,11 @@
 
 use std::{fmt, sync::atomic::AtomicU64, time::Instant};
 
-use bytes::Bytes;
-use futures::SinkExt;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
 };
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use tokio_util::codec::Framed;
 use tracing::Instrument;
 
 use super::{
@@ -17,18 +15,27 @@ use super::{
     WireframeClientBuilder,
     hooks::{ClientConnectionTeardownHandler, ClientErrorHandler, RequestHooks},
     tracing_config::TracingConfig,
-    tracing_helpers::{call_span, close_span, emit_timing_event, send_span},
+    tracing_helpers::{call_span, emit_timing_event, send_span},
     tracing_timing::ClientOperation,
 };
 use crate::{
+    codec::{FrameCodec, combined::CombinedCodec},
     message::{DecodeWith, EncodeWith},
-    rewind_stream::RewindStream,
     serializer::{BincodeSerializer, Serializer},
 };
 
 /// Trait alias for stream types that can be used with the client runtime.
 pub trait ClientStream: AsyncRead + AsyncWrite + Unpin {}
 impl<T> ClientStream for T where T: AsyncRead + AsyncWrite + Unpin {}
+
+/// `Framed` codec the client builds from a [`FrameCodec`]'s two halves.
+pub(crate) type ClientFraming<F> =
+    CombinedCodec<<F as FrameCodec>::Decoder, <F as FrameCodec>::Encoder>;
+
+/// Pair fresh decoder and encoder halves for one client connection.
+pub(crate) fn client_framing<F: FrameCodec>(codec: &F) -> ClientFraming<F> {
+    CombinedCodec::new(codec.decoder(), codec.encoder())
+}
 
 /// Client runtime for wireframe connections.
 ///
@@ -58,16 +65,17 @@ impl<T> ClientStream for T where T: AsyncRead + AsyncWrite + Unpin {}
 /// # Ok(())
 /// # }
 /// ```
-pub struct WireframeClient<S = BincodeSerializer, T = TcpStream, C = ()>
+pub struct WireframeClient<S = BincodeSerializer, T = TcpStream, C = (), F = ClientCodecConfig>
 where
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Framed transport whose mutable borrow serializes client operations.
-    pub(crate) framed: Framed<T, LengthDelimitedCodec>,
+    pub(crate) framed: Framed<T, ClientFraming<F>>,
     /// Serializer used for every message on this connection.
     pub(crate) serializer: S,
-    /// Configuration retained for frame construction and diagnostics.
-    pub(crate) codec_config: ClientCodecConfig,
+    /// Frame codec retained to wrap outgoing payloads and report its limit.
+    pub(crate) codec: F,
     /// State returned by the connection setup hook, if configured.
     pub(crate) connection_state: Option<C>,
     /// Teardown callback consuming connection state during close.
@@ -82,13 +90,16 @@ where
     pub(crate) correlation_counter: AtomicU64,
 }
 
-impl<S, T, C> fmt::Debug for WireframeClient<S, T, C>
+impl<S, T, C, F> fmt::Debug for WireframeClient<S, T, C, F>
 where
     T: ClientStream,
+    F: FrameCodec,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `FrameCodec` does not require `Debug`, so report the one setting
+        // every codec exposes.
         f.debug_struct("WireframeClient")
-            .field("codec_config", &self.codec_config)
+            .field("max_frame_length", &self.codec.max_frame_length())
             .finish_non_exhaustive()
     }
 }
@@ -119,10 +130,11 @@ impl WireframeClient<BincodeSerializer, TcpStream, ()> {
     }
 }
 
-impl<S, T, C> WireframeClient<S, T, C>
+impl<S, T, C, F> WireframeClient<S, T, C, F>
 where
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Send a message to the peer using the configured serializer.
     ///
@@ -265,26 +277,31 @@ where
         .await
     }
 
-    /// Inspect the configured codec settings.
+    /// Inspect the frame codec this client frames with.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use std::net::SocketAddr;
     ///
-    /// use wireframe::client::{ClientError, WireframeClient};
+    /// use wireframe::{
+    ///     client::{ClientError, WireframeClient},
+    ///     codec::{FrameCodec, examples::MysqlFrameCodec},
+    /// };
     ///
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), ClientError> {
     /// let addr: SocketAddr = "127.0.0.1:9000".parse().expect("valid socket address");
-    /// let client = WireframeClient::builder().connect(addr).await?;
-    /// let codec = client.codec_config();
-    /// assert_eq!(codec.max_frame_length_value(), 1024);
+    /// let client = WireframeClient::builder()
+    ///     .with_codec(MysqlFrameCodec::new(4096))
+    ///     .connect(addr)
+    ///     .await?;
+    /// assert_eq!(client.codec().max_frame_length(), 4096);
     /// # Ok(())
     /// # }
     /// ```
     #[must_use]
-    pub const fn codec_config(&self) -> &ClientCodecConfig { &self.codec_config }
+    pub const fn codec(&self) -> &F { &self.codec }
 
     /// Access the underlying stream.
     ///
@@ -307,12 +324,12 @@ where
     pub fn stream(&self) -> &T { self.framed.get_ref() }
 }
 
-impl<S, C> WireframeClient<S, RewindStream<TcpStream>, C>
+impl<S, T, C> WireframeClient<S, T, C, ClientCodecConfig>
 where
     S: Serializer + Send + Sync,
-    C: Send + 'static,
+    T: ClientStream,
 {
-    /// Access the underlying [`TcpStream`].
+    /// Inspect the configured codec settings.
     ///
     /// # Examples
     ///
@@ -325,74 +342,11 @@ where
     /// # async fn main() -> Result<(), ClientError> {
     /// let addr: SocketAddr = "127.0.0.1:9000".parse().expect("valid socket address");
     /// let client = WireframeClient::builder().connect(addr).await?;
-    /// let _stream = client.tcp_stream();
+    /// let codec = client.codec_config();
+    /// assert_eq!(codec.max_frame_length_value(), 1024);
     /// # Ok(())
     /// # }
     /// ```
     #[must_use]
-    pub fn tcp_stream(&self) -> &TcpStream { self.framed.get_ref().inner() }
-
-    /// Access the rewind stream wrapper.
-    ///
-    /// This provides access to the [`RewindStream`] that wraps the TCP stream,
-    /// which may contain leftover bytes from preamble exchange.
-    #[must_use]
-    pub fn rewind_stream(&self) -> &RewindStream<TcpStream> { self.framed.get_ref() }
-
-    /// Gracefully close the connection, invoking teardown hooks.
-    ///
-    /// This method flushes any pending frames and sends EOF to the peer before
-    /// invoking the teardown hook. If a teardown hook was registered via
-    /// [`on_connection_teardown`](super::WireframeClientBuilder::on_connection_teardown),
-    /// it is invoked with the connection state produced by the setup hook.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use std::net::SocketAddr;
-    ///
-    /// use wireframe::client::{ClientError, WireframeClient};
-    ///
-    /// struct Session {
-    ///     id: u64,
-    /// }
-    ///
-    /// # #[tokio::main]
-    /// # async fn main() -> Result<(), ClientError> {
-    /// let addr: SocketAddr = "127.0.0.1:9000".parse().expect("valid socket address");
-    /// let client = WireframeClient::builder()
-    ///     .on_connection_setup(|| async { Session { id: 42 } })
-    ///     .on_connection_teardown(|session| async move {
-    ///         println!("Session {} closed", session.id);
-    ///     })
-    ///     .connect(addr)
-    ///     .await?;
-    /// client.close().await;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn close(mut self) {
-        let span = close_span(&self.tracing_config);
-        let timing_start = self
-            .tracing_config
-            .timing_enabled(ClientOperation::Close)
-            .then(Instant::now);
-
-        async {
-            // Flush pending frames and send EOF before teardown. Errors are
-            // ignored since we're closing anyway. `SinkExt::<Bytes>::close`
-            // names the item because `tokio-util` 0.7.20 also implements
-            // `Encoder` for `&[u8]`, leaving `close` nothing to infer from.
-            drop(SinkExt::<Bytes>::close(&mut self.framed).await);
-
-            if let (Some(state), Some(handler)) =
-                (self.connection_state.take(), &self.on_disconnect)
-            {
-                handler(state).await;
-            }
-            emit_timing_event(timing_start);
-        }
-        .instrument(span)
-        .await;
-    }
+    pub const fn codec_config(&self) -> &ClientCodecConfig { &self.codec }
 }

@@ -9,6 +9,7 @@ use crate::{
     app::{Envelope, codec_driver::FramePipeline},
     codec::FrameCodec,
     connection::ConnectionActor,
+    hooks::ErasedProtocolError,
     serializer::Serializer,
 };
 
@@ -68,5 +69,24 @@ where
     ///
     /// Pushes are already encoded for the wire, so the actor's push frame type
     /// is the codec frame rather than the application [`Envelope`].
-    pub(crate) actor: &'a mut ConnectionActor<Envelope, (), F::Frame>,
+    pub(crate) actor: &'a mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+}
+
+impl<S, K, F> ResponseContext<'_, S, K, F>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin,
+    F: FrameCodec,
+{
+    /// Report the protocol error that failed the latest response.
+    ///
+    /// The actor deliberately holds no protocol reference of its own, so it
+    /// cannot run the error hook. It keeps the typed error instead, and this
+    /// hands that error to the pipeline, which owns the connection's hooks
+    /// and context.
+    pub(crate) fn report_protocol_error(&mut self) {
+        if let Some(error) = self.actor.take_unreported_protocol_error() {
+            self.pipeline.handle_error(error);
+        }
+    }
 }

@@ -1,6 +1,7 @@
 //! Unit tests for the wireframe client runtime.
 
 mod error_handling;
+mod frame_codec;
 mod helpers;
 mod lifecycle;
 mod messaging;
@@ -23,6 +24,7 @@ mod streaming_helpers;
 mod streaming_helpers_support;
 mod streaming_infra;
 mod streaming_parity;
+mod streaming_terminator;
 mod tracing;
 mod tracing_streaming;
 
