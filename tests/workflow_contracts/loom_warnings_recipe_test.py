@@ -237,10 +237,15 @@ def test_loom_warnings_target_runs_both_strict_checks() -> None:
     assert_loom_warnings_commands(commands)
 
 
-def test_loom_warnings_target_requires_one_unambiguous_rule() -> None:
+@pytest.mark.parametrize(
+    "rule",
+    [f"{TARGET}:", f" {TARGET}:"],
+    ids=["column-zero", "leading-space"],
+)
+def test_loom_warnings_target_requires_one_unambiguous_rule(rule: str) -> None:
     """A duplicated target would let Make run a recipe this check never reads."""
     makefile = (REPO_ROOT / "Makefile").read_text()
-    duplicated = f"{makefile}\n{TARGET}:\n\t@true\n"
+    duplicated = f"{makefile}\n{rule}\n\t@true\n"
     with pytest.raises(AssertionError, match="exactly one"):
         _commands(duplicated)
 

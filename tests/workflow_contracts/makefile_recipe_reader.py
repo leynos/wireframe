@@ -114,7 +114,7 @@ def recipe_for(makefile: str, target: str) -> str:
         the build does not run; a rule inside an inactive conditional never
         runs at all, however clean its recipe reads.
     """
-    rule = re.compile(rf"^{re.escape(target)}[ \t]*:", re.MULTILINE)
+    rule = re.compile(rf"^[ ]*{re.escape(target)}[ \t]*:", re.MULTILINE)
     rules = list(rule.finditer(makefile))
     assert len(rules) == 1, (
         f"the Makefile must declare exactly one {target} rule, found {len(rules)}"

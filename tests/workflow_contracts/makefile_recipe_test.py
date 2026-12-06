@@ -109,6 +109,10 @@ def test_ui_target_keeps_both_harnesses() -> None:
             "test-ui:\n\t@true\n\ntest-ui :\n\t@echo nothing to run\n",
             id="duplicate-spaced",
         ),
+        pytest.param(
+            "test-ui:\n\t@true\n\n test-ui:\n\t@echo nothing to run\n",
+            id="duplicate-leading-space",
+        ),
     ],
 )
 def test_ui_target_requires_one_unambiguous_rule(makefile: str) -> None:
