@@ -146,6 +146,58 @@ where
         self.insert_route(id, Route::Response(erase_handler_error(handler)))
     }
 
+    /// Register a handler consulted when no route matches an identifier.
+    ///
+    /// The fallback runs only after the registered routes miss, so it may
+    /// coexist with a route on any identifier and no identifier is reserved
+    /// for it. It receives the original request envelope, including the
+    /// incoming identifier and correlation identifier, and may return any
+    /// [`Response`](crate::response::Response) variant; `Response::Empty`
+    /// writes nothing and keeps the connection open.
+    ///
+    /// A fallback is deliberately narrower than a route:
+    ///
+    /// - [`wrap`](Self::wrap) middleware does not run for it, because the fallback is not part of
+    ///   any prepared route chain.
+    /// - It answers buffered messages only and never receives a streaming body. Only an identifier
+    ///   registered with [`streaming_route`](Self::streaming_route) opens a body stream; an
+    ///   unregistered identifier is treated as buffered and can reach the fallback.
+    ///
+    /// Registering another fallback replaces the earlier one. With no
+    /// fallback registered, an unmatched identifier is logged and dropped
+    /// exactly as before.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use wireframe::{
+    ///     app::{Envelope, Packet, ResponseHandler, WireframeApp},
+    ///     correlation::CorrelatableFrame,
+    ///     response::Response,
+    /// };
+    ///
+    /// # fn main() -> wireframe::Result<()> {
+    /// let fallback: ResponseHandler<Envelope> = Arc::new(|request: &Envelope| {
+    ///     let reply = Envelope::new(
+    ///         request.id(),
+    ///         request.correlation_id(),
+    ///         b"unknown operation".to_vec(),
+    ///     );
+    ///     Box::pin(async move { Response::Single(reply) })
+    /// });
+    ///
+    /// let _app: WireframeApp = WireframeApp::new()?.fallback(fallback);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn fallback(mut self, handler: ResponseHandler<E>) -> Self {
+        self.fallback = Some(handler);
+        self
+    }
+
     /// Insert a route after rejecting duplicate identifiers.
     ///
     /// Buffered and streaming registrations share one identifier space, so a

@@ -26,6 +26,7 @@ pub mod codec_stateful;
 pub mod codec_test_harness;
 pub mod correlation;
 pub mod derived_memory_budgets;
+pub mod fallback_route;
 pub mod formal_tooling;
 pub mod fragment;
 mod frame_processing_assembler;

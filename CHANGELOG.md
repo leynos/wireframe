@@ -90,6 +90,17 @@ All notable changes to this project will be documented in this file.
   [migration guide](docs/v0-4-0-migration-guide.md#message-assembly-caps-and-charges-partials).
   ([#830](https://github.com/leynos/wireframe/issues/830))
 
+- Answer messages whose identifier has no registered route with an optional
+  `WireframeApp::fallback` response handler. The handler keeps the original
+  identifier, correlation identifier, and payload, may return any `Response`
+  variant including `Response::Empty`, and does not run `wrap` middleware.
+  Without a fallback, unmatched identifiers are logged and dropped as before.
+  The fallback never receives a streaming body; only an identifier registered
+  with `streaming_route` opens one. See
+  [ADR 024](docs/adrs/adr-0024-unknown-route-fallback-handler.md) and the
+  [users' guide](docs/users-guide.md#fallback-handlers).
+  ([#1016](https://github.com/leynos/wireframe/issues/1016))
+
 - **Fixed:** Reject unrepresentable aggregate assembly totals instead of
   saturating them into the configured limit. The charged total and the incoming
   first-frame charge now use checked multiplication and addition, so a sum
