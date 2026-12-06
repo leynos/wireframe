@@ -207,9 +207,10 @@ impl<P, K> UnsolicitedRouter<P, K> {
 
     /// Take the packet retained by an earlier failed delivery.
     ///
-    /// Recovering the packet makes the connection usable again for the
-    /// caller's protocol logic, but a pooled connection that lost a frame
-    /// remains unsafe to reuse.
+    /// Recovering the packet does not restore request/reply synchronization:
+    /// the failed operation's reply may still be unread on the connection.
+    /// Close and reconnect before another exchange; a pooled connection that
+    /// lost a frame is also unsafe to reuse.
     pub const fn take_rejected(&mut self) -> Option<P> { self.rejected.take() }
 
     /// Refuse a new routed operation while a packet is retained.
