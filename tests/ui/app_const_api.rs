@@ -10,18 +10,21 @@ use wireframe::{
 const ENVELOPE: Envelope = Envelope::new(7, Some(3), Vec::new());
 const PACKET_PARTS: PacketParts = PacketParts::new(7, Some(3), Vec::new());
 
-const fn configure_app(
-    app: WireframeApp,
+/// The builder settings [`configure_app`] applies, grouped so the fixture
+/// exercises one configuration value rather than a parameter list.
+struct AppSettings {
     fragmentation: Option<FragmentationConfig>,
     budgets: MemoryBudgets,
     assembly_cap: NonZeroUsize,
     assembly: MessageAssemblyConfig,
-) -> WireframeApp {
+}
+
+const fn configure_app(app: WireframeApp, settings: AppSettings) -> WireframeApp {
     let _ = app.codec();
-    app.fragmentation(fragmentation)
-        .memory_budgets(budgets)
-        .message_assembly(assembly)
-        .max_concurrent_assemblies(assembly_cap)
+    app.fragmentation(settings.fragmentation)
+        .memory_budgets(settings.budgets)
+        .message_assembly(settings.assembly)
+        .max_concurrent_assemblies(settings.assembly_cap)
 }
 
 const ASSEMBLY: MessageAssemblyConfig = MessageAssemblyConfig::new()

@@ -116,74 +116,37 @@ mod tests {
         fragment::config::DEFAULT_MAX_CONCURRENT_PARTIALS,
     };
 
+    /// Each derived budget scales the codec frame budget after clamping it to
+    /// the supported range.
+    ///
+    /// The in-range cases show the budget passes through unchanged; the
+    /// boundary cases pin both ends of the clamp, so a regression in
+    /// [`clamp_frame_length`](crate::codec::clamp_frame_length) cannot shrink
+    /// or inflate a budget unnoticed.
     #[rstest]
-    #[case(1024)]
-    #[case(4096)]
-    fn default_budgets_scale_and_use_expected_multipliers(#[case] frame_budget: usize) {
+    #[case::in_range(1024, 1024)]
+    #[case::larger_in_range(4096, 4096)]
+    #[case::below_the_minimum(10, MIN_FRAME_LENGTH)]
+    #[case::above_the_maximum(MAX_FRAME_LENGTH + 1, MAX_FRAME_LENGTH)]
+    fn default_budgets_derive_from_the_clamped_frame_budget(
+        #[case] frame_budget: usize,
+        #[case] expected_frame_budget: usize,
+    ) {
         let budgets = default_memory_budgets(frame_budget, None);
         assert_eq!(
-            frame_budget * DEFAULT_MESSAGE_BUDGET_MULTIPLIER,
+            expected_frame_budget * DEFAULT_MESSAGE_BUDGET_MULTIPLIER,
             budgets.bytes_per_message().as_usize(),
-            "frame_budget * DEFAULT_MESSAGE_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_per_message().as_usize()"
+            "per-message budget should scale the clamped frame budget"
         );
         assert_eq!(
-            frame_budget * DEFAULT_CONNECTION_BUDGET_MULTIPLIER,
+            expected_frame_budget * DEFAULT_CONNECTION_BUDGET_MULTIPLIER,
             budgets.bytes_per_connection().as_usize(),
-            "frame_budget * DEFAULT_CONNECTION_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_per_connection().as_usize()"
+            "connection budget should scale the clamped frame budget"
         );
         assert_eq!(
-            frame_budget * DEFAULT_IN_FLIGHT_BUDGET_MULTIPLIER,
+            expected_frame_budget * DEFAULT_IN_FLIGHT_BUDGET_MULTIPLIER,
             budgets.bytes_in_flight().as_usize(),
-            "frame_budget * DEFAULT_IN_FLIGHT_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_in_flight().as_usize()"
-        );
-    }
-
-    #[test]
-    fn default_budgets_clamp_minimum_frame_budget() {
-        let budgets = default_memory_budgets(10, None);
-        assert_eq!(
-            MIN_FRAME_LENGTH * DEFAULT_MESSAGE_BUDGET_MULTIPLIER,
-            budgets.bytes_per_message().as_usize(),
-            "MIN_FRAME_LENGTH * DEFAULT_MESSAGE_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_per_message().as_usize()"
-        );
-        assert_eq!(
-            MIN_FRAME_LENGTH * DEFAULT_CONNECTION_BUDGET_MULTIPLIER,
-            budgets.bytes_per_connection().as_usize(),
-            "MIN_FRAME_LENGTH * DEFAULT_CONNECTION_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_per_connection().as_usize()"
-        );
-        assert_eq!(
-            MIN_FRAME_LENGTH * DEFAULT_IN_FLIGHT_BUDGET_MULTIPLIER,
-            budgets.bytes_in_flight().as_usize(),
-            "MIN_FRAME_LENGTH * DEFAULT_IN_FLIGHT_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_in_flight().as_usize()"
-        );
-    }
-
-    #[test]
-    fn default_budgets_clamp_maximum_frame_budget() {
-        let budgets = default_memory_budgets(MAX_FRAME_LENGTH + 1, None);
-        assert_eq!(
-            MAX_FRAME_LENGTH * DEFAULT_MESSAGE_BUDGET_MULTIPLIER,
-            budgets.bytes_per_message().as_usize(),
-            "MAX_FRAME_LENGTH * DEFAULT_MESSAGE_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_per_message().as_usize()"
-        );
-        assert_eq!(
-            MAX_FRAME_LENGTH * DEFAULT_CONNECTION_BUDGET_MULTIPLIER,
-            budgets.bytes_per_connection().as_usize(),
-            "MAX_FRAME_LENGTH * DEFAULT_CONNECTION_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_per_connection().as_usize()"
-        );
-        assert_eq!(
-            MAX_FRAME_LENGTH * DEFAULT_IN_FLIGHT_BUDGET_MULTIPLIER,
-            budgets.bytes_in_flight().as_usize(),
-            "MAX_FRAME_LENGTH * DEFAULT_IN_FLIGHT_BUDGET_MULTIPLIER should equal \
-             budgets.bytes_in_flight().as_usize()"
+            "in-flight budget should scale the clamped frame budget"
         );
     }
 
