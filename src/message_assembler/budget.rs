@@ -30,20 +30,6 @@ pub(super) struct AggregateBudgets {
     pub(super) in_flight: Option<NonZeroUsize>,
 }
 
-impl AggregateBudgets {
-    /// Returns `true` when at least one aggregate budget limit is configured.
-    // The gate only avoids computing a prospective charge when no aggregate
-    // budget is configured. An unrepresentable metadata-plus-body sum is
-    // rejected earlier by `check_size_limit`, and the added entry charge
-    // cannot overflow without retaining an unrealisable payload, so forcing
-    // the gate on changes nothing observable.
-    // Equivalent mutant (`is_enabled` → `true`).
-    #[cfg_attr(test, mutants::skip)]
-    pub(super) const fn is_enabled(&self) -> bool {
-        self.connection.is_some() || self.in_flight.is_some()
-    }
-}
-
 /// Every limit that governs whether a continuation body may be buffered.
 ///
 /// Bundled so admission receives one value rather than a growing list of

@@ -169,6 +169,12 @@ impl AssemblyTracker {
             .unwrap_or(usize::MAX)
     }
 
+    /// Replace the payload ledger with a synthetic use for boundary tests.
+    #[cfg(test)]
+    pub(super) fn seed_synthetic_retained(&mut self, used: bytebudget::ByteCount) {
+        self.retained = RetainedBytes::with_synthetic_state(bytebudget::ByteCount::MAX, used);
+    }
+
     /// Number of deadline records, which must equal the live partial count.
     #[cfg(test)]
     pub(super) fn indexed_deadlines(&self) -> usize { self.expiry_index.len() }

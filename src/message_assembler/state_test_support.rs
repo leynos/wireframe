@@ -25,6 +25,11 @@ impl MessageAssemblyState {
         self.assemblies.index_matches_live_keys()
     }
 
+    /// Seed the payload ledger with a synthetic use for boundary tests.
+    pub(crate) fn seed_synthetic_retained_bytes(&mut self, used: bytebudget::ByteCount) {
+        self.assemblies.seed_synthetic_retained(used);
+    }
+
     /// Number of deadline records held by the streaming expiry index.
     ///
     /// This must always match [`Self::streaming_count`].

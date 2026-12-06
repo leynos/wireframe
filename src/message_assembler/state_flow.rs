@@ -121,25 +121,25 @@ impl MessageAssemblyState {
         // and bypass the cap; a duplicate key was rejected earlier.
         self.assert_within_concurrent_limit(key)?;
 
-        // Check aggregate budgets before buffering.  Single-frame messages
-        // are returned above and never counted.  The running total makes this
-        // O(1); the gate keeps the arithmetic off a path with no budgets.
-        if self.budgets.is_enabled() {
-            let Some(incoming_bytes) = input
-                .body
-                .len()
-                .checked_add(input.metadata.len())
-                .and_then(|total| total.checked_add(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES))
-            else {
-                return Err(overflow_error(key, &self.budgets));
-            };
-            check_aggregate_budgets(
-                key,
-                self.total_charged_bytes(),
-                incoming_bytes,
-                &self.budgets,
-            )?;
-        }
+        // Check aggregate budgets before buffering. Single-frame messages are
+        // returned above and never counted. The running total makes this O(1),
+        // and the check runs even with no configured budget so an
+        // unrepresentable charge is rejected rather than slipping past the
+        // ledger as a saturated retained length.
+        let Some(incoming_bytes) = input
+            .body
+            .len()
+            .checked_add(input.metadata.len())
+            .and_then(|total| total.checked_add(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES))
+        else {
+            return Err(overflow_error(key, &self.budgets));
+        };
+        check_aggregate_budgets(
+            key,
+            self.total_charged_bytes(),
+            incoming_bytes,
+            &self.budgets,
+        )?;
 
         // Start new assembly, preserving envelope routing metadata from the
         // first frame so the completed message is dispatched correctly. The
