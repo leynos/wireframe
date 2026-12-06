@@ -65,17 +65,51 @@ where
     ///
     /// use futures::StreamExt;
     /// use wireframe::{
-    ///     app::{Envelope, Packet},
+    ///     app::{Packet, PacketParts},
     ///     client::{ClientError, WireframeClient},
+    ///     correlation::CorrelatableFrame,
     /// };
+    ///
+    /// // A frame whose id 0 marks the end of the stream.
+    /// #[derive(bincode::BorrowDecode, bincode::Encode, Debug)]
+    /// struct Frame {
+    ///     id: u32,
+    ///     correlation_id: Option<u64>,
+    /// }
+    ///
+    /// impl CorrelatableFrame for Frame {
+    ///     fn correlation_id(&self) -> Option<u64> { self.correlation_id }
+    ///
+    ///     fn set_correlation_id(&mut self, id: Option<u64>) { self.correlation_id = id; }
+    /// }
+    ///
+    /// impl Packet for Frame {
+    ///     fn id(&self) -> u32 { self.id }
+    ///
+    ///     fn into_parts(self) -> PacketParts {
+    ///         PacketParts::new(self.id, self.correlation_id, Vec::new())
+    ///     }
+    ///
+    ///     fn from_parts(parts: PacketParts) -> Self {
+    ///         Self {
+    ///             id: parts.id(),
+    ///             correlation_id: parts.correlation_id(),
+    ///         }
+    ///     }
+    ///
+    ///     fn is_stream_terminator(&self) -> bool { self.id == 0 }
+    /// }
     ///
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), ClientError> {
     /// let addr: SocketAddr = "127.0.0.1:9000".parse().expect("valid socket address");
     /// let mut client = WireframeClient::builder().connect(addr).await?;
     ///
-    /// let request = Envelope::new(1, None, vec![]);
-    /// let mut stream = client.call_streaming::<Envelope>(request).await?;
+    /// let request = Frame {
+    ///     id: 1,
+    ///     correlation_id: None,
+    /// };
+    /// let mut stream = client.call_streaming::<Frame>(request).await?;
     ///
     /// while let Some(result) = stream.next().await {
     ///     let frame = result?;
@@ -157,20 +191,54 @@ where
     ///
     /// use futures::StreamExt;
     /// use wireframe::{
-    ///     app::{Envelope, Packet},
+    ///     app::{Packet, PacketParts},
     ///     client::{ClientError, UnsolicitedRouter, WireframeClient},
+    ///     correlation::CorrelatableFrame,
     /// };
+    ///
+    /// // A frame whose id 0 marks the end of the stream.
+    /// #[derive(bincode::BorrowDecode, bincode::Encode, Debug)]
+    /// struct Frame {
+    ///     id: u32,
+    ///     correlation_id: Option<u64>,
+    /// }
+    ///
+    /// impl CorrelatableFrame for Frame {
+    ///     fn correlation_id(&self) -> Option<u64> { self.correlation_id }
+    ///
+    ///     fn set_correlation_id(&mut self, id: Option<u64>) { self.correlation_id = id; }
+    /// }
+    ///
+    /// impl Packet for Frame {
+    ///     fn id(&self) -> u32 { self.id }
+    ///
+    ///     fn into_parts(self) -> PacketParts {
+    ///         PacketParts::new(self.id, self.correlation_id, Vec::new())
+    ///     }
+    ///
+    ///     fn from_parts(parts: PacketParts) -> Self {
+    ///         Self {
+    ///             id: parts.id(),
+    ///             correlation_id: parts.correlation_id(),
+    ///         }
+    ///     }
+    ///
+    ///     fn is_stream_terminator(&self) -> bool { self.id == 0 }
+    /// }
     ///
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), ClientError> {
     /// let addr: std::net::SocketAddr = "127.0.0.1:9000".parse().expect("valid address");
     /// let mut client = WireframeClient::builder().connect(addr).await?;
     /// let (mut router, mut notifications) =
-    ///     UnsolicitedRouter::<Envelope>::channel(NonZeroUsize::new(8).expect("non-zero"));
+    ///     UnsolicitedRouter::<Frame>::channel(NonZeroUsize::new(8).expect("non-zero"));
     ///
-    /// let request = Envelope::new(1, None, vec![]);
+    /// let request = Frame {
+    ///     id: 1,
+    ///     correlation_id: None,
+    /// };
     /// let mut stream = client
-    ///     .call_streaming_routed::<Envelope, _>(request, &mut router)
+    ///     .call_streaming_routed::<Frame, _>(request, &mut router)
     ///     .await?;
     /// while let Some(frame) = stream.next().await {
     ///     println!("reply frame {}", frame?.id());
@@ -246,18 +314,52 @@ where
     ///
     /// use futures::StreamExt;
     /// use wireframe::{
-    ///     app::{Envelope, Packet},
+    ///     app::{Packet, PacketParts},
     ///     client::{ClientError, WireframeClient},
+    ///     correlation::CorrelatableFrame,
     /// };
+    ///
+    /// // A frame whose id 0 marks the end of the stream.
+    /// #[derive(bincode::BorrowDecode, bincode::Encode, Debug)]
+    /// struct Frame {
+    ///     id: u32,
+    ///     correlation_id: Option<u64>,
+    /// }
+    ///
+    /// impl CorrelatableFrame for Frame {
+    ///     fn correlation_id(&self) -> Option<u64> { self.correlation_id }
+    ///
+    ///     fn set_correlation_id(&mut self, id: Option<u64>) { self.correlation_id = id; }
+    /// }
+    ///
+    /// impl Packet for Frame {
+    ///     fn id(&self) -> u32 { self.id }
+    ///
+    ///     fn into_parts(self) -> PacketParts {
+    ///         PacketParts::new(self.id, self.correlation_id, Vec::new())
+    ///     }
+    ///
+    ///     fn from_parts(parts: PacketParts) -> Self {
+    ///         Self {
+    ///             id: parts.id(),
+    ///             correlation_id: parts.correlation_id(),
+    ///         }
+    ///     }
+    ///
+    ///     fn is_stream_terminator(&self) -> bool { self.id == 0 }
+    /// }
     ///
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), ClientError> {
     /// let addr: SocketAddr = "127.0.0.1:9000".parse().expect("valid socket address");
     /// let mut client = WireframeClient::builder().connect(addr).await?;
     ///
-    /// let request = Envelope::new(1, None, vec![]);
+    /// let request = Frame {
+    ///     id: 1,
+    ///     correlation_id: None,
+    /// };
     /// let correlation_id = client.send_envelope(request).await?;
-    /// let mut stream = client.receive_streaming::<Envelope>(correlation_id);
+    /// let mut stream = client.receive_streaming::<Frame>(correlation_id);
     ///
     /// while let Some(result) = stream.next().await {
     ///     let frame = result?;
