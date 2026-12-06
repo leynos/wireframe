@@ -2484,10 +2484,11 @@ caller has gone away but whose reply may still arrive, so it bounds memory as
 well as concurrency. `pending_count` reports that occupancy, and
 `unmatched_frames` counts inbound frames that matched no waiter.
 
-`close` fences new calls, settles the outstanding ones and stops the driver.
-When every handle is gone, the driver keeps reading until the last retained key
-retires, then stops. When the peer closes, the driver fails, or the host drops
-the driver future, every retained waiter receives
+`close` fences new calls, prevents a queued request or ready reply from passing
+the fence, settles the outstanding ones and stops the driver. When every handle
+is gone, the driver keeps reading until the last retained key retires, then
+stops. When the peer closes, the driver fails, or the host drops the driver
+future, every retained waiter receives
 `ClientError::SessionClosed { published }`. The flag says whether the request
 may have reached the peer, so an unpublished request can be retried without
 duplicate risk, while a published one must be treated as possibly executed.

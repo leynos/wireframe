@@ -190,6 +190,33 @@ async fn mark_published_reports_a_missing_entry() {
 }
 
 #[tokio::test]
+async fn a_close_fence_blocks_publication_and_delivery() {
+    let table = PendingTable::<u32, u8>::new(2);
+    let queued = table.register(1).expect("queued registration");
+    let queued_registration = queued.registration();
+    let published = table.register(2).expect("published registration");
+    let published_registration = published.registration();
+    assert!(table.mark_published(&2, published_registration));
+
+    table.fence();
+
+    assert!(
+        !table.mark_published(&1, queued_registration),
+        "a closed table must not publish a queued request"
+    );
+    assert!(
+        !table.complete(&2, 7),
+        "a closed table must not deliver a ready reply"
+    );
+    assert_eq!(table.pending_count(), 2, "the entries are preserved");
+
+    table.settle_all();
+
+    assert_session_closed(&expect_wait_error(queued).await, false);
+    assert_session_closed(&expect_wait_error(published).await, true);
+}
+
+#[tokio::test]
 async fn a_stale_command_cannot_publish_a_reused_key() {
     let table = PendingTable::<u32, u8>::new(2);
     let stale = table.register(4).expect("first registration");
