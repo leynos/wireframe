@@ -22,22 +22,18 @@ use super::{
     CompletionSequence,
     response_close::{ReplyClose, deliver_then_close},
     response_correlation::inherit_stream_correlation,
+    response_drive::{drive_through_actor, write_terminator},
     response_pushes::run_handler_with_pushes,
 };
 use crate::{
-    app::{
-        Envelope,
-        Packet,
-        PacketParts,
-        codec_driver::{ActorFrameSink, send_native_frame},
-    },
+    app::{Envelope, Packet, PacketParts},
     close::CloseMode,
     codec::FrameCodec,
-    connection::{ResponseOutcome, TerminatorCorrelation, WriteOutcome},
+    connection::{ResponseOutcome, TerminatorCorrelation},
     hooks::ErasedProtocolError,
     message::EncodeWith,
     middleware::{DeferredSlot, HandlerService, Service, ServiceRequest, ServiceResponse},
-    response::{Response, WireframeError},
+    response::Response,
     serializer::Serializer,
 };
 
@@ -340,73 +336,9 @@ pub(super) const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
 /// Bounded identifiers recorded for one response delivery.
 pub(super) struct DeliverySpan {
     /// Message identifier the response answers.
-    request_id: u32,
+    pub(super) request_id: u32,
     /// Correlation identifier stamped on the response, when known.
-    correlation_id: Option<u64>,
+    pub(super) correlation_id: Option<u64>,
     /// Whether the response is a stream or multi-packet body.
-    is_streaming: bool,
-}
-
-/// Install `response` on the actor and drive it through the connection sink.
-async fn drive_through_actor<S, K, F>(
-    ctx: &mut super::ResponseContext<'_, S, K, F>,
-    delivery: &DeliverySpan,
-    response: Response<Envelope, ErasedProtocolError>,
-) -> io::Result<ResponseOutcome>
-where
-    S: Serializer + Send + Sync,
-    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
-    F: FrameCodec,
-    Envelope: EncodeWith<S>,
-{
-    let mut sink = ActorFrameSink::new(
-        ctx.serializer,
-        ctx.codec,
-        &mut *ctx.sink,
-        &mut *ctx.pipeline,
-    );
-    ctx.actor
-        .install_response(response, delivery.correlation_id, &mut sink)
-        .await
-        .map_err(install_error)
-}
-
-/// Write the protocol terminator under the actor's write bounds.
-///
-/// Returns `true` when the frame reached the sink. The terminator follows a
-/// response the peer was reading, but the peer may stop reading before this
-/// last frame, and an unbounded write would then pin a graceful drain after the
-/// response itself completed. The frame is therefore written through the same
-/// bound as every buffered frame: a stalled write is abandoned at shutdown or
-/// once the peer's idle grace expires, and an abandoned terminator suppresses
-/// the completion hook.
-async fn write_terminator<S, K, F>(
-    ctx: &mut super::ResponseContext<'_, S, K, F>,
-    mut frame: F::Frame,
-) -> io::Result<bool>
-where
-    S: Serializer + Send + Sync,
-    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
-    F: FrameCodec,
-    Envelope: EncodeWith<S>,
-{
-    // A prepared connection's terminator is a complete codec frame, so its
-    // pipeline's preserving policy applies: it is written unchanged and never
-    // restamped.
-    ctx.pipeline
-        .terminator_correlation()
-        .apply_codec_frame(&mut frame);
-    let writing = send_native_frame::<K, F>(&mut *ctx.sink, &mut *ctx.pipeline, frame);
-    // A terminator is one physical frame written straight to the transport, so
-    // it has no finer progress to report than the write itself completing.
-    let outcome = ctx.actor.write_frame_bounded(writing, None).await?;
-    Ok(outcome == WriteOutcome::Written)
-}
-
-/// Convert an actor installation failure into the inbound loop's I/O error.
-fn install_error(failure: WireframeError<ErasedProtocolError>) -> io::Error {
-    match failure {
-        WireframeError::Io(error) => error,
-        other => io::Error::other(format!("failed to install handler response: {other:?}")),
-    }
+    pub(super) is_streaming: bool,
 }

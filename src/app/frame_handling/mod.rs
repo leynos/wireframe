@@ -13,6 +13,7 @@ mod reassembly;
 mod response;
 mod response_close;
 mod response_correlation;
+mod response_drive;
 mod response_pushes;
 mod response_pushes_watch;
 mod stream_assembly;
