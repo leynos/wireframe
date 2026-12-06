@@ -91,17 +91,15 @@ pub enum ClientError {
     SchedulerFailed,
     /// A client request hook rejected a frame.
     ///
-    /// The origin names which hook chain rejected the frame.
-    /// `connection_reusable` records whether the operation left the
-    /// connection safe to reuse. It is `true` only when the client has no
-    /// connection state and no frame from the operation reached the wire;
-    /// every other rejection recycles.
+    /// The origin names which hook chain rejected the frame. The connection
+    /// is never reused: an earlier hook may have changed connection state or
+    /// state captured in its closure, and the client cannot prove the peer
+    /// observed the same state. Only a fresh connection, which reruns
+    /// `on_connection_setup`, resets the state the client owns.
     #[error("client hook rejected {origin}")]
     HookRejected {
         /// The kind of frame the hook rejected.
         origin: FrameOrigin,
-        /// Whether the connection is safe to reuse after this rejection.
-        connection_reusable: bool,
         /// The hook's own failure.
         #[source]
         source: ClientHookError,
@@ -143,12 +141,9 @@ impl ClientError {
     /// refused because the pool closed says nothing about any socket's
     /// protocol state, so none of them require recycling.
     ///
-    /// A hook rejection carries its own `connection_reusable` classification.
-    /// It is reusable only when the client has no connection state and the
-    /// operation has written no frame. A contextual hook can change that
-    /// state before a later hook rejects the frame, and the client cannot
-    /// prove the change was harmless, so any stateful client recycles. Any
-    /// inbound rejection also recycles because the frame is already consumed.
+    /// A hook rejection always recycles. An earlier hook in the chain may
+    /// have mutated the connection state, or state captured in its closure,
+    /// and the client cannot prove that the peer observed the same state.
     #[must_use]
     pub const fn should_recycle_connection(&self) -> bool {
         match self {
@@ -157,11 +152,8 @@ impl ClientError {
             | Self::PreambleRead(_)
             | Self::PreambleTimeout
             | Self::CorrelationMismatch { .. }
-            | Self::StreamCorrelationMismatch { .. } => true,
-            Self::HookRejected {
-                connection_reusable,
-                ..
-            } => !*connection_reusable,
+            | Self::StreamCorrelationMismatch { .. }
+            | Self::HookRejected { .. } => true,
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
@@ -288,22 +280,19 @@ mod tests {
     }
 
     #[rstest]
-    #[case::reusable(true, false)]
-    #[case::not_reusable(false, true)]
-    fn hook_rejection_recycling_follows_its_reuse_flag(
-        #[case] connection_reusable: bool,
-        #[case] should_recycle: bool,
-    ) {
+    #[case::request(FrameOrigin::Request)]
+    #[case::stream_chunk(FrameOrigin::StreamChunk { index: 3 })]
+    #[case::response(FrameOrigin::Response)]
+    #[case::stream_response(FrameOrigin::StreamResponse)]
+    fn hook_rejection_always_recycles(#[case] origin: FrameOrigin) {
         let error = ClientError::HookRejected {
-            origin: FrameOrigin::Request,
-            connection_reusable,
+            origin,
             source: ClientHookError::new("rejected"),
         };
 
-        assert_eq!(
+        assert!(
             error.should_recycle_connection(),
-            should_recycle,
-            "recycling must follow the rejection's reuse classification"
+            "a hook rejection must never leave its connection in the pool"
         );
     }
 
@@ -311,7 +300,6 @@ mod tests {
     fn hook_rejection_display_names_direction_and_origin() {
         let error = ClientError::HookRejected {
             origin: FrameOrigin::StreamChunk { index: 4 },
-            connection_reusable: false,
             source: ClientHookError::new("checksum mismatch"),
         };
 

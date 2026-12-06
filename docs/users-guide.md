@@ -2512,20 +2512,30 @@ never reach either chain.
 
 Rejecting a frame returns `ClientHookError` from the hook. The caller receives
 [`ClientError::HookRejected`](https://docs.rs/wireframe/latest/wireframe/client/enum.ClientError.html)
-carrying the origin, the hook's own error, and a `connection_reusable` flag,
-and the error hook runs exactly once before the rejection is returned.
-`ClientError::should_recycle_connection()` returns the inverse of that flag for
-pooled clients. A rejection is reusable only when the client has no connection
-state and the operation has written no frame:
+carrying the origin and the hook's own error, and the error hook runs exactly
+once before the rejection is returned. A pooled client never reuses the
+connection after a hook rejection: `ClientError::should_recycle_connection()`
+returns `true` for every rejection. An earlier hook in the chain may have
+changed the connection state, or state captured in its closure, and the client
+cannot prove that the peer observed the same state. A later `StreamChunk` also
+leaves a partial body on the wire, and any inbound `Response` or
+`StreamResponse` has already consumed a frame.
 
-- A rejected `Request` never reached the transport. It is reusable when the
-  client has no setup state; a stateful client recycles, because a contextual
-  hook may have changed state that the peer has not seen.
-- A rejected `StreamChunk { index: 0 }` has written nothing for this operation
-  and follows the same state rule.
-- Any later `StreamChunk`, and every inbound `Response` or `StreamResponse`,
-  leaves the connection unusable: a partial body is on the wire, or an inbound
-  frame has already been consumed.
+Recycling rebuilds only the state produced by `on_connection_setup`: the next
+connection reruns the setup handler. The hook chain itself is registered once
+on the builder and shared by every connection, so state captured inside a hook
+closure survives recycling and is never reset by the client. A hook that keeps
+protocol state, such as a signing sequence, must therefore do one of the
+following:
+
+- Keep that state in the connection state `C`, which a rejection discards and
+  setup rebuilds.
+- Register a validating hook before the hook that advances the state, so a
+  rejection happens before any mutation.
+- Restore its own captured state before returning `Err`.
+
+A hook that mutates captured state and then returns `Err` leaves that state
+advanced; the client does not roll it back.
 
 Registering `on_connection_setup` changes the connection state type. Legacy
 hooks survive the change in registration order; contextual hooks registered for

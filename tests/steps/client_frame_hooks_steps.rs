@@ -41,12 +41,8 @@ fn when_stream_five_bytes(world: &mut ClientRequestHooksWorld) -> TestResult {
     runtime.block_on(world.stream_five_bytes_in_two_byte_chunks())
 }
 
-/// Assert the stored rejection matches the expected origin and recycling.
-fn assert_rejection(
-    world: &ClientRequestHooksWorld,
-    expected_origin: FrameOrigin,
-    should_recycle: bool,
-) -> TestResult {
+/// Assert the stored rejection matches the expected origin and recycles.
+fn assert_rejection(world: &ClientRequestHooksWorld, expected_origin: FrameOrigin) -> TestResult {
     let origin = world
         .hook_rejection_origin()
         .ok_or("expected a stored hook rejection")?;
@@ -57,20 +53,20 @@ fn assert_rejection(
         .hook_rejection
         .as_ref()
         .ok_or("expected a stored hook rejection")?;
-    if error.should_recycle_connection() != should_recycle {
-        return Err(format!("expected recycling to be {should_recycle}").into());
+    if !error.should_recycle_connection() {
+        return Err("every hook rejection must recycle the connection".into());
     }
     Ok(())
 }
 
 #[then("the client reports a hook rejection for the outbound request")]
 fn then_outbound_rejection(world: &mut ClientRequestHooksWorld) -> TestResult {
-    assert_rejection(world, FrameOrigin::Request, false)
+    assert_rejection(world, FrameOrigin::Request)
 }
 
 #[then("the client reports a hook rejection for the inbound response")]
 fn then_inbound_rejection(world: &mut ClientRequestHooksWorld) -> TestResult {
-    assert_rejection(world, FrameOrigin::Response, true)
+    assert_rejection(world, FrameOrigin::Response)
 }
 
 #[then("the outbound hook saw stream chunks 0, 1, and 2")]

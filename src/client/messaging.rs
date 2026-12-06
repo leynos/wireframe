@@ -313,7 +313,6 @@ where
         if let Err(source) = self.invoke_inbound_hooks(&mut bytes, FrameOrigin::Response, None) {
             let err = ClientError::HookRejected {
                 origin: FrameOrigin::Response,
-                connection_reusable: false,
                 source,
             };
             return Err(self.traced_error(span, timing_start, err).await);

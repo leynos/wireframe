@@ -54,9 +54,6 @@ impl RejectDirection {
         }
     }
 
-    /// Whether the rejection must recycle the connection.
-    const fn should_recycle(self) -> bool { matches!(self, Self::Inbound) }
-
     /// Number of request frames that may reach the server.
     const fn sent_frames(self) -> usize {
         match self {
@@ -114,10 +111,9 @@ async fn contextual_rejection_is_typed_and_notifies_once(#[case] direction: Reje
                     ),
                     "expected a {direction:?} hook rejection, got {error:?}"
                 );
-                assert_eq!(
+                assert!(
                     error.should_recycle_connection(),
-                    direction.should_recycle(),
-                    "recycling must follow the rejected direction"
+                    "every hook rejection must recycle the connection"
                 );
                 Ok(())
             })

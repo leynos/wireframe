@@ -292,12 +292,7 @@ where
             // rejection leaves a partial body on it.
             let origin = FrameOrigin::StreamChunk { index: frames_sent };
             if let Err(source) = self.invoke_outbound_hooks(&mut payload, origin, None) {
-                let connection_reusable = self.connection_state.is_none() && frames_sent == 0;
-                return Err(ClientError::HookRejected {
-                    origin,
-                    connection_reusable,
-                    source,
-                });
+                return Err(ClientError::HookRejected { origin, source });
             }
 
             let frame = self.codec.wrap_payload(Bytes::from(payload));

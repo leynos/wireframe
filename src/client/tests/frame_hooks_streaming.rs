@@ -81,12 +81,11 @@ async fn send_streaming_runs_outbound_hooks_for_every_chunk() {
 }
 
 #[rstest]
-#[case::first_chunk(0_u64, false, 0)]
-#[case::second_chunk(1_u64, true, 1)]
+#[case::first_chunk(0_u64, 0)]
+#[case::second_chunk(1_u64, 1)]
 #[tokio::test]
-async fn send_streaming_rejection_reports_origin_and_recycling(
+async fn send_streaming_rejection_reports_origin_and_recycles(
     #[case] reject_at: u64,
-    #[case] should_recycle: bool,
     #[case] frames_before_rejection: usize,
 ) {
     let errors = Arc::new(AtomicUsize::new(0));
@@ -124,10 +123,9 @@ async fn send_streaming_rejection_reports_origin_and_recycling(
                     ),
                     "expected a stream chunk rejection at index {reject_at}, got {error:?}"
                 );
-                assert_eq!(
+                assert!(
                     error.should_recycle_connection(),
-                    should_recycle,
-                    "recycling must follow the rejected chunk index"
+                    "every streamed chunk rejection must recycle the connection"
                 );
                 Ok(())
             })
@@ -191,7 +189,6 @@ async fn streaming_rejection_survives_a_shorter_timeout() {
                         error,
                         ClientError::HookRejected {
                             origin: FrameOrigin::StreamChunk { index: 0 },
-                            connection_reusable: true,
                             ..
                         }
                     ),

@@ -289,15 +289,14 @@ framing; inbound hooks run after de-framing and before deserialization.
 
 **Rejection and recycling**: A contextual hook returns `ClientHookError` to
 reject the frame. The client wraps it in
-`ClientError::HookRejected { origin, connection_reusable, source }`, runs the
-error hook exactly once, and returns the error. The flag is conservative: a
-rejection is reusable only when the client has no connection state and the
-operation has written no frame. A contextual hook may change connection state
-through `state_mut()` or interior mutability before a later hook rejects, and
-the client cannot prove the peer has seen that change, so any stateful client
-recycles. A `Request` and a `StreamChunk { index: 0 }` therefore reuse the
-socket only for a stateless client; every later `StreamChunk`, and every inbound
-`Response` or `StreamResponse`, always forces recycling.
+`ClientError::HookRejected { origin, source }`, runs the error hook exactly
+once, and returns the error. Every hook rejection recycles the connection: an
+earlier hook may have changed the connection state through `state_mut()`, or
+state captured in its closure, and the client cannot prove the peer observed
+the same state. Recycling reruns `on_connection_setup`, which rebuilds the
+state the client owns. State captured in a hook closure is shared by every
+connection built from the same builder and is never reset by recycling; the
+users' guide states the resulting contract for hooks that keep protocol state.
 
 **Stream terminal errors**: `ResponseStream` owns one pending notification
 future. A decode error, correlation mismatch, hook rejection, I/O error, or EOF

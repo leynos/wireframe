@@ -83,7 +83,6 @@ where
         {
             let err = ClientError::HookRejected {
                 origin: FrameOrigin::Request,
-                connection_reusable: self.connection_state.is_none(),
                 source,
             };
             super::tracing_helpers::emit_timing_event(timing_start);

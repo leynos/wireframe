@@ -72,6 +72,7 @@ pub use pool_builders::{
     build_lifecycle_pool,
     build_pooled_client,
     build_preamble_pool,
+    build_stateless_rejecting_pool,
 };
 #[cfg(all(feature = "pool", not(loom)))]
 pub use pool_client::{

@@ -8,7 +8,14 @@ use tokio::time::timeout;
 use super::helpers::TestResult;
 use crate::{
     client::{ClientError, ClientPoolConfig, FrameOrigin},
-    test_helpers::{ContextualPoolControls, Ping, Pong, PoolTestServer, build_contextual_pool},
+    test_helpers::{
+        ContextualPoolControls,
+        Ping,
+        Pong,
+        PoolTestServer,
+        build_contextual_pool,
+        build_stateless_rejecting_pool,
+    },
 };
 
 /// Bound on pooled operations that must resolve promptly.
@@ -79,7 +86,14 @@ async fn stateful_request_rejection_recycles(#[case] scenario: StatefulRejection
     );
     assert!(
         error.should_recycle_connection(),
-        "a stateful client cannot prove a rejected request left state unchanged"
+        "every hook rejection must discard the connection"
+    );
+    assert_eq!(
+        controls
+            .signing_sequence
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the earlier hook advanced captured state before the rejection"
     );
     drop(first_lease);
 
@@ -109,6 +123,65 @@ async fn stateful_request_rejection_recycles(#[case] scenario: StatefulRejection
         observed_generations(&controls),
         scenario.expected_generations(),
         "the replacement socket must expose a fresh setup generation"
+    );
+    assert_eq!(
+        controls
+            .signing_sequence
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "captured hook state is shared across connections and is not reset"
+    );
+    Ok(())
+}
+
+/// A pooled rejection with no connection state must still recycle.
+///
+/// A stateless rejection could look safe to reuse, but a hook can still
+/// advance state captured in its closure before a later hook rejects. The
+/// socket must be discarded regardless of whether the client has setup state.
+#[tokio::test]
+async fn stateless_request_rejection_recycles() -> TestResult {
+    let server = PoolTestServer::start().await?;
+    let (pool, reject_next_request) =
+        build_stateless_rejecting_pool(server.addr, ClientPoolConfig::default().pool_size(1))
+            .await?;
+
+    reject_next_request.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let first_lease = pool.acquire().await?;
+    let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
+        .await?
+        .expect_err("the hook must reject the first call");
+    assert!(
+        matches!(
+            error,
+            ClientError::HookRejected {
+                origin: FrameOrigin::Request,
+                ..
+            }
+        ),
+        "expected a request hook rejection, got {error:?}"
+    );
+    assert!(
+        error.should_recycle_connection(),
+        "a stateless rejection must not leave the socket in the pool"
+    );
+    drop(first_lease);
+
+    let second_lease = pool.acquire().await?;
+    let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
+    assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
+    drop(second_lease);
+
+    assert_eq!(
+        server.connection_count(),
+        2,
+        "even a stateless rejection must force a replacement connection"
+    );
+    assert_eq!(
+        server.preamble_count(),
+        2,
+        "a replacement connection replays the preamble"
     );
     Ok(())
 }
