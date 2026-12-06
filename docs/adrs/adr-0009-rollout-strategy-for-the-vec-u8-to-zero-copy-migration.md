@@ -415,8 +415,9 @@ changing the existing aliases:
   previous state.
 - Outbound hooks now run on every `send_streaming` chunk, including the first.
   `index` counts frames already written in the current operation. Any chunk
-  rejection, like every other hook rejection, discards the connection; a later
-  chunk has also written a partial body.
+  rejection, like every other hook rejection, leaves the connection unusable: a
+  pooled client discards it, while a direct client's caller must close and
+  reconnect. A later chunk has also written a partial body.
 - `ResponseStream` yields a terminal error only after its error-hook
   notification completes. Dropping the stream early cancels the notification.
 
