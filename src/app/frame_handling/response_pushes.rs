@@ -16,11 +16,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::ResponseContext;
 use crate::{
-    app::{Packet, PushWriteDiagnostics, codec_driver::ActorFrameSink},
+    app::{Envelope, Packet, PushWriteDiagnostics, codec_driver::ActorFrameSink},
     close::CloseMode,
     codec::FrameCodec,
     connection::{ConnectionActor, PendingPushes, PushSink},
     correlation::CorrelatableFrame,
+    hooks::ErasedProtocolError,
     metrics::PushWriteAbandonReason,
     middleware::DeferredSlot,
     push::FrameLike,

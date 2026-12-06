@@ -226,9 +226,9 @@ where
         debug!(
             concat!(
                 "close requested by a reply before its middleware returned: ",
-                "id={:?}, mode={mode:?}, request={request:?}"
+                "id={:?}, mode={:?}, request={:?}"
             ),
-            self.connection_id
+            self.connection_id, mode, request
         );
     }
 
