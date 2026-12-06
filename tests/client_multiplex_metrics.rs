@@ -22,7 +22,14 @@ use tokio::{
 };
 use tokio_util::codec::Encoder;
 use wireframe::{
-    client::{FrameCorrelation, MultiplexConfig, MultiplexHandle, multiplex},
+    client::{
+        ClientError,
+        FrameCorrelation,
+        MultiplexConfig,
+        MultiplexDriver,
+        MultiplexHandle,
+        multiplex,
+    },
     codec::{
         FrameCodec,
         examples::{HotlineFrame, HotlineFrameCodec},
@@ -44,6 +51,12 @@ const WAIT: Duration = Duration::from_secs(5);
 const HEADER_LEN: usize = 20;
 /// Sessions used by the cross-thread scenario.
 const WORKERS: usize = 4;
+/// Handle type used by the threaded scenario.
+type WorkerHandle = MultiplexHandle<HotlineFrameCodec, RecordingAdapter>;
+/// Driver type used by the threaded scenario.
+type WorkerDriver = MultiplexDriver<tokio::io::DuplexStream, HotlineFrameCodec, RecordingAdapter>;
+/// Call handle used by the threaded scenario.
+type WorkerCall = tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>;
 /// Readiness or cancellation report from one worker.
 type Ready = mpsc::Sender<Result<(), String>>;
 
@@ -416,17 +429,55 @@ fn worker_session(
         cancel_gate,
         drop_gate,
     } = coordination;
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
+    let (runtime, handle, driver, call) = match start_session(key, threads) {
+        Ok(parts) => parts,
         Err(error) => {
-            let message = error.to_string();
-            let _sent = ready.send(Err(message.clone()));
-            return Err(message);
+            let _sent = ready.send(Err(error.clone()));
+            return Err(error);
         }
     };
+    if ready.send(Ok(())).is_err() {
+        return Err("the main thread stopped listening".to_owned());
+    }
+
+    if let Err(error) = cancel_gate.wait() {
+        let _sent = cancelled.send(Err(error.clone()));
+        return Err(error);
+    }
+    runtime.block_on(async {
+        call.abort();
+        let _aborted = call.await;
+    });
+    let released = if handle.pending_count() == 0 {
+        Ok(())
+    } else {
+        Err("queued entry was not released on cancellation".to_owned())
+    };
+    if cancelled.send(released.clone()).is_err() {
+        return Err("the main thread stopped listening".to_owned());
+    }
+    drop_gate.wait()?;
+    drop((handle, driver, runtime));
+    released
+}
+
+/// Start one current-thread runtime and register `key`'s call.
+fn start_session(
+    key: u32,
+    threads: Arc<Mutex<HashSet<ThreadId>>>,
+) -> Result<
+    (
+        tokio::runtime::Runtime,
+        WorkerHandle,
+        WorkerDriver,
+        WorkerCall,
+    ),
+    String,
+> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
     let (handle, driver, call, registered) = runtime.block_on(async {
         let (client, _peer) = duplex(4096);
         let (handle, driver) = multiplex(
@@ -452,34 +503,11 @@ fn worker_session(
         (handle, driver, call, registered)
     });
     if registered.is_err() {
-        let message = "worker registration timed out".to_owned();
-        let _sent = ready.send(Err(message.clone()));
-        return Err(message);
+        return Err("worker registration timed out".to_owned());
     }
-    if ready.send(Ok(())).is_err() {
-        return Err("the main thread stopped listening".to_owned());
-    }
-
-    if let Err(error) = cancel_gate.wait() {
-        let _sent = cancelled.send(Err(error.clone()));
-        return Err(error);
-    }
-    runtime.block_on(async {
-        call.abort();
-        let _aborted = call.await;
-    });
-    let released = if handle.pending_count() == 0 {
-        Ok(())
-    } else {
-        Err("queued entry was not released on cancellation".to_owned())
-    };
-    if cancelled.send(released.clone()).is_err() {
-        return Err("the main thread stopped listening".to_owned());
-    }
-    drop_gate.wait()?;
-    drop((handle, driver, runtime));
-    released
+    Ok((runtime, handle, driver, call))
 }
+
 /// Wait until `handle` retains `expected` entries.
 async fn wait_pending(
     handle: &MultiplexHandle<HotlineFrameCodec, HotlineIds>,
