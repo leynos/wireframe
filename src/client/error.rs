@@ -285,6 +285,22 @@ mod tests {
     }
 
     #[rstest]
+    #[case(ClientError::SessionClosed { published: true }, true)]
+    #[case(ClientError::SessionClosed { published: false }, true)]
+    #[case(ClientError::PendingLimitReached { limit: 1 }, false)]
+    #[case(ClientError::DuplicateCorrelationKey, false)]
+    fn multiplex_errors_have_the_expected_recycle_rule(
+        #[case] error: ClientError,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            error.should_recycle_connection(),
+            expected,
+            "should_recycle_connection() should equal expected"
+        );
+    }
+
+    #[rstest]
     #[case(ClientError::PoolClosed, "client pool is closed")]
     #[case(ClientError::SchedulerFailed, "client pool scheduler failed")]
     fn pool_lifecycle_errors_do_not_recycle_a_connection(

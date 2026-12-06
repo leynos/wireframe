@@ -1,15 +1,31 @@
 //! Termination and close-fence tests for the multiplexed client.
 
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
+
 use bytes::Bytes;
 use rstest::rstest;
-use tokio::{io::AsyncReadExt, time::timeout};
-use wireframe::client::ClientError;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    time::timeout,
+};
+use wireframe::{
+    WireframeError,
+    byte_order::write_network_u32,
+    client::{ClientError, MultiplexConfig, multiplex},
+    codec::examples::HotlineFrameCodec,
+};
 use wireframe_testing::TestResult;
 
 use crate::support::{
     CALL_TIMEOUT,
     HotlineIds,
     Session,
+    check,
     check_eq,
     check_session_closed,
     read_frame,
@@ -204,6 +220,137 @@ async fn a_close_fence_wins_over_ready_work() -> TestResult {
         written.len(),
         0,
         "the fence must prevent the queued request from being written",
+    )?;
+    Ok(())
+}
+
+/// A transport that reads nothing and fails every write.
+struct FailingWriter;
+
+impl AsyncRead for FailingWriter {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Pending
+    }
+}
+
+impl AsyncWrite for FailingWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "write failed",
+        )))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn a_decode_failure_settles_waiters_and_fails_the_driver() -> TestResult {
+    let mut session = Session::new(4);
+    let mut peer = session.take_peer()?;
+    let (first, second) = start_two_outstanding_calls(&mut session, &mut peer).await?;
+
+    // Declared payload length 4, declared frame length 99: inconsistent.
+    let mut malformed = Vec::new();
+    malformed.extend_from_slice(&write_network_u32(4));
+    malformed.extend_from_slice(&write_network_u32(99));
+    malformed.extend_from_slice(&write_network_u32(0));
+    malformed.extend_from_slice(&[0_u8; 8]);
+    peer.write_all(&malformed).await?;
+
+    check_session_closed(&expect_settled(first).await?, true)?;
+    check_session_closed(&expect_settled(second).await?, true)?;
+    let driver = session.take_driver()?;
+    let outcome = timeout(CALL_TIMEOUT, driver).await??;
+    check(outcome.is_err(), "the decode failure must fail run")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_write_failure_settles_the_waiter_and_fails_the_driver() -> TestResult {
+    let (handle, driver) = multiplex(
+        FailingWriter,
+        HotlineFrameCodec::new(1024),
+        HotlineIds,
+        MultiplexConfig::default(),
+    );
+    let driver_task = tokio::spawn(driver.run());
+    let error = timeout(
+        CALL_TIMEOUT,
+        handle.call_payload(1, Bytes::from_static(b"x")),
+    )
+    .await?
+    .expect_err("the write failure must settle the waiter");
+    check_session_closed(&error, true)?;
+    let outcome = timeout(CALL_TIMEOUT, driver_task).await??;
+    check(outcome.is_err(), "the write failure must fail run")?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_writer_close_is_bounded() -> TestResult {
+    let (client, mut peer) = tokio::io::duplex(64);
+    let (handle, driver) = multiplex(
+        client,
+        HotlineFrameCodec::new(1024),
+        HotlineIds,
+        MultiplexConfig::default(),
+    );
+    let driver_task = tokio::spawn(driver.run());
+    let call_handle = handle.clone();
+    let call = tokio::spawn(async move {
+        call_handle
+            .call_payload(1, Bytes::from(vec![0_u8; 512]))
+            .await
+    });
+    timeout(CALL_TIMEOUT, async {
+        while handle.pending_count() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let mut first_byte = [0_u8; 1];
+    timeout(CALL_TIMEOUT, peer.read_exact(&mut first_byte)).await??;
+
+    handle.close();
+
+    // The peer never reads the rest of the frame, so the final flush blocks.
+    // Paused time advances to the writer deadline rather than hanging.
+    let outcome = timeout(Duration::from_secs(30), driver_task).await??;
+    match outcome {
+        Err(ClientError::Wireframe(WireframeError::Io(error))) => {
+            check(
+                error.kind() == io::ErrorKind::TimedOut,
+                "the flush must report a timed-out shutdown",
+            )?;
+        }
+        other => return Err(format!("expected a timed-out shutdown, got {other:?}").into()),
+    }
+    let _settled = timeout(CALL_TIMEOUT, call).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_limit_reports_the_configured_bound() -> TestResult {
+    let session = Session::new(3);
+    check_eq(
+        session.handle.pending_limit(),
+        3,
+        "configured pending limit",
     )?;
     Ok(())
 }
