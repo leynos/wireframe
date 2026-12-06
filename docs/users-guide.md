@@ -2517,6 +2517,13 @@ The session does not allocate keys, decide when a key may be reused, or
 classify unsolicited frames; those are protocol decisions. Delivering
 unsolicited inbound frames is tracked separately by issue #1028.
 
+With the `metrics` feature enabled, the session emits
+`wireframe_multiplex_pending_requests` (a gauge of retained entries),
+`wireframe_multiplex_unmatched_frames_total`, and two labelled counters:
+`wireframe_multiplex_settlements_total` by `published`, and
+`wireframe_multiplex_rejections_total` by `reason` (`closed`, `duplicate`, or
+`limit`).
+
 ### Client preamble exchange
 
 `with_preamble` sends a preamble immediately after connecting. To read the

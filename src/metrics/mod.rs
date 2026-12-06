@@ -22,6 +22,7 @@ use metrics::{counter, gauge, histogram};
 
 mod app_response_sends;
 
+mod client_multiplex;
 mod client_pool;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use client_pool::{
@@ -53,6 +54,19 @@ mod streaming_bodies;
 
 pub use app_response_sends::APP_RESPONSE_SENDS;
 pub(crate) use app_response_sends::{AppResponseSendOutcome, inc_app_response_send};
+pub use client_multiplex::{
+    MULTIPLEX_PENDING,
+    MULTIPLEX_REJECTIONS,
+    MULTIPLEX_SETTLEMENTS,
+    MULTIPLEX_UNMATCHED_FRAMES,
+};
+pub(crate) use client_multiplex::{
+    inc_rejection,
+    inc_settlement,
+    inc_unmatched_frame,
+    pending_added,
+    pending_removed,
+};
 pub use client_pool::{
     POOL_ACQUISITIONS,
     POOL_CONNECTION_DISCARDS,
