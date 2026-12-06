@@ -89,6 +89,10 @@ mod diagnostics_tests;
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 
+#[cfg(test)]
+#[path = "recovery_peer_tests.rs"]
+mod recovery_peer_tests;
+
 use std::{collections::HashMap, io, num::NonZeroUsize, panic::AssertUnwindSafe, sync::Arc};
 
 use finalizer::{ConnectionFinalizer, FinalizationOutcome};
