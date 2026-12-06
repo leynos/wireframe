@@ -413,12 +413,13 @@ refusal, so a reader reverted to `yaml.safe_load` fails them.
 
 ## Layer model and glossary
 
-| Layer                 | Canonical term | Primary types                                    | Description                                                                                                                |
-| --------------------- | -------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| Transport framing     | Frame          | `FrameCodec::Frame`, `LengthDelimitedFrameCodec` | Physical wire unit read from or written to the socket.                                                                     |
-| Routing envelope      | Envelope       | `Packet`, `Envelope`, `PacketParts`              | Routable wrapper that carries route id, optional correlation id, and payload bytes (`Packet` names the trait abstraction). |
-| Domain payload        | Message        | `message::Message`                               | Typed application data encoded into envelope payload bytes.                                                                |
-| Transport subdivision | Fragment       | `FragmentHeader`, `Fragmenter`, `Reassembler`    | Size-limited chunk used when a payload exceeds frame budget.                                                               |
+| Layer                 | Canonical term  | Primary types                                    | Description                                                                                                                |
+| --------------------- | --------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| Transport framing     | Frame           | `FrameCodec::Frame`, `LengthDelimitedFrameCodec` | Physical wire unit read from or written to the socket.                                                                     |
+| Routing envelope      | Envelope        | `Packet`, `Envelope`, `PacketParts`              | Routable wrapper that carries route id, optional correlation id, and payload bytes (`Packet` names the trait abstraction). |
+| Domain payload        | Message         | `message::Message`                               | Typed application data encoded into envelope payload bytes.                                                                |
+| Transport subdivision | Fragment        | `FragmentHeader`, `Fragmenter`, `Reassembler`    | Size-limited chunk used when a payload exceeds frame budget.                                                               |
+| Native correlation    | Correlation key | `FrameCorrelation`, `MultiplexHandle`            | Protocol-supplied key carried in a codec frame's own metadata and used to route multiplexed replies.                       |
 
 ## Naming invariants
 
@@ -430,6 +431,9 @@ refusal, so a reader reverted to `yaml.safe_load` fails them.
 - Fragment terms belong to transport splitting and reassembly.
 - Correlation identifiers are cross-layer metadata and may appear on frame,
   packet, and message-adjacent APIs when protocol metadata requires it.
+- Native correlation keys belong to the protocol adapter (`FrameCorrelation`)
+  and the multiplexed client. They are never cast or hashed into the envelope's
+  `Option<u64>` correlation identifier.
 
 ## Public byte-container model
 
