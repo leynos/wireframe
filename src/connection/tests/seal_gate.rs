@@ -177,9 +177,9 @@ fn a_push_after_the_seal_is_refused_in_both_paths() {
         .enable_all()
         .build()
         .expect("the test runtime builds");
-    let refused = runtime.block_on(handle.push_high_priority(Envelope::new(0, None, vec![2])));
+    let awaited = runtime.block_on(handle.push_high_priority(Envelope::new(0, None, vec![2])));
     assert_eq!(
-        refused,
+        awaited,
         Err(PushError::Closed),
         "the awaited push is refused after the seal"
     );
