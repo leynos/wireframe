@@ -276,10 +276,11 @@ fn client_over_stream<T>(stream: T) -> WireframeClient<BincodeSerializer, T>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    let codec = ClientCodecConfig::default();
     WireframeClient {
-        framed: Framed::new(stream, LengthDelimitedCodec::new()),
+        framed: Framed::new(stream, crate::client::runtime::client_framing(&codec)),
         serializer: BincodeSerializer,
-        codec_config: ClientCodecConfig::default(),
+        codec,
         connection_state: None,
         on_disconnect: None,
         on_error: None,
