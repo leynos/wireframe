@@ -215,7 +215,7 @@ async fn start_outstanding_call(
 async fn expect_settled(
     call: tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
 ) -> TestResult<ClientError> {
-    match timeout(CALL_TIMEOUT, call).await??? {
+    match timeout(CALL_TIMEOUT, call).await?? {
         Ok(_) => Err("the session must settle the waiter with an error".into()),
         Err(error) => Ok(error),
     }
