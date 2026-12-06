@@ -10,6 +10,12 @@
 #[path = "client_multiplex/support.rs"]
 mod support;
 
+#[path = "client_multiplex/adapter_sharing.rs"]
+mod adapter_sharing;
+
+#[path = "client_multiplex/handle_loss.rs"]
+mod handle_loss;
+
 #[path = "client_multiplex/typed_calls.rs"]
 mod typed_calls;
 

@@ -76,14 +76,16 @@ where
     pub(super) reader: Pin<Box<FramedRead<ReadHalf<T>, C::Decoder>>>,
     /// Outbound half of the transport.
     pub(super) writer: Pin<Box<FramedWrite<WriteHalf<T>, C::Encoder>>>,
-    /// Protocol's correlation authority.
-    pub(super) adapter: A,
+    /// Protocol's correlation authority, shared with every handle.
+    pub(super) adapter: Arc<A>,
     /// Pending replies shared with every handle.
     pub(super) table: Arc<PendingTable<A::Key, C::Frame>>,
     /// Requests awaiting a write.
     pub(super) commands: mpsc::Receiver<(A::Key, C::Frame, RegistrationId)>,
     /// Wakes both loops when a handle requests closure.
     pub(super) close: Arc<Notify>,
+    /// Resolves when the last request handle is dropped, even mid-write.
+    pub(super) handle_loss: mpsc::Receiver<()>,
 }
 
 impl<T, C, A> MultiplexDriver<T, C, A>
@@ -124,12 +126,26 @@ where
             &self.table,
             &self.close,
         );
-        tokio::pin!(reader, writer);
+        let handles = await_handle_loss(&mut self.handle_loss);
+        tokio::pin!(reader, writer, handles);
         tokio::select! {
             outcome = &mut reader => outcome,
             outcome = &mut writer => outcome,
+            () = &mut handles => {
+                // No waiter can survive the last handle, so stop even while a
+                // write is blocked on a peer that neither reads nor closes.
+                debug!("multiplex lost its last request handle");
+                Ok(())
+            }
         }
     }
+}
+
+/// Resolve when every request handle has been dropped.
+async fn await_handle_loss(handle_loss: &mut mpsc::Receiver<()>) {
+    // Nothing is ever sent on this channel, so only the last sender dropping
+    // completes the receive.
+    let _closed = handle_loss.recv().await;
 }
 
 /// Bound the final flush so a peer that stops reading cannot stall the driver.
