@@ -4,6 +4,12 @@
 //! a `Response::Stream` or `Response::MultiPacket` server response. It
 //! validates correlation identifiers on every frame and terminates when the
 //! protocol's end-of-stream marker arrives.
+//!
+//! A terminator may omit the correlation identifier, because the protocol's
+//! `stream_end_frame` is not required to stamp one. A terminator that carries
+//! a different identifier ends the stream with
+//! [`ClientError::StreamCorrelationMismatch`], so a frame meant for another
+//! request cannot silently truncate this one.
 
 use std::{
     marker::PhantomData,
@@ -24,8 +30,13 @@ use crate::{app::Packet, codec::FrameCodec, message::DecodeWith, serializer::Ser
 /// Each call to [`StreamExt::next`](futures::StreamExt::next) reads the next
 /// frame from the transport, deserializes it, validates the correlation
 /// identifier, and checks for the protocol's end-of-stream terminator. Data
-/// frames are yielded as `Ok(packet)`; the terminator is consumed internally
-/// and the stream returns `None`.
+/// frames are yielded as `Ok(packet)`. A terminator whose identifier is absent
+/// or matches the request is consumed internally and the stream returns
+/// `None`.
+///
+/// A terminator that carries a different identifier yields
+/// [`ClientError::StreamCorrelationMismatch`] and then ends the stream, so the
+/// caller can distinguish a foreign terminator from normal completion.
 ///
 /// Back-pressure propagates naturally through TCP flow control: if the caller
 /// reads slowly, the TCP receive buffer fills, which stalls the server's
@@ -67,7 +78,8 @@ where
 {
     /// Exclusive mutable client borrow used to read the next framed response.
     client: &'a mut super::WireframeClient<S, T, C, F>,
-    /// Correlation value every non-terminator frame must carry.
+    /// Correlation value every data frame must carry, and which a stamped
+    /// terminator must match.
     correlation_id: u64,
     /// Set once the terminator, EOF, decode error, or mismatch is observed.
     terminated: bool,
@@ -86,9 +98,14 @@ where
 {
     /// Create a new streaming response receiver.
     ///
-    /// The `correlation_id` is used to validate every inbound frame. Frames
-    /// whose correlation identifier does not match are rejected with
+    /// The `correlation_id` is used to validate every inbound data frame and
+    /// every terminator that carries one. Frames whose correlation identifier
+    /// does not match are rejected with
     /// [`ClientError::StreamCorrelationMismatch`].
+    ///
+    /// A terminator that omits the identifier is accepted and ends the stream
+    /// cleanly. Protocols are not required to stamp their end-of-stream
+    /// marker, and a prepared server writes the protocol's frame unchanged.
     pub(crate) fn new(
         client: &'a mut super::WireframeClient<S, T, C, F>,
         correlation_id: u64,
@@ -106,7 +123,10 @@ where
     #[must_use]
     pub const fn correlation_id(&self) -> u64 { self.correlation_id }
 
-    /// Returns `true` if the stream has received the end-of-stream terminator.
+    /// Returns `true` once the stream has ended.
+    ///
+    /// A stream ends on a terminator, a decode or correlation error, or a
+    /// disconnect.
     #[must_use]
     pub const fn is_terminated(&self) -> bool { self.terminated }
 
@@ -139,28 +159,55 @@ where
             }
         };
 
-        // Check terminator before correlation so that end-of-stream frames
-        // without a per-request correlation stamp are handled cleanly.
+        // Terminator detection stays ahead of the data-frame check so that an
+        // end-of-stream frame without a per-request correlation stamp is
+        // handled cleanly. A stamped terminator must still prove it belongs to
+        // this request.
         if packet.is_stream_terminator() {
-            self.terminated = true;
-            tracing::debug!(
-                stream.frames_total = self.frame_count,
-                correlation_id = self.correlation_id,
-                "stream terminated"
-            );
-            return None;
+            return self.finish_on_terminator(packet.correlation_id());
         }
 
         let received_cid = packet.correlation_id();
         if received_cid != Some(self.correlation_id) {
-            self.terminated = true;
-            return Some(Err(ClientError::StreamCorrelationMismatch {
-                expected: Some(self.correlation_id),
-                received: received_cid,
-            }));
+            return Some(Err(self.terminate_with_mismatch(received_cid)));
         }
 
         Some(Ok(packet))
+    }
+
+    /// Finish the stream on an end-of-stream terminator.
+    ///
+    /// `None` is the compatibility case: a protocol's `stream_end_frame` is not
+    /// required to stamp the marker, and a prepared server writes that frame
+    /// unchanged. A terminator stamped for a different request is a protocol
+    /// violation. It must not end the stream cleanly, because the caller could
+    /// not then tell truncation from normal completion; it ends with
+    /// `StreamCorrelationMismatch` instead.
+    fn finish_on_terminator(
+        &mut self,
+        received_cid: Option<u64>,
+    ) -> Option<Result<P, ClientError>> {
+        if received_cid.is_some_and(|id| id != self.correlation_id) {
+            return Some(Err(self.terminate_with_mismatch(received_cid)));
+        }
+
+        self.terminated = true;
+        tracing::debug!(
+            stream.frames_total = self.frame_count,
+            correlation_id = self.correlation_id,
+            "stream terminated"
+        );
+        None
+    }
+
+    /// Terminate the stream with the error for a frame that belongs to
+    /// another request.
+    const fn terminate_with_mismatch(&mut self, received: Option<u64>) -> ClientError {
+        self.terminated = true;
+        ClientError::StreamCorrelationMismatch {
+            expected: Some(self.correlation_id),
+            received,
+        }
     }
 }
 

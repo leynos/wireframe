@@ -35,6 +35,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                 |
 | Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                      |
 | Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                        |
+| Review if enabled  | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)      |
 | Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                       |
 | Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare) |
 | Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                         |
@@ -648,6 +649,22 @@ differs from the request's identifier is still overwritten, with a warning. On
 a server connection, a terminator keeps whatever identifier `stream_end_frame`
 gave it.
 
+### Terminators must omit or match the correlation
+
+`ResponseStream` used to accept any frame that `Packet::is_stream_terminator`
+matched, whatever its correlation identifier. A terminator stamped for another
+request could therefore end this stream successfully, which made a truncation
+indistinguishable from normal completion. The client now accepts only a
+terminator that carries no identifier or the request's own. Anything else ends
+the stream with `ClientError::StreamCorrelationMismatch`.
+
+Any protocol that can emit a terminator whose identifier names another request
+is affected, whether that identifier is fixed or derived. Return `None` for the
+identifier instead, which remains the compatibility form and is what
+`stream_end_frame` can produce on a prepared server connection: the adapter
+writes the protocol's frame unchanged, and `stream_end_frame` receives a
+`ConnectionContext` that carries no request correlation.
+
 ### Client pool behaviour
 
 - **Waiters are capped.** At most `max_waiters` acquisitions may queue, 64 by
@@ -962,6 +979,7 @@ tracks the staged plan.
 - [ ] Check preambles, trailing bytes, and declared body lengths.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
+- [ ] Check stream terminators omit or match the request's correlation.
 - [ ] Update dashboards, alerts, and log scraping.
 - [ ] Declare exporter and subscriber dependencies used indirectly.
 - [ ] Move off the deprecated methods.
