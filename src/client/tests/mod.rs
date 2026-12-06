@@ -36,6 +36,7 @@ mod streaming_terminator;
 mod tracing;
 mod tracing_streaming;
 mod unsolicited;
+mod unsolicited_properties;
 mod unsolicited_stream;
 mod unsolicited_support;
 

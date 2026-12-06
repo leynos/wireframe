@@ -781,6 +781,42 @@ registration order across mixed hook forms, and inbound hooks running before
 deserialization. Add a case there when a new dispatch property matters, and a
 focused test beside it for each covered path.
 
+## Unsolicited inbound routing on the client
+
+The routed client operations classify every decoded frame before checking its
+correlation identifier, then either return it as the reply, deliver it to a
+caller-owned sink, or consume it as protocol control traffic. The pieces are:
+
+- `src/client/unsolicited.rs` — `InboundClass`, `InboundClassifier`, the
+  bundled `CorrelationClassifier`, and `UnsolicitedRouter`. The router owns the
+  classifier, a bounded `tokio::sync::mpsc` sender, and a retained-packet slot.
+  `route` classifies a decoded packet before any correlation check; `Reply` is
+  returned to the caller, `Unsolicited` goes through `try_send`, and `Ignore`
+  is consumed.
+- `src/client/framed_frame.rs` — the framed read and decode step used by
+  `RoutedResponseStream`, including the codec's `into_payload_buffer`
+  hand-over and the inbound request hooks with a `StreamResponse` origin.
+- `src/client/routed_messaging.rs` — `call_correlated_routed`. It checks the
+  router is ready before sending, then loops over `receive_internal`, routing
+  or ignoring frames until a reply passes the same `Some(expected)` check as
+  the strict call. Each consumed frame yields cooperatively so a custom
+  `ClientStream` that never reports `Pending` cannot stall the executor.
+- `src/client/streaming.rs` and `src/client/routed_response_stream.rs` —
+  `call_streaming_routed` and `RoutedResponseStream`. The stream applies the
+  #833 terminator rule, bounds the frames consumed per poll, and returns
+  `Pending` with a self-wake when the budget is exhausted.
+- `src/client/error.rs` — `UnsolicitedSinkError`. `Full` and `Closed` retain the
+  rejected packet and mark the connection unsafe for pooled reuse;
+  `RejectedPending` requires `take_rejected()` before the next routed
+  operation. Recovering a packet does not restore request/reply
+  synchronization, so reconnect after a `Full` or `Closed` failure.
+
+The unit tests live in `src/client/tests/unsolicited.rs`,
+`unsolicited_stream.rs`, and `unsolicited_properties.rs`; the live push-queue
+test is `tests/client_unsolicited_push.rs`, and the behavioural scenarios are
+in the `client_unsolicited` feature. The compile-time surface is covered by
+`tests/ui/client_const_api.rs`.
+
 ## Server push path
 
 Each accepted connection has its own push path, from the stored template to the

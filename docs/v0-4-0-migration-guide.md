@@ -925,6 +925,11 @@ These features are opt-in:
   [Testing a protocol](users-guide.md#testing-your-protocol).
 - **More `const fn`s** across configuration. See
   [Compile-time configuration](users-guide.md#compile-time-configuration).
+- **`WireframeClient::call_correlated_routed` and `call_streaming_routed`**
+  accept a caller-owned `UnsolicitedRouter` and route frames the classifier
+  does not claim to a bounded sink. They are opt-in; `call`, `call_correlated`,
+  `call_streaming`, and `receive_streaming` keep their behaviour. See
+  [Receiving server pushes on the client](users-guide.md#receiving-server-pushes-on-the-client).
 
 ### Receiving an upload
 

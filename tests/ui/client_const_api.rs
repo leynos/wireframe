@@ -2,21 +2,31 @@
 
 use std::time::Duration;
 
+use tokio::net::TcpStream;
 use tracing::Level;
 use wireframe::{
+    app::Envelope,
     client::{
         ClientCodecConfig,
+        CorrelationClassifier,
+        RoutedResponseStream,
         SendStreamingConfig,
         SendStreamingOutcome,
         SocketOptions,
         TracingConfig,
+        UnsolicitedRouter,
+        UnsolicitedSinkError,
         WireframeClientBuilder,
     },
     frame::LengthFormat,
+    serializer::BincodeSerializer,
 };
 
 const STREAMING_OUTCOME: SendStreamingOutcome = SendStreamingOutcome::new(3);
 const STREAMING_FRAMES_SENT: u64 = STREAMING_OUTCOME.frames_sent();
+const SINK_FULL_RECYCLES: bool = UnsolicitedSinkError::Full.should_recycle_connection();
+const SINK_PENDING_KEEPS_CONNECTION: bool =
+    UnsolicitedSinkError::RejectedPending.should_recycle_connection();
 
 // Both public receiver types must compile the same const socket setters.
 macro_rules! configure_socket_settings {
@@ -102,9 +112,50 @@ const fn configure_builder_codec_and_tracing(
         .tracing_config(tracing_config)
 }
 
+const fn build_unsolicited_router<P, K>(
+    classifier: K,
+    sender: tokio::sync::mpsc::Sender<P>,
+) -> UnsolicitedRouter<P, K> {
+    UnsolicitedRouter::new(classifier, sender)
+}
+
+const fn default_router<P>(sender: tokio::sync::mpsc::Sender<P>) -> UnsolicitedRouter<P> {
+    build_unsolicited_router(CorrelationClassifier, sender)
+}
+
+const fn router_classifier<'a, P, K>(router: &'a UnsolicitedRouter<P, K>) -> &'a K {
+    router.classifier()
+}
+
+const fn router_has_rejected<P, K>(router: &UnsolicitedRouter<P, K>) -> bool {
+    router.has_rejected()
+}
+
+const fn router_take_rejected<P, K>(router: &mut UnsolicitedRouter<P, K>) -> Option<P> {
+    router.take_rejected()
+}
+
+const fn routed_stream_state<'a>(
+    stream: &RoutedResponseStream<'a, Envelope, BincodeSerializer, TcpStream, (), ClientCodecConfig>,
+) -> (u64, bool, usize) {
+    (
+        stream.correlation_id(),
+        stream.is_terminated(),
+        stream.frame_count(),
+    )
+}
+
 fn main() {
     let _ = (
         STREAMING_FRAMES_SENT,
+        SINK_FULL_RECYCLES,
+        SINK_PENDING_KEEPS_CONNECTION,
+        build_unsolicited_router::<Envelope, CorrelationClassifier>,
+        default_router::<Envelope>,
+        router_classifier::<Envelope, CorrelationClassifier>,
+        router_has_rejected::<Envelope, CorrelationClassifier>,
+        router_take_rejected::<Envelope, CorrelationClassifier>,
+        routed_stream_state,
         configure_socket_options,
         configure_codec,
         configure_tracing,
