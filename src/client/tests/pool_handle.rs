@@ -278,16 +278,13 @@ async fn queued_waiter_is_served_before_an_immediate_caller(
     wait_for_capacity_waits(&observer, waits_before + 1).await;
 
     drop(held);
-    // Poll the newcomer's acquisition once while the queued waiter's pending
-    // guard is still alive. Spawning alone would not guarantee that: the actor
-    // could serve the waiter before the new task is first polled, leaving the
-    // race this test exists to describe unexercised.
-    let mut newcomer = std::pin::pin!(acquire_and_record(
-        pool.handle(),
-        "newcomer",
-        1,
-        Arc::clone(&grants),
-    ));
+    // Poll the acquisition itself, not a helper that yields after taking the
+    // lease: an immediate grant makes `acquire()` return `Ready` on this first
+    // poll, while a correct enqueue returns `Pending`. Polling while the
+    // waiter's pending guard is alive also guarantees the race is attempted
+    // before the actor can serve the waiter.
+    let mut newcomer_handle = pool.handle();
+    let mut newcomer = std::pin::pin!(newcomer_handle.acquire());
     let first_poll = poll_once(newcomer.as_mut()).await;
     assert!(
         first_poll.is_pending(),
@@ -295,7 +292,9 @@ async fn queued_waiter_is_served_before_an_immediate_caller(
     );
 
     waiter.await??;
-    newcomer.await?;
+    let newcomer_lease = newcomer.await?;
+    grants.lock().await.push("newcomer");
+    drop(newcomer_lease);
 
     let observed = grants.lock().await.clone();
     assert_eq!(

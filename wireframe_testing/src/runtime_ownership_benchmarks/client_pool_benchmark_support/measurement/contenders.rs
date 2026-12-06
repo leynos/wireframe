@@ -7,10 +7,13 @@
 //! contract for a collection: each task is awaited once, a join error aborts and
 //! awaits the rest, and dropping the value aborts whatever has not been reaped.
 
-use std::sync::{
-    Arc,
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc,
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use tokio::{sync::Barrier, task::JoinHandle};
@@ -18,8 +21,50 @@ use wireframe::client::ClientError;
 
 use super::{acquire_round, phase::TestPool};
 
+/// Counts contenders that are still alive and rounds that completed.
+///
+/// Shared by the spawned tasks and a test, so a test can prove that cleanup
+/// waited for every task rather than merely assuming the capacity probe would
+/// notice a survivor.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ContenderWitness {
+    /// Tasks whose future has not yet been dropped.
+    live: Arc<AtomicUsize>,
+    /// Acquisition rounds that returned, whether they succeeded or failed.
+    completed: Arc<AtomicUsize>,
+}
+
+impl ContenderWitness {
+    /// Start an empty witness for one burst.
+    pub(crate) fn new() -> Self { Self::default() }
+
+    /// Number of contender tasks that have not yet finished or been aborted.
+    #[cfg(test)]
+    pub(crate) fn live(&self) -> usize { self.live.load(Ordering::SeqCst) }
+
+    /// Acquisition rounds that returned across every contender.
+    #[cfg(test)]
+    pub(crate) fn completed(&self) -> usize { self.completed.load(Ordering::SeqCst) }
+
+    /// Count one task that is about to be spawned.
+    fn begin_task(&self) -> LiveContender {
+        self.live.fetch_add(1, Ordering::SeqCst);
+        LiveContender(Arc::clone(&self.live))
+    }
+
+    /// Count one acquisition round that has ended.
+    fn record_completion(&self) { self.completed.fetch_add(1, Ordering::SeqCst); }
+}
+
+/// Decrements the live counter when a contender task ends or is dropped.
+struct LiveContender(Arc<AtomicUsize>);
+
+impl Drop for LiveContender {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); }
+}
+
 /// Owned contender tasks, with abort-and-await cleanup on every failure path.
-pub(super) struct Contenders {
+pub(crate) struct Contenders {
     /// Tasks in spawn order; `next` is the first not yet awaited.
     tasks: Vec<JoinHandle<()>>,
     /// Index of the next task to await.
@@ -38,7 +83,12 @@ impl Contenders {
     /// Each contender acquires and immediately drops `rounds_per_contender`
     /// leases. The tasks are not awaited until the caller calls [`Self::join`],
     /// which is what lets the blocked phase park its contenders first.
-    pub(super) fn spawn(pool: &TestPool, contenders: usize, rounds_per_contender: usize) -> Self {
+    pub(crate) fn spawn(
+        pool: &TestPool,
+        contenders: usize,
+        rounds_per_contender: usize,
+        witness: &ContenderWitness,
+    ) -> Self {
         let barrier = Arc::new(Barrier::new(contenders));
         let granted = Arc::new(AtomicUsize::new(0));
         let failures = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -51,9 +101,15 @@ impl Contenders {
             let contender_barrier = Arc::clone(&barrier);
             let contender_granted = Arc::clone(&granted);
             let contender_failures = Arc::clone(&failures);
+            let live = witness.begin_task();
+            let contender_witness = witness.clone();
             tasks.push(tokio::spawn(async move {
+                // Dropping this guard at task end (including an abort) is what
+                // makes the live count a termination witness.
+                let _live = live;
                 contender_barrier.wait().await;
                 let outcome = acquire_round(&mut handle, rounds_per_contender).await;
+                contender_witness.record_completion();
                 record_contender_result(&contender_granted, &contender_failures, outcome);
             }));
         }
@@ -68,10 +124,10 @@ impl Contenders {
     }
 
     /// Refusal messages recorded so far.
-    pub(super) fn failures(&self) -> &Mutex<Vec<String>> { &self.failures }
+    pub(crate) fn failures(&self) -> &Mutex<Vec<String>> { &self.failures }
 
     /// Wait for every contender, aborting the rest if one panicked.
-    pub(super) async fn join(&mut self) -> Result<u64, String> {
+    pub(crate) async fn join(&mut self) -> Result<u64, String> {
         while let Some(task) = self.tasks.get_mut(self.next) {
             // Store the result before advancing. If the burst timeout drops
             // this future during the await, `next` still names the pending
@@ -92,7 +148,7 @@ impl Contenders {
     }
 
     /// Abort every contender that has not been awaited, then await it.
-    pub(super) async fn abort_and_join(&mut self) -> Result<u64, String> {
+    pub(crate) async fn abort_and_join(&mut self) -> Result<u64, String> {
         self.abort_remaining().await;
         collect_failures(&self.failures, self.spawned)?;
         Ok(u64::try_from(self.granted.load(Ordering::SeqCst)).unwrap_or(u64::MAX))
@@ -171,4 +227,68 @@ fn collect_failures(failures: &Mutex<Vec<String>>, contenders: usize) -> Result<
         ));
     }
     Ok(())
+}
+
+/// How long cleanup may take to abort and await the contenders.
+///
+/// Aborting marks a task; awaiting its join handle is what proves the task has
+/// actually stopped. The bound turns a task that ignores cancellation into a
+/// reported error rather than a second hang inside cleanup.
+pub(super) const CONTENDER_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Contenders for one burst, kept outside the burst future.
+///
+/// The future borrows this record, so a timeout that drops the future leaves
+/// the contenders available for [`abort_and_join_contenders`].
+pub(crate) struct BurstContenders {
+    /// Tasks currently registered for the burst, if it has spawned any.
+    pub(super) contenders: Option<Contenders>,
+    /// Shared liveness and completion counters for those tasks.
+    pub(super) witness: ContenderWitness,
+}
+
+impl BurstContenders {
+    /// Start an empty record sharing `witness`'s counters.
+    pub(super) fn new(witness: &ContenderWitness) -> Self {
+        Self {
+            contenders: None,
+            witness: witness.clone(),
+        }
+    }
+
+    /// Build an empty record for a test that spawns contenders itself.
+    #[cfg(test)]
+    pub(crate) fn for_test(witness: &ContenderWitness) -> Self { Self::new(witness) }
+
+    /// Spawn contenders into this record, as the burst does.
+    #[cfg(test)]
+    pub(crate) fn spawn_for_test(
+        &mut self,
+        pool: &TestPool,
+        contenders: usize,
+        rounds_per_contender: usize,
+    ) {
+        self.contenders = Some(Contenders::spawn(
+            pool,
+            contenders,
+            rounds_per_contender,
+            &self.witness,
+        ));
+    }
+}
+
+/// Abort and await every contender still registered in the burst record.
+pub(super) async fn abort_and_join_contenders(
+    contenders: &mut BurstContenders,
+) -> Result<(), String> {
+    let Some(mut owned) = contenders.contenders.take() else {
+        return Ok(());
+    };
+    match tokio::time::timeout(CONTENDER_CLEANUP_TIMEOUT, owned.abort_and_join()).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => Err(format!("contender cleanup failed: {error}")),
+        Err(_) => Err(format!(
+            "contender cleanup did not finish within {CONTENDER_CLEANUP_TIMEOUT:?}"
+        )),
+    }
 }

@@ -287,6 +287,22 @@ async fn scheduler_failure_during_an_in_flight_probe_reports_scheduler_failed() 
     drop(core);
 }
 
+/// An idle handle must not keep the pool's sockets alive after close.
+#[tokio::test]
+async fn an_idle_handle_does_not_keep_the_core_alive_after_close() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let pool = test_pool_with_gate(Some(Arc::clone(&drops)), None);
+    let handle = pool.handle();
+    pool.close().await;
+    wait_for_core_drops(
+        &drops,
+        2,
+        "close must release the core and its slot even while a handle survives",
+    )
+    .await;
+    drop(handle);
+}
+
 /// Uncontended acquisition stays on the caller-side path and is counted.
 #[tokio::test]
 async fn uncontended_acquire_grants_immediately_and_releases_without_deregistering() {

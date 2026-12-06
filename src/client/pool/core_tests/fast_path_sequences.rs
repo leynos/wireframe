@@ -57,7 +57,7 @@ fn model_handle(
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     drop(receiver);
     let scheduler = SchedulerHandle::new(sender, status);
-    PoolHandle::new(scheduler, Arc::clone(core), 1)
+    PoolHandle::new(scheduler, core, 1)
 }
 
 /// One modelled operation and the index it applies to.

@@ -1408,19 +1408,21 @@ deferred under
 [ADR 013](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md).
 
 Since [#945](https://github.com/leynos/wireframe/issues/945), an uncontended
-`PoolHandle::acquire` is a caller-side immediate grant. The handle keeps an
-`Arc<PoolCore>` beside its scheduler handle, so it can probe the rotated slot
-permits without a mailbox round trip; the core reference creates no ownership
-cycle because `PoolCore` owns no handle, sender, or queue. Before probing, and
-again after a permit is taken, the caller reads
-`SchedulerStatus::pending_acquisitions` with sequentially consistent ordering.
-Every actor-routed acquisition increments that counter before its lifecycle
-check and send, and decrements it when its reply arrives, its send fails, or
-its future is dropped. The second read is the fast path's linearization point:
-if the lifecycle is no longer running, shutdown has been published, or any
-acquisition is pending, the permit is dropped and the caller uses the unchanged
-actor path. A concurrent pending increment therefore takes priority over the
-probe, so a queued waiter is never overtaken.
+`PoolHandle::acquire` is a caller-side immediate grant. The handle keeps a
+`Weak<PoolCore>` beside its scheduler handle and upgrades it for one probe, so
+it can probe the rotated slot permits without a mailbox round trip. The
+upgraded reference lives only for that attempt and is moved into a successful
+lease, so it creates no ownership cycle, and an idle handle cannot keep slot
+storage or sockets alive after `close()`. Before probing, and again after a
+permit is taken, the caller reads `SchedulerStatus::pending_acquisitions` with
+sequentially consistent ordering. Every actor-routed acquisition increments
+that counter before its lifecycle check and send, and decrements it when its
+reply arrives, its send fails, or its future is dropped. The second read is the
+fast path's linearization point: if the lifecycle is no longer running,
+shutdown has been published, or any acquisition is pending, the permit is
+dropped and the caller uses the unchanged actor path. A concurrent pending
+increment therefore takes priority over the probe, so a queued waiter is never
+overtaken.
 
 `PoolCore::try_acquire_permit` is recorded as `mode="immediate"` whether the
 caller or the actor's sweep performed it. A probe that holds a permit while

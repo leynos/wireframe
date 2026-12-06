@@ -8,7 +8,13 @@ use wireframe::{
     test_helpers::pool_client::build_preamble_pool,
 };
 
-use super::super::measurement::{CONTENDED_WAIT_TIMEOUT, contended_round_bounded};
+use super::super::measurement::{
+    BurstContenders,
+    CONTENDED_WAIT_TIMEOUT,
+    ContenderWitness,
+    contended_round_bounded_witnessed,
+    run_burst_with_timeout,
+};
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::{
     AcquisitionMode,
     PoolWorkload,
@@ -115,9 +121,11 @@ async fn sampled_bursts_report_this_runs_churn() {
 /// aborted and awaited: if it survived, it would still be competing for the
 /// capacity released here and would steal a lease from the next burst.
 ///
-/// The probe afterwards is the observable proof. It runs on the same pool, and
-/// succeeds only if no stranded contender is holding or queued for the single
-/// permit.
+/// The witness counters are the direct cleanup proof: both tasks are gone
+/// (`live == 0`) and the refused contender's round has completed
+/// (`completed == 1`), immediately after the burst returns and before any
+/// further await. The capacity probe afterwards establishes only that the
+/// pool's permit is usable again.
 #[tokio::test]
 async fn a_failed_burst_leaves_no_contender_behind() {
     let (server, pool, _preamble) =
@@ -128,6 +136,7 @@ async fn a_failed_burst_leaves_no_contender_behind() {
     // warm socket.
     let _server = server;
     let observer = pool.task_churn_observer();
+    let witness = ContenderWitness::new();
     let workload = PoolWorkload {
         pool_size: 1,
         mode: AcquisitionMode::ContendedFifo,
@@ -137,11 +146,23 @@ async fn a_failed_burst_leaves_no_contender_behind() {
     };
 
     let started = Instant::now();
-    let outcome = contended_round_bounded(workload, &pool, &observer).await;
+    let outcome = contended_round_bounded_witnessed(workload, &pool, &observer, &witness).await;
 
     assert!(
         outcome.is_err(),
         "a pool that admits one waiter cannot park two contenders, so the burst must fail"
+    );
+    // Read the witness immediately: an await here would let a stranded task
+    // finish and hide the failure this assertion exists to catch.
+    assert_eq!(
+        witness.live(),
+        0,
+        "the failed burst must abort and await every contender before returning"
+    );
+    assert_eq!(
+        witness.completed(),
+        1,
+        "the refused contender completes; the parked contender must be aborted, not completed"
     );
     assert!(
         started.elapsed() < CONTENDED_WAIT_TIMEOUT,
@@ -167,4 +188,57 @@ async fn a_failed_burst_leaves_no_contender_behind() {
         1,
         "the failed burst must not have spawned a replacement scheduler task"
     );
+}
+
+/// A timed-out burst must abort and await every contender before returning.
+///
+/// The outer timeout drops the burst future, so the contenders are cleaned up
+/// from a slot rather than by the round's own error path. The witness proves
+/// that cleanup awaited them: no task is live and no acquisition round
+/// completed once the timeout returns. If the abort were not awaited, a live
+/// contender could still compete in the next sample.
+#[tokio::test]
+async fn a_timed_out_burst_reaps_every_contender() {
+    let (server, pool, _preamble) = build_preamble_pool(ClientPoolConfig::default().pool_size(1))
+        .await
+        .expect("the timeout pool must be constructible");
+    let _server = server;
+    let mut holder = pool.handle();
+    let held = holder
+        .acquire()
+        .await
+        .expect("the test must hold the only permit");
+
+    let witness = ContenderWitness::new();
+    let mut contenders = BurstContenders::for_test(&witness);
+    contenders.spawn_for_test(&pool, 4, 1);
+    let timed_out = run_burst_with_timeout(
+        &mut contenders,
+        std::future::pending::<()>(),
+        Duration::from_millis(50),
+    )
+    .await;
+
+    assert!(
+        timed_out.is_err(),
+        "a burst future that never completes must be reported as a timeout"
+    );
+    assert_eq!(
+        witness.live(),
+        0,
+        "the timeout must abort and await every contender before returning"
+    );
+    assert_eq!(
+        witness.completed(),
+        0,
+        "a contender blocked on the held permit must not complete a round"
+    );
+
+    drop(held);
+    let lease = tokio::time::timeout(Duration::from_secs(1), pool.acquire())
+        .await
+        .expect("the timed-out burst must leave the pool's capacity usable")
+        .expect("the probe acquisition must succeed");
+    drop(lease);
+    pool.close().await;
 }

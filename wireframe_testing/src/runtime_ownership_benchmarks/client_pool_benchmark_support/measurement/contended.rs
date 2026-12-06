@@ -33,12 +33,14 @@
 //! uncontended workloads, which assert the same counter is *zero* when the pool
 //! is never exhausted, so a counter that merely increments wantonly fails there.
 
+#[cfg(test)]
+use std::future::Future;
 use std::{sync::Mutex, time::Duration};
 
 use wireframe::client::PoolTaskChurnObserver;
 
 use super::{
-    contenders::Contenders,
+    contenders::{BurstContenders, ContenderWitness, Contenders, abort_and_join_contenders},
     phase::{TestHandle, TestPool},
     pool_config,
 };
@@ -132,28 +134,91 @@ pub(crate) async fn contended_round_bounded(
     pool: &TestPool,
     observer: &PoolTaskChurnObserver,
 ) -> Result<u64, String> {
-    let burst = contended_round(workload, pool, observer);
-    let Ok(result) = tokio::time::timeout(CONTENDED_BURST_TIMEOUT, burst).await else {
-        return Err(format!(
+    let witness = ContenderWitness::new();
+    contended_round_bounded_witnessed(workload, pool, observer, &witness).await
+}
+
+/// Run one bounded burst while exposing the contender witness to the caller.
+///
+/// The witness lets a test prove that cleanup terminated every task before the
+/// burst returned, rather than relying on a later capacity probe.
+pub(crate) async fn contended_round_bounded_witnessed(
+    workload: PoolWorkload,
+    pool: &TestPool,
+    observer: &PoolTaskChurnObserver,
+    witness: &ContenderWitness,
+) -> Result<u64, String> {
+    let mut contenders = BurstContenders::new(witness);
+    let burst = contended_round(workload, pool, observer, &mut contenders);
+    if let Ok(result) = tokio::time::timeout(CONTENDED_BURST_TIMEOUT, burst).await {
+        // A phase can return an error with contenders still registered, so
+        // reap them before reporting either outcome.
+        let cleanup = abort_and_join_contenders(&mut contenders).await;
+        match (result, cleanup) {
+            (Ok(grants), Ok(())) => Ok(grants),
+            (Ok(_), Err(cleanup_error)) => Err(cleanup_error),
+            (Err(error), Ok(())) => Err(error),
+            (Err(error), Err(cleanup_error)) => Err(format!("{error}; {cleanup_error}")),
+        }
+    } else {
+        // The future was dropped mid-burst. Its contender record is still
+        // here, because the future only borrowed it, so abort and await
+        // every task before reporting the timeout.
+        let cleanup = abort_and_join_contenders(&mut contenders).await;
+        let mut error = format!(
             "contended burst did not complete within {CONTENDED_BURST_TIMEOUT:?}: every contender \
              is stalled with waiters still queued (pool acquire-path hang, last observed before \
              #535 and not reproduced since; see docs/runtime-ownership-baselines.md and issue \
              #647)"
-        ));
-    };
-    result
+        );
+        if let Err(cleanup_error) = cleanup {
+            error.push_str("; ");
+            error.push_str(&cleanup_error);
+        }
+        Err(error)
+    }
+}
+
+/// Run a burst future under a timeout, reaping its contenders on expiry.
+///
+/// The burst future only borrows the contender record, so a timeout leaves the
+/// tasks available for an abort-and-await before this returns.
+#[cfg(test)]
+pub(crate) async fn run_burst_with_timeout<F>(
+    contenders: &mut BurstContenders,
+    burst: F,
+    limit: Duration,
+) -> Result<F::Output, String>
+where
+    F: Future,
+{
+    if let Ok(output) = tokio::time::timeout(limit, burst).await {
+        abort_and_join_contenders(contenders).await?;
+        Ok(output)
+    } else {
+        let cleanup = abort_and_join_contenders(contenders).await;
+        let mut error = format!("contended burst did not complete within {limit:?}");
+        if let Err(cleanup_error) = cleanup {
+            error.push_str("; ");
+            error.push_str(&cleanup_error);
+        }
+        Err(error)
+    }
 }
 
 /// Empty the pool, prove contenders had to wait for it, then run the rounds.
 ///
 /// The leases taken to empty the pool are scaffolding, not measured work, and
-/// are deliberately excluded from the returned grant count.
+/// are deliberately excluded from the returned grant count. Contenders stay in
+/// the record between phases, so the bounded wrapper can abort and await them if
+/// the future is dropped mid-burst.
 async fn contended_round(
     workload: PoolWorkload,
     pool: &TestPool,
     observer: &PoolTaskChurnObserver,
+    contenders: &mut BurstContenders,
 ) -> Result<u64, String> {
-    let contenders = workload.mode.contenders(workload.contenders);
+    let contender_count = workload.mode.contenders(workload.contenders);
     let mut holdings_handle = pool.handle();
     let held = hold_all_capacity(&mut holdings_handle, exhaustive_holdings(workload)).await?;
     let held_count = held.len();
@@ -165,9 +230,17 @@ async fn contended_round(
     // Spawn the contenders, then wait for the pool to report them parking.
     // Nothing is released until that report arrives, which is what makes the
     // parked waiters an observed fact rather than a hopeful one.
-    let mut blocked = Contenders::spawn(pool, contenders, 1);
+    contenders.contenders = Some(Contenders::spawn(
+        pool,
+        contender_count,
+        1,
+        &contenders.witness,
+    ));
+    let Some(blocked) = contenders.contenders.as_ref() else {
+        return Err("contenders missing immediately after spawn".to_owned());
+    };
     let reported =
-        awaits_forced_waits(observer, waits_before, contenders, blocked.failures()).await;
+        awaits_forced_waits(observer, waits_before, contender_count, blocked.failures()).await;
 
     // Release the holdings as a unit, so every permit returns at once and the
     // parked contenders are served one at a time as each drops the lease it
@@ -178,19 +251,34 @@ async fn contended_round(
         // A failure may leave contenders parked forever: nobody will release
         // capacity for them now. Abort and await them so none survives into
         // the next burst.
-        drop(blocked.abort_and_join().await);
+        if let Err(cleanup_error) = abort_and_join_contenders(contenders).await {
+            return Err(format!("{error}; {cleanup_error}"));
+        }
         return Err(error);
     }
 
-    let blocked_grants = blocked.join().await?;
+    let Some(blocked_join) = contenders.contenders.as_mut() else {
+        return Err("contenders missing after the wait witness".to_owned());
+    };
+    let blocked_grants = blocked_join.join().await?;
+    contenders.contenders = None;
     if blocked_grants == 0 {
         return Err(format!(
             "a burst that held all {held_count} permits granted no contended lease"
         ));
     }
 
-    let mut churn_contenders = Contenders::spawn(pool, contenders, CONTENDED_ROUNDS_PER_CONTENDER);
-    let churn_grants = churn_contenders.join().await?;
+    contenders.contenders = Some(Contenders::spawn(
+        pool,
+        contender_count,
+        CONTENDED_ROUNDS_PER_CONTENDER,
+        &contenders.witness,
+    ));
+    let Some(churn) = contenders.contenders.as_mut() else {
+        return Err("contenders missing after the blocked phase".to_owned());
+    };
+    let churn_grants = churn.join().await?;
+    contenders.contenders = None;
     Ok(blocked_grants.saturating_add(churn_grants))
 }
 

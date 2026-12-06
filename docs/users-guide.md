@@ -2847,10 +2847,14 @@ A rising `exhausted` rate means work is arriving faster than permits can serve
 it. Dropping your own `acquire()` future does not end a race, which still
 records `granted`, so `cancelled` appears only when a pool and all its handles
 are dropped without `close()` in the middle of a race. Compare started and
-finished races to find any that stay active. `granted` records the permit a
-probe obtained, not the lease a caller received: a fast-path probe that loses
-its post-probe re-check returns the permit, and the pool's immediate-grant
-counter is the delivered-lease figure.
+finished races to find any that stay active.
+`wireframe_pool_permit_races_total{outcome="granted"}` counts only blocked
+races that obtained a permit. A fast-path probe does not start or finish a
+race. A probe that loses its post-probe re-check returns its permit and still
+increments
+`wireframe_pool_acquisitions_total{mode="immediate",outcome="granted"}`. That
+counter also includes the scheduler's inline grants, so it does not count
+leases delivered to callers.
 
 ## Streaming responses and server pushes
 

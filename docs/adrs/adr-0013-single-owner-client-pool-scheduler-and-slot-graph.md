@@ -972,10 +972,13 @@ and the actor's inline sweep; it never named an actor-only path.
 
 ### Ownership and lifetime
 
-`PoolHandle` keeps an `Arc<PoolCore>` beside its scheduler handle. The core
-owns the fixed slots and the shutdown flag but no handle, sender, or queue, so
-the reference creates no cycle. A handle's effective lifetime is unchanged: it
-already kept the slots alive through the scheduler task's core reference.
+`PoolHandle` keeps a `Weak<PoolCore>` beside its scheduler handle and upgrades
+it for one probe. The upgraded reference lives only for that attempt and is
+moved into the lease on success, so it creates no cycle and an idle handle
+never keeps slot storage alive. While the pool is open, the pool owner or the
+scheduler task holds the core strongly; after `close()` both are gone, so the
+core and its sockets can be released even while a handle survives. A lease
+still holds the core strongly for as long as the lease exists.
 `PoolHandle::drop` sends `DeregisterHandle` only when the handle has sent at
 least one `Acquire`, so a handle that only ever used the fast path performs no
 actor-side registration or deregistration. A handle that falls back once sets

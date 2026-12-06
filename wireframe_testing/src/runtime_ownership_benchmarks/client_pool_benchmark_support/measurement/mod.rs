@@ -42,7 +42,13 @@ pub use contended::CONTENDED_BURST_TIMEOUT;
 // hand-built pool to prove a failed burst leaves no contender behind. Gated
 // with them so a non-test build carries no unused re-export.
 #[cfg(test)]
-pub(super) use contended::{CONTENDED_WAIT_TIMEOUT, contended_round_bounded};
+pub(super) use contended::{
+    CONTENDED_WAIT_TIMEOUT,
+    contended_round_bounded_witnessed,
+    run_burst_with_timeout,
+};
+#[cfg(test)]
+pub(super) use contenders::{BurstContenders, ContenderWitness};
 pub use distribution::{CONTENDED_LATENCY_SAMPLES, ContendedLatency, measure_contended_latency};
 pub use harness::PoolHarness;
 use wireframe::client::ClientError;

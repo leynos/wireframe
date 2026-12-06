@@ -1,6 +1,6 @@
 //! Logical-session handle API for fair pooled acquisition.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::{core::PoolCore, lease::PooledClientLease, scheduler::SchedulerHandle};
 use crate::{
@@ -10,7 +10,11 @@ use crate::{
 };
 
 /// Result of one caller-side immediate probe.
-type ImmediateProbe = super::core::SlotPermit;
+///
+/// The strong core reference is kept for the probe's lifetime, so the slots
+/// cannot disappear between taking a permit and re-checking it. It is dropped
+/// with the probe (or moved into the lease) and is never stored on the handle.
+type ImmediateProbe<S, P, C> = (Arc<PoolCore<S, P, C>>, super::core::SlotPermit);
 
 /// Stable logical-session identity for fair pooled acquisition.
 ///
@@ -49,11 +53,13 @@ where
     scheduler: SchedulerHandle<S, P, C>,
     /// Shared slot storage used by the caller-side immediate grant.
     ///
-    /// This is the same `Arc` the pool and every lease hold. It introduces no
-    /// ownership cycle: `PoolCore` owns neither a handle nor a sender, so a
-    /// handle keeps the slots alive for exactly as long as it did before, when
-    /// it reached them through the scheduler task's own core reference.
-    core: Arc<PoolCore<S, P, C>>,
+    /// Deliberately weak: the probe upgrades it for the duration of one
+    /// attempt and drops that strong reference with the probe or moves it into
+    /// the lease. While the pool is open, the pool owner or its scheduler task
+    /// holds the core alive, so the fast path works. After `close()` the
+    /// scheduler task has ended and the pool owner is gone, so an idle handle
+    /// cannot keep the core's sockets open.
+    core: Weak<PoolCore<S, P, C>>,
     /// Scheduler identity removed when this handle is dropped.
     handle_id: u64,
     /// Whether this handle has ever sent an `Acquire` command.
@@ -71,14 +77,14 @@ where
     C: Send + 'static,
 {
     /// Bind a scheduler-assigned identity to the pool's command handle.
-    pub(crate) const fn new(
+    pub(crate) fn new(
         scheduler: SchedulerHandle<S, P, C>,
-        core: Arc<PoolCore<S, P, C>>,
+        core: &Arc<PoolCore<S, P, C>>,
         handle_id: u64,
     ) -> Self {
         Self {
             scheduler,
-            core,
+            core: Arc::downgrade(core),
             handle_id,
             is_registered: false,
         }
@@ -191,7 +197,7 @@ where
     #[cfg(test)]
     async fn try_immediate_grant(&self) -> Option<PooledClientLease<S, P, C>> {
         let probe = self.begin_immediate_grant()?;
-        self.core.fast_path_after_probe().await;
+        probe.0.fast_path_after_probe().await;
         self.finish_immediate_grant(probe)
     }
 
@@ -200,11 +206,13 @@ where
     /// The pre-probe check is an optimization, not the guarantee: a concurrent
     /// actor-routed acquisition may increment the pending count after this
     /// check. [`Self::finish_immediate_grant`] is where that is decided.
-    pub(super) fn begin_immediate_grant(&self) -> Option<ImmediateProbe> {
-        if !self.fast_path_is_clear() {
+    pub(super) fn begin_immediate_grant(&self) -> Option<ImmediateProbe<S, P, C>> {
+        let core = self.core.upgrade()?;
+        if !self.fast_path_is_clear(&core) {
             return None;
         }
-        self.core.try_acquire_permit()
+        let permit = core.try_acquire_permit()?;
+        Some((core, permit))
     }
 
     /// Apply the post-probe re-check and build the lease.
@@ -224,23 +232,25 @@ where
     /// and it never registers the handle or enters a fairness queue.
     pub(super) fn finish_immediate_grant(
         &self,
-        probe: ImmediateProbe,
+        probe: ImmediateProbe<S, P, C>,
     ) -> Option<PooledClientLease<S, P, C>> {
-        if !self.fast_path_is_clear() {
-            drop(probe);
+        let (core, (slot_index, permit)) = probe;
+        if !self.fast_path_is_clear(&core) {
             return None;
         }
-        let (slot_index, permit) = probe;
-        let lease = PooledClientLease::new(Arc::clone(&self.core), slot_index, permit)?;
+        let lease = PooledClientLease::new(core, slot_index, permit)?;
         self.scheduler.record_immediate_grant();
         Some(lease)
     }
 
     /// Report whether no slow-path acquisition or lifecycle edge is in flight.
-    fn fast_path_is_clear(&self) -> bool {
+    ///
+    /// The caller supplies the upgraded core so the probe and its re-check act
+    /// on the same storage even if the pool owner drops in between.
+    fn fast_path_is_clear(&self, core: &PoolCore<S, P, C>) -> bool {
         self.scheduler.is_running()
             && self.scheduler.pending_acquisitions() == 0
-            && !self.core.is_shutdown()
+            && !core.is_shutdown()
     }
 
     /// Attempt one immediate grant without any await point.

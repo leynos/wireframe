@@ -147,7 +147,7 @@ where
     #[must_use]
     pub fn handle(&self) -> PoolHandle<S, P, C> {
         let handle_id = self.scheduler.allocate_handle_id();
-        PoolHandle::new(self.scheduler.clone(), Arc::clone(&self.core), handle_id)
+        PoolHandle::new(self.scheduler.clone(), &self.core, handle_id)
     }
 
     /// Acquire one pooled-client lease.

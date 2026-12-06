@@ -194,22 +194,8 @@ impl ClientPoolHandleWorld {
         wait_for_more_capacity_waits(pool, waits_before).await?;
 
         drop(held);
-        // Poll the newcomer once while the waiter's pending guard is still
-        // alive, so the scenario provably attempts admission before the actor
-        // can serve the waiter. A spawn alone would leave that to scheduling.
-        let mut newcomer = std::pin::pin!(acquire_and_record(
-            pool.handle(),
-            "newcomer",
-            1,
-            Arc::clone(&grants),
-        ));
-        if poll_once(newcomer.as_mut()).await.is_ready() {
-            return Err(
-                "the newcomer granted immediately instead of queueing behind the waiter".into(),
-            );
-        }
+        acquire_as_newcomer(pool, Arc::clone(&grants)).await?;
         waiter.await??;
-        newcomer.await?;
         self.record_grants(grants).await
     }
 
@@ -300,6 +286,29 @@ async fn wait_for_more_capacity_waits(pool: &TestClientPool, waits_before: u64) 
 /// served polls it here instead of relying on scheduler order.
 async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
     std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
+}
+
+/// Acquire as a newcomer that must queue behind the pending waiter.
+///
+/// The first poll happens before the actor can serve the waiter, so an
+/// immediate grant returns `Ready` and fails the scenario. A correct enqueue
+/// returns `Pending`; awaiting the future then completes after the waiter has
+/// been served and released.
+async fn acquire_as_newcomer(
+    pool: &TestClientPool,
+    grants: Arc<Mutex<Vec<&'static str>>>,
+) -> TestResult {
+    let mut handle = pool.handle();
+    let mut newcomer = std::pin::pin!(handle.acquire());
+    if poll_once(newcomer.as_mut()).await.is_ready() {
+        return Err(
+            "the newcomer granted immediately instead of queueing behind the waiter".into(),
+        );
+    }
+    let lease = newcomer.await?;
+    grants.lock().await.push("newcomer");
+    drop(lease);
+    Ok(())
 }
 
 async fn spawn_fifo_waiters(
