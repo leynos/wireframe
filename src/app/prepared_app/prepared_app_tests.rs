@@ -79,7 +79,7 @@ async fn prepared_connection_uses_injected_monotonic_clock() {
             ConnectionAttempt {
                 clock: &clock,
                 shutdown: &CancellationToken::new(),
-                peer_addr: None,
+                origin: crate::hooks::ConnectionOrigin::default(),
             },
         )
         .await

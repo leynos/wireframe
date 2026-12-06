@@ -159,6 +159,9 @@ allowed.
 
 [^1]: [Issue #1023](https://github.com/leynos/wireframe/issues/1023).
 [^2]: [Issue #1015](https://github.com/leynos/wireframe/issues/1015).
+      [ADR 024](../adrs/adr-0024-carry-the-decoded-preamble-into-the-connection-context.md)
+      records the interim hand-off of the decoded bincode preamble to protocol
+      hooks; it does not satisfy this criterion for application handlers.
 [^3]: mxd pins wireframe v0.3.0;
       [`src/wireframe/codec/frame.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/codec/frame.rs)
       and [`src/wireframe/handshake.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/handshake.rs)

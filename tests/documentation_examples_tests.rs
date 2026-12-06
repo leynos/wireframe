@@ -89,6 +89,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-send-response",
     "guide-server-configuration",
     "guide-server-preamble",
+    "guide-server-preamble-context",
     "guide-server-push",
     "guide-session-registry",
     "guide-shared-state",
