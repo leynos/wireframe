@@ -2,6 +2,8 @@
 
 mod availability;
 
+mod close_after;
+
 mod completion;
 
 mod grace;
@@ -11,6 +13,8 @@ mod grace_warning;
 pub(super) mod installed_output;
 
 mod push_ordering;
+
+mod seal_gate;
 
 mod shutdown_drain;
 

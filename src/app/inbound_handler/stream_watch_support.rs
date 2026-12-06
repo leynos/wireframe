@@ -35,7 +35,7 @@ type Prepared = PreparedApp<BincodeSerializer, (), Envelope>;
 pub(super) type Client = Framed<DuplexStream, LengthDelimitedCodec>;
 
 /// Bytes the in-memory transport may buffer in each direction.
-const DUPLEX_CAPACITY: usize = 1024;
+pub(super) const DUPLEX_CAPACITY: usize = 1024;
 
 /// Bound for a step that has to complete on its own.
 ///
@@ -78,6 +78,19 @@ pub(super) async fn spawn_connection(app: App) -> TestResult<Scenario> {
 /// than that reply; a reply larger than the transport buffer cannot be written
 /// in one go.
 pub(super) async fn spawn_connection_buffering(app: App, capacity: usize) -> TestResult<Scenario> {
+    spawn_stoppable_connection(app, capacity)
+        .await
+        .map(|(scenario, _stop)| scenario)
+}
+
+/// Prepare `app` and spawn its connection, returning the token that stops it.
+///
+/// A scenario that needs a server stop to land at a chosen moment cancels the
+/// token itself; the others never see it.
+pub(super) async fn spawn_stoppable_connection(
+    app: App,
+    capacity: usize,
+) -> TestResult<(Scenario, CancellationToken)> {
     let prepared: Prepared = app
         .prepare()
         .await
@@ -88,10 +101,13 @@ pub(super) async fn spawn_connection_buffering(app: App, capacity: usize) -> Tes
         let observed = shutdown.clone();
         async move { process_connection(server, context(&prepared, &observed)).await }
     });
-    Ok(Scenario {
-        client: Framed::new(client, LengthDelimitedCodec::new()),
-        connection,
-    })
+    Ok((
+        Scenario {
+            client: Framed::new(client, LengthDelimitedCodec::new()),
+            connection,
+        },
+        shutdown,
+    ))
 }
 
 /// Borrow the prepared application as the runtime's processing context.
@@ -117,6 +133,7 @@ where
         max_concurrent_assemblies: prepared.max_concurrent_assemblies,
         read_timeout_ms: prepared.read_timeout_ms,
         shutdown,
+        drain: crate::close::DrainSignal::never(),
         push_queues: prepared.push_queues(),
         session_registry: std::sync::Arc::clone(&prepared.session_registry),
         // The scenario talks to the server over an in-memory duplex, so there

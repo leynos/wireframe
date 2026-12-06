@@ -17,7 +17,7 @@
 //! # drop((queues, handle));
 //! ```
 
-mod queues;
+pub(crate) mod queues;
 
 pub(crate) use self::queues::{FrameLike, PushHandleInner};
 pub use self::queues::{

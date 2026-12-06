@@ -11,12 +11,16 @@
 
 #[path = "documentation_examples_tests/example_validation.rs"]
 mod example_validation;
+
 #[path = "documentation_examples_tests/links.rs"]
 mod links;
+
 #[path = "common/repo_access.rs"]
 mod repo_access;
+
 #[path = "documentation_examples_tests/shell_commands.rs"]
 mod shell_commands;
+
 #[path = "common/tested_examples.rs"]
 mod tested_examples;
 
@@ -52,6 +56,8 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-client-send-streaming",
     "guide-client-tracing",
     "guide-client-typed-with",
+    "guide-close-after-reply",
+    "guide-close-connection",
     "guide-connection-actor",
     "guide-const-client",
     "guide-const-config",
@@ -93,6 +99,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-session-registry",
     "guide-shared-state",
     "guide-state-max-concurrent-assemblies",
+    "guide-stop-with-drain",
     "guide-streaming-request-handler",
     "guide-testing-dependencies",
     "guide-testing-fixtures",
@@ -125,6 +132,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "migration-protocol-hooks-after",
     "migration-protocol-hooks-before",
     "migration-reassembler-new",
+    "migration-response-close-after",
     "migration-server-from-app",
     "migration-server-lifecycle-harness",
     "migration-state-max-concurrent-assemblies",

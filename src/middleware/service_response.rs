@@ -8,14 +8,101 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use tokio::{sync::Notify, time::Instant};
+
 use super::FrameContainer;
-use crate::{app::Envelope, hooks::ErasedProtocolError, response::Response};
+use crate::{app::Envelope, close::CloseMode, hooks::ErasedProtocolError, response::Response};
 
 /// Shared take-once slot holding a route's explicit response body.
 ///
 /// Clones of a [`ServiceResponse`] share the slot, so whichever copy is
 /// consumed first takes the body exactly once.
 pub(super) type DeferredBody = Arc<Mutex<Option<Response<Envelope, ErasedProtocolError>>>>;
+
+/// Hand-off of a route handler's response from inside the middleware chain.
+///
+/// The connection cannot see a [`ServiceResponse`] until the chain returns,
+/// but a handler's graceful close deadline starts when the handler returns.
+/// The route service publishes its response here as soon as it is built, so
+/// the connection records the close while any remaining middleware is still
+/// running and the deadline can bound that middleware.
+#[derive(Clone)]
+pub(crate) struct DeferredSlot {
+    /// Response the route handler built, shared with its `ServiceResponse`.
+    body: DeferredBody,
+    /// When the handler stored its response.
+    started: Arc<Mutex<Option<Instant>>>,
+    /// Wakes the connection when `body` is first filled.
+    filled: Arc<Notify>,
+}
+
+impl Default for DeferredSlot {
+    fn default() -> Self { Self::new() }
+}
+
+impl std::fmt::Debug for DeferredSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeferredSlot")
+            .field("filled", &self.is_filled())
+            .finish()
+    }
+}
+
+impl DeferredSlot {
+    /// Create an empty slot.
+    pub(crate) fn new() -> Self {
+        Self {
+            body: Arc::new(Mutex::new(None)),
+            started: Arc::new(Mutex::new(None)),
+            filled: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Publish the handler's response and the instant it became available.
+    ///
+    /// Only the first call has an effect: the slot holds one response.
+    pub(crate) fn fill(&self, response: Response<Envelope, ErasedProtocolError>) {
+        {
+            let mut body = self.body.lock().unwrap_or_else(PoisonError::into_inner);
+            if body.is_some() {
+                return;
+            }
+            *body = Some(response);
+        }
+        *self.started.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        self.filled.notify_one();
+    }
+
+    /// The body a [`ServiceResponse`] carries for later delivery.
+    pub(crate) fn into_body(self) -> DeferredBody { Arc::clone(&self.body) }
+
+    /// Whether the handler has published its response yet.
+    fn is_filled(&self) -> bool {
+        self.body
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Wait until the handler publishes its response.
+    pub(crate) async fn filled(&self) { self.filled.notified().await; }
+
+    /// When the handler built its response, if it has published one.
+    ///
+    /// The instant survives the body being taken for delivery, so the reply
+    /// window can still be measured from the handler's return.
+    pub(crate) fn started(&self) -> Option<Instant> {
+        *self.started.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The close the published response asks for, with its start instant.
+    pub(crate) fn close(&self) -> Option<(CloseMode, Instant)> {
+        let body = self.body.lock().unwrap_or_else(PoisonError::into_inner);
+        let mode = body.as_ref().and_then(Response::close_mode)?;
+        let started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        Some((mode, (*started)?))
+    }
+}
 
 /// Response produced by a handler or middleware.
 ///
@@ -25,7 +112,10 @@ pub(super) type DeferredBody = Arc<Mutex<Option<Response<Envelope, ErasedProtoco
 /// empty, and mutating it does not change what the connection actor writes.
 /// Cloning shares that take-once body slot, so the first consumer takes the
 /// body and later clones see none; equality and `Debug` ignore the body's
-/// contents.
+/// contents. Middleware that constructs a fresh `ServiceResponse` discards the
+/// deferred body, but a close that body asked for still applies: a graceful
+/// close keeps the deadline the handler stated and bounds the replacement, and
+/// an immediate close is applied after the replacement is written.
 #[derive(Default)]
 pub struct ServiceResponse {
     /// Payload returned by a handler and later encoded for transport.
@@ -107,6 +197,20 @@ impl ServiceResponse {
     pub(crate) fn take_deferred(&self) -> Option<Response<Envelope, ErasedProtocolError>> {
         let slot = self.deferred.as_ref()?;
         slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// The close the deferred response asks for, if any.
+    ///
+    /// Borrows the body rather than taking it. A handler's close deadline runs
+    /// from the moment it returns, which can be while a push write is still in
+    /// flight, so the connection needs to read the mode before the body is
+    /// consumed for delivery.
+    pub(crate) fn deferred_close_mode(&self) -> Option<CloseMode> {
+        let slot = self.deferred.as_ref()?;
+        slot.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(Response::close_mode)
     }
 
     /// Borrow the inner frame bytes.

@@ -11,7 +11,14 @@ mod core;
 mod decode;
 mod reassembly;
 mod response;
+mod response_close;
+#[cfg(test)]
+#[path = "response_close_tests.rs"]
+mod response_close_tests;
+mod response_correlation;
+mod response_drive;
 mod response_pushes;
+mod response_pushes_watch;
 mod stream_assembly;
 pub(crate) use core::{DeserFailureTracker, ResponseContext};
 

@@ -14,6 +14,9 @@ use dashmap::DashMap;
 
 use crate::push::{FrameLike, PushHandle, PushHandleInner};
 
+#[path = "session_close.rs"]
+mod close;
+
 /// Identifier assigned to a connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConnectionId(u64);

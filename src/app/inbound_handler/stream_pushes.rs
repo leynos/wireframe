@@ -158,7 +158,7 @@ pub(super) fn push_event<T>(pushes: Option<PendingPushes<T>>) -> Event<T> {
 }
 
 /// Identity this connection reports when it abandons a push write.
-const fn push_diagnostics<F>(
+pub(super) const fn push_diagnostics<F>(
     actor: &ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
 ) -> PushWriteDiagnostics
 where

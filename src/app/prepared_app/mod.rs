@@ -26,7 +26,6 @@ use tokio::{
     io::{self, AsyncRead, AsyncWrite},
     sync::mpsc,
 };
-use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
 use super::{
@@ -41,6 +40,7 @@ use super::{
     memory_budgets::MemoryBudgets,
 };
 use crate::{
+    close::ConnectionStop,
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ErasedProtocolError, WireframeProtocol},
@@ -265,8 +265,8 @@ where
 struct ConnectionAttempt<'a> {
     /// Clock used to measure the connection's duration.
     clock: &'a dyn MonotonicClock,
-    /// Token whose cancellation stops this connection.
-    shutdown: &'a CancellationToken,
+    /// Signals that stop this connection or close it gracefully.
+    stop: &'a ConnectionStop,
     /// Peer address the accept loop resolved, when it has one.
     peer_addr: Option<SocketAddr>,
 }
@@ -303,15 +303,16 @@ where
     where
         W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        self.handle_connection_with_shutdown(stream, CancellationToken::new(), None)
+        self.handle_connection_with_shutdown(stream, ConnectionStop::default(), None)
             .await
     }
 
-    /// Handle an accepted connection, stopping it when `shutdown` is cancelled.
+    /// Handle an accepted connection under the server's stop signals.
     ///
     /// The server passes its worker shutdown token here so a connection whose
     /// peer stopped reading cannot pin a graceful drain: its pending write is
-    /// abandoned, which closes the connection. It also passes the peer address
+    /// abandoned, which closes the connection. Its drain signal closes the
+    /// connection gracefully instead. The server also passes the peer address
     /// the accept loop already resolved, so connection-scoped diagnostics name
     /// the same peer the preamble hooks were given. Callers outside the server
     /// keep using [`Self::handle_connection_result`], whose token is never
@@ -319,7 +320,7 @@ where
     pub(crate) async fn handle_connection_with_shutdown<W>(
         &self,
         stream: W,
-        shutdown: CancellationToken,
+        stop: ConnectionStop,
         peer_addr: Option<SocketAddr>,
     ) -> io::Result<()>
     where
@@ -329,7 +330,7 @@ where
             stream,
             ConnectionAttempt {
                 clock: &StdMonotonicClock,
-                shutdown: &shutdown,
+                stop: &stop,
                 peer_addr,
             },
         )
@@ -347,7 +348,7 @@ where
     {
         let ConnectionAttempt {
             clock,
-            shutdown,
+            stop,
             peer_addr,
         } = attempt;
         metrics::inc_prepared_connection_uses();
@@ -375,7 +376,8 @@ where
                 push_queues: self.push_queues(),
                 session_registry: Arc::clone(&self.session_registry),
                 peer_addr,
-                shutdown,
+                shutdown: &stop.shutdown,
+                drain: &stop.drain,
                 recovery_hook: self.recovery_hook.as_deref(),
                 recovery_config: self.recovery_config.clone(),
             },

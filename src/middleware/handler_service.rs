@@ -5,11 +5,11 @@
 //! building blocks in the parent module stay under the module size limit, and
 //! so building a service from a route is read next to the services it wraps.
 
-use std::{convert::Infallible, sync::Arc};
+use std::convert::Infallible;
 
 use async_trait::async_trait;
 
-use super::{Service, ServiceRequest, ServiceResponse};
+use super::{CONNECTION_CLOSE, DeferredSlot, Service, ServiceRequest, ServiceResponse};
 use crate::{
     app::{Handler, Packet, PacketParts, ResponseHandler, Route},
     hooks::ErasedProtocolError,
@@ -121,15 +121,23 @@ struct ResponseRouteService<E: Packet> {
 impl<E: Packet> Service for ResponseRouteService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+        // The connection supplies the slot so it can read a close the handler
+        // asks for while post-handler middleware is still running. Middleware
+        // that rebuilds the request drops the carried slot, so the connection
+        // also publishes it for the duration of the call.
+        let deferred = req
+            .take_deferred_slot()
+            .or_else(|| CONNECTION_CLOSE.try_with(DeferredSlot::clone).ok())
+            .unwrap_or_default();
         let correlation_id = req.correlation_id();
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
         let response = (self.handler.as_ref())(&env).await;
-        let deferred = Arc::new(std::sync::Mutex::new(Some(response)));
+        deferred.fill(response);
         Ok(ServiceResponse::with_deferred(
             Vec::new(),
             correlation_id,
-            deferred,
+            deferred.into_body(),
         ))
     }
 }

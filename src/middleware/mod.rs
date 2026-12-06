@@ -5,13 +5,26 @@
 //! [`from_fn`] to create middleware from an async function.
 
 mod handler_service;
+#[cfg(all(test, not(loom)))]
+#[path = "handler_service_tests.rs"]
+mod handler_service_tests;
 mod service_response;
 #[cfg(all(test, not(loom)))]
 mod service_response_tests;
 
 use async_trait::async_trait;
 
+pub(crate) use self::service_response::DeferredSlot;
 pub use self::{handler_service::HandlerService, service_response::ServiceResponse};
+
+tokio::task_local! {
+    /// Slot the connection watches for a route handler's close.
+    ///
+    /// Middleware may rebuild a [`ServiceRequest`], which drops the slot the
+    /// request carried, so the connection also publishes the slot here for the
+    /// route service to find while it builds the response.
+    pub(crate) static CONNECTION_CLOSE: DeferredSlot;
+}
 
 /// Generic container for request and response frame data.
 #[derive(Debug, Default)]
@@ -45,6 +58,11 @@ pub struct ServiceRequest {
     inner: FrameContainer<Vec<u8>>,
     /// Correlation metadata preserved across middleware transformations.
     correlation_id: Option<u64>,
+    /// Slot a response-building route publishes its reply through.
+    ///
+    /// The connection creates it so a handler's close deadline can start when
+    /// the handler returns, even while post-handler middleware still runs.
+    deferred: Option<DeferredSlot>,
 }
 
 impl ServiceRequest {
@@ -54,7 +72,20 @@ impl ServiceRequest {
         Self {
             inner: FrameContainer::new(frame),
             correlation_id,
+            deferred: None,
         }
+    }
+
+    /// Attach the slot a response-building route publishes its reply through.
+    #[must_use]
+    pub(crate) fn with_deferred_slot(mut self, slot: DeferredSlot) -> Self {
+        self.deferred = Some(slot);
+        self
+    }
+
+    /// Take the publish slot, leaving the request without one.
+    pub(crate) const fn take_deferred_slot(&mut self) -> Option<DeferredSlot> {
+        self.deferred.take()
     }
 
     /// Borrow the underlying frame bytes.
