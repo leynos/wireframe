@@ -770,6 +770,127 @@ _Figure 3: Rotated slot-permit probing and the borrowed blocked-slot race._
   middleware, so roadmap item `17.4.2` should help users diagnose a TLS port
   mismatch without implying native TLS transport support already exists.
 
+## Native correlation and multiplexed sessions
+
+`WireframeClient` remains a sequential, envelope-correlated client. Its
+correlated helpers read `Packet::correlation_id` from the serialized message
+and borrow the client mutably for the whole exchange. The pool multiplies
+sockets rather than requests per socket, and it does not demultiplex replies
+across shared handles.
+
+Protocols such as Hotline, Modbus TCP, Kafka, DNS, SMB2, and 9P instead carry
+the correlation key in the frame header and may answer several requests on one
+connection. Some bind a session to that connection, so additional sockets
+cannot substitute for concurrent requests. `client::multiplex` is the interim
+initiating-role API for those protocols. It is additive: the sequential client,
+its builder, `ResponseStream`, `call_correlated`, and the pool are unchanged.
+
+### Adapter boundary
+
+`FrameCorrelation` owns the protocol-specific decisions. It names the codec's
+frame type and an associated key type, stamps a key into an outbound frame's
+native metadata, and returns the key of an inbound reply (or `None` when the
+frame is not a reply candidate). The payload is never rewritten, and the key is
+never cast or hashed into `u64`, which keeps the adapter consistent with RFC
+0003's native-identifier rule. The trait is independent of `Packet`, `Envelope`
+and the bincode serializers. One adapter instance is shared by the driver and
+every handle, so state it keeps is seen by both directions.
+
+### Driver, handles and the pending table
+
+`multiplex(stream, codec, adapter, config)` returns a cloneable
+`MultiplexHandle` and a `MultiplexDriver`. The host runs the driver, normally
+in its own task. The driver is the session's sole reader, writer and
+correlation owner. It frames through the supplied `FrameCodec` only and runs
+none of `WireframeClient`'s byte, lifecycle or error hooks, so the host must
+complete any preamble before handing over the stream.
+
+Each call registers its key before submission, and the pending table enforces
+three rules in a fixed order: a closed session is rejected first, a duplicate
+key second, and the `max_pending` bound third. Registering before submitting
+lets the driver distinguish a request whose waiter is still present from one
+that was dropped while queued.
+
+Entries move through three states:
+
+- **Queued** until the driver is about to write the request.
+- **Published** once the driver marks it under the table lock, immediately
+  before the write. The mark is what makes the request potentially visible to
+  the peer.
+- **Abandoned** when the waiter goes away after publication. The key is
+  retained until its reply arrives or the session closes, so a late reply
+  cannot reach a new request that reused the key. A waiter dropped while still
+  queued removes its entry instead, and the driver skips the write.
+
+The publication race therefore resolves in one direction: a waiter can vanish
+between registration and the write, and the driver's mark either observes the
+entry and writes, or finds it gone and skips. An entry cannot be abandoned
+before it is published.
+
+Each registration also carries an identity, because a queued command can
+outlive the registration that created it: the waiter is dropped, its key is
+released, and a new request claims the same key. The driver publishes only the
+registration named by the command, and a waiter abandons only the registration
+it owns. A stale command is therefore skipped even when its key is live again,
+and a late waiter drop cannot touch the replacement.
+
+Occupancy includes abandoned keys, so `pending_count` is an admission figure and
+`max_pending` bounds memory as well as concurrency. A reply removes its entry,
+including an abandoned one. Frames that carry no reply key, or a key with no
+deliverable waiter, are discarded and counted by `unmatched_frames`. The driver
+does not guess whether such a frame is a notification or a reply with a missing
+key; classification belongs to issue #1028.
+
+### Settlement
+
+The driver settles every retained waiter exactly once. It ends on peer EOF, a
+decode or write failure, an explicit `close()`, or the loss of every handle
+once no retained entry remains. Handle loss is signalled independently of
+command consumption, so a blocked write cannot hide it, and the driver keeps
+reading until the last abandoned key retires or another termination event
+arrives. In each case it settles the table, shuts down the write half, and
+returns an error only for a transport or codec failure. A drop guard settles
+the table if the host drops or aborts the driver future, so neither
+cancellation nor task shutdown can strand a waiter.
+
+Settlement reports `ClientError::SessionClosed { published }`. The flag is
+state-derived: a queued entry was never written, while a published or abandoned
+entry may have reached the peer. A caller can retry an unpublished request
+without protocol-level duplicate risk and must treat a published one as
+possibly executed. `close()` also fences admission immediately, so a call that
+starts after the close fails with `published: false` rather than waiting for
+the driver. The fence wins over racing work: it prevents a queued request from
+being published and a ready reply from being delivered, so those entries settle
+through `settle_all` instead.
+
+The caller owns key allocation and reuse. The session validates neither width
+nor wrap-around, and it does not skip reserved values; those policies belong to
+the protocol adapter.
+
+### Instrumentation
+
+Each call runs under a fixed `debug`-level `multiplex_call` span carrying the
+correlation key and the `ok` or `err` result. The driver runs under a
+`multiplex_session` span and records its result. Read, decode and write
+failures are logged at `warn`, and the bounded-label counter
+`wireframe_multiplex_session_terminations_total{reason}` distinguishes peer
+EOF, explicit close, handle loss, read failure, write failure and a dropped
+driver. Multiplex sessions do not take a `TracingConfig`; that configuration
+remains specific to the sequential `WireframeClient`.
+
+### Relationship to the RFC 0004 driver
+
+This is an interim initiating-role API, not a second general driver. RFC 0004
+proposes a role-neutral duplex session driver with bounded submission handles
+for both initiating and accepting peers; roadmap items 21.2.2 and 21.8.5 track
+it. That driver could absorb this model or supersede it, in which case
+`MultiplexHandle` would become a compatibility facade or be removed.
+
+Issue #1027 (framing `WireframeClient` with any `FrameCodec`) is a separate
+prerequisite for the envelope path and does not block this API. Issue #1028
+(delivering unsolicited inbound frames) shares the reader and pending-table
+mechanism but is out of scope here.
+
 ## Future work
 
 This initial design focuses on a basic request/response workflow. Future
@@ -777,6 +898,9 @@ extensions might include:
 
 - Middleware support for outgoing and incoming frames.
 - Extended per-socket multiplex control beyond the initial hybrid pool layer.
+  The interim `client::multiplex` session now covers several outstanding
+  requests on one connection, and a role-neutral RFC 0004 driver may supersede
+  it.
 - Helper traits for streaming or multiplexed protocols.
 
 By leveraging the existing abstractions for framing and serialization, client

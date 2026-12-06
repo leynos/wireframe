@@ -5,6 +5,8 @@ mod frame_codec;
 mod helpers;
 mod lifecycle;
 mod messaging;
+mod multiplex;
+mod multiplex_property;
 #[cfg(feature = "pool")]
 mod pool;
 #[cfg(feature = "pool")]

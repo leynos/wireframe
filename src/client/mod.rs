@@ -17,6 +17,7 @@ mod connect_parts;
 mod error;
 mod hooks;
 mod messaging;
+pub mod multiplex;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;
@@ -46,6 +47,13 @@ pub use hooks::{
     ClientConnectionSetupHandler,
     ClientConnectionTeardownHandler,
     ClientErrorHandler,
+};
+pub use multiplex::{
+    FrameCorrelation,
+    MultiplexConfig,
+    MultiplexDriver,
+    MultiplexHandle,
+    multiplex,
 };
 #[cfg(feature = "pool")]
 pub use pool::{
