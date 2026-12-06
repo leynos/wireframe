@@ -89,7 +89,12 @@ async fn a_blocked_write_survives_until_the_peer_closes() -> TestResult {
         "the abandoned key must keep the driver alive while the write blocks",
     )?;
 
-    drop(peer);
-    let _terminated = timeout(CALL_TIMEOUT, driver_task).await??;
+    // Release the back-pressure, then answer the abandoned request. The
+    // driver must process the reply, not merely stay pending in shutdown.
+    let mut remaining = vec![0_u8; 531];
+    timeout(CALL_TIMEOUT, peer.read_exact(&mut remaining)).await??;
+    write_reply(&mut peer, 1, b"late").await?;
+    let outcome = timeout(CALL_TIMEOUT, driver_task).await??;
+    outcome?;
     Ok(())
 }

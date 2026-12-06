@@ -2476,8 +2476,9 @@ session ends. The driver frames through the supplied `FrameCodec` only, so
 exchange any preamble before handing over the stream. One adapter instance is
 shared by the handle and the driver, so an adapter may keep state.
 
-The caller supplies and owns the keys. A key stays reserved from registration
-until its reply arrives or the session closes; reusing a reserved key fails with
+The caller supplies and owns the keys. A published key stays reserved until its
+reply arrives or the session closes, and dropping a waiter before publication
+releases the key at once. Reusing a reserved key fails with
 `ClientError::DuplicateCorrelationKey`, and a full session fails with
 `ClientError::PendingLimitReached { limit }`. The limit includes requests whose
 caller has gone away but whose reply may still arrive, so it bounds memory as
