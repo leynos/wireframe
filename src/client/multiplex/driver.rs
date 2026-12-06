@@ -115,20 +115,24 @@ where
         // waiter has already been settled or is about to be.
         self.commands.close();
         self.table.settle_all();
-        let shutdown = match timeout(WRITER_CLOSE_TIMEOUT, self.writer.close()).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => {
-                warn!(%error, "multiplex writer shutdown failed");
-                Err(ClientError::from(error))
+        let shutdown = async {
+            match timeout(WRITER_CLOSE_TIMEOUT, self.writer.close()).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(error)) => {
+                    warn!(%error, "multiplex writer shutdown failed");
+                    Err(ClientError::from(error))
+                }
+                Err(_) => {
+                    warn!("multiplex writer shutdown timed out");
+                    Err(ClientError::from(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "multiplex writer shutdown timed out",
+                    )))
+                }
             }
-            Err(_) => {
-                warn!("multiplex writer shutdown timed out");
-                Err(ClientError::from(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "multiplex writer shutdown timed out",
-                )))
-            }
-        };
+        }
+        .instrument(span.clone())
+        .await;
         let outcome = drive.and(shutdown);
         span.record("result", if outcome.is_ok() { "ok" } else { "err" });
         outcome

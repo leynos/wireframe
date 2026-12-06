@@ -78,6 +78,7 @@ impl AsyncWrite for FailingWriter {
         Poll::Ready(Ok(()))
     }
 
+    /// Succeed, so the drive error stays the only failure to report.
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
     }
@@ -197,7 +198,14 @@ async fn write_failure_path(snapshotter: &Snapshotter) -> Result<(), Box<dyn Err
     let task = tokio::spawn(driver.run());
     let _call = timeout(WAIT, handle.call_payload(1, Bytes::from_static(b"x"))).await?;
     let outcome = timeout(WAIT, task).await??;
-    check(outcome.is_err(), "a write failure must fail run")?;
+    let error = match outcome {
+        Ok(()) => return Err("expected a write failure".into()),
+        Err(error) => error,
+    };
+    check(
+        error.to_string().contains("write failed"),
+        "the drive error is the primary cause",
+    )?;
     check_eq(
         termination_count(snapshotter, "write_error"),
         1,
