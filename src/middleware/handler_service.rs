@@ -10,7 +10,10 @@ use std::{convert::Infallible, sync::Arc};
 use async_trait::async_trait;
 
 use super::{Service, ServiceRequest, ServiceResponse};
-use crate::app::{Handler, Packet, PacketParts, ResponseHandler, Route};
+use crate::{
+    app::{Handler, Packet, PacketParts, ResponseHandler, Route},
+    hooks::ErasedProtocolError,
+};
 
 /// Service that invokes a stored route handler and middleware chain.
 pub struct HandlerService<E: Packet> {
@@ -109,7 +112,7 @@ struct ResponseRouteService<E: Packet> {
     /// Route identifier copied into the request envelope.
     id: u32,
     /// Handler invoked after middleware accepts the request.
-    handler: ResponseHandler<E>,
+    handler: ResponseHandler<E, ErasedProtocolError>,
     /// Keeps the packet type associated with the erased service.
     _marker: std::marker::PhantomData<E>,
 }

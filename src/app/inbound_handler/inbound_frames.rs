@@ -16,7 +16,7 @@ use crate::{
         recovery_codec::DecodedItem,
     },
     codec::FrameCodec,
-    hooks::ProtocolHooks,
+    hooks::{ErasedProtocolError, ProtocolHooks},
     message_assembler::MessageAssembler,
 };
 
@@ -28,7 +28,7 @@ where
     /// Fragmentation settings used to initialize the frame pipeline.
     pub(super) fragmentation: Option<crate::fragment::FragmentationConfig>,
     /// Protocol hooks applied to every outbound frame on this connection.
-    pub(super) protocol_hooks: ProtocolHooks<F::Frame, ()>,
+    pub(super) protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Optional assembler consulted while handling frames.
     pub(super) message_assembler: Option<&'a dyn MessageAssembler>,
     /// Largest frame the negotiated codec accepts.

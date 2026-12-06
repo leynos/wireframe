@@ -922,3 +922,22 @@ suggested fix shapes are recorded in
 | [#548](https://github.com/leynos/wireframe/issues/548), cancelled operations return dirty sockets | Completed (closed 2026-10-19, PR [#764](https://github.com/leynos/wireframe/pull/764)); invariant preserved by [#647](https://github.com/leynos/wireframe/pull/846) | Armed checkout guard plus pending-response discard; `src/client/pool/lease_tests.rs` covers a cancelled in-flight call, a cancelled blocked receive checkout, an idle timeout with a pending reply, and a dropped lease with an unread reply. The retained-lease self-wait found under #649 is a distinct liveness gap filed as [#943](https://github.com/leynos/wireframe/issues/943) |
 | [#550](https://github.com/leynos/wireframe/issues/550), unbounded blocked waiters                 | Completed (closed 2026-10-16, PR [#765](https://github.com/leynos/wireframe/pull/765))                                                                              | `max_waiters` (default 64, clamped to 1) and `ClientError::PoolSaturated { limit }`; cancelled waiters are pruned before the bound check. The acquisition deadline remains deferred                                                                                                                                                                                                    |
 | [#593](https://github.com/leynos/wireframe/issues/593), pool lifecycle and rotation mutants       | Completed (closed 2026-10-20, PR [#776](https://github.com/leynos/wireframe/pull/776))                                                                              | `src/client/tests/pool_lifecycle.rs` covers shutdown refusal, queued-waiter drain, and round-robin rotation across configured slots. The `has_waiters` interleaving survivor is retired because [#647](https://github.com/leynos/wireframe/issues/647) removed that state                                                                                                              |
+
+### Addendum (2026-12-05): #827 retained-lease permit fix
+
+The liveness gap recorded above is fixed for
+[#827](https://github.com/leynos/wireframe/issues/827). `ProtocolPermitGuard`
+releases the lease's stored protocol permit when a cancelled operation leaves
+no reply pending; a blocked checkout cancelled while a split-phase reply is
+still pending keeps its reservation, and `admit_operation` reuses a stored
+permit when no reply is pending. The regressions are
+`cancelled_checked_out_call_allows_same_lease_to_progress`,
+`cancelled_checked_out_call_allows_second_lease_to_progress`, and
+`checkout_cancellation_without_pending_response_releases_protocol_permit` in
+`src/client/pool/lease_cancellation_tests.rs`, plus the `client_pool.feature`
+scenario "Client pool recovers a retained lease after cancellation".
+
+**Follow-up status (2026-12-05):** the deferred #943 self-wait follow-up is
+closed by the #827 fix recorded in this addendum; see
+[#943](https://github.com/leynos/wireframe/issues/943) and
+[#827](https://github.com/leynos/wireframe/issues/827).

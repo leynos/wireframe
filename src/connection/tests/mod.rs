@@ -16,6 +16,8 @@ mod shutdown_drain;
 
 mod stream_correlation;
 
+mod unreported_error;
+
 mod vec_delivery;
 
 mod write_bound_property;

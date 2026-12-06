@@ -20,11 +20,15 @@ mod custom;
 
 mod dispatch;
 
+mod erased;
+
 mod protocol;
 
 pub(crate) use connection::ConnectionProtocol;
 pub use custom::CustomProtocolHooks;
 pub use dispatch::ProtocolDispatch;
+pub use erased::ErasedProtocolError;
+pub(crate) use erased::{ErasedProtocol, erase_response_error};
 pub use protocol::ProtocolHooks;
 
 use crate::{
@@ -104,18 +108,37 @@ impl ConnectionContext {
 
 /// Trait encapsulating protocol-specific logic and callbacks.
 ///
-/// `WireframeProtocol` allows a custom `ProtocolError` type, but
-/// [`crate::app::WireframeApp::with_protocol`] currently requires
-/// `ProtocolError = ()` so the protocol can be stored behind dynamic dispatch
-/// with a uniform interface. This constraint may be relaxed in a future
-/// release.
+/// `WireframeProtocol` declares its own `ProtocolError` type, and
+/// [`crate::app::WireframeApp::with_protocol`] accepts any such type that is
+/// `'static`. A
+/// [`route_fallible_response`](crate::app::WireframeApp::route_fallible_response)
+/// handler raises the error from a streamed reply as
+/// [`WireframeError::Protocol`](crate::WireframeError::Protocol), and
+/// [`handle_error`](Self::handle_error) receives the typed value. An error
+/// raised that way must be `Debug + Send + Sync + 'static`.
+///
+/// The application carries the error between the two as an
+/// [`ErasedProtocolError`], and matches on the value inside it: the hook runs
+/// when that underlying value has the protocol's `ProtocolError` type, and
+/// otherwise the mismatch is logged and the hook is skipped. Two cases follow
+/// from that rule:
+///
+/// - A protocol that declares `ErasedProtocolError` as its `ProtocolError` receives every error,
+///   whatever its underlying type, and inspects the value itself.
+/// - A handler that raises an `ErasedProtocolError` is matched on the value it wraps, because
+///   erasing an erased value does not nest it.
 pub trait WireframeProtocol: Send + Sync + 'static {
     /// Frame type written to the socket.
     type Frame: FrameLike;
     /// Custom error type for protocol operations.
     ///
-    /// When installed via [`crate::app::WireframeApp::with_protocol`], this
-    /// must currently be `()`.
+    /// A protocol with no typed errors declares `()`. When the protocol is
+    /// installed via [`crate::app::WireframeApp::with_protocol`], the type
+    /// must be `'static`, and a `route_fallible_response` handler must raise
+    /// this same type for [`handle_error`](Self::handle_error) to receive it.
+    /// A handler may also raise an [`ErasedProtocolError`] that wraps a value
+    /// of this type. Declare [`ErasedProtocolError`] here to receive errors
+    /// of every type.
     type ProtocolError;
 
     /// Called once when a new connection is established. The provided
@@ -172,20 +195,41 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// Invoked when a request/response cycle completes.
     fn on_command_end(&self, _ctx: &mut ConnectionContext) {}
 
-    /// Called when a handler returns a [`crate::WireframeError::Protocol`].
+    /// Called when a streamed reply yields a
+    /// [`crate::WireframeError::Protocol`].
     ///
-    /// ```rust,ignore
+    /// The failed stream ends without a terminator, so this hook is the
+    /// protocol's chance to record why. A prepared server connection then
+    /// stops serving requests, whereas a directly driven
+    /// [`ConnectionActor`][crate::connection::ConnectionActor] keeps running.
+    /// On a server connection the value is the one a
+    /// `route_fallible_response` handler raised, provided that value, or the
+    /// value inside an [`ErasedProtocolError`] the handler raised, has this
+    /// protocol's `ProtocolError` type. A protocol whose `ProtocolError` is
+    /// [`ErasedProtocolError`] receives the error whatever its type.
+    ///
+    /// ```rust
     /// use wireframe::hooks::{ConnectionContext, WireframeProtocol};
+    ///
+    /// #[derive(Debug)]
+    /// enum QueryError {
+    ///     Cancelled,
+    ///     RowTooLarge { bytes: usize },
+    /// }
     ///
     /// struct MyProtocol;
     ///
     /// impl WireframeProtocol for MyProtocol {
     ///     type Frame = Vec<u8>;
-    ///     type ProtocolError = ();
+    ///     type ProtocolError = QueryError;
     ///
-    ///     fn handle_error(&self, _error: Self::ProtocolError, _ctx: &mut ConnectionContext) {
-    ///         tracing::error!("protocol error");
-    ///         // Custom handling here
+    ///     fn handle_error(&self, error: Self::ProtocolError, _ctx: &mut ConnectionContext) {
+    ///         match error {
+    ///             QueryError::Cancelled => tracing::info!("query cancelled"),
+    ///             QueryError::RowTooLarge { bytes } => {
+    ///                 tracing::error!(bytes, "row exceeded the frame budget");
+    ///             }
+    ///         }
     ///     }
     /// }
     /// ```

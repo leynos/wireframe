@@ -22,8 +22,14 @@ use super::{Dispatch, ResponseContext};
 use crate::{
     app::{Envelope, codec_driver::FramePipeline},
     codec::LengthDelimitedFrameCodec,
-    connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, ProtocolHooks, WireframeProtocol},
+    connection::{ConnectionActor, ConnectionChannels},
+    hooks::{
+        ConnectionContext,
+        ErasedProtocol,
+        ErasedProtocolError,
+        ProtocolHooks,
+        WireframeProtocol,
+    },
     middleware::{HandlerService, Service, ServiceRequest, ServiceResponse},
     push::{PushConfigError, PushHandle, PushQueues},
     response::{FrameStream, Response, WireframeError},
@@ -133,7 +139,7 @@ impl Sink<Bytes> for StalledSink {
 /// Service that hands the prepared path a pre-built response.
 struct StreamService {
     /// Deferred slot the response is installed in.
-    deferred: Arc<Mutex<Option<Response<Envelope, ()>>>>,
+    deferred: Arc<Mutex<Option<Response<Envelope, ErasedProtocolError>>>>,
 }
 
 #[async_trait::async_trait]
@@ -150,7 +156,10 @@ impl Service for StreamService {
 }
 
 /// Actor fixture paired with the push handle that keeps its queues open.
-type ActorFixture = (ConnectionActor<Envelope, (), Bytes>, PushHandle<Bytes>);
+type ActorFixture = (
+    ConnectionActor<Envelope, ErasedProtocolError, Bytes>,
+    PushHandle<Bytes>,
+);
 
 /// Build an untracked actor whose push queues stay open for the test.
 ///
@@ -171,13 +180,10 @@ fn build_actor_with(shutdown: CancellationToken) -> Result<ActorFixture, PushCon
         .high_capacity(1)
         .low_capacity(1)
         .build()?;
-    let actor = ConnectionActor::new_untracked(UntrackedActorInit {
-        channels: ConnectionChannels::new(queues, handle.clone()),
-        response: None,
-        shutdown,
-        hooks: ProtocolHooks::default(),
-        ctx: ConnectionContext::default(),
-    });
+    // The prepared connection's actor owns no hooks: the pipeline reports
+    // every callback, including the error a failed response leaves behind.
+    let channels = ConnectionChannels::new(queues, handle.clone());
+    let actor = ConnectionActor::new_prepared_untracked(channels, shutdown, None, None);
     Ok((actor, handle))
 }
 
@@ -191,7 +197,7 @@ fn build_actor_with(shutdown: CancellationToken) -> Result<ActorFixture, PushCon
 /// Returns the push-queue configuration failure. The dispatch decision is
 /// returned alongside the log so a failing scenario can still inspect it.
 async fn forward(
-    response: Response<Envelope, ()>,
+    response: Response<Envelope, ErasedProtocolError>,
     fail_sink: bool,
     cancel_peer: bool,
 ) -> Result<(EventLog, io::Result<Dispatch>), PushConfigError> {
@@ -214,8 +220,8 @@ async fn forward(
 /// Run one response through the prepared path with an already built actor.
 async fn run_forward<K>(
     sink: &mut K,
-    actor: &mut ConnectionActor<Envelope, (), Bytes>,
-    response: Response<Envelope, ()>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, Bytes>,
+    response: Response<Envelope, ErasedProtocolError>,
     log: &EventLog,
 ) -> io::Result<Dispatch>
 where
@@ -229,9 +235,9 @@ where
             deferred: Arc::new(Mutex::new(Some(response))),
         },
     );
-    let protocol: Arc<RecordingProtocol> = Arc::new(RecordingProtocol {
+    let protocol = Arc::new(ErasedProtocol::new(RecordingProtocol {
         log: Arc::clone(log),
-    });
+    }));
     let mut pipeline: FramePipeline<Bytes> =
         FramePipeline::with_hooks(None, ProtocolHooks::from_protocol(&protocol));
 
@@ -252,7 +258,7 @@ where
 /// A completed stream runs the completion hook once, after the terminator.
 #[tokio::test]
 async fn completion_hook_runs_once_after_the_terminator_write() {
-    let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
+    let stream: FrameStream<Envelope, ErasedProtocolError> = futures::stream::empty().boxed();
     let (log, outcome) = forward(Response::Stream(stream), false, false)
         .await
         .expect("the actor should build");
@@ -272,7 +278,7 @@ async fn completion_hook_runs_once_after_the_terminator_write() {
 /// A failed terminator write suppresses the completion hook.
 #[tokio::test]
 async fn completion_hook_is_suppressed_when_the_terminator_write_fails() {
-    let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
+    let stream: FrameStream<Envelope, ErasedProtocolError> = futures::stream::empty().boxed();
     let (log, outcome) = forward(Response::Stream(stream), true, false)
         .await
         .expect("the actor should build");
@@ -295,9 +301,9 @@ async fn completion_hook_is_suppressed_when_the_terminator_write_fails() {
 /// read as part of the failed stream.
 #[tokio::test]
 async fn protocol_error_stops_dispatch_without_a_terminator() {
-    let failed: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![
+    let failed: FrameStream<Envelope, ErasedProtocolError> = Box::pin(futures::stream::iter(vec![
         Ok(Envelope::new(7, Some(3), vec![1])),
-        Err(WireframeError::Protocol(())),
+        Err(WireframeError::Protocol(ErasedProtocolError::new(()))),
     ]));
     let (log, outcome) = forward(Response::Stream(failed), false, false)
         .await
@@ -333,7 +339,7 @@ async fn shutdown_abandons_a_terminator_the_peer_never_accepts() {
 
     // An empty stream writes only the protocol terminator, so a pending drive
     // proves the terminator itself is what stalled.
-    let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
+    let stream: FrameStream<Envelope, ErasedProtocolError> = futures::stream::empty().boxed();
     let outcome = {
         let mut driving = std::pin::pin!(run_forward(
             &mut sink,
@@ -371,8 +377,8 @@ async fn shutdown_abandons_a_terminator_the_peer_never_accepts() {
 /// A cancelled response suppresses the completion hook.
 #[tokio::test]
 async fn completion_hook_is_suppressed_when_the_response_is_cancelled() {
-    let stalled: FrameStream<Envelope, ()> = Box::pin(futures::stream::pending::<
-        Result<Envelope, WireframeError<()>>,
+    let stalled: FrameStream<Envelope, ErasedProtocolError> = Box::pin(futures::stream::pending::<
+        Result<Envelope, WireframeError<ErasedProtocolError>>,
     >());
     let (log, outcome) = forward(Response::Stream(stalled), false, true)
         .await

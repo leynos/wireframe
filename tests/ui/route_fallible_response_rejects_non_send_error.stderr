@@ -1,0 +1,47 @@
+error[E0277]: `Rc<str>` cannot be sent between threads safely
+  --> tests/ui/route_fallible_response_rejects_non_send_error.rs:23:37
+   |
+23 |         .route_fallible_response(7, handler);
+   |          -----------------------    ^^^^^^^ `Rc<str>` cannot be sent between threads safely
+   |          |
+   |          required by a bound introduced by this call
+   |
+   = help: within `ThreadBound`, the trait `Send` is not implemented for `Rc<str>`
+note: required because it appears within the type `ThreadBound`
+  --> tests/ui/route_fallible_response_rejects_non_send_error.rs:16:20
+   |
+16 | struct ThreadBound(Rc<str>);
+   |                    ^^^^^^^ required by this field
+note: required by a bound in `app::builder::routing::<impl WireframeApp<S, C, E, F>>::route_fallible_response`
+  --> src/app/builder/routing.rs
+   |
+   | impl<S, C, E, F> WireframeApp<S, C, E, F>
+...
+   |     pub fn route_fallible_response<PE>(
+...
+   |         PE: std::fmt::Debug + Send + Sync + 'static,
+   |                               ^^^^ required by this bound in `app::builder::routing::<impl WireframeApp<S, C, E, F>>::route_fallible_response`
+
+error[E0277]: `Rc<str>` cannot be shared between threads safely
+  --> tests/ui/route_fallible_response_rejects_non_send_error.rs:23:37
+   |
+23 |         .route_fallible_response(7, handler);
+   |          -----------------------    ^^^^^^^ `Rc<str>` cannot be shared between threads safely
+   |          |
+   |          required by a bound introduced by this call
+   |
+   = help: within `ThreadBound`, the trait `Sync` is not implemented for `Rc<str>`
+note: required because it appears within the type `ThreadBound`
+  --> tests/ui/route_fallible_response_rejects_non_send_error.rs:16:20
+   |
+16 | struct ThreadBound(Rc<str>);
+   |                    ^^^^^^^ required by this field
+note: required by a bound in `app::builder::routing::<impl WireframeApp<S, C, E, F>>::route_fallible_response`
+  --> src/app/builder/routing.rs
+   |
+   | impl<S, C, E, F> WireframeApp<S, C, E, F>
+...
+   |     pub fn route_fallible_response<PE>(
+...
+   |         PE: std::fmt::Debug + Send + Sync + 'static,
+   |                                      ^^^^ required by this bound in `app::builder::routing::<impl WireframeApp<S, C, E, F>>::route_fallible_response`

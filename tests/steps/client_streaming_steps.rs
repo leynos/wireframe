@@ -45,6 +45,24 @@ fn given_mismatch_server(client_streaming_world: &mut ClientStreamingWorld) -> T
     })
 }
 
+#[given("a streaming server that ends the stream with an unstamped terminator")]
+fn given_unstamped_terminator_server(
+    client_streaming_world: &mut ClientStreamingWorld,
+) -> TestResult {
+    with_server_restart(client_streaming_world, |world| {
+        Box::pin(world.start_unstamped_terminator_server())
+    })
+}
+
+#[given("a streaming server that ends the stream with another request's correlation")]
+fn given_foreign_terminator_server(
+    client_streaming_world: &mut ClientStreamingWorld,
+) -> TestResult {
+    with_server_restart(client_streaming_world, |world| {
+        Box::pin(world.start_foreign_terminator_server())
+    })
+}
+
 #[given("a streaming server that disconnects after {count:usize} frames")]
 fn given_disconnect_server(
     client_streaming_world: &mut ClientStreamingWorld,

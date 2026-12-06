@@ -28,6 +28,7 @@ use super::{
 use crate::{
     codec::FrameCodec,
     connection::{ConnectionActor, PushSink},
+    hooks::ErasedProtocolError,
     push::PushPriority,
     serializer::Serializer,
 };
@@ -140,7 +141,7 @@ where
 /// Returns the transport error raised by the write or by the read half.
 pub(super) async fn deliver_pushes<S, K, F, R, I>(
     transport: &mut PushTransport<'_, S, K, F>,
-    actor: &mut ConnectionActor<Envelope, (), F::Frame>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     mut batch: PushBatch<'_, F, R, I>,
 ) -> io::Result<bool>
 where
@@ -196,7 +197,7 @@ where
 /// Returns the first transport error raised while draining.
 pub(super) async fn drain_queued<S, K, F>(
     transport: &mut PushTransport<'_, S, K, F>,
-    actor: &mut ConnectionActor<Envelope, (), F::Frame>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     shutdown: &CancellationToken,
 ) -> io::Result<()>
 where
