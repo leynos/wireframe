@@ -1049,8 +1049,9 @@ The loop's own boundaries are worth knowing when reading or extending it:
   `ConnectionCodec` that frames a stream, so the codec's own state stays
   per-connection. It pairs the codec's halves with `CombinedCodec` from
   `src/codec/combined.rs`, the adapter the client runtime also builds its
-  transport from. The adapter's module is absent from `cfg(loom)` builds, where
-  this test-only driver and the client runtime are compiled out.
+  transport from. This test-only driver is compiled only in test builds, and
+  the client runtime is absent from `cfg(loom)` builds, so the adapter's module
+  is absent from a Loom dependency build.
 - `src/app/recovery_codec.rs` — `RecoveryDecoder` turns decoder errors into
   `DecodedItem::Failure` values instead of ending the stream.
 - `src/app/inbound_handler/framing.rs` — `prepare_connection_framing` splits a
@@ -3289,10 +3290,10 @@ that depend on runtime facilities outside the model.
 
 Issue #1010 extends the boundary to the diagnostics the warnings-denied Loom
 build found. Under `cfg(loom)`, the combined codec module
-(`src/codec/combined.rs`, `CombinedCodec`) is excluded: its client-runtime and
-test-only application-driver consumers are compiled out in Loom builds. The
-preamble rejection reason, its label helper and both `inc_preamble_rejection`
-variants are also excluded, while the public
+(`src/codec/combined.rs`, `CombinedCodec`) is excluded: the client runtime is
+compiled out under `cfg(loom)`, and the test-only application driver is
+compiled only in test builds. The preamble rejection reason, its label helper
+and both `inc_preamble_rejection` variants are also excluded, while the public
 `wireframe::metrics::PREAMBLE_REJECTIONS` name stays available.
 `DecodeRejectionReason::as_str` is gated where a Loom build without metrics
 would leave it uncalled. `make check-loom-warnings` compiles the library under
