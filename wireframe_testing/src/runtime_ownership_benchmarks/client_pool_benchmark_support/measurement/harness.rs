@@ -22,6 +22,7 @@ use wireframe::{
 };
 
 use super::{
+    BurstError,
     WARMUP_ACQUISITIONS,
     acquire_round,
     alive_tasks,
@@ -165,9 +166,11 @@ impl PoolHarness {
     ///
     /// # Errors
     ///
-    /// Returns a description of the invalid workload, or of a task gauge that
-    /// would not settle between bursts. Individual burst failures are recorded
-    /// on the returned distribution rather than propagated.
+    /// Returns a description of the invalid workload, of a task gauge that
+    /// would not settle between bursts, or of a cleanup that could not prove
+    /// its contenders stopped. Individual burst failures are recorded on the
+    /// returned distribution rather than propagated; a cleanup failure stops
+    /// the run so the pool is not reused.
     pub async fn sample_bursts(&self, samples: usize) -> Result<ContendedLatency, String> {
         let mut latency = ContendedLatency::default();
         for _ in 0..samples {
@@ -186,7 +189,10 @@ impl PoolHarness {
             );
             match outcome {
                 Ok(_) => latency.push_sample(elapsed),
-                Err(error) => latency.push_failure(error),
+                Err(BurstError::Burst(error)) => latency.push_failure(error),
+                // Cleanup could not prove the contenders stopped, so reusing
+                // this pool would contaminate every later sample.
+                Err(BurstError::Cleanup(error)) => return Err(error),
             }
             // Settle between bursts for the same reason the phase bracket does:
             // a task the released capacity touched is still being polled, and

@@ -17,9 +17,10 @@ use std::{
 };
 
 use tokio::{sync::Barrier, task::JoinHandle};
-use wireframe::client::ClientError;
+use wireframe::client::{ClientError, PoolTaskChurnObserver};
 
 use super::{acquire_round, phase::TestPool};
+use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload::PoolWorkload;
 
 /// Counts contenders that are still alive and rounds that completed.
 ///
@@ -245,6 +246,12 @@ pub(crate) struct BurstContenders {
     pub(super) contenders: Option<Contenders>,
     /// Shared liveness and completion counters for those tasks.
     pub(super) witness: ContenderWitness,
+    /// Test-only artificial delay before cleanup starts.
+    #[cfg(test)]
+    pub(super) cleanup_delay: Option<Duration>,
+    /// Test-only switch that parks the burst after it spawns contenders.
+    #[cfg(test)]
+    pub(super) hang_after_spawn: bool,
 }
 
 impl BurstContenders {
@@ -253,12 +260,22 @@ impl BurstContenders {
         Self {
             contenders: None,
             witness: witness.clone(),
+            #[cfg(test)]
+            cleanup_delay: None,
+            #[cfg(test)]
+            hang_after_spawn: false,
         }
     }
 
     /// Build an empty record for a test that spawns contenders itself.
     #[cfg(test)]
     pub(crate) fn for_test(witness: &ContenderWitness) -> Self { Self::new(witness) }
+
+    /// Delay cleanup by `delay` so a test can force the cleanup timeout.
+    #[cfg(test)]
+    pub(crate) const fn set_cleanup_delay(&mut self, delay: Duration) {
+        self.cleanup_delay = Some(delay);
+    }
 
     /// Spawn contenders into this record, as the burst does.
     #[cfg(test)]
@@ -278,17 +295,71 @@ impl BurstContenders {
 }
 
 /// Abort and await every contender still registered in the burst record.
-pub(super) async fn abort_and_join_contenders(
+///
+/// The record keeps its handles until the join completes. A cancellation or
+/// timeout therefore leaves them available for a later retry, or for `Drop` to
+/// abort if the caller stops sampling.
+pub(crate) async fn abort_and_join_contenders(
     contenders: &mut BurstContenders,
 ) -> Result<(), String> {
-    let Some(mut owned) = contenders.contenders.take() else {
-        return Ok(());
+    let delay = {
+        #[cfg(test)]
+        {
+            contenders.cleanup_delay
+        }
+        #[cfg(not(test))]
+        {
+            None
+        }
     };
-    match tokio::time::timeout(CONTENDER_CLEANUP_TIMEOUT, owned.abort_and_join()).await {
-        Ok(Ok(_)) => Ok(()),
+    let outcome = {
+        let Some(owned) = contenders.contenders.as_mut() else {
+            return Ok(());
+        };
+        let cleanup = async {
+            if let Some(cleanup_delay) = delay {
+                tokio::time::sleep(cleanup_delay).await;
+            }
+            owned.abort_and_join().await
+        };
+        tokio::time::timeout(CONTENDER_CLEANUP_TIMEOUT, cleanup).await
+    };
+    match outcome {
+        Ok(Ok(_)) => {
+            contenders.contenders = None;
+            Ok(())
+        }
         Ok(Err(error)) => Err(format!("contender cleanup failed: {error}")),
         Err(_) => Err(format!(
             "contender cleanup did not finish within {CONTENDER_CLEANUP_TIMEOUT:?}"
         )),
     }
+}
+
+/// Failure of a bounded contended burst.
+#[derive(Debug)]
+pub(crate) enum BurstError {
+    /// The burst failed, but its contenders were reaped; sampling can continue.
+    Burst(String),
+    /// Contender cleanup could not prove termination; sampling must stop.
+    Cleanup(String),
+}
+
+impl BurstError {
+    /// Consume the error for a boundary that returns a plain message.
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Burst(message) | Self::Cleanup(message) => message,
+        }
+    }
+}
+
+/// Workload, pool, and observer for one bounded burst.
+pub(super) struct BurstTarget<'a> {
+    /// Workload whose pool size and contenders define the burst.
+    pub(super) workload: PoolWorkload,
+    /// Pool the burst runs against.
+    pub(super) pool: &'a TestPool,
+    /// Observer used for the capacity-wait witness.
+    pub(super) observer: &'a PoolTaskChurnObserver,
 }

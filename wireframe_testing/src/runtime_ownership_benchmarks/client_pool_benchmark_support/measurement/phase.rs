@@ -17,7 +17,7 @@ use std::{hint::black_box, time::Duration};
 
 use wireframe::client::{PoolHandle, PoolTaskChurn, PoolTaskChurnObserver, WireframeClientPool};
 
-use super::{acquire_round, contended::contended_round_bounded, settled_alive_tasks};
+use super::{BurstError, acquire_round, contended::contended_round_bounded, settled_alive_tasks};
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload::{
     PoolMeasurement,
     PoolWorkload,
@@ -118,7 +118,9 @@ pub(super) async fn acquisition_phase(
     let alive_before = super::alive_tasks();
 
     let granted = if workload.mode.is_contended() {
-        contended_round_bounded(workload, pool, observer).await?
+        contended_round_bounded(workload, pool, observer)
+            .await
+            .map_err(BurstError::into_message)?
     } else {
         let mut handle = pool.handle();
         acquire_round(&mut handle, workload.acquisitions)

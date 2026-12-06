@@ -10,8 +10,11 @@ use wireframe::{
 
 use super::super::measurement::{
     BurstContenders,
+    BurstError,
     CONTENDED_WAIT_TIMEOUT,
     ContenderWitness,
+    abort_and_join_contenders,
+    contended_round_bounded_hanging_for_test,
     contended_round_bounded_witnessed,
     run_burst_with_timeout,
 };
@@ -188,6 +191,88 @@ async fn a_failed_burst_leaves_no_contender_behind() {
         1,
         "the failed burst must not have spawned a replacement scheduler task"
     );
+}
+
+/// A production timeout aborts and reaps every contender before returning.
+///
+/// This drives the production timeout and cleanup branch with a deterministic
+/// hang after the contenders have spawned, rather than a separate test-only
+/// wrapper.
+#[tokio::test]
+async fn a_production_timeout_reaps_every_contender() {
+    let (server, pool, _preamble) = build_preamble_pool(ClientPoolConfig::default().pool_size(1))
+        .await
+        .expect("the timeout pool must be constructible");
+    let _server = server;
+    let witness = ContenderWitness::new();
+    let workload = PoolWorkload {
+        pool_size: 1,
+        mode: AcquisitionMode::ContendedFifo,
+        acquisitions: 8,
+        contenders: 4,
+        strategy: PoolAcquisitionStrategy::CallerFastPath,
+    };
+
+    let outcome = contended_round_bounded_hanging_for_test(
+        workload,
+        &pool,
+        &witness,
+        Duration::from_millis(50),
+    )
+    .await;
+
+    assert!(
+        matches!(outcome, Err(BurstError::Burst(_))),
+        "a stalled burst must report an ordinary failure after its cleanup succeeds"
+    );
+    assert_eq!(
+        witness.live(),
+        0,
+        "the production timeout must abort and await every contender"
+    );
+    // The teardown drops the retained holdings, so a contender may complete a
+    // round before it is aborted; `live == 0` is the proof that none survives.
+
+    let lease = tokio::time::timeout(Duration::from_secs(1), pool.acquire())
+        .await
+        .expect("the timed-out burst must leave the pool usable")
+        .expect("the probe acquisition must succeed");
+    drop(lease);
+    pool.close().await;
+}
+
+/// A cleanup timeout retains the handles and reports a fatal cleanup error.
+///
+/// `sample_bursts` stops on this error rather than reusing a pool whose
+/// contenders may still be running.
+#[tokio::test]
+async fn a_cleanup_timeout_keeps_the_handles_and_stops_the_run() {
+    let (server, pool, _preamble) = build_preamble_pool(ClientPoolConfig::default().pool_size(1))
+        .await
+        .expect("the cleanup pool must be constructible");
+    let _server = server;
+    let mut holder = pool.handle();
+    let held = holder
+        .acquire()
+        .await
+        .expect("the test must hold the only permit");
+    let witness = ContenderWitness::new();
+    let mut contenders = BurstContenders::for_test(&witness);
+    contenders.spawn_for_test(&pool, 4, 1);
+    contenders.set_cleanup_delay(Duration::from_secs(10));
+
+    let cleanup = abort_and_join_contenders(&mut contenders).await;
+
+    assert!(
+        cleanup.is_err(),
+        "cleanup that cannot finish within its bound must report an error"
+    );
+    assert_eq!(
+        witness.live(),
+        4,
+        "a timed-out cleanup must leave its handles available rather than losing them"
+    );
+    drop(held);
 }
 
 /// A timed-out burst must abort and await every contender before returning.

@@ -40,7 +40,14 @@ use std::{sync::Mutex, time::Duration};
 use wireframe::client::PoolTaskChurnObserver;
 
 use super::{
-    contenders::{BurstContenders, ContenderWitness, Contenders, abort_and_join_contenders},
+    contenders::{
+        BurstContenders,
+        BurstError,
+        BurstTarget,
+        ContenderWitness,
+        Contenders,
+        abort_and_join_contenders,
+    },
     phase::{TestHandle, TestPool},
     pool_config,
 };
@@ -133,7 +140,7 @@ pub(crate) async fn contended_round_bounded(
     workload: PoolWorkload,
     pool: &TestPool,
     observer: &PoolTaskChurnObserver,
-) -> Result<u64, String> {
+) -> Result<u64, BurstError> {
     let witness = ContenderWitness::new();
     contended_round_bounded_witnessed(workload, pool, observer, &witness).await
 }
@@ -147,36 +154,89 @@ pub(crate) async fn contended_round_bounded_witnessed(
     pool: &TestPool,
     observer: &PoolTaskChurnObserver,
     witness: &ContenderWitness,
-) -> Result<u64, String> {
+) -> Result<u64, BurstError> {
     let mut contenders = BurstContenders::new(witness);
-    let burst = contended_round(workload, pool, observer, &mut contenders);
-    if let Ok(result) = tokio::time::timeout(CONTENDED_BURST_TIMEOUT, burst).await {
-        // A phase can return an error with contenders still registered, so
-        // reap them before reporting either outcome.
-        let cleanup = abort_and_join_contenders(&mut contenders).await;
+    run_burst_once(
+        BurstTarget {
+            workload,
+            pool,
+            observer,
+        },
+        &mut contenders,
+        CONTENDED_BURST_TIMEOUT,
+    )
+    .await
+}
+
+/// Run one timed burst, then reap its contenders outside the timed future.
+///
+/// Cleanup is outside the timeout: dropping the burst future cannot drop a
+/// cleanup await that already holds the handles. If cleanup cannot finish, the
+/// error is [`BurstError::Cleanup`] and the caller must stop sampling.
+async fn run_burst_once(
+    target: BurstTarget<'_>,
+    contenders: &mut BurstContenders,
+    limit: Duration,
+) -> Result<u64, BurstError> {
+    let BurstTarget {
+        workload,
+        pool,
+        observer,
+    } = target;
+    let burst = contended_round(workload, pool, observer, contenders);
+    if let Ok(result) = tokio::time::timeout(limit, burst).await {
+        let cleanup = abort_and_join_contenders(contenders).await;
         match (result, cleanup) {
             (Ok(grants), Ok(())) => Ok(grants),
-            (Ok(_), Err(cleanup_error)) => Err(cleanup_error),
-            (Err(error), Ok(())) => Err(error),
-            (Err(error), Err(cleanup_error)) => Err(format!("{error}; {cleanup_error}")),
+            (Ok(_), Err(error)) => Err(BurstError::Cleanup(error)),
+            (Err(error), Ok(())) => Err(BurstError::Burst(error)),
+            (Err(error), Err(cleanup_error)) => {
+                Err(BurstError::Cleanup(format!("{error}; {cleanup_error}")))
+            }
         }
     } else {
-        // The future was dropped mid-burst. Its contender record is still
-        // here, because the future only borrowed it, so abort and await
-        // every task before reporting the timeout.
-        let cleanup = abort_and_join_contenders(&mut contenders).await;
+        let cleanup = abort_and_join_contenders(contenders).await;
         let mut error = format!(
-            "contended burst did not complete within {CONTENDED_BURST_TIMEOUT:?}: every contender \
-             is stalled with waiters still queued (pool acquire-path hang, last observed before \
-             #535 and not reproduced since; see docs/runtime-ownership-baselines.md and issue \
-             #647)"
+            "contended burst did not complete within {limit:?}: every contender is stalled with \
+             waiters still queued (pool acquire-path hang, last observed before #535 and not \
+             reproduced since; see docs/runtime-ownership-baselines.md and issue #647)"
         );
-        if let Err(cleanup_error) = cleanup {
-            error.push_str("; ");
-            error.push_str(&cleanup_error);
+        match cleanup {
+            Ok(()) => Err(BurstError::Burst(error)),
+            Err(cleanup_error) => {
+                error.push_str("; ");
+                error.push_str(&cleanup_error);
+                Err(BurstError::Cleanup(error))
+            }
         }
-        Err(error)
     }
+}
+
+/// Drive the production timeout branch with a deterministic hang.
+///
+/// The hang happens after the burst has spawned its contenders, so the
+/// production timeout and cleanup path run exactly as they do for a real
+/// stall rather than through a separate test harness.
+#[cfg(test)]
+pub(crate) async fn contended_round_bounded_hanging_for_test(
+    workload: PoolWorkload,
+    pool: &TestPool,
+    witness: &ContenderWitness,
+    limit: Duration,
+) -> Result<u64, BurstError> {
+    let observer = pool.task_churn_observer();
+    let mut contenders = BurstContenders::new(witness);
+    contenders.hang_after_spawn = true;
+    run_burst_once(
+        BurstTarget {
+            workload,
+            pool,
+            observer: &observer,
+        },
+        &mut contenders,
+        limit,
+    )
+    .await
 }
 
 /// Run a burst future under a timeout, reaping its contenders on expiry.
@@ -236,6 +296,10 @@ async fn contended_round(
         1,
         &contenders.witness,
     ));
+    #[cfg(test)]
+    if contenders.hang_after_spawn {
+        std::future::pending::<()>().await;
+    }
     let Some(blocked) = contenders.contenders.as_ref() else {
         return Err("contenders missing immediately after spawn".to_owned());
     };
@@ -247,15 +311,9 @@ async fn contended_round(
     // just took. Done before propagating the witness error: a burst that could
     // not observe its waiters still has to give the pool its capacity back.
     drop(held);
-    if let Err(error) = reported {
-        // A failure may leave contenders parked forever: nobody will release
-        // capacity for them now. Abort and await them so none survives into
-        // the next burst.
-        if let Err(cleanup_error) = abort_and_join_contenders(contenders).await {
-            return Err(format!("{error}; {cleanup_error}"));
-        }
-        return Err(error);
-    }
+    // The outer wrapper reaps the contenders after this future ends, so a
+    // timeout cannot cancel cleanup that has already taken the handles.
+    reported?;
 
     let Some(blocked_join) = contenders.contenders.as_mut() else {
         return Err("contenders missing after the wait witness".to_owned());

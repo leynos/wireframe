@@ -44,11 +44,13 @@ pub use contended::CONTENDED_BURST_TIMEOUT;
 #[cfg(test)]
 pub(super) use contended::{
     CONTENDED_WAIT_TIMEOUT,
+    contended_round_bounded_hanging_for_test,
     contended_round_bounded_witnessed,
     run_burst_with_timeout,
 };
+pub(super) use contenders::BurstError;
 #[cfg(test)]
-pub(super) use contenders::{BurstContenders, ContenderWitness};
+pub(super) use contenders::{BurstContenders, ContenderWitness, abort_and_join_contenders};
 pub use distribution::{CONTENDED_LATENCY_SAMPLES, ContendedLatency, measure_contended_latency};
 pub use harness::PoolHarness;
 use wireframe::client::ClientError;
