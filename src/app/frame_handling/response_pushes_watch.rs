@@ -78,10 +78,11 @@ impl<Fut: Future> HandlerRun<'_, Fut> {
             return;
         }
         let close = self.close_slot.as_ref().and_then(DeferredSlot::close);
-        // Keep watching until a close is actually published: a middleware may
-        // call the route more than once, and only the call that asks for a
-        // close should stop the watch.
-        if close.is_some() {
+        // Only a graceful deadline is recorded here, so only it ends the
+        // watch. An immediate close is applied after delivery; if an earlier
+        // call asked for one, a later call's graceful deadline must still be
+        // seen and enforced while middleware remains pending.
+        if close.is_some_and(|(mode, _)| matches!(mode, CloseMode::Graceful { .. })) {
             self.watching_close = false;
         }
         actor.close_after_reply_started(close);

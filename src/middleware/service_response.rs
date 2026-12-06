@@ -71,6 +71,16 @@ pub(crate) struct DeferredSlot {
 #[derive(Clone, Copy)]
 pub(crate) struct SlotTicket(usize);
 
+/// What one published entry hands to its [`ServiceResponse`].
+///
+/// Grouped rather than written inline because the body, the close, and the
+/// instant always travel together.
+type TakenEntry = (
+    Option<Response<Envelope, ErasedProtocolError>>,
+    Option<CloseMode>,
+    Instant,
+);
+
 impl std::fmt::Debug for DeferredSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeferredSlot")
@@ -114,14 +124,7 @@ impl DeferredSlot {
     ///
     /// The body is moved out, while the entry keeps its close and instant so a
     /// replacement response can still apply the handler's close.
-    pub(super) fn take_entry(
-        &self,
-        ticket: SlotTicket,
-    ) -> Option<(
-        Option<Response<Envelope, ErasedProtocolError>>,
-        Option<CloseMode>,
-        Instant,
-    )> {
+    pub(super) fn take_entry(&self, ticket: SlotTicket) -> Option<TakenEntry> {
         let mut bodies = self.lock();
         let entry = bodies.get_mut(ticket.0)?;
         Some((entry.body.take(), entry.close, entry.started))
@@ -143,13 +146,20 @@ impl DeferredSlot {
 
     /// The close a published response asks for, with its start instant.
     ///
-    /// The first invocation that asked for a close wins: it is the call whose
-    /// reply this request is serving, and a middleware that calls the route
-    /// again must not change what that reply promised.
+    /// A graceful deadline is preferred over an immediate close because only a
+    /// graceful close needs recording before the reply is delivered: an
+    /// immediate close is applied after delivery, while a later graceful call
+    /// must still bound middleware that is already running. Within one mode the
+    /// earliest publication wins, so a second call cannot change what the first
+    /// reply promised.
     pub(crate) fn close(&self) -> Option<(CloseMode, Instant)> {
-        self.lock()
+        let bodies = self.lock();
+        let graceful = bodies
             .iter()
-            .find_map(|published| Some((published.close?, published.started)))
+            .find(|published| matches!(published.close, Some(CloseMode::Graceful { .. })));
+        let chosen =
+            graceful.or_else(|| bodies.iter().find(|published| published.close.is_some()))?;
+        Some((chosen.close?, chosen.started))
     }
 
     /// Lock the published entries, ignoring a poisoned lock.
@@ -219,6 +229,8 @@ impl std::fmt::Debug for ServiceResponse {
             .field("frame", &self.inner.frame())
             .field("correlation_id", &self.correlation_id)
             .field("has_deferred_body", &self.deferred.is_some())
+            .field("deferred_close", &self.deferred_close)
+            .field("deferred_started", &self.deferred_started)
             .finish()
     }
 }

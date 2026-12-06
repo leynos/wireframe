@@ -104,6 +104,18 @@ async fn a_spawned_rebuild_publishes_the_handlers_close() {
 /// its body or its close to the first, and the response returned for the
 /// second call must carry the second body. Both calls publish into one
 /// connection slot, as they do when a middleware calls `next` twice.
+/// The reply one repeated-call fixture request asks for.
+///
+/// Marker `b'2'` is the second call, which also asks for an immediate close.
+fn marked_reply(id: u32, marker: u8) -> Response<Envelope, ErasedProtocolError> {
+    let response = Response::Single(Envelope::new(id, None, vec![marker]));
+    if marker == b'2' {
+        response.close_after(CloseMode::Immediate)
+    } else {
+        response
+    }
+}
+
 #[tokio::test]
 async fn repeated_calls_keep_their_own_response() {
     let slot = DeferredSlot::new();
@@ -112,14 +124,7 @@ async fn repeated_calls_keep_their_own_response() {
         Route::Response(Arc::new(|request: &Envelope| {
             let marker = request.payload_bytes().first().copied().unwrap_or_default();
             let id = request.id();
-            Box::pin(async move {
-                let response = Response::Single(Envelope::new(id, None, vec![marker]));
-                if marker == b'2' {
-                    response.close_after(CloseMode::Immediate)
-                } else {
-                    response
-                }
-            })
+            Box::pin(async move { marked_reply(id, marker) })
         })),
     );
 

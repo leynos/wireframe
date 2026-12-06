@@ -213,6 +213,17 @@ where
         // everything accepted.
         let gate = Arc::clone(&self.seal);
         let _seal = seal::enter(&gate);
+        self.seal_lanes()
+    }
+
+    /// Close the lanes and take the frames they already hold.
+    ///
+    /// The caller must hold the seal gate, so the snapshot cannot interleave
+    /// with a producer's final check-and-send. This is split from
+    /// [`Self::take_pending_pushes`] so a test can seal while it holds the gate
+    /// itself, which forces the reservation-versus-seal interleaving instead of
+    /// racing for it.
+    pub(super) fn seal_lanes(&mut self) -> PendingPushes<P> {
         // Take both lanes before reading them. A frame pushed while the drain
         // runs is then rejected by the now-closed channel instead of being
         // accepted into a lane the actor has already stopped polling, which

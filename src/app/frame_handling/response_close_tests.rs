@@ -141,22 +141,28 @@ where
     }
 }
 
-/// A route handler that replies and asks for a graceful close.
-fn closing_handler() -> ResponseHandler<Envelope, ErasedProtocolError> {
-    Arc::new(|request: &Envelope| {
+/// A route handler that replies and asks for `mode`.
+fn closing_handler(mode: CloseMode) -> ResponseHandler<Envelope, ErasedProtocolError> {
+    Arc::new(move |request: &Envelope| {
         let id = request.id();
-        Box::pin(async move {
-            Response::Single(Envelope::new(id, None, vec![b'H']))
-                .close_after(CloseMode::graceful(std::time::Duration::from_secs(5)))
-        })
+        Box::pin(
+            async move { Response::Single(Envelope::new(id, None, vec![b'H'])).close_after(mode) },
+        )
     })
 }
 
+/// What one replacement exchange observed.
+struct ReplacementClose {
+    /// Frames the sink received.
+    frames: Vec<Bytes>,
+    /// The drain deadline the actor recorded, if any.
+    deadline: Option<Instant>,
+    /// Whether any close was requested.
+    is_closing: bool,
+}
+
 /// Drive one response through a replacing middleware and report what closed.
-///
-/// Returns the frames the sink received and the drain deadline the actor
-/// recorded, if any.
-async fn replacement_close(delay: bool) -> (Vec<Bytes>, Option<Instant>) {
+async fn replacement_close(delay: bool, mode: CloseMode) -> ReplacementClose {
     let close_control = Arc::new(CloseControl::new());
     close_control.attach();
     let (queues, handle) = PushQueues::<Bytes>::builder()
@@ -175,7 +181,8 @@ async fn replacement_close(delay: bool) -> (Vec<Bytes>, Option<Instant>) {
     );
     actor.set_close_control(Arc::clone(&close_control));
 
-    let route = HandlerService::<Envelope>::from_owned_route(7, Route::Response(closing_handler()));
+    let route =
+        HandlerService::<Envelope>::from_owned_route(7, Route::Response(closing_handler(mode)));
     let service = HandlerService::<Envelope>::from_service(
         7,
         Replacing {
@@ -198,23 +205,45 @@ async fn replacement_close(delay: bool) -> (Vec<Bytes>, Option<Instant>) {
     forward_response(Envelope::new(7, Some(3), vec![1]), &service, ctx)
         .await
         .expect("the replacement is delivered");
-    (sink.frames, close_control.drain_deadline())
+    ReplacementClose {
+        frames: sink.frames,
+        deadline: close_control.drain_deadline(),
+        is_closing: close_control.is_closing(),
+    }
 }
 
-/// A same-poll replacement keeps the handler's close.
+/// A replacement keeps the handler's close, whatever its mode and timing.
 #[rstest::rstest]
-#[case::same_poll(false)]
-#[case::delayed(true)]
+#[case::same_poll_graceful(false, CloseMode::graceful(std::time::Duration::from_secs(5)))]
+#[case::same_poll_immediate(false, CloseMode::Immediate)]
+#[case::delayed_graceful(true, CloseMode::graceful(std::time::Duration::from_secs(5)))]
+#[case::delayed_immediate(true, CloseMode::Immediate)]
 #[tokio::test]
-async fn a_replacement_delivers_and_keeps_the_handlers_close(#[case] delay: bool) {
-    let (frames, deadline) = replacement_close(delay).await;
-    assert_eq!(frames.len(), 1, "only the replacement is written");
+async fn a_replacement_delivers_and_keeps_the_handlers_close(
+    #[case] delay: bool,
+    #[case] mode: CloseMode,
+) {
+    let observed = replacement_close(delay, mode).await;
+    assert_eq!(observed.frames.len(), 1, "only the replacement is written");
     assert!(
-        frames[0].contains(&b'R'),
+        observed
+            .frames
+            .first()
+            .is_some_and(|frame| frame.contains(&b'R')),
         "the replacement's bytes are delivered"
     );
     assert!(
-        deadline.is_some(),
-        "the handler's graceful close still applies"
+        observed.is_closing,
+        "the handler's close still applies to the replacement"
     );
+    match mode {
+        CloseMode::Graceful { .. } => assert!(
+            observed.deadline.is_some(),
+            "a graceful close keeps the handler's deadline"
+        ),
+        CloseMode::Immediate => assert!(
+            observed.deadline.is_none(),
+            "an immediate close records no deadline"
+        ),
+    }
 }

@@ -28,6 +28,61 @@ use crate::{
 /// that the thread never started.
 const BLOCKED_OBSERVATION: Duration = Duration::from_millis(100);
 
+/// A `try_push` that reserved before the seal is refused after it.
+///
+/// `try_push` reserves queue capacity and only then enters the seal gate. The
+/// test holds the gate, so the producer necessarily parks between its
+/// reservation and its send; sealing from inside that same critical section
+/// forces the interleaving rather than racing for it. The woken producer must
+/// observe the closed lane and drop its reservation instead of sending into a
+/// lane nothing will read.
+#[test]
+fn a_try_push_reservation_is_refused_when_the_seal_wins() {
+    let (mut actor, handle) = actor_with_lanes().expect("the queues build");
+    let gate = Arc::clone(&actor.seal);
+    let guard = seal::enter(&gate);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+
+    std::thread::scope(|scope| {
+        let producer = &handle;
+        scope.spawn(move || {
+            started_tx.send(()).ok();
+            let pushed = producer.try_push(
+                Envelope::new(0, None, vec![9]),
+                PushPriority::High,
+                PushPolicy::ReturnErrorIfFull,
+            );
+            tx.send(pushed).ok();
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the producer starts");
+        assert!(
+            rx.recv_timeout(BLOCKED_OBSERVATION).is_err(),
+            "the producer must wait for the seal gate"
+        );
+
+        // The producer has reserved capacity and is parked here, so this seal
+        // happens between its reservation and its send.
+        let drained = actor.seal_lanes();
+        assert!(
+            drained.frames.is_empty(),
+            "no frame may be queued before the seal"
+        );
+        drop(guard);
+
+        let pushed = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the producer resumes once the gate is free");
+        assert_eq!(
+            pushed,
+            Err(PushError::Closed),
+            "a reservation held across the seal must be refused"
+        );
+    });
+}
+
 /// The seal gate makes a producer's final enqueue and the drain's snapshot
 /// mutually exclusive.
 ///
