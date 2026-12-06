@@ -105,6 +105,14 @@ async fn a_stop_during_a_drain_abandons_a_blocked_write_at_once() -> TestResult 
     let (_, handle) = only_connection(&fixture.protocol).await?;
 
     shutdown.stop_with_drain(DRAIN_DEADLINE);
+    // The blocked write is the premise: the drain must still be pending
+    // because its first frame cannot be written to the stalled peer. A short
+    // bound proves that, so the stop below is what ends it rather than a drain
+    // that had already finished.
+    let pending = timeout(Duration::from_millis(50), shutdown.drained()).await;
+    if pending.is_ok() {
+        return Err("the drain finished before the stop; the peer was not stalled".into());
+    }
     shutdown.stop();
     timeout(EVENT_TIMEOUT, shutdown.drained())
         .await

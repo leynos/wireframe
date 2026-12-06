@@ -44,7 +44,10 @@ use crate::{
     frame::FrameMetadata,
     hooks::ErasedProtocolError,
     message::{DecodeWith, EncodeWith},
-    metrics::PushWriteAbandonReason,
+    metrics::{
+        PushWriteAbandonReason,
+        close::{ClosePreemptionCause, inc_close_preemption},
+    },
     serializer::Serializer,
 };
 
@@ -106,6 +109,10 @@ where
             outcome = &mut run => return outcome,
         }
     };
+    inc_close_preemption(match preemption {
+        Preemption::CloseRequest => ClosePreemptionCause::CloseRequest,
+        Preemption::ServerDrain => ClosePreemptionCause::ServerDrain,
+    });
     debug!(
         stage = "connection_close",
         cause = preemption.as_str(),
@@ -189,7 +196,13 @@ where
                 pipeline: &mut inbound.pipeline,
                 diagnostics: push_diagnostics::<F>(&**actor),
             };
-            write_accepted_pushes(&mut transport, &mut **actor, shutdown).await?
+            write_accepted_pushes(
+                &mut transport,
+                &mut **actor,
+                shutdown,
+                self.close.drain_deadline(),
+            )
+            .await?
         };
         if flushed {
             self.close.record_flushed();
@@ -218,7 +231,7 @@ where
             "connection is closing before the request body completed",
         );
         let queued = state.streams.queued();
-        self.dispatch_observed(state, queued, ObservedAction::FailBody(reason))
+        self.dispatch_terminal(state, queued, ObservedAction::FailBody(reason))
             .await
     }
 }
@@ -237,6 +250,7 @@ async fn write_accepted_pushes<S, K, F>(
     transport: &mut PushTransport<'_, S, K, F>,
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     shutdown: &CancellationToken,
+    deadline: Option<Instant>,
 ) -> io::Result<bool>
 where
     S: Serializer + Send + Sync,
@@ -245,16 +259,30 @@ where
 {
     let pending = actor.take_pending_pushes();
     let diagnostics = transport.diagnostics.with_priority(pending.priority);
+    let mut remaining = pending.frames.len();
     for frame in pending.frames {
         let started = Instant::now();
         let write = transport.write(frame);
-        let bound = write_before_bound(write, shutdown, std::future::pending()).await?;
+        let bound = write_before_bound(write, shutdown, until_close(deadline)).await?;
         if !bound.is_finished() {
-            diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
+            if bound.is_grace_expired() {
+                diagnostics.record_close_deadline(started.elapsed(), remaining);
+            } else {
+                diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
+            }
             return Ok(false);
         }
+        remaining = remaining.saturating_sub(1);
     }
     Ok(true)
+}
+
+/// Complete when the close deadline passes, or never when there is none.
+async fn until_close(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]

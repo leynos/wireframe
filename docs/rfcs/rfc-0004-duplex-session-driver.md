@@ -37,10 +37,12 @@ Output reports accepted, encoded, publication-attempted, flushed, failed,
 cancelled, or superseded. These describe local evidence, not peer receipt,
 remote execution, or host durability. Superseded is terminal only for an
 adapter-declared replaceable frame before publication. Partial-write failure
-terminates the stream and never silently replays. Graceful close stops new
-admission and drains only a bounded accepted set before its deadline. Immediate
-close cancels work and abandons unsafe writes. Both settle each operation once;
-actual resource release follows ownership under RFC 0007.
+terminates the stream and never silently replays. Graceful close stops reading
+new input and drains only a bounded accepted set before its deadline. Output
+offered before the push lanes are sealed is still admitted and written; the
+seal, not the request, is the output-admission cutoff. Immediate close cancels
+work and abandons unsafe writes. Both settle each operation once; actual
+resource release follows ownership under RFC 0007.
 
 Close is requested, not performed, by its caller. Any task that holds a session
 handle or the session's identifier may request either mode, and so may an

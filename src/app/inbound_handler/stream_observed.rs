@@ -76,7 +76,7 @@ where
     ) -> io::Result<Dispatch> {
         // Built from field borrows rather than through `handles`, because the
         // reader and its buffered frame must stay reachable for the action.
-        let mut handles = DispatchHandles {
+        let handles = DispatchHandles {
             assembly: &mut self.inbound.message_assembly,
             pipeline: &mut self.inbound.pipeline,
             sink: &mut *self.sink,
@@ -97,28 +97,68 @@ where
         });
         // One action is chosen here, so the peer watch is entered once for
         // whichever reply the loop asked for.
-        let handling = async {
-            match action {
-                ObservedAction::Frame(frame) => dispatch_frame(frame, state, handles).await,
-                ObservedAction::Drain => drain_parked(state, &mut handles).await,
-                ObservedAction::Handler(outcome) => {
-                    state
-                        .streams
-                        .finish_active(outcome, handles.reborrow())
-                        .await
-                }
-                ObservedAction::FailBody(reason) => {
-                    fail_body_ending_with(state, &mut handles, reason).await
-                }
-                ObservedAction::Expire(ids) => {
-                    let budget = ChunkBudget::measure(&handles, &state.parked);
-                    state.streams.expire(&ids, budget, handles.reborrow()).await
-                }
-            }
-        };
+        let handling = run_action(action, state, handles);
         let dispatch = handle_watching_peer(handling, &mut held, observation, pending).await;
         // A dispatch that ends the connection abandons any failure buffered
         // behind it, so the failure is reported here as the disconnect it is.
         settle_dispatch(dispatch, self.inbound, &self.recovery)
+    }
+
+    /// Run one action without polling the reader.
+    ///
+    /// A graceful close's terminal exchange must finish output it already
+    /// admitted, so trailing input must not end the stream in the middle of it:
+    /// a partial header followed by a write-half close would otherwise fail the
+    /// live body and skip the queued-push drain. The caller's close deadline
+    /// still bounds the handler and its writes.
+    pub(super) async fn dispatch_terminal(
+        &mut self,
+        state: &mut LoopState,
+        queued: QueuedBytes,
+        action: ObservedAction<'_, F::Frame>,
+    ) -> io::Result<Dispatch> {
+        let handles = DispatchHandles {
+            assembly: &mut self.inbound.message_assembly,
+            pipeline: &mut self.inbound.pipeline,
+            sink: &mut *self.sink,
+            actor: &mut *self.actor,
+            queued,
+            ctx: self.ctx,
+            wait: self.wait,
+        };
+        let dispatch = run_action(action, state, handles).await;
+        settle_dispatch(dispatch, self.inbound, &self.recovery)
+    }
+}
+
+/// Run one reply-producing action against the connection's handles.
+async fn run_action<S, E, K, F>(
+    action: ObservedAction<'_, F::Frame>,
+    state: &mut LoopState,
+    mut handles: DispatchHandles<'_, S, E, K, F>,
+) -> io::Result<Dispatch>
+where
+    S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync,
+    E: Packet,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+    Envelope: DecodeWith<S> + EncodeWith<S>,
+{
+    match action {
+        ObservedAction::Frame(frame) => dispatch_frame(frame, state, handles).await,
+        ObservedAction::Drain => drain_parked(state, &mut handles).await,
+        ObservedAction::Handler(outcome) => {
+            state
+                .streams
+                .finish_active(outcome, handles.reborrow())
+                .await
+        }
+        ObservedAction::FailBody(reason) => {
+            fail_body_ending_with(state, &mut handles, reason).await
+        }
+        ObservedAction::Expire(ids) => {
+            let budget = ChunkBudget::measure(&handles, &state.parked);
+            state.streams.expire(&ids, budget, handles.reborrow()).await
+        }
     }
 }

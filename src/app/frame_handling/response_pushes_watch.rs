@@ -6,17 +6,21 @@
 //! publishes its response through, which lets a graceful close deadline start
 //! before post-handler middleware returns.
 
-use std::{future::Future, pin::Pin};
+use std::{future::Future, io, pin::Pin};
 
+use futures::Sink;
 use tokio::time::Instant;
 
+use super::ResponseContext;
 use crate::{
     app::Envelope,
     close::CloseMode,
+    codec::FrameCodec,
     connection::ConnectionActor,
     hooks::ErasedProtocolError,
     middleware::DeferredSlot,
     push::FrameLike,
+    serializer::Serializer,
 };
 
 /// The handler future plus a response it produced during a push write.
@@ -67,25 +71,31 @@ impl<Fut: Future> HandlerRun<'_, Fut> {
     ///
     /// The slot is filled by the route service as soon as the handler returns,
     /// so this bounds middleware that is still awaiting. An immediate close is
-    /// left for delivery, because it delivers its reply in full.
+    /// left for delivery, because it delivers its reply in full. Returns whether
+    /// a graceful deadline was recorded with its build-time start; a caller
+    /// completing the response uses that to avoid restarting the deadline from
+    /// the completion instant.
     pub(super) fn record_route_close<P>(
         &mut self,
         actor: &mut ConnectionActor<Envelope, ErasedProtocolError, P>,
-    ) where
+    ) -> bool
+    where
         P: FrameLike,
     {
         if !self.watching_close {
-            return;
+            return false;
         }
         let close = self.close_slot.as_ref().and_then(DeferredSlot::close);
         // Only a graceful deadline is recorded here, so only it ends the
         // watch. An immediate close is applied after delivery; if an earlier
         // call asked for one, a later call's graceful deadline must still be
         // seen and enforced while middleware remains pending.
-        if close.is_some_and(|(mode, _)| matches!(mode, CloseMode::Graceful { .. })) {
+        let recorded = close.is_some_and(|(mode, _)| matches!(mode, CloseMode::Graceful { .. }));
+        if recorded {
             self.watching_close = false;
         }
         actor.close_after_reply_started(close);
+        recorded
     }
 }
 
@@ -95,4 +105,59 @@ pub(super) async fn slot_filled(slot: Option<&DeferredSlot>) {
         Some(published) => published.filled().await,
         None => std::future::pending().await,
     }
+}
+
+/// Await the handler while still recording a close it publishes.
+///
+/// Once every lane is closed the handler is the only thing that can end the
+/// run, but post-handler middleware may still be pending. The publication slot
+/// stays watched so a graceful deadline bounds that middleware rather than
+/// starting only once the chain returns. Shutdown is deliberately not observed
+/// here, matching the direct await this replaces.
+pub(super) async fn await_handler_with_close<Resp, S, K, F>(
+    ctx: &mut ResponseContext<'_, S, K, F>,
+    handler: &mut HandlerRun<'_, impl Future<Output = Resp>>,
+) -> Resp
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+{
+    loop {
+        let watch = handler.close_slot.clone();
+        let watching = handler.is_watching_close();
+        let finished = tokio::select! {
+            biased;
+            response = handler.poll_while_running() => Some(response),
+            () = slot_filled(watch.as_ref()), if watching => None,
+        };
+        if let Some(response) = finished {
+            return response;
+        }
+        handler.record_route_close(&mut *ctx.actor);
+    }
+}
+
+/// Record a response the handler produced while a push write was blocked.
+///
+/// Only a graceful request is recorded here. A close the route published in the
+/// slot is recorded with its build-time start first; the completion instant is
+/// only a fallback for a `close_mode` request that has no deferred slot, so the
+/// deadline never restarts from when the handler finished. An immediate close
+/// is applied after the reply is delivered, because an immediate close still
+/// delivers its reply in full.
+pub(super) fn record_blocked_finish<P, Fut>(
+    handler: &mut HandlerRun<'_, Fut>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, P>,
+    pending: Fut::Output,
+) where
+    P: FrameLike,
+    Fut: Future,
+{
+    handler.finished_at = Some(Instant::now());
+    let mode = (handler.close_mode)(&pending);
+    if matches!(mode, Some(CloseMode::Graceful { .. })) && !handler.record_route_close(actor) {
+        actor.close_after_reply(mode);
+    }
+    handler.finished = Some(pending);
 }

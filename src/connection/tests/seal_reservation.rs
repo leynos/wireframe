@@ -10,7 +10,10 @@
 
 use std::{sync::Arc, time::Duration};
 
-use super::{push_ordering::actor_with_lanes, seal_gate::BLOCKED_OBSERVATION};
+use super::{
+    push_ordering::actor_with_lanes,
+    seal_gate::{BLOCKED_OBSERVATION, wait_until},
+};
 use crate::{
     app::Envelope,
     push::{PushError, PushPolicy, PushPriority, queues::seal},
@@ -34,18 +37,6 @@ impl ReleaseOnDrop {
 
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) { self.release(); }
-}
-
-/// Wait until `condition` holds, failing the test if it does not in time.
-fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + limit;
-    while !condition() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the condition was not reached in time"
-        );
-        std::thread::yield_now();
-    }
 }
 
 /// A `try_push` that reserved before the seal is refused after it.

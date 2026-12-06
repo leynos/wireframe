@@ -88,11 +88,12 @@ async fn another_task_pushes_a_frame_and_closes_gracefully(
     }
     expect_frame(&mut client, b"kicked").await?;
     expect_end_of_stream(&mut client).await?;
+    stop(&shutdown).await?;
     fixture.expect_teardowns(1).await?;
     if fixture.registry.get(&connection_id).is_some() {
         return Err("a closed connection should leave the registry".into());
     }
-    stop(&shutdown).await
+    Ok(())
 }
 
 /// An immediate close completes within a bound while the handler is stalled.
@@ -125,8 +126,8 @@ async fn an_immediate_close_is_bounded_while_a_handler_is_stalled() -> TestResul
         return Err("the immediate close exceeded its bound".into());
     }
     expect_end_of_stream(&mut client).await?;
-    fixture.expect_teardowns(1).await?;
-    stop(&shutdown).await
+    stop(&shutdown).await?;
+    fixture.expect_teardowns(1).await
 }
 
 /// A graceful close waits for a stalled handler only until its deadline.
@@ -157,8 +158,8 @@ async fn a_graceful_close_abandons_a_stalled_handler_at_its_deadline() -> TestRe
         return Err("the handler should keep the whole deadline".into());
     }
     expect_end_of_stream(&mut client).await?;
-    fixture.expect_teardowns(1).await?;
-    stop(&shutdown).await
+    stop(&shutdown).await?;
+    fixture.expect_teardowns(1).await
 }
 
 /// Closing an already-closed connection is a reported no-op.
@@ -195,8 +196,8 @@ async fn closing_a_closed_connection_is_a_reported_no_op(#[case] mode: CloseMode
     {
         return Err(format!("waits should report the no-op: {waited:?}, {waited_by_id:?}").into());
     }
-    fixture.expect_teardowns(1).await?;
-    stop(&shutdown).await
+    stop(&shutdown).await?;
+    fixture.expect_teardowns(1).await
 }
 
 /// A push offered once a graceful close has finished is refused.

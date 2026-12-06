@@ -294,7 +294,15 @@ where
             Err(e) => {
                 let local_addr = listener.local_addr().ok();
                 warn!("accept error: error={e:?}, local_addr={local_addr:?}");
-                sleep(delay).await;
+                // A stop requested during the back-off must not wait out the
+                // retry delay: the supervisor's drain deadline waits for this
+                // accept task, so cancellation ends the wait and the next
+                // iteration observes the stop. Without cancellation the
+                // configured delay still applies.
+                select! {
+                    () = handles.shutdown.cancelled() => {}
+                    () = sleep(delay) => {}
+                }
                 (delay * 2).min(handles.backoff.max_delay)
             }
         }),

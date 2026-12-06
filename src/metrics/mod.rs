@@ -23,6 +23,7 @@ use metrics::{counter, gauge, histogram};
 mod app_response_sends;
 
 mod client_pool;
+pub mod close;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use client_pool::{
     PoolAcquisitionMode,

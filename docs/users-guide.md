@@ -3599,6 +3599,12 @@ task carries out:
 - `CloseMode::Immediate` cancels the connection's work and closes at once. A
   handler that is still running is dropped, and queued output is discarded.
 
+Operators can observe close traffic through `wireframe_close_requests_total` (by
+`mode`), `wireframe_close_outcomes_total` (by `outcome`), and
+`wireframe_close_preemptions_total` (by `cause`). When a graceful close's
+deadline discards push frames it had accepted, it logs a warning naming the
+connection, peer address, number of discarded frames, and elapsed time.
+
 A task that is not the connection's own pushes a final frame and closes like
 this:
 
@@ -3702,12 +3708,13 @@ fn main() -> wireframe::Result<()> {
 ```
 
 A graceful deadline given to `close_after` runs from the moment the handler
-builds its response, so it covers the reply, any middleware still running after
-the handler returned, and the drain behind them. A streamed reply still being
-written when the deadline passes is abandoned, and the connection closes at
-once. If middleware replaces the response, the close still applies: a graceful
-close bounds the replacement by the handler's deadline, and an immediate close
-is applied after the replacement is written.
+returns its response and the route service publishes it, so it covers the
+reply, any middleware still running after the handler returned, and the drain
+behind them. A streamed reply still being written when the deadline passes is
+abandoned, and the connection closes at once. If middleware replaces the
+response, the close still applies: a graceful close bounds the replacement by
+the handler's deadline, and an immediate close is applied after the replacement
+is written.
 
 **A handler must not await `close` on its own connection**: the connection
 cannot finish closing until the handler returns. Use `Response::close_after`, or

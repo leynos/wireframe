@@ -29,6 +29,12 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{CloseError, CloseMode, CloseOutcome, CloseRequest, deadline_after};
+use crate::metrics::close::{
+    CloseOutcomeKind,
+    CloseRequestKind,
+    inc_close_outcome,
+    inc_close_request,
+};
 
 /// Where a connection is in its close lifecycle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,10 +111,17 @@ impl CloseControl {
     /// Returns [`CloseError::Unattached`] when no connection task observes
     /// this control.
     pub(crate) fn request(&self, mode: CloseMode) -> Result<CloseRequest, CloseError> {
-        match mode {
+        let kind = match mode {
+            CloseMode::Graceful { .. } => CloseRequestKind::Graceful,
+            CloseMode::Immediate => CloseRequestKind::Immediate,
+        };
+        inc_close_request(kind);
+        let result = match mode {
             CloseMode::Graceful { deadline } => self.request_drain_by(deadline_after(deadline)),
             CloseMode::Immediate => self.request_abort(),
-        }
+        };
+        Self::record_request_failure(result);
+        result
     }
 
     /// Record a graceful close that must finish by `deadline`.
@@ -187,6 +200,15 @@ impl CloseControl {
         matches!(*self.phase(), Phase::Draining(_) | Phase::Aborting)
     }
 
+    /// Record a request that never reached a connection.
+    fn record_request_failure(result: Result<CloseRequest, CloseError>) {
+        match result {
+            Err(CloseError::Unattached) => inc_close_outcome(CloseOutcomeKind::Unattached),
+            Ok(CloseRequest::AlreadyClosed) => inc_close_outcome(CloseOutcomeKind::AlreadyClosed),
+            _ => {}
+        }
+    }
+
     /// Complete once a graceful close has been requested.
     pub(crate) async fn drain_requested(&self) { self.draining.cancelled().await; }
 
@@ -224,7 +246,16 @@ impl CloseControl {
     /// Publish that the connection task has ended.
     fn finish(&self) {
         let flushed = self.flushed.load(Ordering::Acquire);
+        let requested = matches!(*self.phase(), Phase::Draining(_) | Phase::Aborting);
         *self.phase() = Phase::Closed { flushed };
+        if requested {
+            let outcome = if flushed {
+                CloseOutcomeKind::Flushed
+            } else {
+                CloseOutcomeKind::Abandoned
+            };
+            inc_close_outcome(outcome);
+        }
         self.closed.cancel();
     }
 }

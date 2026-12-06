@@ -131,7 +131,7 @@ where
     }
 
     /// Deliver frames still queued when the peer stopped writing.
-    pub(super) async fn drain_pushes(&mut self) -> io::Result<()> {
+    pub(super) async fn drain_pushes(&mut self) -> io::Result<bool> {
         let serializer = self.ctx.serializer;
         let codec = self.ctx.codec;
         let shutdown = self.shutdown;

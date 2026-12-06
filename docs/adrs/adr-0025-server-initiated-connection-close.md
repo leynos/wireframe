@@ -115,9 +115,12 @@ points:
 already in flight finish, seals the push lanes, writes the frames they already
 hold, and closes. Requests not yet dispatched — a buffered frame, messages
 parked behind a streaming body, and a body still arriving — are discarded,
-because a connection that has stopped reading cannot complete them.
-`CloseMode::Immediate` cancels the connection's work and closes without writing
-anything further.
+because a connection that has stopped reading cannot complete them. The seal is
+also the push-admission cutoff: a push offered while the close drains is still
+accepted into its lane and written, while one offered after the seal is
+refused. "Stops reading" therefore scopes inbound input, not output offered in
+the meantime. `CloseMode::Immediate` cancels the connection's work and closes
+without writing anything further.
 
 The graceful deadline bounds the connection's work, up to the release of its
 transport. When it passes, the connection closes as if the request had been
@@ -169,30 +172,33 @@ close that cannot happen.
 
 `Response::CloseAfter { reply, mode }` wraps any other response. The server
 delivers the reply exactly as it would unwrapped, and the connection actor
-records the close once the reply has been written. It is reported as a normal
-completion: nothing is logged at warning level or counted as an error. A
-graceful deadline runs from the moment the handler builds its response, so it
-bounds the reply, any middleware still running after the handler returned, and
-the drain behind them: a streamed reply still being written when the deadline
-passes is abandoned, and the connection closes immediately. The route service
-publishes the handler's response to the connection as soon as it is built, so
-the loop can enforce the deadline while post-handler middleware is pending. The
-connection hands the route a shared slot: middleware that rebuilds the request
-in the same task finds it through the task-local. Tokio task-locals do not
-follow a `tokio::spawn` child, so a route call forwarded into a spawned task
-cannot publish there; its reply still carries its own close, so forwarding that
-reply preserves it, but the deadline cannot bound middleware that waits outside
-the connection's task. A middleware that calls the route more than once keeps
-every response: each call publishes its own entry and the reply takes the entry
-its own call published, so a second body or close cannot overwrite the first.
-Middleware that replaces the response discards its body but does not cancel the
-close: a graceful close keeps the handler's deadline and bounds the
-replacement, and an immediate close is applied after the replacement is
-written. A graceful close is recorded before the reply is delivered, so its
-deadline bounds that delivery; an immediate handler close is applied after the
-reply has been written, because an immediate close still delivers its reply in
-full. A handler must not await `PushHandle::close` on its own connection,
-because the connection cannot finish closing until the handler returns.
+records a graceful close before the reply is delivered and an immediate close
+once it has been written. It is reported as a normal completion: nothing is
+logged at warning level or counted as an error. A graceful deadline runs from
+the moment the handler returns its response and the route service publishes it,
+so it bounds the reply, any middleware still running after the handler
+returned, and the drain behind them: a streamed reply still being written when
+the deadline passes is abandoned, and the connection closes immediately. The
+publication instant precedes any post-handler middleware, so the loop can
+enforce the deadline while that middleware is pending. The connection hands the
+route a shared slot: middleware that rebuilds the request in the same task
+finds it through the task-local, and forwarding the original request into a
+spawned task keeps the slot it carries. Tokio task-locals do not follow a
+`tokio::spawn` child, so only a request rebuilt in that child without the
+carried slot cannot publish; such a reply still carries its own close, so
+forwarding it preserves the close, but the deadline cannot bound middleware
+that waits outside the connection's task. A middleware that calls the route
+more than once keeps every response: each call publishes its own entry and the
+reply takes the entry its own call published, so a second body or close cannot
+overwrite the first. Middleware that replaces the response discards its body
+but does not cancel the close: a graceful close keeps the handler's deadline
+and bounds the replacement, and an immediate close is applied after the
+replacement is written. A graceful close is recorded before the reply is
+delivered, so its deadline bounds that delivery; an immediate handler close is
+applied after the reply has been written, because an immediate close still
+delivers its reply in full. A handler must not await `PushHandle::close` on its
+own connection, because the connection cannot finish closing until the handler
+returns.
 
 Only routes registered with `route_response` or `route_fallible_response`, and
 the application's fallback handler, return a `Response`. Giving every handler

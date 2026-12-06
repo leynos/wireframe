@@ -192,6 +192,10 @@ where
 /// time the whole drain has taken. A single deadline for the drain would
 /// abandon frames the peer was accepting within the grace.
 ///
+/// Returns `true` when every frame was written, or `false` when the shutdown
+/// token abandoned the remaining frames. The connection uses that report to
+/// decide whether a graceful close can claim a completed flush.
+///
 /// # Errors
 ///
 /// Returns the first transport error raised while draining.
@@ -199,7 +203,7 @@ pub(super) async fn drain_queued<S, K, F>(
     transport: &mut PushTransport<'_, S, K, F>,
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     shutdown: &CancellationToken,
-) -> io::Result<()>
+) -> io::Result<bool>
 where
     S: Serializer + Send + Sync,
     K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
@@ -213,8 +217,8 @@ where
         let write = transport.write(frame);
         tokio::pin!(write);
         if !finish_write(write.as_mut(), shutdown, diagnostics).await? {
-            return Ok(());
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(true)
 }

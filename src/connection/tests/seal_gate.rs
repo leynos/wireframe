@@ -29,6 +29,18 @@ use crate::{
 /// that the thread never started.
 pub(super) const BLOCKED_OBSERVATION: Duration = Duration::from_millis(100);
 
+/// Wait until `condition` holds, failing the test if it does not in time.
+pub(super) fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + limit;
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the condition was not reached in time"
+        );
+        std::thread::yield_now();
+    }
+}
+
 /// Which push path a gate case drives.
 #[derive(Clone, Copy)]
 enum PushPath {
@@ -57,6 +69,7 @@ where
     W: FnOnce(),
 {
     let guard = seal::enter(gate);
+    let attempts_before = seal::attempts(gate);
     let (tx, rx) = std::sync::mpsc::channel();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
     std::thread::scope(move |scope| {
@@ -68,6 +81,12 @@ where
         started_rx
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "the producer starts")?;
+        // Wait until the producer has reached the gate, not merely started:
+        // a descheduled thread must not turn the timeout below into the only
+        // evidence that it was blocked.
+        wait_until(Duration::from_secs(5), || {
+            seal::attempts(gate) > attempts_before
+        });
         if rx.recv_timeout(BLOCKED_OBSERVATION).is_ok() {
             return Err("the push waits for the seal gate");
         }
@@ -135,6 +154,7 @@ fn the_drain_waits_for_a_producer_inside_the_gate() {
         .expect("the lane has room");
     let gate = Arc::clone(&actor.seal);
     let guard = seal::enter(&gate);
+    let attempts_before = seal::attempts(&gate);
     let (tx, rx) = std::sync::mpsc::channel();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
 
@@ -148,6 +168,9 @@ fn the_drain_waits_for_a_producer_inside_the_gate() {
         started_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the drain starts");
+        wait_until(Duration::from_secs(5), || {
+            seal::attempts(&gate) > attempts_before
+        });
         assert!(
             rx.recv_timeout(BLOCKED_OBSERVATION).is_err(),
             "the drain must wait for a producer inside the seal gate"

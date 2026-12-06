@@ -52,8 +52,8 @@ async fn assert_farewell_closes(fixture: &CloseFixture, app: WireframeApp) -> Te
         return Err("the peer should read the reply before the close".into());
     }
     expect_end_of_stream(&mut client).await?;
-    fixture.expect_teardowns(1).await?;
-    stop(&shutdown).await
+    stop(&shutdown).await?;
+    fixture.expect_teardowns(1).await
 }
 
 /// A handler closes its own connection after its reply.
@@ -245,6 +245,6 @@ async fn a_graceful_deadline_bounds_a_reply_that_never_yields() -> TestResult {
     if started.elapsed() < DEADLINE {
         return Err("the reply should keep the whole deadline before it is abandoned".into());
     }
-    fixture.expect_teardowns(1).await?;
-    stop(&shutdown).await
+    stop(&shutdown).await?;
+    fixture.expect_teardowns(1).await
 }

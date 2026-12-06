@@ -328,8 +328,12 @@ where
             return Ok(Step::Closed);
         }
         // Frames already queued are still delivered; anything pushed
-        // afterwards is rejected because the actor closes both lanes.
-        self.drain_pushes().await?;
+        // afterwards is rejected because the actor closes both lanes. Only a
+        // drain that wrote every frame is a completed flush; a shutdown that
+        // abandoned some must keep the close's outcome conservative.
+        if self.drain_pushes().await? {
+            self.close.record_flushed();
+        }
         Ok(Step::Closed)
     }
 }

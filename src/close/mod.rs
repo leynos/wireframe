@@ -46,8 +46,9 @@ fn deadline_after(deadline: Duration) -> Instant { deadline_from(Instant::now(),
 
 /// Resolve `deadline` from an explicit start, clamped to [`FAR_FUTURE`].
 ///
-/// A handler's deadline starts when it built its response, which can precede
-/// the request that records it, so the start is passed in rather than read
+/// A handler's deadline starts when it returned its response and the route
+/// service published it, which can precede the request that records it, so the
+/// start is passed in rather than read
 /// from the clock here.
 pub(crate) fn deadline_from(started: Instant, deadline: Duration) -> Instant {
     started + deadline.min(FAR_FUTURE)

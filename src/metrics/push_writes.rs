@@ -129,6 +129,8 @@ pub(crate) enum PushWriteAbandonReason {
     IdleGraceExpired,
     /// The connection stopped while the write was still pending.
     Shutdown,
+    /// The close deadline passed while the write was still pending.
+    CloseDeadline,
 }
 
 impl PushWriteAbandonReason {
@@ -140,6 +142,7 @@ impl PushWriteAbandonReason {
         match self {
             Self::IdleGraceExpired => "idle_grace_expired",
             Self::Shutdown => "shutdown",
+            Self::CloseDeadline => "close_deadline",
         }
     }
 

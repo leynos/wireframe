@@ -16,7 +16,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     ResponseContext,
-    response_pushes_watch::{HandlerRun, slot_filled},
+    response_pushes_watch::{
+        HandlerRun,
+        await_handler_with_close,
+        record_blocked_finish,
+        slot_filled,
+    },
 };
 use crate::{
     app::{PushWriteDiagnostics, codec_driver::ActorFrameSink},
@@ -184,7 +189,7 @@ where
 {
     loop {
         if !flow.lanes_open {
-            return LaneBatch::Response(handler.poll_while_running().await);
+            return LaneBatch::Response(await_handler_with_close(ctx, handler).await);
         }
         let watch = handler.close_slot.clone();
         let watching = handler.is_watching_close();
@@ -357,16 +362,7 @@ where
             handler.record_route_close(&mut **actor);
         }
         if let Some(pending) = response {
-            handler.finished_at = Some(Instant::now());
-            // Only a graceful request is recorded here. Its deadline must
-            // start now so the loop can bound this blocked write; an immediate
-            // close is applied after the reply is delivered, because an
-            // immediate close still delivers its reply in full.
-            let mode = (handler.close_mode)(&pending);
-            if matches!(mode, Some(CloseMode::Graceful { .. })) {
-                (**actor).close_after_reply(mode);
-            }
-            handler.finished = Some(pending);
+            record_blocked_finish(handler, &mut **actor, pending);
         }
     }
 }

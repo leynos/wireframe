@@ -141,9 +141,10 @@ impl<F, E> Response<F, E> {
     /// lanes are written before it closes; with [`CloseMode::Immediate`] the
     /// connection closes as soon as the reply has been written.
     ///
-    /// A graceful deadline runs from the moment the handler builds this
-    /// response, so it bounds the reply as well as the drain behind it, and it
-    /// also bounds middleware that runs after the handler returns. A streamed
+    /// A graceful deadline runs from the moment the handler returns this
+    /// response and the route service publishes it, so it bounds the reply as
+    /// well as the drain behind it, and it also bounds middleware that runs
+    /// after the handler returns. A streamed
     /// reply still being written when the deadline passes is abandoned, and
     /// the connection closes at once.
     ///

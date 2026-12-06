@@ -121,9 +121,8 @@ impl CloseFixture {
             }
             sleep(Duration::from_millis(5)).await;
         }
-        // A second teardown would be scheduled by the same task that ran the
-        // first, so a short settle is enough to expose it.
-        sleep(Duration::from_millis(50)).await;
+        // Callers reach this check after the server has drained, so every
+        // connection task has ended and the count is final.
         let observed = self.teardowns.load(Ordering::SeqCst);
         if observed == expected {
             Ok(())
