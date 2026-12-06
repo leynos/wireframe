@@ -1,0 +1,107 @@
+//! Metrics for multiplexed client sessions.
+//!
+//! Every metric uses a fixed label vocabulary, so protocol keys and adapter
+//! state cannot create new series.
+
+#[cfg(feature = "metrics")]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(feature = "metrics")]
+use metrics::{counter, gauge};
+
+/// Process-wide retained-entry total across multiplexed sessions.
+#[cfg(feature = "metrics")]
+static PENDING_TOTAL: AtomicUsize = AtomicUsize::new(0);
+
+/// Gauge of requests retained by a multiplexed session, abandoned keys
+/// included.
+///
+/// ```plaintext
+/// # HELP wireframe_multiplex_pending_requests Requests retained by a multiplexed session.
+/// # TYPE wireframe_multiplex_pending_requests gauge
+/// wireframe_multiplex_pending_requests 3
+/// ```
+pub const MULTIPLEX_PENDING: &str = "wireframe_multiplex_pending_requests";
+
+/// Counter of inbound frames that matched no waiter.
+///
+/// ```plaintext
+/// # HELP wireframe_multiplex_unmatched_frames_total Inbound frames discarded as unmatched.
+/// # TYPE wireframe_multiplex_unmatched_frames_total counter
+/// wireframe_multiplex_unmatched_frames_total 2
+/// ```
+pub const MULTIPLEX_UNMATCHED_FRAMES: &str = "wireframe_multiplex_unmatched_frames_total";
+
+/// Counter of settled waiters, labelled by `published`.
+pub const MULTIPLEX_SETTLEMENTS: &str = "wireframe_multiplex_settlements_total";
+
+/// Counter of admission rejections, labelled by `reason`.
+///
+/// `reason` is one of `"closed"`, `"duplicate"`, or `"limit"`.
+pub const MULTIPLEX_REJECTIONS: &str = "wireframe_multiplex_rejections_total";
+
+/// Record the current retained-entry count.
+#[cfg(feature = "metrics")]
+pub(crate) fn set_pending(count: usize) {
+    let value = f64::from(u32::try_from(count).unwrap_or(u32::MAX));
+    gauge!(MULTIPLEX_PENDING).set(value);
+}
+
+/// Record the current retained-entry count.
+#[cfg(not(feature = "metrics"))]
+pub(crate) fn set_pending(_count: usize) {}
+
+/// Record one retained entry across all sessions.
+#[cfg(feature = "metrics")]
+pub(crate) fn pending_added() {
+    let total = PENDING_TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
+    set_pending(total);
+}
+
+/// Record one retained entry across all sessions.
+#[cfg(not(feature = "metrics"))]
+pub(crate) fn pending_added() {}
+
+/// Record `count` released entries across all sessions.
+#[cfg(feature = "metrics")]
+pub(crate) fn pending_removed(count: usize) {
+    let previous = PENDING_TOTAL.fetch_sub(count, Ordering::Relaxed);
+    set_pending(previous.saturating_sub(count));
+}
+
+/// Record `count` released entries across all sessions.
+#[cfg(not(feature = "metrics"))]
+pub(crate) fn pending_removed(_count: usize) {}
+
+/// Record one inbound frame that matched no waiter.
+#[cfg(feature = "metrics")]
+pub(crate) fn inc_unmatched_frame() { counter!(MULTIPLEX_UNMATCHED_FRAMES).increment(1); }
+
+/// Record one inbound frame that matched no waiter.
+#[cfg(not(feature = "metrics"))]
+pub(crate) fn inc_unmatched_frame() {}
+
+/// Record one settled waiter and its publication state.
+#[cfg(feature = "metrics")]
+pub(crate) fn inc_settlement(published: bool) {
+    let label = if published { "true" } else { "false" };
+    counter!(MULTIPLEX_SETTLEMENTS, "published" => label).increment(1);
+}
+
+/// Record one settled waiter and its publication state.
+#[cfg(not(feature = "metrics"))]
+pub(crate) fn inc_settlement(_published: bool) {}
+
+/// Record one admission rejection by reason.
+#[cfg(feature = "metrics")]
+pub(crate) fn inc_rejection(reason: &'static str) {
+    counter!(MULTIPLEX_REJECTIONS, "reason" => reason).increment(1);
+}
+
+/// Record one admission rejection by reason.
+#[cfg(not(feature = "metrics"))]
+pub(crate) fn inc_rejection(_reason: &'static str) {}
+
+#[cfg(all(test, feature = "metrics"))]
+#[path = "client_multiplex_tests.rs"]
+mod tests;

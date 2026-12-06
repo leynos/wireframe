@@ -39,6 +39,19 @@ enum State {
     Abandoned,
 }
 
+/// What the model expects a registration to do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Expected {
+    /// Admission has closed.
+    Closed,
+    /// The key is already outstanding.
+    Duplicate,
+    /// The table is full.
+    Full,
+    /// The key is admitted.
+    Admit,
+}
+
 /// Strategy for one operation.
 fn op_strategy() -> impl Strategy<Value = Op> {
     prop_oneof![
@@ -95,35 +108,40 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
+    /// Classify what a registration of `key` should do.
+    fn expected_registration(&self, key: u32) -> Expected {
+        if self.closed {
+            Expected::Closed
+        } else if self.states.contains_key(&key) {
+            Expected::Duplicate
+        } else if self.states.len() >= self.limit {
+            Expected::Full
+        } else {
+            Expected::Admit
+        }
+    }
+
     /// Attempt a registration and compare the outcome with the model.
     fn register(&mut self, key: u32) -> Result<(), TestCaseError> {
+        let expected = self.expected_registration(key);
         let result = self.table.register(key);
-        if self.closed {
-            return match result {
-                Err(ClientError::SessionClosed { published: false }) => Ok(()),
-                _ => Err(TestCaseError::fail("a closed table must reject work")),
-            };
-        }
-        if self.states.contains_key(&key) {
-            return match result {
-                Err(ClientError::DuplicateCorrelationKey) => Ok(()),
-                _ => Err(TestCaseError::fail("a duplicate key must be rejected")),
-            };
-        }
-        if self.states.len() >= self.limit {
-            return match result {
-                Err(ClientError::PendingLimitReached { limit }) if limit == self.limit => Ok(()),
-                _ => Err(TestCaseError::fail("a full table must reject the key")),
-            };
-        }
-        match result {
-            Ok(waiter) => {
+        match (expected, result) {
+            (Expected::Closed, Err(ClientError::SessionClosed { published: false }))
+            | (Expected::Duplicate, Err(ClientError::DuplicateCorrelationKey)) => Ok(()),
+            (Expected::Full, Err(ClientError::PendingLimitReached { limit }))
+                if limit == self.limit =>
+            {
+                Ok(())
+            }
+            (Expected::Admit, Ok(waiter)) => {
                 self.registrations.insert(key, waiter.registration());
                 self.waiters.insert(key, waiter);
                 self.states.insert(key, State::Queued);
                 Ok(())
             }
-            Err(_) => Err(TestCaseError::fail("the model expected admission")),
+            _ => Err(TestCaseError::fail(
+                "the registration outcome disagreed with the model",
+            )),
         }
     }
 
@@ -134,10 +152,13 @@ impl<'a> Model<'a> {
         };
         let published = self.table.mark_published(&key, registration);
         prop_assert_eq!(published, !self.closed);
-        if published
-            && let Some(state) = self.states.get_mut(&key)
-            && *state == State::Queued
-        {
+        if !published {
+            return Ok(());
+        }
+        let Some(state) = self.states.get_mut(&key) else {
+            return Ok(());
+        };
+        if *state == State::Queued {
             *state = State::Published;
         }
         Ok(())

@@ -26,7 +26,10 @@ use std::{
 use tokio::sync::{Notify, futures::Notified, oneshot};
 use tracing::trace;
 
-use crate::client::ClientError;
+use crate::{
+    client::ClientError,
+    metrics::{inc_rejection, inc_settlement, inc_unmatched_frame, pending_added, pending_removed},
+};
 
 /// Lifecycle of one outstanding request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,12 +136,15 @@ where
     pub(crate) fn register(&self, key: K) -> Result<PendingWaiter<'_, K, F>, ClientError> {
         let mut state = self.lock();
         if state.closed {
+            inc_rejection("closed");
             return Err(ClientError::session_closed(false));
         }
         if state.entries.contains_key(&key) {
+            inc_rejection("duplicate");
             return Err(ClientError::duplicate_correlation_key());
         }
         if state.entries.len() >= self.max_pending {
+            inc_rejection("limit");
             return Err(ClientError::pending_limit_reached(self.max_pending));
         }
         let registration = RegistrationId(state.next_registration);
@@ -152,6 +158,7 @@ where
                 reply,
             },
         );
+        pending_added();
         Ok(PendingWaiter {
             table: self,
             key,
@@ -212,6 +219,7 @@ where
             return false;
         };
         let was_last = state.entries.is_empty();
+        pending_removed(1);
         if was_last {
             self.drained.notify_waiters();
         }
@@ -269,8 +277,10 @@ where
         }
         state.settled = true;
         state.closed = true;
+        let settled_count = state.entries.len();
         for (_, entry) in state.entries.drain() {
             let published = entry.state.was_published();
+            inc_settlement(published);
             if entry
                 .reply
                 .send(Err(ClientError::session_closed(published)))
@@ -279,6 +289,7 @@ where
                 trace!("multiplex dropped a settlement for an abandoned waiter");
             }
         }
+        pending_removed(settled_count);
     }
 
     /// Return whether admission has closed.
@@ -291,7 +302,10 @@ where
     pub(crate) fn pending_count(&self) -> usize { self.lock().entries.len() }
 
     /// Record one inbound frame that matched no waiter.
-    pub(crate) fn record_unmatched(&self) { self.lock().unmatched_frames += 1; }
+    pub(crate) fn record_unmatched(&self) {
+        self.lock().unmatched_frames += 1;
+        inc_unmatched_frame();
+    }
 
     /// Return how many inbound frames have matched no waiter.
     pub(crate) fn unmatched_frames(&self) -> usize { self.lock().unmatched_frames }
