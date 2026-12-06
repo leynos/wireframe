@@ -72,7 +72,9 @@ impl ServiceRequest {
     }
 
     /// Take the publish slot, leaving the request without one.
-    pub(crate) fn take_deferred_slot(&mut self) -> Option<DeferredSlot> { self.deferred.take() }
+    pub(crate) const fn take_deferred_slot(&mut self) -> Option<DeferredSlot> {
+        self.deferred.take()
+    }
 
     /// Borrow the underlying frame bytes.
     #[must_use]

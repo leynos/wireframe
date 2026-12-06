@@ -222,7 +222,10 @@ where
             return;
         };
         let at = crate::close::deadline_from(started, deadline);
-        let request = self.close.as_ref().map(|close| close.request_drain_by(at));
+        let request = self
+            .close
+            .as_ref()
+            .map(|control| control.request_drain_by(at));
         debug!(
             concat!(
                 "close requested by a reply before its middleware returned: ",

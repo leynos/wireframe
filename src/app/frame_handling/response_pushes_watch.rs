@@ -86,7 +86,7 @@ impl<Fut: Future> HandlerRun<'_, Fut> {
 /// Wait for a route handler's published response, if a slot exists.
 pub(super) async fn slot_filled(slot: Option<&DeferredSlot>) {
     match slot {
-        Some(slot) => slot.filled().await,
+        Some(published) => published.filled().await,
         None => std::future::pending().await,
     }
 }
