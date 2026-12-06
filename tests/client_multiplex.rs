@@ -22,6 +22,7 @@ mod typed_calls;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use rstest::rstest;
 use support::{
     CALL_TIMEOUT,
     HEADER_LEN,
@@ -229,6 +230,29 @@ async fn start_outstanding_call(
     Ok(call)
 }
 
+/// Start two published requests and return their join handles.
+async fn start_two_outstanding_calls(
+    session: &mut Session,
+    peer: &mut tokio::io::DuplexStream,
+) -> TestResult<(
+    tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+    tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+)> {
+    let first = start_outstanding_call(session, peer, 1).await?;
+    let second = start_outstanding_call(session, peer, 2).await?;
+    Ok((first, second))
+}
+
+/// Require both calls to be settled with a published session close.
+async fn expect_both_settled(
+    first: tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+    second: tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+) -> TestResult {
+    check_session_closed(&expect_settled(first).await?, true)?;
+    check_session_closed(&expect_settled(second).await?, true)?;
+    Ok(())
+}
+
 /// Require the session to have settled `call` with an error.
 async fn expect_settled(
     call: tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
@@ -239,16 +263,34 @@ async fn expect_settled(
     }
 }
 
+/// How a multiplexed session is terminated in the settlement test.
+#[derive(Clone, Copy, Debug)]
+enum Termination {
+    /// The peer closes its stream.
+    PeerEof,
+    /// The host aborts the driver task.
+    DriverAbort,
+}
+
+#[rstest]
+#[case::peer_eof(Termination::PeerEof)]
+#[case::driver_abort(Termination::DriverAbort)]
 #[tokio::test]
-async fn peer_eof_settles_every_waiter() -> TestResult {
+async fn every_termination_settles_every_waiter(#[case] termination: Termination) -> TestResult {
     let mut session = Session::new(4);
     let mut peer = session.take_peer()?;
-    let first = start_outstanding_call(&mut session, &mut peer, 1).await?;
-    let second = start_outstanding_call(&mut session, &mut peer, 2).await?;
-    drop(peer);
+    let (first, second) = start_two_outstanding_calls(&mut session, &mut peer).await?;
 
-    check_session_closed(&expect_settled(first).await?, true)?;
-    check_session_closed(&expect_settled(second).await?, true)?;
+    match termination {
+        Termination::PeerEof => drop(peer),
+        Termination::DriverAbort => {
+            let driver = session.take_driver()?;
+            driver.abort();
+            let _aborted = driver.await;
+        }
+    }
+
+    expect_both_settled(first, second).await?;
     session.await_driver().await
 }
 
