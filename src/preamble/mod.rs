@@ -136,7 +136,6 @@ where
     }
 }
 
-
 /// Read exactly the requested additional bytes while enforcing the preamble cap.
 ///
 /// The growth target is computed and validated by [`checked_preamble_end`]
@@ -352,4 +351,3 @@ where
             PreambleWriteError::Io { inner, index } => EncodeError::Io { inner, index },
         })
 }
-// weave: run 'weave explain src/preamble/mod.rs' for per-hunk detail, 'weave check' to verify your resolution
