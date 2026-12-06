@@ -329,8 +329,16 @@ async fn the_writer_close_is_bounded() -> TestResult {
     handle.close();
 
     // The peer never reads the rest of the frame, so the final flush blocks.
-    // Paused time advances to the writer deadline rather than hanging.
+    // Paused time advances to the writer deadline rather than hanging. This
+    // window tracks `WRITER_CLOSE_TIMEOUT`: five seconds, well inside the
+    // thirty-second outer bound.
+    let started = tokio::time::Instant::now();
     let outcome = timeout(Duration::from_secs(30), driver_task).await??;
+    let elapsed = started.elapsed();
+    check(
+        elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(6),
+        "the flush must wait for the writer deadline",
+    )?;
     match outcome {
         Err(ClientError::Wireframe(WireframeError::Io(error))) => {
             check(

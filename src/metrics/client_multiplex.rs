@@ -4,14 +4,18 @@
 //! state cannot create new series.
 
 #[cfg(feature = "metrics")]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 #[cfg(feature = "metrics")]
 use metrics::{counter, gauge};
 
 /// Process-wide retained-entry total across multiplexed sessions.
+///
+/// The gauge is shared by every session in the process. The mutex makes the
+/// total and its gauge update atomic, so concurrent sessions cannot publish an
+/// older total over a newer one.
 #[cfg(feature = "metrics")]
-static PENDING_TOTAL: AtomicUsize = AtomicUsize::new(0);
+static PENDING_TOTAL: Mutex<usize> = Mutex::new(0);
 
 /// Gauge of requests retained by a multiplexed session, abandoned keys
 /// included.
@@ -54,8 +58,9 @@ pub(crate) fn set_pending(_count: usize) {}
 /// Record one retained entry across all sessions.
 #[cfg(feature = "metrics")]
 pub(crate) fn pending_added() {
-    let total = PENDING_TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
-    set_pending(total);
+    let mut total = PENDING_TOTAL.lock().unwrap_or_else(PoisonError::into_inner);
+    *total += 1;
+    set_pending(*total);
 }
 
 /// Record one retained entry across all sessions.
@@ -65,8 +70,9 @@ pub(crate) fn pending_added() {}
 /// Record `count` released entries across all sessions.
 #[cfg(feature = "metrics")]
 pub(crate) fn pending_removed(count: usize) {
-    let previous = PENDING_TOTAL.fetch_sub(count, Ordering::Relaxed);
-    set_pending(previous.saturating_sub(count));
+    let mut total = PENDING_TOTAL.lock().unwrap_or_else(PoisonError::into_inner);
+    *total = total.saturating_sub(count);
+    set_pending(*total);
 }
 
 /// Record `count` released entries across all sessions.

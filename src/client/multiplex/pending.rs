@@ -248,6 +248,7 @@ where
         };
         let Some(next) = current.after_abandon() else {
             state.entries.remove(key);
+            pending_removed(1);
             if state.entries.is_empty() {
                 self.drained.notify_waiters();
             }
