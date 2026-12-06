@@ -5,7 +5,7 @@
 //! call registers its key before the request can reach the wire, so a reply is
 //! routed to the right waiter even when several calls are outstanding.
 
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 use bytes::Bytes;
 use tokio::sync::{Notify, mpsc};
@@ -116,20 +116,30 @@ where
     /// # }
     /// ```
     pub async fn call_frame(&self, key: A::Key, frame: C::Frame) -> Result<C::Frame, ClientError> {
+        self.traced(key, |call_key| self.call_frame_inner(call_key, frame))
+            .await
+    }
+
+    /// Run `exchange` under one `multiplex_call` span keyed by `key`.
+    ///
+    /// The span records `ok` only when the whole exchange succeeds, including
+    /// any request serialization and reply decoding around the frame exchange.
+    async fn traced<F, Fut, R>(&self, key: A::Key, exchange: F) -> Result<R, ClientError>
+    where
+        F: FnOnce(A::Key) -> Fut,
+        Fut: Future<Output = Result<R, ClientError>>,
+    {
         let span = tracing::debug_span!(
             "multiplex_call",
             key = ?key,
             result = tracing::field::Empty
         );
-        let outcome = self
-            .call_frame_inner(key, frame)
-            .instrument(span.clone())
-            .await;
+        let outcome = exchange(key).instrument(span.clone()).await;
         span.record("result", if outcome.is_ok() { "ok" } else { "err" });
         outcome
     }
 
-    /// Run one call inside its span.
+    /// Run one call without a span.
     async fn call_frame_inner(
         &self,
         key: A::Key,
@@ -178,8 +188,21 @@ where
     /// # }
     /// ```
     pub async fn call_payload(&self, key: A::Key, payload: Bytes) -> Result<C::Frame, ClientError> {
+        self.traced(key, |call_key| async move {
+            let frame = self.codec.wrap_payload(payload);
+            self.call_frame_inner(call_key, frame).await
+        })
+        .await
+    }
+
+    /// Wrap `payload` and exchange it without a new span.
+    async fn call_payload_inner(
+        &self,
+        key: A::Key,
+        payload: Bytes,
+    ) -> Result<C::Frame, ClientError> {
         let frame = self.codec.wrap_payload(payload);
-        self.call_frame(key, frame).await
+        self.call_frame_inner(key, frame).await
     }
 
     /// Serialize `request`, submit it, and decode the waiter's reply.
@@ -231,14 +254,19 @@ where
         Req: EncodeWith<S>,
         Resp: DecodeWith<S>,
     {
-        let payload = serializer
-            .serialize(request)
-            .map_err(ClientError::Serialize)?;
-        let frame = self.call_payload(key, Bytes::from(payload)).await?;
-        let (response, _) = serializer
-            .deserialize::<Resp>(C::frame_payload(&frame))
-            .map_err(ClientError::decode)?;
-        Ok(response)
+        self.traced(key, |call_key| async move {
+            let payload = serializer
+                .serialize(request)
+                .map_err(ClientError::Serialize)?;
+            let frame = self
+                .call_payload_inner(call_key.clone(), Bytes::from(payload))
+                .await?;
+            let (response, _) = serializer
+                .deserialize::<Resp>(C::frame_payload(&frame))
+                .map_err(ClientError::decode)?;
+            Ok(response)
+        })
+        .await
     }
 
     /// Return the number of requests the session still retains.

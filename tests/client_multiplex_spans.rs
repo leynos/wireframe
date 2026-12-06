@@ -287,3 +287,6 @@ async fn a_drive_error_stays_primary_when_shutdown_fails() -> TestResult {
     )?;
     Ok(())
 }
+
+#[path = "client_multiplex_spans/call_results.rs"]
+mod call_results;
