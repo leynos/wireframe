@@ -1,9 +1,12 @@
 //! Outbound hook coverage for `send_streaming` chunks.
 
-use std::sync::{
-    Arc,
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc,
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use rstest::rstest;
@@ -141,5 +144,76 @@ async fn send_streaming_rejection_reports_origin_and_recycling(
         errors.load(Ordering::SeqCst),
         1,
         "the error hook must run exactly once"
+    );
+}
+
+#[tokio::test]
+async fn streaming_rejection_survives_a_shorter_timeout() {
+    let errors = Arc::new(AtomicUsize::new(0));
+    let notified = Arc::new(AtomicBool::new(false));
+    let handler_errors = Arc::clone(&errors);
+    let handler_notified = Arc::clone(&notified);
+
+    let captured = run_stateful_test(
+        move |builder| {
+            builder
+                .try_before_send(|_ctx| Err(ClientHookError::new("chunk rejected")))
+                .on_error(move |_error| {
+                    let errors = Arc::clone(&handler_errors);
+                    let notified = Arc::clone(&handler_notified);
+                    async move {
+                        // Outlive the send timeout so a notification made
+                        // inside the timed future would be cancelled.
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        errors.fetch_add(1, Ordering::SeqCst);
+                        notified.store(true, Ordering::SeqCst);
+                    }
+                })
+        },
+        |client| {
+            Box::pin(async move {
+                let error = client
+                    .send_streaming(
+                        b"h",
+                        &b"abcde"[..],
+                        SendStreamingConfig::default()
+                            .with_chunk_size(2)
+                            .with_timeout(Duration::from_millis(10)),
+                    )
+                    .await
+                    .expect_err("the hook must reject the chunk");
+                assert!(
+                    matches!(
+                        error,
+                        ClientError::HookRejected {
+                            origin: FrameOrigin::StreamChunk { index: 0 },
+                            connection_reusable: true,
+                            ..
+                        }
+                    ),
+                    "a short timeout must not replace the rejection: {error:?}"
+                );
+                assert_eq!(
+                    error.to_string(),
+                    "client hook rejected outbound stream chunk 0 frame",
+                    "the rejection keeps its own display and origin"
+                );
+                Ok(())
+            })
+        },
+        spawn_record_only_server(),
+    )
+    .await
+    .expect("hook harness");
+
+    assert!(captured.is_empty(), "a rejected chunk must not be written");
+    assert_eq!(
+        errors.load(Ordering::SeqCst),
+        1,
+        "the error hook must run exactly once"
+    );
+    assert!(
+        notified.load(Ordering::SeqCst),
+        "the delayed handler must complete outside the timeout"
     );
 }

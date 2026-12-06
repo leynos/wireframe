@@ -108,7 +108,9 @@ where
     ///
     /// Returning [`ClientHookError`] rejects the frame. The caller receives
     /// `ClientError::HookRejected`, and the error hook runs once before the
-    /// rejection is returned.
+    /// rejection is returned. The rejection records whether the connection is
+    /// reusable: a stateless client may reuse it after a request rejection,
+    /// while a stateful client recycles.
     ///
     /// Hooks execute in registration order, interleaved with legacy
     /// [`before_send`](Self::before_send) hooks. Registering a setup handler
@@ -154,8 +156,9 @@ where
     ///
     /// Returning [`ClientHookError`] rejects the frame. Ordinary `receive` and
     /// `call` rejections surface as `ClientError::HookRejected` after the error
-    /// hook runs. A rejection inside `ResponseStream` is yielded as the
-    /// stream's terminal error, after the error hook completes.
+    /// hook runs; an inbound rejection always recycles the connection. A
+    /// rejection inside `ResponseStream` is yielded as the stream's terminal
+    /// error, after the error hook completes.
     ///
     /// Hooks execute in registration order, interleaved with legacy
     /// [`after_receive`](Self::after_receive) hooks. Registering a setup

@@ -212,7 +212,11 @@ where
             self.client
                 .invoke_inbound_hooks(&mut bytes, origin, Some(self.correlation_id))
         {
-            self.terminate_with_error(ClientError::HookRejected { origin, source });
+            self.terminate_with_error(ClientError::HookRejected {
+                origin,
+                connection_reusable: false,
+                source,
+            });
             return self.poll_after_termination(cx);
         }
 

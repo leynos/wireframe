@@ -157,6 +157,8 @@ pub struct ContextualPoolControls {
     pub setup_count: Arc<AtomicUsize>,
     /// Generations observed by the outbound hook, in call order.
     pub observed_generations: Arc<Mutex<Vec<LifecycleGeneration>>>,
+    /// When set, the next outbound hook mutates the connection state.
+    pub mutate_next_request: Arc<AtomicBool>,
     /// When set, the next outbound frame is rejected.
     pub reject_next_request: Arc<AtomicBool>,
     /// When set, the next inbound frame is rejected.
@@ -165,10 +167,10 @@ pub struct ContextualPoolControls {
 
 /// Build a pooled client whose contextual hooks expose the setup generation.
 ///
-/// The outbound hook records the generation from the connection state, which
-/// lets a caller prove whether two leases observed the same physical socket.
-/// Either hook can be armed to reject one frame, so tests can compare the
-/// recycling policy for outbound and inbound rejections.
+/// The outbound hooks can mutate the generation and record it, which lets a
+/// caller prove whether two leases observed the same physical socket. Either
+/// hook can be armed to reject one frame, so tests can compare the recycling
+/// policy for outbound and inbound rejections.
 ///
 /// # Errors
 ///
@@ -180,6 +182,7 @@ pub async fn build_contextual_pool(
 ) -> Result<(ContextualTestClientPool, ContextualPoolControls), ClientError> {
     let setup_count = Arc::new(AtomicUsize::new(0));
     let observed_generations = Arc::new(Mutex::new(Vec::new()));
+    let mutate_next_request = Arc::new(AtomicBool::new(false));
     let reject_next_request = Arc::new(AtomicBool::new(false));
     let reject_next_response = Arc::new(AtomicBool::new(false));
     // This fixture only needs the handshake to complete; it does not inspect
@@ -188,6 +191,7 @@ pub async fn build_contextual_pool(
 
     let setup_counter = Arc::clone(&setup_count);
     let observed = Arc::clone(&observed_generations);
+    let mutate_request = Arc::clone(&mutate_next_request);
     let reject_request = Arc::clone(&reject_next_request);
     let reject_response = Arc::clone(&reject_next_response);
 
@@ -195,6 +199,14 @@ pub async fn build_contextual_pool(
         .on_connection_setup(move || {
             let counter = Arc::clone(&setup_counter);
             async move { counter.fetch_add(1, Ordering::SeqCst) + 1 }
+        })
+        .try_before_send(move |ctx| {
+            if mutate_request.swap(false, Ordering::SeqCst)
+                && let Some(state) = ctx.state_mut()
+            {
+                *state += 100;
+            }
+            Ok(())
         })
         .try_before_send(move |ctx| {
             let mut log = observed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -221,6 +233,7 @@ pub async fn build_contextual_pool(
         ContextualPoolControls {
             setup_count,
             observed_generations,
+            mutate_next_request,
             reject_next_request,
             reject_next_response,
         },

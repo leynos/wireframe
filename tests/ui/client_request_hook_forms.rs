@@ -35,9 +35,16 @@ fn main() {
 
     let error = ClientError::HookRejected {
         origin: FrameOrigin::StreamChunk { index: 2 },
+        connection_reusable: false,
         source: ClientHookError::new("rejected"),
     };
-    if let ClientError::HookRejected { origin, source } = error {
+    if let ClientError::HookRejected {
+        origin,
+        connection_reusable,
+        source,
+    } = error
+    {
+        let _ = connection_reusable;
         assert_eq!(origin.direction(), FrameDirection::Outbound);
         let _ = source.to_string();
     }

@@ -571,15 +571,15 @@ byte model while preserving explicit editing ergonomics.
 
 ### 12.2. Client-facing byte APIs
 
-- [ ] 12.2.1. Update `BeforeSendHook`, `AfterReceiveHook`, and
-  `Serializer::serialize` to the approved byte surface. Requires 10.1.1 and
-  11.1.1. Serializer delivery is tracked by 11.1.2. The fallible, context-aware
-  hook contract from issue
+- [ ] 12.2.1. Update `BeforeSendHook` and `Serializer::serialize` to the
+  approved byte surface. Requires 10.1.1 and 11.1.1. Serializer delivery is
+  tracked by 11.1.2. `AfterReceiveHook` already uses `BytesMut` and stays
+  unchanged. The fallible, context-aware hook contract from issue
   [#1032](https://github.com/leynos/wireframe/issues/1032) has landed beside
-  the legacy closures, so this item now changes the legacy byte types and
-  replaces `OutboundFrameContext::payload_vec_mut` and
-  `InboundFrameContext::payload_mut` with the approved editor accessors. That
-  sequencing keeps the hook signature change to one release.
+  the legacy closures, so this item also adds the approved editor accessor and
+  deprecates `OutboundFrameContext::payload_vec_mut` and
+  `InboundFrameContext::payload_mut` for one release, per ADR 009's policy.
+  That sequencing keeps the hook signature change to one release.
 - [ ] 12.2.2. Re-evaluate client preamble leftovers and document whether they
   remain `Vec<u8>` for the first breaking release or migrate with the rest of
   the client byte surface. Requires 10.1.2 and 12.2.1.

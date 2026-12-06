@@ -699,9 +699,11 @@ silently:
 - **Hooks can reject a frame.** `try_before_send` and `try_after_receive`
   receive an opaque context and return `ClientHookError`. A rejection becomes
   `ClientError::HookRejected { origin, source }`, and the error hook runs once
-  before the caller sees it. A rejected request, or a stream chunk rejected at
-  index zero, leaves a pooled socket reusable. Every later chunk and every
-  inbound rejection forces recycling.
+  before the caller sees it. The rejection carries a `connection_reusable`
+  flag: a request or first-chunk rejection is reusable only when the client has
+  no connection state and the operation wrote no frame. A stateful client
+  recycles, because a contextual hook may have changed state the peer has not
+  seen. Every later chunk and every inbound rejection forces recycling.
 - **Hooks can read setup state.** The context's `state()` and `state_mut()`
   borrow the value returned by `on_connection_setup`. Registering a setup
   handler changes the state type: legacy hooks survive in order, while

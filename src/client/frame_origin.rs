@@ -55,10 +55,10 @@ pub enum FrameOrigin {
     Request,
     /// One frame emitted by `send_streaming`.
     ///
-    /// `index` is zero-based and counts frames already written on this
-    /// connection. A rejection at index zero means nothing has been sent for
-    /// the operation; a rejection at a later index leaves a partially written
-    /// body.
+    /// `index` is zero-based and counts frames already written in the current
+    /// `send_streaming` operation. A rejection at index zero means nothing has
+    /// been sent for the operation; a rejection at a later index leaves a
+    /// partially written body.
     StreamChunk {
         /// Zero-based position of the frame in the streamed body.
         index: u64,

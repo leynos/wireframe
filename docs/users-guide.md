@@ -2503,7 +2503,7 @@ These are the exact covered paths:
 | Origin                               | When it runs                                                                                                                             |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                                                 |
-| `FrameOrigin::StreamChunk { index }` | Every frame emitted by `send_streaming`, including the first. `index` is zero-based and counts frames already written on the connection. |
+| `FrameOrigin::StreamChunk { index }` | Every frame emitted by `send_streaming`, including the first. `index` is zero-based and counts frames already written in the current `send_streaming` operation. |
 | `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                                            |
 | `FrameOrigin::StreamResponse`        | Every frame read by `ResponseStream`, including the terminator. The context's `correlation_id()` is the identifier the request expects.  |
 
@@ -2512,14 +2512,17 @@ never reach either chain.
 
 Rejecting a frame returns `ClientHookError` from the hook. The caller receives
 [`ClientError::HookRejected`](https://docs.rs/wireframe/latest/wireframe/client/enum.ClientError.html)
-carrying the origin and the hook's own error, and the error hook runs exactly
-once before the rejection is returned.
-`ClientError::should_recycle_connection()` classifies the rejection for pooled
-clients:
+carrying the origin, the hook's own error, and a `connection_reusable` flag,
+and the error hook runs exactly once before the rejection is returned.
+`ClientError::should_recycle_connection()` returns the inverse of that flag for
+pooled clients. A rejection is reusable only when the client has no connection
+state and the operation has written no frame:
 
-- A rejected `Request` never reached the transport, so the socket is reusable.
-- A rejected `StreamChunk { index: 0 }` has written nothing for this operation,
-  so the socket is reusable.
+- A rejected `Request` never reached the transport. It is reusable when the
+  client has no setup state; a stateful client recycles, because a contextual
+  hook may have changed state that the peer has not seen.
+- A rejected `StreamChunk { index: 0 }` has written nothing for this operation
+  and follows the same state rule.
 - Any later `StreamChunk`, and every inbound `Response` or `StreamResponse`,
   leaves the connection unusable: a partial body is on the wire, or an inbound
   frame has already been consumed.

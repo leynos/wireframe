@@ -402,22 +402,30 @@ changing the existing aliases:
   contextual hooks that receive an opaque `OutboundFrameContext` or
   `InboundFrameContext` and return `ClientHookError`. The contexts expose the
   frame origin, direction, correlation identifier, connection state, and
-  payload. A rejection becomes `ClientError::HookRejected` and runs the error
-  hook once.
+  payload. A rejection becomes
+  `ClientError::HookRejected { origin, connection_reusable, source }` and runs
+  the error hook once. The reuse flag is conservative: a rejection is reusable
+  only when the client has no connection state and the operation has written no
+  frame, because a contextual hook may change state that the peer has not
+  seen.
 - Legacy and contextual hooks share one registration-ordered chain per
   direction. Registering `on_connection_setup` changes the connection state
   type, retains legacy hooks in order, and drops contextual hooks typed on the
   previous state.
 - Outbound hooks now run on every `send_streaming` chunk, including the first.
-  A rejection at index zero leaves the connection reusable; a later chunk
-  rejection and every inbound rejection force recycling.
+  `index` counts frames already written in the current operation. A rejection
+  at index zero is reusable only for a stateless client; any stateful client,
+  any later chunk rejection, and every inbound rejection force recycling.
 - `ResponseStream` yields a terminal error only after its error-hook
   notification completes. Dropping the stream early cancels the notification.
 
 The contextual payload accessors (`OutboundFrameContext::payload_vec_mut` and
 `InboundFrameContext::payload_mut`) are the surfaces roadmap item `12.2.1`
-replaces with the approved byte editor. Together with the legacy alias byte
-types, they make `12.2.1` the single signature-changing release. Opaque,
+replaces with the approved byte editor. `12.2.1` adds that accessor and
+deprecates both contextual accessors for one release. It also re-types
+`BeforeSendHook`; `AfterReceiveHook` already uses `BytesMut` and stays
+unchanged. Together these make `12.2.1` the single signature-changing
+release. Opaque,
 non-exhaustive contexts are also the extension point for the typed frame or
 frame metadata planned by issue [#1027], so a later accessor does not require
 another hook signature change.

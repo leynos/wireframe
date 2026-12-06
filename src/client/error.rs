@@ -91,14 +91,17 @@ pub enum ClientError {
     SchedulerFailed,
     /// A client request hook rejected a frame.
     ///
-    /// The origin names which hook chain rejected the frame. A rejected
-    /// request before framing leaves the connection reusable; a rejected
-    /// stream chunk after the first frame, or any rejected inbound frame,
-    /// marks the connection for recycling.
+    /// The origin names which hook chain rejected the frame.
+    /// `connection_reusable` records whether the operation left the
+    /// connection safe to reuse. It is `true` only when the client has no
+    /// connection state and no frame from the operation reached the wire;
+    /// every other rejection recycles.
     #[error("client hook rejected {origin}")]
     HookRejected {
         /// The kind of frame the hook rejected.
         origin: FrameOrigin,
+        /// Whether the connection is safe to reuse after this rejection.
+        connection_reusable: bool,
         /// The hook's own failure.
         #[source]
         source: ClientHookError,
@@ -140,16 +143,12 @@ impl ClientError {
     /// refused because the pool closed says nothing about any socket's
     /// protocol state, so none of them require recycling.
     ///
-    /// A hook rejection is classified by frame origin:
-    ///
-    /// - A rejected [`FrameOrigin::Request`] never reached the transport, so the socket is
-    ///   unchanged and remains reusable.
-    /// - A rejected [`FrameOrigin::StreamChunk`] with index zero has not written any part of the
-    ///   streamed body. Any later chunk follows frames that are already on the wire, so the body is
-    ///   incomplete and the connection must be recycled.
-    /// - [`FrameOrigin::Response`] and [`FrameOrigin::StreamResponse`] have consumed an inbound
-    ///   frame. The bytes are gone whether the hook accepted or rejected them, so the connection is
-    ///   recycled rather than risking a desynchronized stream.
+    /// A hook rejection carries its own `connection_reusable` classification.
+    /// It is reusable only when the client has no connection state and the
+    /// operation has written no frame. A contextual hook can change that
+    /// state before a later hook rejects the frame, and the client cannot
+    /// prove the change was harmless, so any stateful client recycles. Any
+    /// inbound rejection also recycles because the frame is already consumed.
     #[must_use]
     pub const fn should_recycle_connection(&self) -> bool {
         match self {
@@ -159,10 +158,10 @@ impl ClientError {
             | Self::PreambleTimeout
             | Self::CorrelationMismatch { .. }
             | Self::StreamCorrelationMismatch { .. } => true,
-            Self::HookRejected { origin, .. } => !matches!(
-                origin,
-                FrameOrigin::Request | FrameOrigin::StreamChunk { index: 0 }
-            ),
+            Self::HookRejected {
+                connection_reusable,
+                ..
+            } => !*connection_reusable,
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
@@ -289,24 +288,22 @@ mod tests {
     }
 
     #[rstest]
-    #[case::request(FrameOrigin::Request, false)]
-    #[case::stream_chunk_zero(FrameOrigin::StreamChunk { index: 0 }, false)]
-    #[case::stream_chunk_later(FrameOrigin::StreamChunk { index: 1 }, true)]
-    #[case::response(FrameOrigin::Response, true)]
-    #[case::stream_response(FrameOrigin::StreamResponse, true)]
-    fn hook_rejection_recycling_follows_frame_origin(
-        #[case] origin: FrameOrigin,
+    #[case::reusable(true, false)]
+    #[case::not_reusable(false, true)]
+    fn hook_rejection_recycling_follows_its_reuse_flag(
+        #[case] connection_reusable: bool,
         #[case] should_recycle: bool,
     ) {
         let error = ClientError::HookRejected {
-            origin,
+            origin: FrameOrigin::Request,
+            connection_reusable,
             source: ClientHookError::new("rejected"),
         };
 
         assert_eq!(
             error.should_recycle_connection(),
             should_recycle,
-            "recycling must follow the rejected frame origin: {origin}"
+            "recycling must follow the rejection's reuse classification"
         );
     }
 
@@ -314,6 +311,7 @@ mod tests {
     fn hook_rejection_display_names_direction_and_origin() {
         let error = ClientError::HookRejected {
             origin: FrameOrigin::StreamChunk { index: 4 },
+            connection_reusable: false,
             source: ClientHookError::new("checksum mismatch"),
         };
 

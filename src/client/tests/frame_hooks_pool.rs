@@ -23,30 +23,9 @@ fn observed_generations(controls: &ContextualPoolControls) -> Vec<usize> {
     guard.clone()
 }
 
-/// Assert the shared controls and server saw exactly one connection.
-fn assert_single_connection(server: &PoolTestServer, controls: &ContextualPoolControls) {
-    assert_eq!(
-        server.connection_count(),
-        1,
-        "the warm socket must be reused"
-    );
-    assert_eq!(
-        server.preamble_count(),
-        1,
-        "a reused socket must not replay the preamble"
-    );
-    assert_eq!(
-        controls
-            .setup_count
-            .load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "connection setup must run once for a reused socket"
-    );
-}
-
 #[rstest]
 #[tokio::test]
-async fn request_rejection_reuses_the_warm_socket() -> TestResult {
+async fn request_rejection_with_state_recycles() -> TestResult {
     let server = PoolTestServer::start().await?;
     let (pool, controls) =
         build_contextual_pool(server.addr, ClientPoolConfig::default().pool_size(1)).await?;
@@ -70,21 +49,96 @@ async fn request_rejection_reuses_the_warm_socket() -> TestResult {
         "expected a request hook rejection, got {error:?}"
     );
     assert!(
-        !error.should_recycle_connection(),
-        "a request rejected before framing must not discard the socket"
+        error.should_recycle_connection(),
+        "a stateful client cannot prove a rejected request left state unchanged"
     );
     drop(first_lease);
 
     let second_lease = pool.acquire().await?;
     let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
-    assert_eq!(reply, Pong(2), "the reused socket must serve the next call");
+    assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
     drop(second_lease);
 
-    assert_single_connection(&server, &controls);
+    assert_eq!(
+        server.connection_count(),
+        2,
+        "a stateful request rejection must force a replacement connection"
+    );
+    assert_eq!(
+        server.preamble_count(),
+        2,
+        "a replacement connection replays the preamble"
+    );
+    assert_eq!(
+        controls
+            .setup_count
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "connection setup must run again for the replacement socket"
+    );
     assert_eq!(
         observed_generations(&controls),
-        vec![1, 1],
-        "both calls must observe the same physical connection state"
+        vec![1, 2],
+        "the replacement socket must expose a fresh setup generation"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
+async fn state_mutation_before_rejection_recycles() -> TestResult {
+    let server = PoolTestServer::start().await?;
+    let (pool, controls) =
+        build_contextual_pool(server.addr, ClientPoolConfig::default().pool_size(1)).await?;
+
+    controls
+        .mutate_next_request
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    controls
+        .reject_next_request
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let first_lease = pool.acquire().await?;
+    let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
+        .await?
+        .expect_err("the later hook must reject the mutated request");
+    assert!(
+        matches!(
+            error,
+            ClientError::HookRejected {
+                origin: FrameOrigin::Request,
+                ..
+            }
+        ),
+        "expected a request hook rejection, got {error:?}"
+    );
+    assert!(
+        error.should_recycle_connection(),
+        "a mutated state may be ahead of the peer and must not be reused"
+    );
+    drop(first_lease);
+
+    let second_lease = pool.acquire().await?;
+    let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
+    assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
+    drop(second_lease);
+
+    assert_eq!(
+        server.connection_count(),
+        2,
+        "the mutated connection must be replaced"
+    );
+    assert_eq!(
+        controls
+            .setup_count
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the replacement socket must run setup again"
+    );
+    assert_eq!(
+        observed_generations(&controls),
+        vec![101, 2],
+        "the mutated generation must be discarded with its connection"
     );
     Ok(())
 }

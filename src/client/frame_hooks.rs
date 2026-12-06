@@ -58,8 +58,9 @@ impl<'a, C> ContextSeed<'a, C> {
 /// The context is constructed by the client. Its fields are private and it is
 /// non-exhaustive so accessors can be added without another hook signature
 /// change. Roadmap item 12.2.1 will add an editor accessor once the approved
-/// zero-copy byte container replaces `Vec<u8>`; until then,
-/// [`payload_vec_mut`](Self::payload_vec_mut) is the mutation entry point.
+/// zero-copy byte container replaces `Vec<u8>`, and deprecates
+/// [`payload_vec_mut`](Self::payload_vec_mut) for one release; until then,
+/// `payload_vec_mut` is the mutation entry point.
 ///
 /// [`state`](Self::state) and [`state_mut`](Self::state_mut) return `None`
 /// when the builder has no `on_connection_setup` handler. State is `Some` for
@@ -194,7 +195,8 @@ impl<C> OutboundFrameContext<'_, C> {
 /// The context is constructed by the client. Its fields are private and it is
 /// non-exhaustive so accessors can be added without another hook signature
 /// change. Roadmap item 12.2.1 will add an editor accessor once the approved
-/// zero-copy byte container replaces `BytesMut`.
+/// zero-copy byte container replaces `BytesMut`, and deprecates
+/// [`payload_mut`](Self::payload_mut) for one release.
 ///
 /// [`state`](Self::state) and [`state_mut`](Self::state_mut) return `None`
 /// when the builder has no `on_connection_setup` handler.

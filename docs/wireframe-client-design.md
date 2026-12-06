@@ -280,7 +280,7 @@ hook, while legacy hooks keep their registration order.
 | Origin                               | Paths                                                                                               |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.            |
-| `FrameOrigin::StreamChunk { index }` | Every `send_streaming` chunk, including the first; `index` is the number of frames already written. |
+| `FrameOrigin::StreamChunk { index }` | Every `send_streaming` chunk, including the first; `index` counts frames already written in the current operation. |
 | `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                       |
 | `FrameOrigin::StreamResponse`        | Every `ResponseStream` frame, including the terminator; `correlation_id()` is the expected value.   |
 
@@ -289,12 +289,15 @@ framing; inbound hooks run after de-framing and before deserialization.
 
 **Rejection and recycling**: A contextual hook returns `ClientHookError` to
 reject the frame. The client wraps it in
-`ClientError::HookRejected { origin, source }`, runs the error hook exactly
-once, and returns the error. Recycling follows the origin: a rejected `Request`
-and a rejected `StreamChunk { index: 0 }` leave the socket reusable, because
-nothing for that operation reached the wire. Every later `StreamChunk`, and
-every inbound `Response` or `StreamResponse`, consumes or writes protocol state
-and forces recycling.
+`ClientError::HookRejected { origin, connection_reusable, source }`, runs the
+error hook exactly once, and returns the error. The flag is conservative: a
+rejection is reusable only when the client has no connection state and the
+operation has written no frame. A contextual hook may change connection state
+through `state_mut()` or interior mutability before a later hook rejects, and
+the client cannot prove the peer has seen that change, so any stateful client
+recycles. A `Request` and a `StreamChunk { index: 0 }` therefore reuse the
+socket only for a stateless client; every later `StreamChunk`, and every
+inbound `Response` or `StreamResponse`, always forces recycling.
 
 **Stream terminal errors**: `ResponseStream` owns one pending notification
 future. A decode error, correlation mismatch, hook rejection, I/O error, or EOF
