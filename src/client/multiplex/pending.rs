@@ -167,10 +167,15 @@ where
     /// driver to skip the write. The entry may be gone because the waiter
     /// dropped before the request was due to be sent, or because the key was
     /// released and re-registered by a different request; the stale command
-    /// must not publish that replacement. Published and abandoned registrations
-    /// return `true`; an abandoned request is still owed to the peer.
+    /// must not publish that replacement. A closed table returns `false` so a
+    /// queued request cannot pass the close fence and is settled instead.
+    /// Published and abandoned registrations return `true`; an abandoned
+    /// request is still owed to the peer.
     pub(crate) fn mark_published(&self, key: &K, registration: RegistrationId) -> bool {
         let mut state = self.lock();
+        if state.closed {
+            return false;
+        }
         match state.entries.get_mut(key) {
             Some(entry) if entry.registration == registration => {
                 if entry.state == EntryState::Queued {
@@ -188,9 +193,14 @@ where
     /// not deliverable: its request has not been marked for writing, so the
     /// frame cannot be that request's reply. A reply for an abandoned key is
     /// consumed to release the key, but it reached no waiter, so it is
-    /// reported as unmatched.
+    /// reported as unmatched. A closed table does not deliver either: the
+    /// entry is preserved for settlement, so the close fence wins a race with
+    /// a ready reply.
     pub(crate) fn complete(&self, key: &K, frame: F) -> bool {
         let mut state = self.lock();
+        if state.closed {
+            return false;
+        }
         let is_deliverable = state
             .entries
             .get(key)
