@@ -65,8 +65,8 @@ async fn a_handler_closes_its_own_connection_after_its_reply(
     #[case] mode: CloseMode,
 ) -> TestResult {
     let (fixture, app) = CloseFixture::new()?;
-    let app = app.route_response(FAREWELL_ROUTE, farewell_handler(mode))?;
-    assert_farewell_closes(&fixture, app).await
+    let routed = app.route_response(FAREWELL_ROUTE, farewell_handler(mode))?;
+    assert_farewell_closes(&fixture, routed).await
 }
 
 /// A fallback handler closes the connection after its reply.
