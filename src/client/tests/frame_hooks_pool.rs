@@ -1,6 +1,9 @@
 //! Pooled-client coverage for contextual hook rejection recycling.
 
-use std::{sync::PoisonError, time::Duration};
+use std::{
+    sync::{PoisonError, atomic::Ordering},
+    time::Duration,
+};
 
 use rstest::rstest;
 use tokio::time::timeout;
@@ -62,13 +65,9 @@ async fn stateful_request_rejection_recycles(#[case] scenario: StatefulRejection
         build_contextual_pool(server.addr, ClientPoolConfig::default().pool_size(1)).await?;
 
     if scenario.mutates() {
-        controls
-            .mutate_next_request
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        controls.mutate_next_request.store(true, Ordering::SeqCst);
     }
-    controls
-        .reject_next_request
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    controls.reject_next_request.store(true, Ordering::SeqCst);
 
     let first_lease = pool.acquire().await?;
     let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
@@ -89,9 +88,7 @@ async fn stateful_request_rejection_recycles(#[case] scenario: StatefulRejection
         "every hook rejection must discard the connection"
     );
     assert_eq!(
-        controls
-            .signing_sequence
-            .load(std::sync::atomic::Ordering::SeqCst),
+        controls.signing_sequence.load(Ordering::SeqCst),
         1,
         "the earlier hook advanced captured state before the rejection"
     );
@@ -102,10 +99,20 @@ async fn stateful_request_rejection_recycles(#[case] scenario: StatefulRejection
     assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
     drop(second_lease);
 
+    assert_replacement_connection(&server, &controls, scenario);
+    Ok(())
+}
+
+/// Assert a rejection forced a fresh connection with fresh setup state.
+fn assert_replacement_connection(
+    server: &PoolTestServer,
+    controls: &ContextualPoolControls,
+    scenario: StatefulRejection,
+) {
     assert_eq!(
         server.connection_count(),
         2,
-        "a stateful request rejection must force a replacement connection"
+        "a hook rejection must force a replacement connection"
     );
     assert_eq!(
         server.preamble_count(),
@@ -113,25 +120,20 @@ async fn stateful_request_rejection_recycles(#[case] scenario: StatefulRejection
         "a replacement connection replays the preamble"
     );
     assert_eq!(
-        controls
-            .setup_count
-            .load(std::sync::atomic::Ordering::SeqCst),
+        controls.setup_count.load(Ordering::SeqCst),
         2,
         "connection setup must run again for the replacement socket"
     );
     assert_eq!(
-        observed_generations(&controls),
+        observed_generations(controls),
         scenario.expected_generations(),
         "the replacement socket must expose a fresh setup generation"
     );
     assert_eq!(
-        controls
-            .signing_sequence
-            .load(std::sync::atomic::Ordering::SeqCst),
+        controls.signing_sequence.load(Ordering::SeqCst),
         2,
         "captured hook state is shared across connections and is not reset"
     );
-    Ok(())
 }
 
 /// A pooled rejection with no connection state must still recycle.
@@ -146,7 +148,7 @@ async fn stateless_request_rejection_recycles() -> TestResult {
         build_stateless_rejecting_pool(server.addr, ClientPoolConfig::default().pool_size(1))
             .await?;
 
-    reject_next_request.store(true, std::sync::atomic::Ordering::SeqCst);
+    reject_next_request.store(true, Ordering::SeqCst);
 
     let first_lease = pool.acquire().await?;
     let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
@@ -193,9 +195,7 @@ async fn response_rejection_reconnects_with_fresh_state() -> TestResult {
     let (pool, controls) =
         build_contextual_pool(server.addr, ClientPoolConfig::default().pool_size(1)).await?;
 
-    controls
-        .reject_next_response
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    controls.reject_next_response.store(true, Ordering::SeqCst);
 
     let first_lease = pool.acquire().await?;
     let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
@@ -233,9 +233,7 @@ async fn response_rejection_reconnects_with_fresh_state() -> TestResult {
         "a replacement connection replays the preamble"
     );
     assert_eq!(
-        controls
-            .setup_count
-            .load(std::sync::atomic::Ordering::SeqCst),
+        controls.setup_count.load(Ordering::SeqCst),
         2,
         "connection setup must run again for the replacement socket"
     );
