@@ -867,6 +867,17 @@ The caller owns key allocation and reuse. The session validates neither width
 nor wrap-around, and it does not skip reserved values; those policies belong to
 the protocol adapter.
 
+### Instrumentation
+
+Each call runs under a fixed `debug`-level `multiplex_call` span carrying the
+correlation key and the `ok` or `err` result. The driver runs under a
+`multiplex_session` span and records its result. Read, decode and write
+failures are logged at `warn`, and the bounded-label counter
+`wireframe_multiplex_session_terminations_total{reason}` distinguishes peer
+EOF, explicit close, handle loss, read failure, write failure and a dropped
+driver. Multiplex sessions do not take a `TracingConfig`; that configuration
+remains specific to the sequential `WireframeClient`.
+
 ### Relationship to the RFC 0004 driver
 
 This is an interim initiating-role API, not a second general driver. RFC 0004

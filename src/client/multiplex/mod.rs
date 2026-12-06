@@ -148,6 +148,7 @@ where
         commands: command_rx,
         close,
         handle_loss: handle_loss_rx,
+        terminated: false,
     };
     (handle, driver)
 }

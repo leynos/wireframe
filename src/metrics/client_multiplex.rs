@@ -49,6 +49,12 @@ pub const MULTIPLEX_SETTLEMENTS: &str = "wireframe_multiplex_settlements_total";
 /// `reason` is one of `"closed"`, `"duplicate"`, or `"limit"`.
 pub const MULTIPLEX_REJECTIONS: &str = "wireframe_multiplex_rejections_total";
 
+/// Counter of multiplexed session terminations, labelled by `reason`.
+///
+/// `reason` is one of `"peer_eof"`, `"closed"`, `"handles_dropped"`,
+/// `"read_error"`, `"write_error"`, or `"driver_dropped"`.
+pub const MULTIPLEX_SESSION_TERMINATIONS: &str = "wireframe_multiplex_session_terminations_total";
+
 /// Record the current retained-entry count.
 #[cfg(feature = "metrics")]
 pub(crate) fn set_pending(count: usize) {
@@ -108,6 +114,16 @@ pub(crate) fn inc_rejection(reason: &'static str) {
 /// Record one admission rejection by reason.
 #[cfg(not(feature = "metrics"))]
 pub(crate) fn inc_rejection(_reason: &'static str) {}
+
+/// Record one multiplexed session termination by reason.
+#[cfg(feature = "metrics")]
+pub(crate) fn inc_termination(reason: &'static str) {
+    counter!(MULTIPLEX_SESSION_TERMINATIONS, "reason" => reason).increment(1);
+}
+
+/// Record one multiplexed session termination by reason.
+#[cfg(not(feature = "metrics"))]
+pub(crate) fn inc_termination(_reason: &'static str) {}
 
 #[cfg(all(test, feature = "metrics"))]
 #[path = "client_multiplex_tests.rs"]

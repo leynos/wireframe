@@ -9,10 +9,12 @@ use metrics_util::{
 use super::{
     MULTIPLEX_PENDING,
     MULTIPLEX_REJECTIONS,
+    MULTIPLEX_SESSION_TERMINATIONS,
     MULTIPLEX_SETTLEMENTS,
     MULTIPLEX_UNMATCHED_FRAMES,
     inc_rejection,
     inc_settlement,
+    inc_termination,
     inc_unmatched_frame,
     set_pending,
 };
@@ -46,6 +48,18 @@ fn gauge_value(samples: &[MetricSample], name: &str) -> Option<f64> {
     })
 }
 
+/// Require a counter with `label` to have been recorded once.
+fn require_counter(samples: &[MetricSample], name: &str, label: (&str, &str)) {
+    assert!(
+        samples
+            .iter()
+            .any(|sample| is_counter(sample, name, Some(label), 1)),
+        "{name}{{{}={}}} must be recorded once",
+        label.0,
+        label.1
+    );
+}
+
 #[test]
 fn multiplex_metrics_use_fixed_labels() {
     let recorder = DebuggingRecorder::new();
@@ -59,6 +73,16 @@ fn multiplex_metrics_use_fixed_labels() {
         inc_rejection("limit");
         inc_rejection("duplicate");
         inc_rejection("closed");
+        for reason in [
+            "peer_eof",
+            "closed",
+            "handles_dropped",
+            "read_error",
+            "write_error",
+            "driver_dropped",
+        ] {
+            inc_termination(reason);
+        }
     });
 
     let samples = snapshotter.snapshot().into_vec();
@@ -71,25 +95,19 @@ fn multiplex_metrics_use_fixed_labels() {
         "the unmatched-frame counter must be recorded once"
     );
     for published in ["true", "false"] {
-        assert!(
-            samples.iter().any(|sample| is_counter(
-                sample,
-                MULTIPLEX_SETTLEMENTS,
-                Some(("published", published)),
-                1
-            )),
-            "settlements must record published={published}"
-        );
+        require_counter(&samples, MULTIPLEX_SETTLEMENTS, ("published", published));
     }
     for reason in ["limit", "duplicate", "closed"] {
-        assert!(
-            samples.iter().any(|sample| is_counter(
-                sample,
-                MULTIPLEX_REJECTIONS,
-                Some(("reason", reason)),
-                1
-            )),
-            "rejections must record reason={reason}"
-        );
+        require_counter(&samples, MULTIPLEX_REJECTIONS, ("reason", reason));
+    }
+    for reason in [
+        "peer_eof",
+        "closed",
+        "handles_dropped",
+        "read_error",
+        "write_error",
+        "driver_dropped",
+    ] {
+        require_counter(&samples, MULTIPLEX_SESSION_TERMINATIONS, ("reason", reason));
     }
 }
