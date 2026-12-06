@@ -83,14 +83,14 @@ ergonomics.
 
 ### Client hook surfaces
 
-| Item                          | Current signature                                                                                 | Location                                 | Planned change                                           |
-| ----------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------- |
-| `BeforeSendHook`              | `pub type BeforeSendHook = Arc<dyn Fn(&mut Vec<u8>) + Send + Sync>`                               | `src/client/hooks.rs:159`                | Editor surface over the stable wrapper (roadmap `3.2.1`) |
-| `AfterReceiveHook`            | `pub type AfterReceiveHook = Arc<dyn Fn(&mut BytesMut) + Send + Sync>`                            | `src/client/hooks.rs:212`                | Unchanged; inbound already uses `BytesMut`               |
-| `RequestHooks::before_send`   | `pub fn before_send<H>(mut self, f: H) -> Self where H: Fn(&mut Vec<u8>) + Send + Sync + 'static` | `src/client/builder/request_hooks.rs:50` | Accepts the new editor; keeps a vector-taking adapter    |
-| `RequestHooks::after_receive` | `pub fn after_receive<H>(mut self, f: H) -> Self` (bounded on `Fn(&mut BytesMut)`)                | `src/client/builder/request_hooks.rs:91` | Unchanged                                                |
-| `TryBeforeSendHook<C>`        | `Arc<dyn Fn(&mut OutboundFrameContext<'_, C>) -> Result<(), ClientHookError> + Send + Sync>`      | `src/client/frame_hooks.rs:351`          | Editor accessor added; `payload_vec_mut` deprecated      |
-| `TryAfterReceiveHook<C>`      | `Arc<dyn Fn(&mut InboundFrameContext<'_, C>) -> Result<(), ClientHookError> + Send + Sync>`       | `src/client/frame_hooks.rs:372`          | Editor accessor added; `payload_mut` deprecated          |
+| Item                                    | Current signature                                                                                 | Location                                 | Planned change                                           |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------- |
+| `BeforeSendHook`                        | `pub type BeforeSendHook = Arc<dyn Fn(&mut Vec<u8>) + Send + Sync>`                               | `src/client/hooks.rs:159`                | Editor surface over the stable wrapper (roadmap `3.2.1`) |
+| `AfterReceiveHook`                      | `pub type AfterReceiveHook = Arc<dyn Fn(&mut BytesMut) + Send + Sync>`                            | `src/client/hooks.rs:212`                | Unchanged; inbound already uses `BytesMut`               |
+| `WireframeClientBuilder::before_send`   | `pub fn before_send<H>(mut self, f: H) -> Self where H: Fn(&mut Vec<u8>) + Send + Sync + 'static` | `src/client/builder/request_hooks.rs:50` | Accepts the new editor; keeps a vector-taking adapter    |
+| `WireframeClientBuilder::after_receive` | `pub fn after_receive<H>(mut self, f: H) -> Self` (bounded on `Fn(&mut BytesMut)`)                | `src/client/builder/request_hooks.rs:91` | Unchanged                                                |
+| `TryBeforeSendHook<C>`                  | `Arc<dyn Fn(&mut OutboundFrameContext<'_, C>) -> Result<(), ClientHookError> + Send + Sync>`      | `src/client/frame_hooks.rs:351`          | Editor accessor added; `payload_vec_mut` deprecated      |
+| `TryAfterReceiveHook<C>`                | `Arc<dyn Fn(&mut InboundFrameContext<'_, C>) -> Result<(), ClientHookError> + Send + Sync>`       | `src/client/frame_hooks.rs:372`          | Editor accessor added; `payload_mut` deprecated          |
 
 The adapter ADR 009 promises is `BeforeSendHook::from_vec_fn`, with a
 free-function equivalent `before_send_from_vec_fn` on `RequestHooks`. Those
@@ -389,7 +389,7 @@ shortest correct fix.
 - [ ] `ServiceRequest::frame_mut`, `ServiceResponse::frame_mut`
 - [ ] `ServiceRequest::into_inner`, `ServiceResponse::into_inner`
 - [ ] `BeforeSendHook` closure argument
-- [ ] `RequestHooks::before_send` bound
+- [ ] `WireframeClientBuilder::before_send` bound
 - [ ] `Serializer::serialize` return type
 - [ ] `SerdeSerializerBridge::serialize_serde` return type
 - [ ] `EncodeWith::encode_with` return type

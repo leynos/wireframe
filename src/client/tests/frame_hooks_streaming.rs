@@ -155,12 +155,12 @@ fn delayed_error_handler(
     notified: Arc<AtomicBool>,
 ) -> impl for<'a> Fn(&'a ClientError) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync {
     move |_error| {
-        let errors = Arc::clone(&errors);
-        let notified = Arc::clone(&notified);
+        let error_count = Arc::clone(&errors);
+        let notified_flag = Arc::clone(&notified);
         Box::pin(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            errors.fetch_add(1, Ordering::SeqCst);
-            notified.store(true, Ordering::SeqCst);
+            error_count.fetch_add(1, Ordering::SeqCst);
+            notified_flag.store(true, Ordering::SeqCst);
         })
     }
 }
