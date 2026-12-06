@@ -119,35 +119,30 @@ where
     /// Poll the reader and writer loops concurrently in this host-driven
     /// future.
     async fn drive(&mut self) -> Result<(), ClientError> {
-        let reader =
-            read_loop::<T, C, A>(&mut self.reader, &self.adapter, &self.table, &self.close);
-        let writer = write_loop::<T, C, A>(
-            &mut self.writer,
-            &mut self.commands,
-            &self.table,
-            &self.close,
-        );
+        let reader = read_loop::<T, C, A>(&mut self.reader, &self.adapter, &self.table);
+        let writer = write_loop::<T, C, A>(&mut self.writer, &mut self.commands, &self.table);
         let handle_loss = await_handle_loss(&mut self.handle_loss);
-        tokio::pin!(reader, writer, handle_loss);
+        let close = self.close.notified();
+        tokio::pin!(reader, writer, handle_loss, close);
         let mut handles_gone = false;
         let mut writer_done = false;
         loop {
             // Create the drain future before checking occupancy, so a removal
             // that races with the check still wakes this loop.
             let drained = self.table.drained();
-            if handles_gone && self.table.pending_count() == 0 {
+            let should_stop =
+                self.table.is_closed() || (handles_gone && self.table.pending_count() == 0);
+            if should_stop {
                 return Ok(());
             }
             tokio::select! {
                 outcome = &mut reader => return outcome,
                 outcome = &mut writer, if !writer_done => {
                     writer_done = true;
-                    match outcome {
-                        Ok(WriterEnd::Closed) => return Ok(()),
-                        Ok(WriterEnd::HandlesGone) => handles_gone = true,
-                        Err(error) => return Err(error),
-                    }
+                    outcome?;
+                    handles_gone = true;
                 }
+                () = &mut close => return Ok(()),
                 () = &mut handle_loss, if !handles_gone => {
                     debug!("multiplex lost its last request handle");
                     handles_gone = true;
@@ -156,15 +151,6 @@ where
             }
         }
     }
-}
-
-/// Why the write loop stopped without a transport failure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WriterEnd {
-    /// Every handle is gone; no further commands can arrive.
-    HandlesGone,
-    /// A handle requested closure.
-    Closed,
 }
 
 /// Resolve when every request handle has been dropped.
@@ -190,12 +176,11 @@ where
     fn drop(&mut self) { self.table.settle_all(); }
 }
 
-/// Decode inbound frames until the session ends.
+/// Decode inbound frames until the stream ends.
 async fn read_loop<T, C, A>(
     reader: &mut Pin<Box<FramedRead<ReadHalf<T>, C::Decoder>>>,
     adapter: &A,
     table: &PendingTable<A::Key, C::Frame>,
-    close: &Notify,
 ) -> Result<(), ClientError>
 where
     T: AsyncRead + Unpin + Send + 'static,
@@ -203,25 +188,13 @@ where
     A: FrameCorrelation<Frame = C::Frame>,
 {
     loop {
-        let notified = close.notified();
-        if table.is_closed() {
-            trace!("multiplex read loop observed a closed session");
+        let Some(incoming) = reader.next().await else {
+            debug!("multiplex peer closed its write half");
             return Ok(());
-        }
-        tokio::select! {
-            biased;
-            () = notified => {
-                trace!("multiplex read loop observed a close request");
-                return Ok(());
-            }
-            incoming = reader.next() => match incoming {
-                Some(Ok(frame)) => deliver::<C, A>(adapter, table, frame),
-                Some(Err(error)) => return Err(ClientError::from(error)),
-                None => {
-                    debug!("multiplex peer closed its write half");
-                    return Ok(());
-                }
-            },
+        };
+        match incoming {
+            Ok(frame) => deliver::<C, A>(adapter, table, frame),
+            Err(error) => return Err(ClientError::from(error)),
         }
     }
 }
@@ -255,37 +228,22 @@ async fn write_loop<T, C, A>(
     writer: &mut Pin<Box<FramedWrite<WriteHalf<T>, C::Encoder>>>,
     commands: &mut mpsc::Receiver<(A::Key, C::Frame, RegistrationId)>,
     table: &PendingTable<A::Key, C::Frame>,
-    close: &Notify,
-) -> Result<WriterEnd, ClientError>
+) -> Result<(), ClientError>
 where
     T: AsyncWrite + Unpin + Send + 'static,
     C: FrameCodec,
     A: FrameCorrelation<Frame = C::Frame>,
 {
     loop {
-        let notified = close.notified();
-        if table.is_closed() {
-            trace!("multiplex write loop observed a closed session");
-            return Ok(WriterEnd::Closed);
+        let Some((key, frame, registration)) = commands.recv().await else {
+            debug!("multiplex lost its last request handle");
+            return Ok(());
+        };
+        if !table.mark_published(&key, registration) {
+            trace!(?key, "multiplex skipped a stale or abandoned request");
+            continue;
         }
-        tokio::select! {
-            biased;
-            () = notified => {
-                trace!("multiplex write loop observed a close request");
-                return Ok(WriterEnd::Closed);
-            }
-            command = commands.recv() => {
-                let Some((key, frame, registration)) = command else {
-                    debug!("multiplex lost its last request handle");
-                    return Ok(WriterEnd::HandlesGone);
-                };
-                if !table.mark_published(&key, registration) {
-                    trace!(?key, "multiplex skipped a stale or abandoned request");
-                    continue;
-                }
-                writer.send(frame).await?;
-                trace!(?key, "multiplex wrote a request");
-            },
-        }
+        writer.send(frame).await?;
+        trace!(?key, "multiplex wrote a request");
     }
 }
