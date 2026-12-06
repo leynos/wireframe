@@ -198,18 +198,37 @@ async fn dropping_one_waiter_does_not_strand_the_other() -> TestResult {
     session.shutdown().await
 }
 
+/// Issue one request and wait until the peer has read it.
+async fn start_outstanding_call(
+    session: &mut Session,
+    peer: &mut tokio::io::DuplexStream,
+) -> TestResult<
+    tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+> {
+    let handle = session.handle.clone();
+    let call = tokio::spawn(async move { handle.call_payload(1, Bytes::from_static(b"x")).await });
+    let _request = timeout(CALL_TIMEOUT, read_frame(peer)).await??;
+    Ok(call)
+}
+
+/// Require the session to have settled `call` with an error.
+async fn expect_settled(
+    call: tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+) -> TestResult<ClientError> {
+    match timeout(CALL_TIMEOUT, call).await??? {
+        Ok(_) => Err("the session must settle the waiter with an error".into()),
+        Err(error) => Ok(error),
+    }
+}
+
 #[tokio::test]
 async fn peer_eof_settles_every_waiter() -> TestResult {
     let mut session = Session::new(4);
     let mut peer = session.take_peer()?;
-    let handle = session.handle.clone();
-    let call = tokio::spawn(async move { handle.call_payload(1, Bytes::from_static(b"x")).await });
-    let _request = timeout(CALL_TIMEOUT, read_frame(&mut peer)).await??;
+    let call = start_outstanding_call(&mut session, &mut peer).await?;
     drop(peer);
 
-    let error = timeout(CALL_TIMEOUT, call)
-        .await??
-        .expect_err("peer EOF must settle the waiter");
+    let error = expect_settled(call).await?;
     check_session_closed(&error, true)?;
     session.await_driver().await
 }
@@ -247,17 +266,13 @@ async fn close_settles_every_waiter() -> TestResult {
 async fn aborting_the_driver_settles_every_waiter() -> TestResult {
     let mut session = Session::new(4);
     let mut peer = session.take_peer()?;
-    let handle = session.handle.clone();
-    let call = tokio::spawn(async move { handle.call_payload(1, Bytes::from_static(b"x")).await });
-    let _request = timeout(CALL_TIMEOUT, read_frame(&mut peer)).await??;
+    let call = start_outstanding_call(&mut session, &mut peer).await?;
 
     let driver = session.take_driver()?;
     driver.abort();
     let _aborted = driver.await;
 
-    let error = timeout(CALL_TIMEOUT, call)
-        .await??
-        .expect_err("aborting the driver must settle the waiter");
+    let error = expect_settled(call).await?;
     check_session_closed(&error, true)?;
     Ok(())
 }
