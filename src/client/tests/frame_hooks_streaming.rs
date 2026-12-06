@@ -149,41 +149,27 @@ async fn send_streaming_rejection_reports_origin_and_recycling(
     );
 }
 
-/// Record one notification after outliving the send timeout.
-struct DelayedRecorder {
-    /// Notifications observed.
+/// Build a handler that outlives the send timeout before recording.
+fn delayed_error_handler(
     errors: Arc<AtomicUsize>,
-    /// Set once a notification has completed.
     notified: Arc<AtomicBool>,
-}
-
-impl DelayedRecorder {
-    /// Build a handler that sleeps longer than the send timeout, then records.
-    fn handler(
-        &self,
-    ) -> impl for<'a> Fn(&'a ClientError) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync
-    {
-        let errors = Arc::clone(&self.errors);
-        let notified = Arc::clone(&self.notified);
-        move |_error| {
-            let errors = Arc::clone(&errors);
-            let notified = Arc::clone(&notified);
-            Box::pin(async move {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                errors.fetch_add(1, Ordering::SeqCst);
-                notified.store(true, Ordering::SeqCst);
-            })
-        }
+) -> impl for<'a> Fn(&'a ClientError) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync {
+    move |_error| {
+        let errors = Arc::clone(&errors);
+        let notified = Arc::clone(&notified);
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            errors.fetch_add(1, Ordering::SeqCst);
+            notified.store(true, Ordering::SeqCst);
+        })
     }
 }
 
 #[tokio::test]
 async fn streaming_rejection_survives_a_shorter_timeout() {
-    let recorder = DelayedRecorder {
-        errors: Arc::new(AtomicUsize::new(0)),
-        notified: Arc::new(AtomicBool::new(false)),
-    };
-    let handler = recorder.handler();
+    let errors = Arc::new(AtomicUsize::new(0));
+    let notified = Arc::new(AtomicBool::new(false));
+    let handler = delayed_error_handler(Arc::clone(&errors), Arc::clone(&notified));
 
     let captured = run_stateful_test(
         move |builder| {
@@ -221,12 +207,12 @@ async fn streaming_rejection_survives_a_shorter_timeout() {
 
     assert!(captured.is_empty(), "a rejected chunk must not be written");
     assert_eq!(
-        recorder.errors.load(Ordering::SeqCst),
+        errors.load(Ordering::SeqCst),
         1,
         "the error hook must run exactly once"
     );
     assert!(
-        recorder.notified.load(Ordering::SeqCst),
+        notified.load(Ordering::SeqCst),
         "the delayed handler must complete outside the timeout"
     );
 }
