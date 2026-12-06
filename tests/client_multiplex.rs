@@ -10,6 +10,9 @@
 #[path = "client_multiplex/support.rs"]
 mod support;
 
+#[path = "client_multiplex/typed_calls.rs"]
+mod typed_calls;
+
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -27,11 +30,7 @@ use support::{
     write_reply,
 };
 use tokio::{sync::Notify, time::timeout};
-use wireframe::{
-    byte_order::write_network_u32,
-    client::ClientError,
-    serializer::BincodeSerializer,
-};
+use wireframe::{byte_order::write_network_u32, client::ClientError};
 use wireframe_testing::TestResult;
 
 #[tokio::test]
@@ -143,9 +142,11 @@ async fn dropping_one_waiter_does_not_strand_the_other() -> TestResult {
     let both_received = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let late_reply = Arc::new(Notify::new());
+    let peer_hold = Arc::new(Notify::new());
     let peer_both_received = Arc::clone(&both_received);
     let peer_release = Arc::clone(&release);
     let peer_late_reply = Arc::clone(&late_reply);
+    let peer_hold_for_task = Arc::clone(&peer_hold);
     let peer_task = tokio::spawn(async move {
         let _first = read_frame(&mut peer).await?;
         let _second = read_frame(&mut peer).await?;
@@ -155,6 +156,9 @@ async fn dropping_one_waiter_does_not_strand_the_other() -> TestResult {
         // Hold the abandoned key's reply until the test has observed it.
         peer_late_reply.notified().await;
         write_reply(&mut peer, 10, b"abandoned").await?;
+        // Stay connected until the test has observed the key's release, so a
+        // zero count cannot come from EOF settlement instead.
+        peer_hold_for_task.notified().await;
         Ok::<(), std::io::Error>(())
     });
 
@@ -194,6 +198,7 @@ async fn dropping_one_waiter_does_not_strand_the_other() -> TestResult {
         }
     })
     .await?;
+    peer_hold.notify_one();
     timeout(CALL_TIMEOUT, peer_task).await???;
     session.shutdown().await
 }
@@ -357,38 +362,5 @@ async fn an_unknown_reply_key_is_counted_without_misdelivery() -> TestResult {
         "an unknown key must not be delivered to another waiter",
     )?;
     check_eq(session.handle.unmatched_frames(), 1, "unmatched replies")?;
-    session.shutdown().await
-}
-
-#[derive(bincode::Encode, bincode::Decode, Copy, Clone, Debug, PartialEq, Eq)]
-struct Ping(u8);
-
-#[derive(bincode::Encode, bincode::BorrowDecode, Copy, Clone, Debug, PartialEq, Eq)]
-struct Pong(u8);
-
-#[tokio::test]
-async fn typed_call_decodes_the_reply_through_the_codec_payload() -> TestResult {
-    let mut session = Session::new(2);
-    let mut peer = session.take_peer()?;
-    let handle = session.handle.clone();
-    let call =
-        tokio::spawn(async move { handle.call_with(&BincodeSerializer, 21, &Ping(9)).await });
-
-    let raw = timeout(CALL_TIMEOUT, read_frame(&mut peer)).await??;
-    let header = parse_header(&raw)?;
-    check_eq(header.transaction_id, 21, "typed request key")?;
-    let payload = raw.get(HEADER_LEN..).ok_or("payload missing")?;
-    let (request, _) = bincode::decode_from_slice::<Ping, _>(payload, bincode::config::standard())?;
-    check_eq(
-        request,
-        Ping(9),
-        "the payload must be the serialized request",
-    )?;
-
-    let encoded = bincode::encode_to_vec(Pong(9), bincode::config::standard())?;
-    write_reply(&mut peer, 21, &encoded).await?;
-
-    let reply: Pong = timeout(CALL_TIMEOUT, call).await???;
-    check_eq(reply, Pong(9), "typed reply")?;
     session.shutdown().await
 }
