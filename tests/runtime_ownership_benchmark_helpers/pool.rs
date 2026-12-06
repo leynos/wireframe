@@ -169,7 +169,9 @@ fn contended_workload_needs_more_contenders_than_slots() {
     .expect_err("contenders that cannot exhaust the pool must be rejected");
 
     assert!(
-        error.contains("needs more contenders than pool slots"),
+        error
+            .to_string()
+            .contains("needs more contenders than pool slots"),
         "unexpected rejection reason: {error}"
     );
 }

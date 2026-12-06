@@ -57,6 +57,7 @@ pub use client_pool_benchmark_support::{
     ContendedObservation,
     DEFAULT_ACQUISITIONS,
     DEFAULT_CONTENDERS,
+    MeasurementError,
     POOL_SIZES,
     PoolHarness,
     PoolMeasurement,

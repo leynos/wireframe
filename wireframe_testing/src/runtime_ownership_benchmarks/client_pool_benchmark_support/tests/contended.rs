@@ -4,6 +4,8 @@ use wireframe::client::PoolAcquisitionStrategy;
 
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::{
     AcquisitionMode,
+    BurstError,
+    MeasurementError,
     PoolMeasurement,
     PoolWorkload,
     contended_fifo_pool_workloads,
@@ -99,19 +101,26 @@ fn fifo_baseline_workloads_cover_each_pool_size_and_can_contend() {
 /// The error is accumulated with `unwrap_or` rather than `expect`: this helper
 /// lives outside any `#[test]`, so the workspace's test-only `expect_used`
 /// allowance does not cover it.
-async fn contended_burst_with_retry(workload: PoolWorkload) -> Result<PoolMeasurement, String> {
+async fn contended_burst_with_retry(
+    workload: PoolWorkload,
+) -> Result<PoolMeasurement, MeasurementError> {
     let mut last_error = None;
     for _ in 0..CONTENDED_BURST_ATTEMPTS {
         match measure_pool_acquisition(workload, 1).await {
             Ok(measurement) => return Ok(measurement),
+            // A cleanup failure does not prove termination; retrying could
+            // measure against a contaminated runtime.
+            Err(error @ MeasurementError::Burst(BurstError::Cleanup(_))) => return Err(error),
             Err(error) => last_error = Some(error),
         }
     }
 
-    Err(format!(
-        "contended burst failed in all {CONTENDED_BURST_ATTEMPTS} attempts; last: {}",
-        last_error.as_deref().unwrap_or("no error recorded")
-    ))
+    let last = last_error
+        .as_ref()
+        .map_or_else(|| "no error recorded".to_owned(), ToString::to_string);
+    Err(MeasurementError::Failed(format!(
+        "contended burst failed in all {CONTENDED_BURST_ATTEMPTS} attempts; last: {last}"
+    )))
 }
 
 #[tokio::test]
@@ -130,7 +139,9 @@ async fn contended_mode_needs_more_contenders_than_slots() {
     .expect_err("contenders that cannot exhaust the pool must be rejected");
 
     assert!(
-        error.contains("needs more contenders than pool slots"),
+        error
+            .to_string()
+            .contains("needs more contenders than pool slots"),
         "unexpected: {error}"
     );
 }
@@ -168,7 +179,8 @@ async fn assert_contended_grants(
             contenders,
             strategy,
         })
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
 
         assert!(
             measurement.capacity_waits >= u64::try_from(contenders).unwrap_or(u64::MAX),

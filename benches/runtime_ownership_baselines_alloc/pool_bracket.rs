@@ -40,7 +40,7 @@ pub(crate) fn run_pool_acquisition(
     let measured = runtime.block_on(harness.measure(iterations));
     let elapsed = started.elapsed();
     runtime.block_on(harness.close());
-    measured.map(|_| elapsed)
+    measured.map(|_| elapsed).map_err(|error| error.to_string())
 }
 
 /// Count the allocations of one pool scope, with construction outside the window.
@@ -69,7 +69,12 @@ pub(crate) fn count_pool_acquisition_window(
 ) -> Result<usize, String> {
     // Outside the window: construction and warm-up.
     let harness = runtime.block_on(PoolHarness::build(workload))?;
-    let counted = count_allocations(|| runtime.block_on(harness.measure(iterations)).map(|_| ()));
+    let counted = count_allocations(|| {
+        runtime
+            .block_on(harness.measure(iterations))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    });
     // Outside the window: teardown.
     runtime.block_on(harness.close());
     counted

@@ -97,6 +97,7 @@ pub use measurement::{
     CONTENDED_LATENCY_SAMPLES,
     ContendedLatency,
     ContendedObservation,
+    MeasurementError,
     PoolHarness,
     measure_contended_latency,
     measure_pool_acquisition,

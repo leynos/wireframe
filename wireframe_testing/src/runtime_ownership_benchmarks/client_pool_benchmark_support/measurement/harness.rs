@@ -23,6 +23,7 @@ use wireframe::{
 
 use super::{
     BurstError,
+    MeasurementError,
     WARMUP_ACQUISITIONS,
     acquire_round,
     alive_tasks,
@@ -125,7 +126,7 @@ impl PoolHarness {
     /// Returns a description of the first acquisition phase that failed. Later
     /// iterations do not run once one has failed, but the pool stays open so
     /// the caller can still close it.
-    pub async fn measure(&self, iterations: u64) -> Result<PoolMeasurement, String> {
+    pub async fn measure(&self, iterations: u64) -> Result<PoolMeasurement, MeasurementError> {
         let started = Instant::now();
         // Zero churn: the totals are the measured phases' delta, and the
         // warm-up is outside every counted window. See `build`.

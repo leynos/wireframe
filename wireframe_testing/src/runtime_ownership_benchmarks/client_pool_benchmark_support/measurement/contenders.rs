@@ -345,15 +345,6 @@ pub enum BurstError {
     Cleanup(String),
 }
 
-impl BurstError {
-    /// Consume the error for a boundary that returns a plain message.
-    pub(crate) fn into_message(self) -> String {
-        match self {
-            Self::Burst(message) | Self::Cleanup(message) => message,
-        }
-    }
-}
-
 impl std::fmt::Display for BurstError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

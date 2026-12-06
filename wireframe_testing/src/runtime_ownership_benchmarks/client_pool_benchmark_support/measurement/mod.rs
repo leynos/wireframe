@@ -32,6 +32,7 @@
 mod contended;
 mod contenders;
 mod distribution;
+mod error;
 mod harness;
 mod observation;
 mod phase;
@@ -53,6 +54,7 @@ pub use contenders::BurstError;
 #[cfg(test)]
 pub(super) use contenders::{BurstContenders, ContenderWitness, abort_and_join_contenders};
 pub use distribution::{CONTENDED_LATENCY_SAMPLES, ContendedLatency, measure_contended_latency};
+pub use error::MeasurementError;
 pub use harness::PoolHarness;
 pub use observation::{ContendedObservation, observe_contended_workloads};
 use wireframe::client::ClientError;
@@ -203,8 +205,8 @@ pub(super) async fn acquire_round(
 pub async fn measure_pool_acquisition(
     workload: PoolWorkload,
     iterations: u64,
-) -> Result<PoolMeasurement, String> {
-    workload.validate()?;
+) -> Result<PoolMeasurement, MeasurementError> {
+    workload.validate().map_err(MeasurementError::Failed)?;
     if iterations == 0 {
         // No pool is built at all, so there is no construction cost to report
         // and no churn to attribute. Answering before the harness exists also
@@ -221,7 +223,9 @@ pub async fn measure_pool_acquisition(
         });
     }
 
-    let harness = PoolHarness::build(workload).await?;
+    let harness = PoolHarness::build(workload)
+        .await
+        .map_err(MeasurementError::Failed)?;
     let measured = harness.measure(iterations).await;
 
     // Close before deciding what to report, so an unsuccessful run still tears
