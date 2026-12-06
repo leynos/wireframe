@@ -189,7 +189,7 @@ pub struct ConnectionActor<F, E = NoProtocolError, P = F> {
     unobserved_cause: Option<Arc<OnceLock<UnobservedCause>>>,
     /// Close control of the server connection this actor serves, if any.
     close: Option<Arc<crate::close::CloseControl>>,
-    /// Gate serialising a producer's final enqueue with the drain's seal.
+    /// Gate serializing a producer's final enqueue with the drain's seal.
     seal: Arc<crate::push::queues::seal::SealGate>,
 }
 

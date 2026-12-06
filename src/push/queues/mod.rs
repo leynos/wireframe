@@ -93,7 +93,7 @@ pub struct PushQueues<F> {
     pub(crate) high_priority_rx: mpsc::Receiver<F>,
     /// Best-effort receiver owned by the connection actor.
     pub(crate) low_priority_rx: mpsc::Receiver<F>,
-    /// Gate serialising a producer's final enqueue with the drain's seal.
+    /// Gate serializing a producer's final enqueue with the drain's seal.
     pub(crate) seal: Arc<seal::SealGate>,
 }
 

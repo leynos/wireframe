@@ -1,4 +1,4 @@
-//! Serialising a push's final enqueue with the drain that seals its lane.
+//! Serializing a push's final enqueue with the drain that seals its lane.
 //!
 //! A producer reserves queue capacity, optionally waits for a rate permit, and
 //! then sends. If the connection closes the lanes between the producer's

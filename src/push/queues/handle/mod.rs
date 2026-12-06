@@ -48,7 +48,7 @@ pub(crate) struct PushHandleInner<F> {
     pub(crate) frame_limits: FrameLimits<F>,
     /// Close intent shared with the connection task that drains these queues.
     pub(crate) close: Arc<CloseControl>,
-    /// Gate serialising the final enqueue with the drain's seal.
+    /// Gate serializing the final enqueue with the drain's seal.
     pub(crate) seal: Arc<super::seal::SealGate>,
 }
 
