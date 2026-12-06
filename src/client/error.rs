@@ -102,8 +102,9 @@ pub enum ClientError {
     },
     /// The correlation key is already outstanding on this session.
     ///
-    /// The caller owns key allocation and reuse; a key stays reserved until
-    /// its reply arrives or the session closes.
+    /// The caller owns key allocation and reuse. A published key stays
+    /// reserved until its reply arrives or the session closes. Dropping a
+    /// waiter before its request is published releases the key at once.
     #[error("correlation key is already pending")]
     DuplicateCorrelationKey,
     /// The multiplexed session ended before the request was answered.

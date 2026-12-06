@@ -30,10 +30,11 @@ use crate::{
 ///
 /// # Key ownership
 ///
-/// The caller owns key allocation and reuse. A key stays reserved from
-/// registration until its reply arrives or the session closes, and an
-/// abandoned request keeps its key reserved so a late reply cannot reach a new
-/// request. Reusing a key while it is still reserved fails with
+/// The caller owns key allocation and reuse. A published key stays reserved
+/// until its reply arrives or the session closes, and an abandoned request
+/// keeps its key reserved so a late reply cannot reach a new request. Dropping
+/// a waiter before its request is published releases the key at once. Reusing
+/// a key while it is still reserved fails with
 /// [`ClientError::DuplicateCorrelationKey`].
 ///
 /// # Examples
