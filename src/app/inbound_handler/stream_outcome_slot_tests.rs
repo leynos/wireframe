@@ -222,6 +222,7 @@ fn an_exchange_that_ended_before_its_body_is_counted_once(
             sender: open,
             handler: Box::pin(future::pending()),
             pending,
+            reply_subject: crate::inactivity::ReplySubject::UnfinishedMessage,
         }
         .record_unfinished();
     });

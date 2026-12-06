@@ -130,6 +130,7 @@ where
                 // The read half reports a decoded item, so the buffer keeps the
                 // item and the recovery decision is made when it is dispatched.
                 self.inbound.pending = Some(DecodedItem::Frame(frame));
+                self.inbound.pending_since = Some(Instant::now());
                 AdmissionWait::Continue
             }
             // A read timeout is the loop's ordinary wake-up, so it resumes the

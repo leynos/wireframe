@@ -58,6 +58,7 @@ where
         // A frame read while the previous one was still being handled, so the
         // loop never polls the read half twice for one inbound frame.
         pending: None,
+        pending_since: None,
         pipeline: FramePipeline::with_hooks(fragmentation, protocol_hooks),
         message_assembly: message_assembler.map(|_| {
             frame_handling::new_message_assembly_state(

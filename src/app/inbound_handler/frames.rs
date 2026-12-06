@@ -160,6 +160,12 @@ impl<'a> InboundExpiry<'a> {
 pub(super) struct InboundFrames<T, F> {
     /// Frame read while the previous one was still being handled.
     pub(super) pending: Option<T>,
+    /// Instant at which the frame in `pending` was read.
+    ///
+    /// A frame buffered while the loop was busy is dispatched later than the
+    /// peer sent it. The inactivity deadline is judged against when the frame
+    /// arrived, so the instant travels with it.
+    pub(super) pending_since: Option<Instant>,
     /// Fragmentation pipeline, whose expired buffers a timeout drops.
     pub(super) pipeline: FramePipeline<F>,
     /// Reassembled messages, likewise purged on a timeout.
@@ -280,6 +286,7 @@ pub(super) fn incomplete_inbound<T>() -> InboundFrames<T, T> {
         .expect("the first frame is buffered");
     InboundFrames {
         pending: None,
+        pending_since: None,
         pipeline: FramePipeline::new(None),
         message_assembly: Some(assembly),
         read_deadline: None,

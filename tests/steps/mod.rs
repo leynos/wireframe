@@ -23,6 +23,7 @@ mod codec_performance_benchmarks_steps;
 mod codec_property_roundtrip_steps;
 mod codec_stateful_steps;
 mod codec_test_harness_steps;
+mod connection_inactivity_steps;
 mod correlation_steps;
 mod derived_memory_budgets_steps;
 mod formal_tooling_steps;

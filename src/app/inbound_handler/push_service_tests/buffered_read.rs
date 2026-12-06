@@ -73,6 +73,7 @@ impl Stream for ItemsThenStop<'_> {
 fn empty_inbound() -> InboundFrames<DecodedItem<Bytes>, Bytes> {
     InboundFrames {
         pending: None,
+        pending_since: None,
         pipeline: FramePipeline::new(None),
         message_assembly: None,
         read_deadline: None,

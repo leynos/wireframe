@@ -67,6 +67,7 @@ where
                 recovery_hook: self.recovery_hook.as_deref(),
                 recovery_config: self.recovery_config.clone(),
                 read_timeout_ms: self.read_timeout_ms,
+                inactivity: self.inactivity,
                 shutdown: &shutdown,
                 push_queues: with_codec_frame_limit(
                     self.push_queues.clone().unwrap_or_default(),

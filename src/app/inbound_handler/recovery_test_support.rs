@@ -186,6 +186,7 @@ pub(in crate::app::inbound_handler) fn tight_config() -> RecoveryConfig {
 pub(super) fn inbound_with_pending_failure() -> InboundFrames<DecodedItem<u8>, u8> {
     InboundFrames {
         pending: Some(DecodedItem::Failure(protocol_failure())),
+        pending_since: None,
         pipeline: FramePipeline::new(None),
         message_assembly: None,
         read_deadline: None,

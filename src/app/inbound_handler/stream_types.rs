@@ -108,4 +108,6 @@ pub(super) enum Event<T> {
     Pushes(PendingPushes<T>),
     /// Every push lane closed, so only the inbound read remains.
     LanesIdle,
+    /// The inactivity deadline passed; the next step delivers the expiry.
+    InactivityDue,
 }

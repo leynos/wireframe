@@ -91,6 +91,7 @@ async fn stalled_stream() -> (ActiveStream, RequestBodyStream) {
             chunk: Bytes::from_static(b"abcd"),
             is_last: false,
         }),
+        reply_subject: crate::inactivity::ReplySubject::UnfinishedMessage,
     };
     (stream, body)
 }

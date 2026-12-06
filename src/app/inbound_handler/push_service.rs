@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     codec::FrameCodec,
-    connection::{ConnectionActor, PushSink},
+    connection::{ConnectionActor, PendingPushes, PushSink},
     hooks::ErasedProtocolError,
     push::PushPriority,
     serializer::Serializer,
@@ -206,15 +206,38 @@ where
     F: FrameCodec,
 {
     let pending = actor.take_pending_pushes();
-    // Both lanes are drained here, so the batch has no single priority to
-    // report and every write is labelled `mixed`.
+    write_bounded(transport, pending, shutdown).await.map(drop)
+}
+
+/// Write `pending` to a peer that is no longer being read from.
+///
+/// Each write is bounded by the connection's shutdown token and by the idle
+/// grace, which restarts for every frame. Reports whether every frame was
+/// written; the first abandoned write drops the frames after it, because a
+/// partial frame on the wire cannot be followed by a whole one.
+///
+/// # Errors
+///
+/// Returns the first transport error raised while writing.
+pub(super) async fn write_bounded<S, K, F>(
+    transport: &mut PushTransport<'_, S, K, F>,
+    pending: PendingPushes<F::Frame>,
+    shutdown: &CancellationToken,
+) -> io::Result<bool>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+{
+    // A batch drained from both lanes has no single priority to report, so
+    // every write is labelled `mixed`.
     let diagnostics = transport.diagnostics.with_priority(pending.priority);
     for frame in pending.frames {
         let write = transport.write(frame);
         tokio::pin!(write);
         if !finish_write(write.as_mut(), shutdown, diagnostics).await? {
-            return Ok(());
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(true)
 }

@@ -1666,14 +1666,15 @@ let _app = app.with_protocol(Stamped);
 Every hook has a default that does nothing, so implement only what you need.
 Table 5 shows when the server calls each one.
 
-| Hook                  | When it runs on a server connection                                                                   |
-| --------------------- | ----------------------------------------------------------------------------------------------------- |
-| `on_connection_setup` | Once, before the first frame is read, with a `PushHandle` for this connection.                        |
-| `before_send`         | Once for every outbound frame: replies and their fragments, streamed frames, terminators, and pushes. |
-| `on_command_end`      | After a completed reply's final frame is written, including ordinary `route` replies.                 |
-| `stream_end_frame`    | To build the frame that ends a streamed or multi-packet reply.                                        |
-| `handle_error`        | When a streamed reply yields a protocol error; the connection then closes without a terminator.       |
-| `on_eof`              | When the peer vanishes part-way through a frame.                                                      |
+| Hook                    | When it runs on a server connection                                                                   |
+| ----------------------- | ----------------------------------------------------------------------------------------------------- |
+| `on_connection_setup`   | Once, before the first frame is read, with a `PushHandle` for this connection.                        |
+| `before_send`           | Once for every outbound frame: replies and their fragments, streamed frames, terminators, and pushes. |
+| `on_command_end`        | After a completed reply's final frame is written, including ordinary `route` replies.                 |
+| `stream_end_frame`      | To build the frame that ends a streamed or multi-packet reply.                                        |
+| `handle_error`          | When a streamed reply yields a protocol error; the connection then closes without a terminator.       |
+| `on_eof`                | When the peer vanishes part-way through a frame.                                                      |
+| `on_inactivity_expired` | When the connection's [inactivity deadline](#closing-idle-connections) expires.                       |
 
 _Table 5: Protocol hooks and when they run._
 
@@ -1683,10 +1684,11 @@ codec rejects an oversized frame, which fails the send and ends the connection,
 whereas a custom codec must enforce the limit itself. The
 [direct response helpers](#writing-a-response-directly) bypass it.
 
-`ConnectionContext` belongs to one connection, and offers its `connection_id()`
-and `peer_addr()`. It cannot yet hold your own data, and state inside your
-`WireframeProtocol` value is shared by every connection, so key anything
-per-connection by the identifier.
+`ConnectionContext` belongs to one connection, and offers its
+`connection_id()`, its `peer_addr()`, and the handle to its
+[inactivity deadline](#closing-idle-connections). It cannot yet hold your own
+data, and state inside your `WireframeProtocol` value is shared by every
+connection, so key anything per-connection by the identifier.
 
 **`on_command_end` is not a cleanup guarantee.** It does not run for a reply
 that was cancelled, or whose terminator could not be written. Use connection
@@ -1859,6 +1861,129 @@ A frame the decoder rejects as malformed is a different matter. It reaches
 [the recovery policy](#codec-recovery-policies), and neither `on_eof` nor
 `handle_error`.
 
+### Closing idle connections
+
+A connection stays open for as long as its peer does, however quiet it is. To
+bound that, give the application an inactivity deadline. Each connection then
+expires its own deadline after the period passes without activity, and closes:
+
+<!-- tested-example: guide-inactivity-deadline -->
+```rust
+use std::time::Duration;
+
+use wireframe::{app::WireframeApp, inactivity::InactivityConfig};
+
+let app: WireframeApp = WireframeApp::new().expect("builder");
+let _app = app.inactivity(InactivityConfig::new(Duration::from_secs(120)));
+```
+
+You decide what counts as activity, with `InactivityConfig::rearm_on`. Table 6
+lists the rules.
+
+| `ActivityRule`     | What restarts the period                                                   |
+| ------------------ | -------------------------------------------------------------------------- |
+| `CompletedMessage` | A completed message, and the end of the reply to one. This is the default. |
+| `InboundFrame`     | Every frame the codec decodes, as well as the above.                       |
+| `Manual`           | Nothing; only your own code does.                                          |
+
+_Table 6: Activity rules for the inactivity deadline._
+
+The bytes of a frame that has not finished arriving never restart the period,
+and under the default rule neither does a fragment or a frame that only
+continues a longer message. A peer cannot hold a connection open by trickling a
+message it never finishes. A reply counts only as the end of a completed
+message's cycle: one that a streaming handler sends before its request body has
+finished arriving does not restart the period.
+
+To record activity yourself, use the connection's `InactivityHandle`, which
+`ConnectionContext::inactivity()` returns. `touch()` restarts the period and
+`disarm()` silences the deadline until it is next armed. The handle is cheap to
+clone and works from any task, so a protocol can keep it from
+`on_connection_setup`, beside the connection's `PushHandle`. A route handler
+cannot reach it yet.
+
+When the deadline expires, the connection calls `on_inactivity_expired` on its
+own task, with no frame part-written. The hook can queue frames for that
+connection and chooses what happens next:
+
+<!-- tested-example: guide-inactivity-protocol -->
+```rust
+use std::time::Duration;
+
+use bytes::Bytes;
+use wireframe::{
+    app::{Envelope, WireframeApp},
+    hooks::{ConnectionContext, WireframeProtocol},
+    inactivity::{ActivityRule, InactivityConfig, InactivityDecision, InactivityExpiry},
+    serializer::{BincodeSerializer, Serializer},
+};
+
+const GOODBYE: u32 = 99;
+
+struct Goodbye;
+
+impl WireframeProtocol for Goodbye {
+    type Frame = Bytes;
+    type ProtocolError = ();
+
+    fn on_inactivity_expired(
+        &self,
+        expiry: &mut InactivityExpiry<Bytes>,
+        _context: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        let goodbye = Envelope::new(GOODBYE, None, b"idle for too long".to_vec());
+        if let Ok(payload) = BincodeSerializer.serialize(&goodbye) {
+            expiry.push_frame(Bytes::from(payload));
+        }
+        InactivityDecision::Close
+    }
+}
+
+let mut expiry = InactivityExpiry::new(Duration::from_secs(120));
+let decision = Goodbye.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
+assert_eq!(decision, InactivityDecision::Close);
+assert_eq!(expiry.idle_for(), Duration::from_secs(120));
+assert_eq!(expiry.into_frames().len(), 1);
+
+let config = InactivityConfig::new(Duration::from_secs(120)).rearm_on(ActivityRule::InboundFrame);
+let app: WireframeApp = WireframeApp::new().expect("builder");
+let _app = app.inactivity(config).with_protocol(Goodbye);
+```
+
+A queued frame is written as a push is. It is a codec frame that passes through
+`before_send`, and wireframe does not serialize it, so the hook serializes the
+envelope the client expects. With the default codec the frame is the payload,
+and the codec adds the length prefix. Table 7 lists the decisions.
+
+| `InactivityDecision` | What the connection does                                                       |
+| -------------------- | ------------------------------------------------------------------------------ |
+| `Close`              | Writes queued pushes, then the hook's frames, and closes. This is the default. |
+| `Rearm`              | Starts another full period, then writes the hook's frames.                     |
+| `Disarm`             | Writes the hook's frames and stays open until activity arms the deadline.      |
+
+_Table 7: Decisions an expiry hook can return._
+
+The decision takes effect before the hook's frames are written. After `Rearm`
+the new period therefore starts when the hook returns, and time spent writing
+to a slow peer counts towards it.
+
+A close for inactivity is a normal completion: no error is logged or counted,
+and connection teardown runs once. A peer that has stopped reading cannot hold
+it up: each closing frame has 30 seconds to be written, and a frame that takes
+longer is abandoned along with those behind it. Without a protocol, an expired
+connection simply closes.
+
+The deadline keeps running while a handler does, and an expiry is delivered
+only between a connection's units of work. It therefore waits for a running
+handler to return and for a streamed or multi-packet reply to finish, however
+long that takes; bound a reply that may never end in the handler that produces
+it. Under the default rule the end of the reply restarts the period, so a slow
+handler does not cost the connection its deadline. Input the connection had
+already read is judged by when it arrived: a frame the peer sent before the
+deadline counts, and one sent after it does not. `InactivityExpiry::idle_for()`
+reports the whole idle time. The deadline runs on Tokio's clock, so a test can
+drive it with `tokio::time::pause`.
+
 ## Running servers
 
 ### Configuring and starting
@@ -1965,24 +2090,24 @@ for listener and timeout options.
 
 ### Limits at a glance
 
-Table 6 summarizes the server's defaults.
+Table 8 summarizes the server's defaults.
 
-| Setting                  | Default                 | What it does                                                                           |
-| ------------------------ | ----------------------- | -------------------------------------------------------------------------------------- |
-| `buffer_capacity`        | 1024 bytes              | The largest frame; a larger one is a decoder error, which closes the connection.       |
-| `read_timeout_ms`        | 100 ms                  | A housekeeping interval: on expiry, stale partial messages are purged.                 |
-| Deserialization failures | 10                      | Closes the connection; a fully dispatched message resets the count.                    |
-| `preamble_timeout`       | 10 seconds              | Bounds a preamble read; on expiry, the failure handler runs and the connection closes. |
-| Decode limit             | 16 MiB                  | Bounds peer-declared container lengths in bundled decoders; fixed.                     |
-| Memory budgets           | 16, 64, 64 × frame size | See [memory budgets](#per-connection-memory-budgets).                                  |
-| Fragmentation            | Off                     | See [fragmentation](#fragmentation).                                                   |
+| Setting                  | Default                 | What it does                                                                                      |
+| ------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------- |
+| `buffer_capacity`        | 1024 bytes              | The largest frame; a larger one is a decoder error, which closes the connection.                  |
+| `read_timeout_ms`        | 100 ms                  | A housekeeping interval: on expiry, stale partial messages are purged.                            |
+| `inactivity`             | Off                     | Closes a connection that completes no message; see [idle connections](#closing-idle-connections). |
+| Deserialization failures | 10                      | Closes the connection; a fully dispatched message resets the count.                               |
+| `preamble_timeout`       | 10 seconds              | Bounds a preamble read; on expiry, the failure handler runs and the connection closes.            |
+| Decode limit             | 16 MiB                  | Bounds peer-declared container lengths in bundled decoders; fixed.                                |
+| Memory budgets           | 16, 64, 64 × frame size | See [memory budgets](#per-connection-memory-budgets).                                             |
+| Fragmentation            | Off                     | See [fragmentation](#fragmentation).                                                              |
 
-_Table 6: Server limits and their defaults._
+_Table 8: Server limits and their defaults._
 
 **`read_timeout_ms` does not close idle connections**, despite its name. A
-quiet peer stays connected until it disconnects or the process exits. Bound
-idle time at the protocol level, such as with a heartbeat, or in front of the
-server.
+quiet peer stays connected until it disconnects or the process exits. To bound
+idle time, configure an [inactivity deadline](#closing-idle-connections).
 
 There is no built-in Transport Layer Security (TLS), so terminate it upstream.
 
@@ -2048,7 +2173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `PrometheusBuilder::build` and `install` start the upkeep task for you, so use
-those if you would rather let the exporter own it. Table 7 lists the server
+those if you would rather let the exporter own it. Table 9 lists the server
 metrics. Label values are from fixed sets, so application data never becomes a
 label.
 
@@ -2074,8 +2199,9 @@ label.
 | `wireframe_push_writes_abandoned_total`                   | Counter   | Pushed frames dropped before delivery, by `reason`.      |
 | `wireframe_push_rate_limited_total`                       | Counter   | Only `try_push` calls refused by the rate limit.         |
 | `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`. |
+| `wireframe_inactivity_expiries_total`                     | Counter   | Expired inactivity deadlines, by `decision`.             |
 
-_Table 7: Server metrics._
+_Table 9: Server metrics._
 
 A connection counts in `wireframe_connections_active` from `accept` until its
 task ends, so the gauge covers the preamble and teardown, and is released after
@@ -2086,6 +2212,8 @@ that was applied, rather than the one a hook asked for. The cancellation and
 abandonment `reason` labels are `idle_grace_expired` and `shutdown`. The
 `outcome` of `wireframe_push_drops_total` is `no_dlq`, `dlq_full`, or
 `dlq_closed`, and a frame that the dead-letter queue accepted is not counted.
+The `decision` of `wireframe_inactivity_expiries_total` is `close`, `rearm`, or
+`disarm`.
 
 The `outcome` of `wireframe_app_response_sends_total` is one of `success`,
 `serialization_failure`, `codec_rejected`, or `transport_failure`. A failed
@@ -2187,7 +2315,7 @@ cargo run --example echo --features examples
 cargo run --example client_echo_login --features examples
 ```
 
-Table 8 lists what you can configure on the builder.
+Table 10 lists what you can configure on the builder.
 
 | Surface            | API                                    | Default                                        | Use when                                             |
 | ------------------ | -------------------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
@@ -2205,7 +2333,7 @@ Table 8 lists what you can configure on the builder.
 | Tracing            | `tracing_config(TracingConfig)`        | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing.   |
 | Pool               | `connect_pool(addr, ClientPoolConfig)` | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.       |
 
-_Table 8: Client builder configuration._
+_Table 10: Client builder configuration._
 
 Call `with_preamble` before `preamble_timeout`, or the timeout is ignored.
 
@@ -2779,7 +2907,7 @@ async fn main() -> Result<(), wireframe::client::ClientError> {
 }
 ```
 
-Table 9 lists the settings. The `Fifo` fairness policy serves waiting handles
+Table 11 lists the settings. The `Fifo` fairness policy serves waiting handles
 in the order they blocked, whereas `RoundRobin`, the default, rotates among
 them.
 
@@ -2791,7 +2919,7 @@ them.
 | `idle_timeout`             | 600 s        | Replace a socket idle for this long.                    |
 | `fairness_policy`          | `RoundRobin` | How blocked handles take turns.                         |
 
-_Table 9: Client pool settings._
+_Table 11: Client pool settings._
 
 Some behaviour worth knowing:
 
@@ -2825,7 +2953,7 @@ Some behaviour worth knowing:
 
 ### Client pool metrics
 
-Table 10 lists the metrics, all with fixed labels, so they never identify slots
+Table 12 lists the metrics, all with fixed labels, so they never identify slots
 or callers.
 
 | Metric                                               | Kind      | Labels and meaning                                                                            |
@@ -2838,7 +2966,7 @@ or callers.
 | `wireframe_pool_scheduler_failures_total`            | Counter   | Abnormal scheduler exits.                                                                     |
 | `wireframe_pool_bookkeeping_poison_recoveries_total` | Counter   | Recoveries from poisoned internal locks.                                                      |
 
-_Table 10: Client pool metrics._
+_Table 12: Client pool metrics._
 
 A rising `exhausted` rate means work is arriving faster than permits can serve
 it. Dropping your own `acquire()` future does not end a race, which still
@@ -2858,7 +2986,7 @@ For large uploads, see
 
 ### Response-producing routes
 
-`route_response` registers a handler that returns a `Response`. Table 11 lists
+`route_response` registers a handler that returns a `Response`. Table 13 lists
 what that can be.
 
 | Variant                 | Sends                                               |
@@ -2869,7 +2997,7 @@ what that can be.
 | `Response::Stream`      | Each frame a stream yields, then your terminator.   |
 | `Response::MultiPacket` | Each frame sent to a channel, then your terminator. |
 
-_Table 11: The kinds of response._
+_Table 13: The kinds of response._
 
 For a handler that only computes a reply, this takes less code than middleware:
 
@@ -3273,7 +3401,7 @@ same limit but never waits. It checks in the following order:
 | 3, `WarnAndDropIfFull` | Lane full                | Warning, then `Ok(())` after a DLQ handoff or loss |
 | 4                      | Lane has room, no permit | `PushError::RateLimited`                           |
 
-_Table 12: `try_push` check order and full-lane policy outcomes._
+_Table 14: `try_push` check order and full-lane policy outcomes._
 
 A full lane spends no rate budget. Under `DropIfFull` or `WarnAndDropIfFull`
 the frame is handed to the DLQ if one is configured and its non-blocking send
@@ -3426,7 +3554,7 @@ let _app = app
 
 `Drop` discards the frame and reads on, `Quarantine` pauses before reading on,
 and `Disconnect` closes the connection. If you do not override
-`recovery_policy`, it uses `default_recovery_policy`, as shown in Table 13.
+`recovery_policy`, it uses `default_recovery_policy`, as shown in Table 15.
 
 | Error                          | Default policy |
 | ------------------------------ | -------------- |
@@ -3437,7 +3565,7 @@ and `Disconnect` closes the connection. If you do not override
 | Any I/O error                  | Disconnect     |
 | Any `EofError`                 | Disconnect     |
 
-_Table 13: The policies from `default_recovery_policy`._
+_Table 15: The policies from `default_recovery_policy`._
 
 Your choice is escalated to `Disconnect` in three cases, because reading on
 could not help:
@@ -3542,7 +3670,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 ```
 
 Small capacities combined with reader pacing make an application's writes hit
-back-pressure quickly. Table 14 lists the drivers. Many also have a
+back-pressure quickly. Table 16 lists the drivers. Many also have a
 `_with_capacity` form, and `_mut` forms that borrow the application.
 
 | Function family                   | From                | Feeds                               | Returns          |
@@ -3561,7 +3689,7 @@ back-pressure quickly. Table 14 lists the drivers. Many also have a
 | `prepare_and_drive_with_frames`   | `wireframe_testing` | Raw frames, prepared once           | Raw output bytes |
 | `drive_prepared_with_frames`      | `wireframe_testing` | Raw frames, reusing a `PreparedApp` | Raw output bytes |
 
-_Table 14: In-memory test drivers._
+_Table 16: In-memory test drivers._
 
 `encode_payloads_with_codec`, `decode_frames_with_codec`, and
 `extract_payloads` help you compose your own patterns.
