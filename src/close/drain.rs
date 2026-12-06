@@ -6,14 +6,14 @@
 //! task watches it alongside its own close control, including connections
 //! accepted after the request.
 
-use std::{
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::sync::{Arc, OnceLock};
+#[cfg(not(loom))]
+use std::time::Duration;
 
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(not(loom))]
 use super::deadline_after;
 
 /// Cloneable, one-shot request to drain every connection by a deadline.
@@ -39,6 +39,11 @@ impl DrainSignal {
     /// Request a drain that must finish within `deadline` of now.
     ///
     /// The first request wins; a later one leaves its deadline in force.
+    ///
+    /// The server's `stop_with_drain` is the production caller. Server code is
+    /// excluded from a `--cfg loom` build, where nothing drives the signal
+    /// directly, so the method is gated to match.
+    #[cfg(not(loom))]
     pub(crate) fn request(&self, deadline: Duration) {
         // A deadline that is already set belongs to the first request.
         self.inner.deadline.get_or_init(|| deadline_after(deadline));
