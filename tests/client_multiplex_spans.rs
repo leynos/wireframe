@@ -1,32 +1,30 @@
 //! Multiplex spans record their key and result.
 //!
-//! A layer captures span fields into a shared log, so the test can check the
-//! call span and the session span without depending on subscriber output.
+//! A layer captures span and event fields with their level and span, so the
+//! tests can check the call and session spans without depending on subscriber
+//! text output.
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    io,
+    pin::Pin,
+    task::{Context, Poll},
     time::Duration,
 };
 
 use bytes::Bytes;
-use tokio::{io::AsyncReadExt, time::timeout};
-use tracing::{
-    Event,
-    Subscriber,
-    field::{Field, Visit},
-    span::{Attributes, Id, Record},
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, duplex},
+    time::timeout,
 };
-use tracing_subscriber::{
-    Layer,
-    layer::Context,
-    prelude::*,
-    registry::{LookupSpan, Registry},
-};
+use tokio_util::codec::Encoder;
 use wireframe::{
     client::{FrameCorrelation, MultiplexConfig, multiplex},
-    codec::examples::{HotlineFrame, HotlineFrameCodec},
+    codec::{
+        FrameCodec,
+        examples::{HotlineFrame, HotlineFrameCodec},
+    },
 };
 use wireframe_testing::TestResult;
 
@@ -34,12 +32,17 @@ use wireframe_testing::TestResult;
 mod fallible_check;
 #[path = "common/fallible_assertions/check_eq.rs"]
 mod fallible_check_eq;
+#[path = "client_multiplex_spans/support.rs"]
+mod support;
 
 use fallible_check::check;
 use fallible_check_eq::check_eq;
+use support::{has_field, has_warning_in_span, install, log};
 
 /// Bound every wait so a routing bug fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(5);
+/// Bytes in a Hotline frame header.
+const HEADER_LEN: usize = 20;
 
 /// Test-local adapter over the Hotline header's transaction identifier.
 #[derive(Clone)]
@@ -54,125 +57,92 @@ impl FrameCorrelation for HotlineIds {
     fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
 }
 
-/// One recorded span field.
-#[derive(Clone, Debug)]
-struct FieldRecord {
-    /// Span or event name.
-    name: String,
-    /// Field name and its rendered value.
-    field: String,
-    /// Field value.
-    value: String,
+/// A transport that never reads and fails shutdown; writes can also fail.
+struct FailingWriter {
+    /// Whether a write reports an error.
+    fail_write: bool,
 }
 
-/// Shared log of span fields written by the test layer.
-type Log = Arc<Mutex<Vec<FieldRecord>>>;
-
-/// Layer that records every span field and event field.
-struct FieldLog {
-    /// Shared field log.
-    log: Log,
-}
-
-impl<S> Layer<S> for FieldLog
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-{
-    fn on_new_span(&self, attrs: &Attributes<'_>, _id: &Id, _cx: Context<'_, S>) {
-        attrs.record(&mut Recorder::new(attrs.metadata().name(), &self.log));
-    }
-
-    fn on_record(&self, id: &Id, values: &Record<'_>, cx: Context<'_, S>) {
-        let name = cx
-            .span(id)
-            .map_or_else(String::new, |span| span.metadata().name().to_owned());
-        values.record(&mut Recorder::new(&name, &self.log));
-    }
-
-    fn on_event(&self, event: &Event<'_>, _cx: Context<'_, S>) {
-        event.record(&mut Recorder::new(event.metadata().name(), &self.log));
+impl AsyncRead for FailingWriter {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Pending
     }
 }
 
-/// Visitor that pushes each field into the shared log.
-struct Recorder<'a> {
-    /// Name of the span or event.
-    name: &'a str,
-    /// Shared field log.
-    log: &'a Log,
-}
+impl AsyncWrite for FailingWriter {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.fail_write {
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "write failed",
+            )))
+        } else {
+            Poll::Ready(Ok(buffer.len()))
+        }
+    }
 
-impl<'a> Recorder<'a> {
-    /// Build a recorder for `name`.
-    const fn new(name: &'a str, log: &'a Log) -> Self { Self { name, log } }
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
 
-    /// Store one field value.
-    fn push(&self, field: &Field, value: String) {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(FieldRecord {
-                name: self.name.to_owned(),
-                field: field.name().to_owned(),
-                value,
-            });
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "shutdown failed",
+        )))
     }
 }
 
-impl Visit for Recorder<'_> {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.push(field, format!("{value:?}"));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) { self.push(field, value.to_owned()); }
-
-    fn record_u64(&mut self, field: &Field, value: u64) { self.push(field, value.to_string()); }
-}
-
-/// Return whether any recorded message contains `expected`.
-fn has_message(log: &Log, expected: &str) -> bool {
-    log.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .any(|record| record.field == "message" && record.value.contains(expected))
-}
-
-/// Return whether `log` holds a field on span `name` equal to `value`.
-fn has_field(log: &Log, name: &str, field: &str, value: &str) -> bool {
-    log.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .any(|record| record.name == name && record.field == field && record.value == value)
+/// Write one reply frame for `key`.
+async fn write_reply(peer: &mut tokio::io::DuplexStream, key: u32, payload: &[u8]) -> TestResult {
+    let codec = HotlineFrameCodec::new(1024);
+    let mut encoder = codec.encoder();
+    let mut buffer = bytes::BytesMut::new();
+    encoder.encode(
+        HotlineFrame {
+            transaction_id: key,
+            payload: Bytes::copy_from_slice(payload),
+        },
+        &mut buffer,
+    )?;
+    peer.write_all(&buffer).await?;
+    Ok(())
 }
 
 #[tokio::test]
-async fn spans_record_the_key_and_result() -> TestResult {
-    let log: Log = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = Registry::default().with(FieldLog {
-        log: Arc::clone(&log),
-    });
-    let dispatch = tracing::Dispatch::new(subscriber);
-    let _guard = tracing::dispatcher::set_default(&dispatch);
+async fn a_successful_call_records_its_key_and_ok_result() -> TestResult {
+    let log = log();
+    let _guard = install(&log);
 
-    let (client, _peer) = tokio::io::duplex(4096);
+    let (client, mut peer) = duplex(4096);
     let (handle, driver) = multiplex(
         client,
         HotlineFrameCodec::new(1024),
         HotlineIds,
         MultiplexConfig::default(),
     );
+    let driver_task = tokio::spawn(async move { driver.run().await });
     let call_handle = handle.clone();
     let call =
         tokio::spawn(async move { call_handle.call_payload(7, Bytes::from_static(b"x")).await });
-    timeout(WAIT, async {
-        while handle.pending_count() != 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
+    let mut request = [0_u8; HEADER_LEN + 1];
+    timeout(WAIT, peer.read_exact(&mut request)).await??;
+    write_reply(&mut peer, 7, b"y").await?;
+
+    let reply = timeout(WAIT, call).await???;
+    check(
+        reply.payload == Bytes::from_static(b"y"),
+        "the reply must reach its waiter",
+    )?;
     handle.close();
-    let driver_task = tokio::spawn(async move { driver.run().await });
-    let _settled = timeout(WAIT, call).await??;
     let outcome = timeout(WAIT, driver_task).await??;
     outcome?;
 
@@ -181,8 +151,8 @@ async fn spans_record_the_key_and_result() -> TestResult {
         "the call span must record its key",
     )?;
     check(
-        has_field(&log, "multiplex_call", "result", "err"),
-        "the fenced call must record an error result",
+        has_field(&log, "multiplex_call", "result", "ok"),
+        "the successful call must record an ok result",
     )?;
     check(
         has_field(&log, "multiplex_session", "result", "ok"),
@@ -193,14 +163,10 @@ async fn spans_record_the_key_and_result() -> TestResult {
 
 #[tokio::test]
 async fn a_failed_call_records_an_error_result() -> TestResult {
-    let log: Log = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = Registry::default().with(FieldLog {
-        log: Arc::clone(&log),
-    });
-    let dispatch = tracing::Dispatch::new(subscriber);
-    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let log = log();
+    let _guard = install(&log);
 
-    let (client, _peer) = tokio::io::duplex(4096);
+    let (client, _peer) = duplex(4096);
     let (handle, _driver) = multiplex(
         client,
         HotlineFrameCodec::new(1024),
@@ -220,15 +186,11 @@ async fn a_failed_call_records_an_error_result() -> TestResult {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_shutdown_timeout_records_an_error_session_result() -> TestResult {
-    let log: Log = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = Registry::default().with(FieldLog {
-        log: Arc::clone(&log),
-    });
-    let dispatch = tracing::Dispatch::new(subscriber);
-    let _guard = tracing::dispatcher::set_default(&dispatch);
+async fn a_shutdown_timeout_warns_inside_the_session_span() -> TestResult {
+    let log = log();
+    let _guard = install(&log);
 
-    let (client, mut peer) = tokio::io::duplex(64);
+    let (client, mut peer) = duplex(64);
     let (handle, driver) = multiplex(
         client,
         HotlineFrameCodec::new(1024),
@@ -257,12 +219,71 @@ async fn a_shutdown_timeout_records_an_error_session_result() -> TestResult {
     let _settled = timeout(WAIT, call).await??;
 
     check(
+        has_warning_in_span(&log, "multiplex_session", "shutdown timed out"),
+        "the shutdown timeout must warn inside the session span",
+    )?;
+    check(
         has_field(&log, "multiplex_session", "result", "err"),
         "a shutdown timeout must record an error session result",
     )?;
+    Ok(())
+}
+#[tokio::test]
+async fn a_shutdown_failure_warns_inside_the_session_span() -> TestResult {
+    let log = log();
+    let _guard = install(&log);
+
+    let (handle, driver) = multiplex(
+        FailingWriter { fail_write: false },
+        HotlineFrameCodec::new(1024),
+        HotlineIds,
+        MultiplexConfig::default(),
+    );
+    let task = tokio::spawn(driver.run());
+    drop(handle);
+    let outcome = timeout(WAIT, task).await??;
+    check(outcome.is_err(), "the shutdown failure must fail run")?;
+
     check(
-        has_message(&log, "multiplex writer shutdown timed out"),
-        "the shutdown timeout must be warned inside the session span",
+        has_warning_in_span(&log, "multiplex_session", "shutdown failed"),
+        "the shutdown failure must warn inside the session span",
+    )?;
+    check(
+        has_field(&log, "multiplex_session", "result", "err"),
+        "a shutdown failure must record an error session result",
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_drive_error_stays_primary_when_shutdown_fails() -> TestResult {
+    let log = log();
+    let _guard = install(&log);
+
+    let (handle, driver) = multiplex(
+        FailingWriter { fail_write: true },
+        HotlineFrameCodec::new(1024),
+        HotlineIds,
+        MultiplexConfig::default(),
+    );
+    let task = tokio::spawn(driver.run());
+    let _call = timeout(WAIT, handle.call_payload(1, Bytes::from_static(b"x"))).await?;
+    let outcome = timeout(WAIT, task).await??;
+    let error = match outcome {
+        Ok(()) => return Err("expected a write failure".into()),
+        Err(error) => error,
+    };
+    check(
+        error.to_string().contains("write failed"),
+        "the drive error must remain primary",
+    )?;
+    check(
+        has_warning_in_span(&log, "multiplex_session", "shutdown failed"),
+        "the shutdown failure must still warn inside the session span",
+    )?;
+    check(
+        has_field(&log, "multiplex_session", "result", "err"),
+        "the combined failure must record an error session result",
     )?;
     Ok(())
 }
