@@ -4,7 +4,10 @@ use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use rstest::rstest;
-use tokio::{io::AsyncWriteExt, time::sleep};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::{sleep, timeout},
+};
 use wireframe::{
     app::{Envelope, Handler},
     inactivity::{ActivityRule, InactivityConfig, InactivityDecision, InactivityHandle},
@@ -183,7 +186,11 @@ async fn a_connection_without_a_deadline_is_never_closed_for_inactivity() -> Tes
     let mut connection =
         Connection::start(InactivityApp::new()?.route(ROUTE, silent_handler())?).await?;
 
-    sleep(PERIOD * 10).await;
+    // The read must stay pending for the whole quiet interval: a sleep here
+    // would not notice a connection the server had already closed.
+    let mut byte = [0_u8; 1];
+    let quiet = timeout(PERIOD * 10, connection.client.read(&mut byte)).await;
+    check(quiet.is_err(), "a connection without a deadline stays open")?;
     connection.client.shutdown().await?;
     let (_received, closed_at) = connection.read_until_closed().await?;
 

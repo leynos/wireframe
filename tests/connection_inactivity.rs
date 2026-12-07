@@ -21,8 +21,15 @@ mod server_harness;
 mod activity;
 #[path = "connection_inactivity/buffered.rs"]
 mod buffered;
+#[path = "connection_inactivity/builder.rs"]
+mod builder;
+#[path = "connection_inactivity/custom_hooks.rs"]
+mod custom_hooks;
 #[path = "connection_inactivity/decisions.rs"]
 mod decisions;
+#[cfg(feature = "metrics")]
+#[path = "connection_inactivity/expiry_metrics.rs"]
+mod expiry_metrics;
 #[path = "connection_inactivity/streaming.rs"]
 mod streaming;
 #[path = "connection_inactivity/streaming_support.rs"]
