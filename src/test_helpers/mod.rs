@@ -27,6 +27,12 @@ use crate::message_assembler::{
 
 pub mod bad_codec;
 
+// The case generator depends on `proptest`, which is a dev-dependency, so it
+// is compiled only for unit tests and not for the `test-support` feature that
+// integration tests link.
+#[cfg(test)]
+pub(crate) mod budget_cases;
+
 pub mod connection_startup;
 
 pub mod frame_codec;
@@ -63,12 +69,16 @@ pub use connection_startup::{
 pub use frame_codec::{CloneCountingCodec, TestAdapter, TestCodec, TestFrame};
 #[cfg(all(feature = "pool", not(loom)))]
 pub use pool_builders::{
+    ContextualPoolControls,
+    ContextualTestClientPool,
     LifecycleCounters,
     LifecycleGeneration,
     LifecycleTestClientPool,
+    build_contextual_pool,
     build_lifecycle_pool,
     build_pooled_client,
     build_preamble_pool,
+    build_stateless_rejecting_pool,
 };
 #[cfg(all(feature = "pool", not(loom)))]
 pub use pool_client::{

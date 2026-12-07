@@ -15,6 +15,8 @@ use super::{
 use crate::byte_order::write_network_u32;
 
 mod oversized;
+mod payload_budget;
+mod payload_buffer;
 
 #[test]
 fn length_delimited_codec_clamps_max_frame_length() {

@@ -98,7 +98,13 @@ Admission and memory-pressure checks use the charged total. A new first frame
 charges its metadata, its body, and one overhead; a continuation charges only
 the incoming body because the entry already exists. `total_buffered_bytes`
 remains the exact retained payload, and its public meaning does not change.
-Arithmetic saturates rather than wrapping.
+Aggregate arithmetic is checked: a total that `usize` cannot represent is
+rejected as an overflow instead of saturating. The connection budget is checked
+first; when neither aggregate budget is configured, the overflow is reported as
+`ConnectionBudgetExceeded` with `attempted: usize::MAX` and
+`limit: NonZeroUsize::MAX`. The payload ledger itself uses `bytebudget` through
+a crate-private adapter, which applies the same checked conversion and release
+discipline to the `usize`/`u64` boundary.
 
 ### Concurrent-assembly cap
 
@@ -156,6 +162,81 @@ the same bytes twice. The buffered and streaming paths stay in separate modules
   peer can already hold a cap slot by not sending a continuation, so retention
   adds no new flood vector.
 
+## Addendum (2026-12-04): checked aggregate admission
+
+Issue [#991](https://github.com/leynos/wireframe/issues/991) closes a numeric
+inconsistency at extreme inputs. Nothing in the decision outcome changes; this
+addendum narrows the arithmetic policy stated under "Per-entry charge".
+
+- Superseded wording: "Arithmetic saturates rather than wrapping." Read it as
+  describing only the fallback in the public `total_charged_bytes` accessor on
+  a ledger that admission did not produce. Arithmetic that decides admission is
+  checked. A total that `usize` cannot represent is refused rather than
+  saturated to the limit, because saturating to `NonZeroUsize::MAX` would admit
+  the very total the limit cannot express.
+- Added detail: the charged total (`payload + count × 64`) and the incoming
+  first-frame charge (`metadata + body + 64`) use checked multiplication and
+  addition. An unrepresentable result reaches admission as a refusal, never as
+  a saturated value, and the running total cannot erase the overflow before the
+  check receives it.
+- Added detail: any aggregate refusal on a continuation, including an
+  unrepresentable total, frees the partial assembly. This preserves the
+  documented continuation-abort behaviour.
+
+Admission compares a checked sum with each configured limit. Equality is
+admitted, one byte beyond is rejected, and an unrepresentable total is rejected
+even when the limit is `NonZeroUsize::MAX`. When both limits apply, the
+connection budget is reported first, matching the comparison order. The
+overflow report carries `attempted: usize::MAX` and maps to an existing error
+variant:
+
+| Configured budgets       | Overflow report                                      |
+| ------------------------ | ---------------------------------------------------- |
+| Connection only          | `ConnectionBudgetExceeded` with the connection limit |
+| Connection and in-flight | `ConnectionBudgetExceeded` with the connection limit |
+| In-flight only           | `InFlightBudgetExceeded` with the in-flight limit    |
+| Neither                  | `ConnectionBudgetExceeded` with `NonZeroUsize::MAX`  |
+
+_Table 2: Overflow mapping for each aggregate-budget configuration._
+
+The final row is a deliberate fail-closed policy: a directly constructed state
+with no aggregate budget still refuses an unrepresentable charged total, and
+reports the maximum limit because no configured limit can express it. This is
+an observable behaviour change at extreme inputs, but not an API break; the
+error variants and their `Display` text are unchanged. The public
+`total_charged_bytes` accessor keeps its `usize` signature. It reports a
+representable total for any state admission produced; a directly seeded ledger
+falls back to `usize::MAX`, and debug builds assert the invariant first.
+
+Admission sweeps expired assemblies before it decides, as the "Incremental
+accounting and expiry" section describes. A refusal is therefore transactional
+relative to the post-sweep state: a refused first frame inserts nothing and
+charges nothing, while the sweep it performed stands. A refused continuation
+frees its partial, as the continuation-abort rule already specifies. Treating
+the refusal as a rollback to the pre-sweep state would require restoring
+evicted assemblies and is not the intended reading. This interpretation is
+stated for the ticket owner's confirmation in the pull request for
+[#991](https://github.com/leynos/wireframe/issues/991).
+
+The byte-budget adoption tracked by
+[#988](https://github.com/leynos/wireframe/issues/988) must preserve these
+semantics. This correction does not depend on that refactor. The
+metadata-coverage fix in [#825](https://github.com/leynos/wireframe/issues/825)
+remains separate work, and
+[#595](https://github.com/leynos/wireframe/issues/595) covers equality and
+expiry-test gaps.
+
+## Addendum (2026-12-04): retained payload ledger
+
+Issue [#988](https://github.com/leynos/wireframe/issues/988) moves the retained
+payload total onto the `bytebudget` `ByteBudget` primitive through a
+crate-private adapter. The checked admission contract above is unchanged: the
+adapter enforces `used <= limit`, converts between `usize` and the primitive's
+`u64` domain with checked arithmetic, and leaves protocol limits, error
+categories, expiry, and the per-entry charge in Wireframe. Uncapped ledgers use
+the `usize` domain as their limit, so an unrepresentable total is still refused
+with the mapping in Table 2.
+
 ## References
 
 - [#543](https://github.com/leynos/wireframe/issues/543): fragment reassembler
@@ -163,6 +244,16 @@ the same bytes twice. The buffered and streaming paths stay in separate modules
 - [#829](https://github.com/leynos/wireframe/issues/829): fragment reassembler
   expiry scan.
 - [#830](https://github.com/leynos/wireframe/issues/830): this change.
+- [#991](https://github.com/leynos/wireframe/issues/991): checked aggregate
+  admission.
+- [#987](https://github.com/leynos/wireframe/issues/987): NIH tracker for this
+  change.
+- [#988](https://github.com/leynos/wireframe/issues/988): byte-budget
+  adoption; must preserve the checked semantics.
+- [#825](https://github.com/leynos/wireframe/issues/825): metadata-inclusive
+  size cap.
+- [#595](https://github.com/leynos/wireframe/issues/595): equality and
+  expiry-test gaps.
 - [ADR 002](adr-0002-streaming-requests-and-shared-message-assembly.md):
   shared message assembly.
 - [ADR 015](adr-0015-declared-total-body-length-is-authoritative.md): the

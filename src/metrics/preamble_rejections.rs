@@ -6,7 +6,7 @@
 //! operators distinguish a malformed preamble from a peer that a
 //! post-decode access-control callback declined.
 
-#[cfg(feature = "metrics")]
+#[cfg(all(feature = "metrics", not(loom)))]
 use metrics::counter;
 
 /// Name of the counter tracking post-decode preamble rejections by reason.
@@ -22,6 +22,7 @@ use metrics::counter;
 pub const PREAMBLE_REJECTIONS: &str = "wireframe_preamble_rejections_total";
 
 /// Bounded reasons for rejecting a peer after its preamble decoded.
+#[cfg(not(loom))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PreambleRejectionReason {
     /// The success callback returned an error, so the connection failed closed
@@ -29,9 +30,9 @@ pub(crate) enum PreambleRejectionReason {
     SuccessHandlerError,
 }
 
+#[cfg(all(feature = "metrics", not(loom)))]
 impl PreambleRejectionReason {
     /// Return the stable metric label for this rejection reason.
-    #[cfg(feature = "metrics")]
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::SuccessHandlerError => "success_handler_error",
@@ -40,7 +41,7 @@ impl PreambleRejectionReason {
 }
 
 /// Record a post-decode preamble rejection using a fixed reason label.
-#[cfg(feature = "metrics")]
+#[cfg(all(feature = "metrics", not(loom)))]
 pub(crate) fn inc_preamble_rejection(reason: PreambleRejectionReason) {
     counter!(PREAMBLE_REJECTIONS, "reason" => reason.as_str()).increment(1);
 }
@@ -48,7 +49,7 @@ pub(crate) fn inc_preamble_rejection(reason: PreambleRejectionReason) {
 /// Record a post-decode preamble rejection using a fixed reason label.
 ///
 /// This function is a no-op when the `metrics` feature is disabled.
-#[cfg(not(feature = "metrics"))]
+#[cfg(all(not(feature = "metrics"), not(loom)))]
 pub(crate) fn inc_preamble_rejection(_reason: PreambleRejectionReason) {}
 
 #[cfg(all(test, feature = "metrics", not(loom)))]

@@ -83,17 +83,32 @@ ergonomics.
 
 ### Client hook surfaces
 
-| Item                          | Current signature                                                                                 | Location                                 | Planned change                                           |
-| ----------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------- |
-| `BeforeSendHook`              | `pub type BeforeSendHook = Arc<dyn Fn(&mut Vec<u8>) + Send + Sync>`                               | `src/client/hooks.rs:148`                | Editor surface over the stable wrapper (roadmap `3.2.1`) |
-| `AfterReceiveHook`            | `pub type AfterReceiveHook = Arc<dyn Fn(&mut BytesMut) + Send + Sync>`                            | `src/client/hooks.rs:201`                | Unchanged; inbound already uses `BytesMut`               |
-| `RequestHooks::before_send`   | `pub fn before_send<F>(mut self, f: F) -> Self where F: Fn(&mut Vec<u8>) + Send + Sync + 'static` | `src/client/builder/request_hooks.rs:37` | Accepts the new editor; keeps a vector-taking adapter    |
-| `RequestHooks::after_receive` | `pub fn after_receive<F>(mut self, f: F) -> Self` (bounded on `Fn(&mut BytesMut)`)                | `src/client/builder/request_hooks.rs:71` | Unchanged                                                |
+| Item                                    | Current signature                                                                                 | Location                                 | Planned change                                           |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------- |
+| `BeforeSendHook`                        | `pub type BeforeSendHook = Arc<dyn Fn(&mut Vec<u8>) + Send + Sync>`                               | `src/client/hooks.rs:159`                | Editor surface over the stable wrapper (roadmap `3.2.1`) |
+| `AfterReceiveHook`                      | `pub type AfterReceiveHook = Arc<dyn Fn(&mut BytesMut) + Send + Sync>`                            | `src/client/hooks.rs:212`                | Unchanged; inbound already uses `BytesMut`               |
+| `WireframeClientBuilder::before_send`   | `pub fn before_send<H>(mut self, f: H) -> Self where H: Fn(&mut Vec<u8>) + Send + Sync + 'static` | `src/client/builder/request_hooks.rs:50` | Accepts the new editor; keeps a vector-taking adapter    |
+| `WireframeClientBuilder::after_receive` | `pub fn after_receive<H>(mut self, f: H) -> Self` (bounded on `Fn(&mut BytesMut)`)                | `src/client/builder/request_hooks.rs:91` | Unchanged                                                |
+| `TryBeforeSendHook<C>`                  | `Arc<dyn Fn(&mut OutboundFrameContext<'_, C>) -> Result<(), ClientHookError> + Send + Sync>`      | `src/client/frame_hooks.rs:351`          | Editor accessor added; `payload_vec_mut` deprecated      |
+| `TryAfterReceiveHook<C>`                | `Arc<dyn Fn(&mut InboundFrameContext<'_, C>) -> Result<(), ClientHookError> + Send + Sync>`       | `src/client/frame_hooks.rs:372`          | Editor accessor added; `payload_mut` deprecated          |
 
 The adapter ADR 009 promises is `BeforeSendHook::from_vec_fn`, with a
 free-function equivalent `before_send_from_vec_fn` on `RequestHooks`. Those
 names are accepted policy; their availability is not, because roadmap item
 `3.2.1` has not landed.
+
+The fallible, context-aware hook contract from issue
+[#1032](https://github.com/leynos/wireframe/issues/1032) has landed beside the
+legacy aliases. `try_before_send` and `try_after_receive` register
+`TryBeforeSendHook<C>` and `TryAfterReceiveHook<C>` closures over opaque,
+non-exhaustive contexts in `src/client/frame_hooks.rs`. Those contexts expose
+`OutboundFrameContext::payload_vec_mut` and `InboundFrameContext::payload_mut`
+today; roadmap item `12.2.1` adds the approved editor accessor, deprecates both
+contextual accessors for one release, and re-types `BeforeSendHook` (the inbound
+`AfterReceiveHook` already uses `BytesMut` and stays unchanged), so the hook
+signature changes once. The opaque contexts are also the extension point where
+issue [#1027](https://github.com/leynos/wireframe/issues/1027) can add the
+typed frame or its metadata without another hook signature change.
 
 ### Serializer surfaces
 
@@ -112,17 +127,21 @@ removes it. That question is tracked under roadmap item `11.1.2.1`.
 
 ### Custom codec surfaces
 
-| Item                              | Current signature                                                       | Location               | Planned change                                               |
-| --------------------------------- | ----------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------ |
-| `FrameCodec::frame_payload`       | `fn frame_payload(frame: &Self::Frame) -> &[u8]`                        | `src/codec/mod.rs:79`  | Unchanged                                                    |
-| `FrameCodec::frame_payload_bytes` | `fn frame_payload_bytes(frame: &Self::Frame) -> Bytes` (default copies) | `src/codec/mod.rs:90`  | Override to return a cheap clone when the frame stores bytes |
-| `FrameCodec::wrap_payload`        | `fn wrap_payload(&self, payload: Bytes) -> Self::Frame`                 | `src/codec/mod.rs:95`  | Unchanged; the argument is already `Bytes`                   |
-| `LengthDelimitedFrameCodec`       | `type Frame = Bytes`; `wrap_payload` returns its argument               | `src/codec/mod.rs:276` | Already zero-copy; serves as the reference example           |
+| Item                              | Current signature                                                         | Location                            | Planned change                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------ |
+| `FrameCodec::frame_payload`       | `fn frame_payload(frame: &Self::Frame) -> &[u8]`                          | `src/codec/mod.rs:86`               | Unchanged                                                                                  |
+| `FrameCodec::frame_payload_bytes` | `fn frame_payload_bytes(frame: &Self::Frame) -> Bytes` (default copies)   | `src/codec/mod.rs:97`               | Override to return a cheap clone when the frame stores bytes                               |
+| `FrameCodec::into_payload_buffer` | `fn into_payload_buffer(frame: Self::Frame) -> BytesMut` (default copies) | `src/codec/mod.rs:123`              | Override to hand the payload over when the frame owns it; the client receive path calls it |
+| `FrameCodec::wrap_payload`        | `fn wrap_payload(&self, payload: Bytes) -> Self::Frame`                   | `src/codec/mod.rs:128`              | Unchanged; the argument is already `Bytes`                                                 |
+| `LengthDelimitedFrameCodec`       | `type Frame = Bytes`; `wrap_payload` returns its argument                 | `src/codec/length_delimited.rs:263` | Already zero-copy; serves as the reference example                                         |
 
 Custom codecs are the least disruptive surface. The trait already takes and
 returns `Bytes`, so a codec that stores `Bytes` in its frame needs no signature
-change; it needs only to override `frame_payload_bytes`, whose default
-implementation copies.
+change. On the server path it needs only to override `frame_payload_bytes`,
+whose default implementation copies. A codec that is also installed on a
+`WireframeClient` should override `into_payload_buffer` as well: the client
+takes each received payload through that method, and its default copies even
+when `frame_payload_bytes` does not.
 
 ### Frame-implementation surfaces
 
@@ -370,7 +389,7 @@ shortest correct fix.
 - [ ] `ServiceRequest::frame_mut`, `ServiceResponse::frame_mut`
 - [ ] `ServiceRequest::into_inner`, `ServiceResponse::into_inner`
 - [ ] `BeforeSendHook` closure argument
-- [ ] `RequestHooks::before_send` bound
+- [ ] `WireframeClientBuilder::before_send` bound
 - [ ] `Serializer::serialize` return type
 - [ ] `SerdeSerializerBridge::serialize_serde` return type
 - [ ] `EncodeWith::encode_with` return type

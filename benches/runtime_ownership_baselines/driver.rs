@@ -110,6 +110,7 @@ fn time_pool_acquisition(runtime: &Runtime, workload: PoolWorkload, iterations: 
     // park for capacity.
     black_box(measurement.scheduler_spawns);
     black_box(measurement.capacity_waits);
+    black_box(measurement.immediate_grants);
     black_box(measurement.alive_task_delta());
     measurement.elapsed
 }

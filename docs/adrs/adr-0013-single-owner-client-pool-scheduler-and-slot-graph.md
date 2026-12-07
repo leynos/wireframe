@@ -922,3 +922,131 @@ suggested fix shapes are recorded in
 | [#548](https://github.com/leynos/wireframe/issues/548), cancelled operations return dirty sockets | Completed (closed 2026-10-19, PR [#764](https://github.com/leynos/wireframe/pull/764)); invariant preserved by [#647](https://github.com/leynos/wireframe/pull/846) | Armed checkout guard plus pending-response discard; `src/client/pool/lease_tests.rs` covers a cancelled in-flight call, a cancelled blocked receive checkout, an idle timeout with a pending reply, and a dropped lease with an unread reply. The retained-lease self-wait found under #649 is a distinct liveness gap filed as [#943](https://github.com/leynos/wireframe/issues/943) |
 | [#550](https://github.com/leynos/wireframe/issues/550), unbounded blocked waiters                 | Completed (closed 2026-10-16, PR [#765](https://github.com/leynos/wireframe/pull/765))                                                                              | `max_waiters` (default 64, clamped to 1) and `ClientError::PoolSaturated { limit }`; cancelled waiters are pruned before the bound check. The acquisition deadline remains deferred                                                                                                                                                                                                    |
 | [#593](https://github.com/leynos/wireframe/issues/593), pool lifecycle and rotation mutants       | Completed (closed 2026-10-20, PR [#776](https://github.com/leynos/wireframe/pull/776))                                                                              | `src/client/tests/pool_lifecycle.rs` covers shutdown refusal, queued-waiter drain, and round-robin rotation across configured slots. The `has_waiters` interleaving survivor is retired because [#647](https://github.com/leynos/wireframe/issues/647) removed that state                                                                                                              |
+
+## Amendment (2026-12-04): caller-side immediate grant (#945)
+
+This amendment supersedes three earlier statements without changing the
+accepted ownership model:
+
+- the claim in "Acquisition path and measured latency" that every acquisition
+  is a mailbox command, including the uncontended case;
+- the claim in "Resolved outstanding decisions" that the actor re-runs its
+  inline sweep "after every command" (it sweeps after each `Acquire` command
+  and after each permit-race completion; `DeregisterHandle` does not sweep);
+- the deferral of uncontended acquisition latency in "Deferred follow-up",
+  which [#945](https://github.com/leynos/wireframe/issues/945) now resolves.
+
+Option B remains accepted. One scheduler task per pool still owns the waiter
+queues, fairness rotation, admission limit, permit race, and shutdown. The
+change restores the caller-side fast path that section 1 permitted, on terms
+that preserve those invariants.
+
+### Decision
+
+`PoolHandle::acquire` probes the pool's rotated slot permits from the calling
+task before it sends a command. A grant is made only when the scheduler
+lifecycle is `Running`, `PoolCore` has not published shutdown, and no
+actor-routed acquisition is pending, both before the probe and again after a
+permit is taken. If any condition changed, the permit is dropped and the caller
+uses the unchanged mailbox path, which still performs registration, admission,
+queueing, and the permit race.
+
+### Pending gate and linearization
+
+`SchedulerStatus` gains a sequentially consistent pending-acquisition counter
+and a guard that increments it before the slow path's lifecycle check and
+mailbox send, then decrements it when the reply arrives, the send fails, or the
+acquisition future is dropped. The post-probe read is the fast path's
+linearization point. A grant that passes it is ordered before any actor-routed
+acquisition whose increment follows it; a concurrent pending increment is
+ordered before the re-check and takes priority. This is why a fast grant cannot
+overtake a queued waiter, and why cancellation releases the gate without any
+acknowledgement message.
+
+A probe that holds a permit while another caller enqueues can make that caller
+record a `capacity_waits` increment and can park the actor's permit race. The
+rejected probe drops its permit, which wakes the race and serves the queued
+caller first, so the cost is a delay rather than a lost permit or a bypassed
+waiter. The metric label `mode="immediate"` now names both the caller's probe
+and the actor's inline sweep; it never named an actor-only path.
+
+### Ownership and lifetime
+
+`PoolHandle` keeps an `Arc<PoolCore>` beside its scheduler handle. The core
+owns the fixed slots and the shutdown flag but no handle, sender, or queue, so
+the reference creates no cycle. A handle's effective lifetime is unchanged: it
+already kept the slots alive through the scheduler task's core reference.
+`PoolHandle::drop` sends `DeregisterHandle` only when the handle has sent at
+least one `Acquire`, so a handle that only ever used the fast path performs no
+actor-side registration or deregistration. A handle that falls back once sets
+the flag before sending, so cancellation after the send still removes its
+bookkeeping.
+
+### Fairness and benchmark evidence
+
+Slot rotation still chooses the first physical slot to probe. Handle fairness
+still orders waiters by the configured FIFO or round-robin policy when they are
+queued. The fast path is available only while no acquisition is pending, so it
+cannot take a turn from a waiting handle and does not need to enter the
+rotation.
+
+A `test-support`-gated `PoolAcquisitionStrategy` selector runs the actor-only
+and caller-fast-path routes in one benchmark binary, on one runtime and host,
+with the selected route in the criterion label. The dated capture in
+[Runtime-ownership baselines](../runtime-ownership-baselines.md#caller-fast-path-capture-2026-12-04)
+records the same-binary comparison: uncontended acquisition, contended FIFO
+and round-robin success counts, immediate grants, scheduler spawns, and
+capacity waits. The fast path measured 0.122-0.133 µs per uncontended
+acquisition against 11.23-12.13 µs for the actor-only arm (84.6×-99.2×), and
+both arms completed 20 of 20 contended bursts at every measured size with zero
+scheduler spawns.
+
+### Issue disposition
+
+- [#945](https://github.com/leynos/wireframe/issues/945) is resolved by this
+  amendment and the implementation it records. The uncontended regression is
+  measured with a same-binary before/after run rather than against the earlier
+  cross-toolchain capture.
+
+### Addendum (2026-12-05): #827 retained-lease permit fix
+
+The liveness gap recorded above is fixed for
+[#827](https://github.com/leynos/wireframe/issues/827). `ProtocolPermitGuard`
+releases the lease's stored protocol permit when a cancelled operation leaves
+no reply pending; a blocked checkout cancelled while a split-phase reply is
+still pending keeps its reservation, and `admit_operation` reuses a stored
+permit when no reply is pending. The regressions are
+`cancelled_checked_out_call_allows_same_lease_to_progress`,
+`cancelled_checked_out_call_allows_second_lease_to_progress`, and
+`checkout_cancellation_without_pending_response_releases_protocol_permit` in
+`src/client/pool/lease_cancellation_tests.rs`, plus the `client_pool.feature`
+scenario "Client pool recovers a retained lease after cancellation".
+
+**Follow-up status (2026-12-05):** the deferred #943 self-wait follow-up is
+closed by the #827 fix recorded in this addendum; see
+[#943](https://github.com/leynos/wireframe/issues/943) and
+[#827](https://github.com/leynos/wireframe/issues/827).
+
+### Addendum (2026-12-06): weak core reference and review-fix verification
+
+This addendum supersedes the ownership and lifetime paragraph of the 2026-12-04
+amendment. `PoolHandle` now keeps a `Weak<PoolCore>` beside its scheduler
+handle and upgrades it for one probe. The upgraded reference lives only for
+that attempt and is moved into a successful lease, so it creates no cycle.
+While the pool is open, the pool owner or the scheduler task holds the core
+strongly; after `close()` both are gone, so an idle handle cannot keep the core
+or its sockets alive. A lease still holds the core strongly for as long as it
+exists.
+
+The contended burst harness also keeps its contenders in a record outside the
+burst future. When the outer timeout drops the future, every contender is
+aborted and awaited before the timeout is reported, and a live/completed
+witness proves the cleanup before the next sample.
+
+The same-binary comparison was re-run at the review-fix head `7d2b5efd`: the
+fast path measured 0.154–0.261 µs per uncontended acquisition against
+11.74–17.93 µs for the actor-only arm (44.9×–98.5×) under a one-minute load
+average of 35.82, with a lower-load corroborating run at 0.129–0.148 µs and
+86.9×–104.0×. Both arms completed 20 of 20 contended bursts at every measured
+workload with zero scheduler spawns. See
+[Runtime-ownership baselines](../runtime-ownership-baselines.md#review-fix-verification-capture-2026-12-06).

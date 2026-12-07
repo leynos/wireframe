@@ -171,24 +171,28 @@ Three execution paths matter, and the tiers do not all bound the same one:
 
 - The **noncoverage nextest policy** is `.config/nextest.toml`. It applies
   whenever nextest runs without `cfg(coverage)`, such as a developer's local
-  `cargo nextest run`. There the 480 s override gives `compile_tests` a
-  reviewed deadline. The override is written as 60 s × 8 rather than 480 s × 1
-  because nextest prints a SLOW notice at each period, so an overrun reports
-  the elapsed time and then terminates the test with a timeout result rather
-  than arriving as a whole-run kill. Nextest setup scripts in the same file
-  delegate to `make prepare-compile-error`, which runs `compile_tests`
-  (`cargo test --frozen --all-features --test compile_error -- --exact compile_tests`)
+  `cargo nextest run`. There the 480 s overrides give `compile_tests` and
+  `connector_contracts` reviewed deadlines. Each override is written as 60 s ×
+  8 rather than 480 s × 1 because nextest prints a SLOW notice at each period,
+  so an overrun reports the elapsed time and then terminates the test with a
+  timeout result rather than arriving as a whole-run kill. Nextest setup
+  scripts in the same file delegate to `make prepare-compile-error`,
+  `make prepare-connector-ui` and `make prepare-loom-api-surface`, which run
+  each such test's own target
+  (`cargo test --frozen --all-features --test
+  compile_error -- --exact compile_tests`;
+  `cargo test --frozen --all-features
+  -p wireframe_testing --test connector_ui -- --exact connector_contracts`)
   once before any test of that binary starts, so the generated `trybuild`
-  projects are built outside the test's deadline. The loom API-surface check
-  delegates to `make prepare-loom-api-surface`, and the
+  projects are built outside the test's deadline. The
   `cargo metadata --no-deps` readers have a script too. None of the scripts
   carries a kill timer: on a saturated host the wait for a compile slot can
   outlast any fixed allowance, and a timer on it cancels the run with no test
   executed. The 600 s `global-timeout` is their only bound.
   `make prepare-nested-builds` warms the `compile_tests` build by hand (the
   other `compile_error` fixtures build in their own test). The scripts take the
-  caller's environment. Their feature selections differ: the compile-error
-  target uses `--all-features`, as `make test` does, the loom target
+  caller's environment. Their feature selections differ: the compile-error and
+  connector targets use `--all-features`, as `make test` does, the loom target
   `runtime-benchmarks`, as `make test-loom` does, and the metadata script none.
   A nextest run that selects `compile_error` with other features gets no
   benefit from the compile-error warm-up and still pays for its all-features
@@ -199,7 +203,8 @@ Three execution paths matter, and the tiers do not all bound the same one:
   nextest that still gates them. `make test` and `make test-ui` run plain
   `cargo test`, which has no setup scripts.
 - The **coverage invocation** runs `cargo llvm-cov nextest` in `build-test`,
-  and `cargo llvm-cov` sets `cfg(coverage)`. `tests/compile_error.rs` and
+  and `cargo llvm-cov` sets `cfg(coverage)`. `tests/compile_error.rs`,
+  `wireframe_testing/tests/connector_ui.rs` and
   `wireframe_testing/tests/loom_api_surface.rs` carry `#![cfg(not(coverage))]`,
   so those harnesses are compiled out: no compile test runs there. The 180 s
   default, 600 s `global-timeout` and 900 s `cargo-wait-timeout` bound the
@@ -513,14 +518,31 @@ The prepared actor receives no protocol hooks at all: it is built in the
 actor's no-hook mode, so it holds no `ProtocolHooks` value and no
 `ConnectionProtocol`. The error hook, the stream terminator, and the completion
 hook all run through the pipeline's single owner as part of `forward_response`;
-no callback is dispatched twice. The prepared path invokes
-`on_connection_setup` once, with the connection's `PushHandle`, after the
-registry entry is published and before the first inbound frame is read, so
-setup can address its own connection or any other live one and can queue a push
-ahead of the first request. `on_eof` runs once when the peer abandons a frame
-part-way through, and never for a clean close at a frame boundary. The
-application-level connection setup and teardown callbacks registered on
-`WireframeApp` are separate hooks.
+no callback is dispatched twice. Because the actor cannot run the error hook,
+it keeps the protocol error that failed its latest response, and
+`complete_response` takes it with `take_unreported_protocol_error` and hands it
+to `FramePipeline::handle_error`.
+
+The application path names one protocol error type throughout:
+`ErasedProtocolError`. `WireframeApp::route_fallible_response` wraps the
+handler when the route is registered, and the wrapper erases each typed error
+as the connection polls the reply stream. `route_response` delegates to it with
+the error fixed to `()`, and `with_protocol` stores the protocol behind the
+crate-private `ErasedProtocol` adapter, which downcasts the value to the
+protocol's own `ProtocolError` before it calls `handle_error`. An error of any
+other type is logged and skips the hook, unless the protocol declares
+`ErasedProtocolError` itself and so accepts every error. The adapter forwards
+every `WireframeProtocol` method by hand, so a method added to the trait needs
+a forwarding implementation there and a test through the adapter in
+`tests/server_protocol_hooks.rs`; see
+[ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md).
+The prepared path invokes `on_connection_setup` once, with the connection's
+`PushHandle`, after the registry entry is published and before the first
+inbound frame is read, so setup can address its own connection or any other
+live one and can queue a push ahead of the first request. `on_eof` runs once
+when the peer abandons a frame part-way through, and never for a clean close at
+a frame boundary. The application-level connection setup and teardown callbacks
+registered on `WireframeApp` are separate hooks.
 
 `on_eof` dispatch belongs to the connection loop in
 `src/app/inbound_handler/core.rs`; the actor never sees a read error. Framing
@@ -543,6 +565,11 @@ then calls `on_command_end`. Writing the native frame keeps tag, length, or
 padding metadata a custom codec adds outside the payload, which decoding into an
 `Envelope` and re-wrapping would discard. The adapter neither decodes nor
 restamps the frame, so a correlated terminator must be built by the protocol.
+`stream_end_frame` receives only a `ConnectionContext`, which carries no
+request correlation, so a prepared protocol cannot stamp a terminator for the
+request it is ending. The client therefore accepts an ID-less terminator as
+clean completion, and a prepared protocol must emit one: a fixed non-matching
+identifier is rejected with `ClientError::StreamCorrelationMismatch`.
 
 The connection actor stores its outbound producer as one `ActiveOutput` value,
 so a response stream and a multi-packet channel cannot both be active. Its
@@ -650,6 +677,109 @@ counted, so the counter reports frames no consumer will ever see.
 Session-registry publication and removal are logged at `debug!` with the
 connection identifier, so a lookup that finds nothing can be told apart from a
 connection that never registered.
+
+## Client framing boundary
+
+`WireframeClient<S, T, C, F>` frames its transport with the same `FrameCodec`
+contract the server uses; `F` is the codec and defaults to `ClientCodecConfig`.
+[ADR 022](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md)
+records the decision, and the users' guide section
+[Framing with the server's codec](users-guide.md#framing-with-the-servers-codec)
+describes it for callers.
+
+The pieces are:
+
+- `src/client/runtime.rs` — `ClientFraming<F>` names the `Framed` codec, and
+  `client_framing(&codec)` builds it by pairing `codec.decoder()` and
+  `codec.encoder()` with `CombinedCodec` from `src/codec/combined.rs`. Unlike
+  the server's `ConnectionCodec`, it does not wrap the decoder in
+  `RecoveryDecoder`: a client decode failure ends the call with a
+  `ClientError`. The `combined` module is absent from `cfg(loom)` builds, where
+  this client runtime is compiled out.
+- `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F>` carries the
+  codec from the builder to the connection and sizes the initial read buffer
+  from `max_frame_length`.
+- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`
+  over `tokio_util`'s `LengthDelimitedCodec`. Its frame type is `BytesMut`, the
+  type that codec decodes to, so the default receive path gains no copy.
+- `src/client/tcp_transport.rs` — the accessors and `close` that apply only to
+  a client over `RewindStream<TcpStream>`, for any codec.
+
+The client relies on two provided `FrameCodec` methods. Keep both contracts in
+mind when writing or wrapping a codec:
+
+- `into_payload_buffer` is the receive-path hand-over. After-receive hooks
+  mutate the payload in place, so `receive_frame` and `ResponseStream` take
+  each decoded frame through it to obtain a `BytesMut`. The default copies
+  `frame_payload`; a codec whose frame owns its payload overrides it.
+- `max_payload_length` is the payload budget. `send_streaming` sizes each chunk
+  from it, less the caller's header. It defaults to `max_frame_length`, which
+  is correct only when the encoder accepts a payload of that full length. An
+  override must account for bytes the codec adds that the encoder counts
+  against its limit, and for a length field that cannot declare the configured
+  limit. `src/codec/tests/payload_budget.rs` pins each bundled codec's budget
+  to its encoder's actual boundary; add a case there for a new codec.
+
+A wrapper that delegates to an inner codec must forward every provided method
+the inner codec may override, as `CloneCountingCodec` in
+`src/test_helpers/frame_codec.rs` does. Inheriting the trait default silently
+discards the inner codec's override.
+
+Two parts of the client do not follow the codec parameter yet:
+
+- The pooled client is built from `ClientBuildParts<S, P, C>` with the default
+  codec, so `connect_pool` exists only while `F` is `ClientCodecConfig`.
+- The length-prefix setters `codec_config`, `max_frame_length`, and
+  `length_format`, and `WireframeClient::codec_config`, are implemented for
+  `ClientCodecConfig` alone.
+
+The trybuild fixtures `tests/ui/client_with_codec.rs`,
+`client_codec_setter_after_with_codec.rs`,
+`client_codec_config_on_custom_codec.rs`, and
+`client_connect_pool_after_with_codec.rs` pin those type-level rules.
+
+## Client request-hook boundary
+
+A `WireframeClient` runs one request-hook chain per direction. Legacy byte
+closures (`before_send`, `after_receive`) and fallible, context-aware hooks
+(`try_before_send`, `try_after_receive`) share each chain in registration
+order. The pieces are:
+
+- `src/client/frame_hooks.rs` — `TryBeforeSendHook<C>` and
+  `TryAfterReceiveHook<C>` plus the opaque, non-exhaustive
+  `OutboundFrameContext` and `InboundFrameContext`, which expose the origin,
+  direction, correlation identifier, connection state, and payload.
+- `src/client/frame_origin.rs` — `FrameDirection` and `FrameOrigin`. The
+  origins name the covered paths: `Request`, `StreamChunk { index }`,
+  `Response`, and `StreamResponse`. A stream chunk index counts frames already
+  written in the current `send_streaming` operation.
+- `src/client/hook_error.rs` — `ClientHookError`, the hook's typed failure. It
+  is the source of `ClientError::HookRejected { origin, source }`.
+- `src/client/hooks.rs` — `RequestHooks<C>` stores both forms in one ordered
+  vector per direction. `retype::<C2>()` keeps legacy entries and drops
+  contextual ones when `on_connection_setup` changes the state type. Dispatch
+  goes through `dispatch_outbound_hooks` and `dispatch_inbound_hooks` with a
+  `FrameInfo`, which is what keeps the shared order.
+- `src/client/builder/request_hooks.rs` — the builder registration methods.
+  `src/client/connection_state.rs` exposes the same state to application code.
+
+Outbound hooks run after serialization and before framing, on every request
+frame and every `send_streaming` chunk. Inbound hooks run after de-framing and
+before deserialization, on `receive` and on every `ResponseStream` frame,
+including the terminator. The preamble is never hooked.
+
+A rejection returns `ClientError::HookRejected` and runs the error hook once.
+The connection must not be reused afterwards, because an earlier hook may have
+changed connection state or state captured in its closure. The pool acts on
+`ClientError::should_recycle_connection()` and discards the socket; a direct
+client's caller must close and reconnect. Recycling reruns
+`on_connection_setup`, but state captured in a hook closure is shared across
+connections and is never reset.
+
+`src/client/tests/frame_hooks_property.rs` pins the chain's shared invariants:
+registration order across mixed hook forms, and inbound hooks running before
+deserialization. Add a case there when a new dispatch property matters, and a
+focused test beside it for each covered path.
 
 ## Server push path
 
@@ -972,22 +1102,28 @@ codec or reserve the maximum frame buffer, and no codec is initialized before
 setup establishes its state.
 
 The processing context does carry the connection's identity. `InboundConfig`
-records the application-wide settings preparation resolved, and
-`ConnectionProcessingContext` adds the per-attempt values, including the
-optional peer address and the shutdown token. `StreamProcessingContext` is the
-subset the frame loop needs, so the loop can name the peer in diagnostics and
-in the recovery hook's `CodecErrorContext`, and the actor can register its push
-handle under a connection identifier. Only the entry point decides whether a
-peer address exists: `handle_connection_with_shutdown` receives the one the
-accept loop resolved, while the public `handle_connection_result` and
-`handle_connection` have none to report and pass `None`. Envelope correlation
-identifiers remain per-frame state on the decoded envelope.
+records the application-wide settings preparation resolved, including the
+optional fallback handler, and `ConnectionProcessingContext` adds the
+per-attempt values, including the optional peer address and the shutdown token.
+`StreamProcessingContext` is the subset the frame loop needs and passes the
+fallback through `DispatchContext`, so the loop can name the peer in
+diagnostics and in the recovery hook's `CodecErrorContext`, and the actor can
+register its push handle under a connection identifier. Only the entry point
+decides whether a peer address exists: `handle_connection_with_shutdown`
+receives the one the accept loop resolved, while the public
+`handle_connection_result` and `handle_connection` have none to report and pass
+`None`. Envelope correlation identifiers remain per-frame state on the decoded
+envelope.
 
 The loop's own boundaries are worth knowing when reading or extending it:
 
 - `src/app/combined_codec.rs` — `connection_codec` builds the
   `ConnectionCodec` that frames a stream, so the codec's own state stays
-  per-connection.
+  per-connection. It pairs the codec's halves with `CombinedCodec` from
+  `src/codec/combined.rs`, the adapter the client runtime also builds its
+  transport from. This test-only driver is compiled only in test builds, and
+  the client runtime is absent from `cfg(loom)` builds, so the adapter's module
+  is absent from a Loom dependency build.
 - `src/app/recovery_codec.rs` — `RecoveryDecoder` turns decoder errors into
   `DecodedItem::Failure` values instead of ending the stream.
 - `src/app/inbound_handler/framing.rs` — `prepare_connection_framing` splits a
@@ -1078,6 +1214,7 @@ the inventory that rule implies; a new field belongs in it before it is added.
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Route chains                                       | `HashMap<u32, HandlerService<E>>`, one entry per route id                                       | Built once by preparation from the consumed builder. Duplicate route ids share one handler allocation.                                                                                                                            |
 | Handler                                            | `Arc<dyn Fn>` inside `HandlerService` (the public alias)                                        | The alias is public and a caller may retain a clone, so the `Arc` is part of the API. Preparation *moves* the existing `Arc` out of the consumed builder (`HandlerService::from_owned_route`) instead of cloning it.              |
+| Fallback handler                                   | `Option<ResponseHandler<E>>`, borrowed as `Option<&ResponseHandler<E>>`                         | Registered once for the application and never cloned per connection. Preparation moves it out of the consumed builder; a buffered dispatch builds a per-message service from it with the incoming identifier.                     |
 | Serializer                                         | `Box<S>`, borrowed as `&S`                                                                      | Owned outright by the root; connections borrow it for their own lifetime. Requires `Send + Sync + 'static`, not `Clone` or `Default`.                                                                                             |
 | Codec                                              | `F` by value, cloned per connection                                                             | A connection's framed transport needs its own codec state, so this is a genuine `Clone` template rather than a shared handle.                                                                                                     |
 | Setup and teardown callbacks                       | `Option<Box<ConnectionSetup<C>>>` / `Option<Box<ConnectionTeardown<C>>>`, borrowed as `&dyn Fn` | Registered once, invoked per connection by reference. Never cloned per connection.                                                                                                                                                |
@@ -1314,15 +1451,53 @@ Pool admission uses `ClientPoolConfig::max_waiters` to bound queued
 acquisitions. It prunes cancelled requests before counting them and rejects
 excess requests with `ClientError::PoolSaturated` without recycling a socket.
 Each pool owns exactly one scheduler task, defined in
-`client::pool::scheduler`; acquisition is a mailbox command to that task, and
-the task holds at most one outstanding slot-permit race on the pool's behalf. A
-closed pool resolves queued and later acquisitions with
+`client::pool::scheduler`. An uncontended acquisition grants immediately from
+the calling task; when the pending gate is not clear it takes the mailbox
+command path, and the task holds at most one outstanding slot-permit race on
+the pool's behalf. A closed pool resolves queued and later acquisitions with
 `ClientError::PoolClosed`, and an abnormally terminated task reports
 `ClientError::SchedulerFailed`. See the
 [client-pool design](wireframe-client-design.md#bounded-waiter-admission) for
 the full contract. Acquire deadlines and waiter/rejection telemetry remain
 deferred under
 [ADR 013](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md).
+
+Since [#945](https://github.com/leynos/wireframe/issues/945), an uncontended
+`PoolHandle::acquire` is a caller-side immediate grant. The handle keeps a
+`Weak<PoolCore>` beside its scheduler handle and upgrades it for one probe, so
+it can probe the rotated slot permits without a mailbox round trip. The
+upgraded reference lives only for that attempt and is moved into a successful
+lease, so it creates no ownership cycle, and an idle handle cannot keep slot
+storage or sockets alive after `close()`. Before probing, and again after a
+permit is taken, the caller reads `SchedulerStatus::pending_acquisitions` with
+sequentially consistent ordering. Every actor-routed acquisition increments
+that counter before its lifecycle check and send, and decrements it when its
+reply arrives, its send fails, or its future is dropped. The second read is the
+fast path's linearization point: if the lifecycle is no longer running,
+shutdown has been published, or any acquisition is pending, the permit is
+dropped and the caller uses the unchanged actor path. A concurrent pending
+increment therefore takes priority over the probe, so a queued waiter is never
+overtaken.
+
+`PoolCore::try_acquire_permit` is recorded as `mode="immediate"` whether the
+caller or the actor's sweep performed it. A probe that holds a permit while
+another caller enqueues can make that caller record a `capacity_waits`
+increment and can park the actor's permit race; dropping the rejected permit
+wakes the race, so the work is delayed rather than lost. Fast grants never
+register the handle or enter a fairness queue. `PoolHandle::drop` sends
+`DeregisterHandle` only when the handle has sent at least one `Acquire`, so an
+idle `pool.acquire()` performs no actor-side registration or deregistration.
+
+The deterministic seam `PoolCore::fast_path_after_probe` (test builds only)
+pauses a probe between the permit and the re-check.
+`client_pool_fast_path_tests` uses barriers through it for pending-increment,
+close, and scheduler-failure interleavings, and
+`core_tests/fast_path_sequences` generates the same protocol over the real
+core. Under `test-support`, `ClientPoolConfig::acquisition_strategy` selects
+`PoolAcquisitionStrategy::ActorOnly` to reproduce the pre-#945 route in the
+same benchmark binary; production builds compile the fast path unconditionally
+with no runtime branch. The benchmark workload label records the selected
+route, so an actor-only row and a fast-path row can never collide in Criterion.
 
 Slot selection rotates over indices rather than owning `Arc<PoolSlot>` values.
 `PoolCore::ordered_slot_indices` reads `next_slot` exactly once per non-empty
@@ -1380,6 +1555,14 @@ with a pending response, because recycling would discard the very connection
 that reply will arrive on. Drop marks the socket for discard before releasing
 the gate. Completed whole-request operations retain the existing
 `ClientError::should_recycle_connection` policy.
+
+Cancellation is covered by a separate guard around the lease's stored permit.
+The checkout guard is declared after it, so an armed checkout is dropped first
+and clears the pending-response count; the permit guard then returns the permit
+to the slot when no reply is owed. A blocked checkout cancelled while a
+split-phase reply is pending keeps the permit, because the lease still owns
+that reply. `admit_operation` also reuses a stored permit when no reply is
+pending rather than reacquiring the size-one gate.
 
 `ManagedClientConnection` owns its client in an `Option` and takes it once when
 teardown starts. Calls through `client_mut` return a disconnection error after
@@ -1526,6 +1709,16 @@ size limit, and `tests/ui/message_assembly_error_exhaustive_match.rs` pins the
 compile-time break caused by the three new variants, matching the existing
 `ClientError` fixture.
 
+The aggregate check uses the same checked arithmetic. `check_aggregate_budgets`
+starts from `checked_charged_total` — the payload ledger plus one entry charge
+per live partial — and adds the incoming charge. An unrepresentable result is
+rejected with `attempted: usize::MAX`, reporting the connection budget before
+the in-flight budget so the documented precedence is preserved. With neither
+aggregate budget configured, an unrepresentable total still fails closed as
+`ConnectionBudgetExceeded` with a `NonZeroUsize::MAX` limit, and equality with
+a configured limit is admitted. See
+[ADR 021's checked-admission addendum](adrs/adr-0021-bound-concurrent-message-assemblies.md#addendum-2026-12-04-checked-aggregate-admission).
+
 ### Streaming assembly state
 
 `MessageAssemblyState` keeps streaming partials in their own map, so a
@@ -1580,6 +1773,12 @@ deadline index together. Every mutation goes through one of its helpers:
 - `purge_expired_at` removes the expired prefix of the deadline index and stops
   at the first assembly still inside its timeout.
 
+The retained-payload total is a `RetainedBytes` ledger. `insert` and
+`append_body` reserve through the adapter before changing the map, buffer, or
+index, and `take`, expiry, and terminal rejection release the recorded charge
+once. A refused reservation leaves the tracker untouched; admission proves the
+charged total representable first, so the reservation is a defensive invariant.
+
 Because the three values change together, `total_buffered_bytes` reads a field
 rather than rescanning, and an idle purge inspects one index entry rather than
 every assembly. Streaming partials keep their own
@@ -1593,6 +1792,14 @@ streaming partials are excluded from that charge. The concurrent-assembly cap,
 by contrast, counts buffered and streaming assemblies together. Admission and
 memory-pressure checks use the charged total so an empty assembly is not free;
 the public payload total keeps its previous meaning.
+
+`AssemblyTracker::checked_total_charged_bytes` returns the charged total as an
+`Option<usize>`, so an unrepresentable total reaches admission as a refusal
+instead of being saturated. The public `total_charged_bytes` wrapper
+debug-asserts that the checked total is representable and falls back to
+`usize::MAX` only for a ledger admission did not produce.
+`PartialAssembly::admit_continuation` therefore takes the checked aggregate
+total as `Option<usize>` and maps `None` to the aggregate overflow error.
 
 The concurrent-assembly cap is checked after the duplicate-key, declared-total,
 and size-limit checks, and after the single-frame return, so those outcomes
@@ -1609,6 +1816,14 @@ scans the map for the payload total, and `indexed_deadlines` reports the index
 length; the property tests in `accounting_property_tests.rs` require both to
 match the public totals after every generated operation.
 
+The test-only `snapshot()` helper in `state_test_support.rs` captures the
+buffered keys with each partial's metadata, body, series and start time, the
+payload ledger, the charged total, the deadline count, the streaming
+identities, and the deferred-eviction queue. `seed_buffered_payload_bytes` sets
+the running payload total directly, so overflow tests construct numeric ledgers
+without allocating near `usize::MAX`; a seeded ledger deliberately breaks the
+rescan invariant.
+
 ### Fragment reassembly accounting and expiry
 
 `src/fragment/reassembler/budget.rs` owns `Bookkeeping`, which pairs the
@@ -1624,6 +1839,12 @@ mutation paths for the index:
   prefix directly: it drops each index record, calls
   `ReassemblyBudget::remove_partial` to release the payload, and stops at the
   first partial still inside its timeout.
+
+`ReassemblyBudget` keeps its retained total in a `RetainedBytes` ledger.
+`add_bytes` checks the configured cap explicitly and then reserves through the
+adapter; `release_bytes` releases through it. A refusal leaves the ledger
+unchanged, so the removal path releases only the offending partial's earlier
+charge.
 
 Admission charges the first fragment's bytes before insertion, and a
 continuation appends bytes through `ReassemblyBudget::add_bytes`, so those
@@ -1646,6 +1867,31 @@ Test-only oracles keep the index honest. `expiry_index_len` must equal
 start-time comparisons so a regression test can require an unexpired push to
 inspect exactly one deadline.
 
+### Retained payload ledger
+
+`src/retained_bytes.rs` is a crate-private adapter over
+[`bytebudget`](https://docs.rs/bytebudget/latest/bytebudget/) `0.0.1-rc.1`.
+`RetainedBytes` owns one `ByteBudget` and is the only place that converts
+between the callers' `usize` domain and the primitive's fixed `u64` domain.
+`ReservationFailure` reports a refused reservation as either a representable
+attempted total or an unrepresentable one, and `attempted()` maps that result
+to the `usize::MAX` sentinel the public errors already use. `ReleaseFailure`
+reports an over-release, including the primitive's own `OverRelease` detail.
+
+The adapter holds no protocol policy. Limits, error categories, expiry, and the
+decision about which bytes to charge stay in the owning reassembly or assembly
+module. Its `check`, `try_reserve`, and `release` operations leave the ledger
+unchanged on failure, and `used()` is `const` so the public byte accessors
+remain const. An uncapped ledger uses the `usize` domain as its limit, so a
+total that cannot be represented is refused rather than truncated.
+
+`Cargo.toml` carries `bytebudget = "0.0.1-rc.1"` as a mandatory dependency. The
+crate has no features or dependencies, is `no_std`, and declares a
+`rust-version` of 1.88. The
+[Retained-byte adapter](generic-message-fragmentation-and-re-assembly-design.md#retained-byte-adapter)
+section of the design document records the licence review, the measurement
+policy, and the limits against RFC 0007.
+
 ### Inbound frame outcomes
 
 `process_stream` in `src/app/inbound_handler/core.rs` builds the per-connection
@@ -1658,7 +1904,8 @@ component that owns it:
   recorded; the loop continues without dispatching anything.
 - `Buffered` — a complete message for a buffered route, produced by
   `assembly_dispatch::buffered_outcome` or, with no assembler or assembly
-  state, by `fallback_outcome`; it runs through the middleware chain.
+  state, by `fallback_outcome`; a registered route's message runs through the
+  middleware chain, while the application fallback path bypasses it.
 - `StreamStarted` — produced by `stream_assembly::accept_streaming_first`, or
   by `fallback_outcome`; it opens the slot's handler and admits the first chunk.
 - `StreamChunk` — produced by `stream_assembly::accept_streaming_continuation`;
@@ -1671,6 +1918,20 @@ component that owns it:
   abandoned the message; the loop continues without dispatch.
 - `StreamFailed` — produced when a streaming continuation fails terminally and
   its assembly is removed; the handler's body is failed.
+
+A `Buffered` outcome is dispatched through `select_buffered_route` in
+`src/app/inbound_handler/buffered_route.rs`, which both the live
+(`stream_frame::dispatch_buffered`) and parked
+(`stream_parked::forward_buffered`) paths use. It prefers the registered
+`HandlerService` for the identifier; on a miss it builds a per-dispatch,
+unwrapped service from `WireframeApp::fallback` with the incoming identifier,
+or returns `None`, which keeps the existing `warn!` and `Dispatch::Continue`.
+The fallback bypasses `wrap` middleware and never receives a streaming body:
+only a `streaming_route` identifier opens one, so an unregistered identifier is
+classified as buffered. The `StreamFallback` outcome and the `fallback_outcome`
+helper are assembly-dispatch mechanisms unrelated to `WireframeApp::fallback`:
+`fallback_outcome` returns `Buffered` when the identifier has no streaming
+route, and a streaming outcome only when it does.
 
 ### Streaming dispatch slot architecture
 
@@ -1895,16 +2156,29 @@ upstream in `bytes_to_u64`, which is why the helper validates the range before
 copying and reports an error when the prefix width falls outside the supported
 set.
 
-### `ServerShutdownHandle`
+### The pair's ready-handle boundary
 
-`ServerShutdownHandle` in `wireframe_testing::client_pair` is a type alias for
-the tuple `(oneshot::Sender<()>, JoinHandle<Result<(), ServerError>>)` that
-`PendingServer` stores between server start-up and explicit shutdown. Naming
-the alias keeps `PendingServer`'s field types readable and makes
-`PendingServer::take` return a self-documenting `Option<ServerShutdownHandle>`
-instead of an opaque inline tuple. Tests that call `WireframePair::shutdown()`
-do not interact with this type directly; it is an internal implementation
-detail of the pair harness.
+`wireframe_testing::client_pair` keeps only the default-client façade over the
+shared server lifecycle. `spawn_wireframe_pair` binds a reserved listener,
+starts the server through `server_harness`, waits for readiness with the pair's
+unbounded historical waits, and then hands the running handle to the private
+`connect_ready` operation with the default client's `builder.connect` as the
+connector. A connect failure stops the server, awaits its drain and projects
+the failure with `ConnectFailure::into_primary`, so the pair returns the
+client's own error even when the drain also fails. The pair owns no abortable
+server task: dropping it drops the running handle, whose `ServerShutdown`
+control requests shutdown synchronously, and the listener is released once the
+accept loops exit.
+
+The private `start_pair_with` seam exists so tests can inject the connection
+step and a drain bound; production always passes the default client's
+`connect`. Its tests stage a parked request and either hold the drain open or
+force a zero drain bound, which proves the pair awaits the drain and keeps the
+primary error. `wireframe_testing/src/server_harness/` owns the generic
+`spawn_wireframe_server_and_connect` entry point that shares `connect_ready`;
+see
+[the companion crate guide](wireframe-testing-crate.md#ready-server-composition)
+for its public contract.
 
 ## Vocabulary normalization outcome (2026-02-20)
 
@@ -1966,6 +2240,13 @@ Use the Makefile targets as the contributor entrypoint for routine validation:
 - `make test-pool-no-metrics` checks the `pool,serializer-bincode` feature set
   with default features disabled and warnings denied. The required `build-test`
   CI job runs it in the `Pool without metrics compile check` step.
+- `make check-loom-warnings` compiles the library under `--cfg=loom` with
+  warnings denied, once with the default features plus `pool,test-support` and
+  once with `--no-default-features` for the metrics-disabled configuration. The
+  required `build-test` job runs it in the `Loom library warnings` step. The
+  scheduled Advanced Tests lane builds the metrics-enabled configuration
+  overnight, and one diagnostic there stops the lane before a model runs; this
+  target catches that regression per change instead.
 - `make test-release-scripts` runs the release scripts' tests and doctests:
   pytest with `--doctest-modules` over `scripts/release`, on Python 3.14 through
   `uv run --no-project --python 3.14` with `pytest>=8` and `hypothesis>=6`, so
@@ -2230,23 +2511,26 @@ and its rationale). Key points for contributors:
 
 ### Dead-letter drop accounting survivors
 
-The drop accounting moved from `PushHandle` into `src/push/queues/dlq.rs`, so a
-survivor reported against the old `handle.rs` line numbers maps to
-`DeadLetterState::route_or_count` and `DeadLetterState::log_if_due`. Ordinary
-captured-warning tests in `tests/push_dlq_cadence.rs` kill the cadence,
-arithmetic and interval mutants there: they set the count threshold and the
-interval explicitly and parse the `dropped=` field of each emitted warning.
-`tests/push_dlq_logging.rs` covers the warning's content, and
-`tests/push_policies.rs` covers the `dlq=` field of the full-queue warning.
+The drop accounting lives in `src/push/queues/dlq_tally.rs` (`DropTally`) and
+`src/push/queues/dlq.rs`, so a survivor reported against the old `handle.rs`
+line numbers maps to `DeadLetterState::route_or_count` and
+`DeadLetterState::log_if_due`. Ordinary captured-warning tests in
+`tests/push_dlq_cadence.rs` kill the cadence, arithmetic and interval mutants
+there: they set the count threshold and the interval explicitly and parse the
+`dropped=` field of each emitted warning. `DropTally`'s boundary tests seed
+`usize::MAX - 1` and `usize::MAX`, and the library unit test in `dlq.rs` drives
+the production refusal path at saturation. `tests/push_dlq_logging.rs` covers
+the warning's content, and `tests/push_policies.rs` covers the `dlq=` field of
+the full-queue warning.
 
 Two groups still show as survivors in the ordinary lane because they are
 compiled only under `cfg(loom)`, so no ordinary test can reach them:
 
 - `PushHandle::probe` in `src/push/queues/handle/mod.rs`, and
-  `PushHandleProbe::dlq_drop_count` and `PushHandleProbe::dlq_reported_count` in
-  `src/push/queues/probe.rs`.
-- `DeadLetterState::reported_count` and `DeadLetterState::pending_count` in
-  `src/push/queues/dlq.rs`.
+  `PushHandleProbe::dlq_drop_count`, `dlq_reported_count`, `reports` and
+  `seed_pending` in `src/push/queues/probe.rs`.
+- `DeadLetterState::reported_count`, `reports`, `pending_count` and
+  `seed_pending` in `src/push/queues/dlq.rs`.
 
 The `push_dlq` Loom models kill the count replacements: a probe returning a
 constant cannot satisfy the models' two-drop assertion or their
@@ -2256,12 +2540,15 @@ caught. Reproduce both lanes with:
 
 <!-- tested-example: developers-guide-015 -->
 ```sh
-cargo mutants --in-place --file src/push/queues/dlq.rs
+cargo mutants --in-place \
+  --file src/push/queues/dlq.rs \
+  --file src/push/queues/dlq_tally.rs
 RUSTFLAGS="--cfg loom" cargo mutants --in-place \
   --file src/push/queues/dlq.rs \
+  --file src/push/queues/dlq_tally.rs \
   --file src/push/queues/probe.rs \
   --file src/push/queues/handle/mod.rs \
-  --re 'dlq_drop_count|dlq_reported_count|reported_count|pending_count|PushHandle<F>::probe' \
+  --re 'dlq_drop_count|dlq_reported_count|reported_count|pending_count|reports|seed_pending|PushHandle<F>::probe' \
   --test-package wireframe-loom
 ```
 
@@ -2988,10 +3275,57 @@ TCP server examples that share the standard
 tracing and the current-thread Tokio runtime explicitly, then use
 `WireframeServer::from_app` for server preparation, listener binding,
 connection spawning, and shutdown-aware accept loops. Keep example-specific
-address parsing, app construction, handlers, and middleware in the example file.
+address parsing in the example file. When an example needs its own tests, its
+app construction, handlers, and middleware may move into a sibling `#[path]`
+module so the test target exercises the same builder the server runs;
+`examples/packet_enum.rs` uses `examples/packet_enum_impl/` this way.
 `tracing-subscriber` and the Prometheus exporter are development dependencies
 for examples, tests, and doctests; applications supply their own tracing
-subscriber and exporter.
+subscriber and exporter. `memchr` is likewise a root development dependency
+(`Cargo.toml`, `[dev-dependencies]`, `memchr = "2.7"`): the RESP example uses
+`memchr::memmem::find` for its bounded CRLF search in
+`examples/resp_codec_impl/line.rs`, and the dependency stays out of the runtime
+`[dependencies]` table, which
+`tests/workflow_contracts/dependency_scoping_test.py` enforces.
+
+### Nested-payload validation in `packet_enum`
+
+`examples/packet_enum_impl/preflight.rs` validates the encoded inner `Frame`
+before bincode decodes it. The walker must mirror bincode's prefix reads for the
+`Frame` field and variant order: a varint header count, two strings per
+header, a `u32` variant, and then the variant payload. It rejects a header
+count above `MAX_HEADERS` (256) or above `remaining / 2`, every string length
+above the remaining bytes, a `Stats` count whose vector claim would take the
+decoder's claimed-byte total above `MAX_FRAME_LENGTH`, unknown variants, and
+invalid UTF-8. The claimed total mirrors bincode: eight bytes per length
+prefix, four for the variant, the walked string bytes, and the header map's
+outstanding entry claims, released one entry at a time. It never returns
+`DecodeError::LimitExceeded`, so the framework's parse fallback still applies,
+and it accepts trailing bytes because bincode decodes a prefix. Keep the walker
+in step with the packet types; the hand-picked cases and the properties in
+`tests/preflight.rs` and `tests/properties.rs` compare it with the raw decoder.
+
+The example's `serializer.rs` implements `Serializer` directly rather than
+`MessageCompatibilitySerializer`, because the blanket adapters would overlap
+the concrete `Envelope` adapters. `FrameMetadata::parse` and `DecodeWith`
+decode the outer envelope, then run the allocation-free preflight for route 1.
+Validation therefore runs once per codec frame and assumes the example has no
+fragmentation or message assembly; a protocol that splits one message across
+frames must validate the reassembled payload instead. A rejection is an
+envelope decode failure, so it counts towards the connection's ten-failure
+malformed-input limit. `DecodeMiddleware` performs the single full decode
+needed for logging and fails closed without forwarding an undecodable payload.
+
+The `Chat` arm logs peer-controlled text as structured fields:
+`info!(user = ?user, msg = ?msg, "chat message")`. Keep the message static and
+record `user` and `msg` through the Debug (`?`) modifier. Debug escaping keeps
+CR, LF, and other control characters inside the single rendered log record, so
+peer text cannot forge extra line-oriented records (CWE-117). Cover changes to
+this contract in `examples/packet_enum_impl/tests/log_safety.rs` and its
+property companion.
+
+This subsection records the boundary decision for the example; a separate ADR
+is not warranted for example-only code.
 
 Clippy rejects `std::env::var`, `var_os`, `vars`, `vars_os`, `set_var`,
 `remove_var`, and `set_current_dir` through the disallowed-methods list in
@@ -3018,6 +3352,15 @@ Codec benchmark helpers live in `wireframe_testing::codec_benchmarks`. Bench
 targets, direct unit tests, and BDD fixtures should import the workload matrix,
 measurement helpers, fragmentation helpers, and allocation-label helpers from
 that module instead of coupling to files under `tests/common` with `#[path]`.
+
+The RESP example has a dedicated line-search benchmark, `resp_line_search`
+(`benches/resp_line_search.rs`), registered with
+`required-features = ["examples"]`. Run it with
+`RUSTFLAGS="-D warnings" cargo bench --features examples --bench resp_line_search`;
+it times `parse_frame` on `+OK\r\n` and on a 1024-byte frame (a 1021-byte body
+plus the prefix and CRLF), and writes Criterion baselines under the
+`resp/line_search` group. The recorded figures, timed boundary, and non-claims
+are in [RESP line-search baseline](resp-line-search-baseline.md).
 
 Two of the zero-copy gates assert rather than report, and neither belongs to
 `bench-codec`, because neither depends on host load. The first is
@@ -3104,6 +3447,22 @@ itself and reports a latency distribution with the failures counted beside it,
 rather than letting one failure abort the run; the recorded numbers, the
 environment they were taken in, and the regression policy are in
 [runtime-ownership baselines](runtime-ownership-baselines.md).
+
+Every pool workload carries a `PoolAcquisitionStrategy`, and its label records
+the selected route. `ActorOnly` reproduces the pre-#945 mailbox path;
+`CallerFastPath` is production behaviour. The selector is `test-support` only,
+so a production build compiles the fast path unconditionally. Both routes are
+registered serially in one binary, which holds the toolchain, runtime and host
+fixed, and the measurement reports `immediate_grants` beside scheduler spawns
+and capacity waits. The pool size is the outer loop, so the two routes
+alternate within each size rather than running as contiguous blocks; the
+observation events are emitted in that registration order, which is the
+executed order. An actor-only row must report zero immediate grants; an
+uncontended fast-path row must report one per acquisition. The contended
+contender tasks are owned by a guard that aborts and awaits them on a witness
+timeout or a join error, and aborts them when the outer burst timeout drops the
+burst future, so a failed burst cannot leave a contender competing in the next
+one.
 
 Fragment transport integration tests import
 `tests/common/fragment_helpers/mod.rs` as a facade. Keep the public re-export
@@ -3211,17 +3570,30 @@ metric recording support. These items remain available in ordinary builds under
 their existing feature gates; Loom builds omit APIs and metric implementations
 that depend on runtime facilities outside the model.
 
+Issue #1010 extends the boundary to the diagnostics the warnings-denied Loom
+build found. Under `cfg(loom)`, the combined codec module
+(`src/codec/combined.rs`, `CombinedCodec`) is excluded: the client runtime is
+compiled out under `cfg(loom)`, and the test-only application driver is
+compiled only in test builds. The preamble rejection reason, its label helper
+and both `inc_preamble_rejection` variants are also excluded, while the public
+`wireframe::metrics::PREAMBLE_REJECTIONS` name stays available.
+`DecodeRejectionReason::as_str` is gated where a Loom build without metrics
+would leave it uncalled. `make check-loom-warnings` compiles the library under
+`cfg(loom)` with warnings denied in both feature configurations, so an item
+that loses its only consumer fails in the blocking lane rather than the
+scheduled one.
+
 What Loom schedules, and what it cannot, decides what the models may assert:
 
-| Shared push-path state                  | Type under `cfg(loom)`              | Scheduled by Loom |
-| --------------------------------------- | ----------------------------------- | ----------------- |
-| `DeadLetterState::drops`                | `loom::sync::atomic::AtomicUsize`   | yes               |
-| `DeadLetterState::last_log`             | `loom::sync::Mutex<Instant>`        | yes               |
-| `DeadLetterState::reported` (Loom only) | `loom::sync::atomic::AtomicUsize`   | yes               |
-| `high_prio_tx`, `low_prio_tx`           | `tokio::sync::mpsc::Sender`         | no                |
-| `DeadLetterState::sink`                 | `Option<tokio::sync::mpsc::Sender>` | no                |
-| `limiter`                               | `Option<leaky_bucket::RateLimiter>` | no                |
-| the handle's own `Arc`                  | `std::sync::Arc`                    | no                |
+| Shared push-path state                 | Type under `cfg(loom)`                          | Scheduled by Loom |
+| -------------------------------------- | ----------------------------------------------- | ----------------- |
+| `DeadLetterState::drops`               | `DropTally` (`loom::sync::atomic::AtomicUsize`) | yes               |
+| `DeadLetterState::last_log`            | `loom::sync::Mutex<Instant>`                    | yes               |
+| `DeadLetterState::reports` (Loom only) | `loom::sync::Mutex<Vec<TakenDrops>>`            | yes               |
+| `high_prio_tx`, `low_prio_tx`          | `tokio::sync::mpsc::Sender`                     | no                |
+| `DeadLetterState::sink`                | `Option<tokio::sync::mpsc::Sender>`             | no                |
+| `limiter`                              | `Option<leaky_bucket::RateLimiter>`             | no                |
+| the handle's own `Arc`                 | `std::sync::Arc`                                | no                |
 
 *Table 2: What the Loom models can observe on the push path.*
 
@@ -3239,18 +3611,39 @@ hands the models the actor's own guard type without building an actor. Both
 exist only under `cfg(loom)`. `tests/connection_gauge.rs` checks that
 concurrent guards count every live connection and return the gauge to zero.
 
-The throttled drop diagnostic takes the counter with `swap(0)` and reports
-exactly what it took, so every failed dead-letter send is either in one report
-or still in the counter. It used to report the value its own increment returned
-and then store zero, which cleared increments made in between and, as Loom
-found, reported 2 while leaving 3 when three producers raced a threshold of two.
-`every_drop_is_reported_or_still_counted` holds that: with three producers and
-a threshold of two, reported plus remaining equals three on every interleaving.
-Only a Loom build keeps the running total of reported drops that the model
-reads, through `PushHandleProbe::dlq_reported_count`.
+The throttled drop diagnostic takes the counter with `swap(0)` and reports what
+it took. Accounting lives in `DropTally` (`src/push/queues/dlq_tally.rs`):
+refusals are recorded with a relaxed compare-exchange update (`try_update` in
+the standard library, `fetch_update` under Loom) that applies `saturating_add`,
+so the pending counter stops at `usize::MAX` instead of wrapping in release
+builds or panicking in checked builds. For a tally that never saturates, the
+take is exact and every failed dead-letter send is either in one report or
+still in the counter. A take that observes `usize::MAX` cannot distinguish
+exactly that many drops from more, so the warning adds
+`dropped_lower_bound=true` and `dropped=` then means "at least". Below
+saturation, the update and `swap(0)` linearize against each other: a refusal is
+either counted before the take that clears it or left pending after it, never
+both. A refusal absorbed by a saturated epoch is covered by the lower-bound
+take instead. It used to report the value its own increment returned and then
+store zero, which cleared increments made in between and, as Loom found,
+reported 2 while leaving 3 when three producers raced a threshold of two.
+`every_drop_is_reported_or_still_counted` holds the conservation rule for
+ordinary counts: with three producers and a threshold of two, reported plus
+remaining equals three on every interleaving.
 
-So the push models assert on the drop counter and, in the three-producer model,
-on the running total of reported drops, and nothing else. The channels are used
+Only a Loom build keeps the individual reports the models read, through
+`PushHandleProbe::dlq_reported_count` (the sum of the recorded reports, exact
+only while none of them is a lower bound, and panicking rather than wrapping)
+and `PushHandleProbe::reports` (each count with its lower-bound flag). The
+probe's `seed_pending` places the tally at `usize::MAX - 1` or `usize::MAX`
+before producers start, so `seeded_saturation_reports_only_what_it_can_prove`
+exercises the overflow invariant without billions of refusals. It asserts with
+`u128` that a report never fabricates a count, and that any shortfall against
+the seeded total is flagged by a lower-bound report or by a still-saturated
+pending count.
+
+So the push models assert on the drop counter and, in the three-producer and
+seeded models, on the reported drops, and nothing else. The channels are used
 to reach the state under test, a full queue and a full dead-letter queue, and
 never asserted on: an assertion about a Tokio channel passes or fails
 regardless of any interleaving Loom chooses. Queue-full behaviour is tested
@@ -3438,6 +3831,17 @@ stuck suite; keep the bound independent of the code under test. Use
 `prop_assert_eq!` on structured values rather than `prop_assert!` on booleans,
 so a shrunk counter-example prints actual against expected. Commit any
 `.proptest-regressions` file proptest writes.
+
+### Shared boundary cases for budget checks
+
+[`src/test_helpers/budget_cases.rs`](../src/test_helpers/budget_cases.rs)
+supplies the shared boundary strategy and checked-addition oracle for the
+byte-budget checks. It generates the four boundary labels — equality, one
+beyond, unrepresentable, and headroom — and the tests compare the per-message
+size check, the aggregate assembly check and `ReassemblyBudget::add_bytes`
+against the same oracle. Near-maximum accumulated values, near-maximum addends,
+and both operands near `usize::MAX` keep the extreme cases reachable without
+allocating payload buffers.
 
 ### Integration-test target layout
 
@@ -3638,6 +4042,32 @@ developer-only refresh uses
 `TRYBUILD=overwrite cargo test --test compile_error`. Review refreshed fixtures
 as maintenance changes, and never run the overwrite command in CI.
 
+#### Companion connector UI harness
+
+`wireframe_testing/tests/connector_ui.rs` runs the caller-supplied connector's
+compile-time contracts with `trybuild` under the normal non-Loom build. It
+pass-checks that `spawn_wireframe_server_and_connect` accepts a borrowed,
+non-`Clone`, non-`Send` client with a move-only connector, that the retained
+pair helpers still infer `WireframePair`, and it compile-fail-checks that an
+already-bound server is rejected at the typestate boundary. Its fixtures live in
+`wireframe_testing/tests/ui/`.
+
+Run the harness alone with
+`cargo test -p wireframe_testing --test connector_ui`. After a deliberate
+fixture change, refresh its snapshot with
+`TRYBUILD=overwrite cargo test -p wireframe_testing --test connector_ui` and
+review the regenerated `.stderr` against the pinned `rust-toolchain.toml`.
+`make test-ui` runs the harness alongside the root compile-error and Loom
+API-surface suites, and the coverage gate excludes it with the other nested
+compiler drivers.
+
+The runtime evidence reuses the shared fixtures rather than growing new ones.
+`tests/common/tagging_codec.rs` supplies the observable codec for the
+protocol-generic scenarios, and `tests/fixtures/client_preamble/` supplies the
+typed preamble. The parked two-frame response is shared from
+`tests/common/parked_response.rs` by the in-flight and connector integration
+targets.
+
 #### The const-API surface
 
 `const` qualifications are a compile-time contract, so they belong in the
@@ -3731,7 +4161,7 @@ failure into a pass.
 
 #### Serializer and response-handler bounds
 
-Five fixtures pin the type-level contracts around response streaming and
+Seven fixtures pin the type-level contracts around response streaming and
 prepared applications:
 
 | Fixture                                                | Contract it pins                                                   |
@@ -3739,20 +4169,24 @@ prepared applications:
 | `tests/ui/codec_without_default_serializer.rs`         | `with_codec` needs no `S: Default` once a serializer is installed  |
 | `tests/ui/prepared_app_rejects_borrowed_serializer.rs` | `handle_connection_result` requires `S: 'static`                   |
 | `tests/ui/response_handler_borrows_request.rs`         | a response-handler future may borrow its request across an `await` |
+| `tests/ui/fallback_borrows_request.rs`                 | a fallback future may borrow its request across an `await`         |
 | `tests/ui/prepared_app_rejects_route.rs`               | `PreparedApp` has no `route` method                                |
 | `tests/ui/prepared_app_rejects_route_response.rs`      | `PreparedApp` has no `route_response` method                       |
+| `tests/ui/prepared_app_rejects_fallback.rs`            | `PreparedApp` has no `fallback` method                             |
 
 The first fixture prepares nothing; it only builds an application, so a
 regression that reintroduces the redundant `Default` bound fails to type check.
 The second prepares successfully and fails at the connection boundary, which
 pins that the `'static` requirement belongs to the connection and not to
-preparation. The third passes, because the response handler's higher-ranked
-lifetime lets a handler read request data after an asynchronous step instead of
-copying it up front. The fourth and fifth fixtures prepare successfully and
-then call `route` and `route_response` on the result, which fails to type check
-because `PreparedApp` deliberately has no route-registration surface.
-Preparation fixes the route table, so a call that adds a route belongs on
-`WireframeApp` before `prepare()` rather than on the prepared application.
+preparation. The third and fourth pass, because the response-handler and
+fallback higher-ranked lifetimes let a handler read request data after an
+asynchronous step instead of copying it up front. The last three fixtures
+prepare successfully and then call `route`, `route_response`, or `fallback` on
+the result, which fails to type check because `PreparedApp` deliberately
+exposes no route-registration surface and no method to install or replace a
+fallback after preparation. Preparation fixes the route table and the fallback,
+so a call that changes either belongs on `WireframeApp` before `prepare()`
+rather than on the prepared application.
 
 ### Feature files and step definitions
 

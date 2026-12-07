@@ -2,6 +2,7 @@
 
 use std::io;
 
+use super::{ClientHookError, FrameOrigin};
 use crate::WireframeError;
 
 /// Protocol-level failures surfaced by client request/response operations.
@@ -56,12 +57,14 @@ pub enum ClientError {
         /// The correlation ID received in the response.
         received: Option<u64>,
     },
-    /// A data frame within a streaming response carried a correlation ID that
-    /// does not match the request.
+    /// A data frame or terminator within a streaming response carried a
+    /// correlation ID that does not match the request.
     ///
     /// This error is returned by
     /// [`ResponseStream`](crate::client::ResponseStream) when a data frame
-    /// arrives with an unexpected correlation identifier.
+    /// arrives with an unexpected correlation identifier, or when a
+    /// terminator is stamped for a different request. A terminator without a
+    /// correlation identifier ends the stream cleanly.
     #[rustfmt::skip]
     #[error("correlation ID mismatch in streaming response: expected {expected:?}, received {received:?}")]
     StreamCorrelationMismatch {
@@ -88,6 +91,23 @@ pub enum ClientError {
     /// pool is not restarted; callers should discard it and reconnect.
     #[error("client pool scheduler failed")]
     SchedulerFailed,
+    /// A client request hook rejected a frame.
+    ///
+    /// The origin names which hook chain rejected the frame. The connection
+    /// must not be reused: an earlier hook may have changed connection state
+    /// or state captured in its closure, and the client cannot prove the peer
+    /// observed the same state. Only a fresh connection, which reruns
+    /// `on_connection_setup`, resets the state the client owns. A pooled
+    /// client recycles the socket; a direct client's caller must close and
+    /// reconnect before sending again.
+    #[error("client hook rejected {origin}")]
+    HookRejected {
+        /// The kind of frame the hook rejected.
+        origin: FrameOrigin,
+        /// The hook's own failure.
+        #[source]
+        source: ClientHookError,
+    },
 }
 
 impl ClientError {
@@ -124,6 +144,13 @@ impl ClientError {
     /// Pool lifecycle errors describe the pool, not the connection: a lease
     /// refused because the pool closed says nothing about any socket's
     /// protocol state, so none of them require recycling.
+    ///
+    /// A hook rejection always reports that the connection must be discarded.
+    /// An earlier hook in the chain may have mutated the connection state, or
+    /// state captured in its closure, and the client cannot prove that the
+    /// peer observed the same state. The pool acts on this classification; a
+    /// direct client is not closed automatically, so its caller must close and
+    /// reconnect after a rejection.
     #[must_use]
     pub const fn should_recycle_connection(&self) -> bool {
         match self {
@@ -132,7 +159,8 @@ impl ClientError {
             | Self::PreambleRead(_)
             | Self::PreambleTimeout
             | Self::CorrelationMismatch { .. }
-            | Self::StreamCorrelationMismatch { .. } => true,
+            | Self::StreamCorrelationMismatch { .. }
+            | Self::HookRejected { .. } => true,
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
@@ -255,6 +283,44 @@ mod tests {
         assert!(
             !error.should_recycle_connection(),
             "a pool lifecycle error must not discard a healthy socket"
+        );
+    }
+
+    #[rstest]
+    #[case::request(FrameOrigin::Request)]
+    #[case::stream_chunk(FrameOrigin::StreamChunk { index: 3 })]
+    #[case::response(FrameOrigin::Response)]
+    #[case::stream_response(FrameOrigin::StreamResponse)]
+    fn hook_rejection_always_recycles(#[case] origin: FrameOrigin) {
+        let error = ClientError::HookRejected {
+            origin,
+            source: ClientHookError::new("rejected"),
+        };
+
+        assert!(
+            error.should_recycle_connection(),
+            "a hook rejection must never leave its connection in the pool"
+        );
+    }
+
+    #[test]
+    fn hook_rejection_display_names_direction_and_origin() {
+        let error = ClientError::HookRejected {
+            origin: FrameOrigin::StreamChunk { index: 4 },
+            source: ClientHookError::new("checksum mismatch"),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "client hook rejected outbound stream chunk 4 frame",
+            "the display message must name the direction and origin"
+        );
+        assert_eq!(
+            std::error::Error::source(&error)
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("checksum mismatch"),
+            "the hook's own error must be the source"
         );
     }
 }

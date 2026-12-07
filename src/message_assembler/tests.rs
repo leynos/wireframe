@@ -1,4 +1,10 @@
-//! Unit tests for message assembler header parsing.
+//! Test hub for the message assembler.
+//!
+//! This module declares the child test modules. Header-parsing tests are
+//! defined inline below. Series and state tests, budget and aggregate-admission
+//! tests (including issue #991), declared-total and metadata-size tests,
+//! running-total and expiry-index properties, and expiry-refusal tests each
+//! live in a sibling file named by its `#[path]` attribute.
 
 use std::io;
 
@@ -224,6 +230,14 @@ mod state_tests;
 mod budget_tests;
 
 // =============================================================================
+// Checked aggregate-admission arithmetic (issue #991) - see
+// checked_budget_tests.rs
+// =============================================================================
+
+#[path = "checked_budget_tests.rs"]
+mod checked_budget_tests;
+
+// =============================================================================
 // Declared total enforcement tests (issue #544) - see declared_total_tests.rs
 // =============================================================================
 
@@ -261,8 +275,31 @@ mod metadata_size_property_tests;
 mod accounting_property_tests;
 
 // =============================================================================
+// Rejection accounting properties (issue #988) - see
+// accounting_rejection_property_tests.rs
+// =============================================================================
+
+#[path = "accounting_rejection_property_tests.rs"]
+mod accounting_rejection_property_tests;
+
+// =============================================================================
 // Deadline-indexed expiry (issue #830) - see expiry_tests.rs
 // =============================================================================
 
 #[path = "expiry_tests.rs"]
 mod expiry_tests;
+
+// =============================================================================
+// Checked aggregate admission (issue #991) - see checked_admission_tests.rs
+// =============================================================================
+
+#[path = "checked_admission_tests.rs"]
+mod checked_admission_tests;
+
+// =============================================================================
+// Expiry and continuation-abort refusal (issue #991) - see
+// expiry_refusal_tests.rs
+// =============================================================================
+
+#[path = "expiry_refusal_tests.rs"]
+mod expiry_refusal_tests;

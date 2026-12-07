@@ -11,6 +11,8 @@
 //! - [`parking`] proves a message parked behind a live body is still answered.
 //! - [`middleware`] proves a streaming route bypasses the middleware chain while a buffered route
 //!   on the same connection still runs it.
+//! - [`fallback`] proves an unknown buffered identifier parked behind a live body is answered by
+//!   the application fallback, in order, and that the no-fallback warning survives the parked path.
 //!
 //! The client frames with [`LengthDelimitedCodec`] rather than hand-built
 //! length prefixes, so the tests speak exactly the wire format the runtime
@@ -27,6 +29,8 @@ mod tagging;
 mod back_pressure;
 mod delivery;
 mod expiry;
+mod fallback;
+mod fallback_silence;
 mod middleware;
 mod parking;
 mod support;

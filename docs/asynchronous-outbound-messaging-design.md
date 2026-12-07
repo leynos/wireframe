@@ -338,13 +338,16 @@ impl<F: FrameLike> PushHandle<F> {
     }
 ```
 
-The following sequence diagram illustrates the flow when a producer pushes a
-high-priority frame. It shows how the `PushHandle` coordinates rate-limiting,
-queue availability, and an optional dead-letter queue.
+The following sequence diagram illustrates both push styles. The awaited
+helpers reserve capacity first, hold the reservation while they wait for a
+permit, and send once both are available. The non-blocking `try_push` never
+waits: it applies its configured full-lane policy, or reports `RateLimited`
+when the limiter has no permit.
 
 <!-- markdownlint-disable MD033 -->
-<description>The diagram shows rate-limiting and dead-letter queue fallback
-when enqueueing a frame.</description>
+<description>The diagram shows capacity reservation, rate-limit waiting, and
+dead-letter queue fallback for the awaited and non-blocking push paths.
+</description>
 <!-- markdownlint-enable MD033 -->
 
 ```mermaid
@@ -354,28 +357,45 @@ sequenceDiagram
     participant RateLimiter
     participant PushQueues
     participant DLQ
+
     Producer->>PushHandle: push_high_priority(frame)
     PushHandle->>PushQueues: try_reserve() a queue slot
     alt Queue full
         PushQueues-->>PushHandle: slot reserved once one frees
     end
-    alt Rate-limiting enabled
+    Note over PushHandle,RateLimiter: The reservation is held while waiting.
+    loop Until a permit is available
         PushHandle->>RateLimiter: try_acquire(1)
-        RateLimiter-->>PushHandle: permit granted on the next refill
+        RateLimiter-->>PushHandle: permit granted or not yet available
     end
-    PushHandle->>PushQueues: send the reserved frame
-    alt Queue full
-        alt DLQ configured
+    alt Closure observed before the send
+        PushHandle-->>Producer: Closed
+    else Permit acquired
+        PushHandle->>PushQueues: send the reserved frame
+        PushQueues-->>PushHandle: frame queued
+    end
+
+    Producer->>PushHandle: try_push(frame, priority, policy)
+    alt Frame too large
+        PushHandle-->>Producer: FrameTooLarge
+    else Lane closed
+        PushHandle-->>Producer: Closed
+    else Lane full
+        alt ReturnErrorIfFull
+            PushHandle-->>Producer: QueueFull
+        else DropIfFull or WarnAndDropIfFull
             PushHandle->>DLQ: try_send(frame)
-            alt DLQ full
-                PushHandle->>PushHandle: log warning (throttled)
+            alt DLQ absent, full, or closed
+                PushHandle->>PushHandle: drop the frame and count the loss
             else DLQ accepted
-                DLQ-->>PushHandle: frame queued
+                DLQ-->>PushHandle: frame accepted
             end
-        else No DLQ
-            PushHandle->>PushHandle: log/drop per policy
+            PushHandle-->>Producer: Ok
         end
-    else Enqueued
+    else Lane has room but no permit
+        PushHandle-->>Producer: RateLimited
+    else Lane has room and permit acquired
+        PushHandle->>PushQueues: send the frame
         PushQueues-->>PushHandle: frame queued
     end
 ```
@@ -387,7 +407,9 @@ as the consumer drained it — more than the configured rate on the wire.
 Reserving first delays only the producers that have nowhere to put a frame, and
 every frame still reaches the queue at the configured rate. The corollary is
 that an awaited push holds its slot for as long as it waits, so abandoning the
-future is what releases the slot for another producer.
+future is what releases the slot for another producer. The non-blocking path
+follows the same order without waiting: a full lane is refused or dropped
+before the limiter is consulted, and a rate refusal releases its reservation.
 
 The example below demonstrates pushing frames and returning a streamed
 response. The [`async-stream`](https://docs.rs/async-stream) crate is the
@@ -512,13 +534,18 @@ Reasoning about concurrent producers requires a loom-specific probe in
 `PushHandle`. When tests compile with `--cfg loom`, the probe exposes the
 dead-letter queue drop counter. The `crates/wireframe-loom` models drive
 `PushHandle::try_push` from concurrent `loom::thread`s against a full queue to
-assert that every failed dead-letter send is counted, that the count resets at
-the logging threshold, for both priorities, and that nothing is counted when
-the DLQ accepts the frame or is absent. The throttled drop diagnostic takes the
-count with `swap(0)` and reports exactly what it took, so with three producers
-and a threshold of two the drops reported plus those still counted equal the
-drops made on every interleaving; the probe's `dlq_reported_count`, a running
-total kept only under `cfg(loom)`, lets a model check that. Queue-full errors
+assert that every failed dead-letter send is counted while the tally stays
+below saturation, that the count resets at the logging threshold, for both
+priorities, and that nothing is counted when the DLQ accepts the frame or is
+absent. The throttled drop diagnostic takes the count with `swap(0)` and
+reports what it took. For ordinary counts, with three producers and a threshold
+of two, the drops reported plus those still counted equal the drops made on
+every interleaving; the probe's `dlq_reported_count`, a running total kept only
+under `cfg(loom)`, lets a model check that. The tally saturates at `usize::MAX`
+instead of wrapping, and a take that observes that value is reported with
+`dropped_lower_bound=true`, so `dropped=` then means "at least this many".
+Seeded models use the probe's `seed_pending` and `reports` to check that
+invariant separately, without recording billions of refusals. Queue-full errors
 are not asserted there: they come from Tokio channels, which `loom` does not
 schedule, and are tested deterministically instead. This arrangement keeps the
 production API unchanged whilst enabling exhaustive interleaving checks during
@@ -733,7 +760,7 @@ classDiagram
         -context: ConnectionContext
     }
     class WireframeApp {
-        -protocol: Option<Arc<dyn WireframeProtocol<Frame=Vec<u8>, ProtocolError=()>>>
+        -protocol: Option<Arc<dyn WireframeProtocol<Frame=Vec<u8>, ProtocolError=ErasedProtocolError>>>
         +with_protocol(protocol)
         +protocol()
         +protocol_hooks()
@@ -955,22 +982,26 @@ features of the 1.0 release.
   connection.
 
   The other hooks also run on the prepared path, but not all inside the actor's
-  frame loop. `handle_error` is forwarded to the actor, which invokes it when a
-  driven response reports a protocol error. Terminator emission and
-  `on_command_end` run in the inbound handler once the actor has finished
-  driving the response: `stream_end_frame`'s frame is written without decoding
-  or re-wrapping, because the protocol returns a complete codec frame, and the
-  completion hook runs only after that final write. `before_send` still
-  observes the frame, so the adapter's bypass does not freeze its bytes. The
-  actor receives no terminator or completion hook of its own, so one response
-  is terminated and completed exactly once. Protocol setup runs once per
-  connection, after the connection's `PushHandle` is published in the session
-  registry and before the first inbound frame is read, so a protocol can queue
-  server-initiated frames. `on_eof` runs when the peer abandons a frame
-  part-way through, with the structured `MidHeader` or `MidFrame` condition and
-  the bytes the framed reader still held; a clean close at a frame boundary
-  runs no end-of-file callback. The direct response helpers that bypass the
-  pipeline also bypass `before_send`.
+  frame loop. The actor holds no hooks, so when a driven response reports a
+  protocol error it keeps the error, and the inbound handler takes it and runs
+  `handle_error` through the pipeline. The value is an `ErasedProtocolError`,
+  which the application's protocol adapter downcasts to the protocol's own
+  `ProtocolError`
+  ([ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md)).
+  Terminator emission and `on_command_end` run in the inbound handler once the
+  actor has finished driving the response: `stream_end_frame`'s frame is
+  written without decoding or re-wrapping, because the protocol returns a
+  complete codec frame, and the completion hook runs only after that final
+  write. `before_send` still observes the frame, so the adapter's bypass does
+  not freeze its bytes. The actor receives no terminator or completion hook of
+  its own, so one response is terminated and completed exactly once. Protocol
+  setup runs once per connection, after the connection's `PushHandle` is
+  published in the session registry and before the first inbound frame is read,
+  so a protocol can queue server-initiated frames. `on_eof` runs when the peer
+  abandons a frame part-way through, with the structured `MidHeader` or
+  `MidFrame` condition and the bytes the framed reader still held; a clean
+  close at a frame boundary runs no end-of-file callback. The direct response
+  helpers that bypass the pipeline also bypass `before_send`.
 
 ```rust,ignore
 // Codec stack with explicit frame-size limits and fragmentation.

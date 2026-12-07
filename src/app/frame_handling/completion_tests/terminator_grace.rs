@@ -12,6 +12,7 @@ use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::hooks::ErasedProtocolError;
 
 /// A terminator the unobservable peer never accepts keeps its whole grace.
 ///
@@ -57,7 +58,7 @@ async fn a_terminator_keeps_its_whole_grace_before_being_abandoned(
 
     // An empty stream writes only the protocol terminator, so a pending drive
     // proves the terminator itself is what stalled.
-    let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
+    let stream: FrameStream<Envelope, ErasedProtocolError> = futures::stream::empty().boxed();
     let mut driving = std::pin::pin!(run_forward(
         &mut sink,
         &mut actor,

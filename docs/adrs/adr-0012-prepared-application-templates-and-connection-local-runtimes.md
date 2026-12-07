@@ -1154,3 +1154,45 @@ two guides now follow the repository's versioned naming convention.
   [the v0.3.0 migration guide](../v0-3-0-migration-guide.md).
 - `docs/v0-3-0-to-v0-4-0-migration-guide.md` is now
   [the v0.4.0 migration guide](../v0-4-0-migration-guide.md).
+
+## Addendum: 2026-12-04 — #598 mutation disposition
+
+The [issue dispositions](#issue-dispositions) row for
+[#598](https://github.com/leynos/wireframe/issues/598) and the matching
+Deferred work bullet record the 2026-11-22 targeted run that left six mutants
+uncovered. That report did not name the two builder field-deletion mutants, and
+its `outcomes.json` was not preserved, so the two identities cannot be
+recovered. This addendum supersedes the row's open status and the Deferred work
+bullet; the historical row and bullet are otherwise unchanged.
+
+The 2026-12-04 rerun measured six library-scope misses on that date's source:
+`Serializer::should_deserialize_after_parse`'s default and the
+`BincodeSerializer` override, the `with_serializer` field deletion,
+`WireframeApp::protocol()`, `WireframeApp::message_assembler()` and
+`PreparedApp::message_assembler()`. The library tests added on 2026-12-04 close
+those gaps:
+
+- `Serializer::should_deserialize_after_parse`'s default and the
+  `BincodeSerializer` override are asserted by
+  `serializer_trait_default_decodes_after_a_successful_parse` and
+  `bincode_serializer_skips_the_post_parse_decode` in
+  `src/app/inbound_handler/core_tests.rs`.
+- `WireframeApp::protocol()` and `WireframeApp::message_assembler()` are
+  asserted absent and installed by
+  `protocol_accessor_reports_absent_and_installed_protocol` and
+  `message_assembler_accessor_reports_absent_and_installed_assembler` in
+  `src/app/builder/core_tests.rs`.
+- `PreparedApp::message_assembler()` is asserted absent and installed by
+  `prepared_app_reports_the_installed_message_assembler` in
+  `src/app/prepared_app/prepared_app_tests.rs`.
+- The `with_serializer` field-deletion mutant is killed by
+  `with_serializer_installs_the_supplied_serializer` in the same builder test
+  module.
+
+The rerun also enumerated all four builder field-deletion candidates: in
+`with_serializer`, `with_protocol`, `with_message_assembler` and
+`with_recovery_hook`. All four are caught by the library suite after this
+change, so any pair the historical report meant is covered. Both
+`max_frame_length` trait variants remain caught, and the three
+`ServiceRequest::frame()` variants remain unviable against the `const`
+accessor. The before-and-after evidence is recorded on the issue.

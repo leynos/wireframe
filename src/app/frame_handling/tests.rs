@@ -26,7 +26,7 @@ use crate::{
     },
     codec::FrameCodec,
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, CustomProtocolHooks, ProtocolHooks},
+    hooks::{ConnectionContext, CustomProtocolHooks, ErasedProtocolError, ProtocolHooks},
     push::PushQueues,
     serializer::BincodeSerializer,
 };
@@ -289,13 +289,15 @@ async fn response_context_holds_references(harness: TestHarness) {
         .low_capacity(1)
         .build()
         .expect("actor queues");
-    let mut actor = ConnectionActor::<Envelope, (), TestFrame>::new_untracked(UntrackedActorInit {
-        channels: ConnectionChannels::new(queues, handle),
-        response: None,
-        shutdown: CancellationToken::new(),
-        hooks: ProtocolHooks::default(),
-        ctx: ConnectionContext::default(),
-    });
+    let mut actor = ConnectionActor::<Envelope, ErasedProtocolError, TestFrame>::new_untracked(
+        UntrackedActorInit {
+            channels: ConnectionChannels::new(queues, handle),
+            response: None,
+            shutdown: CancellationToken::new(),
+            hooks: ProtocolHooks::default(),
+            ctx: ConnectionContext::default(),
+        },
+    );
 
     let ctx: ResponseContext<'_, BincodeSerializer, _, TestCodec> = ResponseContext {
         serializer: &serializer,

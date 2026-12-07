@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     super::{
+        ResponseHandler,
         StreamingHandler,
         codec_driver::FramePipeline,
         envelope::{Envelope, Packet},
@@ -43,7 +44,7 @@ use super::{
 use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ConnectionContext, ProtocolHooks},
+    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -66,6 +67,8 @@ where
     pub(crate) routes: &'a HashMap<u32, HandlerService<E>>,
     /// Streaming handlers keyed by message identifier.
     pub(crate) streaming_routes: &'a HashMap<u32, StreamingHandler>,
+    /// Optional handler consulted when a buffered message matches no route.
+    pub(crate) fallback: Option<&'a ResponseHandler<E>>,
     /// Serializer shared by all frames on the connection.
     pub(crate) serializer: &'a S,
     /// Codec configuration shared by all frames on the connection.
@@ -75,7 +78,7 @@ where
     /// Fragmentation settings used to initialize the frame pipeline.
     pub(crate) fragmentation: Option<crate::fragment::FragmentationConfig>,
     /// Protocol hooks applied to every outbound frame on this connection.
-    pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ()>,
+    pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
     /// Optional cap on concurrently in-flight message assemblies.
@@ -119,7 +122,7 @@ where
 /// too: it cancels the connection's shutdown token when dropped, so it must
 /// live for as long as the connection does.
 fn build_actor<F>(
-    protocol_hooks: &mut ProtocolHooks<F::Frame, ()>,
+    protocol_hooks: &mut ProtocolHooks<F::Frame, ErasedProtocolError>,
     setup: ActorSetup<'_, F>,
 ) -> io::Result<(
     ConnectionResponseActor<F>,
@@ -199,6 +202,7 @@ where
     let dispatch = DispatchContext {
         routes: connection.routes,
         streaming_routes: connection.streaming_routes,
+        fallback: connection.fallback,
         serializer: connection.serializer,
         codec: &connection_codec,
         message_assembler: connection.message_assembler,
@@ -220,11 +224,8 @@ where
         wait: Duration::from_millis(connection.read_timeout_ms),
     })
     .await;
-    if let Err(error) = &outcome {
-        // The reader still holds what the peer abandoned; report it first.
-        report_truncation::<W, F>(&reader, &mut inbound.pipeline, error);
-    }
-    outcome
+    // The reader still holds what the peer abandoned; report it first.
+    outcome.inspect_err(|error| report_truncation::<W, F>(&reader, &mut inbound.pipeline, error))
 }
 
 /// Borrowed inputs for turning one raw frame into a dispatch outcome.

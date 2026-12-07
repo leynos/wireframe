@@ -21,14 +21,26 @@
 use std::io;
 
 use bytes::{Bytes, BytesMut};
-use tokio_util::codec::{Decoder, Encoder, LengthDelimitedCodec, LengthDelimitedCodecError};
+use tokio_util::codec::{Decoder, Encoder};
 
-use crate::byte_order::read_network_u32;
-
+// The combined adapter serves the client runtime and a test-only application
+// driver. The client runtime is compiled out under `cfg(loom)` and the driver
+// is compiled only in test builds, so the module is dead code in a Loom
+// dependency build.
+#[cfg(not(loom))]
+pub(crate) mod combined;
 pub mod error;
+mod length_delimited;
 pub mod recovery;
 
 pub use error::{CodecError, EofError, FramingError, ProtocolError};
+pub(crate) use length_delimited::eof_condition;
+pub use length_delimited::{
+    LENGTH_HEADER_SIZE,
+    LengthDelimitedDecoder,
+    LengthDelimitedEncoder,
+    LengthDelimitedFrameCodec,
+};
 pub use recovery::{
     CodecErrorContext,
     DefaultRecoveryPolicy,
@@ -91,6 +103,32 @@ pub trait FrameCodec: Send + Sync + Clone + 'static {
         Bytes::copy_from_slice(Self::frame_payload(frame))
     }
 
+    /// Consume a frame and return its payload as a mutable buffer.
+    ///
+    /// [`WireframeClient`](crate::client::WireframeClient) calls this for each
+    /// received frame, because its after-receive hooks may rewrite the payload
+    /// in place before it is deserialized. The default implementation copies
+    /// the slice returned by [`frame_payload`][Self::frame_payload].
+    ///
+    /// Override this method when the frame owns its payload and can hand it
+    /// over without copying.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use bytes::Bytes;
+    /// use wireframe::codec::{FrameCodec, LengthDelimitedFrameCodec};
+    ///
+    /// let codec = LengthDelimitedFrameCodec::new(64);
+    /// let frame = codec.wrap_payload(Bytes::from_static(b"ping"));
+    /// let mut payload = LengthDelimitedFrameCodec::into_payload_buffer(frame);
+    /// payload.extend_from_slice(b"!");
+    /// assert_eq!(payload.as_ref(), b"ping!");
+    /// ```
+    fn into_payload_buffer(frame: Self::Frame) -> BytesMut {
+        BytesMut::from(Self::frame_payload(&frame))
+    }
+
     /// Wrap serialized payload bytes into a frame for sending.
     fn wrap_payload(&self, payload: Bytes) -> Self::Frame;
 
@@ -101,282 +139,32 @@ pub trait FrameCodec: Send + Sync + Clone + 'static {
 
     /// Maximum frame length this codec will accept.
     fn max_frame_length(&self) -> usize;
-}
 
-/// Default codec using `tokio_util`'s `LengthDelimitedCodec`.
-///
-/// Provides backward compatibility with existing wireframe users. Uses a
-/// 4-byte big-endian length prefix (`tokio_util` default).
-#[derive(Clone, Debug)]
-pub struct LengthDelimitedFrameCodec {
-    /// Maximum payload accepted before the encoder reports a framing error.
-    max_frame_length: usize,
-}
-
-impl LengthDelimitedFrameCodec {
-    /// Construct a new codec with a maximum frame length.
-    #[must_use]
-    pub fn new(max_frame_length: usize) -> Self {
-        Self {
-            max_frame_length: clamp_frame_length(max_frame_length),
-        }
-    }
-
-    /// Return the maximum frame length accepted by this codec.
-    #[must_use]
-    pub const fn max_frame_length(&self) -> usize { self.max_frame_length }
-
-    /// Build a fresh tokio codec so encoder and decoder state remain isolated.
-    fn new_inner_codec(&self) -> LengthDelimitedCodec {
-        LengthDelimitedCodec::builder()
-            .max_frame_length(self.max_frame_length)
-            .new_codec()
-    }
-}
-
-impl Default for LengthDelimitedFrameCodec {
-    fn default() -> Self {
-        Self {
-            max_frame_length: 1024,
-        }
-    }
-}
-
-/// Length prefix header size (4 bytes for big-endian u32).
-pub const LENGTH_HEADER_SIZE: usize = 4;
-
-/// Decoder half of [`LengthDelimitedFrameCodec`].
-///
-/// The decoder is deliberately peek-based: an incomplete frame stays in the
-/// read buffer untouched, so the connection loop can report the exact bytes
-/// that were received when the peer disconnects. Only a buffer holding a
-/// complete frame, or one whose declared length exceeds the configured
-/// maximum, is handed to the inner decoder.
-///
-/// A truncated frame is reported as [`CodecError::Eof`] carrying
-/// [`EofError::MidHeader`] or [`EofError::MidFrame`], which is the signal a
-/// connection uses to run the protocol `on_eof` hook.
-#[doc(hidden)]
-pub struct LengthDelimitedDecoder {
-    /// Stateful length-delimited decoder used for one stream.
-    inner: LengthDelimitedCodec,
-    /// Maximum payload length, mirrored here to classify a buffer without
-    /// decoding it.
-    max_frame_length: usize,
-}
-
-impl Decoder for LengthDelimitedDecoder {
-    type Item = Bytes;
-    type Error = io::Error;
-
-    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        match BufferState::classify(src, self.max_frame_length) {
-            BufferState::HeaderIncomplete { bytes_received } => {
-                src.reserve(LENGTH_HEADER_SIZE - bytes_received);
-                Ok(None)
-            }
-            BufferState::PayloadIncomplete {
-                bytes_received,
-                expected,
-            } => {
-                src.reserve(expected - bytes_received);
-                Ok(None)
-            }
-            // A complete frame is available, or the declared length is too
-            // large. Delegating the oversized case preserves the framing error
-            // and its `Drop` recovery policy instead of reporting truncation.
-            BufferState::Complete | BufferState::Oversized => self
-                .inner
-                .decode(src)
-                .map(|opt| opt.map(BytesMut::freeze))
-                .map_err(|error| as_framing_error(error, src, self.max_frame_length)),
-        }
-    }
-
-    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        match BufferState::classify(src, self.max_frame_length) {
-            // Clean close: no data remains at a frame boundary.
-            BufferState::HeaderIncomplete { bytes_received: 0 } => Ok(None),
-            BufferState::HeaderIncomplete { bytes_received } => {
-                Err(CodecError::Eof(EofError::MidHeader {
-                    bytes_received,
-                    header_size: LENGTH_HEADER_SIZE,
-                })
-                .into())
-            }
-            BufferState::PayloadIncomplete {
-                bytes_received,
-                expected,
-            } => Err(CodecError::Eof(EofError::MidFrame {
-                bytes_received,
-                expected,
-            })
-            .into()),
-            // Only a complete frame is decoded here, so the inner decoder
-            // never has to guess why its input ended. An oversized frame is
-            // still delegated, so its framing error survives to the caller.
-            BufferState::Complete | BufferState::Oversized => self
-                .inner
-                .decode_eof(src)
-                .map(|opt| opt.map(BytesMut::freeze))
-                .map_err(|error| as_framing_error(error, src, self.max_frame_length)),
-        }
-    }
-}
-
-/// How much of the next frame the read buffer holds.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BufferState {
-    /// Fewer than [`LENGTH_HEADER_SIZE`] bytes are buffered.
-    HeaderIncomplete {
-        /// Header bytes received so far.
-        bytes_received: usize,
-    },
-    /// The header is complete but the declared payload is not.
-    PayloadIncomplete {
-        /// Payload bytes received so far.
-        bytes_received: usize,
-        /// Payload length the header declares.
-        expected: usize,
-    },
-    /// A complete frame is buffered.
-    Complete,
-    /// The declared payload exceeds the configured maximum.
-    Oversized,
-}
-
-impl BufferState {
-    /// Classify `src` without consuming any of it.
-    fn classify(src: &BytesMut, max_frame_length: usize) -> Self {
-        if src.len() < LENGTH_HEADER_SIZE {
-            return Self::HeaderIncomplete {
-                bytes_received: src.len(),
-            };
-        }
-        let Some(declared) = declared_payload_length(src) else {
-            // The header slice is present, so this is unreachable in practice;
-            // treat it as an incomplete header rather than guessing.
-            return Self::HeaderIncomplete {
-                bytes_received: src.len(),
-            };
-        };
-        if declared > max_frame_length {
-            return Self::Oversized;
-        }
-        let received = src.len() - LENGTH_HEADER_SIZE;
-        if received < declared {
-            return Self::PayloadIncomplete {
-                bytes_received: received,
-                expected: declared,
-            };
-        }
-        Self::Complete
-    }
-}
-
-/// Read the big-endian length prefix without consuming it.
-fn declared_payload_length(src: &BytesMut) -> Option<usize> {
-    let header = src.get(..LENGTH_HEADER_SIZE)?;
-    let bytes = <[u8; LENGTH_HEADER_SIZE]>::try_from(header).ok()?;
-    usize::try_from(read_network_u32(bytes)).ok()
-}
-
-/// Reclassify `tokio_util`'s oversize error as a structured framing error.
-///
-/// The inner codec reports a length prefix beyond `max` as an [`io::Error`] of
-/// kind `InvalidData` whose source is [`LengthDelimitedCodecError`]. Reported
-/// unchanged, the recovery coordinator would present it to a
-/// [`RecoveryPolicyHook`] as [`CodecError::Io`] and record `error_type="io"`,
-/// so an operator could not tell a framing failure apart from a transport
-/// failure.
-///
-/// The declared length is still in `src` because the inner decoder returns
-/// before it consumes the header. If it cannot be read, the error is passed
-/// through untouched rather than reporting a size that was never observed.
-fn as_framing_error(error: io::Error, src: &BytesMut, max: usize) -> io::Error {
-    let is_oversize = error.kind() == io::ErrorKind::InvalidData
-        && error
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<LengthDelimitedCodecError>())
-            .is_some();
-    if !is_oversize {
-        return error;
-    }
-
-    declared_payload_length(src).map_or(error, |size| {
-        CodecError::Framing(FramingError::OversizedFrame { size, max }).into()
-    })
-}
-
-/// Recover the structured EOF condition from a decoder's I/O error.
-///
-/// The default [`LengthDelimitedDecoder`] reports truncation as
-/// [`CodecError::Eof`]. A custom decoder opts in to `on_eof` dispatch by
-/// returning the same error from its `decode_eof` implementation.
-pub(crate) fn eof_condition(error: &io::Error) -> Option<EofError> {
-    error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<CodecError>())
-        .and_then(|codec_error| match codec_error {
-            CodecError::Eof(eof) => Some(*eof),
-            _ => None,
-        })
-}
-
-/// Encoder half of [`LengthDelimitedFrameCodec`].
-#[doc(hidden)]
-pub struct LengthDelimitedEncoder {
-    /// Stateful length-delimited encoder used for one stream.
-    inner: LengthDelimitedCodec,
-    /// Local limit checked before delegating to the underlying encoder.
-    max_frame_length: usize,
-}
-
-impl Encoder<Bytes> for LengthDelimitedEncoder {
-    type Error = io::Error;
-
-    fn encode(&mut self, item: Bytes, dst: &mut BytesMut) -> Result<(), Self::Error> {
-        if item.len() > self.max_frame_length {
-            return Err(CodecError::Framing(FramingError::OversizedFrame {
-                size: item.len(),
-                max: self.max_frame_length,
-            })
-            .into());
-        }
-        // `tokio_util` copies the payload into `dst`; the counter records that
-        // copy so a byte-level baseline can report it even though the
-        // allocation count does not change.
-        crate::benchmark_counters::record_framed(item.len());
-        self.inner.encode(item, dst)
-    }
-}
-
-impl FrameCodec for LengthDelimitedFrameCodec {
-    type Frame = Bytes;
-    type Decoder = LengthDelimitedDecoder;
-    type Encoder = LengthDelimitedEncoder;
-
-    fn decoder(&self) -> Self::Decoder {
-        LengthDelimitedDecoder {
-            inner: self.new_inner_codec(),
-            max_frame_length: self.max_frame_length,
-        }
-    }
-
-    fn encoder(&self) -> Self::Encoder {
-        LengthDelimitedEncoder {
-            inner: self.new_inner_codec(),
-            max_frame_length: self.max_frame_length,
-        }
-    }
-
-    fn frame_payload(frame: &Self::Frame) -> &[u8] { frame.as_ref() }
-
-    fn frame_payload_bytes(frame: &Self::Frame) -> Bytes { frame.clone() }
-
-    fn wrap_payload(&self, payload: Bytes) -> Self::Frame { payload }
-
-    fn max_frame_length(&self) -> usize { self.max_frame_length }
+    /// Largest payload [`wrap_payload`][Self::wrap_payload] can take while the
+    /// encoder still accepts the resulting frame.
+    ///
+    /// Callers that choose a payload size themselves, such as the client's
+    /// [`send_streaming`](crate::client::WireframeClient::send_streaming),
+    /// budget against this value. The default returns
+    /// [`max_frame_length`][Self::max_frame_length], which is correct only
+    /// when the encoder accepts a payload of that full length.
+    ///
+    /// Override this method when the encoder accepts less than that:
+    ///
+    /// - it counts bytes the codec adds (a tag, a sequence number, an in-band header) against its
+    ///   limit, so return the limit less those bytes; or
+    /// - the wire format's length field cannot declare a payload as large as the configured limit,
+    ///   so return the smaller of the two.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::codec::{FrameCodec, LengthDelimitedFrameCodec};
+    ///
+    /// let codec = LengthDelimitedFrameCodec::new(128);
+    /// assert_eq!(codec.max_payload_length(), 128);
+    /// ```
+    fn max_payload_length(&self) -> usize { self.max_frame_length() }
 }
 
 #[cfg(test)]

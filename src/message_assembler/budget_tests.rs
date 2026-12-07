@@ -4,23 +4,14 @@
 //! Enforcement tests (connection, in-flight, dual, isolation, headroom,
 //! single-frame bypass) are in the `enforcement` sub-module.
 
-use std::{
-    num::NonZeroUsize,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use proptest::prelude::*;
 use rstest::{fixture, rstest};
 
 use crate::message_assembler::{
-    EnvelopeRouting,
-    FirstFrameInput,
     MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES,
-    MessageAssemblyError,
     MessageAssemblyState,
-    MessageKey,
-    budget::check_size_limit,
-    test_helpers::{continuation_header, first_header},
+    test_helpers::{continuation_header, submit_first, submit_first_at},
 };
 
 // ---------------------------------------------------------------------------
@@ -35,42 +26,6 @@ const SINGLE_ENTRY_PAYLOAD: usize = 20;
 const SINGLE_ENTRY_BUDGET: usize = MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES + SINGLE_ENTRY_PAYLOAD;
 /// Budget that exactly fits two entries carrying 20 payload bytes in total.
 const TWO_ENTRY_BUDGET: usize = 2 * MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES + 20;
-
-/// Build a [`FirstFrameHeader`] and [`FirstFrameInput`] in the caller's
-/// scope from a key, body slice, and finality flag.
-///
-/// Encapsulates the header construction and input validation common to all
-/// first-frame submission helpers.  The macro expands to two `let` bindings
-/// (`$hdr` for the header, `$inp` for the input) so the header lives long
-/// enough for the input's borrow.
-macro_rules! create_first_frame_input {
-    ($hdr:ident, $inp:ident, $key:expr, $body:expr, $is_last:expr) => {
-        let $hdr = first_header($key, $body.len(), $is_last);
-        let $inp = FirstFrameInput::new(&$hdr, EnvelopeRouting::default(), vec![], $body).unwrap();
-    };
-}
-
-/// Submit a first frame with `body_len` bytes of body data.
-fn submit_first(
-    state: &mut MessageAssemblyState,
-    key: u64,
-    body: &[u8],
-    is_last: bool,
-) -> Result<Option<crate::message_assembler::AssembledMessage>, MessageAssemblyError> {
-    create_first_frame_input!(_header, input, key, body, is_last);
-    state.accept_first_frame(input)
-}
-
-/// Submit a first frame at a specific timestamp.
-fn submit_first_at(
-    state: &mut MessageAssemblyState,
-    key: u64,
-    body: &[u8],
-    now: Instant,
-) -> Result<Option<crate::message_assembler::AssembledMessage>, MessageAssemblyError> {
-    create_first_frame_input!(_header, input, key, body, false);
-    state.accept_first_frame_at(input, now)
-}
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -184,68 +139,6 @@ fn single_frame_message_not_counted_in_buffered_bytes(
 }
 
 // =============================================================================
-// Size-limit helper boundaries (issue #825)
-// =============================================================================
-
-/// Lengths from the ordinary range and from the top of `usize`, where addition
-/// stops being representable.
-///
-/// A uniform generator almost never lands within a few bytes of `usize::MAX`,
-/// which is exactly where `accumulated + body_len` overflows.
-fn near_max_lengths() -> impl Strategy<Value = usize> {
-    prop_oneof![
-        0usize..=64,
-        (0usize..=3).prop_map(|offset| usize::MAX - offset)
-    ]
-}
-
-/// Turn a generated length into a limit, substituting one for zero.
-///
-/// A generated zero cannot be a limit, and biasing it to `NonZeroUsize::MIN`
-/// keeps every case under the smallest legal cap.
-fn generated_limit(value: usize) -> NonZeroUsize {
-    NonZeroUsize::new(value).unwrap_or(NonZeroUsize::MIN)
-}
-
-proptest! {
-    /// Admission succeeds exactly when the sum is representable and within the
-    /// limit, and every rejection reports the length that triggered it.
-    ///
-    /// `check_size_limit` is the single helper both admission paths use, so
-    /// pinning it here covers the first-frame and continuation callers at once.
-    #[test]
-    fn size_limit_admits_only_representable_sums_within_the_limit(
-        cap_bytes in near_max_lengths(),
-        accumulated in near_max_lengths(),
-        body_len in near_max_lengths(),
-    ) {
-        let cap = generated_limit(cap_bytes);
-        let key = MessageKey(1);
-        let outcome = check_size_limit(cap, key, accumulated, body_len);
-
-        match accumulated.checked_add(body_len) {
-            None => prop_assert_eq!(
-                outcome,
-                Err(MessageAssemblyError::MessageTooLarge {
-                    key,
-                    attempted: usize::MAX,
-                    limit: cap,
-                })
-            ),
-            Some(total) if total > cap.get() => prop_assert_eq!(
-                outcome,
-                Err(MessageAssemblyError::MessageTooLarge {
-                    key,
-                    attempted: total,
-                    limit: cap,
-                })
-            ),
-            Some(total) => prop_assert_eq!(outcome, Ok(total)),
-        }
-    }
-}
-
-// =============================================================================
 // Budget enforcement tests — see budget_enforcement_tests.rs
 // =============================================================================
 
@@ -258,3 +151,10 @@ mod enforcement;
 
 #[path = "concurrency_cap_tests.rs"]
 mod concurrency_cap;
+
+// =============================================================================
+// First-frame domain-overflow admission — see overflow_admission_tests.rs
+// =============================================================================
+
+#[path = "overflow_admission_tests.rs"]
+mod overflow_admission;

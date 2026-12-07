@@ -15,6 +15,8 @@ mod manager;
 mod policy;
 mod scheduler;
 mod slot;
+#[cfg(any(test, feature = "test-support"))]
+mod strategy;
 mod sync;
 #[cfg(test)]
 mod test_support;
@@ -25,3 +27,5 @@ pub use config::ClientPoolConfig;
 pub use handle::PoolHandle;
 pub use lease::PooledClientLease;
 pub use policy::PoolFairnessPolicy;
+#[cfg(any(test, feature = "test-support"))]
+pub use strategy::PoolAcquisitionStrategy;

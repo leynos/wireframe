@@ -291,9 +291,93 @@ fn main() -> wireframe::Result<()> {
 }
 ```
 
-A frame with no matching route is logged and dropped without a response. A
-frame that fails to decode counts towards a failure limit: a connection closes
-after ten failures with no successfully dispatched message in between.
+A frame with no matching route is logged and dropped without a response unless
+you register a [fallback handler](#fallback-handlers). A frame that fails to
+decode counts towards a failure limit: a connection closes after ten failures
+with no successfully dispatched message in between.
+
+### Fallback handlers
+
+`fallback` registers a response-producing handler for any buffered message
+whose identifier has no registered route. It has the same handler shape as
+`route_response`, so it may reply with one frame, several, a stream, or nothing:
+
+<!-- tested-example: guide-fallback-route-example -->
+```rust
+use std::sync::Arc;
+
+use wireframe::{
+    app::{Envelope, Packet, ResponseHandler, WireframeApp},
+    client::WireframeClient,
+    correlation::CorrelatableFrame,
+    response::Response,
+    server::WireframeServer,
+};
+
+const LOGIN: u32 = 1;
+const UNKNOWN: u32 = 9_999;
+
+fn login() -> ResponseHandler<Envelope> {
+    Arc::new(|request: &Envelope| {
+        let reply = Envelope::new(LOGIN, request.correlation_id(), b"ok".to_vec());
+        Box::pin(async move { Response::Single(reply) })
+    })
+}
+
+fn unknown_operation() -> ResponseHandler<Envelope> {
+    Arc::new(|request: &Envelope| {
+        // The fallback keeps the identifier and correlation the peer sent.
+        let status = format!("unknown operation {}", request.id()).into_bytes();
+        let reply = Envelope::new(request.id(), request.correlation_id(), status);
+        Box::pin(async move { Response::Single(reply) })
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app: WireframeApp = WireframeApp::new()?
+        .route_response(LOGIN, login())?
+        .fallback(unknown_operation());
+    let server = WireframeServer::from_app(app).bind("127.0.0.1:0".parse()?)?;
+    let address = server.local_addr().expect("a bound server has an address");
+    let shutdown = server.spawn().await?;
+
+    let mut client = WireframeClient::builder().connect(address).await?;
+    let request = Envelope::new(UNKNOWN, Some(7), Vec::new());
+    let response: Envelope = client.call_correlated(request).await?;
+    assert_eq!(response.id(), UNKNOWN);
+    assert_eq!(response.payload_bytes(), b"unknown operation 9999");
+
+    client.close().await;
+    shutdown.stop();
+    shutdown.drained().await?;
+    Ok(())
+}
+```
+
+The original identifier and correlation identifier reach the handler, so a
+protocol can answer an unknown operation without registering one handler per
+identifier or rewriting the identifier in its codec. A registered route always
+wins; registering another fallback replaces the first; and no identifier is
+reserved. Return `Response::Empty` to answer nothing: the connection stays open
+and serves the next message. With no fallback registered, an unmatched
+identifier is logged and dropped exactly as before.
+
+Two limits apply:
+
+- `wrap` middleware does not run for the fallback, so authentication or
+  authorization performed in middleware does not protect it. Re-check inside
+  the handler if that matters.
+- The fallback answers buffered messages only and never receives a streaming
+  request body. Only an identifier registered with `streaming_route` opens a
+  body stream; an unregistered identifier is treated as buffered (and assembled
+  when an assembler is installed), so it can reach the fallback. The defensive
+  refusal of a streaming message that finds no handler is unchanged.
+
+See [ADR 024](adrs/adr-0024-unknown-route-fallback-handler.md) for the
+rationale and the rejected alternatives. Each fallback dispatch also emits a
+`debug` event naming the message identifier and correlation identifier, and the
+no-fallback warning keeps its existing text and fields.
 
 ### Custom envelopes
 
@@ -451,6 +535,12 @@ reply, call the inner service and then replace `response.frame_mut()`, as
 bytes through `request.frame_mut()` too. `ServiceRequest` and `ServiceResponse`
 also expose the correlation identifier.
 
+The chain wraps registered routes only. A
+[fallback handler](#fallback-handlers) runs without it, so authentication or
+authorization performed in middleware does not apply to an unmatched
+identifier. If the fallback must be protected, check authorization inside the
+handler as well.
+
 ### What `from_fn` is for
 
 `middleware::from_fn` turns an async function into a `Transform`, which is
@@ -605,6 +695,17 @@ An inbound `Envelope` frame must contain exactly one value, so trailing bytes
 are a decoding error. The limit relies on bincode's accounting, and is not a
 general allocator quota, so protocols with further resource needs should
 validate peer input themselves.
+
+The fixed budget is also not relative to the size of the input. A small frame
+can declare a container length just below 16 MiB and make the decoder reserve
+and initialize that capacity before it discovers the entry bytes are missing.
+Protocols that nest a second encoded payload inside an envelope should validate
+the peer-declared counts and string lengths against the bytes that remain
+before decoding. The `packet_enum` example does this in its serializer: it
+walks the inner frame without allocating, rejects header counts above its
+policy cap or above the remaining bytes, and turns the rejection into a
+connection-level decode failure so the per-connection malformed-input limit
+applies.
 
 ## Custom frame codecs
 
@@ -774,6 +875,12 @@ When you write a codec, keep these rules in mind:
   uses it only when the deserialized envelope lacks an identifier.
 - `max_frame_length` sizes buffers and derives budgets and fragmentation
   defaults. Both decoder and encoder must enforce the limit.
+- `max_payload_length` is the largest payload `wrap_payload` can take while the
+  encoder still accepts the frame. It defaults to `max_frame_length`. Override
+  it when the encoder accepts less: it counts bytes the codec adds, such as a
+  tag or sequence number, against its limit, or the length field cannot declare
+  a payload as large as the configured limit. The client's `send_streaming`
+  sizes its chunks from it.
 - Wireframe clones the codec per connection, so make sure `Clone` produces
   independent state if the codec holds any, such as sequence counters.
 
@@ -788,6 +895,12 @@ Storing the payload as `Bytes`, as `TaggedFrame` does, and overriding
 count. In the decoder, use `BytesMut::split_to(...).freeze()` rather than
 `.to_vec()`. The default `frame_payload_bytes` copies from the `frame_payload`
 slice, so codecs using `Vec<u8>` keep working.
+
+`WireframeClient` takes each received payload through `into_payload_buffer`,
+because its after-receive hooks may rewrite the payload in place. The default
+copies the `frame_payload` slice into a `BytesMut`. Override it when the frame
+owns its payload: `BytesMut::from(frame.payload)` reuses a `Bytes` allocation
+that has no other owner and copies only when the storage is shared.
 
 ### Codec errors
 
@@ -1143,8 +1256,13 @@ the message assembler sees it. Four limits protect the reassembling side:
 - `max_concurrent_partials` limits incomplete messages per connection.
 - `max_buffered_bytes` caps their total size. It counts retained payload bytes
   only: per-partial metadata, spare buffer capacity, and any minimum per-entry
-  charge are excluded. The concurrent-partial cap is what bounds empty or tiny
-  incomplete series that the byte cap would admit cheaply.
+  charge are excluded. The count is the logical payload length, not the
+  capacity of the backing `Vec`, allocator overhead, or bytes retained after a
+  partial leaves the map. An aggregate total that `usize` cannot represent is
+  rejected rather than saturated: the error reports `attempted: usize::MAX`
+  and, when no cap is configured, `limit: NonZeroUsize::MAX`. The
+  concurrent-partial cap is what bounds empty or tiny incomplete series that
+  the byte cap would admit cheaply.
 
 Exceeding either of the last two closes the connection immediately.
 `for_frame_budget` sets them to `min(frame_budget, 64)` partial messages and
@@ -1437,6 +1555,14 @@ assembled and later delivered as a single chunk. The per-connection queue holds
 up to 64 completed messages. A further completion while it is full ends the
 connection with `InvalidData`.
 
+The buffered [fallback handler](#fallback-handlers) never receives a streaming
+request body: only an identifier registered with `streaming_route` opens a body
+stream, and its message goes to that handler. An identifier with no route is
+classified as buffered, so it can reach the fallback once its message
+completes. The defensive refusal of a streaming message that finds no handler
+is unchanged, and the internal streaming fallback that assembles a completed
+message for an existing streaming route is a separate mechanism.
+
 Before each chunk is delivered, assembly checks sequence, message size and any
 declared body total. A duplicate or a gap leaves the partial assembly available
 for recovery. The runtime attempts to deliver `InvalidData` for a terminal
@@ -1544,7 +1670,9 @@ validates the declaration first. A contradiction reports
 `DeclaredTotalTooSmall` or `DeclaredTotalMismatch` even when the frame also
 exceeds the cap. Once the declaration is valid, the runtime rejects an
 oversized first frame with `MessageTooLarge` before buffering it. The cap also
-applies to every continuation.
+applies to every continuation. The per-message check uses checked arithmetic:
+equality with the cap is admitted, and a size that `usize` cannot represent is
+rejected as `usize::MAX`.
 
 Each buffered partial is also charged a fixed
 `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64 bytes) against the aggregate
@@ -1553,6 +1681,17 @@ towards per-frame admission and pressure; `total_buffered_bytes` still reports
 exact payload bytes, and `total_charged_bytes` reports the budget figure.
 Streaming partials carry no entry charge, though their body chunks are metered
 through the connection queue.
+
+The aggregate check uses the same checked arithmetic. A charged total exactly
+equal to a limit is admitted, and one byte beyond it is rejected. A total that
+`usize` cannot represent is rejected with `attempted` set to `usize::MAX`, even
+when a limit is `NonZeroUsize::MAX` or no aggregate budget is configured. When
+both budgets apply, the connection budget is reported first. A refused first
+frame admits nothing, while a refused continuation frees its partial assembly.
+Admission sweeps expired assemblies before it decides, so a refusal preserves
+the post-sweep state. The figures are logical payload lengths, not the capacity
+of the backing buffers, allocator overhead, or bytes retained after an assembly
+closes. See [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 #### Concurrent assembly cap
 
@@ -1609,9 +1748,11 @@ consumer is told exactly once.
 ## Protocol hooks
 
 `WireframeProtocol` gathers callbacks for a protocol. Install an implementation
-with `with_protocol`, after any `with_codec` call. It must use
-`ProtocolError = ()`, and its frame type must be the codec's frame, which is
-`Bytes` for the default codec:
+with `with_protocol`, after any `with_codec` call. Its frame type must be the
+codec's frame, which is `Bytes` for the default codec. Its `ProtocolError` is
+`()` when the protocol has no [typed errors](#typed-protocol-errors). Otherwise
+it may be any `'static` type, though only a `Debug + Send + Sync + 'static` one
+can be raised by a handler:
 
 <!-- tested-example: guide-protocol-hooks -->
 ```rust
@@ -1671,6 +1812,94 @@ To supply callbacks without a whole protocol, when driving a
 [`ConnectionActor`](#the-connection-actor) yourself, fill in
 `CustomProtocolHooks` and convert it with `.into()`. `ProtocolHooks` is an enum
 of `None`, `Protocol`, and `Custom`.
+
+### Typed protocol errors
+
+A streamed reply fails by yielding `WireframeError::Protocol`. Declare the
+error as the protocol's `ProtocolError`, register the handler that raises it
+with `route_fallible_response`, and `handle_error` receives the value:
+
+<!-- tested-example: guide-typed-protocol-error -->
+```rust
+use std::sync::Arc;
+
+use bytes::Bytes;
+use wireframe::{
+    WireframeError,
+    app::{Envelope, ResponseHandler, WireframeApp},
+    hooks::{ConnectionContext, WireframeProtocol},
+    response::{FrameStream, Response},
+};
+
+const ROWS: u32 = 1;
+
+#[derive(Debug)]
+enum QueryError {
+    Cancelled,
+    RowTooLarge { bytes: usize },
+}
+
+struct Queries;
+
+impl WireframeProtocol for Queries {
+    type Frame = Bytes;
+    type ProtocolError = QueryError;
+
+    fn handle_error(&self, error: QueryError, context: &mut ConnectionContext) {
+        let connection = context.connection_id();
+        match error {
+            QueryError::Cancelled => tracing::info!(?connection, "query cancelled"),
+            QueryError::RowTooLarge { bytes } => {
+                tracing::error!(?connection, bytes, "row exceeded the frame budget");
+            }
+        }
+    }
+}
+
+fn rows() -> ResponseHandler<Envelope, QueryError> {
+    Arc::new(|_request: &Envelope| {
+        Box::pin(async {
+            let frames: FrameStream<Envelope, QueryError> =
+                Box::pin(futures::stream::iter(vec![
+                    Ok(Envelope::new(ROWS, None, b"first".to_vec())),
+                    Err(WireframeError::Protocol(QueryError::RowTooLarge { bytes: 70_000 })),
+                ]));
+            Response::Stream(frames)
+        })
+    })
+}
+
+fn main() -> wireframe::Result<()> {
+    let app: WireframeApp = WireframeApp::new()?.route_fallible_response(ROWS, rows())?;
+    let _app = app.with_protocol(Queries);
+    Ok(())
+}
+```
+
+The error must be `Debug + Send + Sync + 'static`. The application carries it
+from the handler to the hook as an `ErasedProtocolError`, and the hook runs
+when the value inside has the protocol's `ProtocolError` type. The compiler
+does not check that it does. A value of any other type is logged as a warning
+and skips `handle_error`; the reply still ends without a terminator and the
+connection still closes. Cover each route that raises an error with a test that
+raises it.
+
+A protocol that should receive every error, whatever its type, declares
+`type ProtocolError = ErasedProtocolError` and inspects the value with `is`,
+`downcast_ref`, or `downcast`. A handler may likewise raise an
+`ErasedProtocolError`; the hook then runs if the value it wraps has the
+protocol's type.
+
+Wireframe logs that a protocol error ended a reply, and the type names on a
+mismatch, but never the error value. Log the value in `handle_error` if it is
+safe to record.
+
+`route_response` is the same registration with the error fixed to `()`. Keep
+using it for replies that raise no typed error.
+
+`protocol()` and `protocol_hooks()` name `ErasedProtocolError` as their error
+type whatever the protocol declares, because they return the application's
+adapter around it.
 
 ### When a peer vanishes mid-frame
 
@@ -1959,7 +2188,7 @@ label.
 | `wireframe_codec_errors_total`                            | Counter   | Decoder failures, by `error_type` and `recovery_policy`. |
 | `wireframe_response_cancellations_total`                  | Counter   | Streamed replies cut short, by `reason`.                 |
 | `wireframe_push_writes_abandoned_total`                   | Counter   | Pushed frames dropped before delivery, by `reason`.      |
-| `wireframe_push_rate_limited_total`                       | Counter   | `try_push` calls refused by the rate limit.              |
+| `wireframe_push_rate_limited_total`                       | Counter   | Only `try_push` calls refused by the rate limit.         |
 | `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`. |
 
 _Table 7: Server metrics._
@@ -2005,8 +2234,11 @@ rejected during assembly. Payload bytes are excluded from the logs.
 
 ## The client runtime
 
-`WireframeClient` uses the same framing and serialization layers as the server,
-so both ends of a protocol share one definition.
+`WireframeClient` uses the same framing and serialization contracts as the
+server, so both ends of a protocol share one definition. Its default framing is
+a length prefix that matches the server's default codec; a protocol with its own
+`FrameCodec` installs that codec on the client as well, as
+[Framing with the server's codec](#framing-with-the-servers-codec) describes.
 
 ### Connecting and calling
 
@@ -2073,24 +2305,84 @@ cargo run --example client_echo_login --features examples
 
 Table 8 lists what you can configure on the builder.
 
-| Surface            | API                                    | Default                                        | Use when                                             |
-| ------------------ | -------------------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
-| Serializer         | `serializer(...)`                      | `BincodeSerializer`                            | The protocol uses another encoding.                  |
-| Frame codec        | `codec_config(ClientCodecConfig)`      | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.         |
-| Socket tuning      | `socket_options(SocketOptions)`        | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.        |
-| Preamble           | `with_preamble(T)`                     | Disabled                                       | The protocol negotiates before framed traffic.       |
-| Preamble timeout   | `preamble_timeout(Duration)`           | Disabled                                       | A stalled handshake should fail fast.                |
-| Setup hook         | `on_connection_setup(...)`             | Disabled                                       | You keep per-connection state.                       |
-| Teardown hook      | `on_connection_teardown(...)`          | Disabled                                       | Closing should flush or release something.           |
-| Error hook         | `on_error(...)`                        | Disabled                                       | Failures should reach your observability.            |
-| Before-send hook   | `before_send(...)`                     | Disabled                                       | You inspect or change bytes before they are written. |
-| After-receive hook | `after_receive(...)`                   | Disabled                                       | You inspect or change bytes after they are read.     |
-| Tracing            | `tracing_config(TracingConfig)`        | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing.   |
-| Pool               | `connect_pool(addr, ClientPoolConfig)` | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.       |
+| Surface            | API                                            | Default                                        | Use when                                           |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------- | -------------------------------------------------- |
+| Serializer         | `serializer(...)`                              | `BincodeSerializer`                            | The protocol uses another encoding.                |
+| Frame limits       | `codec_config(ClientCodecConfig)`              | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.       |
+| Frame codec        | `with_codec(F)`                                | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.       |
+| Socket tuning      | `socket_options(SocketOptions)`                | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.      |
+| Preamble           | `with_preamble(T)`                             | Disabled                                       | The protocol negotiates before framed traffic.     |
+| Preamble timeout   | `preamble_timeout(Duration)`                   | Disabled                                       | A stalled handshake should fail fast.              |
+| Setup hook         | `on_connection_setup(...)`                     | Disabled                                       | You keep per-connection state.                     |
+| Teardown hook      | `on_connection_teardown(...)`                  | Disabled                                       | Closing should flush or release something.         |
+| Error hook         | `on_error(...)`                                | Disabled                                       | Failures should reach your observability.          |
+| Before-send hook   | `before_send(...)`, `try_before_send(...)`     | Disabled                                       | You inspect or change bytes, or reject a frame.    |
+| After-receive hook | `after_receive(...)`, `try_after_receive(...)` | Disabled                                       | You inspect, change, or verify a frame.            |
+| Tracing            | `tracing_config(TracingConfig)`                | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing. |
+| Pool               | `connect_pool(addr, ClientPoolConfig)`         | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.     |
 
 _Table 8: Client builder configuration._
 
 Call `with_preamble` before `preamble_timeout`, or the timeout is ignored.
+
+### Framing with the server's codec
+
+A server that calls `WireframeApp::with_codec` no longer speaks the default
+length prefix, so its client needs the same codec. Pass it to `with_codec` on
+the client builder. The client then builds its transport from that codec's
+decoder and encoder, wraps each serialized message with `wrap_payload`, and
+takes its limits from the codec: `max_frame_length` sizes the read buffer, and
+`max_payload_length` bounds each `send_streaming` chunk:
+
+<!-- tested-example: guide-client-frame-codec -->
+```rust,no_run
+use wireframe::{
+    app::Envelope,
+    client::WireframeClient,
+    codec::{FrameCodec, examples::MysqlFrameCodec},
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Build the codec once and hand a clone to each end, so the server's
+    // `with_codec` and the client's cannot drift apart.
+    let codec = MysqlFrameCodec::new(4096);
+
+    let mut client = WireframeClient::builder()
+        .with_codec(codec.clone())
+        .connect("127.0.0.1:7878".parse()?)
+        .await?;
+    assert_eq!(client.codec().max_frame_length(), 4096);
+
+    let request = Envelope::new(1, None, b"ping".to_vec());
+    let _reply: Envelope = client.call_correlated(request).await?;
+
+    client.close().await;
+    Ok(())
+}
+```
+
+`with_codec` keeps every other builder setting. The length-prefix settings
+`codec_config`, `max_frame_length`, and `length_format` describe
+`ClientCodecConfig` only, so they are unavailable once `with_codec` installs a
+codec of another type; configure that codec before you pass it in. Passing a
+`ClientCodecConfig` to `with_codec` keeps the builder on the default codec
+type, and the settings stay available. `WireframeClient::codec` returns the
+installed codec, and `WireframeClient::codec_config` remains for a client on
+the default.
+
+Three limits apply to a client with a replacement codec:
+
+- The client still reads the correlation identifier from the deserialized
+  message. It does not consult `FrameCodec::correlation_id`, so a protocol that
+  carries its identifier only in the frame header cannot use `call_correlated`
+  yet.
+- The client has no fragmentation layer. A message must fit in one frame.
+- `connect_pool` is available on the default codec only.
+
+A type annotation that must accept any codec names it as the fourth parameter:
+`WireframeClient<S, T, C, F>`. Omitting it means the default, so existing
+annotations keep their meaning.
 
 For screen readers: the following sequence diagram shows the client lifecycle:
 connect, optional preamble exchange, message exchange, error handling, and
@@ -2233,12 +2525,33 @@ preamble, and its state goes to teardown when you call `close()`. Dropping a
 client without calling `close()` skips teardown. Register setup first, because
 it resets the teardown hook.
 
-The error hook sees failures from `send`, `receive`, and `call` operations. It
+The error hook sees failures from `send`, `receive`, `call`, and
+`send_streaming` operations, including a frame rejected by a request hook. It
 does not see failures from connecting or from the preamble, because the client
-does not exist yet, or errors yielded by a `ResponseStream`.
+does not exist yet. It does see a `ResponseStream`'s terminal error, as
+described below.
 
-Request hooks run on bytes. They are synchronous, so capture an `Arc` for any
-mutable state, and several of a kind run in the order they were registered:
+Each direction has one hook chain built from two forms. The legacy forms run on
+bytes, cannot fail, and cannot see connection state:
+
+- `before_send` is `Fn(&mut Vec<u8>)`, invoked after serialization and before
+  framing.
+- `after_receive` is `Fn(&mut bytes::BytesMut)`, invoked after de-framing and
+  before deserialization.
+
+The contextual forms, `try_before_send` and `try_after_receive`, receive an
+[`OutboundFrameContext`](https://docs.rs/wireframe/latest/wireframe/client/struct.OutboundFrameContext.html)
+or
+[`InboundFrameContext`](https://docs.rs/wireframe/latest/wireframe/client/struct.InboundFrameContext.html)
+and return `Result<(), ClientHookError>`. A context exposes `origin()`,
+`direction()`, `correlation_id()`, `state()`, `state_mut()`, `payload()`, and a
+mutable payload accessor. `state()` is the value returned by
+`on_connection_setup`, or `None` when no setup handler is registered, so a hook
+no longer needs to capture a separate shared handle for negotiated state.
+
+Both forms share one chain per direction and run in registration order. The
+hooks are synchronous, so a legacy hook that needs mutable state captures an
+`Arc`; a contextual hook can mutate the setup state through `state_mut()`.
 
 <!-- tested-example: guide-client-hooks -->
 ```rust,no_run
@@ -2247,7 +2560,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use wireframe::client::WireframeClient;
+use wireframe::client::{ClientHookError, WireframeClient};
 
 struct Session {
     requests: AtomicUsize,
@@ -2278,6 +2591,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .after_receive(move |_bytes: &mut bytes::BytesMut| {
             received_counter.fetch_add(1, Ordering::SeqCst);
         })
+        .try_before_send(|ctx| {
+            if let Some(session) = ctx.state_mut() {
+                session.requests.fetch_add(1, Ordering::SeqCst);
+            }
+            if ctx.payload().is_empty() {
+                return Err(ClientHookError::new("empty requests are not allowed"));
+            }
+            Ok(())
+        })
+        .try_after_receive(|ctx| {
+            if ctx.state().is_none() {
+                return Err(ClientHookError::new("connection state is unavailable"));
+            }
+            Ok(())
+        })
         .connect("127.0.0.1:7878".parse()?)
         .await?;
 
@@ -2286,9 +2614,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Request hooks fire on `send`, `send_envelope`, `call`, `call_correlated`, the
-request in `call_streaming`, `receive`, `receive_envelope`, and
-`ResponseStream` polling. Frames from `send_streaming` bypass `before_send`.
+These are the exact covered paths:
+
+| Origin                               | When it runs                                                                                                                                                     |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                                                                         |
+| `FrameOrigin::StreamChunk { index }` | Every frame emitted by `send_streaming`, including the first. `index` is zero-based and counts frames already written in the current `send_streaming` operation. |
+| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                                                                    |
+| `FrameOrigin::StreamResponse`        | Every frame read by `ResponseStream`, including the terminator. The context's `correlation_id()` is the identifier the request expects.                          |
+
+The preamble is not hooked. Frames written or read during the preamble exchange
+never reach either chain.
+
+Rejecting a frame returns `ClientHookError` from the hook. The caller receives
+[`ClientError::HookRejected`](https://docs.rs/wireframe/latest/wireframe/client/enum.ClientError.html)
+carrying the origin and the hook's own error, and the error hook runs exactly
+once before the rejection is returned. The connection must not be reused after
+a hook rejection: `ClientError::should_recycle_connection()` returns `true` for
+every rejection. An earlier hook in the chain may have changed the connection
+state, or state captured in its closure, and the client cannot prove that the
+peer observed the same state. A later `StreamChunk` also leaves a partial body
+on the wire, and any inbound `Response` or `StreamResponse` has already
+consumed a frame.
+
+A pooled client acts on that classification and discards the socket. A direct
+client is not closed automatically, so its caller must close and reconnect
+before sending again; reconnecting does not reset state captured in a hook
+closure.
+
+Recycling rebuilds only the state produced by `on_connection_setup`: the next
+connection reruns the setup handler. The hook chain itself is registered once
+on the builder and shared by every connection, so state captured inside a hook
+closure survives recycling and is never reset by the client. A hook that keeps
+protocol state, such as a signing sequence, must therefore do one of the
+following:
+
+- Keep that state in the connection state `C`, which a rejection discards and
+  setup rebuilds. This is the only option that resynchronizes a new connection.
+- Register a validating hook before the hook that advances the state. Ordering
+  prevents a speculative mutation for the rejected frame, but it does not
+  restore a captured sequence that already advanced on an earlier successful
+  frame, and a replacement peer may restart that sequence at zero.
+- Restore the rejected frame's changes before returning `Err`. Like ordering,
+  this limits the blast radius of one rejection; it is not reconnection
+  recovery.
+
+When a new connection starts, captured state must either be connection-owned or
+be explicitly resynchronized with the peer; neither ordering nor rollback does
+that. A hook that mutates captured state and then returns `Err` leaves that
+state advanced; the client does not roll it back.
+
+Registering `on_connection_setup` changes the connection state type. Legacy
+hooks survive the change in registration order; contextual hooks registered for
+the previous state type are dropped, because their signatures name that type.
+Register `try_before_send` and `try_after_receive` after the setup handler. The
+client also exposes
+[`connection_state`](https://docs.rs/wireframe/latest/wireframe/client/struct.WireframeClient.html)
+and `connection_state_mut` so application code can read or update the same
+state outside a hook.
+
+When a `ResponseStream` ends in an error, it invokes the error hook and yields
+the error only after the handler completes. Dropping the stream before then
+cancels the notification. A mapper error raised by `typed_with` is outside the
+transport stream and does not invoke the error hook.
 
 ### Tracing the client
 
@@ -2353,13 +2741,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Without `with_chunk_size`, chunks fill `max_frame_length` less the header, and
-an oversized chunk is clamped to that. A chunk size of zero, or a header at
-least as long as `max_frame_length`, returns `InvalidInput`. `with_timeout`
-bounds the whole operation. On expiry you get
-`ClientError::Wireframe(WireframeError::Io(_))` with kind `TimedOut`, and
-frames already sent remain sent, so assume partial success. The write side is
-then shut down, so do not reuse that connection.
+Without `with_chunk_size`, chunks fill the codec's `max_payload_length` less
+the header, and an oversized chunk is clamped to that. A chunk size of zero, or
+a header at least as long as `max_payload_length`, returns `InvalidInput`. On
+the default codec `max_payload_length` is `max_frame_length`, unless the length
+prefix cannot declare that much: a two-byte prefix caps the budget at 65,535
+bytes whatever limit you configure. `with_timeout` bounds the whole operation.
+On expiry you get `ClientError::Wireframe(WireframeError::Io(_))` with kind
+`TimedOut`, and frames already sent remain sent, so assume partial success. The
+write side is then shut down, so do not reuse that connection.
 
 ### Reading streamed replies
 
@@ -2460,15 +2850,17 @@ If you have already sent the request with `send_envelope`, `receive_streaming`
 takes its correlation identifier and returns the same kind of stream. The
 stream borrows the client exclusively while it exists. Dropping it releases
 that borrow, but does not drain unread response frames. In particular, a later
-`call_streaming` can encounter the earlier response's unchecked terminator and
+`call_streaming` can encounter the earlier response's ID-less terminator and
 appear to end immediately. Drain the stream through its terminator before
 reusing the client. If you abandon the stream, or it yields an error before the
 terminator, close the client and reconnect before sending another request.
 
 The stream checks the identifier on every data frame, yielding
-`ClientError::StreamCorrelationMismatch` and ending if one differs. The
-terminator is not checked, so any terminator ends the stream cleanly. Transport
-and decode failures arrive as `ClientError::Wireframe`.
+`ClientError::StreamCorrelationMismatch` and ending if one differs. A
+terminator is accepted when it carries no identifier or the request's own. One
+stamped for a different request yields the same error, so a frame meant for
+another request cannot pass for a clean ending. Transport and decode failures
+arrive as `ClientError::Wireframe`.
 
 For protocols that interleave data with notices,
 `StreamingResponseExt::typed_with` maps each frame to
@@ -2601,7 +2993,9 @@ async fn main() -> Result<(), wireframe::client::ClientError> {
 
 Table 9 lists the settings. The `Fifo` fairness policy serves waiting handles
 in the order they blocked, whereas `RoundRobin`, the default, rotates among
-them.
+them. An acquisition on an idle pool is granted directly from the calling task,
+but it cannot overtake a handle that is already waiting: when any acquisition
+is pending, a new caller joins or awaits the fairness queue instead.
 
 | Setting                    | Default      | Meaning                                                 |
 | -------------------------- | ------------ | ------------------------------------------------------- |
@@ -2621,13 +3015,20 @@ Some behaviour worth knowing:
   The slot is reserved until `receive` finishes, and calling `call` on that
   lease in between fails and discards the socket. `PoolHandle` does not pin a
   session to one socket, and does not demultiplex responses.
-- **Interrupted work discards the socket**, so a late response cannot reach the
-  next caller. This covers a cancelled operation and a lease dropped before its
-  reply was read. The next operation reconnects.
+- **Interrupted work discards the socket before reuse**, so a late response
+  cannot reach the next caller. This covers a cancelled checked-out operation
+  and a lease dropped before its reply was read. Cancelling a checked-out
+  operation also clears the lease's pending-response count and releases the
+  slot's protocol gate, so the same retained lease and other leases on that
+  slot make progress; the replacement socket reruns the preamble and setup
+  hooks. The next operation reconnects. Cancelling a checkout blocked while a
+  split-phase reply is still pending keeps the socket and its reservation, so
+  the lease can still read its reply.
 - **Preambles and setup hooks run per socket.** Reuse keeps preamble state, and
   replacing a socket runs them again.
 - **Slots rotate.** Each acquisition starts one slot further round and skips
-  full slots. If all are full, it waits.
+  full slots. If all are full, it waits. A free slot is granted without a
+  scheduler round trip unless another acquisition is already in flight.
 - **Saturation is immediate.** Once `max_waiters` is reached, `acquire` returns
   `ClientError::PoolSaturated { limit }`. No socket is affected, so retrying
   later is fine.
@@ -2642,15 +3043,15 @@ Some behaviour worth knowing:
 Table 10 lists the metrics, all with fixed labels, so they never identify slots
 or callers.
 
-| Metric                                               | Kind      | Labels and meaning                                                                            |
-| ---------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
-| `wireframe_pool_acquisitions_total`                  | Counter   | `mode` (`immediate`, `permit_race`), `outcome` (`granted`, `exhausted`, `shutdown`, `error`). |
-| `wireframe_pool_permit_races_started_total`          | Counter   | A blocked race began, because every slot was busy.                                            |
-| `wireframe_pool_permit_races_total`                  | Counter   | `outcome` (`granted`, `shutdown`, `error`, `cancelled`).                                      |
-| `wireframe_pool_permit_race_duration_seconds`        | Histogram | Time spent blocked, by the same `outcome`.                                                    |
-| `wireframe_pool_connection_discards_total`           | Counter   | Sockets discarded, by `reason`. Watch this for socket churn.                                  |
-| `wireframe_pool_scheduler_failures_total`            | Counter   | Abnormal scheduler exits.                                                                     |
-| `wireframe_pool_bookkeeping_poison_recoveries_total` | Counter   | Recoveries from poisoned internal locks.                                                      |
+| Metric                                               | Kind      | Labels and meaning                                                                                                                                                |
+| ---------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wireframe_pool_acquisitions_total`                  | Counter   | `mode` (`immediate`, `permit_race`), `outcome` (`granted`, `exhausted`, `shutdown`, `error`). `immediate` counts a caller-side probe or the actor's inline sweep. |
+| `wireframe_pool_permit_races_started_total`          | Counter   | A blocked race began, because every slot was busy.                                                                                                                |
+| `wireframe_pool_permit_races_total`                  | Counter   | `outcome` (`granted`, `shutdown`, `error`, `cancelled`).                                                                                                          |
+| `wireframe_pool_permit_race_duration_seconds`        | Histogram | Time spent blocked, by the same `outcome`.                                                                                                                        |
+| `wireframe_pool_connection_discards_total`           | Counter   | Sockets discarded, by `reason`. Watch this for socket churn.                                                                                                      |
+| `wireframe_pool_scheduler_failures_total`            | Counter   | Abnormal scheduler exits.                                                                                                                                         |
+| `wireframe_pool_bookkeeping_poison_recoveries_total` | Counter   | Recoveries from poisoned internal locks.                                                                                                                          |
 
 _Table 10: Client pool metrics._
 
@@ -2659,6 +3060,13 @@ it. Dropping your own `acquire()` future does not end a race, which still
 records `granted`, so `cancelled` appears only when a pool and all its handles
 are dropped without `close()` in the middle of a race. Compare started and
 finished races to find any that stay active.
+`wireframe_pool_permit_races_total{outcome="granted"}` counts only blocked
+races that obtained a permit. A fast-path probe does not start or finish a
+race. A probe that loses its post-probe re-check returns its permit and still
+increments
+`wireframe_pool_acquisitions_total{mode="immediate",outcome="granted"}`. That
+counter also includes the scheduler's inline grants, so it does not count
+leases delivered to callers.
 
 ## Streaming responses and server pushes
 
@@ -2796,9 +3204,16 @@ behaviour to rely on:
   channel makes its senders wait.
 - **The terminator is not stamped.** It skips fragmentation and serialization,
   and keeps whatever correlation identifier you gave it. `before_send` still
-  sees it, and may change it.
-- **A protocol error ends the connection.** If the stream yields one,
-  `handle_error` receives it, and no terminator is sent.
+  sees it, and may change it. A client rejects a terminator whose identifier
+  differs from the request's, so leave it without an identifier unless you can
+  derive the request's own. `stream_end_frame` receives only a
+  `ConnectionContext`, which carries no correlation, so a prepared server
+  connection needs an ID-less terminator.
+- **A protocol error ends the connection.** If the stream yields one, no
+  terminator is sent. `handle_error` receives the error when the raised value
+  has the installed protocol's `ProtocolError` type, which may be
+  [typed](#typed-protocol-errors), or when the protocol declares
+  `ErasedProtocolError` and so accepts them all. Any other value skips the hook.
 - **A silent producer is bounded once the peer cannot be observed.** After the
   peer closes its sending half, or a further request has been read ahead, each
   wait for the next frame is limited to 30 seconds. On expiry the reply is
@@ -2870,8 +3285,9 @@ async fn main() {
 `Response`, `FrameStream`, and `ConnectionActor` default their protocol error to
 `NoProtocolError`, so name the parameter only when a stream carries protocol
 failures of its own. `WireframeError` then distinguishes transport failures
-from protocol ones. A `route_response` handler is one such case: it uses `()`,
-to match the protocol installed with `with_protocol`.
+from protocol ones. A `route_response` handler is one such case, and uses `()`.
+A `route_fallible_response` handler names the `ProtocolError` of the protocol
+installed with `with_protocol`, for [typed errors](#typed-protocol-errors).
 
 ### The connection actor
 
@@ -2990,11 +3406,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `with_push_queues` takes a template that is cloned for each connection, so each
-has its own capacity, rate limit, and dead-letter routing, and one busy
-connection never delays another. An unusable template fails when the
-application is prepared. Pushes are written alongside replies, and between the
-frames of a streamed one, with high priority first, and each passes through
-`before_send`.
+has its own capacity, rate limit, and dead-letter accounting, and one busy
+connection never delays another. A cloned template shares one DLQ sender, so
+every connection built from it forwards drops to the same sink. An unusable
+template fails when the application is prepared. Pushes are written alongside
+replies, and between the frames of a streamed one, with high priority first,
+and each passes through `before_send`.
 
 Pushes too large for the codec are refused with `PushError::FrameTooLarge` when
 you queue them. A `before_send` hook that enlarges a frame afterwards is not
@@ -3047,12 +3464,54 @@ let (_queues, _handle) = PushQueues::<u8>::builder()
 `build` rejects a zero capacity (`PushConfigError::InvalidCapacity`), and a
 rate of zero or above `MAX_PUSH_RATE` (`PushConfigError::InvalidRate`).
 
+A rate of `r` gives one queue pair a budget of `r` pushes per second. The
+limiter starts with `r` tokens, adds `r` tokens every second, and caps the pool
+at `r`. A producer can therefore send up to `r` frames at once, and each refill
+admits up to `r` more, but the refills follow their own schedule rather than a
+rolling window: a refusal means that no token is available at that moment. Both
+priority lanes, every clone of the handle, and both the awaited and
+non-blocking push styles draw on the same budget. Each connection builds its
+own queue pair, and so has its own limiter: connections do not share a rate
+budget. The limiter governs admission to the queues, not bytes on the wire, so
+the connection actor can still drain a backlog in a burst after a stall.
+
+Cloning a queue template clones its dead-letter queue (DLQ) sender too. Every
+queue pair built from that template therefore forwards drops to the same sink,
+while its capacity, rate budget, and drop accounting remain per connection.
+
 `push_high_priority` and `push_low_priority` wait for channel capacity, then
-for the rate limit. `try_push` shares that limit but never waits. It returns
-`PushError::RateLimited` if there is room but no permit, and otherwise applies a
-`PushPolicy` to a full queue, optionally warning and forwarding to the
-dead-letter queue (DLQ). **`DropIfFull` without a DLQ loses frames, and tells
-the producer it succeeded.** `wireframe_push_drops_total` is how you find out.
+for the rate limit, holding their reserved slot while they wait. If the
+connection is observed to be closed after a permit is acquired, the push returns
+`PushError::Closed` and that permit is not refunded. A closure that races the
+final send can still return `Ok(())` without delivery. `try_push` shares the
+same limit but never waits. It checks in the following order:
+
+| Step                   | Check                    | Outcome                                            |
+| ---------------------- | ------------------------ | -------------------------------------------------- |
+| 1                      | Frame size               | `PushError::FrameTooLarge`                         |
+| 2                      | Lane closed              | `PushError::Closed`                                |
+| 3, `ReturnErrorIfFull` | Lane full                | `PushError::QueueFull`                             |
+| 3, `DropIfFull`        | Lane full                | `Ok(())` after a DLQ handoff, or after a loss      |
+| 3, `WarnAndDropIfFull` | Lane full                | Warning, then `Ok(())` after a DLQ handoff or loss |
+| 4                      | Lane has room, no permit | `PushError::RateLimited`                           |
+
+_Table 12: `try_push` check order and full-lane policy outcomes._
+
+A full lane spends no rate budget. Under `DropIfFull` or `WarnAndDropIfFull`
+the frame is handed to the DLQ if one is configured and its non-blocking send
+succeeds, and is otherwise lost. Only `WarnAndDropIfFull` logs the full-lane
+refusal; a DLQ that refuses the frame triggers the throttled DLQ warning for
+either policy. A rate refusal is not a full lane: it does not apply the drop
+policy, does not send to the DLQ, and consumes the frame, so a retry needs a
+copy. `wireframe_push_rate_limited_total` counts only these `try_push`
+refusals; an awaited push that waits for a permit is not counted.
+**`DropIfFull` without a DLQ loses frames, and tells the producer it
+succeeded.** `wireframe_push_drops_total` is how you find out.
+
+`try_push` can race with a connection closing after its checks: it may then
+consume a permit, return `PushError::RateLimited`, or return `Ok(())` without
+the frame being delivered. `Ok(())` from `try_push` is therefore not a delivery
+receipt.
 
 If the DLQ is itself full or closed, a throttled `DLQ dropped frames` warning
 reports how many frames were lost since the last report, along with the DLQ's
@@ -3060,6 +3519,15 @@ state and the frame's priority, policy, and Rust type, but never its contents.
 `dlq_log_every_n` and `dlq_log_interval` set the cadence. Only frames that the
 DLQ accepted reach its receiver, and you must consume them from there to
 inspect them.
+
+The loss count saturates at `usize::MAX` rather than wrapping. If a pending
+count reaches that limit, the next warning carries `dropped_lower_bound=true`,
+and its `dropped=` value means "at least this many" rather than an exact count:
+the excess could not be recorded. A saturated count is reported on the next
+refusal that the interval or count cadence admits, because cadence decides only
+when a report is emitted, not how losses are counted. The push rate limiter is
+equally separate: a push refused for rate is never counted as a DLQ loss, and a
+DLQ refusal never spends a rate permit.
 
 The older `WireframeApp::with_push_dlq` is deprecated, and its sink receives
 nothing. Give the queue template a `dlq` sender instead.
@@ -3180,7 +3648,7 @@ let _app = app
 
 `Drop` discards the frame and reads on, `Quarantine` pauses before reading on,
 and `Disconnect` closes the connection. If you do not override
-`recovery_policy`, it uses `default_recovery_policy`, as shown in Table 12.
+`recovery_policy`, it uses `default_recovery_policy`, as shown in Table 13.
 
 | Error                          | Default policy |
 | ------------------------------ | -------------- |
@@ -3191,7 +3659,7 @@ and `Disconnect` closes the connection. If you do not override
 | Any I/O error                  | Disconnect     |
 | Any `EofError`                 | Disconnect     |
 
-_Table 12: The policies from `default_recovery_policy`._
+_Table 13: The policies from `default_recovery_policy`._
 
 Your choice is escalated to `Disconnect` in three cases, because reading on
 could not help:
@@ -3296,7 +3764,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 ```
 
 Small capacities combined with reader pacing make an application's writes hit
-back-pressure quickly. Table 13 lists the drivers. Many also have a
+back-pressure quickly. Table 14 lists the drivers. Many also have a
 `_with_capacity` form, and `_mut` forms that borrow the application.
 
 | Function family                   | From                | Feeds                               | Returns          |
@@ -3315,7 +3783,7 @@ back-pressure quickly. Table 13 lists the drivers. Many also have a
 | `prepare_and_drive_with_frames`   | `wireframe_testing` | Raw frames, prepared once           | Raw output bytes |
 | `drive_prepared_with_frames`      | `wireframe_testing` | Raw frames, reusing a `PreparedApp` | Raw output bytes |
 
-_Table 13: In-memory test drivers._
+_Table 14: In-memory test drivers._
 
 `encode_payloads_with_codec`, `decode_frames_with_codec`, and
 `extract_payloads` help you compose your own patterns.
@@ -3455,8 +3923,52 @@ async fn main() -> TestResult<()> {
 ```
 
 `pair.client_mut()` gives you the client. `spawn_wireframe_pair_default` uses
-default client settings. If the client cannot connect, the server is torn down,
-so nothing leaks into later tests.
+default client settings. If the client cannot connect, the server is stopped
+and its drain awaited before the client's error is returned, so nothing leaks
+into later tests.
+
+### A caller-supplied connector
+
+`wireframe_testing::spawn_wireframe_server_and_connect` composes a ready server
+with any protocol-specific client. It accepts a configured but unbound
+`WireframeServer` and one asynchronous connector closure. The helper starts the
+server, passes the bound loopback address to the connector once, and returns
+the running handle and the connector's client together:
+
+<!-- tested-example: guide-testing-connector -->
+```rust,no_run
+use wireframe::{app::WireframeApp, server::WireframeServer};
+use wireframe_testing::{TestResult, spawn_wireframe_server_and_connect};
+
+async fn example() -> TestResult<()> {
+    let (mut server, peer) = spawn_wireframe_server_and_connect(
+        WireframeServer::new(|| -> WireframeApp { WireframeApp::default() }),
+        |addr| async move { Ok(tokio::net::TcpStream::connect(addr).await?) },
+    )
+    .await?;
+
+    // Use the caller's protocol client here.
+    drop(peer);
+    server.shutdown().await?;
+    Ok(())
+}
+```
+
+The connector owns the protocol details: it may perform a typed handshake,
+build a client through a type-changing builder method, or return a client that
+is not a `WireframeClient` at all. The helper adds no lifetime, `Send`,
+`Clone`, or teardown bound to the connector or its client. Closing the client
+belongs to its owner, which then calls `shutdown().await` on the handle.
+
+If the connector fails, the helper stops the server and awaits its drain before
+resolving. A clean drain returns the connector's error unchanged; the wait is
+bounded by the server's configured shutdown timeout (five seconds for the
+default harness options), and a timed-out drain leaves in-flight work to finish
+on its own, returning a `TestError::Msg` that names the connector failure first
+and the shutdown failure second. A clean drain keeps the connector's own typed
+error, for example `TestError::Client`. Cancelling the helper future while the
+connector is still running drops the running handle, which requests shutdown
+without waiting; the listener is released once the accept loops exit.
 
 ### Counting allocations
 

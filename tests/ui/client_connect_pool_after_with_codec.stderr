@@ -1,0 +1,19 @@
+error[E0599]: no method named `connect_pool` found for struct `WireframeClientBuilder<BincodeSerializer, (), (), wireframe::codec::examples::MysqlFrameCodec>` in the current scope
+  --> tests/ui/client_connect_pool_after_with_codec.rs:14:10
+   |
+12 |     let _ = WireframeClientBuilder::new()
+   |             ----------------------------- method `connect_pool` is available on `WireframeClientBuilder`
+13 |         .with_codec(MysqlFrameCodec::new(4096))
+14 |         .connect_pool(addr, ClientPoolConfig::default())
+   |          ^^^^^^^^^^^^
+   |
+help: there is a method `connect` with a similar name, but with different arguments
+  --> src/client/builder/connect.rs
+   |
+   |   impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+...
+   | /     pub async fn connect(
+   | |         self,
+   | |         addr: SocketAddr,
+   | |     ) -> Result<WireframeClient<S, RewindStream<tokio::net::TcpStream>, C, F>, ClientError> {
+   | |___________________________________________________________________________________________^

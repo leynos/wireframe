@@ -6,6 +6,7 @@
 
 use wireframe::{
     app::Envelope,
+    client::ClientError,
     connection::active_connection_count,
     correlation::CorrelatableFrame,
 };
@@ -59,6 +60,33 @@ pub(super) fn assert_recorded_stream(
             .all(|frame| frame.correlation_id() == Some(correlation.get()))),
         "the hook observes the stamped correlation ids"
     );
+}
+
+/// Assert a streamed reply failed on a terminator stamped for another
+/// request. The caller checks the data frames it received before the error.
+pub(super) fn assert_terminator_mismatch(
+    request_correlation: CorrelationId,
+    terminator_correlation: CorrelationId,
+    error: &ClientError,
+) {
+    match error {
+        ClientError::StreamCorrelationMismatch {
+            expected: Some(stream_id),
+            received: Some(foreign_id),
+        } => {
+            assert_eq!(
+                *stream_id,
+                request_correlation.get(),
+                "the mismatch names the request's correlation"
+            );
+            assert_eq!(
+                *foreign_id,
+                terminator_correlation.get(),
+                "the mismatch names the terminator's correlation"
+            );
+        }
+        other => panic!("expected StreamCorrelationMismatch, got {other:?}"),
+    }
 }
 
 /// Assert the active-connection gauge reports `expected`.

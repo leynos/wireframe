@@ -3,9 +3,16 @@
 //! These live in a child module so the reassembler's public surface stays free
 //! of test-only reads.
 
-use super::Reassembler;
+use super::{PartialMessage, Reassembler};
 
 impl Reassembler {
+    /// Recompute retained payload bytes by scanning the buffered partials.
+    ///
+    /// The ledger must always match this value; the property tests compare
+    /// them after every generated operation.
+    pub(crate) fn recompute_buffered_bytes(&self) -> usize {
+        self.buffers.values().map(PartialMessage::len).sum()
+    }
     /// Number of deadline records held by the expiry index.
     ///
     /// This must always match [`Self::buffered_len`].

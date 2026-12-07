@@ -11,14 +11,19 @@
 
 #[path = "documentation_examples_tests/example_validation.rs"]
 mod example_validation;
+
 #[path = "documentation_examples_tests/hostile_login_server.rs"]
 mod hostile_login_server;
+
 #[path = "documentation_examples_tests/links.rs"]
 mod links;
+
 #[path = "common/repo_access.rs"]
 mod repo_access;
+
 #[path = "documentation_examples_tests/shell_commands.rs"]
 mod shell_commands;
+
 #[path = "common/tested_examples.rs"]
 mod tested_examples;
 
@@ -46,6 +51,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-client-connect",
     "guide-client-correlation",
     "guide-client-error-mapping",
+    "guide-client-frame-codec",
     "guide-client-hooks",
     "guide-client-lifecycle",
     "guide-client-pool",
@@ -60,6 +66,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-custom-envelope",
     "guide-decode-eof",
     "guide-dependencies",
+    "guide-fallback-route-example",
     "guide-first-server",
     "guide-fragmentation-config",
     "guide-fragmenter",
@@ -96,6 +103,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-state-max-concurrent-assemblies",
     "guide-streaming-request-handler",
     "guide-testing-dependencies",
+    "guide-testing-connector",
     "guide-testing-fixtures",
     "guide-testing-observability",
     "guide-testing-pair",
@@ -103,12 +111,16 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-testing-reassembly",
     "guide-testing-slow-io",
     "guide-tracing-subscriber",
+    "guide-typed-protocol-error",
     "migration-assembly-error-match",
     "migration-before-send-order",
     "migration-client-error-match",
+    "migration-client-hooks-after",
+    "migration-client-hooks-before",
     "migration-copied-bytes-after",
     "migration-copied-bytes-before",
     "migration-dependencies",
+    "migration-erased-protocol-error",
     "migration-extractors-after",
     "migration-extractors-before",
     "migration-fragmentation-config",

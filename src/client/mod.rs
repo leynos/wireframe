@@ -14,7 +14,11 @@ mod builder;
 mod codec_config;
 mod config;
 mod connect_parts;
+mod connection_state;
 mod error;
+mod frame_hooks;
+mod frame_origin;
+mod hook_error;
 mod hooks;
 mod messaging;
 #[cfg(feature = "pool")]
@@ -28,6 +32,7 @@ mod send_streaming;
 mod socket_option_methods;
 mod streaming;
 mod streaming_helpers;
+mod tcp_transport;
 mod tracing_config;
 mod tracing_helpers;
 mod tracing_timing;
@@ -36,6 +41,14 @@ pub use builder::WireframeClientBuilder;
 pub use codec_config::ClientCodecConfig;
 pub use config::SocketOptions;
 pub use error::{ClientError, ClientProtocolError, ClientWireframeError};
+pub use frame_hooks::{
+    InboundFrameContext,
+    OutboundFrameContext,
+    TryAfterReceiveHook,
+    TryBeforeSendHook,
+};
+pub use frame_origin::{FrameDirection, FrameOrigin};
+pub use hook_error::ClientHookError;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use hooks::benchmark_run_before_send_hooks;
@@ -46,6 +59,8 @@ pub use hooks::{
     ClientConnectionTeardownHandler,
     ClientErrorHandler,
 };
+#[cfg(all(feature = "pool", any(test, feature = "test-support")))]
+pub use pool::PoolAcquisitionStrategy;
 #[cfg(feature = "pool")]
 pub use pool::{
     ClientPoolConfig,

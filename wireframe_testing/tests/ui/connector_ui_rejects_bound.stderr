@@ -1,0 +1,18 @@
+error[E0308]: mismatched types
+  --> tests/ui/connector_ui_rejects_bound.rs:16:65
+   |
+11 |     let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+   |                                       ------------------ the found closure
+...
+16 |             let _connected = spawn_wireframe_server_and_connect(server, |addr| async move {
+   |                              ---------------------------------- ^^^^^^ expected `WireframeServer<_, _, _, _, _, _, _>`, found `WireframeServer<{closure@...}, (), Bound>`
+   |                              |
+   |                              arguments to this function are incorrect
+   |
+   = note: expected struct `WireframeServer<_, _, Unbound, _, _, _, _>`
+              found struct `WireframeServer<{closure@$DIR/tests/ui/connector_ui_rejects_bound.rs:11:39: 11:57}, (), wireframe::server::Bound, BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>`
+note: function defined here
+  --> src/server_harness/connector.rs
+   |
+   | pub async fn spawn_wireframe_server_and_connect<F, T, Ser, Ctx, E, Codec, C, Connect, Fut>(
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

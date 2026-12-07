@@ -8,7 +8,7 @@ use crate::{
     serializer::Serializer,
 };
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
 {
@@ -22,10 +22,11 @@ where
     ///
     /// This method changes the connection state type parameter from `C` to
     /// `C2`. Subsequent builder methods will operate on the new connection
-    /// state type. Note that any previously configured `on_connection_teardown`
-    /// hook is cleared because its type signature depends on the old state
-    /// type. The `on_error` hook is preserved since it does not depend on
-    /// the connection state type.
+    /// state type. Any previously configured `on_connection_teardown` hook is
+    /// cleared because its type signature depends on the old state type, and
+    /// contextual request hooks registered for the old state type are dropped.
+    /// Legacy request hooks and the `on_error` hook are preserved because they
+    /// do not depend on the connection state type.
     ///
     /// # Examples
     ///
@@ -41,27 +42,34 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn on_connection_setup<F, Fut, C2>(self, f: F) -> WireframeClientBuilder<S, P, C2>
+    pub fn on_connection_setup<H, Fut, C2>(self, f: H) -> WireframeClientBuilder<S, P, C2, F>
     where
-        F: Fn() -> Fut + Send + Sync + 'static,
+        H: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = C2> + Send + 'static,
         C2: Send + 'static,
     {
-        // Preserve the error hook since it is not parameterized by C.
-        // The disconnect hook must be cleared because its signature depends on C.
+        // Preserve the error hook since it is not parameterized by C. The
+        // disconnect hook and contextual request hooks must be cleared because
+        // their signatures depend on C; legacy request hooks survive.
         let error = self.lifecycle_hooks.error;
-        builder_field_update!(
-            self,
-            lifecycle_hooks = LifecycleHooks {
+        let request_hooks = self.request_hooks.retype::<C2>();
+        WireframeClientBuilder {
+            serializer: self.serializer,
+            codec: self.codec,
+            socket_options: self.socket_options,
+            preamble_config: self.preamble_config,
+            lifecycle_hooks: LifecycleHooks {
                 connect: Some(Arc::new(move || Box::pin(f()))),
                 disconnect: None,
                 error,
-            }
-        )
+            },
+            request_hooks,
+            tracing_config: self.tracing_config,
+        }
     }
 }
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
     C: Send + 'static,
@@ -90,9 +98,9 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn on_connection_teardown<F, Fut>(mut self, f: F) -> Self
+    pub fn on_connection_teardown<H, Fut>(mut self, f: H) -> Self
     where
-        F: Fn(C) -> Fut + Send + Sync + 'static,
+        H: Fn(C) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.lifecycle_hooks.disconnect = Some(Arc::new(move |c| Box::pin(f(c))));
@@ -119,9 +127,9 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn on_error<F, Fut>(mut self, f: F) -> Self
+    pub fn on_error<H, Fut>(mut self, f: H) -> Self
     where
-        F: for<'a> Fn(&'a ClientError) -> Fut + Send + Sync + 'static,
+        H: for<'a> Fn(&'a ClientError) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         self.lifecycle_hooks.error = Some(Arc::new(move |e| Box::pin(f(e))));

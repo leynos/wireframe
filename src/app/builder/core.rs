@@ -1,7 +1,8 @@
 //! Core builder types for `WireframeApp`.
 //!
-//! [`WireframeApp`] holds the routes, streaming handlers, middleware and
-//! configuration the builder modules populate; see [`super::routing`].
+//! [`WireframeApp`] holds the routes, streaming handlers, fallback handler,
+//! middleware and configuration the builder modules populate; see
+//! [`super::routing`].
 
 use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
 
@@ -15,10 +16,10 @@ use crate::{
         error::Result,
         lifecycle::{ConnectionSetup, ConnectionTeardown},
         memory_budgets::MemoryBudgets,
-        middleware_types::{Middleware, StreamingHandler},
+        middleware_types::{Middleware, ResponseHandler, StreamingHandler},
     },
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
-    hooks::WireframeProtocol,
+    hooks::{ErasedProtocolError, WireframeProtocol},
     message_assembler::MessageAssembler,
     push::PushQueuesBuilder,
     serializer::{BincodeSerializer, Serializer},
@@ -42,6 +43,13 @@ pub struct WireframeApp<
     pub(in crate::app) middleware: Vec<Box<dyn Middleware<E>>>,
     /// Streaming handlers keyed by the protocol message identifier.
     pub(in crate::app) streaming_handlers: HashMap<u32, StreamingHandler>,
+    /// Optional response handler for identifiers with no registered route.
+    ///
+    /// Kept unwrapped: `wrap` middleware transforms registered routes only, so
+    /// a fallback never runs through the middleware chain. Dispatch builds a
+    /// service for the incoming identifier on each miss; see
+    /// [`WireframeApp::fallback`](crate::app::WireframeApp::fallback).
+    pub(in crate::app) fallback: Option<ResponseHandler<E>>,
     /// Serializer retained by every connection built from this application.
     ///
     /// The builder owns the serializer outright. Preparation moves it into
@@ -62,7 +70,7 @@ pub struct WireframeApp<
     pub(in crate::app) on_disconnect: Option<Box<ConnectionTeardown<C>>>,
     /// Optional protocol hook used to customize frame-level processing.
     pub(in crate::app) protocol:
-        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ()>>>,
+        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ErasedProtocolError>>>,
     /// Legacy dead-letter sink for pushes that cannot be delivered.
     ///
     /// Superseded by [`Self::push_queues`], whose dead-letter queue carries
@@ -114,6 +122,7 @@ where
         Self {
             handlers: HashMap::new(),
             streaming_handlers: HashMap::new(),
+            fallback: None,
             middleware: Vec::new(),
             serializer: Box::new(S::default()),
             on_connect: None,

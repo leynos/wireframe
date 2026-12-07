@@ -21,6 +21,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                      |
 | Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                             |
 | Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                    |
+| Required if called | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                           |
 | Required if called | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)            |
 | Required if called | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                |
 | Required if called | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                      |
@@ -34,7 +35,9 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                 |
 | Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                      |
 | Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                        |
+| Review if enabled  | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)      |
 | Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                       |
+| Review if enabled  | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)       |
 | Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare) |
 | Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                         |
 | Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                             |
@@ -269,6 +272,37 @@ Code that inspected the fields to detect an installed protocol should match on
 signature, and `on_connection_setup` runs at most once for each hooks value.
 `WireframeApp::protocol()` still returns a clone of the application's `Arc`, to
 which each live connection adds exactly one further reference.
+
+### Protocol errors may be typed
+
+`WireframeApp::with_protocol` used to require `ProtocolError = ()`. It now
+accepts any error type. A handler registered with the new
+`route_fallible_response` may raise that type from a streamed reply, and
+`handle_error` receives it. `route_response` is unchanged, and still fixes the
+error to `()`; `ResponseHandler<E>` is now `ResponseHandler<E, PE>` with `PE`
+defaulting to `()`, so existing registrations compile without edits.
+
+The application carries the error as an `ErasedProtocolError`, so `protocol()`
+and `protocol_hooks()` on `WireframeApp` and `PreparedApp` name that type where
+they named `()`. Code that spells out either return type must follow:
+
+<!-- tested-example: migration-erased-protocol-error -->
+```rust
+use bytes::Bytes;
+use wireframe::{
+    app::WireframeApp,
+    hooks::{ErasedProtocolError, ProtocolHooks},
+};
+
+let app: WireframeApp = WireframeApp::new().expect("builder");
+let hooks: ProtocolHooks<Bytes, ErasedProtocolError> = app.protocol_hooks();
+assert!(matches!(hooks, ProtocolHooks::None));
+```
+
+`protocol()` returns the application's adapter around the installed protocol.
+It still dispatches every hook, but its `handle_error` takes the erased value.
+See [typed protocol errors](users-guide.md#typed-protocol-errors) and
+[ADR 023](adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md).
 
 ### Application-owned values beneath `PreparedApp`
 
@@ -556,7 +590,8 @@ them:
   `route` reply. It is not a cleanup guarantee: a cancelled reply skips it, as
   does one whose terminator could not be written.
 - **`handle_error`** receives a protocol error from a streamed reply. The
-  connection then closes. A malformed frame does not reach it.
+  connection then closes. A malformed frame does not reach it. The error
+  [may be typed](#protocol-errors-may-be-typed).
 - **`on_eof`** runs when a peer vanishes part-way through a frame, and not after
   a clean close. A custom codec must return `CodecError::Eof` with
   `EofError::MidHeader` or `EofError::MidFrame` from `decode_eof` to take part.
@@ -615,6 +650,22 @@ differs from the request's identifier is still overwritten, with a warning. On
 a server connection, a terminator keeps whatever identifier `stream_end_frame`
 gave it.
 
+### Terminators must omit or match the correlation
+
+`ResponseStream` used to accept any frame that `Packet::is_stream_terminator`
+matched, whatever its correlation identifier. A terminator stamped for another
+request could therefore end this stream successfully, which made a truncation
+indistinguishable from normal completion. The client now accepts only a
+terminator that carries no identifier or the request's own. Anything else ends
+the stream with `ClientError::StreamCorrelationMismatch`.
+
+Any protocol that can emit a terminator whose identifier names another request
+is affected, whether that identifier is fixed or derived. Return `None` for the
+identifier instead, which remains the compatibility form and is what
+`stream_end_frame` can produce on a prepared server connection: the adapter
+writes the protocol's frame unchanged, and `stream_end_frame` receives a
+`ConnectionContext` that carries no request correlation.
+
 ### Client pool behaviour
 
 - **Waiters are capped.** At most `max_waiters` acquisitions may queue, 64 by
@@ -651,6 +702,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Client request hooks are fallible and cover streaming
+
+Existing `before_send` and `after_receive` closures still compile unchanged,
+but the hook chain around them grew in three ways that can change behaviour
+silently:
+
+- **`send_streaming` now runs the outbound chain for every chunk.** Each chunk
+  was previously written straight to the transport. A hook that counts or
+  rewrites frames now sees streamed bodies, including a frame's protocol
+  header. A hook that enlarges a chunk is not clamped; keep the result within
+  the codec's maximum frame length.
+- **Hooks can reject a frame.** `try_before_send` and `try_after_receive`
+  receive an opaque context and return `ClientHookError`. A rejection becomes
+  `ClientError::HookRejected { origin, source }`, and the error hook runs once
+  before the caller sees it. The connection must not be reused afterwards,
+  because an earlier hook may have changed state the peer has not seen; a
+  pooled client recycles the socket, while a direct client's caller must close
+  and reconnect. Only a fresh connection reruns `on_connection_setup`. State
+  captured in a hook closure is shared across reconnections and is not reset,
+  so hooks that keep protocol state must move it into the connection state.
+  Validating before mutating or rolling back on `Err` only prevents a
+  speculative mutation; neither resynchronizes captured state with a
+  replacement connection.
+- **Hooks can read setup state.** The context's `state()` and `state_mut()`
+  borrow the value returned by `on_connection_setup`. Registering a setup
+  handler changes the state type: legacy hooks survive in order, while
+  contextual hooks typed on the previous state are dropped.
+
+Before, an inbound transform could only rewrite bytes and hope deserialization
+failed:
+
+<!-- tested-example: migration-client-hooks-before -->
+```rust,no_run
+use wireframe::client::WireframeClientBuilder;
+
+let builder = WireframeClientBuilder::new().after_receive(|bytes: &mut bytes::BytesMut| {
+    if bytes.first() != Some(&0x7f) {
+        // The hook cannot reject the frame, so corrupt it and hope decoding fails.
+        bytes.clear();
+    }
+});
+let _ = builder;
+```
+
+After, the same check rejects the frame with a typed error and can consult
+per-connection state:
+
+<!-- tested-example: migration-client-hooks-after -->
+```rust,no_run
+use wireframe::client::{ClientHookError, WireframeClientBuilder};
+
+let builder = WireframeClientBuilder::new()
+    .on_connection_setup(|| async { 0_usize })
+    .try_after_receive(|ctx| {
+        if ctx.payload().first() != Some(&0x7f) {
+            return Err(ClientHookError::new("bad frame marker"));
+        }
+        if let Some(requests) = ctx.state_mut() {
+            *requests += 1;
+        }
+        Ok(())
+    });
+let _ = builder;
+```
+
+A `ResponseStream` now yields a terminal decode, correlation, I/O, or hook
+error only after its error-hook notification completes. Dropping the stream
+before then cancels the notification, and a `typed_with` mapper error does not
+run the error hook.
+
 ### Metrics that mean something new
 
 - **`wireframe_connections_active`** counts accepted connections, from `accept`
@@ -682,11 +803,20 @@ See [Observability](users-guide.md#observability) for how to install them.
 
 - Dead-letter queue warnings no longer include frame contents, which matters if
   logs are scraped.
+- Dead-letter queue warnings now carry `dropped_lower_bound=` after
+  `dropped=`. It is `false` for ordinary counts; `true` means the pending count
+  saturated at `usize::MAX`, so `dropped=` is a lower bound. Parsers that split
+  on `dropped=` are unaffected.
 - `SendError`'s message now begins `serialization error:`, not
   `serialisation error:`. The prefixes are a stable contract from this release.
 - Dropping a `run_with_shutdown` future now cancels the accept loops and
   releases the listener, so keep the future alive for as long as the server
   should run.
+- `WireframeClient`, `WireframeClientBuilder`, and `ResponseStream` gained a
+  trailing frame codec type parameter that defaults to `ClientCodecConfig`.
+  Annotations that omit it keep their meaning. The `Debug` output of
+  `WireframeClient` now reports `max_frame_length` instead of the whole
+  `ClientCodecConfig`.
 
 ## 4. Move off deprecated methods
 
@@ -757,17 +887,36 @@ These features are opt-in:
 - **`WireframeApp::route_response`** lets a handler return a reply of one frame,
   several, or a stream. See
   [Response-producing routes](users-guide.md#response-producing-routes).
+- **`WireframeApp::fallback`** answers buffered messages whose identifier has
+  no registered route. It is opt-in, it does not run `wrap` middleware, and it
+  is application-wide. See
+  [Fallback handlers](users-guide.md#fallback-handlers).
 - **`with_push_queues` and `with_session_registry`** let a server send frames
   nobody asked for. See
   [Server connections and push queues](users-guide.md#server-connections-and-push-queues).
 - **`with_recovery_hook` and `recovery_config`** decide what a decoder failure
   does. See [Codec recovery policies](users-guide.md#codec-recovery-policies).
+- **`WireframeClientBuilder::with_codec`** frames a client with the same
+  `FrameCodec` the server installs, so a protocol with its own framing no
+  longer needs a handwritten client. See
+  [Framing with the server's codec](users-guide.md#framing-with-the-servers-codec).
+- **`FrameCodec::into_payload_buffer`** hands a received payload to the client
+  as a mutable buffer. The default copies, so existing codecs need no change.
+  See [Zero-copy payloads](users-guide.md#zero-copy-payloads).
+- **`FrameCodec::max_payload_length`** tells the client how large a
+  `send_streaming` chunk may be. It defaults to `max_frame_length`; override it
+  if the encoder accepts less, because it counts bytes the codec adds against
+  its limit or because the length field cannot declare the configured limit.
 - **`WireframeServer::spawn`** runs the server in the background and returns a
   cloneable `ServerShutdown` with `stop()` and `drained()`. See
   [Running servers](users-guide.md#running-servers).
 - **`wireframe_testing::spawn_wireframe_server`** starts a real test server
   under the protocol configuration. See
   [the lifecycle harness](#start-a-test-server-with-the-lifecycle-harness).
+- **`wireframe_testing::spawn_wireframe_server_and_connect`** composes a ready
+  server with a caller-supplied asynchronous connector that speaks any
+  protocol. See
+  [A caller-supplied connector](users-guide.md#a-caller-supplied-connector).
 - **`benchmark_alloc_support`** in `wireframe_testing` measures allocations. See
   [Counting allocations](users-guide.md#counting-allocations).
 - **`drive_with_frame_with_capacity_mut` and
@@ -819,7 +968,10 @@ for error handling, replies and back-pressure.
 For a real loopback server under a custom protocol configuration, pass a
 configured, unbound `WireframeServer` to `spawn_wireframe_server`. It waits
 until the server is ready and returns a handle with the bound address. Keep
-using `spawn_wireframe_pair` when the default test client is also needed.
+using `spawn_wireframe_pair` when the default test client is also needed. When
+the test must speak a protocol of its own, `spawn_wireframe_server_and_connect`
+passes the ready address to a caller-supplied asynchronous connector and
+returns the running handle with that connector's client.
 
 <!-- tested-example: migration-server-lifecycle-harness -->
 ```rust,no_run
@@ -909,12 +1061,16 @@ tracks the staged plan.
 - [ ] Check preambles, trailing bytes, and declared body lengths.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
+- [ ] Review client request hooks for streamed frames and new rejections.
+- [ ] Check stream terminators omit or match the request's correlation.
 - [ ] Update dashboards, alerts, and log scraping.
 - [ ] Declare exporter and subscriber dependencies used indirectly.
 - [ ] Move off the deprecated methods.
 
 ## Common errors and fixes
 
+- **Error:** ``expected `()`, found `ErasedProtocolError` ``
+  - **Fix:** [name the erased error](#protocol-errors-may-be-typed).
 - **Error:** ``unresolved import `wireframe::extractor` ``
   - **Fix:** [replace the extractor](#removed-extractors-and-app_data).
 - **Error:** ``no method named `app_data` found for struct``

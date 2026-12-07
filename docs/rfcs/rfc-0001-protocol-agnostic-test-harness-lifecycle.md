@@ -668,3 +668,22 @@ listener rather than one joined task and its sender/handle pair.
 Question 1 is resolved in favour of a small `ServerHarnessOptions` type with
 two optional bounds; the pair passes `None` for both. Question 2, the combined
 connector-and-cleanup error shape, remains open for 17.3.4.
+
+## Revision note: 2026-12-03 — connector implemented
+
+Roadmap item 17.3.4 adds `spawn_wireframe_server_and_connect` to
+`wireframe_testing::server_harness`. The helper starts the configured server
+with `spawn_wireframe_server`, passes the ready address to one
+`FnOnce(SocketAddr) -> Future<Output = TestResult<C>>` connector, and returns
+the running handle with `C`. The connector, its future, and the client carry no
+`'static`, `Send`, `Clone`, `Debug`, or teardown bound.
+
+On connector failure the helper awaits the handle's configured drain once,
+bounded by the shutdown timeout (five seconds by default). A clean drain
+returns the connector's error unchanged; a failed or timed-out drain returns a
+contextual `TestError::Msg` naming the connector failure first and the shutdown
+failure second. This settles §11 question 2. The default-client pair shares
+only the ready-handle operation, keeps its historical client error even when
+the drain also fails, and retains its own startup guard and error mapping.
+Cancelling the helper future drops the sole `RunningWireframeServer`, whose
+control requests shutdown synchronously; no detached cleanup task exists.

@@ -275,6 +275,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46c5e41b57b8bba42a04676d81cb89e9ee8e859a1a66f80a5a72e1cb76b34d43"
 
 [[package]]
+name = "bytebudget"
+version = "0.0.1-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a333b10952faa5bba198eae85398341c643ed4bce31ae9efb3d8feb22979d25"
+
+[[package]]
 name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3702,6 +3708,7 @@ dependencies = [
  "async-trait",
  "bb8",
  "bincode",
+ "bytebudget",
  "bytes",
  "camino",
  "cap-std",
@@ -3716,6 +3723,7 @@ dependencies = [
  "log",
  "logtest",
  "loom",
+ "memchr",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-util",

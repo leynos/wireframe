@@ -23,11 +23,15 @@ A new `WireframeClient` type manages a single connection to a server. It mirrors
 
 - Connect to a `TcpStream`, applying `SocketOptions` before the handshake.
 - Optionally, send a preamble using the existing `Preamble` helpers.
-- Encode outgoing messages using the selected `Serializer` and
+- Encode outgoing messages using the selected `Serializer` and the selected
+  `FrameCodec`. The default is `ClientCodecConfig`, which frames with
   `tokio_util::codec::LengthDelimitedCodec` (4‑byte big‑endian prefix by
   default; configurable). Configure the codec’s `max_frame_length` on both the
   inbound (decode) and outbound (encode) paths to match the server’s frame
-  capacity; otherwise, frames larger than the configured limit will fail.
+  capacity; otherwise, frames larger than the configured limit will fail. A
+  server that installs its own codec with `WireframeApp::with_codec` is paired
+  with a client that passes the same codec to
+  `WireframeClientBuilder::with_codec`.
 - Decode incoming frames into typed responses.
 - Expose async `send` and `receive` operations.
 
@@ -52,8 +56,8 @@ let client = WireframeClient::builder()
 ```
 
 The same `Serializer` trait used by the server is reused here, ensuring
-messages are encoded consistently while framing is handled by the
-length‑delimited codec.
+messages are encoded consistently while framing is handled by the selected
+`FrameCodec`, a length‑delimited codec by default.
 
 ### Client configuration reference
 
@@ -61,6 +65,7 @@ length‑delimited codec.
 | ---------------- | -------------------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Serializer       | `WireframeClient::builder().serializer(...)` | `BincodeSerializer`                                         | Client and server must share a non-default encoding contract.              |
 | Codec framing    | `codec_config(ClientCodecConfig)`            | 4-byte big-endian length prefix, 1024-byte max frame length | Align with server `buffer_capacity` and protocol frame size limits.        |
+| Frame codec      | `with_codec(F)`                              | `ClientCodecConfig`                                         | The server frames with its own `FrameCodec`.                               |
 | Socket tuning    | `socket_options(SocketOptions)`              | OS defaults                                                 | Enable `TCP_NODELAY`, keepalive, or buffer sizing policies.                |
 | Preamble payload | `with_preamble(T)`                           | Disabled                                                    | Protocol requires version or capability negotiation before framed traffic. |
 | Preamble timeout | `preamble_timeout(Duration)`                 | No timeout unless configured                                | Fail fast when servers stall during preamble exchange.                     |
@@ -79,9 +84,10 @@ let request = Login { username: "guest".into() };
 let response: LoginAck = client.call(&request).await?;
 ```
 
-Internally, this uses the `Serializer` to encode the request, sends it through
-the length‑delimited codec, then waits for a frame, decodes it, and
-deserializes the response type.
+Internally, this uses the `Serializer` to encode the request, wraps the bytes
+with the codec's `wrap_payload` and sends the frame, then waits for a frame,
+takes its payload with `into_payload_buffer`, and deserializes the response
+type.
 
 #### Request/response error mapping
 
@@ -134,15 +140,38 @@ closure and a client-builder configuration closure. Callers that need no client
 customization can use `spawn_wireframe_pair_default` instead. The helper
 reserves a loopback listener via `unused_listener()`, binds the server through
 `WireframeServer::bind_existing_listener`, waits for a readiness signal, and
-connects a client. If the client connection fails, the server task is torn down
-before the error is returned so that no orphaned tasks or bound listeners leak
+connects a client. If the client connection fails, the pair stops the server
+and awaits its drain before returning the client's own typed error, so a
+cleanup failure cannot replace it and no orphaned task or bound listener leaks
 into subsequent tests. The returned `WireframePair` exposes the connected
-client through `client_mut()` and offers an explicit `shutdown().await` path. A
-defensive `Drop` implementation sends the shutdown signal and immediately
-aborts the server task if explicit shutdown was skipped.
+client through `client_mut()` and offers an explicit `shutdown().await` path.
+The pair owns no abortable server task: dropping it drops the running handle,
+whose `ServerShutdown` control requests shutdown synchronously, and the
+listener is released when the accept loops exit.
 
 Streaming responses still borrow the client exclusively through `client_mut()`,
 preserving Rust's ownership rules at the call site.
+
+### Caller-supplied connector composition
+
+Roadmap item `17.3.4` adds `spawn_wireframe_server_and_connect` to
+`wireframe_testing::server_harness`. It composes the running server with any
+protocol-specific client: the caller supplies a `FnOnce(SocketAddr)` returning
+a future that resolves to the client, and the helper passes the ready address
+to it once. Success transfers the handle and the client together; the client's
+close or logout remains the owner's responsibility. The connector, its future,
+and the client carry no `'static`, `Send`, `Clone`, or teardown bound.
+
+A connector failure requests the handle's stop and awaits its configured drain,
+bounded by the shutdown timeout (five seconds by default), before the helper
+resolves. A clean drain returns the connector's own error unchanged; a failed
+or timed-out drain returns one contextual `TestError::Msg` that names the
+connector failure first and the shutdown failure second, and in-flight work may
+outlive the call. The default-client pair shares this ready-handle operation
+but projects a dual failure to its historical client error, preserving the
+variant existing callers match. Cancelling the helper future while the
+connector runs drops the only `RunningWireframeServer` control, which requests
+shutdown synchronously; no detached cleanup task exists.
 
 ### Implementation decisions
 
@@ -152,6 +181,12 @@ preserving Rust's ownership rules at the call site.
   length, clamping the frame length to match server bounds (64 bytes to 16 MiB).
 - The default `max_frame_length` is 1024 bytes to mirror the server builder’s
   default buffer capacity.
+- The client is generic over the server's `FrameCodec` contract, with
+  `ClientCodecConfig` as the default implementation, so one codec definition
+  frames both ends of a protocol. `send_streaming` takes its chunk limit from
+  the codec's `max_payload_length`. The pooled client, correlation from frame
+  metadata, and client-side fragmentation are outside this decision. See
+  [ADR 022](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md).
 
 ### Connection lifecycle
 
@@ -225,51 +260,112 @@ sequenceDiagram
 
 ### Request hooks
 
-The client supports **request hooks** that fire on every outgoing and incoming
-frame, providing symmetric instrumentation with the server's `before_send` hook
-in `src/hooks.rs`.
+The client supports **request hooks** that fire on every framed outgoing and
+incoming frame after the preamble exchange, providing symmetric instrumentation
+with the server's `before_send` hook in `src/hooks.rs`. The preamble itself is
+never hooked. Each direction has one registration-ordered chain built from two
+forms.
+
+**Legacy byte hooks** cannot fail and cannot see connection state:
 
 - **`before_send`**: `Arc<dyn Fn(&mut Vec<u8>) + Send + Sync>`. Invoked after
   serialization, before each frame is written to the transport. Registered via
-  `WireframeClientBuilder::before_send()`. Multiple hooks execute in
-  registration order.
-
+  `WireframeClientBuilder::before_send()`.
 - **`after_receive`**: `Arc<dyn Fn(&mut BytesMut) + Send + Sync>`. Invoked
   after each frame is read from the transport, before deserialization.
-  Registered via `WireframeClientBuilder::after_receive()`. Multiple hooks
-  execute in registration order.
+  Registered via `WireframeClientBuilder::after_receive()`.
 
-Hooks are stored in a `RequestHooks` struct (analogous to `LifecycleHooks`)
-with two fields: `before_send: Vec<BeforeSendHook>` and
-`after_receive: Vec<AfterReceiveHook>`.
+**Contextual hooks** are fallible and receive a frame context:
+
+- **`try_before_send`**: `TryBeforeSendHook<C>`, a
+  `Fn(&mut OutboundFrameContext<'_, C>) -> Result<(), ClientHookError>`.
+- **`try_after_receive`**: `TryAfterReceiveHook<C>`, a
+  `Fn(&mut InboundFrameContext<'_, C>) -> Result<(), ClientHookError>`.
+
+Both context types are opaque and non-exhaustive. They expose `origin()`,
+`direction()`, `correlation_id()`, `state()`, `state_mut()`, `payload()`, and a
+direction-specific mutable payload accessor. `state()` borrows the value
+produced by `on_connection_setup` and is `None` without a setup handler.
+`FrameOrigin` is non-exhaustive and currently has `Request`,
+`StreamChunk { index }`, `Response`, and `StreamResponse`. `FrameDirection`
+distinguishes outbound from inbound.
+
+Hooks are stored in `RequestHooks<C>` (analogous to `LifecycleHooks`), with one
+`Vec` per direction whose entries are either a legacy closure or a contextual
+closure. The type parameter lets a contextual hook name the connection state
+type. `Clone` is implemented manually so `C` need not be `Clone`, and
+`retype::<C2>()` retains only legacy entries when `on_connection_setup` changes
+the state type. Registering setup after a contextual hook therefore drops that
+hook, while legacy hooks keep their registration order.
+
+**Covered paths**:
+
+| Origin                               | Paths                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                           |
+| `FrameOrigin::StreamChunk { index }` | Every `send_streaming` chunk, including the first; `index` counts frames already written in the current operation. |
+| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                      |
+| `FrameOrigin::StreamResponse`        | Every `ResponseStream` frame, including the terminator; `correlation_id()` is the expected value.                  |
+
+The preamble is never hooked. Outbound hooks run after serialization and before
+framing; inbound hooks run after de-framing and before deserialization.
+
+**Rejection and recycling**: A contextual hook returns `ClientHookError` to
+reject the frame. The client wraps it in
+`ClientError::HookRejected { origin, source }`, runs the error hook exactly
+once, and returns the error. Every hook rejection marks the connection
+unusable: an earlier hook may have changed the connection state through
+`state_mut()`, or state captured in its closure, and the client cannot prove
+the peer observed the same state. A pooled client's lease recycles the socket;
+a direct client is not closed automatically, so its caller must close and
+reconnect. Recycling reruns `on_connection_setup`, which rebuilds the state the
+client owns. State captured in a hook closure is shared by every connection
+built from the same builder and is never reset by recycling; the users' guide
+states the resulting contract for hooks that keep protocol state.
+
+**Stream terminal errors**: `ResponseStream` owns one pending notification
+future. A decode error, correlation mismatch, hook rejection, I/O error, or EOF
+that terminates the stream arms that future with a cloned `ClientErrorHandler`.
+The stream polls it before its terminated fast path and yields the error only
+after the handler completes. Dropping the stream early cancels the
+notification. The `typed_with` adapter is outside the transport stream, so a
+mapper error does not invoke the handler. The pending future is `Send` but not
+`Sync`, so `ResponseStream` remains `Send` and `Unpin` but is no longer
+unconditionally `Sync`.
 
 **Design rationale — synchronous hooks**: The `ResponseStream::poll_next`
 implementation is synchronous (`fn poll_next`). Async hooks would require
 spawning tasks or blocking within a poll context, which is unsound. The
 server's equivalent `before_send` hook in `src/hooks.rs` is also synchronous
-(`FnMut`). Frame-level hooks operate on raw bytes in memory and do not require
-I/O. Users needing async operations (e.g., fetching a token from a remote
-service) should perform them in the lifecycle `on_connection_setup` hook and
-store the result in connection state, which the synchronous request hook can
-then read via captured `Arc` state.
+(`FnMut`). Frame-level hooks operate on bytes in memory and do not require I/O.
+Users needing async operations (e.g., fetching a token from a remote service)
+should perform them in the lifecycle `on_connection_setup` hook and store the
+result in connection state, which the synchronous hook can then read. No
+concrete case requires an asynchronous hook, so both forms remain synchronous.
 
 **Design rationale — `Arc<dyn Fn>` not `Box<dyn FnMut>`**: Hooks are stored
 behind shared references. The existing lifecycle hooks use
 `Arc<dyn Fn(...) + Send + Sync>`. `Fn` (not `FnMut`) is required because hooks
-are invoked through `&self` methods. Users who need mutable state capture an
-`Arc<AtomicUsize>` or `Arc<Mutex<_>>` in the closure.
+are invoked through `&self` methods. Legacy hooks that need mutable state
+capture an `Arc<AtomicUsize>` or `Arc<Mutex<_>>`; contextual hooks can mutate
+the setup state through `state_mut()`.
 
-**Design rationale — raw bytes, not typed messages**: Hooks operate on raw bytes
-(`&mut Vec<u8>` outgoing, `&mut BytesMut` incoming), not typed messages. This
-matches the server's `before_send` hook which operates on the frame type.
-Operating on typed messages would require hooks to be generic over every
-message type, making storage impossible without type erasure. Raw-byte hooks
-can universally inspect or modify the serialized payload.
+**Design rationale — bytes first, metadata later**: Hooks currently operate on
+the serialized payload (`&mut Vec<u8>` outgoing, `&mut BytesMut` incoming), not
+typed messages. Operating on typed messages would require hooks to be generic
+over every message type, making storage impossible without type erasure. The
+opaque context is the extension point: roadmap item 12.2.1 adds an editor
+accessor for the approved zero-copy byte container, and issue 1027 can add the
+typed frame or its metadata through new accessors without changing the hook
+signature again.
 
-**Integration points**: `before_send` is wired into `send()` (runtime.rs),
-`send_envelope()` (messaging.rs), and `call_streaming()` (streaming.rs).
-`after_receive` is wired into `receive_internal()` (messaging.rs) and
-`ResponseStream::poll_next()` (response_stream.rs).
+**Integration points**: `serialize_and_send()` (send_pipeline.rs) dispatches
+outbound `Request` hooks for `send()`, `send_envelope()`, and
+`call_streaming()`. `send_streaming_inner()` (send_streaming.rs) dispatches
+outbound `StreamChunk` hooks. `receive_frame()` (messaging.rs) dispatches
+inbound `Response` hooks, and `ResponseStream::poll_next()`
+(response_stream.rs) dispatches inbound `StreamResponse` hooks and
+terminal-error notifications.
 
 ### Tracing instrumentation
 
@@ -487,6 +583,12 @@ cargo run --example client_echo_login --features examples
   - each checked-out connection remains guarded until its operation completes;
     dropping an in-flight operation marks the socket broken before it can
     return to the pool;
+  - cancelling a checked-out operation clears the lease's pending-response
+    count and releases the lease-owned protocol permit, so the same retained
+    lease and other leases on the slot can make progress; the replacement
+    socket reruns the preamble and setup hooks;
+  - cancelling a checkout that was blocked while a split-phase reply is still
+    pending keeps the reservation, because the lease still owns that reply;
   - completed operations disarm that guard, then the existing recyclable-error
     policy decides whether a failed socket must be discarded;
   - a lease tracks successful split-phase sends until matching receives
@@ -557,6 +659,43 @@ preamble, idle recycle, and lease-drop steps are unchanged. See
 [ADR 013](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md)
 for the accepted ownership model.
 
+**Annotation (2026-12-04):** Since
+[#945](https://github.com/leynos/wireframe/issues/945), `acquire()` grants from
+the calling task when no actor-routed acquisition is in flight, rather than
+sending a command for every acquisition. The caller probes the rotated slot
+permits, then re-checks the pending gate, lifecycle, and shutdown flag before
+building a lease, so the grant cannot overtake a queued waiter. The mailbox
+command and actor-side slot rotation described above remain the slow path and
+still own admission, fairness, the permit race, and shutdown. The `bb8`
+checkout, preamble, idle recycle, and lease-drop steps are unchanged either way.
+
+For screen readers: the following flowchart shows the two acquisition routes
+that `PoolHandle::acquire` selects between.
+
+```mermaid
+flowchart TD
+    A[Start PoolHandle acquire] --> B{Lifecycle running, shutdown clear, no pending acquisition?}
+    B -->|no| E[Send Acquire command to scheduler]
+    B -->|yes| C[Probe rotated slot permits]
+    C -->|no permit| E
+    C -->|permit taken| D[Post-probe re-check of gate, lifecycle, shutdown]
+    D -->|still clear| F[Build PooledClientLease for the caller]
+    D -->|changed| G[Drop permit and take the slow path]
+    G --> E
+    E --> H[Actor admits and queues the request]
+    H --> I[Actor sweeps permits or races the blocked slots]
+    I --> J[Reply with a lease or a typed error]
+    F --> K[Return lease]
+    J --> K
+```
+
+In text: when the pool is running, not shut down, and no acquisition is
+pending, the caller probes the rotated slot permits. If it takes one, it
+re-checks the same conditions and only then builds the lease. Any change
+rejects the grant, returns the permit, and routes the caller through the
+scheduler. Otherwise the scheduler admits the request to its fairness queue,
+sweeps or races for a permit, and replies with a lease or a typed error.
+
 ## Decision record for 17.3.1
 
 - Decision: ship streaming-response consumption as a trait plus adaptor stream
@@ -606,6 +745,18 @@ for the accepted ownership model.
   - handle fairness is additive above the existing slot-permit budget;
   - the scheduler never bypasses `max_in_flight_per_socket`, serialized socket
     access, or idle recycle behaviour inherited from `17.2.1`.
+
+**Annotation (2026-12-04):** Since
+[#945](https://github.com/leynos/wireframe/issues/945), the scheduling-model
+bullet that calls every `PoolHandle::acquire()` a mailbox command describes
+only the slow path. An uncontended acquisition probes the rotated slot permits
+from the calling task and re-checks the pending gate before granting, so it
+cannot overtake a handle already in the fairness queues. Fast grants do not
+register the handle, so `Drop` sends `DeregisterHandle` only after a mailbox
+acquisition. The fairness policy still decides the rotation among waiting
+handles; a fast grant occurs only while that queue is empty. See the
+[ADR 013 amendment](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md#amendment-2026-12-04-caller-side-immediate-grant-945)
+for the gate and linearization argument.
 
 ### Bounded waiter admission
 
