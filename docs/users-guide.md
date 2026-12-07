@@ -2299,21 +2299,21 @@ cargo run --example client_echo_login --features examples
 
 Table 8 lists what you can configure on the builder.
 
-| Surface            | API                                    | Default                                        | Use when                                             |
-| ------------------ | -------------------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
-| Serializer         | `serializer(...)`                      | `BincodeSerializer`                            | The protocol uses another encoding.                  |
-| Frame limits       | `codec_config(ClientCodecConfig)`      | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.         |
-| Frame codec        | `with_codec(F)`                        | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.         |
-| Socket tuning      | `socket_options(SocketOptions)`        | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.        |
-| Preamble           | `with_preamble(T)`                     | Disabled                                       | The protocol negotiates before framed traffic.       |
-| Preamble timeout   | `preamble_timeout(Duration)`           | Disabled                                       | A stalled handshake should fail fast.                |
-| Setup hook         | `on_connection_setup(...)`             | Disabled                                       | You keep per-connection state.                       |
-| Teardown hook      | `on_connection_teardown(...)`          | Disabled                                       | Closing should flush or release something.           |
-| Error hook         | `on_error(...)`                        | Disabled                                       | Failures should reach your observability.            |
-| Before-send hook   | `before_send(...)`                     | Disabled                                       | You inspect or change bytes before they are written. |
-| After-receive hook | `after_receive(...)`                   | Disabled                                       | You inspect or change bytes after they are read.     |
-| Tracing            | `tracing_config(TracingConfig)`        | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing.   |
-| Pool               | `connect_pool(addr, ClientPoolConfig)` | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.       |
+| Surface            | API                                            | Default                                        | Use when                                           |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------- | -------------------------------------------------- |
+| Serializer         | `serializer(...)`                              | `BincodeSerializer`                            | The protocol uses another encoding.                |
+| Frame limits       | `codec_config(ClientCodecConfig)`              | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.       |
+| Frame codec        | `with_codec(F)`                                | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.       |
+| Socket tuning      | `socket_options(SocketOptions)`                | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.      |
+| Preamble           | `with_preamble(T)`                             | Disabled                                       | The protocol negotiates before framed traffic.     |
+| Preamble timeout   | `preamble_timeout(Duration)`                   | Disabled                                       | A stalled handshake should fail fast.              |
+| Setup hook         | `on_connection_setup(...)`                     | Disabled                                       | You keep per-connection state.                     |
+| Teardown hook      | `on_connection_teardown(...)`                  | Disabled                                       | Closing should flush or release something.         |
+| Error hook         | `on_error(...)`                                | Disabled                                       | Failures should reach your observability.          |
+| Before-send hook   | `before_send(...)`, `try_before_send(...)`     | Disabled                                       | You inspect or change bytes, or reject a frame.    |
+| After-receive hook | `after_receive(...)`, `try_after_receive(...)` | Disabled                                       | You inspect, change, or verify a frame.            |
+| Tracing            | `tracing_config(TracingConfig)`                | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing. |
+| Pool               | `connect_pool(addr, ClientPoolConfig)`         | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.     |
 
 _Table 8: Client builder configuration._
 
@@ -2519,12 +2519,33 @@ preamble, and its state goes to teardown when you call `close()`. Dropping a
 client without calling `close()` skips teardown. Register setup first, because
 it resets the teardown hook.
 
-The error hook sees failures from `send`, `receive`, and `call` operations. It
+The error hook sees failures from `send`, `receive`, `call`, and
+`send_streaming` operations, including a frame rejected by a request hook. It
 does not see failures from connecting or from the preamble, because the client
-does not exist yet, or errors yielded by a `ResponseStream`.
+does not exist yet. It does see a `ResponseStream`'s terminal error, as
+described below.
 
-Request hooks run on bytes. They are synchronous, so capture an `Arc` for any
-mutable state, and several of a kind run in the order they were registered:
+Each direction has one hook chain built from two forms. The legacy forms run on
+bytes, cannot fail, and cannot see connection state:
+
+- `before_send` is `Fn(&mut Vec<u8>)`, invoked after serialization and before
+  framing.
+- `after_receive` is `Fn(&mut bytes::BytesMut)`, invoked after de-framing and
+  before deserialization.
+
+The contextual forms, `try_before_send` and `try_after_receive`, receive an
+[`OutboundFrameContext`](https://docs.rs/wireframe/latest/wireframe/client/struct.OutboundFrameContext.html)
+or
+[`InboundFrameContext`](https://docs.rs/wireframe/latest/wireframe/client/struct.InboundFrameContext.html)
+and return `Result<(), ClientHookError>`. A context exposes `origin()`,
+`direction()`, `correlation_id()`, `state()`, `state_mut()`, `payload()`, and a
+mutable payload accessor. `state()` is the value returned by
+`on_connection_setup`, or `None` when no setup handler is registered, so a hook
+no longer needs to capture a separate shared handle for negotiated state.
+
+Both forms share one chain per direction and run in registration order. The
+hooks are synchronous, so a legacy hook that needs mutable state captures an
+`Arc`; a contextual hook can mutate the setup state through `state_mut()`.
 
 <!-- tested-example: guide-client-hooks -->
 ```rust,no_run
@@ -2533,7 +2554,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use wireframe::client::WireframeClient;
+use wireframe::client::{ClientHookError, WireframeClient};
 
 struct Session {
     requests: AtomicUsize,
@@ -2564,6 +2585,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .after_receive(move |_bytes: &mut bytes::BytesMut| {
             received_counter.fetch_add(1, Ordering::SeqCst);
         })
+        .try_before_send(|ctx| {
+            if let Some(session) = ctx.state_mut() {
+                session.requests.fetch_add(1, Ordering::SeqCst);
+            }
+            if ctx.payload().is_empty() {
+                return Err(ClientHookError::new("empty requests are not allowed"));
+            }
+            Ok(())
+        })
+        .try_after_receive(|ctx| {
+            if ctx.state().is_none() {
+                return Err(ClientHookError::new("connection state is unavailable"));
+            }
+            Ok(())
+        })
         .connect("127.0.0.1:7878".parse()?)
         .await?;
 
@@ -2572,9 +2608,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Request hooks fire on `send`, `send_envelope`, `call`, `call_correlated`, the
-request in `call_streaming`, `receive`, `receive_envelope`, and
-`ResponseStream` polling. Frames from `send_streaming` bypass `before_send`.
+These are the exact covered paths:
+
+| Origin                               | When it runs                                                                                                                                                     |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                                                                         |
+| `FrameOrigin::StreamChunk { index }` | Every frame emitted by `send_streaming`, including the first. `index` is zero-based and counts frames already written in the current `send_streaming` operation. |
+| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                                                                    |
+| `FrameOrigin::StreamResponse`        | Every frame read by `ResponseStream`, including the terminator. The context's `correlation_id()` is the identifier the request expects.                          |
+
+The preamble is not hooked. Frames written or read during the preamble exchange
+never reach either chain.
+
+Rejecting a frame returns `ClientHookError` from the hook. The caller receives
+[`ClientError::HookRejected`](https://docs.rs/wireframe/latest/wireframe/client/enum.ClientError.html)
+carrying the origin and the hook's own error, and the error hook runs exactly
+once before the rejection is returned. The connection must not be reused after
+a hook rejection: `ClientError::should_recycle_connection()` returns `true` for
+every rejection. An earlier hook in the chain may have changed the connection
+state, or state captured in its closure, and the client cannot prove that the
+peer observed the same state. A later `StreamChunk` also leaves a partial body
+on the wire, and any inbound `Response` or `StreamResponse` has already
+consumed a frame.
+
+A pooled client acts on that classification and discards the socket. A direct
+client is not closed automatically, so its caller must close and reconnect
+before sending again; reconnecting does not reset state captured in a hook
+closure.
+
+Recycling rebuilds only the state produced by `on_connection_setup`: the next
+connection reruns the setup handler. The hook chain itself is registered once
+on the builder and shared by every connection, so state captured inside a hook
+closure survives recycling and is never reset by the client. A hook that keeps
+protocol state, such as a signing sequence, must therefore do one of the
+following:
+
+- Keep that state in the connection state `C`, which a rejection discards and
+  setup rebuilds. This is the only option that resynchronizes a new connection.
+- Register a validating hook before the hook that advances the state. Ordering
+  prevents a speculative mutation for the rejected frame, but it does not
+  restore a captured sequence that already advanced on an earlier successful
+  frame, and a replacement peer may restart that sequence at zero.
+- Restore the rejected frame's changes before returning `Err`. Like ordering,
+  this limits the blast radius of one rejection; it is not reconnection
+  recovery.
+
+When a new connection starts, captured state must either be connection-owned or
+be explicitly resynchronized with the peer; neither ordering nor rollback does
+that. A hook that mutates captured state and then returns `Err` leaves that
+state advanced; the client does not roll it back.
+
+Registering `on_connection_setup` changes the connection state type. Legacy
+hooks survive the change in registration order; contextual hooks registered for
+the previous state type are dropped, because their signatures name that type.
+Register `try_before_send` and `try_after_receive` after the setup handler. The
+client also exposes
+[`connection_state`](https://docs.rs/wireframe/latest/wireframe/client/struct.WireframeClient.html)
+and `connection_state_mut` so application code can read or update the same
+state outside a hook.
+
+When a `ResponseStream` ends in an error, it invokes the error hook and yields
+the error only after the handler completes. Dropping the stream before then
+cancels the notification. A mapper error raised by `typed_with` is outside the
+transport stream and does not invoke the error hook.
 
 ### Tracing the client
 

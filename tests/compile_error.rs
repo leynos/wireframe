@@ -16,6 +16,8 @@ fn compile_tests() {
     t.pass("tests/ui/server_factory_forms.rs");
     t.pass("tests/ui/wireframe_result_default_no_protocol.rs");
     t.pass("tests/ui/client_const_api.rs");
+    t.pass("tests/ui/client_request_hook_forms.rs");
+    t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
     t.pass("tests/ui/codec_shared_const_api.rs");
     t.pass("tests/ui/const_config_docs_example.rs");
     t.pass("tests/ui/fragment_const_api.rs");

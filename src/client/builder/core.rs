@@ -40,7 +40,7 @@ pub struct WireframeClientBuilder<S = BincodeSerializer, P = (), C = (), F = Cli
     /// Setup and teardown callbacks that own per-connection state.
     pub(crate) lifecycle_hooks: LifecycleHooks<C>,
     /// Hooks invoked around request dispatch on each connection.
-    pub(crate) request_hooks: RequestHooks,
+    pub(crate) request_hooks: RequestHooks<C>,
     /// Span levels and timing switches copied into each connection.
     pub(crate) tracing_config: TracingConfig,
 }

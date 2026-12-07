@@ -260,51 +260,112 @@ sequenceDiagram
 
 ### Request hooks
 
-The client supports **request hooks** that fire on every outgoing and incoming
-frame, providing symmetric instrumentation with the server's `before_send` hook
-in `src/hooks.rs`.
+The client supports **request hooks** that fire on every framed outgoing and
+incoming frame after the preamble exchange, providing symmetric instrumentation
+with the server's `before_send` hook in `src/hooks.rs`. The preamble itself is
+never hooked. Each direction has one registration-ordered chain built from two
+forms.
+
+**Legacy byte hooks** cannot fail and cannot see connection state:
 
 - **`before_send`**: `Arc<dyn Fn(&mut Vec<u8>) + Send + Sync>`. Invoked after
   serialization, before each frame is written to the transport. Registered via
-  `WireframeClientBuilder::before_send()`. Multiple hooks execute in
-  registration order.
-
+  `WireframeClientBuilder::before_send()`.
 - **`after_receive`**: `Arc<dyn Fn(&mut BytesMut) + Send + Sync>`. Invoked
   after each frame is read from the transport, before deserialization.
-  Registered via `WireframeClientBuilder::after_receive()`. Multiple hooks
-  execute in registration order.
+  Registered via `WireframeClientBuilder::after_receive()`.
 
-Hooks are stored in a `RequestHooks` struct (analogous to `LifecycleHooks`)
-with two fields: `before_send: Vec<BeforeSendHook>` and
-`after_receive: Vec<AfterReceiveHook>`.
+**Contextual hooks** are fallible and receive a frame context:
+
+- **`try_before_send`**: `TryBeforeSendHook<C>`, a
+  `Fn(&mut OutboundFrameContext<'_, C>) -> Result<(), ClientHookError>`.
+- **`try_after_receive`**: `TryAfterReceiveHook<C>`, a
+  `Fn(&mut InboundFrameContext<'_, C>) -> Result<(), ClientHookError>`.
+
+Both context types are opaque and non-exhaustive. They expose `origin()`,
+`direction()`, `correlation_id()`, `state()`, `state_mut()`, `payload()`, and a
+direction-specific mutable payload accessor. `state()` borrows the value
+produced by `on_connection_setup` and is `None` without a setup handler.
+`FrameOrigin` is non-exhaustive and currently has `Request`,
+`StreamChunk { index }`, `Response`, and `StreamResponse`. `FrameDirection`
+distinguishes outbound from inbound.
+
+Hooks are stored in `RequestHooks<C>` (analogous to `LifecycleHooks`), with one
+`Vec` per direction whose entries are either a legacy closure or a contextual
+closure. The type parameter lets a contextual hook name the connection state
+type. `Clone` is implemented manually so `C` need not be `Clone`, and
+`retype::<C2>()` retains only legacy entries when `on_connection_setup` changes
+the state type. Registering setup after a contextual hook therefore drops that
+hook, while legacy hooks keep their registration order.
+
+**Covered paths**:
+
+| Origin                               | Paths                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                           |
+| `FrameOrigin::StreamChunk { index }` | Every `send_streaming` chunk, including the first; `index` counts frames already written in the current operation. |
+| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                      |
+| `FrameOrigin::StreamResponse`        | Every `ResponseStream` frame, including the terminator; `correlation_id()` is the expected value.                  |
+
+The preamble is never hooked. Outbound hooks run after serialization and before
+framing; inbound hooks run after de-framing and before deserialization.
+
+**Rejection and recycling**: A contextual hook returns `ClientHookError` to
+reject the frame. The client wraps it in
+`ClientError::HookRejected { origin, source }`, runs the error hook exactly
+once, and returns the error. Every hook rejection marks the connection
+unusable: an earlier hook may have changed the connection state through
+`state_mut()`, or state captured in its closure, and the client cannot prove
+the peer observed the same state. A pooled client's lease recycles the socket;
+a direct client is not closed automatically, so its caller must close and
+reconnect. Recycling reruns `on_connection_setup`, which rebuilds the state the
+client owns. State captured in a hook closure is shared by every connection
+built from the same builder and is never reset by recycling; the users' guide
+states the resulting contract for hooks that keep protocol state.
+
+**Stream terminal errors**: `ResponseStream` owns one pending notification
+future. A decode error, correlation mismatch, hook rejection, I/O error, or EOF
+that terminates the stream arms that future with a cloned `ClientErrorHandler`.
+The stream polls it before its terminated fast path and yields the error only
+after the handler completes. Dropping the stream early cancels the
+notification. The `typed_with` adapter is outside the transport stream, so a
+mapper error does not invoke the handler. The pending future is `Send` but not
+`Sync`, so `ResponseStream` remains `Send` and `Unpin` but is no longer
+unconditionally `Sync`.
 
 **Design rationale — synchronous hooks**: The `ResponseStream::poll_next`
 implementation is synchronous (`fn poll_next`). Async hooks would require
 spawning tasks or blocking within a poll context, which is unsound. The
 server's equivalent `before_send` hook in `src/hooks.rs` is also synchronous
-(`FnMut`). Frame-level hooks operate on raw bytes in memory and do not require
-I/O. Users needing async operations (e.g., fetching a token from a remote
-service) should perform them in the lifecycle `on_connection_setup` hook and
-store the result in connection state, which the synchronous request hook can
-then read via captured `Arc` state.
+(`FnMut`). Frame-level hooks operate on bytes in memory and do not require I/O.
+Users needing async operations (e.g., fetching a token from a remote service)
+should perform them in the lifecycle `on_connection_setup` hook and store the
+result in connection state, which the synchronous hook can then read. No
+concrete case requires an asynchronous hook, so both forms remain synchronous.
 
 **Design rationale — `Arc<dyn Fn>` not `Box<dyn FnMut>`**: Hooks are stored
 behind shared references. The existing lifecycle hooks use
 `Arc<dyn Fn(...) + Send + Sync>`. `Fn` (not `FnMut`) is required because hooks
-are invoked through `&self` methods. Users who need mutable state capture an
-`Arc<AtomicUsize>` or `Arc<Mutex<_>>` in the closure.
+are invoked through `&self` methods. Legacy hooks that need mutable state
+capture an `Arc<AtomicUsize>` or `Arc<Mutex<_>>`; contextual hooks can mutate
+the setup state through `state_mut()`.
 
-**Design rationale — raw bytes, not typed messages**: Hooks operate on raw bytes
-(`&mut Vec<u8>` outgoing, `&mut BytesMut` incoming), not typed messages. This
-matches the server's `before_send` hook which operates on the frame type.
-Operating on typed messages would require hooks to be generic over every
-message type, making storage impossible without type erasure. Raw-byte hooks
-can universally inspect or modify the serialized payload.
+**Design rationale — bytes first, metadata later**: Hooks currently operate on
+the serialized payload (`&mut Vec<u8>` outgoing, `&mut BytesMut` incoming), not
+typed messages. Operating on typed messages would require hooks to be generic
+over every message type, making storage impossible without type erasure. The
+opaque context is the extension point: roadmap item 12.2.1 adds an editor
+accessor for the approved zero-copy byte container, and issue 1027 can add the
+typed frame or its metadata through new accessors without changing the hook
+signature again.
 
-**Integration points**: `before_send` is wired into `send()` (runtime.rs),
-`send_envelope()` (messaging.rs), and `call_streaming()` (streaming.rs).
-`after_receive` is wired into `receive_internal()` (messaging.rs) and
-`ResponseStream::poll_next()` (response_stream.rs).
+**Integration points**: `serialize_and_send()` (send_pipeline.rs) dispatches
+outbound `Request` hooks for `send()`, `send_envelope()`, and
+`call_streaming()`. `send_streaming_inner()` (send_streaming.rs) dispatches
+outbound `StreamChunk` hooks. `receive_frame()` (messaging.rs) dispatches
+inbound `Response` hooks, and `ResponseStream::poll_next()`
+(response_stream.rs) dispatches inbound `StreamResponse` hooks and
+terminal-error notifications.
 
 ### Tracing instrumentation
 
