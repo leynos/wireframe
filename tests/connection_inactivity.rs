@@ -23,6 +23,8 @@ mod activity;
 mod buffered;
 #[path = "connection_inactivity/builder.rs"]
 mod builder;
+#[path = "connection_inactivity/close_precedence.rs"]
+mod close_precedence;
 #[path = "connection_inactivity/custom_hooks.rs"]
 mod custom_hooks;
 #[path = "connection_inactivity/decisions.rs"]

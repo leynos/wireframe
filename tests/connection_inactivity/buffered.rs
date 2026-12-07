@@ -36,11 +36,14 @@ use crate::{
     streaming_support::{HANDLER_DELAY, STREAMING_ROUTE, app, assembly_frame, early_replier},
 };
 
+/// Chunks the body channel holds before the next one stalls.
+pub(super) const CHANNEL_CAPACITY: u32 = 16;
+
 /// Streaming handler that holds its body without reading it or answering.
 ///
 /// Its body channel fills, so a later chunk cannot be admitted and the body
 /// stalls until the connection gives up on it.
-fn stalled_handler() -> StreamingHandler {
+pub(super) fn stalled_handler() -> StreamingHandler {
     Arc::new(|_parts: RequestParts, body: RequestBodyStream| {
         Box::pin(async move {
             let _unread = body;
@@ -51,7 +54,7 @@ fn stalled_handler() -> StreamingHandler {
 }
 
 /// Encode a non-final continuation frame for the streaming route.
-fn continuation_frame(key: u64, sequence: u32) -> TestResult<Vec<u8>> {
+pub(super) fn continuation_frame(key: u64, sequence: u32) -> TestResult<Vec<u8>> {
     let payload = continuation_frame_payload(
         MessageKey(key),
         FrameSequence::from(sequence),
@@ -78,8 +81,6 @@ async fn a_request_buffered_while_a_stalled_body_is_failed_is_judged_by_its_arri
     #[case] request_at: Duration,
     #[case] restarts_the_period: bool,
 ) -> TestResult {
-    // Chunks the body channel holds before the next one stalls.
-    const CHANNEL_CAPACITY: u32 = 16;
     // The wait for a failed body's handler is the read timeout, set long
     // enough here for that wait to span the deadline.
     let app = app(stalled_handler())?.read_timeout_ms(40_000);
