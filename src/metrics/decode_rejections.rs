@@ -73,7 +73,6 @@ impl DecodeRejectionReason {
     }
 }
 
-
 /// Record a bounded decode rejection using fixed path and reason labels.
 #[cfg(feature = "metrics")]
 pub(crate) fn inc_decode_rejection(path: DecodeRejectionPath, reason: DecodeRejectionReason) {
@@ -85,13 +84,11 @@ pub(crate) fn inc_decode_rejection(path: DecodeRejectionPath, reason: DecodeReje
     .increment(1);
 }
 
-
 /// Record a bounded decode rejection using fixed path and reason labels.
 ///
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
 pub(crate) fn inc_decode_rejection(_path: DecodeRejectionPath, _reason: DecodeRejectionReason) {}
-
 
 #[cfg(all(test, feature = "metrics", not(loom)))]
 mod tests {
