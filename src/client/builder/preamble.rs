@@ -5,7 +5,7 @@ use bincode::Encode;
 use super::WireframeClientBuilder;
 use crate::{client::preamble_exchange::PreambleConfig, serializer::Serializer};
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
 {
@@ -31,7 +31,7 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn with_preamble<Q>(self, preamble: Q) -> WireframeClientBuilder<S, Q, C>
+    pub fn with_preamble<Q>(self, preamble: Q) -> WireframeClientBuilder<S, Q, C, F>
     where
         Q: Encode + Send + Sync + 'static,
     {

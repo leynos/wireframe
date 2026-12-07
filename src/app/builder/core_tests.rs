@@ -1,14 +1,27 @@
 //! Coverage for core builder parameter propagation and defaults.
 
-use std::{error::Error, io, num::NonZeroUsize, time::Duration};
+use std::{
+    error::Error,
+    io,
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
+use bytes::Bytes;
 use rstest::{fixture, rstest};
 
 use super::WireframeApp;
 use crate::{
     app::{BudgetBytes, Envelope, MemoryBudgets, MessageAssemblyConfig},
     codec::LengthDelimitedFrameCodec,
-    serializer::BincodeSerializer,
+    hooks::{ConnectionContext, WireframeProtocol},
+    message::{DecodeWith, EncodeWith},
+    serializer::{BincodeSerializer, Serializer},
+    test_helpers::TestAssembler,
 };
 
 type TestApp = WireframeApp<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>;
@@ -248,5 +261,94 @@ fn message_assembly_leaves_the_codec_frame_length_unchanged(
     check(
         configured.codec.max_frame_length() == before,
         "message_assembly must not change the codec frame length",
+    )
+}
+
+/// Serializer that carries a marker so `with_serializer` can be observed.
+///
+/// `Default` resets the marker to zero, which is exactly the value a mutant
+/// that drops the initializer installs.
+#[derive(Debug, Default)]
+struct MarkerSerializer(u8);
+
+impl Serializer for MarkerSerializer {
+    fn serialize<M>(&self, _value: &M) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>>
+    where
+        M: EncodeWith<Self>,
+    {
+        Err(io::Error::other("the marker serializer never encodes").into())
+    }
+
+    fn deserialize<M>(&self, _bytes: &[u8]) -> Result<(M, usize), Box<dyn Error + Send + Sync>>
+    where
+        M: DecodeWith<Self>,
+    {
+        Err(io::Error::other("the marker serializer never decodes").into())
+    }
+}
+
+/// Protocol double that records each command-end hook it receives.
+#[derive(Clone, Default)]
+struct RecordingProtocol {
+    command_ends: Arc<AtomicUsize>,
+}
+
+impl WireframeProtocol for RecordingProtocol {
+    type Frame = Bytes;
+    type ProtocolError = ();
+
+    fn on_command_end(&self, _ctx: &mut ConnectionContext) {
+        self.command_ends.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+type MarkerApp = WireframeApp<MarkerSerializer, (), Envelope, LengthDelimitedFrameCodec>;
+
+#[rstest]
+fn protocol_accessor_reports_absent_and_installed_protocol(
+    app_builder: Result<TestApp, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let bare = app_builder?;
+    check(
+        bare.protocol().is_none(),
+        "a bare builder should expose no protocol",
+    )?;
+
+    let recorder = RecordingProtocol::default();
+    let installed = bare.with_protocol(recorder.clone());
+    let handle = installed
+        .protocol()
+        .ok_or_else(|| io::Error::other("with_protocol should install the protocol"))?;
+    handle.on_command_end(&mut ConnectionContext::default());
+    check(
+        recorder.command_ends.load(Ordering::SeqCst) == 1,
+        "a hook called through the returned handle should reach the installed protocol",
+    )
+}
+
+#[rstest]
+fn message_assembler_accessor_reports_absent_and_installed_assembler(
+    app_builder: Result<TestApp, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let bare = app_builder?;
+    check(
+        bare.message_assembler().is_none(),
+        "a bare builder should expose no message assembler",
+    )?;
+
+    let installed = bare.with_message_assembler(TestAssembler);
+    check(
+        installed.message_assembler().is_some(),
+        "with_message_assembler should install the assembler",
+    )
+}
+
+#[rstest]
+fn with_serializer_installs_the_supplied_serializer() -> Result<(), Box<dyn Error>> {
+    let app = MarkerApp::with_serializer(MarkerSerializer(7))
+        .map_err(|error| io::Error::other(format!("with_serializer failed: {error}")))?;
+    check(
+        app.serializer.0 == 7,
+        "with_serializer should store the supplied serializer, not the default",
     )
 }

@@ -13,15 +13,17 @@ use crate::{
         tracing_helpers::{connect_span, emit_timing_event},
         tracing_timing::ClientOperation,
     },
+    codec::FrameCodec,
     rewind_stream::RewindStream,
     serializer::Serializer,
 };
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
     P: Encode + Send + Sync + 'static,
     C: Send + 'static,
+    F: FrameCodec,
 {
     /// Establish a connection and return a configured client.
     ///
@@ -53,7 +55,7 @@ where
     pub async fn connect(
         self,
         addr: SocketAddr,
-    ) -> Result<WireframeClient<S, RewindStream<tokio::net::TcpStream>, C>, ClientError> {
+    ) -> Result<WireframeClient<S, RewindStream<tokio::net::TcpStream>, C, F>, ClientError> {
         let span = connect_span(&self.tracing_config, &addr.to_string());
         let timing_start = self
             .tracing_config
@@ -73,7 +75,7 @@ where
     async fn connect_inner(
         self,
         addr: SocketAddr,
-    ) -> Result<WireframeClient<S, RewindStream<tokio::net::TcpStream>, C>, ClientError> {
+    ) -> Result<WireframeClient<S, RewindStream<tokio::net::TcpStream>, C, F>, ClientError> {
         self.into_parts().connect(addr).await
     }
 }

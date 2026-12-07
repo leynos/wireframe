@@ -14,11 +14,17 @@ pub enum PushError {
     /// The receiving end of the queue has been dropped.
     #[error("push queue closed")]
     Closed,
-    /// The connection's rate limiter had no permit available.
+    /// The shared rate limiter had no permit available.
     ///
     /// Returned only by the non-blocking
     /// [`PushHandle::try_push`](crate::push::PushHandle::try_push), which never
-    /// waits. The awaited push helpers wait for the next refill instead.
+    /// waits. It is reported only after the frame's size and the lane's
+    /// closure have been checked and queue capacity has been reserved, so a
+    /// full lane reports [`PushError::QueueFull`] or applies its drop policy
+    /// instead. A closure that races the reservation can still surface as this
+    /// error. The refused frame is neither queued nor dead-lettered, and the
+    /// awaited push helpers wait for the next refill rather than returning
+    /// this error.
     #[error("push rate limit reached")]
     RateLimited,
     /// The frame's payload exceeds the connection codec's frame limit.

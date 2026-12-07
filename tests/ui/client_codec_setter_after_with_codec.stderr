@@ -1,0 +1,9 @@
+error[E0599]: no method named `max_frame_length` found for struct `WireframeClientBuilder<BincodeSerializer, (), (), wireframe::codec::examples::MysqlFrameCodec>` in the current scope
+ --> tests/ui/client_codec_setter_after_with_codec.rs:9:10
+  |
+7 |     let _ = WireframeClientBuilder::new()
+8 |         .with_codec(MysqlFrameCodec::new(4096))
+9 |         .max_frame_length(2048);
+  |          ^^^^^^^^^^^^^^^^ method not found in `WireframeClientBuilder<BincodeSerializer, (), (), wireframe::codec::examples::MysqlFrameCodec>`
+  |
+  = note: the method was found for `WireframeClientBuilder<S, P, C>`

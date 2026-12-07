@@ -96,6 +96,7 @@ fn assert_single_safe_warning(
     require_field(warning, expected_state(failure))?;
     require_field(warning, &format!("trigger_priority={priority:?}"))?;
     require_field(warning, &format!("trigger_policy={policy:?}"))?;
+    require_field(warning, "dropped_lower_bound=false")?;
     assert_no_marker_leaked(records)
 }
 

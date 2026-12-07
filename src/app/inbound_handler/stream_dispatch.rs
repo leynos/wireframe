@@ -54,6 +54,7 @@ use crate::{
     codec::FrameCodec,
     connection::ConnectionActor,
     frame::FrameMetadata,
+    hooks::ErasedProtocolError,
     message::{DecodeWith, EncodeWith},
     request::QueuedBytes,
     serializer::Serializer,
@@ -98,7 +99,7 @@ where
     /// one was handled.
     pub(super) inbound: &'a mut InboundFrames<DecodedItem<F::Frame>, F::Frame>,
     /// Actor that schedules and delivers every reply.
-    pub(super) actor: &'a mut ConnectionActor<Envelope, (), F::Frame>,
+    pub(super) actor: &'a mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     /// Immutable connection inputs.
     pub(super) ctx: &'a DispatchContext<'a, S, E, F>,
     /// Server shutdown signal; cancelling it stops this connection.

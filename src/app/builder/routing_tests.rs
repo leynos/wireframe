@@ -11,8 +11,9 @@ use rstest::rstest;
 
 use crate::{
     WireframeError,
-    app::{Envelope, Handler, StreamingHandler, WireframeApp},
+    app::{Envelope, Handler, ResponseHandler, StreamingHandler, WireframeApp},
     request::{RequestBodyStream, RequestParts},
+    response::Response,
 };
 
 /// Identifier used by every duplicate-registration case.
@@ -85,4 +86,43 @@ fn replacing_the_codec_keeps_streaming_routes() {
         replaced.streaming_handlers.contains_key(&ROUTE_ID),
         "a codec change must not unregister a streaming route"
     );
+}
+
+/// A handler written inline, naming no error type, still registers.
+///
+/// `route_response` fixes the handler's protocol error to `()`. Were it
+/// generic over the error instead, this call would leave the parameter
+/// unconstrained and stop compiling, so the test guards the signature as much
+/// as the registration.
+#[test]
+fn route_response_accepts_an_inline_handler_without_an_error_type() {
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .route_response(
+            ROUTE_ID,
+            Arc::new(|request: &Envelope| {
+                Box::pin(async move { Response::Single(Envelope::new(request.id, None, vec![1])) })
+            }),
+        )
+        .expect("the inline handler should register");
+
+    assert!(app.handlers.contains_key(&ROUTE_ID));
+}
+
+/// A handler that names a typed protocol error shares the route table.
+#[test]
+fn route_fallible_response_registers_beside_route_response() {
+    let typed: ResponseHandler<Envelope, std::num::ParseIntError> =
+        Arc::new(|_request: &Envelope| Box::pin(async { Response::Empty }));
+    let unit: ResponseHandler<Envelope> =
+        Arc::new(|_request: &Envelope| Box::pin(async { Response::Empty }));
+
+    let app: WireframeApp = WireframeApp::new()
+        .expect("the default application should build")
+        .route_fallible_response(ROUTE_ID, typed)
+        .expect("the typed handler should register")
+        .route_response(ROUTE_ID + 1, unit)
+        .expect("the unit handler should register");
+
+    assert_eq!(app.handlers.len(), 2);
 }

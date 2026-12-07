@@ -44,7 +44,7 @@ use super::{
 use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ConnectionContext, ProtocolHooks},
+    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -76,7 +76,7 @@ where
     /// Fragmentation settings used to initialize the frame pipeline.
     pub(crate) fragmentation: Option<crate::fragment::FragmentationConfig>,
     /// Protocol hooks applied to every outbound frame on this connection.
-    pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ()>,
+    pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
     /// Explicit message-assembly limits; unset fields keep derived defaults.
@@ -120,7 +120,7 @@ where
 /// too: it cancels the connection's shutdown token when dropped, so it must
 /// live for as long as the connection does.
 fn build_actor<F>(
-    protocol_hooks: &mut ProtocolHooks<F::Frame, ()>,
+    protocol_hooks: &mut ProtocolHooks<F::Frame, ErasedProtocolError>,
     setup: ActorSetup<'_, F>,
 ) -> io::Result<(
     ConnectionResponseActor<F>,

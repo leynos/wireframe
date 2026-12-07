@@ -550,7 +550,7 @@ further rules from [ADR 0021][adr-0021]:
   `MessageAssemblyState` values remain uncapped.
 
 The assembled-message size cap and the assembly expiry are configured
-independently of transport fragmentation, per [ADR 0022][adr-0022].
+independently of transport fragmentation, per [ADR 0024][adr-0024].
 `WireframeApp::message_assembly` takes a `MessageAssemblyConfig`; an explicit
 value wins, then the fragmentation configuration's `max_message_size` or
 `reassembly_timeout` when fragmentation is enabled, then the frame-derived
@@ -595,4 +595,4 @@ failure mode semantics.
 
 [adr-0002]: adrs/adr-0002-streaming-requests-and-shared-message-assembly.md
 [adr-0021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
-[adr-0022]: adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md
+[adr-0024]: adrs/adr-0024-configure-message-assembly-independently-of-fragmentation.md

@@ -3,7 +3,7 @@
 use super::WireframeClientBuilder;
 use crate::{client::tracing_config::TracingConfig, serializer::Serializer};
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
 where
     S: Serializer + Send + Sync,
 {

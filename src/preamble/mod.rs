@@ -14,6 +14,8 @@ use bincode::{
 use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[cfg(test)]
+mod arithmetic_tests;
+#[cfg(test)]
 mod tests;
 
 /// Bound preamble reads so a peer cannot grow the initial buffer indefinitely.
@@ -30,7 +32,39 @@ pub(crate) const PREAMBLE_TOO_LONG_ERROR: &str = "preamble too long";
 pub trait Preamble: for<'de> BorrowDecode<'de, ()> + Send + Sync + 'static {}
 impl<T> Preamble for T where for<'de> T: BorrowDecode<'de, ()> + Send + Sync + 'static {}
 
+/// Compute the end of a requested preamble-buffer growth.
+///
+/// Returns `Some(end)` only when `start + additional` is representable and
+/// `end <= MAX_PREAMBLE_LEN`. A returned end is therefore at least `start`
+/// and never exceeds the cap. An addition that would wrap, or a result that
+/// would leave the cap (including a `start` already above it), returns `None`
+/// instead of panicking or wrapping.
+///
+/// # Examples
+///
+/// ```text
+/// checked_preamble_end(0, MAX_PREAMBLE_LEN) == Some(MAX_PREAMBLE_LEN);
+/// checked_preamble_end(0, MAX_PREAMBLE_LEN + 1) == None;
+/// checked_preamble_end(1, usize::MAX) == None;
+/// ```
+const fn checked_preamble_end(start: usize, additional: usize) -> Option<usize> {
+    let Some(end) = start.checked_add(additional) else {
+        return None;
+    };
+    if end <= MAX_PREAMBLE_LEN {
+        Some(end)
+    } else {
+        None
+    }
+}
+
 /// Read exactly the requested additional bytes while enforcing the preamble cap.
+///
+/// The growth target is computed and validated by [`checked_preamble_end`]
+/// before the buffer is resized or the reader is polled. A request that would
+/// overflow `usize` or exceed [`MAX_PREAMBLE_LEN`] returns the typed
+/// [`PREAMBLE_TOO_LONG_ERROR`] without mutating the buffer, allocating, or
+/// consuming input.
 async fn read_more<R>(
     reader: &mut R,
     buf: &mut Vec<u8>,
@@ -40,17 +74,18 @@ where
     R: AsyncRead + Unpin,
 {
     let start = buf.len();
-    if start + additional > MAX_PREAMBLE_LEN {
+    let Some(end) = checked_preamble_end(start, additional) else {
         return Err(DecodeError::Other(PREAMBLE_TOO_LONG_ERROR));
-    }
-    buf.resize(start + additional, 0);
+    };
+    buf.resize(end, 0);
+    let Some(unread) = buf.get_mut(start..end) else {
+        return Err(DecodeError::Other("preamble buffer range invalid"));
+    };
     let mut read = 0;
     while read < additional {
-        let range_start = start + read;
-        let range_end = start + additional;
-        let chunk = buf
-            .get_mut(range_start..range_end)
-            .ok_or(DecodeError::Other("preamble buffer range invalid"))?;
+        let Some(chunk) = unread.get_mut(read..) else {
+            return Err(DecodeError::Other("preamble buffer range invalid"));
+        };
         match reader.read(chunk).await {
             Ok(0) => {
                 return Err(DecodeError::Io {

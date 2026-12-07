@@ -19,8 +19,52 @@ All notable changes to this project will be documented in this file.
   as written, as before. Every expired assembly increments the new
   `wireframe_message_assemblies_expired_total` counter, labelled by `kind`
   (`buffered` or `streaming`). See
-  [ADR 022](docs/adrs/adr-0022-configure-message-assembly-independently-of-fragmentation.md).
+  [ADR 024](docs/adrs/adr-0024-configure-message-assembly-independently-of-fragmentation.md).
   ([#1019](https://github.com/leynos/wireframe/issues/1019))
+
+- Release the slot's protocol permit when a checked-out pooled operation is
+  cancelled. The retained lease and every other lease on the same slot can make
+  progress again, and the replacement socket reruns the preamble. A cancelled
+  blocked checkout keeps its reservation while a split-phase reply is still
+  pending. ([#827](https://github.com/leynos/wireframe/issues/827))
+
+- **Breaking:** Allow a non-unit `ProtocolError` with
+  `WireframeApp::with_protocol`. The builder no longer requires
+  `ProtocolError = ()`: a handler registered with the new
+  `WireframeApp::route_fallible_response` may raise a typed error from a
+  streamed reply as `WireframeError::Protocol`, and the installed protocol's
+  `handle_error` hook receives the value. `ResponseHandler<E>` becomes
+  `ResponseHandler<E, PE = ()>`; `route_response` keeps its signature and its
+  `()` error, so existing registrations compile unchanged. The application
+  carries the error as the new `wireframe::hooks::ErasedProtocolError`, which
+  `protocol()` and `protocol_hooks()` on `WireframeApp` and `PreparedApp` now
+  name in their return types instead of `()`. A handler that raises a type the
+  protocol does not declare is logged as a warning and skips the hook. The
+  connection actor's protocol error warning no longer formats the error value,
+  which may now be a typed value carrying application data. See
+  [ADR 023](docs/adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md)
+  and the
+  [migration guide](docs/v0-4-0-migration-guide.md#protocol-errors-may-be-typed).
+  ([#1024](https://github.com/leynos/wireframe/issues/1024))
+
+- Let `WireframeClient` frame with any `FrameCodec`, as the server does.
+  `WireframeClientBuilder::with_codec` installs the codec that
+  `WireframeApp::with_codec` takes, so a protocol with its own framing builds
+  both ends from one definition. `WireframeClient`, `WireframeClientBuilder`,
+  and `ResponseStream` gain a trailing codec type parameter that defaults to
+  `ClientCodecConfig`, which now implements `FrameCodec`; the default builder's
+  type, defaults, and wire format are unchanged. `send_streaming` takes its
+  chunk limit from the codec's new provided method
+  `FrameCodec::max_payload_length`, which defaults to `max_frame_length` and is
+  overridden by a codec whose encoder accepts less, because it counts its own
+  bytes against the frame or its length field cannot declare that limit.
+  `WireframeClient::codec` returns the installed codec. The new provided method
+  `FrameCodec::into_payload_buffer` hands a received payload to the client's
+  after-receive hooks; its default copies, so existing codecs need no change.
+  The pooled client keeps the default codec. See
+  [ADR 022](docs/adrs/adr-0022-client-frames-with-the-servers-codec-contract.md)
+  and the [users' guide](docs/users-guide.md#framing-with-the-servers-codec).
+  ([#1027](https://github.com/leynos/wireframe/issues/1027))
 
 - Remove the quadratic expiry scan from the inbound fragment reassembler.
   `Reassembler::push_at` now walks a start-time index holding one
@@ -32,6 +76,17 @@ All notable changes to this project will be documented in this file.
   caller-driven purge, and the identifiers reported by `purge_expired` are
   unchanged; the order in which evicted identifiers are reported is unspecified.
   ([#829](https://github.com/leynos/wireframe/issues/829))
+
+- Reject a stream terminator whose correlation identifier names another
+  request. `ResponseStream` used to accept any terminator, so a frame intended
+  for a different request could end the current stream successfully, and the
+  caller could not tell truncation from normal completion. A terminator with no
+  correlation identifier still ends the stream cleanly; one that carries a
+  different identifier now yields `ClientError::StreamCorrelationMismatch`.
+  Protocols that stamp a fixed identifier must omit it instead: a prepared
+  server connection cannot derive the request's own. See the
+  [migration guide](docs/v0-4-0-migration-guide.md#terminators-must-omit-or-match-the-correlation).
+  ([#833](https://github.com/leynos/wireframe/issues/833))
 
 - **Breaking:** Bound concurrent message assemblies and charge their fixed
   overhead. `MessageAssemblyState` caps in-flight assemblies at 64 by default
