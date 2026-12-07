@@ -28,7 +28,7 @@ use tokio::time::Instant;
 use super::{
     Dispatch,
     ResponseContext,
-    response::{DeliverySpan, deliver, dispatch_after},
+    response::{DeliverySpan, ReplyPayload, deliver, dispatch_after},
 };
 use crate::{
     app::{Envelope, codec_driver::is_reply_deadline_passed},
@@ -143,6 +143,8 @@ pub(super) struct ReplyDelivery {
     pub(super) span: DeliverySpan,
     /// Reply to write.
     pub(super) response: Response<Envelope, ErasedProtocolError>,
+    /// Frames written after the reply and its terminator.
+    pub(super) follow_ups: Vec<Envelope>,
 }
 
 /// Deliver a reply with no deadline, applying `mode` once it is written.
@@ -158,8 +160,16 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
-    let ReplyDelivery { span, response } = reply;
-    let outcome = deliver(ctx, span, response, None).await?;
+    let ReplyDelivery {
+        span,
+        response,
+        follow_ups,
+    } = reply;
+    let payload = ReplyPayload {
+        response,
+        follow_ups,
+    };
+    let outcome = deliver(ctx, span, payload, None).await?;
     ctx.actor
         .close_after_reply_at(mode, now)
         .map_err(io::Error::other)?;
@@ -193,7 +203,11 @@ where
     let Some(expires) = close.expires_at() else {
         return deliver_plain(ctx, reply, close.mode, now).await;
     };
-    let ReplyDelivery { span, response } = reply;
+    let ReplyDelivery {
+        span,
+        response,
+        follow_ups,
+    } = reply;
     // Recorded before delivery, with the handler's own start instant, so the
     // close is visible from the reply's first poll: the peer watch stops
     // reading inbound input and the deadline bounds the delivery itself.
@@ -209,7 +223,15 @@ where
     }
     let delivered = tokio::time::timeout(
         expires.saturating_duration_since(now),
-        deliver(ctx, span, response, Some(expires)),
+        deliver(
+            ctx,
+            span,
+            ReplyPayload {
+                response,
+                follow_ups,
+            },
+            Some(expires),
+        ),
     )
     .await;
     let Some(outcome) = bounded_delivery(delivered)? else {

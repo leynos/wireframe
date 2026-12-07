@@ -141,6 +141,7 @@ async fn an_expired_deadline_is_abandoned_before_delivery(
     let reply = ReplyDelivery {
         span: delivery,
         response: Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
+        follow_ups: Vec::new(),
     };
     let dispatch = {
         let mut ctx = harness.context();
@@ -194,6 +195,7 @@ async fn a_slow_hook_past_the_reply_deadline_writes_nothing() {
     let reply = ReplyDelivery {
         span: delivery,
         response: Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
+        follow_ups: Vec::new(),
     };
 
     let dispatch = {

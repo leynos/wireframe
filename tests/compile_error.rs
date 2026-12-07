@@ -46,6 +46,8 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/prepared_app_borrows_message_assembler.rs");
     t.compile_fail("tests/ui/prepared_app_rejects_borrowed_serializer.rs");
     t.pass("tests/ui/response_handler_borrows_request.rs");
+    t.pass("tests/ui/response_follow_ups_construction.rs");
+    t.compile_fail("tests/ui/response_follow_ups_exhaustive_match.rs");
     t.pass("tests/ui/fallback_borrows_request.rs");
     t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
     t.pass("tests/ui/typed_protocol_error.rs");

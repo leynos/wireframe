@@ -3,6 +3,8 @@
 // These helpers compile only for crate tests or the `test-support` feature so
 // integration tests can exercise private connection actor paths.
 
+use std::{fmt::Debug, io};
+
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -16,8 +18,10 @@ use super::{
 use crate::{
     NoProtocolError,
     app::{Packet, PacketParts},
+    correlation::CorrelatableFrame,
     hooks::ProtocolHooks,
-    push::{PushConfigError, PushQueues},
+    push::{FrameLike, PushConfigError, PushQueues},
+    response::{Response, WireframeError},
 };
 
 // CorrelatableFrame for u8 and Vec<u8> is implemented in correlation.rs.
@@ -58,6 +62,39 @@ pub fn create_test_actor_with_hooks(
         CancellationToken::new(),
         hooks,
     ))
+}
+
+/// Drive one response through a fresh actor and return the frames it wrote.
+///
+/// The actor is built with its own hook owner, so a reply inherits
+/// `correlation_id` exactly as it does on a directly driven connection. A
+/// [`Response::WithFollowUps`] composition is split by the actor, and each
+/// follow-up keeps the identifier it carries.
+///
+/// # Errors
+///
+/// Returns [`WireframeError::Io`] if the push queues cannot be built or the
+/// response cannot be installed.
+pub async fn install_response<F, E>(
+    response: Response<F, E>,
+    correlation_id: Option<u64>,
+) -> Result<Vec<F>, WireframeError<E>>
+where
+    F: FrameLike + CorrelatableFrame + Packet + Send + 'static,
+    E: Debug,
+{
+    let (queues, handle) = PushQueues::<F>::builder()
+        .high_capacity(1)
+        .low_capacity(1)
+        .build()
+        .map_err(|error| WireframeError::Io(io::Error::other(error)))?;
+    let mut actor: ConnectionActor<F, E> =
+        ConnectionActor::new(queues, handle, None, CancellationToken::new());
+    let mut frames = Vec::new();
+    actor
+        .install_response(response, correlation_id, &mut frames)
+        .await?;
+    Ok(frames)
 }
 
 /// Convenience harness wrapping an actor, its state, and buffered output.
