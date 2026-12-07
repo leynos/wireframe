@@ -24,6 +24,7 @@ use crate::{
         WireframeApp,
         inbound_handler::{ConnectionProcessingContext, process_connection},
     },
+    close::DrainSignal,
     codec::{CodecError, CodecErrorContext, RecoveryPolicy, RecoveryPolicyHook},
     hooks::{ConnectionContext, ConnectionOrigin, WireframeProtocol},
     push::PushHandle,
@@ -79,6 +80,7 @@ impl RecoveryPolicyHook for PeerRecordingHook {
 fn context<'a>(
     prepared: &'a crate::app::PreparedApp<BincodeSerializer, (), Envelope, BadCodec>,
     shutdown: &'a CancellationToken,
+    drain: &'a DrainSignal,
     origin: ConnectionOrigin,
 ) -> ConnectionProcessingContext<'a, BincodeSerializer, (), Envelope, BadCodec> {
     ConnectionProcessingContext {
@@ -96,6 +98,7 @@ fn context<'a>(
         max_concurrent_assemblies: prepared.max_concurrent_assemblies,
         read_timeout_ms: prepared.read_timeout_ms,
         shutdown,
+        drain,
         push_queues: prepared.push_queues(),
         session_registry: Arc::clone(&prepared.session_registry),
         origin,
@@ -119,6 +122,7 @@ async fn recovery_reports_the_accepted_peer_after_setup_replaces_the_context() {
         .expect("prepare application");
 
     let shutdown = CancellationToken::new();
+    let drain = DrainSignal::default();
     let origin = ConnectionOrigin {
         peer_addr: Some(ACCEPTED_PEER),
         preamble: None,
@@ -129,7 +133,7 @@ async fn recovery_reports_the_accepted_peer_after_setup_replaces_the_context() {
 
     let _outcome = timeout(
         Duration::from_secs(5),
-        process_connection(server, context(&prepared, &shutdown, origin)),
+        process_connection(server, context(&prepared, &shutdown, &drain, origin)),
     )
     .await
     .expect("connection should finish");
