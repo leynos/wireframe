@@ -189,24 +189,23 @@ fn gauge_reads(snapshotter: &Snapshotter, expected: f64) -> bool {
 /// Wait until the parked-body gauge reads `expected`.
 ///
 /// The connection runs on its own task, so the publication that follows a park
-/// is observed by yielding until it lands. The wait is bounded by
-/// [`STEP_WAIT`] on the clock rather than by a count of yields, which would
-/// measure neither wall time nor the progress of the task being watched.
+/// is observed by yielding until it lands. The wait is bounded by a count of
+/// yields, not by a timeout: on a paused clock a busy yield loop keeps the
+/// runtime ready, so auto-advance never runs and the timeout could never fire.
 pub(super) async fn await_gauge(snapshotter: &Snapshotter, expected: f64) -> TestResult<()> {
-    let observe = async {
-        loop {
-            if gauge_reads(snapshotter, expected) {
-                return;
-            }
-            tokio::task::yield_now().await;
+    /// Turns the watcher gives the connection task before failing.
+    const YIELD_LIMIT: usize = 100_000;
+
+    for _ in 0..YIELD_LIMIT {
+        if gauge_reads(snapshotter, expected) {
+            return Ok(());
         }
-    };
-    tokio::time::timeout(STEP_WAIT, observe).await.map_err(|_| {
-        TestError::Msg(format!(
-            "the parked gauge never read {expected} within {STEP_WAIT:?}; it reads {}",
-            parked_gauge(snapshotter)
-        ))
-    })
+        tokio::task::yield_now().await;
+    }
+    Err(TestError::Msg(format!(
+        "the parked gauge never read {expected} within {YIELD_LIMIT} yields; it reads {}",
+        parked_gauge(snapshotter)
+    )))
 }
 
 #[cfg(test)]
