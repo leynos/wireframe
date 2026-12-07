@@ -37,6 +37,12 @@ where
     /// holds for any other task that pushes to this connection before its
     /// setup has returned.
     ///
+    /// Because the connection is published first, it can also be asked to
+    /// close while setup is still running. An immediate close, a graceful
+    /// close whose deadline passes, or a server drain whose deadline passes
+    /// drops the setup future and ends the connection. Setup produced no
+    /// value in that case, so teardown does not run.
+    ///
     /// The returned value is lent to every route handler, streaming handler,
     /// and middleware invocation on the connection through
     /// [`ConnectionView::state`], and is then handed by value to

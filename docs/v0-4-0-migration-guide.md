@@ -145,7 +145,7 @@ Before:
 
 <!-- tested-example: migration-connection-view-before -->
 ```text
-let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
+let handler: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
 
 let app = WireframeApp::new()?
     .on_connection_setup(|| async { Session::default() })?

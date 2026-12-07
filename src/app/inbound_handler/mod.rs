@@ -141,7 +141,7 @@ use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
 
 #[cfg(feature = "test-support")]
 pub use dispatch::benchmark_decode_envelope;
-use process_support::{SetupOutcome, await_setup, report_outcome};
+use process_support::{SetupOutcome, SetupStops, await_setup, report_outcome};
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
@@ -264,6 +264,7 @@ where
     let published = publish_connection(&context.push_queues, &context.session_registry)?;
     let identity =
         ConnectionView::from_origin(&context.origin).with_connection_id(published.connection_id());
+    let close = published.close_control();
     let mut runtime = ConnectionRuntime::new(stream, context.into_inbound_config(published));
 
     // Setup runs before any frame is read. A setup panic or a dropped setup
@@ -271,7 +272,11 @@ where
     // without state. `ConnectionRuntime::new` only stages the transport: the
     // codec clone and frame-buffer reservation happen inside `run`, after this
     // await, so a pending setup cannot retain connection memory.
-    let SetupOutcome::Ready(setup_state) = await_setup(setup, identity, drain).await else {
+    let stops = SetupStops {
+        drain,
+        close: &close,
+    };
+    let SetupOutcome::Ready(setup_state) = await_setup(setup, identity, stops).await else {
         return Ok(());
     };
     if let (Some(state), Some(hook)) = (setup_state, setup) {

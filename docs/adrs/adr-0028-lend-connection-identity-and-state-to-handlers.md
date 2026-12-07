@@ -270,6 +270,11 @@ example of each step.
   deliberately builds after setup; so was a deadline on setup, which would
   bound the wait without telling the caller why its push failed. Issue
   [#1071](https://github.com/leynos/wireframe/issues/1071) records the contract.
+- A connection is addressable while its setup runs, so it can be asked to
+  close then. The wait on setup observes the connection's close control as well
+  as the server drain: an immediate close, or a graceful close whose deadline
+  passes, drops the setup future and ends the connection without teardown,
+  because setup produced no value.
 - The view travels on the request. Middleware that forwards a request it
   built with `ServiceRequest::new` forwards a detached view, and the handler
   behind it reads no state. Such middleware edits the request in place or
@@ -286,6 +291,9 @@ example of each step.
 - `tests/connection_view/setup_push.rs` fills a single-slot queue from a setup
   callback, pushes once more, and asserts the refusal, the delivery of the
   accepted frame, one teardown, and a released registry entry.
+- `tests/connection_view/setup_close.rs` requests an immediate close while a
+  setup callback is pending and asserts the connection ends, its registry entry
+  is released, and teardown does not run.
 - `tests/preamble/view.rs` drives two concurrent connections that sent
   different preambles through `WireframeServer`, and asserts each reads its own
   in connection setup and in a route handler.

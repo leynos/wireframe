@@ -146,6 +146,12 @@ pub(crate) struct PublishedConnection<F: FrameLike> {
 impl<F: FrameLike> PublishedConnection<F> {
     /// Return the identifier this connection published under.
     pub(crate) const fn connection_id(&self) -> ConnectionId { self.connection_id }
+
+    /// Share the close control callers reach through the published handle.
+    ///
+    /// The handle is addressable from publication, so a close can be asked
+    /// for while setup is still running and must be observed there.
+    pub(crate) fn close_control(&self) -> Arc<CloseControl> { self.handle.close_control() }
 }
 
 /// Build one connection's push queues and publish its handle.

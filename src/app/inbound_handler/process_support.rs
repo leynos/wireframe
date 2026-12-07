@@ -16,7 +16,7 @@ use crate::{
         envelope::Packet,
         lifecycle::SetupHook,
     },
-    close::DrainSignal,
+    close::{CloseControl, DrainSignal},
     codec::FrameCodec,
     serializer::Serializer,
 };
@@ -27,6 +27,20 @@ pub(super) enum SetupOutcome<C> {
     Ready(Option<C>),
     /// The server drain's deadline passed before setup finished.
     Drained,
+    /// A close of this connection preempted setup before it finished.
+    Closed,
+}
+
+/// What can end a connection while its setup hook is still running.
+///
+/// Grouped because both are watched for the whole of setup and neither is
+/// part of the runtime's configuration.
+pub(super) struct SetupStops<'a> {
+    /// Server drain; its deadline ends a setup that has not finished.
+    pub(super) drain: &'a DrainSignal,
+    /// This connection's close control, reachable through its published
+    /// push handle from before setup starts.
+    pub(super) close: &'a CloseControl,
 }
 
 impl<'a, S, C, E, F> ConnectionProcessingContext<'a, S, C, E, F>
@@ -68,14 +82,19 @@ where
     }
 }
 
-/// Await the optional setup hook, unless the drain deadline passes first.
+/// Await the optional setup hook, unless a drain or a close ends it first.
 ///
-/// A drained setup produced no state, so the caller ends the connection
-/// without teardown: there is nothing to release.
+/// The connection is published before setup runs, so a caller can ask it to
+/// close while setup is pending. An immediate close, or a graceful close whose
+/// deadline has passed, preempts setup exactly as it preempts the frame loop;
+/// nothing else would act on the request until setup returned.
+///
+/// A setup that did not finish produced no state, so the caller ends the
+/// connection without teardown: there is nothing to release.
 pub(super) async fn await_setup<C>(
     setup: Option<&SetupHook<C>>,
     identity: ConnectionView<'static>,
-    drain: &DrainSignal,
+    stops: SetupStops<'_>,
 ) -> SetupOutcome<C> {
     let Some(hook) = setup else {
         return SetupOutcome::Ready(None);
@@ -83,7 +102,8 @@ pub(super) async fn await_setup<C>(
     tokio::select! {
         biased;
         state = hook.run(identity) => SetupOutcome::Ready(Some(state)),
-        () = drain.expired() => SetupOutcome::Drained,
+        () = stops.drain.expired() => SetupOutcome::Drained,
+        () = stops.close.preempted() => SetupOutcome::Closed,
     }
 }
 
