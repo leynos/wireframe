@@ -33,8 +33,8 @@ impl<F, E, P> ConnectionActor<F, E, P> {
     /// Borrow the event sources polled by the next select loop iteration.
     pub(super) fn event_sources(&mut self) -> EventSources<'_, F, E, P> {
         let (multi_packet, response) = match &mut self.active_output {
-            ActiveOutput::MultiPacket(ctx) => (ctx.channel_mut(), None),
-            ActiveOutput::Response(stream) => (None, Some(stream)),
+            ActiveOutput::MultiPacket { context, .. } => (context.channel_mut(), None),
+            ActiveOutput::Response { stream, .. } => (None, Some(stream)),
             ActiveOutput::None => (None, None),
         };
         EventSources {
