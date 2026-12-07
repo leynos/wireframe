@@ -86,7 +86,7 @@ impl Session {
     /// The fields are what a handler read through its [`ConnectionView`], not
     /// what setup stored, so the reply proves the view's own identity
     /// accessors and not just the lent state.
-    fn report(&self, connection: ConnectionView<'_>) -> String {
+    fn report(&self, connection: &ConnectionView<'_>) -> String {
         format!(
             "name={};id={};peer={};requests={}",
             self.name().unwrap_or_default(),
@@ -127,7 +127,7 @@ fn whoami_handler() -> ResponseHandler<Envelope> {
         Box::pin(async move {
             let report = connection.state::<Session>().map_or_else(
                 || String::from("no session"),
-                |session| session.report(connection),
+                |session| session.report(&connection),
             );
             Response::Single(Envelope::new(WHOAMI_ROUTE, None, report.into_bytes()))
         })
@@ -144,7 +144,7 @@ fn upload_handler() -> StreamingHandler {
                     received += chunk.ok()?.len();
                 }
                 let session = connection.state::<Session>()?;
-                let report = format!("{};body={received}", session.report(connection));
+                let report = format!("{};body={received}", session.report(&connection));
                 Some(Bytes::from(report))
             })
         },
