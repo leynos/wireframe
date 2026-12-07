@@ -41,7 +41,6 @@ const QUARANTINE: Duration = Duration::from_millis(100);
 fn idle_inbound() -> InboundFrames<DecodedItem<u8>, u8> {
     InboundFrames {
         pending: None,
-        pending_since: None,
         pipeline: FramePipeline::new(None),
         message_assembly: None,
         read_deadline: None,

@@ -109,7 +109,7 @@ where
     /// Read half of the connection's framed transport.
     pub(super) reader: &'a mut R,
     /// Item read during the write, kept for the next dispatch.
-    pub(super) pending_frame: &'a mut Option<I>,
+    pub(super) pending_frame: &'a mut Option<super::frames::Buffered<I>>,
     /// Inbound state that keeps expiring while the write is stalled.
     pub(super) expiry: InboundExpiry<'a>,
     /// Cancelled only by a clean EOF, which is permanent for the connection.

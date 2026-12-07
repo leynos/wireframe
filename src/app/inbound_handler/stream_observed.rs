@@ -14,7 +14,6 @@ use std::io;
 
 use bytes::Bytes;
 use futures::{Sink, Stream, StreamExt};
-use tokio::time::Instant;
 
 use super::{
     super::{
@@ -99,10 +98,8 @@ where
         // unless it reports the end of the stream: a truncation ends the
         // connection now, so a pending response cannot outlive its peer.
         let recovery = &self.recovery;
-        let read_at = &mut self.inbound.pending_since;
         let mut held = (&mut *self.reader).map(|read: io::Result<DecodedItem<F::Frame>>| {
             // Whatever is read here is buffered, so this is its arrival.
-            *read_at = Some(Instant::now());
             read.and_then(|item| hold_or_end(item, recovery))
         });
         // One action is chosen here, so the peer watch is entered once for

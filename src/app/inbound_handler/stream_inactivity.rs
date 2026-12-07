@@ -145,8 +145,12 @@ where
         // deadline is judged, provided the connection read it before the
         // deadline passed: any activity it carries must be counted first. A
         // frame read after the deadline cannot rescue it.
-        let buffered_at = self.inbound.pending_since;
-        if self.inbound.pending.is_some() && read_before(buffered_at, deadline) {
+        if self
+            .inbound
+            .pending
+            .as_ref()
+            .is_some_and(|buffered| read_before(buffered.read_at, deadline))
+        {
             return Ok(Delivery::Settled);
         }
         let Some(idle_for) = timer.idle_at(deadline, Instant::now()) else {
@@ -199,12 +203,7 @@ enum Delivery {
 }
 
 /// Return whether a buffered frame was read before `deadline` passed.
-///
-/// A buffered frame with no recorded arrival is given the benefit of the
-/// doubt, so an unknown never discards activity.
-fn read_before(read_at: Option<Instant>, deadline: Instant) -> bool {
-    read_at.is_none_or(|instant| instant < deadline)
-}
+fn read_before(read_at: Instant, deadline: Instant) -> bool { read_at < deadline }
 
 /// Move the deadline to where the protocol's decision leaves it.
 ///

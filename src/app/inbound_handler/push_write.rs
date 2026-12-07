@@ -146,7 +146,7 @@ where
                 }
                 next = batch.reader.next() => match next {
                     Some(Ok(next_frame)) => {
-                        *batch.pending_frame = Some(next_frame);
+                        *batch.pending_frame = Some(super::frames::Buffered::new(next_frame));
                         // One buffered item is the whole contract: a second
                         // read would overwrite it, and when the first item is
                         // a decoder failure its recovery decision, callback and
