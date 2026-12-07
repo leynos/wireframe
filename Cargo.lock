@@ -3723,6 +3723,7 @@ dependencies = [
  "log",
  "logtest",
  "loom",
+ "memchr",
  "metrics",
  "metrics-exporter-prometheus",
  "metrics-util",

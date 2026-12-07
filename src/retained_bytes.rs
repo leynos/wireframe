@@ -144,6 +144,42 @@ impl RetainedBytes {
         Ok((amount, attempted))
     }
 
+    /// Replace the current use with a synthetic count, preserving the limit.
+    ///
+    /// Test-only: overflow tests construct numeric ledgers instead of
+    /// allocating buffers near `usize::MAX`. For an uncapped ledger the domain
+    /// limit admits every `usize`.
+    #[cfg(test)]
+    pub(crate) fn seed_used(&mut self, bytes: usize) {
+        let used = ByteCount::try_from(bytes).expect("a usize fits the accounting domain");
+        let limit = self.budget.limit();
+        let mut budget = ByteBudget::new(limit);
+        budget
+            .try_reserve(used)
+            .expect("a seeded use fits the domain limit");
+        self.budget = budget;
+    }
+
+    /// Build a ledger with a policy cap and a synthetic use for boundary tests.
+    ///
+    /// The ledger limit is raised to hold the seed when necessary, so a test
+    /// can start from an already-over-limit total. The configured cap remains
+    /// available to the owner, which enforces it explicitly.
+    #[cfg(test)]
+    pub(crate) fn with_seed(cap: Option<NonZeroUsize>, used: usize) -> Self {
+        let policy_limit = limit_for(cap);
+        let used_count = ByteCount::try_from(used).expect("a usize fits the accounting domain");
+        let ledger_limit = policy_limit.max(used_count);
+        let mut budget = ByteBudget::new(ledger_limit);
+        budget
+            .try_reserve(used_count)
+            .expect("the ledger limit admits the seed");
+        Self {
+            budget,
+            configured_cap: cap,
+        }
+    }
+
     /// Build a ledger with a synthetic limit and use for boundary tests.
     ///
     /// Production code can only reach large uses by retaining that many real

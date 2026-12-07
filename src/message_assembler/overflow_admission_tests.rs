@@ -7,7 +7,6 @@
 
 use std::{num::NonZeroUsize, time::Duration};
 
-use bytebudget::ByteCount;
 use rstest::rstest;
 
 use super::{submit_first, unbounded_state};
@@ -29,7 +28,7 @@ fn nz(value: usize) -> NonZeroUsize { NonZeroUsize::new(value).expect("test valu
 #[test]
 fn uncapped_first_frame_rejects_an_unrepresentable_charged_total() {
     let mut state = MessageAssemblyState::new(nz(1024), Duration::from_secs(30));
-    state.seed_synthetic_retained_bytes(ByteCount::MAX);
+    state.seed_buffered_payload_bytes(usize::MAX);
     let before = (
         state.total_buffered_bytes(),
         state.total_charged_bytes(),
@@ -66,7 +65,7 @@ fn configured_first_frame_reports_overflow_with_its_limit() {
     let cap = nz(1024);
     let mut state =
         MessageAssemblyState::with_budgets(nz(1024), Duration::from_secs(30), Some(cap), None);
-    state.seed_synthetic_retained_bytes(ByteCount::MAX);
+    state.seed_buffered_payload_bytes(usize::MAX);
     let header = first_header(2, 0, false);
     let input = FirstFrameInput::new(&header, EnvelopeRouting::default(), vec![], &[])
         .expect("header lengths match");
@@ -101,7 +100,7 @@ fn uncapped_continuation_rejects_an_unrepresentable_charged_total(
     #[from(unbounded_state)] mut state: MessageAssemblyState,
 ) {
     submit_first(&mut state, 3, &[1_u8], false).expect("the small first frame fits");
-    state.seed_synthetic_retained_bytes(ByteCount::MAX);
+    state.seed_buffered_payload_bytes(usize::MAX);
     let continuation = continuation_header(3, 1, 1, false);
 
     let error = state

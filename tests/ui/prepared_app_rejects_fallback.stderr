@@ -1,0 +1,5 @@
+error[E0599]: no method named `fallback` found for struct `PreparedApp<S, C, E, F>` in the current scope
+  --> tests/ui/prepared_app_rejects_fallback.rs:24:22
+   |
+24 |     let _ = prepared.fallback(handler);
+   |                      ^^^^^^^^ private field, not a method

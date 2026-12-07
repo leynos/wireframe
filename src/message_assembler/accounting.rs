@@ -13,14 +13,14 @@
 //! cannot be represented in `usize`.
 
 use std::{
-    collections::{BTreeSet, HashMap, hash_map::Entry},
+    collections::{BTreeSet, HashMap},
     time::{Duration, Instant},
 };
 
 use super::{
     MessageAssemblyError,
     MessageKey,
-    budget::{MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES, uncapped_overflow_error},
+    budget::{checked_charged_total, uncapped_overflow_error},
     partial::PartialAssembly,
 };
 use crate::retained_bytes::RetainedBytes;
@@ -30,7 +30,7 @@ use crate::retained_bytes::RetainedBytes;
 pub(super) struct AssemblyTracker {
     /// Live partial assemblies keyed by protocol message key.
     assemblies: HashMap<MessageKey, PartialAssembly>,
-    /// Exact payload bytes retained across every partial.
+    /// Exact payload and metadata bytes retained across every partial.
     retained: RetainedBytes,
     /// One `(started_at, key)` record per live partial, ordered by deadline.
     expiry_index: BTreeSet<(Instant, MessageKey)>,
@@ -61,45 +61,48 @@ impl AssemblyTracker {
 
     /// Insert a newly admitted partial assembly and account for its bytes.
     ///
-    /// The retained payload is reserved before either collection changes, so a
-    /// rejected reservation leaves the tracker untouched. An occupied key is
-    /// reported as a duplicate rather than replacing the live partial.
+    /// The retained payload is reserved before the map or deadline index
+    /// changes, so a rejected reservation leaves the tracker untouched.
     ///
     /// # Errors
     ///
-    /// Returns [`MessageAssemblyError::DuplicateFirstFrame`] when `key`
-    /// already has a live partial, or the aggregate overflow sentinel when the
-    /// payload cannot be represented in the ledger's domain.
+    /// Returns the aggregate overflow sentinel when the ledger cannot
+    /// represent the retained payload. Admission proves the charged total
+    /// representable first, so this is a defensive guard.
     pub(super) fn insert(
         &mut self,
         key: MessageKey,
         partial: PartialAssembly,
     ) -> Result<(), MessageAssemblyError> {
-        let Entry::Vacant(vacant) = self.assemblies.entry(key) else {
-            return Err(MessageAssemblyError::DuplicateFirstFrame { key });
-        };
         let retained = partial.retained_len();
         self.retained
             .try_reserve(retained)
             .map_err(|_| uncapped_overflow_error(key))?;
         let started_at = partial.started_at();
-        vacant.insert(partial);
+        if let Some(previous) = self.assemblies.insert(key, partial) {
+            debug_assert!(false, "assembly inserted for a key with a live partial");
+            self.release_partial(&previous);
+            self.expiry_index.remove(&(previous.started_at(), key));
+        }
         let inserted = self.expiry_index.insert((started_at, key));
         debug_assert!(inserted, "expiry record inserted twice for one key");
+        debug_assert!(
+            self.checked_total_charged_bytes().is_some(),
+            "admission must leave the charged total representable after insert"
+        );
         Ok(())
     }
 
     /// Append an admitted continuation body and account for its bytes.
     ///
-    /// The reservation happens before the buffer grows. A reservation failure
-    /// leaves the map untouched; the caller frees the offending partial so a
-    /// frame that was never charged is not retained.
+    /// The reservation happens before the buffer grows, so a refused
+    /// reservation leaves the map untouched.
     ///
     /// # Errors
     ///
-    /// Returns the aggregate overflow sentinel when the ledger cannot represent
-    /// the new total. A defensive miss (no live partial) returns the same
-    /// sentinel without changing the ledger.
+    /// Returns the aggregate overflow sentinel when the ledger cannot
+    /// represent the new total. Admission proves the charged total
+    /// representable first, so this is a defensive guard.
     pub(super) fn append_body(
         &mut self,
         key: MessageKey,
@@ -109,10 +112,14 @@ impl AssemblyTracker {
             debug_assert!(false, "continuation body appended without a live partial");
             return Err(uncapped_overflow_error(key));
         };
-        if self.retained.try_reserve(body.len()).is_err() {
-            return Err(uncapped_overflow_error(key));
-        }
+        self.retained
+            .try_reserve(body.len())
+            .map_err(|_| uncapped_overflow_error(key))?;
         partial.push_body(body);
+        debug_assert!(
+            self.checked_total_charged_bytes().is_some(),
+            "admission must leave the charged total representable after append"
+        );
         Ok(())
     }
 
@@ -158,37 +165,32 @@ impl AssemblyTracker {
     /// Bytes charged against aggregate budgets.
     ///
     /// Retained payload plus a fixed per-entry cost for every live partial, so
-    /// an assembly carrying no payload still consumes budget. The arithmetic is
-    /// checked; a total that `usize` cannot represent saturates to
-    /// [`usize::MAX`], which admission then rejects as an overflow.
+    /// an assembly carrying no payload still consumes budget.
+    ///
+    /// Admission refuses an unrepresentable charged total, so a state that
+    /// admission produced always has a representable one. Seeded or otherwise
+    /// corrupted state falls back to saturation; debug builds assert the
+    /// invariant first.
     pub(super) fn total_charged_bytes(&self) -> usize {
-        self.assemblies
-            .len()
-            .checked_mul(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES)
-            .and_then(|entry_bytes| self.retained.used().checked_add(entry_bytes))
-            .unwrap_or(usize::MAX)
+        let charged = self.checked_total_charged_bytes();
+        debug_assert!(
+            charged.is_some(),
+            "charged bytes must be representable once admission has accepted them"
+        );
+        charged.unwrap_or(usize::MAX)
     }
 
-    /// Replace the payload ledger with a synthetic use for boundary tests.
-    #[cfg(test)]
-    pub(super) fn seed_synthetic_retained(&mut self, used: bytebudget::ByteCount) {
-        self.retained = RetainedBytes::with_synthetic_state(bytebudget::ByteCount::MAX, used);
+    /// Bytes charged against aggregate budgets, or `None` when unrepresentable.
+    ///
+    /// This is the input aggregate admission compares: it carries the overflow
+    /// signal instead of erasing it through saturation.
+    pub(super) fn checked_total_charged_bytes(&self) -> Option<usize> {
+        checked_charged_total(self.retained.used(), self.assemblies.len())
     }
 
     /// Number of deadline records, which must equal the live partial count.
     #[cfg(test)]
     pub(super) fn indexed_deadlines(&self) -> usize { self.expiry_index.len() }
-
-    /// Recompute retained bytes by scanning the map.
-    ///
-    /// Test-only oracle for the running total.
-    #[cfg(test)]
-    pub(super) fn recompute_buffered_bytes(&self) -> usize {
-        self.assemblies
-            .values()
-            .map(PartialAssembly::buffered_bytes)
-            .sum()
-    }
 
     /// Whether every deadline record names a live partial, and every live
     /// partial has a record with its start time.
@@ -202,5 +204,80 @@ impl AssemblyTracker {
                     .get(key)
                     .is_some_and(|partial| partial.started_at() == *started_at)
             })
+    }
+
+    /// Seed the running payload total without retaining payload bytes.
+    ///
+    /// Test-only: overflow tests construct numeric ledgers directly instead of
+    /// allocating buffers near `usize::MAX`.
+    #[cfg(test)]
+    pub(super) fn seed_buffered_payload_bytes(&mut self, bytes: usize) {
+        self.retained.seed_used(bytes);
+    }
+
+    /// Recompute retained bytes by scanning the map.
+    ///
+    /// Test-only oracle for the running total.
+    #[cfg(test)]
+    pub(super) fn recompute_buffered_bytes(&self) -> usize {
+        self.assemblies
+            .values()
+            .map(PartialAssembly::buffered_bytes)
+            .sum()
+    }
+}
+
+/// Snapshot of one live buffered partial for refusal assertions.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BufferedSnapshot {
+    /// Message key the partial is registered under.
+    pub(crate) key: MessageKey,
+    /// First-frame metadata retained by the partial.
+    pub(crate) metadata: Vec<u8>,
+    /// Body bytes accumulated so far.
+    pub(crate) body: Vec<u8>,
+    /// Debug rendering of the ordering state.
+    pub(crate) series: String,
+    /// Clock reading at which the assembly began.
+    pub(crate) started_at: Instant,
+}
+
+/// Snapshot of the buffered ledger for refusal assertions.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AssemblySnapshot {
+    /// Live partials ordered by key, with their contents.
+    pub(crate) buffered: Vec<BufferedSnapshot>,
+    /// Running payload total.
+    pub(crate) payload_bytes: usize,
+    /// Charged total, or `None` when the seeded ledger is unrepresentable.
+    pub(crate) charged_bytes: Option<usize>,
+    /// Number of deadline records.
+    pub(crate) deadline_records: usize,
+}
+
+#[cfg(test)]
+impl AssemblyTracker {
+    /// Snapshot every buffered partial and the running totals.
+    pub(crate) fn snapshot(&self) -> AssemblySnapshot {
+        let mut buffered: Vec<_> = self
+            .assemblies
+            .iter()
+            .map(|(key, partial)| BufferedSnapshot {
+                key: *key,
+                metadata: partial.metadata().to_vec(),
+                body: partial.body().to_vec(),
+                series: partial.series_debug(),
+                started_at: partial.started_at(),
+            })
+            .collect();
+        buffered.sort_by_key(|entry| entry.key);
+        AssemblySnapshot {
+            buffered,
+            payload_bytes: self.retained.used(),
+            charged_bytes: self.checked_total_charged_bytes(),
+            deadline_records: self.expiry_index.len(),
+        }
     }
 }

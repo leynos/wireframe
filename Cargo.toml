@@ -60,6 +60,7 @@ bb8 = { version = "0.9.1", optional = true }
 
 [dev-dependencies]
 itoa = "1.0"
+memchr = "2.7"
 tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 rstest = "0.29.0"
 rstest-bdd = "0.6.0"
@@ -355,6 +356,11 @@ name = "runtime_ownership_baselines_alloc"
 path = "benches/runtime_ownership_baselines_alloc/main.rs"
 harness = false
 required-features = ["test-support", "pool"]
+
+[[bench]]
+name = "resp_line_search"
+harness = false
+required-features = ["examples"]
 
 [profile.dev]
 incremental = false

@@ -127,19 +127,28 @@ impl ReassemblyBudget {
     ///
     /// # Errors
     ///
-    /// Returns [`ReassemblyError::AggregateBufferCapExceeded`] when the ledger
+    /// Returns [`ReassemblyError::AggregateBufferCapExceeded`] when the sum is
+    /// unrepresentable or exceeds the configured cap, or when the ledger
     /// refuses the reservation. An unrepresentable attempt is reported with
     /// `attempted: usize::MAX`; an uncapped ledger reports `NonZeroUsize::MAX`
     /// as the limit.
     pub(super) fn add_bytes(&mut self, additional: usize) -> Result<(), ReassemblyError> {
         let limit = self.retained.configured_cap().unwrap_or(NonZeroUsize::MAX);
-        match self.retained.try_reserve(additional) {
-            Ok(()) => Ok(()),
-            Err(failure) => Err(ReassemblyError::AggregateBufferCapExceeded {
+        let Some(attempted) = self.retained.used().checked_add(additional) else {
+            return Err(ReassemblyError::AggregateBufferCapExceeded {
+                attempted: usize::MAX,
+                limit,
+            });
+        };
+        if attempted > limit.get() {
+            return Err(ReassemblyError::AggregateBufferCapExceeded { attempted, limit });
+        }
+        self.retained.try_reserve(additional).map_err(|failure| {
+            ReassemblyError::AggregateBufferCapExceeded {
                 attempted: failure.attempted(),
                 limit,
-            }),
-        }
+            }
+        })
     }
 
     /// Release bytes when a partial leaves the in-flight map.
@@ -162,8 +171,15 @@ impl ReassemblyBudget {
     /// Return the number of retained payload bytes.
     #[must_use]
     pub(super) const fn buffered_bytes(&self) -> usize { self.retained.used() }
-}
 
-#[cfg(test)]
-#[path = "budget_tests.rs"]
-mod tests;
+    /// Seed the retained-byte counter without an admission check.
+    ///
+    /// Test-only: overflow tests construct numeric ledgers directly instead of
+    /// allocating payloads near `usize::MAX`. The synthetic ledger accepts the
+    /// seed even when it is already past the configured cap; `add_bytes`
+    /// enforces the cap explicitly.
+    #[cfg(test)]
+    pub(super) fn seed_buffered_bytes(&mut self, bytes: usize) {
+        self.retained = RetainedBytes::with_seed(self.retained.configured_cap(), bytes);
+    }
+}

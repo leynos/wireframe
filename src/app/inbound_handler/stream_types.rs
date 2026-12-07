@@ -18,7 +18,7 @@ use bytes::Bytes;
 use super::super::{
     envelope::Packet,
     memory_budgets::MemoryBudgets,
-    middleware_types::StreamingHandler,
+    middleware_types::{ResponseHandler, StreamingHandler},
 };
 use crate::{
     codec::FrameCodec,
@@ -39,6 +39,8 @@ where
     pub(super) routes: &'a HashMap<u32, HandlerService<E>>,
     /// Streaming handlers keyed by message identifier.
     pub(super) streaming_routes: &'a HashMap<u32, StreamingHandler>,
+    /// Optional handler consulted when a buffered message matches no route.
+    pub(super) fallback: Option<&'a ResponseHandler<E>>,
     /// Serializer shared by all frames on the connection.
     pub(super) serializer: &'a S,
     /// Codec configuration shared by all frames on the connection.

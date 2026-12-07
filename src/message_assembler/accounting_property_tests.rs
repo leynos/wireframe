@@ -21,9 +21,9 @@ use crate::message_assembler::{
     FirstFrameHeader,
     FirstFrameInput,
     FrameSequence,
-    MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES,
     MessageAssemblyState,
     MessageKey,
+    budget::checked_charged_total,
 };
 
 /// One mutation applied to the state under test.
@@ -244,16 +244,21 @@ fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> 
         state.recompute_buffered_bytes(),
         "running payload total diverged from a full rescan"
     );
-
-    let expected_charged = state
-        .buffered_count()
-        .checked_mul(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES)
-        .and_then(|entry_bytes| payload.checked_add(entry_bytes))
-        .unwrap_or(usize::MAX);
+    let expected_charged =
+        checked_charged_total(state.recompute_buffered_bytes(), state.buffered_count());
+    prop_assert!(
+        expected_charged.is_some(),
+        "generated operations must leave the charged total representable"
+    );
     prop_assert_eq!(
         state.total_charged_bytes(),
+        expected_charged.unwrap_or(usize::MAX),
+        "the public accessor must report the representable charged total"
+    );
+    prop_assert_eq!(
+        state.checked_total_charged_bytes(),
         expected_charged,
-        "charged total must be payload plus one fixed charge per live entry"
+        "charged total must be the checked payload plus one fixed charge per live entry"
     );
     prop_assert_eq!(
         state.indexed_deadlines(),

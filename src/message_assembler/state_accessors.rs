@@ -109,10 +109,10 @@ impl MessageAssemblyState {
     /// Bytes charged against the aggregate budgets.
     ///
     /// [`Self::total_buffered_bytes`] plus a fixed per-entry charge, so a
-    /// buffered assembly carrying no payload is not free. A total that
-    /// `usize` cannot represent is reported as [`usize::MAX`]; admission then
-    /// rejects the prospective charge rather than accepting a saturated
-    /// figure.
+    /// buffered assembly carrying no payload is not free. Admission refuses a
+    /// charged total that `usize` cannot represent, so any state produced by
+    /// admission reports a representable value here. A directly seeded ledger
+    /// falls back to `usize::MAX`; debug builds assert the invariant first.
     ///
     /// # Examples
     ///

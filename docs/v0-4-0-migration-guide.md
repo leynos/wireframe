@@ -816,6 +816,10 @@ These features are opt-in:
 - **`WireframeApp::route_response`** lets a handler return a reply of one frame,
   several, or a stream. See
   [Response-producing routes](users-guide.md#response-producing-routes).
+- **`WireframeApp::fallback`** answers buffered messages whose identifier has
+  no registered route. It is opt-in, it does not run `wrap` middleware, and it
+  is application-wide. See
+  [Fallback handlers](users-guide.md#fallback-handlers).
 - **`with_push_queues` and `with_session_registry`** let a server send frames
   nobody asked for. See
   [Server connections and push queues](users-guide.md#server-connections-and-push-queues).

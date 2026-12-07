@@ -1,90 +1,139 @@
-//! Synthetic-domain tests for the fragment reassembly byte ledger.
+//! Unit and property tests for reassembly budget admission arithmetic.
+//!
+//! `add_bytes` is the fragment-reassembly counterpart of the message
+//! assembler's aggregate check. It must accept a representable total within
+//! the cap, reject one byte beyond it, and reject an unrepresentable total
+//! even when the cap is `usize::MAX`. The shared boundary oracle drives the
+//! same cases as the other checks.
 
 use std::num::NonZeroUsize;
 
-use rstest::rstest;
+use proptest::prelude::*;
 
-use super::ReassemblyBudget;
-use crate::fragment::ReassemblyError;
+use super::budget::ReassemblyBudget;
+use crate::{
+    fragment::ReassemblyError,
+    test_helpers::budget_cases::{Admission, boundary_case, expected_admission},
+};
 
-/// Build a non-zero value from a test literal.
-fn nz(value: usize) -> NonZeroUsize { NonZeroUsize::new(value).expect("test values are non-zero") }
-
-#[test]
-fn configured_cap_reports_the_attempted_total_and_policy_limit() {
-    let mut budget = ReassemblyBudget::new(nz(8), None, Some(nz(5)));
-
-    budget.add_bytes(5).expect("the exact cap fits");
-    let error = budget
-        .add_bytes(1)
-        .expect_err("the cap rejects one byte more");
-
-    assert_eq!(
-        error,
-        ReassemblyError::AggregateBufferCapExceeded {
-            attempted: 6,
-            limit: nz(5),
-        },
-        "the error must carry the attempted total and the configured cap"
-    );
-    assert_eq!(
-        budget.buffered_bytes(),
-        5,
-        "a rejected reservation must not change the ledger"
-    );
+/// Build a limit that is always non-zero.
+fn non_zero(value: usize) -> NonZeroUsize {
+    NonZeroUsize::new(value).expect("test limits are non-zero")
 }
 
-/// How the ledger's domain limit is configured for an overflow case.
-#[derive(Clone, Copy, Debug)]
-enum DomainCap {
-    /// No aggregate cap; the error reports `NonZeroUsize::MAX`.
-    Uncapped,
-    /// The cap is the `usize` domain; the error reports that cap.
-    UsizeDomain,
+/// Build a budget with only the aggregate byte cap configured.
+fn budget_with_limit(limit: NonZeroUsize) -> ReassemblyBudget {
+    ReassemblyBudget::new(non_zero(usize::MAX), None, Some(limit))
 }
 
-impl DomainCap {
-    /// The configured cap this case installs.
-    fn cap(self) -> Option<NonZeroUsize> {
-        match self {
-            Self::Uncapped => None,
-            Self::UsizeDomain => Some(nz(usize::MAX)),
+proptest! {
+    /// `add_bytes` agrees with the shared checked-addition oracle and leaves
+    /// the counter untouched when it refuses.
+    #[test]
+    fn add_bytes_follows_the_shared_boundary_oracle(case in boundary_case()) {
+        let mut budget = budget_with_limit(case.limit);
+        budget.seed_buffered_bytes(case.accumulated);
+        let outcome = budget.add_bytes(case.additional);
+        match case.expected() {
+            Admission::Accepted { total } => {
+                prop_assert_eq!(outcome, Ok(()));
+                prop_assert_eq!(budget.buffered_bytes(), total);
+            }
+            Admission::Exceeded { attempted } => {
+                prop_assert_eq!(
+                    outcome,
+                    Err(ReassemblyError::AggregateBufferCapExceeded {
+                        attempted,
+                        limit: case.limit,
+                    })
+                );
+                prop_assert_eq!(budget.buffered_bytes(), case.accumulated);
+            }
+            Admission::Unrepresentable => {
+                prop_assert_eq!(
+                    outcome,
+                    Err(ReassemblyError::AggregateBufferCapExceeded {
+                        attempted: usize::MAX,
+                        limit: case.limit,
+                    })
+                );
+                prop_assert_eq!(budget.buffered_bytes(), case.accumulated);
+            }
         }
     }
 
-    /// The limit the rejection must report.
-    fn reported_limit(self) -> NonZeroUsize {
-        match self {
-            Self::Uncapped => NonZeroUsize::MAX,
-            Self::UsizeDomain => nz(usize::MAX),
+    /// With no aggregate cap, any representable total is admitted and only an
+    /// unrepresentable total fails closed.
+    #[test]
+    fn unbounded_add_bytes_fails_closed_only_on_overflow(case in boundary_case()) {
+        let mut budget = ReassemblyBudget::new(non_zero(usize::MAX), None, None);
+        budget.seed_buffered_bytes(case.accumulated);
+        let outcome = budget.add_bytes(case.additional);
+        match case.expected() {
+            Admission::Unrepresentable => {
+                prop_assert_eq!(
+                    outcome,
+                    Err(ReassemblyError::AggregateBufferCapExceeded {
+                        attempted: usize::MAX,
+                        limit: NonZeroUsize::MAX,
+                    })
+                );
+                prop_assert_eq!(budget.buffered_bytes(), case.accumulated);
+            }
+            Admission::Accepted { total } | Admission::Exceeded { attempted: total } => {
+                prop_assert_eq!(outcome, Ok(()));
+                prop_assert_eq!(budget.buffered_bytes(), total);
+            }
         }
     }
-}
 
-#[rstest]
-#[case::uncapped(DomainCap::Uncapped)]
-#[case::usize_domain(DomainCap::UsizeDomain)]
-fn ledger_rejects_an_unrepresentable_total(#[case] cap: DomainCap) {
-    let mut budget = ReassemblyBudget::new(nz(8), None, cap.cap());
-
-    budget
-        .add_bytes(usize::MAX)
-        .expect("the domain limit admits usize::MAX");
-    let error = budget
-        .add_bytes(1)
-        .expect_err("used plus one cannot be represented");
-
-    assert_eq!(
-        error,
-        ReassemblyError::AggregateBufferCapExceeded {
-            attempted: usize::MAX,
-            limit: cap.reported_limit(),
-        },
-        "an unrepresentable total reports the sentinel and the configured limit"
-    );
-    assert_eq!(
-        budget.buffered_bytes(),
-        usize::MAX,
-        "a rejected reservation must not change the ledger"
-    );
+    /// A starting total admitted through the budget's own accounting agrees
+    /// with the shared oracle on the next addition, with and without a cap.
+    #[test]
+    fn add_bytes_agrees_after_admitting_the_starting_total(
+        current in 0usize..=64,
+        additional in prop_oneof![
+            0usize..=128,
+            (0usize..=3).prop_map(|offset| usize::MAX - offset),
+        ],
+        headroom in 1usize..=64,
+        capped in any::<bool>(),
+    ) {
+        let limit = if capped {
+            non_zero(current + headroom)
+        } else {
+            NonZeroUsize::MAX
+        };
+        let max_buffered_bytes = if capped { Some(limit) } else { None };
+        let mut budget = ReassemblyBudget::new(non_zero(usize::MAX), None, max_buffered_bytes);
+        prop_assert_eq!(
+            budget.add_bytes(current),
+            Ok(()),
+            "the constructed starting total is admissible"
+        );
+        let outcome = budget.add_bytes(additional);
+        match expected_admission(current, additional, limit) {
+            Admission::Accepted { total } => {
+                prop_assert_eq!(outcome, Ok(()));
+                prop_assert_eq!(budget.buffered_bytes(), total);
+            }
+            Admission::Exceeded { attempted } => {
+                prop_assert_eq!(
+                    outcome,
+                    Err(ReassemblyError::AggregateBufferCapExceeded { attempted, limit })
+                );
+                prop_assert_eq!(budget.buffered_bytes(), current);
+            }
+            Admission::Unrepresentable => {
+                prop_assert_eq!(
+                    outcome,
+                    Err(ReassemblyError::AggregateBufferCapExceeded {
+                        attempted: usize::MAX,
+                        limit,
+                    })
+                );
+                prop_assert_eq!(budget.buffered_bytes(), current);
+            }
+        }
+    }
 }
