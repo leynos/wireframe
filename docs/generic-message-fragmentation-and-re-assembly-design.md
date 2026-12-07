@@ -557,7 +557,9 @@ value wins, then the fragmentation configuration's `max_message_size` or
 default (sixteen frames, thirty seconds). Derived memory budgets grow to admit
 an explicit cap, while explicit budgets apply as written. The expiry is always
 finite, and every eviction increments
-`wireframe_message_assemblies_expired_total`.
+`wireframe_message_assemblies_expired_total`. The connection's read wait is
+bounded by the earliest live assembly deadline, so a stalled partial is evicted
+at its configured expiry even when `read_timeout_ms` is longer.
 
 Budget enforcement is shared across the full inbound assembly pipeline:
 

@@ -1755,8 +1755,9 @@ written, as it was before.
 An expired partial message is dropped, and a streaming handler waiting on one
 receives a timeout error. Each eviction also increments
 `wireframe_message_assemblies_expired_total`, described under
-[metrics](#metrics). Eviction happens when the connection next reads a frame or
-wakes after `read_timeout_ms`, so it can lag the expiry by up to that interval.
+[metrics](#metrics). The connection waits no later than the earliest live
+assembly deadline, so a stalled partial is evicted at its expiry even when
+`read_timeout_ms` is longer; a frame that arrives first also triggers the sweep.
 
 `message_assembly` replaces the whole configuration, including a cap set
 earlier through `max_concurrent_assemblies`. To keep all three limits in one
@@ -1764,7 +1765,7 @@ value, set the concurrent cap on the configuration too, with its own
 `with_max_concurrent_assemblies`; that method changes only the concurrent cap.
 The settings affect inbound assembly only. A reply larger than one frame still
 needs your protocol's framing or fragmentation. See
-[ADR 024](adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md)
+[ADR 025](adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md)
 for the reasoning.
 
 #### Concurrent assembly cap
@@ -2160,7 +2161,7 @@ Table 6 summarizes the server's defaults.
 | Setting                  | Default                 | What it does                                                                           |
 | ------------------------ | ----------------------- | -------------------------------------------------------------------------------------- |
 | `buffer_capacity`        | 1024 bytes              | The largest frame; a larger one is a decoder error, which closes the connection.       |
-| `read_timeout_ms`        | 100 ms                  | A housekeeping interval: on expiry, stale partial messages are purged.                 |
+| `read_timeout_ms`        | 100 ms                  | A housekeeping interval: on expiry, stale fragmentation state is purged.               |
 | Deserialization failures | 10                      | Closes the connection; a fully dispatched message resets the count.                    |
 | `preamble_timeout`       | 10 seconds              | Bounds a preamble read; on expiry, the failure handler runs and the connection closes. |
 | Decode limit             | 16 MiB                  | Bounds peer-declared container lengths in bundled decoders; fixed.                     |

@@ -593,7 +593,7 @@ a fragmentation `reassembly_timeout` is used as written, as before. The limits
 apply once a `MessageAssembler` is installed. Expired assemblies are counted by
 the new `wireframe_message_assemblies_expired_total` metric, which a directly
 constructed `MessageAssemblyState` also records. See
-[ADR 024](adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
+[ADR 025](adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
 
 ### Fragments count towards budgets
 

@@ -1556,7 +1556,7 @@ is split across these modules in `src/message_assembler/`:
   `new_message_assembly_state` in `src/app/frame_handling/assembly.rs`; derived
   memory budgets are widened for an explicit cap in `default_memory_budgets`.
   See
-  [ADR 024](adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
+  [ADR 025](adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
 - `state_test_support.rs` is the `cfg(test)` view used to compare the running
   totals and indexes against full recomputations.
 - `streaming_state.rs` owns the streaming entry points and the streaming

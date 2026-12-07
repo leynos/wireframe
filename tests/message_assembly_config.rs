@@ -209,11 +209,18 @@ mod expiry {
     use super::*;
 
     /// Expiry under test: far from the thirty-second default.
-    const EXPIRY: Duration = Duration::from_millis(100);
-    /// Idle wake-up interval, short enough to purge soon after the expiry.
-    const READ_TIMEOUT_MS: u64 = 5;
+    const EXPIRY: Duration = Duration::from_millis(200);
+    /// Idle wake-up interval, deliberately far longer than the expiry.
+    ///
+    /// A short interval would purge the partial on an idle wake-up, so the
+    /// test could not tell whether the configured expiry or the interval drove
+    /// the eviction. With a long interval, only a wait bounded by the assembly
+    /// deadline can observe the eviction inside the test's budget.
+    const READ_TIMEOUT_MS: u64 = 30_000;
+    /// Reading point that must still show no eviction.
+    const BEFORE_DEADLINE: Duration = Duration::from_millis(100);
     /// How long to watch for an eviction before concluding none will come.
-    const EVICTION_WAIT: Duration = Duration::from_secs(5);
+    const EVICTION_WAIT: Duration = Duration::from_secs(1);
     const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
     /// Buffered expiries recorded since the previous reading.
@@ -272,6 +279,16 @@ mod expiry {
 
             let sent_at = Instant::now();
             send_first(&mut harness, b"stalled").await?;
+            // Nothing may be evicted before the configured deadline, even
+            // though the idle interval is far longer than the expiry.
+            tokio::time::sleep(BEFORE_DEADLINE).await;
+            let early = drain_buffered_expiries(&snapshotter);
+            if early != 0 {
+                return Err(format!(
+                    "the partial was evicted {early} time(s) before its {EXPIRY:?} expiry"
+                )
+                .into());
+            }
             let expired = await_expiry(&snapshotter, EVICTION_WAIT).await;
             let observed_after = sent_at.elapsed();
 
@@ -285,6 +302,13 @@ mod expiry {
                 return Err(format!(
                     "the partial was evicted after {observed_after:?}, before its {EXPIRY:?} \
                      expiry"
+                )
+                .into());
+            }
+            if observed_after >= Duration::from_millis(READ_TIMEOUT_MS) {
+                return Err(format!(
+                    "the idle read timeout, not the {EXPIRY:?} assembly expiry, ended the wait \
+                     after {observed_after:?}"
                 )
                 .into());
             }

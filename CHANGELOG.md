@@ -16,10 +16,12 @@ All notable changes to this project will be documented in this file.
   budgets grow to admit an explicit cap; explicit `MemoryBudgets` apply as
   written. An expiry set with `with_expiry` is clamped between 1 ms and 24
   hours and cannot be disabled; an expiry inherited from fragmentation is used
-  as written, as before. Every expired assembly increments the new
+  as written, as before. The connection wakes at the earliest live assembly
+  deadline, so a stalled assembly is evicted at its expiry even when
+  `read_timeout_ms` is longer. Every expired assembly increments the new
   `wireframe_message_assemblies_expired_total` counter, labelled by `kind`
   (`buffered` or `streaming`). See
-  [ADR 024](docs/adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
+  [ADR 025](docs/adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
   ([#1019](https://github.com/leynos/wireframe/issues/1019))
 
 - Release the slot's protocol permit when a checked-out pooled operation is
