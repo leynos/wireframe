@@ -16,6 +16,7 @@ use std::{
 };
 
 use futures::FutureExt;
+use rstest::rstest;
 use tokio::io::{AsyncWriteExt, duplex};
 
 use super::tests::{drive, request_frame};
@@ -184,53 +185,56 @@ async fn setup_observes_an_identity_that_is_already_published() {
     );
 }
 
-/// Teardown receives the value a handler changed through its view.
+/// How the handler under test ends.
+#[derive(Clone, Copy, Debug)]
+enum HandlerEnding {
+    /// The handler returns normally and the connection ends cleanly.
+    Returns,
+    /// The handler panics after changing the lent value.
+    Panics,
+}
+
+impl HandlerEnding {
+    /// Return whether the handler should panic.
+    const fn is_panic(self) -> bool { matches!(self, Self::Panics) }
+}
+
+/// Teardown receives the value a handler changed through its view, exactly
+/// once, whether the handler returned or panicked.
+#[rstest]
+#[case::handler_returns(HandlerEnding::Returns)]
+#[case::handler_panics(HandlerEnding::Panics)]
 #[tokio::test]
-async fn teardown_receives_the_value_the_handler_changed() {
+async fn teardown_receives_the_value_the_handler_changed(#[case] ending: HandlerEnding) {
     let observations = Arc::new(Observations::default());
-    let prepared = prepared_probe_app(&observations, false).await;
+    let prepared = prepared_probe_app(&observations, ending.is_panic()).await;
 
-    serve_one_request(&prepared)
-        .await
-        .expect("the connection must not panic")
-        .expect("the connection should finish cleanly");
+    let outcome = serve_one_request(&prepared).await;
 
+    assert_eq!(
+        outcome.is_err(),
+        ending.is_panic(),
+        "a handler panic must be re-raised, and a clean handler must not panic"
+    );
+    assert!(
+        matches!(outcome, Err(_) | Ok(Ok(()))),
+        "a connection whose handler returned must finish cleanly"
+    );
     let probe = only_probe(&observations);
     assert!(
         probe.was_touched.load(Ordering::SeqCst),
-        "teardown must receive the value the handler mutated"
+        "teardown must receive the value as the handler left it"
     );
     assert_eq!(
         observations.teardowns.load(Ordering::SeqCst),
         1,
-        "teardown must run exactly once"
+        "teardown must run exactly once, however the handler ended"
     );
     assert!(
         !observations
             .was_registered_at_teardown
             .load(Ordering::SeqCst),
         "the registry entry must be released before teardown runs"
-    );
-}
-
-/// A handler panic still returns the lent value to teardown, once.
-#[tokio::test]
-async fn handler_panic_returns_the_lent_value_to_teardown_once() {
-    let observations = Arc::new(Observations::default());
-    let prepared = prepared_probe_app(&observations, true).await;
-
-    let outcome = serve_one_request(&prepared).await;
-
-    assert!(outcome.is_err(), "the handler panic must be re-raised");
-    let probe = only_probe(&observations);
-    assert!(
-        probe.was_touched.load(Ordering::SeqCst),
-        "teardown must see what the handler changed before it panicked"
-    );
-    assert_eq!(
-        observations.teardowns.load(Ordering::SeqCst),
-        1,
-        "a handler panic must not repeat or skip teardown"
     );
 }
 
