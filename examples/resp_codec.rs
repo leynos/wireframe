@@ -11,8 +11,11 @@
 //! It does not support RESP3 types, restricts simple strings and errors to
 //! UTF-8, and applies local limits. Decoding caps frame size, line length,
 //! array elements and nesting depth; encoding enforces frame size and nesting
-//! depth but not element count. It is not a conformant Redis codec, client or
-//! server. Wireframe payloads are carried
+//! depth but not element count. The encoder does not reject CR or LF inside
+//! simple strings or errors, and the line parser treats a lone CR or LF as
+//! content; a value containing CRLF can therefore produce more than one wire
+//! frame, so callers must keep those values free of CR and LF. It is not a
+//! conformant Redis codec, client or server. Wireframe payloads are carried
 //! in bulk strings. Other frame types are decoded for completeness but do not
 //! expose a payload for routing.
 

@@ -885,7 +885,10 @@ The example codec never implemented the Hotline transaction header: its field
 order, field meaning and size words differ, so the two formats are not
 interoperable and Hotline bytes can be misinterpreted. The codec, its example
 target, its Criterion labels and the `wireframe_testing` fixtures now use
-neutral fixed-header names. The byte layout and behaviour are unchanged.
+neutral fixed-header names. The valid byte layout is unchanged. The decoder now
+rejects a payload length the header's `u32` frame-length field cannot represent
+with `payload too large` before the size-consistency check, which also keeps
+the length arithmetic overflow-free on 32-bit targets.
 
 Table 4 maps the old names to their replacements. The old Rust names remain as
 deprecated aliases until a later breaking release, so existing code still
@@ -909,8 +912,14 @@ removed rather than aliased.
 | `hotline_codec` target            | `fixed_header_codec`             |
 | `CodecUnderTest::Hotline`         | `CodecUnderTest::FixedHeader`    |
 | Criterion `hotline_*` identifiers | `fixed_header_*`                 |
+| Criterion `*_hotline_*` segments  | `*_fixed_header_*`               |
 
 _Table 4: Fixed-header renames in v0.4.0._
+
+Pipeline identifiers embed the codec segment after the stage prefix:
+`middleware_passthrough_hotline_large_readonly` becomes
+`middleware_passthrough_fixed_header_large_readonly`, and the `hook_mutation_*`
+and `outbound_*` rows follow the same substitution.
 
 Run the renamed example with:
 
@@ -919,9 +928,9 @@ Run the renamed example with:
 cargo run --example fixed_header_codec --features examples
 ```
 
-Saved Criterion baselines record `hotline_*` identifiers. They measured the
-workload now labelled `fixed_header_*`; re-measure rather than comparing new
-runs against the old identifiers.
+Saved Criterion baselines record `hotline_*` identifiers and `*_hotline_*`
+stage segments. They measured the workload now labelled `fixed_header_*`;
+re-measure rather than comparing new runs against the old identifiers.
 
 ## 5. Adopt what is new
 

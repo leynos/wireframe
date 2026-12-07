@@ -1,6 +1,7 @@
 # Zero-copy benchmark baselines
 
-> **Rename note (2026-12-07):** The `hotline_*` rows in this record measured
+> **Rename note (2026-12-07):** The `hotline_*` rows, and the embedded codec
+> segment in identifiers such as `middleware_passthrough_hotline_*`, measured
 > the workload now labelled `fixed_header_*` and the codec now named
 > `FixedHeaderFrameCodec`. The rows are preserved as measured; only the current
 > harness label changed.

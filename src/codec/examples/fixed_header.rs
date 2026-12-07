@@ -46,9 +46,12 @@ pub struct FixedHeaderFrame {
 /// | 12     | 8    | reserved: written zero, ignored on read |
 ///
 /// `max_frame_length` limits payload bytes, not total frame bytes: the fixed
-/// header adds 20 bytes beyond that limit. The format is not the Hotline
-/// protocol header; the two formats are not interoperable, and Hotline bytes
-/// can be misinterpreted.
+/// header adds 20 bytes beyond that limit. A payload length the header's `u32`
+/// frame-length field cannot represent is rejected as `payload too large`
+/// before the size-consistency check, which also keeps the length arithmetic
+/// overflow-free on 32-bit targets. The format is not the Hotline protocol
+/// header; the two formats are not interoperable, and Hotline bytes can be
+/// misinterpreted.
 #[derive(Clone, Debug)]
 pub struct FixedHeaderFrameCodec {
     max_frame_length: usize,

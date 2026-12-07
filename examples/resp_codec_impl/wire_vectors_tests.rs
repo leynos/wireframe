@@ -71,6 +71,43 @@ fn literal_wire_vectors_cover_supported_types() {
     }
 }
 
+/// The encoder does not reject CRLF inside a simple string.
+#[test]
+fn encoder_does_not_reject_crlf_inside_simple_strings() {
+    let frame = RespFrame::SimpleString("OK\r\n+PONG".to_owned());
+    let expected = b"+OK\r\n+PONG\r\n";
+    assert_encodes(&frame, expected);
+
+    let mut buf = BytesMut::from(&expected[..]);
+    let mut decoder = RespFrameCodec::new(4096).decoder();
+    let first = decoder
+        .decode(&mut buf)
+        .expect("decode first frame")
+        .expect("missing first frame");
+    let second = decoder
+        .decode(&mut buf)
+        .expect("decode second frame")
+        .expect("missing second frame");
+
+    assert_eq!(first, RespFrame::SimpleString("OK".to_owned()));
+    assert_eq!(second, RespFrame::SimpleString("PONG".to_owned()));
+    assert!(buf.is_empty(), "unexpected trailing bytes");
+}
+
+/// A lone CR or LF is line content, not a terminator.
+#[test]
+fn line_parser_treats_lone_cr_and_lf_as_content() {
+    let mut buf = BytesMut::from(&b"+a\rb\nc\r\n"[..]);
+    let frame = RespFrameCodec::new(4096)
+        .decoder()
+        .decode(&mut buf)
+        .expect("decode frame")
+        .expect("missing frame");
+
+    assert_eq!(frame, RespFrame::SimpleString("a\rb\nc".to_owned()));
+    assert!(buf.is_empty(), "unexpected trailing bytes");
+}
+
 #[test]
 fn resp3_prefix_is_rejected() {
     let mut buf = BytesMut::from(&b"_\r\n"[..]);

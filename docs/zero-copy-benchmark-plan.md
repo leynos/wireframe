@@ -1,9 +1,10 @@
 # Zero-copy benchmark plan
 
-> **Rename note (2026-12-07):** The `hotline_*` workload identifiers in this
-> plan measured the codec now named `FixedHeaderFrameCodec` and labelled
-> `fixed_header_*`. The matrix below is preserved as recorded; only the current
-> harness label changed.
+> **Rename note (2026-12-07):** The `hotline_*` workload identifiers, and the
+> embedded codec segment in identifiers such as
+> `middleware_passthrough_hotline_*`, measured the codec now named
+> `FixedHeaderFrameCodec` and labelled `fixed_header_*`. The matrix below is
+> preserved as recorded; only the current harness label changed.
 
 This plan defines how the zero-copy migration in Epic
 [#284](https://github.com/leynos/wireframe/issues/284) is measured. It closes

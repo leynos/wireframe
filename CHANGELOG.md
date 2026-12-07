@@ -8,12 +8,16 @@ All notable changes to this project will be documented in this file.
   `wireframe_testing` fixtures to fixed-header names. The codec never
   implemented the Hotline transaction header: its field order, field meaning
   and size words all differ, so the formats are not interoperable and Hotline
-  bytes can be misinterpreted. The byte layout and behaviour are unchanged.
+  bytes can be misinterpreted. The valid byte layout is unchanged. The decoder
+  now rejects a payload length the header's `u32` frame-length field cannot
+  represent with `payload too large` before the size-consistency check, which
+  also keeps the length arithmetic overflow-free on 32-bit targets.
   `FixedHeaderFrameCodec`, `examples/fixed_header_codec.rs` and the
   `valid_fixed_header_wire` fixture family replace the old names, which remain
   as deprecated aliases until a later breaking release.
   `CodecUnderTest::Hotline` and the `hotline_codec` example target are removed.
-  Criterion identifiers change from `hotline_*` to `fixed_header_*`, so saved
+  Criterion identifiers change from `hotline_*` to `fixed_header_*`, including
+  embedded stage segments such as `middleware_passthrough_hotline_*`, so saved
   baselines need new measurements. See the
   [migration guide](docs/v0-4-0-migration-guide.md#hotline-named-codec-and-fixtures-are-now-fixed-header-names).
   ([#1026](https://github.com/leynos/wireframe/issues/1026))
