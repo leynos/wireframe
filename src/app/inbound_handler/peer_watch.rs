@@ -32,7 +32,6 @@ use std::{future::Future, io, pin::Pin, sync::OnceLock};
 
 use futures::{Stream, StreamExt};
 use log::debug;
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{super::frame_handling::Dispatch, frames::Buffered};
@@ -165,10 +164,7 @@ where
     } = observation;
     match next {
         Some(Ok(frame)) => {
-            *pending_frame = Some(Buffered {
-                item: frame,
-                read_at: Instant::now(),
-            });
+            *pending_frame = Some(Buffered::new(frame));
             await_unobserved_peer(
                 handling,
                 unobserved,

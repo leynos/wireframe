@@ -1,11 +1,12 @@
 //! What does, and does not, postpone an inactivity expiry.
 //!
-//! Each case drives one prepared connection under a paused clock and asserts
-//! the exact virtual instant at which the deadline expired. The cases cover
-//! completed, incomplete and malformed frames under every [`ActivityRule`],
-//! the manual rule's explicit touches and disarms, a handler that outlasts the
-//! period, a frame read during a blocked write, and a connection configured
-//! without a deadline.
+//! Most cases drive one prepared connection under a paused clock and assert
+//! the exact virtual instant at which the deadline expired; the no-deadline
+//! case instead asserts that no expiry occurs. The cases cover completed,
+//! incomplete and malformed frames under every [`ActivityRule`], the manual
+//! rule's explicit touches and disarms, a handler that outlasts the period, a
+//! frame read during a blocked write, and a connection configured without a
+//! deadline.
 //!
 //! [`ActivityRule`]: wireframe::inactivity::ActivityRule
 
