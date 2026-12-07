@@ -111,12 +111,11 @@ where
             inbound,
             reader,
             recovery,
-            ReadBounds::new(read_timeout_ms, shutdown),
+            ReadBounds::new(read_timeout_ms, shutdown).with_inactivity(deadline),
         );
         let work = WorkSources {
             active: state.streams.active.as_mut(),
             push_lanes_open,
-            inactivity: deadline,
         };
         race_event(actor, work, closing, read).await
     }
@@ -133,17 +132,20 @@ where
     }
 }
 
-/// The two bounds that end one inbound read.
+/// The bounds that end one inbound read.
 ///
 /// A read waits for a frame only up to the idle timeout, because a silence must
 /// still purge expired state, and it is abandoned as soon as the server stops.
-/// They travel together so a caller cannot apply one without the other.
-#[derive(Clone, Copy)]
+/// They travel together so a caller cannot apply one without the other. A read
+/// in the idle race also ends when the inactivity deadline passes.
 struct ReadBounds<'a> {
     /// Maximum interval to wait for the next inbound frame.
     timeout_ms: u64,
     /// Server shutdown signal; cancelling it ends the read.
     shutdown: &'a CancellationToken,
+    /// Inactivity deadline that ends the wait for the transport, when one is
+    /// configured and no frame is already buffered.
+    inactivity: Option<&'a mut InactivityTimer>,
 }
 
 impl<'a> ReadBounds<'a> {
@@ -152,7 +154,14 @@ impl<'a> ReadBounds<'a> {
         Self {
             timeout_ms,
             shutdown,
+            inactivity: None,
         }
+    }
+
+    /// Also end the wait for the transport when `inactivity` expires.
+    const fn with_inactivity(mut self, inactivity: Option<&'a mut InactivityTimer>) -> Self {
+        self.inactivity = inactivity;
+        self
     }
 }
 
@@ -162,12 +171,9 @@ struct WorkSources<'a> {
     active: Option<&'a mut ActiveStream>,
     /// Whether any push lane can still produce frames.
     push_lanes_open: bool,
-    /// The inactivity deadline, when one is configured.
-    inactivity: Option<&'a mut InactivityTimer>,
 }
 
-/// Race a close request, queued pushes, the live handler, the deadline, and
-/// the inbound read.
+/// Race a close request, queued pushes, the live handler, and the inbound read.
 ///
 /// The handler branch is part of every race rather than a second select: with
 /// no live exchange its future never resolves, and the select waits on the
@@ -176,9 +182,8 @@ struct WorkSources<'a> {
 ///
 /// A requested graceful close wins the race outright. It stops the loop from
 /// taking another push batch or another frame, and the frames still queued
-/// are written by the close itself. The inactivity deadline is raced ahead of
-/// the read, so a peer that keeps its socket busy without completing a message
-/// cannot hold it back.
+/// are written by the close itself. The inactivity deadline is not a branch
+/// here: [`read_event`] races it against the transport read alone.
 async fn race_event<Fr, C, D>(
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, Fr>,
     work: WorkSources<'_>,
@@ -193,14 +198,12 @@ where
     let WorkSources {
         active,
         push_lanes_open,
-        inactivity,
     } = work;
     tokio::select! {
         biased;
         () = closing => Event::CloseRequested,
         pushes = actor.next_pushes(), if push_lanes_open => push_event(pushes),
         outcome = poll_live(active) => Event::Handler(outcome),
-        () = inactivity::expired(inactivity) => Event::InactivityDue,
         event = read => event,
     }
 }
@@ -218,6 +221,9 @@ async fn poll_live(active: Option<&mut ActiveStream>) -> Option<Bytes> {
 }
 
 /// Wait for the reader, then classify what it produced.
+///
+/// The wait also ends when the bounds carry an inactivity deadline that
+/// passes first.
 async fn read_event<R, Fr>(
     inbound: &mut InboundFrames<DecodedItem<Fr>, Fr>,
     reader: &mut R,
@@ -227,11 +233,23 @@ async fn read_event<R, Fr>(
 where
     R: Stream<Item = io::Result<DecodedItem<Fr>>> + Unpin,
 {
-    let next = inbound
-        .next_frame(reader, bounds.timeout_ms, bounds.shutdown)
-        .await;
+    let ReadBounds {
+        timeout_ms,
+        shutdown,
+        inactivity,
+    } = bounds;
+    // The deadline is raced against the wait for the transport and nothing
+    // after it, ahead of the read so a peer that keeps its socket busy without
+    // completing a message cannot hold it back. Once an item has been read,
+    // resolving it may hold the connection in a decoder quarantine, and an
+    // expiry that dropped this future there would cut the quarantine short.
+    let next = tokio::select! {
+        biased;
+        () = inactivity::expired(inactivity) => return Event::InactivityDue,
+        next = inbound.next_frame(reader, timeout_ms, shutdown) => next,
+    };
     match next {
-        Ok(ready) => frame_event(ready, inbound, recovery, bounds.shutdown).await,
+        Ok(ready) => frame_event(ready, inbound, recovery, shutdown).await,
         Err(error) => Event::Frame(Err(error)),
     }
 }
@@ -262,3 +280,7 @@ async fn frame_event<T>(
         NextFrame::TimedOut => Event::Tick,
     }
 }
+
+#[cfg(test)]
+#[path = "stream_reads_tests.rs"]
+mod tests;

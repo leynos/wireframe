@@ -178,12 +178,12 @@ where
             return self.close_gracefully(state).await;
         }
         let queued = state.streams.queued();
-        // One reading of the clock per step: the stall check and the drive cap
-        // then decide against the same instant.
+        if self.upkeep(state, queued.clone(), Upkeep::Bodies).await? {
+            return Ok(Step::Closed);
+        }
+        // Read after upkeep, which can await: the checks below share it.
         let now = Instant::now();
-        if self.fail_stalled_body(state, queued.clone(), now).await?
-            || self.upkeep(state, queued.clone(), Upkeep::Bodies).await?
-        {
+        if self.fail_stalled_body(state, queued.clone(), now).await? {
             return Ok(Step::Closed);
         }
         match self.drive_admission(state, queued.clone(), now).await? {

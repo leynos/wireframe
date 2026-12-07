@@ -631,24 +631,27 @@ event counts at all: `stream_close::forward_attributed` names the subject for
 the one reply it forwards, so the end of a streaming handler's reply to a body
 that is still arriving never reaches the deadline, and restores it afterwards.
 
-The loop races `inactivity::expired` in `stream_reads::race_event`, ahead of
-the inbound read, and reports `Event::InactivityDue`. That event does no work:
-`Connection::expire_inactivity`, in `stream_inactivity`, is the only place an
-expiry is delivered, so a connection that never reaches the idle race still
-expires. It runs twice in a step, each time after awaited work that may have
-crossed the deadline and before a buffered frame can be dispatched: `upkeep`
-judges it once stalled and expired bodies have been failed (`Upkeep::Bodies`),
-and again once parked messages have been dispatched (`Upkeep::Parked`). It
-reads the clock itself for that reason, and it loops while an expiry's frames
-are written, because that write is awaited and can outlast the period it
-re-armed. Any new await in the step that precedes a frame dispatch needs the
-same treatment. A frame buffered while the loop was busy carries its arrival
-instant in `InboundFrames::pending_since`: one read before the deadline passed
-is dispatched before the deadline is judged, and one read afterwards is not.
-The decision is applied to the deadline before writing anything. A connection
-that stays open writes the hook's frames through `write_pushes`; a closing one
-writes them through `close_with_pushes`, after the frames its push queues
-already held, with every write bounded by `PEER_CLOSED_RESPONSE_GRACE`.
+`stream_reads::read_event` races `inactivity::expired` against the wait for the
+transport, ahead of the read, and reports `Event::InactivityDue`. The race
+covers that wait alone: once an item has been read, resolving it may hold the
+connection in a decoder quarantine, which an expiry must not cut short. That
+event does no work: `Connection::expire_inactivity`, in `stream_inactivity`, is
+the only place an expiry is delivered, so a connection that never reaches the
+idle race still expires. It runs twice in a step, each time after awaited work
+that may have crossed the deadline and before a buffered frame can be
+dispatched: `upkeep` judges it once stalled and expired bodies have been failed
+(`Upkeep::Bodies`), and again once parked messages have been dispatched
+(`Upkeep::Parked`). It reads the clock itself for that reason, and it loops
+while an expiry's frames are written, because that write is awaited and can
+outlast the period it re-armed. Any new await in the step that precedes a frame
+dispatch needs the same treatment. A frame buffered while the loop was busy
+carries its arrival instant in `InboundFrames::pending_since`: one read before
+the deadline passed is dispatched before the deadline is judged, and one read
+afterwards is not. The decision is applied to the deadline before writing
+anything. A connection that stays open writes the hook's frames through
+`write_pushes`; a closing one writes them through `close_with_pushes`, after
+the frames its push queues already held, with every write bounded by
+`PEER_CLOSED_RESPONSE_GRACE`.
 
 Tests drive the deadline with a paused Tokio clock and assert exact virtual
 instants; see `tests/connection_inactivity.rs` and

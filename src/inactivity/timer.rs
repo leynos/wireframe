@@ -35,22 +35,31 @@ impl InactivityTimer {
     /// Return the handle that re-arms or disarms this deadline.
     pub(crate) const fn handle(&self) -> &InactivityHandle { &self.handle }
 
-    /// Return how long the connection has been inactive, if it has expired.
+    /// Return the deadline as it stands now, absent while it is disarmed.
     ///
-    /// The result is `None` while the deadline is disarmed or still ahead of
-    /// `now`. Otherwise it is the configured period plus however long the loop
-    /// took to reach the check.
-    pub(crate) fn expired_for(&self, now: Instant) -> Option<Duration> {
-        let deadline = (*self.deadline.borrow())?;
+    /// A handle on another task can move the deadline at any moment, so a
+    /// judgement that asks more than one question of it takes one reading and
+    /// answers them all from that.
+    pub(crate) fn deadline(&self) -> Option<Instant> { *self.deadline.borrow() }
+
+    /// Return how long the connection had been inactive at `now`, given that
+    /// its deadline was `deadline`.
+    ///
+    /// The result is `None` while the deadline is still ahead of `now`.
+    /// Otherwise it is the configured period plus however long the loop took
+    /// to reach the check.
+    pub(crate) fn idle_at(&self, deadline: Instant, now: Instant) -> Option<Duration> {
         let overdue = now.checked_duration_since(deadline)?;
         Some(self.handle.period().saturating_add(overdue))
     }
 
-    /// Return whether the deadline had already passed at `instant`.
+    /// Return how long the connection has been inactive, if it has expired.
     ///
-    /// A disarmed deadline has never passed.
-    pub(crate) fn passed_by(&self, instant: Instant) -> bool {
-        self.deadline.borrow().is_some_and(|due| due <= instant)
+    /// The result is `None` while the deadline is disarmed or still ahead of
+    /// `now`.
+    #[cfg(test)]
+    pub(crate) fn expired_for(&self, now: Instant) -> Option<Duration> {
+        self.idle_at(self.deadline()?, now)
     }
 
     /// Wait until the deadline passes.

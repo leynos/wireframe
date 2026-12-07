@@ -192,20 +192,26 @@ async fn a_period_the_clock_cannot_represent_leaves_the_deadline_disarmed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_deadline_has_passed_only_from_its_own_instant_onwards() {
-    let (_handle, timer) = armed(ActivityRule::Manual);
+async fn the_deadline_reading_follows_the_handle() {
+    let (handle, timer) = armed(ActivityRule::Manual);
     let armed_at = Instant::now();
 
-    assert!(!timer.passed_by(armed_at + JUST_BEFORE_PERIOD));
-    assert!(timer.passed_by(armed_at + PERIOD));
+    assert_eq!(timer.deadline(), Some(armed_at + PERIOD));
+    handle.disarm();
+    assert_eq!(timer.deadline(), None);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_disarmed_deadline_has_never_passed() {
+async fn idle_time_is_measured_against_the_deadline_it_is_given() {
     let (handle, timer) = armed(ActivityRule::Manual);
-    handle.disarm();
+    let first_deadline = Instant::now() + PERIOD;
+    advance(PERIOD).await;
+    // The handle moves the deadline on, but a judgement that already read the
+    // first one must keep answering from it.
+    handle.touch();
 
-    assert!(!timer.passed_by(Instant::now() + PERIOD * 10));
+    assert_eq!(timer.idle_at(first_deadline, Instant::now()), Some(PERIOD));
+    assert_eq!(timer.expired_for(Instant::now()), None);
 }
 
 #[rstest]
