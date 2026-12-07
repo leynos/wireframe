@@ -28,11 +28,11 @@ fn wire_from_header(header: [u8; 20], payload: &[u8]) -> BytesMut {
     reason = "literal wire vectors must spell the header in network byte order"
 )]
 fn literal_header(payload_len: usize, frame_len: usize, transaction_id: u32) -> [u8; 20] {
-    let payload_len = u32::try_from(payload_len).expect("test payload length fits in u32");
-    let frame_len = u32::try_from(frame_len).expect("test frame length fits in u32");
+    let payload_len_u32 = u32::try_from(payload_len).expect("test payload length fits in u32");
+    let frame_len_u32 = u32::try_from(frame_len).expect("test frame length fits in u32");
     let mut header = Vec::with_capacity(20);
-    header.extend_from_slice(&payload_len.to_be_bytes());
-    header.extend_from_slice(&frame_len.to_be_bytes());
+    header.extend_from_slice(&payload_len_u32.to_be_bytes());
+    header.extend_from_slice(&frame_len_u32.to_be_bytes());
     header.extend_from_slice(&transaction_id.to_be_bytes());
     header.extend_from_slice(&[0_u8; 8]);
     header.try_into().expect("literal header is 20 bytes")
@@ -192,18 +192,18 @@ fn fixed_header_codec_reports_oversized_length_before_size_mismatch() {
 }
 
 /// Encode and decode one frame, returning the decoded frame.
-fn round_trip<C: FrameCodec>(codec: &C, frame: C::Frame) -> C::Frame {
+fn round_trip<C: FrameCodec>(codec: &C, item: C::Frame) -> C::Frame {
     let mut encoder = codec.encoder();
     let mut wire = BytesMut::new();
-    encoder.encode(frame, &mut wire).expect("encode frame");
+    encoder.encode(item, &mut wire).expect("encode frame");
 
     let mut decoder = codec.decoder();
-    let decoded = decoder
+    let frame = decoder
         .decode(&mut wire)
         .expect("decode frame")
         .expect("missing frame");
     assert!(wire.is_empty(), "unexpected trailing bytes");
-    decoded
+    frame
 }
 
 #[test]
