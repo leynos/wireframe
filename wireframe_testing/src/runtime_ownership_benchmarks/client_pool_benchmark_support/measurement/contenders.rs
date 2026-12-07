@@ -144,15 +144,37 @@ impl Contenders {
                 return Err(format!("contended contender panicked: {error}"));
             }
         }
-        collect_failures(&self.failures, self.spawned)?;
+        if let Some(message) = self.recorded_failures() {
+            return Err(message);
+        }
         Ok(u64::try_from(self.granted.load(Ordering::SeqCst)).unwrap_or(u64::MAX))
     }
 
     /// Abort every contender that has not been awaited, then await it.
+    ///
+    /// Recorded refusals are reported separately by [`Self::recorded_failures`];
+    /// this result is only an error if termination itself could not be proven.
     pub(crate) async fn abort_and_join(&mut self) -> Result<u64, String> {
         self.abort_remaining().await;
-        collect_failures(&self.failures, self.spawned)?;
         Ok(u64::try_from(self.granted.load(Ordering::SeqCst)).unwrap_or(u64::MAX))
+    }
+
+    /// Recorded refusal or panic messages, if any.
+    pub(crate) fn recorded_failures(&self) -> Option<String> {
+        let errors = {
+            let guard = match self.failures.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.clone()
+        };
+        errors.first().map(|first| {
+            format!(
+                "{} of {} contenders failed; first: {first}",
+                errors.len(),
+                self.spawned
+            )
+        })
     }
 
     /// Abort and await each remaining task exactly once.
@@ -161,7 +183,15 @@ impl Contenders {
             task.abort();
             // Awaiting the abort is what makes "no contender survives" a fact:
             // `abort` only marks the task.
-            let _aborted = task.await;
+            let result = task.await;
+            if let Err(error) = result
+                && !error.is_cancelled()
+            {
+                push_failure_message(
+                    &self.failures,
+                    format!("contended contender panicked: {error}"),
+                );
+            }
             // Advance after the await, matching `join`: a cancelled await must
             // leave the task covered by `Drop` rather than skipped.
             self.next = self.next.saturating_add(1);
@@ -207,27 +237,13 @@ fn push_failure(failures: &Mutex<Vec<String>>, error: &ClientError) {
     guard.push(error.to_string());
 }
 
-/// Turn accumulated contender failures into one reportable error.
-///
-/// Every contender's failure is kept, not just the first, because the spurious
-/// `disconnected` this path is known to produce arrives in ones and twos and the
-/// count is the difference between a flake and a systematic break. The report
-/// names the first message so the error text stays greppable.
-fn collect_failures(failures: &Mutex<Vec<String>>, contenders: usize) -> Result<(), String> {
-    let errors = {
-        let guard = match failures.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.clone()
+/// Record one non-cancellation join failure for the burst report.
+fn push_failure_message(failures: &Mutex<Vec<String>>, message: String) {
+    let mut guard = match failures.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
     };
-    if let Some(first) = errors.first() {
-        return Err(format!(
-            "{} of {contenders} contenders failed; first: {first}",
-            errors.len()
-        ));
-    }
-    Ok(())
+    guard.push(message);
 }
 
 /// How long cleanup may take to abort and await the contenders.
@@ -301,7 +317,7 @@ impl BurstContenders {
 /// abort if the caller stops sampling.
 pub(crate) async fn abort_and_join_contenders(
     contenders: &mut BurstContenders,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let delay = {
         #[cfg(test)]
         {
@@ -314,7 +330,7 @@ pub(crate) async fn abort_and_join_contenders(
     };
     let outcome = {
         let Some(owned) = contenders.contenders.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         let cleanup = async {
             if let Some(cleanup_delay) = delay {
@@ -326,8 +342,12 @@ pub(crate) async fn abort_and_join_contenders(
     };
     match outcome {
         Ok(Ok(_)) => {
+            let recorded = contenders
+                .contenders
+                .as_ref()
+                .and_then(Contenders::recorded_failures);
             contenders.contenders = None;
-            Ok(())
+            Ok(recorded)
         }
         Ok(Err(error)) => Err(format!("contender cleanup failed: {error}")),
         Err(_) => Err(format!(

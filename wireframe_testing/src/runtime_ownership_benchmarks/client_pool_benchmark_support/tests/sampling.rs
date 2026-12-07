@@ -152,8 +152,8 @@ async fn a_failed_burst_leaves_no_contender_behind() {
     let outcome = contended_round_bounded_witnessed(workload, &pool, &observer, &witness).await;
 
     assert!(
-        outcome.is_err(),
-        "a pool that admits one waiter cannot park two contenders, so the burst must fail"
+        matches!(outcome, Err(BurstError::Burst(_))),
+        "a refused contender proves termination, so the failure must be an ordinary burst error"
     );
     // Read the witness immediately: an await here would let a stranded task
     // finish and hide the failure this assertion exists to catch.

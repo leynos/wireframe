@@ -5,22 +5,16 @@
 //! that genuinely had to wait for capacity, and the scheduler churn that serving
 //! them costs. Producing the first *reliably* is the hard part.
 //!
-//! An earlier revision did not produce it at all. Contenders raced behind a
-//! start barrier and dropped each lease the moment they took it, so a burst of
-//! `contenders × CONTENDED_ROUNDS_PER_CONTENDER` acquisitions could complete
-//! without a single caller ever queuing — a start barrier makes overlap
-//! *possible*, not actual, and a task that wins a permit can finish several
-//! immediately-ready rounds before another is polled. Task-spawn counts were
-//! then read as evidence that contention occurred, which they are not: they
-//! witness the scheduler being entered, and the scheduler is entered on every
+//! An earlier revision raced contenders behind a start barrier and dropped
+//! each lease immediately, so a burst could complete without a caller ever
+//! queuing: a barrier makes overlap possible, not actual. Task-spawn counts
+//! then stood in for contention, although the scheduler is entered on every
 //! release.
 //!
-//! The regime is therefore restructured into phases. One handle first takes
-//! every permit the pool can issue and holds them, which makes exhaustion a fact
-//! rather than an inference: with zero free permits, every contender that asks
-//! for one *must* park. The burst then waits for the pool's own counter to
-//! report those parkings before releasing anything, and only afterwards runs the
-//! rounds whose churn it wants to attribute to a contended pool.
+//! The regime is restructured into phases. One handle takes every permit and
+//! holds them, so exhaustion is a fact: with zero free permits, every contender
+//! that asks *must* park. The burst waits for the pool's counter to report
+//! those parkings before releasing anything, then runs the churn rounds.
 //!
 //! # Why waiting on a counter is not circular
 //!
@@ -61,11 +55,10 @@ use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload
 /// This is a *safety net*, not a performance threshold, and it exists because
 /// measurement found a pre-existing deadlock rather than a slow path. Sustained
 /// contention can leave every tokio worker parked with waiters still queued, so
-/// a burst never completes and the call site hangs forever. Observed on the
-/// named baseline machine at burst 272, 808, 814, 2361, 2739, 4233, 4797,
-/// 10727, and 18069 across both fairness policies, with and without the
-/// per-iteration pool rebuild, and with fresh and reused handles — so the
-/// trigger is contention itself, not the harness shape.
+/// a burst never completes and the call site hangs forever. The pre-#535
+/// scheduler reproduced it at several burst numbers across both fairness
+/// policies, pool rebuild modes, and handle lifetimes, so the trigger was
+/// contention itself rather than the harness shape.
 ///
 /// **That deadlock no longer reproduces.** Those bursts were recorded against
 /// the pre-#535 scheduler, and re-testing on the post-#535 tree found zero
@@ -75,22 +68,19 @@ use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload
 /// same path still fails bursts, so a bound on a hang remains worth its cost.
 ///
 /// A timeout turns a hang into a reported error. Without it, a benchmark run
-/// and `cargo test --all-targets` (which executes `harness = false` benches in
-/// Criterion's test mode) could block indefinitely. The defects are recorded in
-/// `docs/runtime-ownership-baselines.md` and belong to ADR 013 / issue #647;
-/// they are deliberately not fixed here, because issue #639 records baselines
-/// rather than changing ownership topology.
+/// and `cargo test --all-targets` could block indefinitely. The defects are
+/// recorded in `docs/runtime-ownership-baselines.md` (ADR 013 / issue #647)
+/// and are not fixed here; issue #639 records baselines rather than changing
+/// ownership topology.
 pub const CONTENDED_BURST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the burst waits for the pool to report the waits it forced.
 ///
-/// Separate from [`CONTENDED_BURST_TIMEOUT`], and much shorter, because it
-/// bounds a *verification* step rather than a hang: the contenders are already
-/// parked by the time it starts, so the report either arrives promptly or the
-/// exhaustion did not happen. A current-thread runtime crosses this loop's exit
-/// condition in a handful of yields, so exceeding the bound is a real signal —
-/// the pool did not exhaust, or its counter did not record it — and is worth
-/// reporting rather than hanging on.
+/// Much shorter than [`CONTENDED_BURST_TIMEOUT`] because it bounds a
+/// verification step: the contenders are already parked, so the report either
+/// arrives promptly or the exhaustion did not happen. A current-thread runtime
+/// crosses the exit condition in a handful of yields, so exceeding the bound
+/// means the pool did not exhaust or its counter did not record it.
 pub const CONTENDED_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A lease type nameable without repeating its three type parameters.
@@ -187,9 +177,13 @@ async fn run_burst_once(
     if let Ok(result) = tokio::time::timeout(limit, burst).await {
         let cleanup = abort_and_join_contenders(contenders).await;
         match (result, cleanup) {
-            (Ok(grants), Ok(())) => Ok(grants),
-            (Ok(_), Err(error)) => Err(BurstError::Cleanup(error)),
-            (Err(error), Ok(())) => Err(BurstError::Burst(error)),
+            (Ok(grants), Ok(None)) => Ok(grants),
+            (Ok(_), Ok(Some(message))) => Err(BurstError::Burst(message)),
+            (Ok(_), Err(cleanup_error)) => Err(BurstError::Cleanup(cleanup_error)),
+            (Err(error), Ok(None)) => Err(BurstError::Burst(error)),
+            (Err(error), Ok(Some(message))) => {
+                Err(BurstError::Burst(format!("{error}; {message}")))
+            }
             (Err(error), Err(cleanup_error)) => {
                 Err(BurstError::Cleanup(format!("{error}; {cleanup_error}")))
             }
@@ -202,7 +196,13 @@ async fn run_burst_once(
              reproduced since; see docs/runtime-ownership-baselines.md and issue #647)"
         );
         match cleanup {
-            Ok(()) => Err(BurstError::Burst(error)),
+            Ok(recorded) => {
+                if let Some(message) = recorded {
+                    error.push_str("; ");
+                    error.push_str(&message);
+                }
+                Err(BurstError::Burst(error))
+            }
             Err(cleanup_error) => {
                 error.push_str("; ");
                 error.push_str(&cleanup_error);
