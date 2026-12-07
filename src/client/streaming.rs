@@ -272,7 +272,7 @@ where
             .timing_enabled(ClientOperation::Streaming)
             .then(Instant::now);
 
-        if let Err(err) = router.ensure_ready() {
+        if let Err(err) = router.ensure_ready(correlation_id) {
             let span = streaming_span(&self.tracing_config, correlation_id);
             return Err(self.traced_error(&span, timing_start, err).await);
         }

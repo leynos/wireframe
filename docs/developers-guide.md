@@ -859,6 +859,14 @@ push-queue test is `tests/client_unsolicited_push.rs`, and the behavioural
 scenarios are in the `client_unsolicited` feature. The compile-time surface is
 covered by `tests/ui/client_const_api.rs`.
 
+Observability is part of the routed contract. `UnsolicitedRouter` emits a
+`tracing::warn!` event with `outcome`, `correlation_id`, and `frame.bytes` when
+`try_send` refuses a frame, and a `tracing::debug!` event when a retained
+packet blocks a routed operation. `src/metrics/client_unsolicited.rs` counts
+routed outcomes (`reply`, `unsolicited`, `ignore`) and sink failures (`full`,
+`closed`, `rejected_pending`) with fixed labels; its tests use
+`metrics::with_local_recorder`.
+
 ## Server push path
 
 Each accepted connection has its own push path, from the stored template to the

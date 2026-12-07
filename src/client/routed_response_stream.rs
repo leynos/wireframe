@@ -216,7 +216,7 @@ where
             Err(error) => return RoutedStep::Failed(error),
         };
 
-        match self.router.route(packet, self.correlation_id) {
+        match self.router.route(packet, self.correlation_id, frame_bytes) {
             Ok(Some(reply)) => RoutedStep::Reply(reply, frame_bytes),
             Ok(None) => RoutedStep::Continue,
             Err(error) => RoutedStep::Failed(error),

@@ -138,7 +138,7 @@ where
     /// Run the routed call within an active span.
     async fn call_correlated_routed_inner<P, K>(
         &mut self,
-        request: P,
+        mut request: P,
         router: &mut UnsolicitedRouter<P, K>,
         trace: &OperationTrace<'_>,
     ) -> Result<P, ClientError>
@@ -146,7 +146,12 @@ where
         P: Packet + EncodeWith<S> + DecodeWith<S>,
         K: InboundClassifier<P>,
     {
-        if let Err(err) = router.ensure_ready() {
+        let existing = request.correlation_id();
+        let expected_id = existing.unwrap_or_else(|| self.next_correlation_id());
+        if existing.is_none() {
+            request.set_correlation_id(Some(expected_id));
+        }
+        if let Err(err) = router.ensure_ready(expected_id) {
             return Err(self.traced_error(trace.span, trace.timing_start, err).await);
         }
 
@@ -188,7 +193,7 @@ where
         P: Packet + DecodeWith<S>,
         K: InboundClassifier<P>,
     {
-        let response: P = match self.receive_internal().await {
+        let (response, frame_bytes) = match self.receive_internal().await {
             Ok(response) => response,
             Err(err) => {
                 // Error hook already invoked by receive_internal.
@@ -198,7 +203,7 @@ where
             }
         };
 
-        match router.route(response, correlation_id) {
+        match router.route(response, correlation_id, frame_bytes) {
             Ok(Some(packet)) => match Self::require_matching_reply(packet, correlation_id) {
                 Ok(reply) => Ok(Some(reply)),
                 Err(err) => Err(self.traced_error(trace.span, trace.timing_start, err).await),

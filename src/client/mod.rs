@@ -29,6 +29,7 @@ mod hook_error;
 mod hooks;
 mod messaging;
 pub mod multiplex;
+mod operation_helpers;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;

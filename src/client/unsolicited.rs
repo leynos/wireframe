@@ -62,10 +62,16 @@
 
 use std::num::NonZeroUsize;
 
-use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::{
+    Semaphore,
+    mpsc::{self, error::TrySendError},
+};
 
 use super::{ClientError, unsolicited_sink::UnsolicitedSinkError};
-use crate::app::Packet;
+use crate::{
+    app::Packet,
+    metrics::client_unsolicited::{inc_outcome, inc_sink_failure},
+};
 
 /// How a routed operation should treat one decoded inbound frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -203,7 +209,10 @@ impl<P, K> UnsolicitedRouter<P, K> {
     /// classifier.
     #[must_use]
     pub fn with_classifier(classifier: K, capacity: NonZeroUsize) -> (Self, mpsc::Receiver<P>) {
-        let (sender, receiver) = mpsc::channel(capacity.get());
+        // Tokio's channel panics above its semaphore bound; clamping keeps a
+        // silly capacity usable instead of aborting the caller.
+        let bounded = capacity.get().min(Semaphore::MAX_PERMITS);
+        let (sender, receiver) = mpsc::channel(bounded);
         (Self::new(classifier, sender), receiver)
     }
 
@@ -224,8 +233,14 @@ impl<P, K> UnsolicitedRouter<P, K> {
     pub const fn take_rejected(&mut self) -> Option<P> { self.rejected.take() }
 
     /// Refuse a new routed operation while a packet is retained.
-    pub(crate) const fn ensure_ready(&self) -> Result<(), ClientError> {
+    pub(crate) fn ensure_ready(&self, correlation_id: u64) -> Result<(), ClientError> {
         if self.has_rejected() {
+            tracing::debug!(
+                outcome = "rejected_pending",
+                correlation_id,
+                "routed operation blocked by a retained unsolicited frame"
+            );
+            inc_sink_failure("rejected_pending");
             Err(ClientError::unsolicited_sink(
                 UnsolicitedSinkError::RejectedPending,
             ))
@@ -241,30 +256,56 @@ impl<P, K> UnsolicitedRouter<P, K> {
     /// existing correlation check. Unsolicited packets are delivered with
     /// `try_send`; a failed delivery retains the packet and returns the sink
     /// error. Ignored packets are consumed without delivery.
-    pub(crate) fn route(&mut self, packet: P, expected: u64) -> Result<Option<P>, ClientError>
+    pub(crate) fn route(
+        &mut self,
+        packet: P,
+        expected: u64,
+        frame_bytes: usize,
+    ) -> Result<Option<P>, ClientError>
     where
         K: InboundClassifier<P>,
     {
         match self.classifier.classify(&packet, expected) {
-            InboundClass::Reply => Ok(Some(packet)),
+            InboundClass::Reply => {
+                inc_outcome("reply");
+                Ok(Some(packet))
+            }
             InboundClass::Unsolicited => {
-                self.deliver(packet)?;
+                inc_outcome("unsolicited");
+                self.deliver(packet, expected, frame_bytes)?;
                 Ok(None)
             }
-            InboundClass::Ignore => Ok(None),
+            InboundClass::Ignore => {
+                inc_outcome("ignore");
+                Ok(None)
+            }
         }
     }
 
     /// Deliver one unsolicited packet, retaining it if the sink refuses it.
-    fn deliver(&mut self, packet: P) -> Result<(), ClientError> {
+    fn deliver(&mut self, packet: P, expected: u64, frame_bytes: usize) -> Result<(), ClientError> {
         match self.sender.try_send(packet) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(refused)) => {
                 self.rejected = Some(refused);
+                tracing::warn!(
+                    outcome = "full",
+                    correlation_id = expected,
+                    frame.bytes = frame_bytes,
+                    "unsolicited frame rejected by a full sink"
+                );
+                inc_sink_failure("full");
                 Err(ClientError::unsolicited_sink(UnsolicitedSinkError::Full))
             }
             Err(TrySendError::Closed(refused)) => {
                 self.rejected = Some(refused);
+                tracing::warn!(
+                    outcome = "closed",
+                    correlation_id = expected,
+                    frame.bytes = frame_bytes,
+                    "unsolicited frame rejected by a closed sink"
+                );
+                inc_sink_failure("closed");
                 Err(ClientError::unsolicited_sink(UnsolicitedSinkError::Closed))
             }
         }

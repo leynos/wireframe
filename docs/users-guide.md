@@ -3239,6 +3239,17 @@ budget, so a sustained push burst yields to the executor instead of
 monopolizing it. See [Reading streamed replies](#reading-streamed-replies) for
 the reply rules that apply to frames the classifier chooses as replies.
 
+Routed operations report sink refusals and retained-packet blocks through
+`tracing` and `metrics`. A full or closed sink logs a warning with `outcome`,
+`correlation_id`, and `frame.bytes`, and a retained packet that blocks the next
+operation logs a debug event. The counters
+`wireframe_client_unsolicited_outcomes_total` (labelled by `outcome`, one of
+`reply`, `unsolicited`, or `ignore`) and
+`wireframe_client_unsolicited_sink_failures_total` (labelled by `reason`, one of
+`full`, `closed`, or `rejected_pending`) carry fixed labels only. Alert on any
+increase in sink failures: every `full` or `closed` frame must be recovered with
+`take_rejected()` and the connection recycled.
+
 Routed operations need the client and the router borrowed together, so
 `PooledClientLease` does not expose them: a lease checks out a socket for one
 operation and returns it before the caller can hold a router across calls. A

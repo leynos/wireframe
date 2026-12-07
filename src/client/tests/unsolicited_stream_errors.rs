@@ -24,7 +24,7 @@ use tokio::{
 
 use super::{
     frame_hooks_support::lock_log,
-    streaming_infra::{TestStreamEnvelope, spawn_test_server},
+    streaming_infra::{TestStreamEnvelope, spawn_malformed_server, spawn_test_server},
     unsolicited_support::{TEST_CID, push, reply, request, router, terminator},
 };
 use crate::client::{
@@ -142,6 +142,129 @@ async fn hook_rejection_notifies_before_yielding_once() {
     assert!(
         stream.is_terminated(),
         "termination is visible once the error is delivered"
+    );
+    assert!(
+        stream.next().await.is_none(),
+        "the stream is fused after one error"
+    );
+    assert_eq!(
+        &*lock_log(&log),
+        b"NY",
+        "the handler is notified exactly once"
+    );
+}
+
+#[tokio::test]
+async fn peer_disconnect_notifies_before_yielding_once() {
+    let frames = vec![reply(TEST_CID, &[10])];
+    let server = spawn_test_server(frames, true)
+        .await
+        .expect("scripted server");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(Notify::new());
+    let mut client = WireframeClient::builder()
+        .on_error(gated_error_handler(
+            Arc::clone(&log),
+            Arc::clone(&started),
+            Arc::clone(&release),
+        ))
+        .connect(server.addr)
+        .await
+        .expect("connected client");
+    let (mut unsolicited, _sink) = router(8);
+
+    let mut stream = client
+        .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut unsolicited)
+        .await
+        .expect("routed stream");
+
+    let first = stream
+        .next()
+        .await
+        .expect("the reply frame")
+        .expect("reply");
+    assert_eq!(first.payload, vec![10], "the reply precedes the close");
+
+    await_handler_started(&mut stream, &started).await;
+    assert!(
+        !stream.is_terminated(),
+        "a stream with a pending terminal error is not terminated"
+    );
+
+    release.notify_one();
+    let error = stream
+        .next()
+        .await
+        .expect("the stream must yield the terminal error")
+        .expect_err("the terminal result must be an error");
+    lock_log(&log).push(b'Y');
+    assert!(
+        matches!(error, ClientError::Wireframe(crate::WireframeError::Io(_))),
+        "unexpected terminal error: {error:?}"
+    );
+    assert_eq!(
+        &*lock_log(&log),
+        b"NY",
+        "the error hook must complete before the caller observes the error"
+    );
+    assert!(
+        stream.next().await.is_none(),
+        "the stream is fused after one error"
+    );
+    assert_eq!(
+        &*lock_log(&log),
+        b"NY",
+        "the handler is notified exactly once"
+    );
+}
+
+#[tokio::test]
+async fn decode_error_notifies_before_yielding_once() {
+    let server = spawn_malformed_server().await.expect("malformed server");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(Notify::new());
+    let mut client = WireframeClient::builder()
+        .on_error(gated_error_handler(
+            Arc::clone(&log),
+            Arc::clone(&started),
+            Arc::clone(&release),
+        ))
+        .connect(server.addr)
+        .await
+        .expect("connected client");
+    let (mut unsolicited, _sink) = router(8);
+
+    let mut stream = client
+        .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut unsolicited)
+        .await
+        .expect("routed stream");
+
+    await_handler_started(&mut stream, &started).await;
+    assert!(
+        !stream.is_terminated(),
+        "a stream with a pending terminal error is not terminated"
+    );
+
+    release.notify_one();
+    let error = stream
+        .next()
+        .await
+        .expect("the stream must yield the terminal error")
+        .expect_err("the terminal result must be an error");
+    lock_log(&log).push(b'Y');
+    assert!(
+        matches!(
+            error,
+            ClientError::Wireframe(crate::WireframeError::Protocol(_))
+        ),
+        "unexpected terminal error: {error:?}"
+    );
+    assert_eq!(
+        &*lock_log(&log),
+        b"NY",
+        "the error hook must complete before the caller observes the error"
     );
     assert!(
         stream.next().await.is_none(),

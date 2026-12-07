@@ -12,7 +12,7 @@ use futures::StreamExt;
 
 use super::{
     streaming_infra::{TestStreamEnvelope, setup_streaming_test},
-    unsolicited_support::{PUSH_ID, TEST_CID, frame, reply, request, terminator},
+    unsolicited_support::{PUSH_ID, REPLY_ID, TEST_CID, frame, reply, request, terminator},
 };
 use crate::{
     client::{ClientError, InboundClass, UnsolicitedRouter},
@@ -45,6 +45,32 @@ async fn stream_rejects_a_foreign_data_frame_classified_as_a_reply() {
         stream.next().await.is_none(),
         "the stream is fused after the mismatch"
     );
+}
+
+#[tokio::test]
+async fn stream_rejects_a_reply_with_no_identifier() {
+    let frames = vec![frame(REPLY_ID, None, &[10])];
+    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
+    let (mut router, _sink) = UnsolicitedRouter::with_classifier(classifier, NonZeroUsize::MIN);
+
+    let mut stream = client
+        .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut router)
+        .await
+        .expect("routed stream");
+
+    match stream.next().await.expect("first frame") {
+        Err(ClientError::StreamCorrelationMismatch { expected, received }) => {
+            assert_eq!(expected, Some(TEST_CID), "the in-flight identifier");
+            assert_eq!(
+                received, None,
+                "an absent identifier cannot answer the stream"
+            );
+        }
+        other => panic!("expected StreamCorrelationMismatch, got {other:?}"),
+    }
+    assert!(stream.is_terminated(), "a mismatch terminates the stream");
+    assert!(stream.next().await.is_none(), "the stream is fused");
 }
 
 #[tokio::test]

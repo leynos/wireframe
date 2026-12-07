@@ -129,6 +129,47 @@ async fn call_rejects_a_reply_classified_with_a_foreign_identifier() {
 }
 
 #[tokio::test]
+async fn call_rejects_a_reply_with_no_identifier() {
+    let frames = vec![frame(REPLY_ID, None, &[10])];
+    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
+    let (mut router, _sink) = UnsolicitedRouter::with_classifier(classifier, NonZeroUsize::MIN);
+
+    let error = client
+        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+        .await
+        .expect_err("an absent identifier must not be accepted as the reply");
+
+    match error {
+        ClientError::CorrelationMismatch { expected, received } => {
+            assert_eq!(expected, Some(1), "the auto-generated request identifier");
+            assert_eq!(
+                received, None,
+                "an absent identifier cannot answer the call"
+            );
+        }
+        other => panic!("expected CorrelationMismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn channel_clamps_capacity_to_tokio_limit() {
+    let (_, max_receiver) = UnsolicitedRouter::<TestStreamEnvelope>::channel(NonZeroUsize::MAX);
+    assert_eq!(
+        max_receiver.max_capacity(),
+        tokio::sync::Semaphore::MAX_PERMITS,
+        "an oversized capacity is clamped rather than panicking"
+    );
+
+    let (_, min_receiver) = UnsolicitedRouter::<TestStreamEnvelope>::channel(NonZeroUsize::MIN);
+    assert_eq!(
+        min_receiver.max_capacity(),
+        1,
+        "ordinary capacities are preserved"
+    );
+}
+
+#[tokio::test]
 async fn call_overflow_retains_the_rejected_packet_and_recycles() {
     let frames = vec![push(None, &[1]), push(None, &[2]), reply(1, &[9])];
     let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");

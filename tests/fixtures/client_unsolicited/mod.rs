@@ -320,6 +320,8 @@ impl ClientUnsolicitedWorld {
                 }
                 None => {
                     self.stream_terminated = true;
+                    let drained = self.drain_sink();
+                    self.sink_observed.extend(drained);
                     break;
                 }
             }

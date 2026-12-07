@@ -206,7 +206,9 @@ where
     /// # }
     /// ```
     pub async fn receive<M: DecodeWith<S>>(&mut self) -> Result<M, ClientError> {
-        self.receive_internal().await
+        self.receive_internal()
+            .await
+            .map(|(message, _bytes)| message)
     }
 
     /// Send a message and await the next response. The next frame is returned

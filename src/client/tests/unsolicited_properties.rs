@@ -60,7 +60,9 @@ proptest! {
 
         for frame in frames.iter().cloned() {
             let reply_expected = is_reply(&frame, expected);
-            let outcome = router.route(frame.clone(), expected).expect("the sink has capacity");
+            let outcome = router
+                .route(frame.clone(), expected, frame.payload.len())
+                .expect("the sink has capacity");
             if let Some(reply) = outcome {
                 prop_assert!(reply_expected, "only a reply-classified frame may be returned");
                 replies.push(reply);
@@ -104,7 +106,7 @@ proptest! {
         let mut refused = None;
 
         for frame in frames {
-            match router.route(frame.clone(), EXPECTED_CORRELATION) {
+            match router.route(frame.clone(), EXPECTED_CORRELATION, frame.payload.len()) {
                 Ok(_) => {}
                 Err(ClientError::UnsolicitedSink(UnsolicitedSinkError::Full)) => {
                     refused = Some(frame);
