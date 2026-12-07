@@ -201,7 +201,16 @@ async fn pending_terminal_error_does_not_report_termination() -> TestResult {
         .expect("the stream must yield the terminal error")
         .expect_err("the terminal result must be an error");
     lock_log(&log).push(b'Y');
+    assert_terminal_rejection(&error, &log);
+    assert!(
+        stream.is_terminated(),
+        "termination is visible once the error is delivered"
+    );
+    Ok(())
+}
 
+/// Assert the rejection's origin and that its notification ran first.
+fn assert_terminal_rejection(error: &ClientError, log: &Mutex<Vec<u8>>) {
     assert!(
         matches!(
             error,
@@ -213,15 +222,10 @@ async fn pending_terminal_error_does_not_report_termination() -> TestResult {
         "unexpected terminal error: {error:?}"
     );
     assert_eq!(
-        &*lock_log(&log),
+        &*lock_log(log),
         b"NY",
         "the error hook must complete before the caller observes the error"
     );
-    assert!(
-        stream.is_terminated(),
-        "termination is visible once the error is delivered"
-    );
-    Ok(())
 }
 
 #[tokio::test]
