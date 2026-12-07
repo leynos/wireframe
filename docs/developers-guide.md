@@ -794,8 +794,8 @@ caller-owned sink, or consume it as protocol control traffic. The pieces are:
   returned to the caller, `Unsolicited` goes through `try_send`, and `Ignore`
   is consumed.
 - `src/client/framed_frame.rs` — the framed read and decode step used by
-  `RoutedResponseStream`, including the codec's `into_payload_buffer`
-  hand-over and the inbound request hooks with a `StreamResponse` origin.
+  `RoutedResponseStream`, including the codec's `into_payload_buffer` hand-over
+  and the inbound request hooks with a `StreamResponse` origin.
 - `src/client/routed_messaging.rs` — `call_correlated_routed`. It checks the
   router is ready before sending, then loops over `receive_internal`, routing
   or ignoring frames until a reply passes the same `Some(expected)` check as
