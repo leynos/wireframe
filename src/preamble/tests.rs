@@ -1,6 +1,7 @@
 //! Regressions for preamble allocation limits and the read-buffer growth guard.
 
 use std::{
+    convert::Infallible,
     io::{self, Cursor},
     pin::Pin,
     task::{Context, Poll},
@@ -10,7 +11,7 @@ use rstest::rstest;
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use wireframe_testing::TestResult;
 
-use super::{MAX_PREAMBLE_LEN, read_more, read_preamble};
+use super::{MAX_PREAMBLE_LEN, PreambleRejection, read_more, read_preamble};
 
 /// Fixed I/O message the terminal reader reports, letting a test prove that
 /// `read_more` preserves the original error alongside the shortfall count.
@@ -67,11 +68,33 @@ async fn oversized_preamble_container_fails_before_reading_its_body(#[case] decl
 }
 
 #[tokio::test]
+async fn preamble_read_buffer_never_grows_past_ceiling() {
+    let mut buffer = vec![0; MAX_PREAMBLE_LEN];
+    let mut reader = Cursor::new([1]);
+    let error = read_more::<_, Infallible>(&mut reader, &mut buffer, 1)
+        .await
+        .expect_err("growth past the preamble cap must fail");
+    assert!(
+        matches!(
+            error,
+            PreambleRejection::LimitExceeded { decode_error: None }
+        ),
+        "the read-buffer cap must be a framework limit rejection"
+    );
+    assert_eq!(
+        buffer.len(),
+        MAX_PREAMBLE_LEN,
+        "buffer.len() should equal MAX_PREAMBLE_LEN"
+    );
+    assert_eq!(reader.position(), 0, "reader.position() should equal 0");
+}
+
+#[tokio::test]
 async fn preamble_read_buffer_accepts_exactly_the_ceiling() {
     let source = vec![0x5a_u8; MAX_PREAMBLE_LEN];
     let mut buffer = Vec::new();
     let mut reader = Cursor::new(source.as_slice());
-    read_more(&mut reader, &mut buffer, MAX_PREAMBLE_LEN)
+    read_more::<_, Infallible>(&mut reader, &mut buffer, MAX_PREAMBLE_LEN)
         .await
         .expect("a buffer that lands exactly on the ceiling must be accepted");
     assert_eq!(
@@ -123,15 +146,19 @@ async fn partial_preamble_read_reports_missing_bytes(
     // shortfall arithmetic must report five.
     let mut buffer = Vec::new();
     let mut reader = Cursor::new([0xaa_u8, 0xbb]).chain(TerminalReader { fault });
-    let error = read_more(&mut reader, &mut buffer, 7)
+    let error = read_more::<_, Infallible>(&mut reader, &mut buffer, 7)
         .await
         .expect_err("a terminal reader must leave the requested bytes unread");
     let (inner, additional) = match error {
-        bincode::error::DecodeError::Io { inner, additional } => (inner, additional),
+        PreambleRejection::Io {
+            error: transport,
+            additional,
+        } => (transport, additional),
         other => {
-            return Err(
-                format!("expected DecodeError::Io after a partial read, got {other:?}").into(),
-            );
+            return Err(format!(
+                "expected PreambleRejection::Io after a partial read, got {other:?}"
+            )
+            .into());
         }
     };
     if additional != 5 {
@@ -217,3 +244,18 @@ async fn empty_preamble_decodes_without_reading(#[case] pending: &[u8]) {
         "the application reads the peer's bytes itself"
     );
 }
+
+#[path = "typed_tests.rs"]
+mod typed;
+
+#[path = "decoder_tests.rs"]
+mod decoder;
+
+#[path = "typed_boundary_tests.rs"]
+mod typed_boundary;
+
+#[path = "legacy_tests.rs"]
+mod legacy;
+
+#[path = "property_tests.rs"]
+mod properties;

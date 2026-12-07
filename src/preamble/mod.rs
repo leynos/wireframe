@@ -3,10 +3,11 @@
 //! The optional preamble is exchanged before processing a connection. This
 //! module provides helpers to encode and decode preambles using `bincode`.
 
+use std::convert::Infallible;
+
 use bincode::{
     BorrowDecode,
     Encode,
-    borrow_decode_from_slice,
     config,
     encode_to_vec,
     error::{DecodeError, EncodeError},
@@ -15,6 +16,14 @@ use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[cfg(test)]
 mod arithmetic_tests;
+
+mod decoder;
+
+mod rejection;
+
+pub use decoder::{PreambleDecodeStep, PreambleDecoder, decode_bincode_prefix};
+pub use rejection::PreambleRejection;
+
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +39,7 @@ pub(crate) const PREAMBLE_TOO_LONG_ERROR: &str = "preamble too long";
 /// requiring an external decoding context. `Sync` is required because
 /// preamble values are shared by reference with asynchronous handlers.
 pub trait Preamble: for<'de> BorrowDecode<'de, ()> + Send + Sync + 'static {}
+
 impl<T> Preamble for T where for<'de> T: BorrowDecode<'de, ()> + Send + Sync + 'static {}
 
 /// Compute the end of a requested preamble-buffer growth.
@@ -58,45 +68,92 @@ const fn checked_preamble_end(start: usize, additional: usize) -> Option<usize> 
     }
 }
 
+/// Decode a framework-fed prefix and retain unconsumed bytes for the application.
+///
+/// The closure keeps the legacy reader's generic bounds independent from the
+/// server registration trait. The framework owns buffer growth and all I/O.
+pub(crate) async fn read_preamble_with_decoder<R, T, E, D>(
+    reader: &mut R,
+    mut decode: D,
+) -> Result<(T, Vec<u8>), PreambleRejection<E>>
+where
+    R: AsyncRead + Unpin,
+    D: FnMut(&[u8]) -> PreambleDecodeStep<T, E>,
+{
+    // The empty prefix may already be a complete value, notably for `()`.
+    let mut buffer = Vec::new();
+    loop {
+        match decode(&buffer) {
+            PreambleDecodeStep::Complete { value, consumed } => {
+                if consumed > buffer.len() {
+                    return Err(PreambleRejection::InvalidDecoderOutput {
+                        consumed,
+                        available: buffer.len(),
+                    });
+                }
+                return Ok((value, buffer.split_off(consumed)));
+            }
+            PreambleDecodeStep::NeedMore { additional } => {
+                // A zero shortfall must make progress rather than spin.
+                read_more(reader, &mut buffer, additional.max(1)).await?;
+            }
+            PreambleDecodeStep::Reject(reason) => {
+                return Err(PreambleRejection::Rejected(reason));
+            }
+            PreambleDecodeStep::Malformed(error) => {
+                return Err(if matches!(error, DecodeError::LimitExceeded) {
+                    PreambleRejection::LimitExceeded {
+                        decode_error: Some(error),
+                    }
+                } else {
+                    PreambleRejection::Malformed(error)
+                });
+            }
+        }
+    }
+}
+
 /// Read exactly the requested additional bytes while enforcing the preamble cap.
 ///
 /// The growth target is computed and validated by [`checked_preamble_end`]
 /// before the buffer is resized or the reader is polled. A request that would
 /// overflow `usize` or exceed [`MAX_PREAMBLE_LEN`] returns the typed
-/// [`PREAMBLE_TOO_LONG_ERROR`] without mutating the buffer, allocating, or
-/// consuming input.
-async fn read_more<R>(
+/// [`PreambleRejection::LimitExceeded`] without mutating the buffer,
+/// allocating, or consuming input.
+async fn read_more<R, E>(
     reader: &mut R,
     buf: &mut Vec<u8>,
     additional: usize,
-) -> Result<(), DecodeError>
+) -> Result<(), PreambleRejection<E>>
 where
     R: AsyncRead + Unpin,
 {
     let start = buf.len();
     let Some(end) = checked_preamble_end(start, additional) else {
-        return Err(DecodeError::Other(PREAMBLE_TOO_LONG_ERROR));
+        return Err(PreambleRejection::LimitExceeded { decode_error: None });
     };
     buf.resize(end, 0);
-    let Some(unread) = buf.get_mut(start..end) else {
-        return Err(DecodeError::Other("preamble buffer range invalid"));
-    };
     let mut read = 0;
     while read < additional {
-        let Some(chunk) = unread.get_mut(read..) else {
-            return Err(DecodeError::Other("preamble buffer range invalid"));
-        };
+        let range_start = start + read;
+        let available = buf.len();
+        let chunk =
+            buf.get_mut(range_start..end)
+                .ok_or(PreambleRejection::InvalidDecoderOutput {
+                    consumed: range_start,
+                    available,
+                })?;
         match reader.read(chunk).await {
             Ok(0) => {
-                return Err(DecodeError::Io {
-                    inner: io::Error::from(io::ErrorKind::UnexpectedEof),
+                return Err(PreambleRejection::Io {
+                    error: io::Error::from(io::ErrorKind::UnexpectedEof),
                     additional: additional - read,
                 });
             }
             Ok(n) => read += n,
-            Err(inner) => {
-                return Err(DecodeError::Io {
-                    inner,
+            Err(error) => {
+                return Err(PreambleRejection::Io {
+                    error,
                     additional: additional - read,
                 });
             }
@@ -165,30 +222,9 @@ where
     // Decode borrowed data for any lifetime without external context.
     for<'de> T: BorrowDecode<'de, ()>,
 {
-    // Decode before reading so a preamble that encodes to no bytes, such as
-    // the default `()`, completes without waiting for the peer to speak. A
-    // server otherwise blocks here before `on_connection_setup` runs, and a
-    // client that waits for an unsolicited frame is never served.
-    let mut buf = Vec::new();
-    // Bound container allocation as well as the bytes read into the buffer.
-    let config = config::standard()
-        .with_big_endian()
-        .with_fixed_int_encoding()
-        .with_limit::<MAX_PREAMBLE_LEN>();
-    loop {
-        match borrow_decode_from_slice::<T, _>(&buf, config) {
-            Ok((value, consumed)) => {
-                let leftover = buf.split_off(consumed);
-                return Ok((value, leftover));
-            }
-            Err(DecodeError::UnexpectedEnd { additional }) => {
-                // Ask for at least one byte so a decoder that reports no
-                // shortfall cannot spin this loop.
-                read_more(reader, &mut buf, additional.max(1)).await?;
-            }
-            Err(e) => return Err(e),
-        }
-    }
+    read_preamble_with_decoder(reader, decode_bincode_prefix::<T, Infallible>)
+        .await
+        .map_err(PreambleRejection::into_decode_error)
 }
 
 /// Asynchronously encode and write a connection preamble using bincode.

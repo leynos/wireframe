@@ -896,6 +896,10 @@ These features are opt-in:
   [Server connections and push queues](users-guide.md#server-connections-and-push-queues).
 - **`with_recovery_hook` and `recovery_config`** decide what a decoder failure
   does. See [Codec recovery policies](users-guide.md#codec-recovery-policies).
+- **`WireframeServer::with_preamble_decoder` and its `PreambleRejection`
+  handler** let a server choose a reply from a typed preamble rejection reason.
+  See
+  [Select a reply with a typed rejection reason](users-guide.md#select-a-reply-with-a-typed-rejection-reason).
 - **`WireframeClientBuilder::with_codec`** frames a client with the same
   `FrameCodec` the server installs, so a protocol with its own framing no
   longer needs a handwritten client. See

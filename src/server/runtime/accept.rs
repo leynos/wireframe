@@ -25,6 +25,7 @@ use crate::{
         PreambleFailure,
         PreambleHandler,
         connection_spawner::{ConnectionTask, spawn_connection_task},
+        preamble_strategy::PreambleStrategy,
     },
 };
 
@@ -95,15 +96,27 @@ where
     backoff: &'a BackoffConfig,
 }
 
-#[derive(Default)]
 /// Preamble callbacks copied into each connection task.
 pub(in crate::server) struct PreambleHooks<T> {
     /// Callback invoked after a valid preamble has been read.
     pub on_success: Option<PreambleHandler<T>>,
     /// Callback invoked when the preamble is invalid or times out.
     pub on_failure: Option<PreambleFailure>,
+    /// Optional paired decoder and typed rejection handler.
+    pub strategy: Option<Arc<dyn PreambleStrategy<T>>>,
     /// Optional upper bound for the handshake read.
     pub timeout: Option<Duration>,
+}
+
+impl<T> Default for PreambleHooks<T> {
+    fn default() -> Self {
+        Self {
+            on_success: None,
+            on_failure: None,
+            strategy: None,
+            timeout: None,
+        }
+    }
 }
 
 impl<T> Clone for PreambleHooks<T> {
@@ -111,6 +124,7 @@ impl<T> Clone for PreambleHooks<T> {
         Self {
             on_success: self.on_success.clone(),
             on_failure: self.on_failure.clone(),
+            strategy: self.strategy.clone(),
             timeout: self.timeout,
         }
     }
@@ -126,6 +140,10 @@ impl<T> fmt::Debug for PreambleHooks<T> {
             .field(
                 "on_failure",
                 &self.on_failure.as_ref().map(|_| "Some(<failure>)"),
+            )
+            .field(
+                "strategy",
+                &self.strategy.as_ref().map(|_| "Some(<decoder pair>)"),
             )
             .field("timeout", &self.timeout)
             .finish()

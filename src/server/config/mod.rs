@@ -97,6 +97,7 @@ where
             workers,
             on_preamble_success: None,
             on_preamble_failure: None,
+            preamble_strategy: None,
             ready_tx: None,
             backoff_config: BackoffConfig::default(),
             preamble_timeout: Some(preamble::DEFAULT_PREAMBLE_TIMEOUT),
