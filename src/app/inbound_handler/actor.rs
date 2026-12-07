@@ -243,19 +243,18 @@ where
         published,
         context,
     } = init;
-    let PublishedConnection {
-        queues,
-        handle,
-        registry: registry_guard,
-        connection_id,
-        closed: closed_guard,
-    } = published;
+    // `published` is kept whole until the actor bundle takes its guards. Its
+    // fields drop in declaration order, registry entry before close
+    // notification, so a panic in protocol setup or in building the actor
+    // still removes the entry before a caller awaiting the close is woken.
+    // Destructuring it into locals here would reverse that order on unwind.
+    //
     // Application setup has returned and the loop that drains these lanes
     // starts in this same task, so a full lane is ordinary back-pressure from
     // here on.
-    handle.release_after_setup();
+    published.handle.release_after_setup();
 
-    let mut connection_context = context.with_published_id(connection_id);
+    let mut connection_context = context.with_published_id(published.connection_id);
     // Setup runs through the hooks value itself, so the connection still owns
     // exactly one strong protocol reference while setup is pending. The
     // prepared constructor builds the actor with inert hooks and an empty
@@ -266,9 +265,9 @@ where
     // `before_send` twice on the same frame. The actor receives only the
     // identity it logs with, so no copy of the connection's hook context exists
     // outside the pipeline.
-    protocol_hooks.on_connection_setup(handle.clone(), &mut connection_context);
+    protocol_hooks.on_connection_setup(published.handle.clone(), &mut connection_context);
     let mut actor = ConnectionActor::new_prepared_untracked(
-        ConnectionChannels::new(queues, handle.clone()),
+        ConnectionChannels::new(published.queues, published.handle.clone()),
         shutdown.clone(),
         connection_context.connection_id(),
         connection_context.peer_addr(),
@@ -282,12 +281,12 @@ where
     // bounds every write, which is what prevents a peer that stopped reading
     // from pinning the drain.
     actor.set_abandon_response_on_shutdown(false);
-    actor.set_close_control(handle.close_control());
+    actor.set_close_control(published.handle.close_control());
     let response_actor = ConnectionResponseActor {
         actor,
-        push_handle: handle,
-        _registry: registry_guard,
-        _closed: closed_guard,
+        push_handle: published.handle,
+        _registry: published.registry,
+        _closed: published.closed,
     };
     (
         response_actor,
