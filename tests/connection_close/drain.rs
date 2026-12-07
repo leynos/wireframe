@@ -3,6 +3,8 @@
 use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
+#[cfg(feature = "metrics")]
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::{
     net::TcpStream,
     sync::Notify,
@@ -74,11 +76,19 @@ async fn a_peer_that_does_not_read_cannot_hold_the_drain_past_its_deadline() -> 
     const SLACK: Duration = Duration::from_secs(3);
 
     let (fixture, app) = CloseFixture::with_max_frame_length(MAX_FRAME_LENGTH)?;
+    #[cfg(feature = "metrics")]
+    let recorder = DebuggingRecorder::new();
+    #[cfg(feature = "metrics")]
+    let snapshotter = recorder.snapshotter();
     let (addr, shutdown) = spawn_server(app).await?;
     let client = connect_stalled_peer(&fixture, addr).await?;
 
     let mut log = wireframe_testing::logger();
     log.clear();
+    // The recorder is thread-local and the test runtime is current-thread, so
+    // it captures only this connection's close counters.
+    #[cfg(feature = "metrics")]
+    let _recorder = ::metrics::set_default_local_recorder(&recorder);
     let started = Instant::now();
     shutdown.stop_with_drain(DEADLINE);
     timeout(DEADLINE + SLACK, shutdown.drained())
@@ -90,9 +100,29 @@ async fn a_peer_that_does_not_read_cannot_hold_the_drain_past_its_deadline() -> 
     }
     // The real connection loop reports the deadline that discarded the write.
     let reported = std::iter::from_fn(|| log.pop())
-        .any(|record| record.args().to_owned().contains("close deadline passed"));
-    if !reported {
+        .map(|record| record.args().to_owned())
+        .find(|message| message.contains("close deadline passed"));
+    let Some(message) = reported else {
         return Err("the drain deadline must report the frames it discarded".into());
+    };
+    if !message.contains("frames_discarded=1") || !message.contains("ConnectionId(") {
+        return Err(format!(
+            "the deadline report should name one discarded frame for this connection: {message}"
+        )
+        .into());
+    }
+    #[cfg(feature = "metrics")]
+    {
+        let (deadline, immediate) = close_abandonment_counts(&snapshotter);
+        if deadline != Some(1) {
+            return Err(format!(
+                "the drain deadline must count its one discarded frame, counted {deadline:?}"
+            )
+            .into());
+        }
+        if immediate.is_some() {
+            return Err("a drain deadline must not be counted as an immediate close".into());
+        }
     }
     fixture.expect_teardowns(1).await?;
     wait_until_registry_empty(&fixture.registry).await?;
@@ -170,4 +200,30 @@ async fn a_pending_setup_cannot_hold_the_drain_past_its_deadline() -> TestResult
     }
     drop(client);
     Ok(())
+}
+
+/// The abandonment counts recorded for the two close causes.
+///
+/// A snapshot drains the recorder, so both counts come from one reading.
+#[cfg(feature = "metrics")]
+fn close_abandonment_counts(snapshotter: &Snapshotter) -> (Option<u64>, Option<u64>) {
+    let rows = snapshotter.snapshot().into_vec();
+    let count = |reason: &str| {
+        rows.iter().find_map(|(key, _, _, value)| {
+            let labelled = key
+                .key()
+                .labels()
+                .any(|label| label.key() == "reason" && label.value() == reason);
+            match value {
+                DebugValue::Counter(count)
+                    if labelled
+                        && key.key().name() == wireframe::metrics::PUSH_WRITES_ABANDONED =>
+                {
+                    Some(*count)
+                }
+                _ => None,
+            }
+        })
+    };
+    (count("close_deadline"), count("close_immediate"))
 }

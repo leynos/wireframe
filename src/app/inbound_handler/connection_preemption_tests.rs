@@ -31,14 +31,23 @@ enum PreemptionKind {
     Deadline,
     /// An immediate close.
     Immediate,
+    /// A server drain whose deadline is earlier than the connection's close.
+    ServerDrain,
 }
 
 impl PreemptionKind {
-    /// Request this kind of close on an attached control.
-    fn request(self, control: &CloseControl) -> Result<CloseRequest, CloseError> {
+    /// Record the close this case is preempted by.
+    fn arm(self, control: &CloseControl, drain: &DrainSignal) -> Result<CloseRequest, CloseError> {
         match self {
             Self::Deadline => control.request(CloseMode::graceful(Duration::ZERO)),
             Self::Immediate => control.request(CloseMode::Immediate),
+            Self::ServerDrain => {
+                // The connection's own deadline is far away; only the server
+                // drain's earlier one can preempt the loop.
+                control.request(CloseMode::graceful(Duration::from_secs(60)))?;
+                drain.request(Duration::ZERO);
+                Ok(CloseRequest::Accepted)
+            }
         }
     }
 }
@@ -46,12 +55,13 @@ impl PreemptionKind {
 /// Preempt a pending loop, reporting on the frames the close discards.
 async fn preempt_pending(
     control: &CloseControl,
+    drain: &DrainSignal,
     gate: Arc<crate::push::queues::seal::SealGate>,
 ) -> TestResult {
     super::connection_close::run_until_preempted_with(
         std::future::pending::<std::io::Result<()>>(),
         control,
-        &DrainSignal::default(),
+        drain,
         super::connection_close::DiscardReporting {
             diagnostics: PushWriteDiagnostics::new(None, None),
             gate,
@@ -61,16 +71,38 @@ async fn preempt_pending(
     .map_err(|error| TestError::Msg(format!("a close preemption is not an error: {error}")))
 }
 
+/// Releases a parked producer when dropped.
+///
+/// A failing assertion must not leave the scoped thread waiting for a signal
+/// the test never sends, so the guard releases the producer on both the
+/// success and the failure path.
+struct ReleaseOnDrop(Option<mpsc::Sender<()>>);
+
+impl ReleaseOnDrop {
+    /// Send the release signal, if it has not been sent yet.
+    fn release(&mut self) {
+        if let Some(tx) = self.0.take() {
+            tx.send(()).ok();
+        }
+    }
+}
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) { self.release(); }
+}
+
 /// A preempting close reports queued frames under its actual cause.
 ///
 /// The writer is never polled here: the loop future stays pending, so only the
 /// preemption path can report the frame a producer already queued. A deadline
-/// is counted as `close_deadline`; an immediate close is counted as
+/// is counted as `close_deadline`, including a server drain that preempts
+/// ahead of a later connection deadline; an immediate close is counted as
 /// `close_immediate` because no deadline passed. Each case also asserts that
 /// the other cause was not recorded.
 #[rstest::rstest]
 #[case::deadline(PreemptionKind::Deadline)]
 #[case::immediate(PreemptionKind::Immediate)]
+#[case::server_drain(PreemptionKind::ServerDrain)]
 #[tokio::test]
 async fn a_preemption_reports_queued_frames_with_its_cause(
     #[case] kind: PreemptionKind,
@@ -88,7 +120,8 @@ async fn a_preemption_reports_queued_frames_with_its_cause(
         .push_high_priority(Bytes::from_static(b"queued"))
         .await
         .map_err(|error| TestError::Msg(format!("{error}")))?;
-    kind.request(&control)
+    let drain = DrainSignal::default();
+    kind.arm(&control, &drain)
         .map_err(|error| TestError::Msg(format!("{error}")))?;
 
     #[cfg(feature = "metrics")]
@@ -98,14 +131,16 @@ async fn a_preemption_reports_queued_frames_with_its_cause(
     {
         #[cfg(feature = "metrics")]
         let _recorder = ::metrics::set_default_local_recorder(&recorder);
-        preempt_pending(&control, handle.seal_gate()).await?;
+        preempt_pending(&control, &drain, handle.seal_gate()).await?;
     }
 
     #[cfg(feature = "metrics")]
     {
         let (expected, unexpected) = match kind {
-            PreemptionKind::Deadline => ("close_deadline", "close_immediate"),
             PreemptionKind::Immediate => ("close_immediate", "close_deadline"),
+            PreemptionKind::Deadline | PreemptionKind::ServerDrain => {
+                ("close_deadline", "close_immediate")
+            }
         };
         assert!(
             counted_with_reason(&snapshotter, expected),
@@ -124,10 +159,12 @@ async fn a_preemption_reports_queued_frames_with_its_cause(
 /// The producer reserves capacity and pauses before the seal gate; the close
 /// preempts and takes its snapshot under that same gate; when released, the
 /// producer re-checks under the gate and must refuse rather than increment and
-/// send after the snapshot.
+/// send after the snapshot. The server-drain case covers a preemption whose
+/// deadline is earlier than the connection's own still-open one.
 #[rstest::rstest]
 #[case::deadline(PreemptionKind::Deadline)]
 #[case::immediate(PreemptionKind::Immediate)]
+#[case::server_drain(PreemptionKind::ServerDrain)]
 #[test]
 fn a_producer_parked_before_the_gate_is_refused_after_preemption(
     #[case] kind: PreemptionKind,
@@ -141,6 +178,7 @@ fn a_producer_parked_before_the_gate_is_refused_after_preemption(
     let control = handle.close_control();
     control.attach();
     let gate = handle.seal_gate();
+    let drain = DrainSignal::default();
 
     let (reserved_tx, reserved_rx) = mpsc::channel();
     let (proceed_tx, proceed_rx) = mpsc::channel();
@@ -158,6 +196,7 @@ fn a_producer_parked_before_the_gate_is_refused_after_preemption(
 
     let (result_tx, result_rx) = mpsc::channel();
     std::thread::scope(|scope| -> Result<(), TestError> {
+        let mut release = ReleaseOnDrop(Some(proceed_tx));
         let producer = &handle;
         scope.spawn(move || {
             let pushed = producer.try_push(
@@ -170,13 +209,13 @@ fn a_producer_parked_before_the_gate_is_refused_after_preemption(
         reserved_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the producer reserves before the gate");
-        kind.request(&control).expect("the control is attached");
+        kind.arm(&control, &drain).expect("the control is attached");
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("the test runtime builds")
-            .block_on(preempt_pending(&control, Arc::clone(&gate)))?;
-        proceed_tx.send(()).ok();
+            .block_on(preempt_pending(&control, &drain, Arc::clone(&gate)))?;
+        release.release();
         let pushed = result_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the producer resumes");

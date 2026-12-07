@@ -115,6 +115,10 @@ where
         Preemption::CloseRequest => ClosePreemptionCause::CloseRequest,
         Preemption::ServerDrain => ClosePreemptionCause::ServerDrain,
     });
+    // Marked before the snapshot: a server drain can preempt on an earlier
+    // deadline than the connection's own close, so the phase alone would still
+    // admit a producer that enters the gate after this point.
+    close.refuse_pushes();
     report_discarded(discards, close, started);
     debug!(
         stage = "connection_close",

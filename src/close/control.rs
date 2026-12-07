@@ -69,6 +69,12 @@ pub(crate) struct CloseControl {
     flushed: AtomicBool,
     /// Accepted push frames that have not reached the transport yet.
     queued: AtomicUsize,
+    /// Set as soon as the connection loop is preempted, before its snapshot.
+    ///
+    /// A server drain can preempt on an earlier deadline than the
+    /// connection's own graceful close, so the phase alone would still admit
+    /// pushes after the loop can no longer write them.
+    preempting: AtomicBool,
 }
 
 impl Default for CloseControl {
@@ -85,6 +91,7 @@ impl CloseControl {
             closed: CancellationToken::new(),
             flushed: AtomicBool::new(false),
             queued: AtomicUsize::new(0),
+            preempting: AtomicBool::new(false),
         }
     }
 
@@ -200,17 +207,29 @@ impl CloseControl {
 
     /// Whether a producer's final check must refuse a push.
     ///
-    /// Once an immediate close is recorded, or a graceful deadline has passed,
-    /// output can no longer be written, so a producer holding the seal gate
-    /// must refuse rather than increment and send after the preemption
-    /// snapshot.
+    /// Once an immediate close is recorded, a graceful deadline has passed, or
+    /// the loop was preempted for any other reason, output can no longer be
+    /// written, so a producer holding the seal gate must refuse rather than
+    /// increment and send after the preemption snapshot.
     pub(crate) fn refuses_new_pushes(&self) -> bool {
+        if self.preempting.load(Ordering::Acquire) {
+            return true;
+        }
         match *self.phase() {
             Phase::Aborting | Phase::Closed { .. } => true,
             Phase::Draining(deadline) => Instant::now() >= deadline,
             Phase::Unattached | Phase::Open => false,
         }
     }
+
+    /// Refuse every later push, because the connection loop is about to be
+    /// dropped.
+    ///
+    /// Called before the preemption snapshot is taken under the seal gate.
+    /// The phase may still name a later graceful deadline — a server drain can
+    /// preempt earlier — so this marker is what tells a producer that passed
+    /// the snapshot that output is over.
+    pub(crate) fn refuse_pushes(&self) { self.preempting.store(true, Ordering::Release); }
 
     /// Whether an immediate close has been requested.
     ///
