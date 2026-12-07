@@ -27,8 +27,9 @@ pub(super) async fn await_quarantine(
     evicted_streams: &mut Vec<StreamingAssemblyId>,
 ) {
     // An unrepresentable pause deadline is treated as no deadline: the pause
-    // then ends on shutdown, or after its last assembly purge. Saturating the
-    // instant would invent a cap the public API does not define.
+    // then ends only on shutdown, after purging any assemblies that expire
+    // while it waits. Saturating the instant would invent a cap the public
+    // API does not define.
     let deadline = Instant::now().checked_add(duration);
     loop {
         let Some(wait) = next_wait(deadline, message_assembly.as_ref(), Instant::now()) else {
