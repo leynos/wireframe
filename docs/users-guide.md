@@ -1691,8 +1691,7 @@ frame admits nothing, while a refused continuation frees its partial assembly.
 Admission sweeps expired assemblies before it decides, so a refusal preserves
 the post-sweep state. The figures are logical payload lengths, not the capacity
 of the backing buffers, allocator overhead, or bytes retained after an assembly
-closes. See
-[ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
+closes. See [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 #### Concurrent assembly cap
 

@@ -258,4 +258,3 @@ with the mapping in Table 2.
   shared message assembly.
 - [ADR 015](adr-0015-declared-total-body-length-is-authoritative.md): the
   declared total is authoritative.
-
