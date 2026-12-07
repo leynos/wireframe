@@ -41,8 +41,31 @@ impl<S> RewindStream<S> {
 
     /// Consume the wrapper and return the underlying stream.
     ///
-    /// Note: any unread leftover bytes will be discarded.
+    /// Note: any unread leftover bytes will be discarded. Use
+    /// [`into_parts`](Self::into_parts) to preserve them.
     pub fn into_inner(self) -> S { self.inner }
+
+    /// Consume the wrapper and return the stream with its unread bytes.
+    ///
+    /// The returned bytes are the part of the rewind buffer that has not been
+    /// replayed yet, in the order they would have been read. An exhausted
+    /// buffer yields an empty vector.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::rewind_stream::RewindStream;
+    ///
+    /// let stream = RewindStream::new(b"abc".to_vec(), Vec::<u8>::new());
+    /// let (inner, unread) = stream.into_parts();
+    /// assert_eq!(unread, b"abc");
+    /// assert!(inner.is_empty());
+    /// ```
+    pub fn into_parts(mut self) -> (S, Vec<u8>) {
+        let consumed = self.pos.min(self.leftover.len());
+        let unread = self.leftover.split_off(consumed);
+        (self.inner, unread)
+    }
 }
 
 #[cfg(test)]
@@ -376,5 +399,27 @@ mod tests {
                 leftover_len: 0,
             },
         );
+    }
+
+    proptest::proptest! {
+        /// `into_parts` returns exactly the bytes the replay cursor has not
+        /// delivered, for every buffer and cursor position.
+        #[test]
+        fn into_parts_returns_the_unreplayed_suffix(
+            leftover in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
+            consumed in 0usize..=64,
+        ) {
+            let consumed = consumed.min(leftover.len());
+            let mut stream = RewindStream::new(leftover.clone(), ());
+            stream.set_pos_for_tests(consumed);
+
+            let (inner, unread) = stream.into_parts();
+
+            proptest::prop_assert_eq!(inner, ());
+            proptest::prop_assert_eq!(
+                unread.as_slice(),
+                leftover.get(consumed..).unwrap_or_default(),
+            );
+        }
     }
 }

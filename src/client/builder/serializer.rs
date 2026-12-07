@@ -3,7 +3,7 @@
 use super::WireframeClientBuilder;
 use crate::serializer::Serializer;
 
-impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
 where
     S: Serializer + Send + Sync,
 {
@@ -18,7 +18,7 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn serializer<Ser>(self, serializer: Ser) -> WireframeClientBuilder<Ser, P, C, F>
+    pub fn serializer<Ser>(self, serializer: Ser) -> WireframeClientBuilder<Ser, P, C, F, T>
     where
         Ser: Serializer + Send + Sync,
     {

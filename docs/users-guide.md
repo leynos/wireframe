@@ -1016,6 +1016,73 @@ Keep these in mind:
 The [preamble validator guide](preamble-validator.md) goes further, and
 [Client preamble exchange](#client-preamble-exchange) covers the other end.
 
+### Handing a connection to a raw phase
+
+Some protocols negotiate during the preamble and then stop being framed: a
+Hotline sub-version 3 handshake becomes an HTXF data stream, a PostgreSQL
+`CancelRequest` never becomes a session, and a SOCKS5 reply turns the
+connection into an opaque relay. `on_preamble_decode_outcome` lets the success
+callback choose that path. It returns a `PreambleOutcome`: `Framed` continues
+into the application, while `Handover` carries a handler that takes the owned
+`TcpStream` and the exact unread bytes.
+
+The handler future runs inside the tracked connection task. The connection
+stays counted while it owns the stream, server shutdown cancels the future, and
+`drained()` resolves only after it finishes or is cancelled. A handed-over
+connection never enters `WireframeApp`, so the application's setup and teardown
+hooks do not run for it; the handler owns its own cleanup. An error returned by
+the outcome callback rejects the connection exactly like the legacy success
+callback.
+
+<!-- tested-example: guide-server-raw-handover -->
+```rust,no_run
+use futures::FutureExt;
+use tokio::io::AsyncReadExt;
+use wireframe::{
+    app::WireframeApp,
+    server::{PreambleOutcome, WireframeServer},
+};
+
+#[derive(bincode::Encode, bincode::Decode)]
+struct Hello {
+    magic: [u8; 4],
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+        .with_preamble::<Hello>()
+        .on_preamble_decode_outcome(|_hello: &Hello, _stream| {
+            async move {
+                Ok(PreambleOutcome::handover(|mut stream, unread| {
+                    Box::pin(async move {
+                        // The handed-over bytes precede anything still in the
+                        // socket, so consume them before reading `stream`.
+                        let mut header = [0_u8; 16];
+                        let from_unread = unread.len().min(header.len());
+                        header[..from_unread].copy_from_slice(&unread[..from_unread]);
+                        if from_unread < header.len()
+                            && stream.read_exact(&mut header[from_unread..]).await.is_err()
+                        {
+                            return;
+                        }
+                        let _ = header;
+                    })
+                }))
+            }
+            .boxed()
+        })
+        .bind("127.0.0.1:0".parse()?)?;
+    let shutdown = server.spawn().await?;
+    shutdown.stop();
+    shutdown.drained().await?;
+    Ok(())
+}
+```
+
+Both success methods write the same slot, so the last one called wins. Calling
+`with_preamble` again clears the slot.
+
 ## Connection lifecycle and state
 
 ### Setup and teardown
@@ -2808,6 +2875,65 @@ Failures surface as `ClientError::PreambleTimeout` when the deadline passes,
 `ClientError::PreambleRead` when your callback cannot read or decode the
 answer, and `ClientError::PreambleEncode` when encoding or writing fails.
 `ClientError::PreambleWrite` exists, but the current client never returns it.
+
+### Running the client over a supplied transport
+
+`connect` dials a TCP address. To use an already open stream instead — a
+TLS-wrapped socket, a Unix socket, a tunnel, a stdio pipe, or an in-memory
+duplex pair — call `for_stream` to select its type and `connect_with` to hand
+it over. The client takes exclusive protocol ownership of the stream and runs
+the preamble exchange over it. Builder socket options are ignored, because
+there is no socket to configure.
+
+The builder's stream type defaults to `TcpStream`. Call `for_stream::<W>()`
+before registering a preamble callback, because a callback is typed for the
+stream it reads from. `connect_with` then accepts exactly that stream type.
+
+`into_transport` ends framed ownership without closing the connection. It
+flushes accepted frames, runs the teardown hook exactly as `close` does, and
+returns the stream with every byte the framing layer read but did not consume.
+The bytes are in wire order: framing-buffer bytes come first, followed by any
+preamble leftover not yet read. Consume them before reading the returned
+stream; together they continue at the exact position the framed client stopped.
+
+<!-- tested-example: guide-client-supplied-transport -->
+```rust,no_run
+use futures::FutureExt;
+use tokio::io::{AsyncReadExt, DuplexStream};
+use wireframe::client::{ClientError, WireframeClient};
+
+#[derive(bincode::Encode, bincode::BorrowDecode)]
+struct Hello {
+    version: u16,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), ClientError> {
+    let (stream, _peer) = tokio::io::duplex(1024);
+    let client = WireframeClient::builder()
+        .for_stream::<DuplexStream>()
+        .with_preamble(Hello { version: 1 })
+        .on_preamble_success(|_hello, stream| {
+            async move {
+                let mut accepted = [0_u8; 1];
+                stream.read_exact(&mut accepted).await?;
+                Ok(Vec::new())
+            }
+            .boxed()
+        })
+        .connect_with(stream)
+        .await?;
+
+    let (mut raw, unread) = client.into_transport().await?;
+    let mut header = [0_u8; 16];
+    let from_unread = unread.len().min(header.len());
+    header[..from_unread].copy_from_slice(&unread[..from_unread]);
+    if from_unread < header.len() {
+        raw.read_exact(&mut header[from_unread..]).await?;
+    }
+    Ok(())
+}
+```
 
 ### Lifecycle and request hooks
 

@@ -1,0 +1,175 @@
+//! Outcome-driven raw hand-over tests.
+//!
+//! These tests drive a real `WireframeServer`: the preamble outcome hands the
+//! accepted stream to application code that never enters the framed
+//! application, and the exact bytes following the preamble must reach that
+//! owner once.
+
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures::FutureExt;
+use rstest::rstest;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::oneshot,
+    time::timeout,
+};
+use wireframe::{
+    app::WireframeApp,
+    server::{PreambleOutcome, WireframeServer},
+};
+use wireframe_testing::{TestResult, factory, unused_listener, wait_for_server_readiness};
+
+use crate::support::{HotlinePreamble, with_running_server};
+
+/// Upper bound for every handshake and shutdown step.
+const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bytes the peer sends after the preamble in the same write.
+const RAW_BYTES: &[u8] = b"HTXF-RAW";
+
+/// Send the Hotline preamble followed by raw bytes in one write.
+async fn send_preamble_with_raw(stream: &mut TcpStream) -> io::Result<()> {
+    let mut bytes = b"TRTPHOTL\x00\x01\x00\x02".to_vec();
+    bytes.extend_from_slice(RAW_BYTES);
+    stream.write_all(&bytes).await
+}
+
+/// Build an outcome handler that hands the connection to `handler`.
+fn handover_server<F, H>(factory: F, handler: H) -> WireframeServer<F, HotlinePreamble>
+where
+    F: Fn() -> WireframeApp + Send + Sync + Clone + 'static,
+    H: FnOnce(TcpStream, Vec<u8>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
+{
+    let handler = Arc::new(Mutex::new(Some(handler)));
+    WireframeServer::new(factory)
+        .workers(1)
+        .with_preamble::<HotlinePreamble>()
+        .on_preamble_decode_outcome(move |_preamble, _stream| {
+            let handler = Arc::clone(&handler);
+            async move {
+                let handler = handler
+                    .lock()
+                    .map_err(|_| io::Error::other("handover slot poisoned"))?
+                    .take()
+                    .ok_or_else(|| io::Error::other("handover handler ran twice"))?;
+                Ok(PreambleOutcome::handover(handler))
+            }
+            .boxed()
+        })
+}
+
+/// The hand-over owner receives every byte after the preamble exactly once.
+#[rstest]
+#[tokio::test]
+async fn raw_handover_receives_the_bytes_after_the_preamble(
+    factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
+) -> TestResult {
+    let (observed_tx, observed_rx) = oneshot::channel::<Vec<u8>>();
+    let observed = Arc::new(Mutex::new(Some(observed_tx)));
+    let server = handover_server(factory, move |mut stream, unread| {
+        let observed = Arc::clone(&observed);
+        Box::pin(async move {
+            // Consume the handed-over bytes first; only the remainder can
+            // still be waiting in the socket.
+            let mut all = unread;
+            if all.len() < RAW_BYTES.len() {
+                let mut rest = vec![0_u8; RAW_BYTES.len() - all.len()];
+                if stream.read_exact(&mut rest).await.is_err() {
+                    return;
+                }
+                all.extend(rest);
+            }
+            if let Ok(mut slot) = observed.lock()
+                && let Some(tx) = slot.take()
+            {
+                let _sent = tx.send(all);
+            }
+        })
+    });
+
+    with_running_server(server, |addr| async move {
+        let mut stream = TcpStream::connect(addr).await?;
+        send_preamble_with_raw(&mut stream).await?;
+        let observed = timeout(STEP_TIMEOUT, observed_rx).await??;
+        assert_eq!(
+            observed, RAW_BYTES,
+            "the raw phase must receive the post-preamble bytes exactly once"
+        );
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
+/// Framed outcomes still reach the configured application.
+#[rstest]
+#[tokio::test]
+async fn framed_outcome_continues_into_the_application(
+    factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
+) -> TestResult {
+    let server = WireframeServer::new(factory)
+        .workers(1)
+        .with_preamble::<HotlinePreamble>()
+        .on_preamble_decode_outcome(|_preamble, _stream| {
+            async { Ok(PreambleOutcome::Framed) }.boxed()
+        });
+
+    with_running_server(server, |addr| async move {
+        let mut stream = TcpStream::connect(addr).await?;
+        stream.write_all(b"TRTPHOTL\x00\x01\x00\x02").await?;
+        stream.shutdown().await?;
+        // A framed outcome leaves the connection with the application, which
+        // closes it when the peer half-closes.
+        let mut tail = Vec::new();
+        timeout(STEP_TIMEOUT, stream.read_to_end(&mut tail)).await??;
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
+/// A server stop cancels a raw phase that never finishes on its own.
+#[rstest]
+#[tokio::test]
+async fn server_stop_cancels_a_pending_raw_phase(
+    factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
+) -> TestResult {
+    let (started_tx, started_rx) = oneshot::channel::<()>();
+    let started = Arc::new(Mutex::new(Some(started_tx)));
+    let server = handover_server(factory, move |_stream, _unread| {
+        let started = Arc::clone(&started);
+        Box::pin(async move {
+            if let Ok(mut slot) = started.lock()
+                && let Some(tx) = slot.take()
+            {
+                let _sent = tx.send(());
+            }
+            std::future::pending::<()>().await;
+        })
+    });
+
+    let listener = unused_listener()?;
+    let bound = server.bind_existing_listener(listener)?;
+    let addr = bound
+        .local_addr()
+        .ok_or_else(|| io::Error::other("server local address missing"))?;
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let shutdown = bound.ready_signal(ready_tx).spawn().await?;
+    wait_for_server_readiness(ready_rx).await?;
+
+    let mut stream = TcpStream::connect(addr).await?;
+    send_preamble_with_raw(&mut stream).await?;
+    timeout(STEP_TIMEOUT, started_rx).await??;
+
+    shutdown.stop();
+    timeout(STEP_TIMEOUT, shutdown.drained())
+        .await
+        .map_err(|_| io::Error::other("server shutdown did not cancel the raw phase"))??;
+    Ok(())
+}

@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Add supplied client transports and post-preamble raw hand-over.
+  `WireframeClientBuilder::for_stream` selects a caller-supplied
+  `AsyncRead + AsyncWrite + Unpin` transport, and `connect_with` runs the
+  framed client over it. The builder's stream type defaults to `TcpStream`, so
+  existing preamble callbacks, `connect`, and pooled clients are unchanged.
+  `WireframeClient::into_transport` flushes accepted frames, runs teardown, and
+  returns the stream with its exact unread bytes in wire order.
+  `WireframeServer::on_preamble_decode_outcome` returns a `PreambleOutcome`
+  that either enters the framed application or hands the owned `TcpStream` and
+  its unread bytes to an application-owned raw phase, which runs under the same
+  connection accounting, shutdown cancellation, and drain supervision. See
+  [ADR 0027](docs/adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md)
+  and the
+  [users' guide](docs/users-guide.md#running-the-client-over-a-supplied-transport).
+  ([#1031](https://github.com/leynos/wireframe/issues/1031))
+
 - Configure message assembly independently of transport fragmentation.
   `WireframeApp::message_assembly` takes a `MessageAssemblyConfig` that sets
   the largest assembled message (`with_max_message_size`) and the expiry of an

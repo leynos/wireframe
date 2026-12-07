@@ -1,7 +1,7 @@
 //! Preamble configuration for [`WireframeServer`].
 
 use core::marker::PhantomData;
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use bincode::error::DecodeError;
 use futures::future::BoxFuture;
@@ -12,7 +12,13 @@ use crate::{
     codec::FrameCodec,
     preamble::Preamble,
     serializer::Serializer,
-    server::{AppFactory, PreambleSuccessHandler, ServerState},
+    server::{
+        AppFactory,
+        PreambleOutcome,
+        PreambleSuccessHandler,
+        PreambleSuccessSlot,
+        ServerState,
+    },
 };
 
 /// Default deadline for reading a connection preamble.
@@ -151,35 +157,104 @@ where
         self
     }
 
-    builder_callback!(
-        /// Register a handler invoked when the connection preamble decodes successfully.
-        ///
-        /// The handler must implement [`crate::server::PreambleSuccessHandler`].
-        /// See [`crate::server::PreambleHandler`] for a ready-to-use alias.
-        ///
-        /// The handler is awaited before the connection is dispatched. If it
-        /// returns an error, the error is logged and the connection is closed
-        /// without invoking the application, so it can reject a peer after
-        /// semantic validation.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use bincode::{Decode, Encode};
-        /// use futures::FutureExt;
-        /// use wireframe::{app::WireframeApp, server::WireframeServer};
-        ///
-        /// #[derive(Encode, Decode)]
-        /// struct MyPreamble;
-        ///
-        /// let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
-        ///     .with_preamble::<MyPreamble>()
-        ///     .on_preamble_decode_success(|_p: &MyPreamble, _s| async { Ok(()) }.boxed());
-        /// ```
-        on_preamble_decode_success,
-        on_preamble_success,
-        PreambleSuccessHandler<T>
-    );
+    /// Register a handler invoked when the connection preamble decodes successfully.
+    ///
+    /// The handler must implement [`crate::server::PreambleSuccessHandler`].
+    /// See [`crate::server::PreambleHandler`] for a ready-to-use alias.
+    ///
+    /// The handler is awaited before the connection is dispatched. If it
+    /// returns an error, the error is logged and the connection is closed
+    /// without invoking the application, so it can reject a peer after
+    /// semantic validation.
+    ///
+    /// Use [`on_preamble_decode_outcome`](Self::on_preamble_decode_outcome)
+    /// when the connection may leave Wireframe framing after the handshake.
+    /// Both methods write the same single success slot, so the last one called
+    /// wins.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use bincode::{Decode, Encode};
+    /// use futures::FutureExt;
+    /// use wireframe::{app::WireframeApp, server::WireframeServer};
+    ///
+    /// #[derive(Encode, Decode)]
+    /// struct MyPreamble;
+    ///
+    /// let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+    ///     .with_preamble::<MyPreamble>()
+    ///     .on_preamble_decode_success(|_p: &MyPreamble, _s| async { Ok(()) }.boxed());
+    /// ```
+    #[must_use]
+    pub fn on_preamble_decode_success<H>(mut self, handler: H) -> Self
+    where
+        H: PreambleSuccessHandler<T>,
+    {
+        self.on_preamble_success = Some(PreambleSuccessSlot::Legacy(Arc::new(handler)));
+        self
+    }
+
+    /// Register a handler that chooses what follows a successfully decoded
+    /// preamble.
+    ///
+    /// Unlike [`on_preamble_decode_success`](Self::on_preamble_decode_success),
+    /// whose only successful outcome is entering the framed application, this
+    /// handler returns a [`PreambleOutcome`]. It can finish the negotiation on
+    /// the borrowed stream and then either continue into the framed
+    /// application ([`PreambleOutcome::Framed`]) or hand the owned stream and
+    /// the exact unread bytes to application code
+    /// ([`PreambleOutcome::Handover`]).
+    ///
+    /// A hand-over connection never enters `WireframeApp`. It remains counted
+    /// as an active connection while the handler future owns it, server
+    /// shutdown cancels that future, and the connection is torn down once when
+    /// it ends. An error rejects the connection exactly like the legacy
+    /// success handler.
+    ///
+    /// Both success methods write the same slot, so the last one called wins.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use bincode::{Decode, Encode};
+    /// use futures::FutureExt;
+    /// use wireframe::{
+    ///     app::WireframeApp,
+    ///     server::{PreambleOutcome, WireframeServer},
+    /// };
+    ///
+    /// #[derive(Encode, Decode)]
+    /// struct MyPreamble;
+    ///
+    /// let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+    ///     .with_preamble::<MyPreamble>()
+    ///     .on_preamble_decode_outcome(|_p: &MyPreamble, _stream| {
+    ///         async move {
+    ///             Ok(PreambleOutcome::handover(|stream, unread| {
+    ///                 Box::pin(async move {
+    ///                     let _ = (stream, unread);
+    ///                 })
+    ///             }))
+    ///         }
+    ///         .boxed()
+    ///     });
+    /// let _ = server;
+    /// ```
+    #[must_use]
+    pub fn on_preamble_decode_outcome<H>(mut self, handler: H) -> Self
+    where
+        H: for<'a> Fn(
+                &'a T,
+                &'a mut tokio::net::TcpStream,
+            ) -> BoxFuture<'a, io::Result<PreambleOutcome>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.on_preamble_success = Some(PreambleSuccessSlot::Outcome(Arc::new(handler)));
+        self
+    }
 
     /// Register a handler invoked when the connection preamble fails to decode.
     ///

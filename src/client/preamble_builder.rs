@@ -1,17 +1,19 @@
-//! Preamble configuration extension for the wireframe client builder.
+//! Preamble callback methods for the wireframe client builder.
 //!
-//! This module provides the [`ClientPreambleExt`] trait that adds preamble
-//! configuration methods to [`WireframeClientBuilder`].
+//! The callbacks here are typed for the builder's stream type. It defaults to
+//! [`TcpStream`](tokio::net::TcpStream); call
+//! [`for_stream`](WireframeClientBuilder::for_stream) first to run them over a
+//! caller-supplied transport.
 
 use std::{io, time::Duration};
 
 use bincode::Encode;
 use futures::future::BoxFuture;
 
-use super::{ClientError, WireframeClientBuilder};
+use super::{ClientError, ClientStream, WireframeClientBuilder};
 use crate::serializer::Serializer;
 
-impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
 where
     S: Serializer + Send + Sync,
     P: Encode + Send + Sync + 'static,
@@ -46,18 +48,26 @@ where
         }
         self
     }
+}
 
+impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
+where
+    S: Serializer + Send + Sync,
+    P: Encode + Send + Sync + 'static,
+    T: ClientStream + 'static,
+{
     /// Register a handler invoked after the preamble is successfully written.
     ///
     /// The handler receives the sent preamble and a mutable reference to the
-    /// TCP stream. It may read the server's response preamble from the stream.
-    /// Any leftover bytes (read beyond the server's response) must be returned
-    /// so they can be replayed before framed communication begins.
+    /// stream it reads from. It may read the server's response preamble from
+    /// the stream. Any leftover bytes (read beyond the server's response) must
+    /// be returned so they can be replayed before framed communication begins.
     ///
     /// # Examples
     ///
     /// ```
     /// use futures::FutureExt;
+    /// use tokio::net::TcpStream;
     /// use wireframe::client::WireframeClientBuilder;
     ///
     /// #[derive(bincode::Encode)]
@@ -65,7 +75,7 @@ where
     ///
     /// let builder = WireframeClientBuilder::new()
     ///     .with_preamble(MyPreamble(1))
-    ///     .on_preamble_success(|_preamble, _stream| {
+    ///     .on_preamble_success(|_preamble, _stream: &mut TcpStream| {
     ///         async move {
     ///             // Read server response if needed...
     ///             Ok(Vec::new()) // No leftover bytes
@@ -77,7 +87,7 @@ where
     #[must_use]
     pub fn on_preamble_success<H>(mut self, handler: H) -> Self
     where
-        H: for<'a> Fn(&'a P, &'a mut tokio::net::TcpStream) -> BoxFuture<'a, io::Result<Vec<u8>>>
+        H: for<'a> Fn(&'a P, &'a mut T) -> BoxFuture<'a, io::Result<Vec<u8>>>
             + Send
             + Sync
             + 'static,
@@ -90,14 +100,15 @@ where
 
     /// Register a handler invoked when the preamble exchange fails.
     ///
-    /// The handler receives the error and a mutable reference to the TCP
-    /// stream, allowing it to log or send an error response before the
+    /// The handler receives the error and a mutable reference to the stream it
+    /// reads from, allowing it to log or send an error response before the
     /// connection closes.
     ///
     /// # Examples
     ///
     /// ```
     /// use futures::FutureExt;
+    /// use tokio::net::TcpStream;
     /// use wireframe::client::WireframeClientBuilder;
     ///
     /// #[derive(bincode::Encode)]
@@ -105,7 +116,7 @@ where
     ///
     /// let builder = WireframeClientBuilder::new()
     ///     .with_preamble(MyPreamble(1))
-    ///     .on_preamble_failure(|err, _stream| {
+    ///     .on_preamble_failure(|err, _stream: &mut TcpStream| {
     ///         async move {
     ///             eprintln!("Preamble failed: {err}");
     ///             Ok(())
@@ -117,10 +128,7 @@ where
     #[must_use]
     pub fn on_preamble_failure<H>(mut self, handler: H) -> Self
     where
-        H: for<'a> Fn(
-                &'a ClientError,
-                &'a mut tokio::net::TcpStream,
-            ) -> BoxFuture<'a, io::Result<()>>
+        H: for<'a> Fn(&'a ClientError, &'a mut T) -> BoxFuture<'a, io::Result<()>>
             + Send
             + Sync
             + 'static,

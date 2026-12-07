@@ -37,6 +37,18 @@ pub(crate) fn connect_span(config: &TracingConfig, peer_addr: &str) -> Span {
     )
 }
 
+/// Create a span for a connection over a caller-supplied transport.
+///
+/// The transport has no address to report, so the span labels the connection
+/// as supplied rather than inventing peer metadata.
+pub(crate) fn connect_with_span(config: &TracingConfig) -> Span {
+    dynamic_span!(
+        config.connect_level,
+        "client.connect",
+        transport = "supplied"
+    )
+}
+
 /// Create a span for the `send` operation.
 pub(crate) fn send_span(config: &TracingConfig, frame_bytes: usize) -> Span {
     dynamic_span!(config.send_level, "client.send", frame.bytes = frame_bytes)

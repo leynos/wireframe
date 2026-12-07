@@ -1,0 +1,238 @@
+//! Acceptance tests for running the client over a caller-supplied stream.
+//!
+//! The peer is an in-memory duplex stream, so no TCP socket is involved. The
+//! tests cover a normal request/reply, recovering the transport with preamble
+//! leftovers, and recovering bytes the frame reader had already buffered.
+#![cfg(not(loom))]
+#![forbid(unsafe_code)]
+
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures::{FutureExt, SinkExt, StreamExt};
+use rstest::rstest;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
+    time::timeout,
+};
+use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use wireframe::client::{ClientError, WireframeClient};
+use wireframe_testing::TestResult;
+
+/// Preamble sent by the client before framing starts.
+#[derive(Debug, Clone, PartialEq, Eq, bincode::Encode, bincode::BorrowDecode)]
+struct TestPreamble {
+    /// Always `TEST`.
+    magic: [u8; 4],
+    /// Arbitrary version number.
+    version: u16,
+}
+
+impl TestPreamble {
+    const MAGIC: [u8; 4] = *b"TEST";
+
+    fn new(version: u16) -> Self {
+        Self {
+            magic: Self::MAGIC,
+            version,
+        }
+    }
+}
+
+/// Fixed-size server acknowledgement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::BorrowDecode)]
+struct ServerAck(u32);
+
+/// Ping/pong payload used by the duplex echo peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bincode::Encode, bincode::BorrowDecode)]
+struct Ping(u64);
+
+/// Upper bound for every step so a regression fails instead of hanging.
+const STEP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Bytes the peer writes immediately after its acknowledgement.
+const RAW_TAIL: &[u8] = b"HTXF";
+/// Additional bytes the peer writes after the transport is recovered.
+const RAW_AFTER_HANDOVER: &[u8] = b"-TAIL";
+
+/// Echo every length-delimited frame back to the client.
+async fn echo_frames(mut stream: DuplexStream) -> io::Result<()> {
+    let mut framed = Framed::new(&mut stream, LengthDelimitedCodec::new());
+    while let Some(frame) = framed.next().await {
+        framed.send(frame?.freeze()).await?;
+    }
+    Ok(())
+}
+
+/// A request and its reply complete over a duplex stream with no TCP socket.
+#[rstest]
+#[tokio::test]
+async fn client_runs_a_request_and_reply_over_a_duplex_stream() -> TestResult {
+    let (client_stream, peer) = duplex(4096);
+    let peer_task = tokio::spawn(echo_frames(peer));
+
+    let builder = WireframeClient::builder().for_stream::<DuplexStream>();
+    let mut client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
+    let reply: Ping = timeout(STEP_TIMEOUT, client.call(&Ping(7))).await??;
+    assert_eq!(reply, Ping(7), "the duplex peer must echo the request");
+
+    client.close().await;
+    timeout(STEP_TIMEOUT, peer_task).await???;
+    Ok(())
+}
+
+/// The transport returns with preamble leftovers, delivered in wire order.
+#[rstest]
+#[tokio::test]
+async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
+    let (client_stream, mut peer) = duplex(4096);
+    let teardown_runs = Arc::new(AtomicUsize::new(0));
+    let teardown_counter = Arc::clone(&teardown_runs);
+
+    // Preload the acknowledgement and the coalesced raw bytes: the preamble
+    // callback reads them before `connect_with` returns.
+    let mut acknowledgement = Vec::new();
+    bincode::encode_into_std_write(
+        ServerAck(1),
+        &mut acknowledgement,
+        bincode::config::standard()
+            .with_big_endian()
+            .with_fixed_int_encoding(),
+    )?;
+    let mut first_write = acknowledgement;
+    first_write.extend_from_slice(RAW_TAIL);
+    peer.write_all(&first_write).await?;
+
+    let builder = WireframeClient::builder()
+        .for_stream::<DuplexStream>()
+        .with_preamble(TestPreamble::new(3))
+        .on_preamble_success(|_preamble, stream: &mut DuplexStream| {
+            async move {
+                // Read the acknowledgement and the raw bytes coalesced with it
+                // in one read, returning the raw bytes for replay.
+                let mut combined = [0_u8; 8];
+                stream.read_exact(&mut combined).await?;
+                Ok(combined.get(4..).unwrap_or_default().to_vec())
+            }
+            .boxed()
+        })
+        .on_connection_setup(|| async {})
+        .on_connection_teardown(move |()| {
+            let counter = Arc::clone(&teardown_counter);
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    let client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
+
+    let (mut stream, unread) = timeout(STEP_TIMEOUT, client.into_transport()).await??;
+    assert_eq!(
+        unread, RAW_TAIL,
+        "unread bytes must be replayed exactly once"
+    );
+    assert_eq!(
+        teardown_runs.load(Ordering::SeqCst),
+        1,
+        "recovering the transport must run teardown once"
+    );
+
+    peer.write_all(RAW_AFTER_HANDOVER).await?;
+    let mut tail = vec![0_u8; RAW_AFTER_HANDOVER.len()];
+    timeout(STEP_TIMEOUT, stream.read_exact(&mut tail)).await??;
+    assert_eq!(
+        tail, RAW_AFTER_HANDOVER,
+        "the recovered stream must continue where the framed client stopped"
+    );
+    Ok(())
+}
+
+/// Bytes the frame reader buffered but did not consume come back exactly once.
+#[rstest]
+#[tokio::test]
+async fn client_recovers_bytes_buffered_by_the_frame_reader() -> TestResult {
+    let (client_stream, mut peer) = duplex(4096);
+    let builder = WireframeClient::builder().for_stream::<DuplexStream>();
+    let mut client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
+
+    // A frame header that declares more payload than the peer sends keeps the
+    // reader waiting with the received prefix in its buffer.
+    let mut partial_frame = wireframe::byte_order::write_network_u32(64).to_vec();
+    partial_frame.extend_from_slice(b"part");
+    peer.write_all(&partial_frame).await?;
+
+    // Poll the reader once so the prefix moves into the framing buffer, then
+    // abandon the read. The call still owns the client's mutable borrow only
+    // until the timeout drops the future.
+    let timed_out = timeout(Duration::from_millis(50), client.receive::<Ping>()).await;
+    assert!(
+        timed_out.is_err(),
+        "an incomplete frame must not produce a reply"
+    );
+
+    let (_stream, unread) = timeout(STEP_TIMEOUT, client.into_transport()).await??;
+    assert_eq!(
+        unread, partial_frame,
+        "the framing buffer must surrender every buffered byte once"
+    );
+    Ok(())
+}
+
+/// A preamble failure callback can observe a supplied stream too.
+#[rstest]
+#[tokio::test]
+async fn preamble_failure_handler_receives_the_supplied_stream() -> TestResult {
+    let (client_stream, mut peer) = duplex(4096);
+    let failure_observed = Arc::new(AtomicUsize::new(0));
+    let failure_counter = Arc::clone(&failure_observed);
+
+    let builder = WireframeClient::builder()
+        .for_stream::<DuplexStream>()
+        .with_preamble(TestPreamble::new(9))
+        .preamble_timeout(Duration::from_millis(50))
+        .on_preamble_success(|_preamble, stream: &mut DuplexStream| {
+            async move {
+                // Wait for a response the peer never sends so the configured
+                // deadline expires and the failure callback runs.
+                let mut byte = [0_u8; 1];
+                stream.read_exact(&mut byte).await?;
+                Ok(Vec::new())
+            }
+            .boxed()
+        })
+        .on_preamble_failure(move |_error, stream| {
+            let counter = Arc::clone(&failure_counter);
+            async move {
+                stream.write_all(b"!").await?;
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            .boxed()
+        });
+    let result = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await?;
+
+    assert!(
+        matches!(
+            result,
+            Err(ClientError::PreambleTimeout | ClientError::PreambleRead(_))
+        ),
+        "a peer that never answers must fail the preamble exchange"
+    );
+    assert_eq!(
+        failure_observed.load(Ordering::SeqCst),
+        1,
+        "the failure callback must run with the supplied stream"
+    );
+    let mut signal = [0_u8; 1];
+    timeout(STEP_TIMEOUT, peer.read_exact(&mut signal)).await??;
+    assert_eq!(
+        signal, *b"!",
+        "the failure callback must write through the supplied stream"
+    );
+    Ok(())
+}

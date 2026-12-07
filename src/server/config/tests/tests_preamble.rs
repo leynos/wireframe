@@ -192,6 +192,10 @@ async fn test_preamble_handler_registration(
                 .on_preamble_success
                 .as_ref()
                 .expect("success handler missing");
+            let crate::server::PreambleSuccessSlot::Legacy(success_handler) = success_handler
+            else {
+                return Err(io::Error::other("expected a legacy success handler"));
+            };
             let preamble = TestPreamble {
                 id: 0,
                 message: String::new(),

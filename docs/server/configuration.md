@@ -153,6 +153,36 @@ closed: the error is logged and the connection is closed without invoking
 `WireframeApp`, which lets the handler enforce pre-application access controls.
 Submit any rejection response before returning the error.
 
+A protocol that may leave framing after the handshake registers
+`on_preamble_decode_outcome` instead. It returns `PreambleOutcome::Framed` to
+enter the application, or `PreambleOutcome::Handover` with a handler that takes
+the owned `TcpStream` and its unread bytes. The handler future runs inside the
+tracked connection task, so the connection stays counted and server stop
+cancels it; `drained()` waits for it to end. The application's setup and
+teardown hooks do not run for a handed-over connection. The two success
+registration methods share one slot, and the last one called wins.
+
+<!-- tested-example: configuration-005 -->
+```rust,no_run
+use futures::FutureExt;
+use wireframe::{
+    app::WireframeApp,
+    server::{PreambleOutcome, WireframeServer},
+};
+
+let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+    .on_preamble_decode_outcome(|_preamble: &(), _stream| {
+        async move {
+            Ok(PreambleOutcome::handover(|stream, unread| {
+                Box::pin(async move {
+                    let _ = (stream, unread);
+                })
+            }))
+        }
+        .boxed()
+    });
+```
+
 <!-- tested-example: configuration-004 -->
 ```rust,no_run
 use std::time::Duration;

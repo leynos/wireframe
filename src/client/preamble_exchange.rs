@@ -10,22 +10,32 @@ use futures::future::BoxFuture;
 use log::error;
 use tokio::{net::TcpStream, time::timeout};
 
-use super::{ClientError, ClientPreambleFailureHandler, ClientPreambleSuccessHandler};
+use super::{
+    ClientError,
+    ClientPreambleFailureHandler,
+    ClientPreambleSuccessHandler,
+    ClientStream,
+};
 use crate::preamble::write_preamble;
 
 /// Holds optional preamble configuration for the client builder.
-pub(crate) struct PreambleConfig<P> {
+///
+/// The stream parameter is the concrete type the callbacks read from. It
+/// defaults to [`TcpStream`] and is retyped by
+/// [`WireframeClientBuilder::for_stream`](super::WireframeClientBuilder::for_stream)
+/// before supplied-stream callbacks are registered.
+pub(crate) struct PreambleConfig<P, T = TcpStream> {
     /// Encoded handshake value sent before length-delimited frames.
     pub(crate) preamble: P,
     /// Callback that may read handshake response bytes for the codec.
-    pub(crate) on_success: Option<ClientPreambleSuccessHandler<P>>,
+    pub(crate) on_success: Option<ClientPreambleSuccessHandler<P, T>>,
     /// Best-effort callback invoked after a failed handshake.
-    pub(crate) on_failure: Option<ClientPreambleFailureHandler>,
+    pub(crate) on_failure: Option<ClientPreambleFailureHandler<T>>,
     /// Optional bound for the complete write-and-success-callback exchange.
     pub(crate) timeout: Option<Duration>,
 }
 
-impl<P> Clone for PreambleConfig<P>
+impl<P, T> Clone for PreambleConfig<P, T>
 where
     P: Clone,
 {
@@ -39,7 +49,7 @@ where
     }
 }
 
-impl<P> PreambleConfig<P>
+impl<P, T> PreambleConfig<P, T>
 where
     P: Encode + Send + Sync + 'static,
 {
@@ -59,7 +69,7 @@ where
     /// Set the success handler.
     pub(crate) fn set_success_handler<H>(&mut self, handler: H)
     where
-        H: for<'a> Fn(&'a P, &'a mut TcpStream) -> BoxFuture<'a, io::Result<Vec<u8>>>
+        H: for<'a> Fn(&'a P, &'a mut T) -> BoxFuture<'a, io::Result<Vec<u8>>>
             + Send
             + Sync
             + 'static,
@@ -70,7 +80,7 @@ where
     /// Set the failure handler.
     pub(crate) fn set_failure_handler<H>(&mut self, handler: H)
     where
-        H: for<'a> Fn(&'a ClientError, &'a mut TcpStream) -> BoxFuture<'a, io::Result<()>>
+        H: for<'a> Fn(&'a ClientError, &'a mut T) -> BoxFuture<'a, io::Result<()>>
             + Send
             + Sync
             + 'static,
@@ -79,13 +89,43 @@ where
     }
 }
 
+impl<P, T> PreambleConfig<P, T> {
+    /// Re-type a configuration that has no stream-typed callbacks.
+    ///
+    /// [`for_stream`](super::WireframeClientBuilder::for_stream) must be called
+    /// before a preamble callback is registered, because a callback's type
+    /// cannot be moved to another stream type. The assertion documents that
+    /// invariant if it is ever broken internally.
+    pub(crate) fn retype_stream<W>(self) -> PreambleConfig<P, W> {
+        debug_assert!(
+            self.on_success.is_none() && self.on_failure.is_none(),
+            "for_stream must be called before registering preamble callbacks",
+        );
+        PreambleConfig {
+            preamble: self.preamble,
+            on_success: None,
+            on_failure: None,
+            timeout: self.timeout,
+        }
+    }
+}
+
+/// Re-type an optional preamble configuration that has no stream callbacks.
+///
+/// This names the target stream type for `.map` without a closure, which keeps
+/// inference on the generic [`PreambleConfig::retype_stream`] call.
+pub(crate) fn retype_preamble<P, T, W>(config: PreambleConfig<P, T>) -> PreambleConfig<P, W> {
+    config.retype_stream()
+}
+
 /// Perform the preamble exchange: write preamble, invoke success callback.
-pub(crate) async fn perform_preamble_exchange<P>(
-    stream: &mut TcpStream,
-    config: PreambleConfig<P>,
+pub(crate) async fn perform_preamble_exchange<P, T>(
+    stream: &mut T,
+    config: PreambleConfig<P, T>,
 ) -> Result<Vec<u8>, ClientError>
 where
     P: Encode + Send + Sync + 'static,
+    T: ClientStream,
 {
     let PreambleConfig {
         preamble,
@@ -105,14 +145,15 @@ where
 }
 
 /// Execute the preamble write and success callback, with optional timeout.
-async fn run_preamble_exchange<P>(
-    stream: &mut TcpStream,
+async fn run_preamble_exchange<P, T>(
+    stream: &mut T,
     preamble: &P,
-    on_success: Option<ClientPreambleSuccessHandler<P>>,
+    on_success: Option<ClientPreambleSuccessHandler<P, T>>,
     preamble_timeout: Option<Duration>,
 ) -> Result<Vec<u8>, ClientError>
 where
     P: Encode + Send + Sync + 'static,
+    T: ClientStream,
 {
     let exchange = async {
         // Write the preamble.
@@ -139,11 +180,13 @@ where
 }
 
 /// Invoke the failure handler if one is registered.
-async fn invoke_failure_handler(
-    stream: &mut TcpStream,
+async fn invoke_failure_handler<T>(
+    stream: &mut T,
     err: &ClientError,
-    on_failure: Option<&ClientPreambleFailureHandler>,
-) {
+    on_failure: Option<&ClientPreambleFailureHandler<T>>,
+) where
+    T: ClientStream,
+{
     if let Some(handler) = on_failure
         && let Err(e) = handler(err, stream).await
     {

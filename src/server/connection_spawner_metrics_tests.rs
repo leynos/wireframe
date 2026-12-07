@@ -5,7 +5,7 @@ use std::{io, sync::Arc};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{PreambleFailure, PreambleHandler, run_preamble_failure, run_preamble_success};
+use super::{PreambleFailure, PreambleSuccessSlot, run_preamble_failure, run_preamble_success};
 
 #[tokio::test]
 async fn preamble_budget_rejections_are_counted_when_handler_succeeds() {
@@ -66,9 +66,10 @@ async fn success_handler_errors_are_counted_as_preamble_rejections() {
     let addr = listener.local_addr().expect("read test listener address");
     let client = TcpStream::connect(addr).await.expect("connect test client");
     let (mut stream, _) = listener.accept().await.expect("accept test client");
-    let handler: PreambleHandler<()> = Arc::new(|_preamble, _stream| {
-        Box::pin(async { Err::<(), io::Error>(io::Error::other("rejected")) })
-    });
+    let handler: PreambleSuccessSlot<()> =
+        PreambleSuccessSlot::Legacy(Arc::new(|_preamble, _stream| {
+            Box::pin(async { Err::<(), io::Error>(io::Error::other("rejected")) })
+        }));
     let recorder = DebuggingRecorder::new();
     let snapshotter = recorder.snapshotter();
 

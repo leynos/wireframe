@@ -473,6 +473,20 @@ acknowledgement bytes from the success callback currently surface as
 transport failures inside `write_preamble(...)` are wrapped by `PreambleEncode`
 because the helper returns `bincode::EncodeError`.
 
+### Supplied transports and transport recovery
+
+`for_stream` selects a caller-supplied `AsyncRead + AsyncWrite + Unpin` stream
+type, and `connect_with` runs the same client runtime over it. It must be
+called before preamble callbacks are registered, because a callback is typed
+for the stream it reads from; the builder's stream type otherwise defaults to
+`TcpStream`. `into_transport` flushes accepted frames, runs teardown, and
+returns the stream with the framing layer's buffered bytes followed by any
+unreplayed preamble leftover. The caller then owns the protocol boundary. See
+[ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md).
+
+The server-side mirror is documented in the
+[users' guide](users-guide.md#handing-a-connection-to-a-raw-phase).
+
 ## Runnable echo-login example
 
 ```rust

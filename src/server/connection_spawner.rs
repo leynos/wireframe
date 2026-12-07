@@ -17,7 +17,13 @@ use crate::{
     preamble::{Preamble, read_preamble},
     rewind_stream::RewindStream,
     serializer::Serializer,
-    server::{PreambleFailure, PreambleHandler, runtime::PreambleHooks},
+    server::{
+        PreambleFailure,
+        PreambleOutcome,
+        PreambleSuccessSlot,
+        RawPhaseHandler,
+        runtime::PreambleHooks,
+    },
 };
 
 /// Accept-side resources handed to one spawned connection task.
@@ -116,14 +122,52 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
     } = task;
     let _connection = connection;
 
-    let Some(leftover) = complete_handshake(&mut stream, hooks, &shutdown, peer_addr).await else {
+    let Some(outcome) = complete_handshake(&mut stream, hooks, &shutdown, peer_addr).await else {
         return;
     };
-    let rewind_stream = RewindStream::new(leftover, stream);
-    handle_app_connection(&app, rewind_stream, shutdown, peer_addr).await;
+    match outcome {
+        HandshakeOutcome::Framed(leftover) => {
+            let rewind_stream = RewindStream::new(leftover, stream);
+            handle_app_connection(&app, rewind_stream, shutdown, peer_addr).await;
+        }
+        HandshakeOutcome::Handover { handler, leftover } => {
+            run_raw_phase(handler, stream, leftover, &shutdown).await;
+        }
+    }
 }
 
-/// Complete the preamble handshake, returning the bytes after the preamble.
+/// What happens to a connection whose preamble decoded successfully.
+enum HandshakeOutcome {
+    /// Enter the framed application with the bytes read past the preamble.
+    Framed(Vec<u8>),
+    /// Hand the stream and its unread bytes to application code.
+    Handover {
+        /// Application future that owns the stream.
+        handler: RawPhaseHandler,
+        /// Bytes the preamble read buffered for this owner.
+        leftover: Vec<u8>,
+    },
+}
+
+/// Run an application-owned raw phase under the connection's stop token.
+///
+/// The handler future owns the stream. Racing it against the stop token means
+/// a server shutdown drops the future and the stream together, releasing the
+/// connection guard and allowing `drained()` to resolve. The guard lives in
+/// `process_stream`, outside this future, so cancellation still lowers the
+/// active-connection gauge exactly once.
+async fn run_raw_phase(
+    handler: RawPhaseHandler,
+    stream: TcpStream,
+    leftover: Vec<u8>,
+    shutdown: &CancellationToken,
+) {
+    let _completed_before_shutdown = unless_stopping(shutdown, handler(stream, leftover))
+        .await
+        .is_some();
+}
+
+/// Complete the preamble handshake and report what follows it.
 ///
 /// Returns `None` when a stop arrives or the handshake fails, in which case the
 /// task ends here and its gauge guard is released.
@@ -132,16 +176,19 @@ async fn complete_handshake<T>(
     hooks: PreambleHooks<T>,
     shutdown: &CancellationToken,
     peer_addr: Option<SocketAddr>,
-) -> Option<Vec<u8>>
+) -> Option<HandshakeOutcome>
 where
     T: Preamble,
 {
     let (preamble, leftover) = read_handshake(stream, &hooks, shutdown, peer_addr).await?;
     let success = run_preamble_success(hooks.on_success.as_ref(), &preamble, stream, peer_addr);
-    unless_stopping(shutdown, success)
-        .await?
-        .ok()
-        .map(|()| leftover)
+    match unless_stopping(shutdown, success).await? {
+        Ok(PreambleSuccessOutcome::Framed) => Some(HandshakeOutcome::Framed(leftover)),
+        Ok(PreambleSuccessOutcome::Handover(handler)) => {
+            Some(HandshakeOutcome::Handover { handler, leftover })
+        }
+        Err(_) => None,
+    }
 }
 
 /// Read and validate the preamble, or report the failure to its hook.
@@ -229,23 +276,52 @@ async fn read_preamble_with_timeout<T: Preamble>(
         .map_err(|_| timeout_error())?
 }
 
+/// What the success callback selected for the connection.
+enum PreambleSuccessOutcome {
+    /// Continue into the framed application.
+    Framed,
+    /// Hand the stream to application code.
+    Handover(RawPhaseHandler),
+}
+
 /// Invoke the success callback while the stream remains exclusively borrowed.
+///
+/// The single slot holds either the legacy `io::Result<()>` callback or the
+/// outcome-returning form. Both share the same rejection handling: the error
+/// is logged, counted, and ends the connection.
 async fn run_preamble_success<T: Preamble>(
-    handler: Option<&PreambleHandler<T>>,
+    handler: Option<&PreambleSuccessSlot<T>>,
     preamble: &T,
     stream: &mut TcpStream,
     peer_addr: Option<SocketAddr>,
-) -> io::Result<()> {
-    if let Some(preamble_handler) = handler
-        && let Err(e) = preamble_handler(preamble, stream).await
-    {
-        error!("preamble handler error: error={e}, error_debug={e:?}, peer_addr={peer_addr:?}");
-        crate::metrics::inc_preamble_rejection(
-            crate::metrics::PreambleRejectionReason::SuccessHandlerError,
-        );
-        return Err(e);
+) -> io::Result<PreambleSuccessOutcome> {
+    match handler {
+        None => Ok(PreambleSuccessOutcome::Framed),
+        Some(PreambleSuccessSlot::Legacy(preamble_handler)) => {
+            match preamble_handler(preamble, stream).await {
+                Ok(()) => Ok(PreambleSuccessOutcome::Framed),
+                Err(e) => Err(record_success_handler_error(e, peer_addr)),
+            }
+        }
+        Some(PreambleSuccessSlot::Outcome(outcome_handler)) => {
+            match outcome_handler(preamble, stream).await {
+                Ok(PreambleOutcome::Framed) => Ok(PreambleSuccessOutcome::Framed),
+                Ok(PreambleOutcome::Handover(handler)) => {
+                    Ok(PreambleSuccessOutcome::Handover(handler))
+                }
+                Err(e) => Err(record_success_handler_error(e, peer_addr)),
+            }
+        }
     }
-    Ok(())
+}
+
+/// Log and count a success handler that rejected its connection.
+fn record_success_handler_error(e: io::Error, peer_addr: Option<SocketAddr>) -> io::Error {
+    error!("preamble handler error: error={e}, error_debug={e:?}, peer_addr={peer_addr:?}");
+    crate::metrics::inc_preamble_rejection(
+        crate::metrics::PreambleRejectionReason::SuccessHandlerError,
+    );
+    e
 }
 
 /// Record bounded preamble decode rejection metrics and diagnostics.

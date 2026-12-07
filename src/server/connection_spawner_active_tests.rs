@@ -7,12 +7,20 @@
 //! A snapshot drains the recorder's gauge, so each reading is the change since
 //! the previous snapshot rather than an absolute value.
 
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
+    sync::Notify,
+    time::timeout,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -21,7 +29,7 @@ use crate::{
     app::{Envelope, WireframeApp},
     connection::ActiveConnection,
     preamble::write_preamble,
-    server::test_util::TestPreamble,
+    server::{PreambleOutcome, PreambleSuccessSlot, test_util::TestPreamble},
 };
 
 /// A single-byte preamble prefix that the decoder cannot complete.
@@ -270,4 +278,111 @@ fn gauge_released_when_connection_task_panics() {
         );
     })
     .expect("run the panicking-connection scenario");
+}
+
+/// Teardown signal raised when a handed-over raw phase future is dropped.
+struct RawPhaseTeardown(Arc<AtomicUsize>);
+
+impl Drop for RawPhaseTeardown {
+    fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+}
+
+/// Build preamble hooks whose outcome hands the connection to `handler`.
+fn handover_hooks<H>(handler: H) -> PreambleHooks<TestPreamble>
+where
+    H: FnOnce(TcpStream, Vec<u8>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
+{
+    let handler = Arc::new(std::sync::Mutex::new(Some(handler)));
+    PreambleHooks {
+        on_success: Some(PreambleSuccessSlot::Outcome(Arc::new(
+            move |_preamble: &TestPreamble, _stream| {
+                let handler = Arc::clone(&handler);
+                Box::pin(async move {
+                    let handler = handler
+                        .lock()
+                        .map_err(|_| std::io::Error::other("handover slot poisoned"))?
+                        .take()
+                        .ok_or_else(|| std::io::Error::other("handover handler ran twice"))?;
+                    Ok(PreambleOutcome::handover(handler))
+                })
+            },
+        ))),
+        on_failure: None,
+        timeout: None,
+    }
+}
+
+/// The gauge covers a connection whose raw phase owns the stream.
+#[test]
+fn gauge_covers_a_raw_phase_handover() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    with_current_thread_recorder(&recorder, async move {
+        let (mut client, stream) = connected_pair().await.expect("connect test pair");
+        let app = prepared_default_app().await.expect("prepare default app");
+        let tracker = TaskTracker::new();
+        let shutdown = CancellationToken::new();
+        let teardowns = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Notify::new());
+
+        let teardowns_in_handler = Arc::clone(&teardowns);
+        let started_in_handler = Arc::clone(&started);
+        let hooks = handover_hooks(move |_stream, _unread| {
+            let teardowns = Arc::clone(&teardowns_in_handler);
+            let started = Arc::clone(&started_in_handler);
+            Box::pin(async move {
+                let _teardown = RawPhaseTeardown(teardowns);
+                started.notify_one();
+                std::future::pending::<()>().await;
+            })
+        });
+
+        spawn_connection_task(
+            ConnectionTask {
+                stream,
+                app,
+                hooks,
+                connection: ActiveConnection::new(),
+                shutdown: shutdown.clone(),
+            },
+            &tracker,
+        );
+
+        write_preamble(
+            &mut client,
+            &TestPreamble {
+                id: 11,
+                message: String::from("handover"),
+            },
+        )
+        .await
+        .expect("write preamble");
+        timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("the raw phase must start before the assertion");
+        tokio::task::yield_now().await;
+        assert_eq!(
+            read_active_gauge(&snapshotter),
+            1.0,
+            "a raw phase owning the stream must keep the connection counted"
+        );
+
+        shutdown.cancel();
+        tracker.close();
+        timeout(Duration::from_secs(5), tracker.wait())
+            .await
+            .expect("cancelling the raw phase must let the tracker drain");
+
+        assert_eq!(
+            read_active_gauge(&snapshotter),
+            -1.0,
+            "cancelling the raw phase must release the gauge"
+        );
+        assert_eq!(
+            teardowns.load(Ordering::SeqCst),
+            1,
+            "the raw phase must be torn down exactly once"
+        );
+    })
+    .expect("run the raw-phase handover scenario");
 }

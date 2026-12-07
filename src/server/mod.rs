@@ -77,6 +77,10 @@ impl<T, F> PreambleSuccessHandler<T> for F where
 /// [`PreambleSuccessHandler`] wrapped in `Arc`.
 pub type PreambleHandler<T> = Arc<dyn PreambleSuccessHandler<T>>;
 
+mod handover;
+pub(crate) use handover::PreambleSuccessSlot;
+pub use handover::{PreambleOutcome, PreambleOutcomeHandler, RawPhaseFuture, RawPhaseHandler};
+
 /// Handler invoked when decoding a connection preamble fails.
 ///
 /// Implementors may perform asynchronous I/O on the provided stream to emit a
@@ -297,7 +301,7 @@ pub struct WireframeServer<
     /// Number of accept-loop worker tasks to supervise.
     pub(crate) workers: usize,
     /// Optional callback run after a valid preamble.
-    pub(crate) on_preamble_success: Option<PreambleHandler<T>>,
+    pub(crate) on_preamble_success: Option<PreambleSuccessSlot<T>>,
     /// Optional callback run when preamble validation fails.
     pub(crate) on_preamble_failure: Option<PreambleFailure>,
     /// Channel used to notify when the server is ready.
