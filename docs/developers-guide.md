@@ -1173,7 +1173,7 @@ per-attempt values, including the stop signals, the drain signal, and the
 `ConnectionOrigin`: the optional peer address and the optional preamble the
 server's success callback accepted, grouped because the accept side produces
 both and the connection's `ConnectionContext` consumes both
-([ADR 026](adrs/adr-0026-carry-the-decoded-preamble-into-the-connection-context.md)).
+([ADR 027](adrs/adr-0027-carry-the-decoded-preamble-into-the-connection-context.md)).
 `StreamProcessingContext` is the subset the frame loop needs and passes the
 fallback through `DispatchContext`, so the loop can name the peer in
 diagnostics and in the recovery hook's `CodecErrorContext`, and the actor can

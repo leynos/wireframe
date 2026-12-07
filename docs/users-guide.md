@@ -1081,7 +1081,7 @@ Keep these in mind:
 - **Wireframe does not interpret the value.** Any version, capability, or
   sub-protocol field is your own.
 
-[ADR 026](adrs/adr-0026-carry-the-decoded-preamble-into-the-connection-context.md)
+[ADR 027](adrs/adr-0027-carry-the-decoded-preamble-into-the-connection-context.md)
 records the design.
 
 ## Connection lifecycle and state

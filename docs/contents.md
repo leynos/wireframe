@@ -100,7 +100,7 @@ reference when navigating the project's design and architecture material.
 - [ADR 026: server-initiated connection close][adr-026]
   Accepted graceful and immediate close by push handle, connection identifier,
   handler response, and server stop with a drain deadline.
-- [ADR 026: carry the decoded preamble into the connection context][adr-026-preamble]
+- [ADR 027: carry the decoded preamble into the connection context][adr-027]
   Accepted interim hand-off of the accepted preamble to protocol hooks.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
@@ -111,7 +111,7 @@ reference when navigating the project's design and architecture material.
 [adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
 [adr-024]: adrs/adr-0024-unknown-route-fallback-handler.md
 [adr-026]: adrs/adr-0026-server-initiated-connection-close.md
-[adr-026-preamble]: adrs/adr-0026-carry-the-decoded-preamble-into-the-connection-context.md
+[adr-027]: adrs/adr-0027-carry-the-decoded-preamble-into-the-connection-context.md
 
 ## Execution plans
 
