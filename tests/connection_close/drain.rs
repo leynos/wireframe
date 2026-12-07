@@ -82,6 +82,12 @@ async fn a_peer_that_does_not_read_cannot_hold_the_drain_past_its_deadline() -> 
     let snapshotter = recorder.snapshotter();
     let (addr, shutdown) = spawn_server(app).await?;
     let client = connect_stalled_peer(&fixture, addr).await?;
+    // Log capture is process-wide, so the report is claimed by this
+    // connection's identifier and peer address rather than by message text.
+    let (connection_id, _) = only_connection(&fixture.protocol).await?;
+    let peer = client.local_addr()?;
+    let identity = format!("{connection_id:?}");
+    let peer_text = peer.to_string();
 
     let mut log = wireframe_testing::logger();
     log.clear();
@@ -101,11 +107,18 @@ async fn a_peer_that_does_not_read_cannot_hold_the_drain_past_its_deadline() -> 
     // The real connection loop reports the deadline that discarded the write.
     let reported = std::iter::from_fn(|| log.pop())
         .map(|record| record.args().to_owned())
-        .find(|message| message.contains("close deadline passed"));
+        .find(|message| {
+            message.contains("close deadline passed")
+                && message.contains(&identity)
+                && message.contains(&peer_text)
+        });
     let Some(message) = reported else {
-        return Err("the drain deadline must report the frames it discarded".into());
+        return Err(format!(
+            "the drain deadline must report the frames it discarded for {identity} at {peer}"
+        )
+        .into());
     };
-    if !message.contains("frames_discarded=1") || !message.contains("ConnectionId(") {
+    if !message.contains("frames_discarded=1") {
         return Err(format!(
             "the deadline report should name one discarded frame for this connection: {message}"
         )
