@@ -28,7 +28,7 @@ use crate::{
     codec::FrameCodec,
     connection::PendingPushes,
     frame::FrameMetadata,
-    inactivity::{InactivityDecision, InactivityExpiry, InactivityHandle, InactivityTimer},
+    inactivity::{InactivityDecision, InactivityExpiry, InactivityHandle},
     message::{DecodeWith, EncodeWith},
     request::QueuedBytes,
     serializer::Serializer,
@@ -113,6 +113,13 @@ where
             match self.deliver_expiry(state, queued.clone()).await? {
                 Delivery::Settled => return Ok(false),
                 Delivery::Closed => return Ok(true),
+                // A stop that arrived during the write ends the connection
+                // here: going round again would run the protocol's callback
+                // for a connection the server has already stopped.
+                Delivery::Wrote if self.shutdown.is_cancelled() => {
+                    state.streams.abort();
+                    return Ok(true);
+                }
                 Delivery::Wrote => {}
             }
         }
@@ -127,18 +134,22 @@ where
         let Some(timer) = self.inactivity.as_ref() else {
             return Ok(Delivery::Settled);
         };
+        // One reading of the deadline answers both questions below. A handle
+        // on another task can move it between two readings, and a frame
+        // judged late against the old deadline would then be dropped by a
+        // close that the new deadline no longer justifies.
+        let Some(deadline) = timer.deadline() else {
+            return Ok(Delivery::Settled);
+        };
         // A frame read while the loop was busy is dispatched before the
-        // deadline is judged, provided the peer sent it before the deadline
-        // passed: activity must be counted first. A frame that arrived after
-        // the deadline cannot rescue it.
-        if buffered_before(
-            self.inbound.pending.is_some(),
-            self.inbound.pending_since,
-            timer,
-        ) {
+        // deadline is judged, provided the connection read it before the
+        // deadline passed: any activity it carries must be counted first. A
+        // frame read after the deadline cannot rescue it.
+        let buffered_at = self.inbound.pending_since;
+        if self.inbound.pending.is_some() && read_before(buffered_at, deadline) {
             return Ok(Delivery::Settled);
         }
-        let Some(idle_for) = timer.expired_for(Instant::now()) else {
+        let Some(idle_for) = timer.idle_at(deadline, Instant::now()) else {
             return Ok(Delivery::Settled);
         };
         let mut expiry = InactivityExpiry::new(idle_for);
@@ -187,12 +198,12 @@ enum Delivery {
     Wrote,
 }
 
-/// Return whether a buffered frame arrived before the deadline passed.
+/// Return whether a buffered frame was read before `deadline` passed.
 ///
 /// A buffered frame with no recorded arrival is given the benefit of the
 /// doubt, so an unknown never discards activity.
-fn buffered_before(is_buffered: bool, read_at: Option<Instant>, timer: &InactivityTimer) -> bool {
-    is_buffered && read_at.is_none_or(|instant| !timer.passed_by(instant))
+fn read_before(read_at: Option<Instant>, deadline: Instant) -> bool {
+    read_at.is_none_or(|instant| instant < deadline)
 }
 
 /// Move the deadline to where the protocol's decision leaves it.
