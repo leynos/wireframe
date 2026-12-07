@@ -272,6 +272,22 @@ only the protocol key and completion rule. Store golden bytes in the
 [RFC 0008 harness](rfc-0008-external-adapter-conformance-harness.md); RFC 0008
 owns the detailed conformance matrix.
 
+Add property-based tests, using `proptest`, for the markerless fixture's
+key-lifetime and accounting invariants. Generate interleaved sequences of parts
+over arbitrary keys, totals, and part lengths. Assert these properties after
+every step:
+
+- the binding count never exceeds eight and returns to zero at teardown;
+- a retired key produces no assembly, budget charge, or concurrent slot;
+- the accounting for each key stays separate from the others;
+- a streamed body chunk is never a rejected frame body.
+
+Keep the enumerated cases in this section as named conformance examples. The
+fixture state machine belongs to the external adapter, not to shipped workspace
+Rust, so the example table and these property tests suffice; a bounded model
+check such as `kani` applies only if that state machine is later implemented in
+Rust.
+
 ## Staging and open decisions
 
 Start with policy validation and accounting/retirement invariants, then
