@@ -156,7 +156,9 @@ fn report_discarded(
     started: std::time::Instant,
 ) {
     let discarded = close.take_undelivered();
-    if discarded > 0 {
+    if discarded > 0 && close.is_aborting() {
+        diagnostics.record_close_immediate(started.elapsed(), discarded);
+    } else if discarded > 0 {
         diagnostics.record_close_deadline(started.elapsed(), discarded);
     }
 }

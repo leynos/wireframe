@@ -117,10 +117,11 @@ hold, and closes. Requests not yet dispatched — a buffered frame, messages
 parked behind a streaming body, and a body still arriving — are discarded,
 because a connection that has stopped reading cannot complete them. The seal is
 also the push-admission cutoff: a push offered while the close drains is still
-accepted into its lane and written, while one offered after the seal is
-refused. "Stops reading" therefore scopes inbound input, not output offered in
-the meantime. `CloseMode::Immediate` cancels the connection's work and closes
-without writing anything further.
+eligible for admission, entering its lane unless a full-lane policy discards
+it, and the close deadline may abandon a queued write before it is sent; one
+offered after the seal is refused. "Stops reading" therefore scopes inbound
+input, not output offered in the meantime. `CloseMode::Immediate` cancels the
+connection's work and closes without writing anything further.
 
 The graceful deadline bounds the connection's work, up to the release of its
 transport. When it passes, the connection closes as if the request had been

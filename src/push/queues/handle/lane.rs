@@ -93,8 +93,11 @@ impl<F: FrameLike> PushHandle<F> {
         if tx.is_closed() {
             return Err(PushError::Closed);
         }
-        permit.send(frame);
+        // Counted before the send: the consumer can take the frame as soon as
+        // it is sent, so an increment afterwards could be missed by a
+        // concurrent take and leave a stale count behind.
         self.0.close.frame_queued();
+        permit.send(frame);
         debug!("frame pushed: priority={priority:?}");
         Ok(())
     }

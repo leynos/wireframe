@@ -12,7 +12,7 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{metrics::PushWriteAbandonReason, push::PushPriority, session::ConnectionId};
 
@@ -64,6 +64,23 @@ impl PushWriteDiagnostics {
             "abandoning queued push frames: the close deadline passed"
         );
         PushWriteAbandonReason::CloseDeadline.record();
+    }
+
+    /// Count frames an immediate close discarded without warning.
+    ///
+    /// An immediate close is asked for precisely to discard queued output, so
+    /// the loss is counted under its own reason rather than reported as a
+    /// deadline that never passed. No warning is emitted, matching shutdown.
+    pub(crate) fn record_close_immediate(self, _waited: Duration, frames_discarded: usize) {
+        if frames_discarded > 0 {
+            debug!(
+                connection_id = ?self.connection_id,
+                peer_addr = ?self.peer_addr,
+                frames_discarded,
+                "discarding queued push frames: the connection closed immediately"
+            );
+            PushWriteAbandonReason::CloseImmediate.record();
+        }
     }
 
     /// Report one abandoned push write.

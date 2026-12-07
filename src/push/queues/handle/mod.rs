@@ -335,8 +335,10 @@ impl<F: FrameLike> PushHandle<F> {
                 if tx.is_closed() {
                     return Err(PushError::Closed);
                 }
-                permit.send(frame);
+                // Counted before the send for the same reason the awaited path
+                // is: the consumer may take the frame immediately.
                 self.0.close.frame_queued();
+                permit.send(frame);
                 Ok(())
             }
             Err(mpsc::error::TrySendError::Full(())) => {

@@ -131,6 +131,8 @@ pub(crate) enum PushWriteAbandonReason {
     Shutdown,
     /// The close deadline passed while the write was still pending.
     CloseDeadline,
+    /// An immediate close discarded output that was still queued.
+    CloseImmediate,
 }
 
 impl PushWriteAbandonReason {
@@ -143,6 +145,7 @@ impl PushWriteAbandonReason {
             Self::IdleGraceExpired => "idle_grace_expired",
             Self::Shutdown => "shutdown",
             Self::CloseDeadline => "close_deadline",
+            Self::CloseImmediate => "close_immediate",
         }
     }
 

@@ -198,6 +198,12 @@ impl CloseControl {
         }
     }
 
+    /// Whether an immediate close has been requested.
+    ///
+    /// A preemption under this phase discards output by design; only a
+    /// draining deadline passing has a deadline to report.
+    pub(crate) fn is_aborting(&self) -> bool { matches!(*self.phase(), Phase::Aborting) }
+
     /// Whether a close of either kind has been requested and not yet finished.
     pub(crate) fn is_closing(&self) -> bool {
         matches!(*self.phase(), Phase::Draining(_) | Phase::Aborting)

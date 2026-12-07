@@ -85,15 +85,17 @@ fn stalled_actor() -> Result<StalledRig, crate::push::PushConfigError> {
     Ok((actor, handle, shutdown))
 }
 
-/// Whether the close-deadline abandonment counter was recorded.
+/// Whether the abandonment counter was recorded under `reason`.
 #[cfg(feature = "metrics")]
-fn deadline_counted(snapshotter: &metrics_util::debugging::Snapshotter) -> bool {
+fn counted_with_reason(snapshotter: &metrics_util::debugging::Snapshotter, reason: &str) -> bool {
+    use metrics_util::debugging::DebugValue;
+
     use crate::metrics::PUSH_WRITES_ABANDONED;
 
-    fn has_deadline_reason(key: &metrics_util::CompositeKey) -> bool {
+    fn has_reason(key: &metrics_util::CompositeKey, reason: &str) -> bool {
         key.key()
             .labels()
-            .any(|label| label.key() == "reason" && label.value() == "close_deadline")
+            .any(|label| label.key() == "reason" && label.value() == reason)
     }
 
     snapshotter
@@ -102,8 +104,8 @@ fn deadline_counted(snapshotter: &metrics_util::debugging::Snapshotter) -> bool 
         .into_iter()
         .any(|(key, _, _, value)| {
             key.key().name() == PUSH_WRITES_ABANDONED
-                && has_deadline_reason(&key)
-                && matches!(value, metrics_util::debugging::DebugValue::Counter(n) if n >= 1)
+                && has_reason(&key, reason)
+                && matches!(value, DebugValue::Counter(n) if n >= 1)
         })
 }
 
@@ -176,8 +178,101 @@ async fn a_stalled_drain_write_reports_its_bound(#[case] bound: DrainBound) {
     if matches!(bound, DrainBound::Deadline) {
         #[cfg(feature = "metrics")]
         assert!(
-            deadline_counted(&snapshotter),
+            counted_with_reason(&snapshotter, "close_deadline"),
             "the deadline must count its discarded frame"
         );
     }
+}
+
+/// Which close preempts the loop in the outer-path case.
+#[derive(Clone, Copy)]
+enum PreemptionKind {
+    /// An expired graceful deadline.
+    Deadline,
+    /// An immediate close.
+    Immediate,
+}
+
+/// A preempting close reports queued frames under its actual cause.
+///
+/// The writer is never polled here: the loop future stays pending, so only the
+/// preemption path can report the frame a producer already queued. A deadline
+/// is counted as `close_deadline` and warns; an immediate close is counted as
+/// `close_immediate` because no deadline passed.
+#[rstest::rstest]
+#[case::deadline(PreemptionKind::Deadline)]
+#[case::immediate(PreemptionKind::Immediate)]
+#[tokio::test]
+async fn a_preemption_reports_queued_frames_with_its_cause(
+    #[case] kind: PreemptionKind,
+) -> wireframe_testing::TestResult {
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use wireframe_testing::logger;
+
+    use crate::{app::PushWriteDiagnostics, close::CloseMode, push::PushQueues};
+
+    let (queues, handle) = PushQueues::<Bytes>::builder()
+        .high_capacity(1)
+        .low_capacity(1)
+        .build()
+        .map_err(|error| wireframe_testing::TestError::Msg(format!("{error}")))?;
+    // The receiver stays alive so the queued frame waits in its lane.
+    let _queues = queues;
+    let control = handle.close_control();
+    control.attach();
+    handle
+        .push_high_priority(Bytes::from_static(b"queued"))
+        .await
+        .map_err(|error| wireframe_testing::TestError::Msg(format!("{error}")))?;
+    match kind {
+        PreemptionKind::Deadline => control.request(CloseMode::graceful(Duration::ZERO)),
+        PreemptionKind::Immediate => control.request(CloseMode::Immediate),
+    }
+    .map_err(|error| wireframe_testing::TestError::Msg(format!("{error}")))?;
+
+    let mut log = logger();
+    log.clear();
+    #[cfg(feature = "metrics")]
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    #[cfg(feature = "metrics")]
+    let snapshotter = recorder.snapshotter();
+    {
+        #[cfg(feature = "metrics")]
+        let _recorder = ::metrics::set_default_local_recorder(&recorder);
+        super::connection_close::run_until_preempted_with(
+            std::future::pending::<std::io::Result<()>>(),
+            &control,
+            &crate::close::DrainSignal::default(),
+            PushWriteDiagnostics::new(None, None),
+        )
+        .await
+    }
+    .map_err(|error| wireframe_testing::TestError::Msg(format!("{error}")))?;
+
+    let warned = std::iter::from_fn(|| log.pop())
+        .any(|record| record.args().to_owned().contains("close deadline passed"));
+    match kind {
+        PreemptionKind::Deadline => assert!(warned, "a deadline must report its discarded frames"),
+        PreemptionKind::Immediate => {
+            assert!(
+                !warned,
+                "an immediate close must not claim a deadline passed"
+            );
+        }
+    }
+
+    #[cfg(feature = "metrics")]
+    {
+        let expected = match kind {
+            PreemptionKind::Deadline => "close_deadline",
+            PreemptionKind::Immediate => "close_immediate",
+        };
+        assert!(
+            counted_with_reason(&snapshotter, expected),
+            "the preemption must be counted as {expected}"
+        );
+    }
+    Ok(())
 }
