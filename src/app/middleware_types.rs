@@ -95,8 +95,8 @@ pub type ResponseHandler<E, PE = ()> = Arc<
 /// Erase the protocol error type of a response handler.
 ///
 /// The handler is called synchronously to obtain its future, which borrows
-/// only the request and the connection view. Awaiting that future inside the wrapper therefore keeps
-/// the request lifetime the alias promises, without borrowing the wrapper.
+/// only the request and the connection view. Awaiting that future inside the wrapper therefore
+/// keeps the request lifetime the alias promises, without borrowing the wrapper.
 pub(crate) fn erase_handler_error<E, PE>(
     handler: ResponseHandler<E, PE>,
 ) -> ResponseHandler<E, ErasedProtocolError>

@@ -62,16 +62,18 @@ pub(super) struct Seen {
 
 /// Handler that holds its body open until released, then replies.
 fn holding_handler(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream, _| {
-        let start_signal = Arc::clone(&started);
-        let release_signal = Arc::clone(&release);
-        Box::pin(async move {
-            start_signal.notify_one();
-            release_signal.notified().await;
-            while body.next().await.is_some() {}
-            Some(Bytes::from_static(b"live"))
-        })
-    })
+    Arc::new(
+        move |_parts: RequestParts, mut body: RequestBodyStream, _| {
+            let start_signal = Arc::clone(&started);
+            let release_signal = Arc::clone(&release);
+            Box::pin(async move {
+                start_signal.notify_one();
+                release_signal.notified().await;
+                while body.next().await.is_some() {}
+                Some(Bytes::from_static(b"live"))
+            })
+        },
+    )
 }
 
 /// Handler for the registered buffered control route.
