@@ -70,6 +70,7 @@ where
     ConnectionProcessingContext {
         routes: &prepared.routes,
         streaming_routes: &prepared.streaming_routes,
+        fallback: prepared.fallback.as_ref(),
         serializer: prepared.serializer.as_ref(),
         codec: &prepared.codec,
         on_connect: prepared.on_connect.as_deref(),

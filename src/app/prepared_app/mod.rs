@@ -1,8 +1,8 @@
 //! Immutable application data prepared for connection handling.
 //!
 //! [`PreparedApp`] holds route services whose middleware chains were built once
-//! by [`WireframeApp::prepare`], plus the streaming handlers, serializer,
-//! codec, hooks, assembler, and budgets that every connection from it shares.
+//! by [`WireframeApp::prepare`], plus the streaming handlers, fallback handler,
+//! serializer, codec, hooks, assembler, and budgets shared by its connections.
 //! [`PreparedApp::handle_connection_result`] and
 //! [`PreparedApp::handle_connection`] drive an accepted connection over those
 //! services, and the accessors expose the protocol, its hooks, and the
@@ -39,6 +39,7 @@ use super::{
     lifecycle::{ConnectionSetup, ConnectionTeardown},
     memory_budgets::MemoryBudgets,
     message_assembly_config::MessageAssemblyConfig,
+    middleware_types::ResponseHandler,
 };
 use crate::{
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
@@ -71,6 +72,8 @@ pub struct PreparedApp<
     pub(in crate::app) routes: HashMap<u32, HandlerService<E>>,
     /// Streaming handlers, which bypass middleware transformation.
     pub(in crate::app) streaming_routes: HashMap<u32, super::StreamingHandler>,
+    /// Optional response handler for identifiers with no registered route.
+    pub(in crate::app) fallback: Option<ResponseHandler<E>>,
     /// Serializer retained by every connection driven by this application.
     ///
     /// Owned by the prepared root and borrowed as `&S` for the connection
@@ -160,12 +163,10 @@ where
 {
     /// Consume builder registrations and prepare immutable route services.
     ///
-    /// Middleware transforms run once for each buffered route during this
-    /// transition; a streaming route is registered with its handler alone and
-    /// bypasses the middleware chain, because middleware transforms a whole
-    /// payload and a streaming handler owns its body incrementally. The
-    /// returned template can then drive multiple connections without rebuilding
-    /// its route chains.
+    /// Middleware transforms run once for each buffered route; a streaming
+    /// route bypasses the chain because a streaming handler owns its body
+    /// incrementally. The returned template drives multiple connections
+    /// without rebuilding its route chains.
     ///
     /// # Examples
     ///
@@ -214,6 +215,7 @@ where
             handlers,
             middleware,
             serializer,
+            fallback,
             codec,
             on_connect,
             on_disconnect,
@@ -238,6 +240,7 @@ where
         Ok(PreparedApp {
             routes,
             streaming_routes: streaming_handlers,
+            fallback,
             serializer,
             codec,
             on_connect,
@@ -362,6 +365,7 @@ where
             ConnectionProcessingContext {
                 routes: &self.routes,
                 streaming_routes: &self.streaming_routes,
+                fallback: self.fallback.as_ref(),
                 serializer: self.serializer.as_ref(),
                 codec: &self.codec,
                 on_connect: self.on_connect.as_deref(),

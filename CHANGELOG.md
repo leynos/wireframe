@@ -19,7 +19,7 @@ All notable changes to this project will be documented in this file.
   as written, as before. Every expired assembly increments the new
   `wireframe_message_assemblies_expired_total` counter, labelled by `kind`
   (`buffered` or `streaming`). See
-  [ADR 024](docs/adrs/adr-0024-configure-message-assembly-independently-of-fragmentation.md).
+  [ADR 024](docs/adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
   ([#1019](https://github.com/leynos/wireframe/issues/1019))
 
 - Release the slot's protocol permit when a checked-out pooled operation is
@@ -107,6 +107,34 @@ All notable changes to this project will be documented in this file.
   [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md) and the
   [migration guide](docs/v0-4-0-migration-guide.md#message-assembly-caps-and-charges-partials).
   ([#830](https://github.com/leynos/wireframe/issues/830))
+
+- Answer messages whose identifier has no registered route with an optional
+  `WireframeApp::fallback` response handler. The handler keeps the original
+  identifier, correlation identifier, and payload, may return any `Response`
+  variant including `Response::Empty`, and does not run `wrap` middleware.
+  Without a fallback, unmatched identifiers are logged and dropped as before.
+  The fallback never receives a streaming body; only an identifier registered
+  with `streaming_route` opens one. See
+  [ADR 024](docs/adrs/adr-0024-unknown-route-fallback-handler.md) and the
+  [users' guide](docs/users-guide.md#fallback-handlers).
+  ([#1016](https://github.com/leynos/wireframe/issues/1016))
+
+- **Fixed:** Reject unrepresentable aggregate assembly totals instead of
+  saturating them into the configured limit. The charged total and the incoming
+  first-frame charge now use checked multiplication and addition, so a sum
+  beyond `usize::MAX` fails with the existing connection or in-flight budget
+  error and `attempted: usize::MAX`. Equality with a limit is still admitted,
+  the connection budget is still reported before the in-flight budget, and a
+  state with no aggregate budget now fails closed when its charged total cannot
+  be represented. A refused first frame adds no partial and no charge to the
+  ledger. See
+  [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md).
+
+  Related issues:
+
+  - [#991](https://github.com/leynos/wireframe/issues/991)
+  - [#987](https://github.com/leynos/wireframe/issues/987)
+  - [#825](https://github.com/leynos/wireframe/issues/825)
 
 - Deliver streaming request bodies to route handlers. A route registered with
   `WireframeApp::streaming_route` receives `RequestParts` and a

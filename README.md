@@ -213,6 +213,10 @@ A few things are worth knowing before you build on it:
   Use
   [a streaming route](docs/users-guide.md#streaming-request-body-consumption)
   to handle a body chunk by chunk.
+- **Unmatched identifiers are silent by default.** Register
+  [a fallback handler](docs/users-guide.md#fallback-handlers) to answer a
+  buffered message whose identifier has no route; `wrap` middleware does not
+  apply to it.
 - **One request at a time per connection.** Other requests wait behind a live
   body or a streamed reply. Server pushes can interleave with streamed replies.
 - **There is no built-in TLS.** Terminate it in front of the server.

@@ -17,6 +17,7 @@ use super::{
         envelope::{Envelope, Packet},
         frame_handling::{self, Dispatch, FrameOutcome, ResponseContext},
     },
+    buffered_route::select_buffered_route,
     core::{FrameBuildContext, decode_and_assemble},
     stream_diagnostics,
     stream_handles::{ChunkBudget, ChunkOffer, DispatchHandles, FirstChunk, LoopState},
@@ -218,7 +219,8 @@ where
         state.park(ParkedMessage::Envelope(env))?;
         return Ok(Dispatch::Continue);
     }
-    let Some(service) = handles.ctx.routes.get(&env.id) else {
+    let Some(selection) = select_buffered_route(handles.ctx.routes, handles.ctx.fallback, env.id)
+    else {
         warn!(
             message_id = env.id,
             correlation_id = ?env.correlation_id,
@@ -226,9 +228,10 @@ where
         );
         return Ok(Dispatch::Continue);
     };
+    selection.log_fallback_dispatch(env.correlation_id);
     frame_handling::forward_response(
         env,
-        service,
+        selection.service(),
         ResponseContext {
             serializer: handles.ctx.serializer,
             sink: handles.sink,

@@ -55,6 +55,7 @@ where
             ConnectionProcessingContext {
                 routes: &routes,
                 streaming_routes: &self.streaming_handlers,
+                fallback: self.fallback.as_ref(),
                 serializer: self.serializer.as_ref(),
                 codec: &self.codec,
                 on_connect: self.on_connect.as_deref(),

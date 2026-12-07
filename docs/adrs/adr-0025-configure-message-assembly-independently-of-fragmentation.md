@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 024: configure message assembly independently of fragmentation
+# Architectural decision record (ADR) 025: configure message assembly independently of fragmentation
 
 ## Status
 

@@ -98,6 +98,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::error;
 
 use super::{
+    ResponseHandler,
     StreamingHandler,
     envelope::{Envelope, Packet},
     inbound_handler::core::{StreamProcessingContext, process_stream},
@@ -131,6 +132,8 @@ where
     pub(crate) routes: &'a HashMap<u32, HandlerService<E>>,
     /// Streaming handlers keyed by message identifier.
     pub(crate) streaming_routes: &'a HashMap<u32, StreamingHandler>,
+    /// Optional handler consulted when a buffered message matches no route.
+    pub(crate) fallback: Option<&'a ResponseHandler<E>>,
     /// Serializer shared by all frames on the connection.
     pub(crate) serializer: &'a S,
     /// Codec configuration shared by all frames on the connection.
@@ -263,6 +266,7 @@ where
         let InboundConfig {
             routes,
             streaming_routes,
+            fallback,
             serializer,
             codec,
             message_assembler,
@@ -283,6 +287,7 @@ where
             StreamProcessingContext {
                 routes,
                 streaming_routes,
+                fallback,
                 serializer,
                 codec,
                 message_assembler,

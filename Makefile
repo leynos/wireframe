@@ -182,6 +182,17 @@ test-loom: ## Run Loom models and test-support API checks under --cfg loom
 	LOOM_MAX_PREEMPTIONS=$(LOOM_MAX_PREEMPTIONS) RUSTFLAGS="--cfg loom" $(CARGO) test -p $(LOOM_CRATE) $(BUILD_JOBS)
 	CARGO_ENCODED_RUSTFLAGS="--cfg=loom" $(CARGO) test -p wireframe_testing --test loom_api_surface --features runtime-benchmarks $(BUILD_JOBS)
 
+# The scheduled Loom lane builds the library with warnings denied, and its
+# failure mode is silent: a diagnostic stops the build before a model runs.
+# This target reproduces that configuration in the blocking lane, with metrics
+# both on and off, because the two configurations dead-code different items.
+# Both flags travel through CARGO_ENCODED_RUSTFLAGS, joined by the ASCII unit
+# separator, so the check runs under exactly the configuration the lane uses.
+.PHONY: check-loom-warnings
+check-loom-warnings: ## Check the Loom library builds with warnings denied
+	CARGO_ENCODED_RUSTFLAGS="$$(printf '%s\037%s' '--cfg=loom' '-Dwarnings')" $(CARGO) check -p wireframe --lib --features pool,test-support $(BUILD_JOBS)
+	CARGO_ENCODED_RUSTFLAGS="$$(printf '%s\037%s' '--cfg=loom' '-Dwarnings')" $(CARGO) check -p wireframe --lib --no-default-features --features pool,test-support,serializer-bincode $(BUILD_JOBS)
+
 test-doc: ## Run doctests across all features
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test --workspace --doc --all-features $(BUILD_JOBS)
 
