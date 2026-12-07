@@ -291,9 +291,93 @@ fn main() -> wireframe::Result<()> {
 }
 ```
 
-A frame with no matching route is logged and dropped without a response. A
-frame that fails to decode counts towards a failure limit: a connection closes
-after ten failures with no successfully dispatched message in between.
+A frame with no matching route is logged and dropped without a response unless
+you register a [fallback handler](#fallback-handlers). A frame that fails to
+decode counts towards a failure limit: a connection closes after ten failures
+with no successfully dispatched message in between.
+
+### Fallback handlers
+
+`fallback` registers a response-producing handler for any buffered message
+whose identifier has no registered route. It has the same handler shape as
+`route_response`, so it may reply with one frame, several, a stream, or nothing:
+
+<!-- tested-example: guide-fallback-route-example -->
+```rust
+use std::sync::Arc;
+
+use wireframe::{
+    app::{Envelope, Packet, ResponseHandler, WireframeApp},
+    client::WireframeClient,
+    correlation::CorrelatableFrame,
+    response::Response,
+    server::WireframeServer,
+};
+
+const LOGIN: u32 = 1;
+const UNKNOWN: u32 = 9_999;
+
+fn login() -> ResponseHandler<Envelope> {
+    Arc::new(|request: &Envelope| {
+        let reply = Envelope::new(LOGIN, request.correlation_id(), b"ok".to_vec());
+        Box::pin(async move { Response::Single(reply) })
+    })
+}
+
+fn unknown_operation() -> ResponseHandler<Envelope> {
+    Arc::new(|request: &Envelope| {
+        // The fallback keeps the identifier and correlation the peer sent.
+        let status = format!("unknown operation {}", request.id()).into_bytes();
+        let reply = Envelope::new(request.id(), request.correlation_id(), status);
+        Box::pin(async move { Response::Single(reply) })
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app: WireframeApp = WireframeApp::new()?
+        .route_response(LOGIN, login())?
+        .fallback(unknown_operation());
+    let server = WireframeServer::from_app(app).bind("127.0.0.1:0".parse()?)?;
+    let address = server.local_addr().expect("a bound server has an address");
+    let shutdown = server.spawn().await?;
+
+    let mut client = WireframeClient::builder().connect(address).await?;
+    let request = Envelope::new(UNKNOWN, Some(7), Vec::new());
+    let response: Envelope = client.call_correlated(request).await?;
+    assert_eq!(response.id(), UNKNOWN);
+    assert_eq!(response.payload_bytes(), b"unknown operation 9999");
+
+    client.close().await;
+    shutdown.stop();
+    shutdown.drained().await?;
+    Ok(())
+}
+```
+
+The original identifier and correlation identifier reach the handler, so a
+protocol can answer an unknown operation without registering one handler per
+identifier or rewriting the identifier in its codec. A registered route always
+wins; registering another fallback replaces the first; and no identifier is
+reserved. Return `Response::Empty` to answer nothing: the connection stays open
+and serves the next message. With no fallback registered, an unmatched
+identifier is logged and dropped exactly as before.
+
+Two limits apply:
+
+- `wrap` middleware does not run for the fallback, so authentication or
+  authorization performed in middleware does not protect it. Re-check inside
+  the handler if that matters.
+- The fallback answers buffered messages only and never receives a streaming
+  request body. Only an identifier registered with `streaming_route` opens a
+  body stream; an unregistered identifier is treated as buffered (and assembled
+  when an assembler is installed), so it can reach the fallback. The defensive
+  refusal of a streaming message that finds no handler is unchanged.
+
+See [ADR 024](adrs/adr-0024-unknown-route-fallback-handler.md) for the
+rationale and the rejected alternatives. Each fallback dispatch also emits a
+`debug` event naming the message identifier and correlation identifier, and the
+no-fallback warning keeps its existing text and fields.
 
 ### Custom envelopes
 
@@ -450,6 +534,12 @@ reply, call the inner service and then replace `response.frame_mut()`, as
 [the first server](#your-first-server) does. A service can edit the incoming
 bytes through `request.frame_mut()` too. `ServiceRequest` and `ServiceResponse`
 also expose the correlation identifier.
+
+The chain wraps registered routes only. A
+[fallback handler](#fallback-handlers) runs without it, so authentication or
+authorization performed in middleware does not apply to an unmatched
+identifier. If the fallback must be protected, check authorization inside the
+handler as well.
 
 ### What `from_fn` is for
 
@@ -1460,6 +1550,14 @@ assembled and later delivered as a single chunk. The per-connection queue holds
 up to 64 completed messages. A further completion while it is full ends the
 connection with `InvalidData`.
 
+The buffered [fallback handler](#fallback-handlers) never receives a streaming
+request body: only an identifier registered with `streaming_route` opens a body
+stream, and its message goes to that handler. An identifier with no route is
+classified as buffered, so it can reach the fallback once its message
+completes. The defensive refusal of a streaming message that finds no handler
+is unchanged, and the internal streaming fallback that assembles a completed
+message for an existing streaming route is a separate mechanism.
+
 Before each chunk is delivered, assembly checks sequence, message size and any
 declared body total. A duplicate or a gap leaves the partial assembly available
 for recovery. The runtime attempts to deliver `InvalidData` for a terminal
@@ -1567,7 +1665,9 @@ validates the declaration first. A contradiction reports
 `DeclaredTotalTooSmall` or `DeclaredTotalMismatch` even when the frame also
 exceeds the cap. Once the declaration is valid, the runtime rejects an
 oversized first frame with `MessageTooLarge` before buffering it. The cap also
-applies to every continuation.
+applies to every continuation. The per-message check uses checked arithmetic:
+equality with the cap is admitted, and a size that `usize` cannot represent is
+rejected as `usize::MAX`.
 
 Each buffered partial is also charged a fixed
 `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES` (64 bytes) against the aggregate
@@ -1576,6 +1676,16 @@ towards per-frame admission and pressure; `total_buffered_bytes` still reports
 exact payload bytes, and `total_charged_bytes` reports the budget figure.
 Streaming partials carry no entry charge, though their body chunks are metered
 through the connection queue.
+
+The aggregate check uses the same checked arithmetic. A charged total exactly
+equal to a limit is admitted, and one byte beyond it is rejected. A total that
+`usize` cannot represent is rejected with `attempted` set to `usize::MAX`, even
+when a limit is `NonZeroUsize::MAX` or no aggregate budget is configured. When
+both budgets apply, the connection budget is reported first. A refused first
+frame admits nothing, while a refused continuation frees its partial assembly.
+Admission sweeps expired assemblies before it decides, so a refusal preserves
+the post-sweep state. See
+[ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 #### Concurrent assembly cap
 
@@ -2638,15 +2748,17 @@ If you have already sent the request with `send_envelope`, `receive_streaming`
 takes its correlation identifier and returns the same kind of stream. The
 stream borrows the client exclusively while it exists. Dropping it releases
 that borrow, but does not drain unread response frames. In particular, a later
-`call_streaming` can encounter the earlier response's unchecked terminator and
+`call_streaming` can encounter the earlier response's ID-less terminator and
 appear to end immediately. Drain the stream through its terminator before
 reusing the client. If you abandon the stream, or it yields an error before the
 terminator, close the client and reconnect before sending another request.
 
 The stream checks the identifier on every data frame, yielding
-`ClientError::StreamCorrelationMismatch` and ending if one differs. The
-terminator is not checked, so any terminator ends the stream cleanly. Transport
-and decode failures arrive as `ClientError::Wireframe`.
+`ClientError::StreamCorrelationMismatch` and ending if one differs. A
+terminator is accepted when it carries no identifier or the request's own. One
+stamped for a different request yields the same error, so a frame meant for
+another request cannot pass for a clean ending. Transport and decode failures
+arrive as `ClientError::Wireframe`.
 
 For protocols that interleave data with notices,
 `StreamingResponseExt::typed_with` maps each frame to
@@ -2980,7 +3092,11 @@ behaviour to rely on:
   channel makes its senders wait.
 - **The terminator is not stamped.** It skips fragmentation and serialization,
   and keeps whatever correlation identifier you gave it. `before_send` still
-  sees it, and may change it.
+  sees it, and may change it. A client rejects a terminator whose identifier
+  differs from the request's, so leave it without an identifier unless you can
+  derive the request's own. `stream_end_frame` receives only a
+  `ConnectionContext`, which carries no correlation, so a prepared server
+  connection needs an ID-less terminator.
 - **A protocol error ends the connection.** If the stream yields one, no
   terminator is sent. `handle_error` receives the error when the raised value
   has the installed protocol's `ProtocolError` type, which may be

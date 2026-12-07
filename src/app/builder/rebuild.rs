@@ -53,7 +53,7 @@ where
 {
     /// Helper to rebuild the app when changing type parameters.
     ///
-    /// The `WireframeApp` builder carries 15 fields that must be moved together
+    /// The `WireframeApp` builder carries every field that must be moved together
     /// when swapping serializer or codec types. Centralizing the reconstruction
     /// here keeps the transitions consistent and avoids repeating the same
     /// field list across each type-changing method. For smaller builders with
@@ -70,6 +70,7 @@ where
         WireframeApp {
             handlers: self.handlers,
             streaming_handlers: self.streaming_handlers,
+            fallback: self.fallback,
             middleware: self.middleware,
             serializer: params.serializer,
             on_connect: self.on_connect,
@@ -104,6 +105,7 @@ where
         WireframeApp {
             handlers: self.handlers,
             streaming_handlers: self.streaming_handlers,
+            fallback: self.fallback,
             middleware: self.middleware,
             serializer: self.serializer,
             on_connect,

@@ -59,6 +59,17 @@ All notable changes to this project will be documented in this file.
   unchanged; the order in which evicted identifiers are reported is unspecified.
   ([#829](https://github.com/leynos/wireframe/issues/829))
 
+- Reject a stream terminator whose correlation identifier names another
+  request. `ResponseStream` used to accept any terminator, so a frame intended
+  for a different request could end the current stream successfully, and the
+  caller could not tell truncation from normal completion. A terminator with no
+  correlation identifier still ends the stream cleanly; one that carries a
+  different identifier now yields `ClientError::StreamCorrelationMismatch`.
+  Protocols that stamp a fixed identifier must omit it instead: a prepared
+  server connection cannot derive the request's own. See the
+  [migration guide](docs/v0-4-0-migration-guide.md#terminators-must-omit-or-match-the-correlation).
+  ([#833](https://github.com/leynos/wireframe/issues/833))
+
 - **Breaking:** Bound concurrent message assemblies and charge their fixed
   overhead. `MessageAssemblyState` caps in-flight assemblies at 64 by default
   on the server path, configurable with
@@ -78,6 +89,34 @@ All notable changes to this project will be documented in this file.
   [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md) and the
   [migration guide](docs/v0-4-0-migration-guide.md#message-assembly-caps-and-charges-partials).
   ([#830](https://github.com/leynos/wireframe/issues/830))
+
+- Answer messages whose identifier has no registered route with an optional
+  `WireframeApp::fallback` response handler. The handler keeps the original
+  identifier, correlation identifier, and payload, may return any `Response`
+  variant including `Response::Empty`, and does not run `wrap` middleware.
+  Without a fallback, unmatched identifiers are logged and dropped as before.
+  The fallback never receives a streaming body; only an identifier registered
+  with `streaming_route` opens one. See
+  [ADR 024](docs/adrs/adr-0024-unknown-route-fallback-handler.md) and the
+  [users' guide](docs/users-guide.md#fallback-handlers).
+  ([#1016](https://github.com/leynos/wireframe/issues/1016))
+
+- **Fixed:** Reject unrepresentable aggregate assembly totals instead of
+  saturating them into the configured limit. The charged total and the incoming
+  first-frame charge now use checked multiplication and addition, so a sum
+  beyond `usize::MAX` fails with the existing connection or in-flight budget
+  error and `attempted: usize::MAX`. Equality with a limit is still admitted,
+  the connection budget is still reported before the in-flight budget, and a
+  state with no aggregate budget now fails closed when its charged total cannot
+  be represented. A refused first frame adds no partial and no charge to the
+  ledger. See
+  [ADR 021](docs/adrs/adr-0021-bound-concurrent-message-assemblies.md).
+
+  Related issues:
+
+  - [#991](https://github.com/leynos/wireframe/issues/991)
+  - [#987](https://github.com/leynos/wireframe/issues/987)
+  - [#825](https://github.com/leynos/wireframe/issues/825)
 
 - Deliver streaming request bodies to route handlers. A route registered with
   `WireframeApp::streaming_route` receives `RequestParts` and a

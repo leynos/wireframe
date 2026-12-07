@@ -27,6 +27,12 @@ use crate::message_assembler::{
 
 pub mod bad_codec;
 
+// The case generator depends on `proptest`, which is a dev-dependency, so it
+// is compiled only for unit tests and not for the `test-support` feature that
+// integration tests link.
+#[cfg(test)]
+pub(crate) mod budget_cases;
+
 pub mod connection_startup;
 
 pub mod frame_codec;

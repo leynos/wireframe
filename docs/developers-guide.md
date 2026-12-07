@@ -560,6 +560,11 @@ then calls `on_command_end`. Writing the native frame keeps tag, length, or
 padding metadata a custom codec adds outside the payload, which decoding into an
 `Envelope` and re-wrapping would discard. The adapter neither decodes nor
 restamps the frame, so a correlated terminator must be built by the protocol.
+`stream_end_frame` receives only a `ConnectionContext`, which carries no
+request correlation, so a prepared protocol cannot stamp a terminator for the
+request it is ending. The client therefore accepts an ID-less terminator as
+clean completion, and a prepared protocol must emit one: a fixed non-matching
+identifier is rejected with `ClientError::StreamCorrelationMismatch`.
 
 The connection actor stores its outbound producer as one `ActiveOutput` value,
 so a response stream and a multi-packet channel cannot both be active. Its
@@ -683,7 +688,9 @@ The pieces are:
   `client_framing(&codec)` builds it by pairing `codec.decoder()` and
   `codec.encoder()` with `CombinedCodec` from `src/codec/combined.rs`. Unlike
   the server's `ConnectionCodec`, it does not wrap the decoder in
-  `RecoveryDecoder`: a client decode failure ends the call with a `ClientError`.
+  `RecoveryDecoder`: a client decode failure ends the call with a
+  `ClientError`. The `combined` module is absent from `cfg(loom)` builds, where
+  this client runtime is compiled out.
 - `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F>` carries the
   codec from the builder to the connection and sizes the initial read buffer
   from `max_frame_length`.
@@ -1047,16 +1054,18 @@ codec or reserve the maximum frame buffer, and no codec is initialized before
 setup establishes its state.
 
 The processing context does carry the connection's identity. `InboundConfig`
-records the application-wide settings preparation resolved, and
-`ConnectionProcessingContext` adds the per-attempt values, including the
-optional peer address and the shutdown token. `StreamProcessingContext` is the
-subset the frame loop needs, so the loop can name the peer in diagnostics and
-in the recovery hook's `CodecErrorContext`, and the actor can register its push
-handle under a connection identifier. Only the entry point decides whether a
-peer address exists: `handle_connection_with_shutdown` receives the one the
-accept loop resolved, while the public `handle_connection_result` and
-`handle_connection` have none to report and pass `None`. Envelope correlation
-identifiers remain per-frame state on the decoded envelope.
+records the application-wide settings preparation resolved, including the
+optional fallback handler, and `ConnectionProcessingContext` adds the
+per-attempt values, including the optional peer address and the shutdown token.
+`StreamProcessingContext` is the subset the frame loop needs and passes the
+fallback through `DispatchContext`, so the loop can name the peer in
+diagnostics and in the recovery hook's `CodecErrorContext`, and the actor can
+register its push handle under a connection identifier. Only the entry point
+decides whether a peer address exists: `handle_connection_with_shutdown`
+receives the one the accept loop resolved, while the public
+`handle_connection_result` and `handle_connection` have none to report and pass
+`None`. Envelope correlation identifiers remain per-frame state on the decoded
+envelope.
 
 The loop's own boundaries are worth knowing when reading or extending it:
 
@@ -1064,7 +1073,9 @@ The loop's own boundaries are worth knowing when reading or extending it:
   `ConnectionCodec` that frames a stream, so the codec's own state stays
   per-connection. It pairs the codec's halves with `CombinedCodec` from
   `src/codec/combined.rs`, the adapter the client runtime also builds its
-  transport from.
+  transport from. This test-only driver is compiled only in test builds, and
+  the client runtime is absent from `cfg(loom)` builds, so the adapter's module
+  is absent from a Loom dependency build.
 - `src/app/recovery_codec.rs` — `RecoveryDecoder` turns decoder errors into
   `DecodedItem::Failure` values instead of ending the stream.
 - `src/app/inbound_handler/framing.rs` — `prepare_connection_framing` splits a
@@ -1155,6 +1166,7 @@ the inventory that rule implies; a new field belongs in it before it is added.
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Route chains                                       | `HashMap<u32, HandlerService<E>>`, one entry per route id                                       | Built once by preparation from the consumed builder. Duplicate route ids share one handler allocation.                                                                                                                            |
 | Handler                                            | `Arc<dyn Fn>` inside `HandlerService` (the public alias)                                        | The alias is public and a caller may retain a clone, so the `Arc` is part of the API. Preparation *moves* the existing `Arc` out of the consumed builder (`HandlerService::from_owned_route`) instead of cloning it.              |
+| Fallback handler                                   | `Option<ResponseHandler<E>>`, borrowed as `Option<&ResponseHandler<E>>`                         | Registered once for the application and never cloned per connection. Preparation moves it out of the consumed builder; a buffered dispatch builds a per-message service from it with the incoming identifier.                     |
 | Serializer                                         | `Box<S>`, borrowed as `&S`                                                                      | Owned outright by the root; connections borrow it for their own lifetime. Requires `Send + Sync + 'static`, not `Clone` or `Default`.                                                                                             |
 | Codec                                              | `F` by value, cloned per connection                                                             | A connection's framed transport needs its own codec state, so this is a genuine `Clone` template rather than a shared handle.                                                                                                     |
 | Setup and teardown callbacks                       | `Option<Box<ConnectionSetup<C>>>` / `Option<Box<ConnectionTeardown<C>>>`, borrowed as `&dyn Fn` | Registered once, invoked per connection by reference. Never cloned per connection.                                                                                                                                                |
@@ -1611,6 +1623,16 @@ size limit, and `tests/ui/message_assembly_error_exhaustive_match.rs` pins the
 compile-time break caused by the three new variants, matching the existing
 `ClientError` fixture.
 
+The aggregate check uses the same checked arithmetic. `check_aggregate_budgets`
+starts from `checked_charged_total` — the payload ledger plus one entry charge
+per live partial — and adds the incoming charge. An unrepresentable result is
+rejected with `attempted: usize::MAX`, reporting the connection budget before
+the in-flight budget so the documented precedence is preserved. With neither
+aggregate budget configured, an unrepresentable total still fails closed as
+`ConnectionBudgetExceeded` with a `NonZeroUsize::MAX` limit, and equality with
+a configured limit is admitted. See
+[ADR 021's checked-admission addendum](adrs/adr-0021-bound-concurrent-message-assemblies.md#addendum-2026-12-04-checked-aggregate-admission).
+
 ### Streaming assembly state
 
 `MessageAssemblyState` keeps streaming partials in their own map, so a
@@ -1679,6 +1701,14 @@ by contrast, counts buffered and streaming assemblies together. Admission and
 memory-pressure checks use the charged total so an empty assembly is not free;
 the public payload total keeps its previous meaning.
 
+`AssemblyTracker::checked_total_charged_bytes` returns the charged total as an
+`Option<usize>`, so an unrepresentable total reaches admission as a refusal
+instead of being saturated. The public `total_charged_bytes` wrapper
+debug-asserts that the checked total is representable and falls back to
+`usize::MAX` only for a ledger admission did not produce.
+`PartialAssembly::admit_continuation` therefore takes the checked aggregate
+total as `Option<usize>` and maps `None` to the aggregate overflow error.
+
 The concurrent-assembly cap is checked after the duplicate-key, declared-total,
 and size-limit checks, and after the single-frame return, so those outcomes
 keep their precedence. It counts buffered and streaming assemblies together:
@@ -1693,6 +1723,14 @@ Test-only oracles keep the running state honest. `recompute_buffered_bytes`
 scans the map for the payload total, and `indexed_deadlines` reports the index
 length; the property tests in `accounting_property_tests.rs` require both to
 match the public totals after every generated operation.
+
+The test-only `snapshot()` helper in `state_test_support.rs` captures the
+buffered keys with each partial's metadata, body, series and start time, the
+payload ledger, the charged total, the deadline count, the streaming
+identities, and the deferred-eviction queue. `seed_buffered_payload_bytes` sets
+the running payload total directly, so overflow tests construct numeric ledgers
+without allocating near `usize::MAX`; a seeded ledger deliberately breaks the
+rescan invariant.
 
 ### Fragment reassembly accounting and expiry
 
@@ -1743,7 +1781,8 @@ component that owns it:
   recorded; the loop continues without dispatching anything.
 - `Buffered` — a complete message for a buffered route, produced by
   `assembly_dispatch::buffered_outcome` or, with no assembler or assembly
-  state, by `fallback_outcome`; it runs through the middleware chain.
+  state, by `fallback_outcome`; a registered route's message runs through the
+  middleware chain, while the application fallback path bypasses it.
 - `StreamStarted` — produced by `stream_assembly::accept_streaming_first`, or
   by `fallback_outcome`; it opens the slot's handler and admits the first chunk.
 - `StreamChunk` — produced by `stream_assembly::accept_streaming_continuation`;
@@ -1756,6 +1795,20 @@ component that owns it:
   abandoned the message; the loop continues without dispatch.
 - `StreamFailed` — produced when a streaming continuation fails terminally and
   its assembly is removed; the handler's body is failed.
+
+A `Buffered` outcome is dispatched through `select_buffered_route` in
+`src/app/inbound_handler/buffered_route.rs`, which both the live
+(`stream_frame::dispatch_buffered`) and parked
+(`stream_parked::forward_buffered`) paths use. It prefers the registered
+`HandlerService` for the identifier; on a miss it builds a per-dispatch,
+unwrapped service from `WireframeApp::fallback` with the incoming identifier,
+or returns `None`, which keeps the existing `warn!` and `Dispatch::Continue`.
+The fallback bypasses `wrap` middleware and never receives a streaming body:
+only a `streaming_route` identifier opens one, so an unregistered identifier is
+classified as buffered. The `StreamFallback` outcome and the `fallback_outcome`
+helper are assembly-dispatch mechanisms unrelated to `WireframeApp::fallback`:
+`fallback_outcome` returns `Buffered` when the identifier has no streaming
+route, and a streaming outcome only when it does.
 
 ### Streaming dispatch slot architecture
 
@@ -2051,6 +2104,13 @@ Use the Makefile targets as the contributor entrypoint for routine validation:
 - `make test-pool-no-metrics` checks the `pool,serializer-bincode` feature set
   with default features disabled and warnings denied. The required `build-test`
   CI job runs it in the `Pool without metrics compile check` step.
+- `make check-loom-warnings` compiles the library under `--cfg=loom` with
+  warnings denied, once with the default features plus `pool,test-support` and
+  once with `--no-default-features` for the metrics-disabled configuration. The
+  required `build-test` job runs it in the `Loom library warnings` step. The
+  scheduled Advanced Tests lane builds the metrics-enabled configuration
+  overnight, and one diagnostic there stops the lane before a model runs; this
+  target catches that regression per change instead.
 - `make test-release-scripts` runs the release scripts' tests and doctests:
   pytest with `--doctest-modules` over `scripts/release`, on Python 3.14 through
   `uv run --no-project --python 3.14` with `pytest>=8` and `hypothesis>=6`, so
@@ -3344,6 +3404,19 @@ metric recording support. These items remain available in ordinary builds under
 their existing feature gates; Loom builds omit APIs and metric implementations
 that depend on runtime facilities outside the model.
 
+Issue #1010 extends the boundary to the diagnostics the warnings-denied Loom
+build found. Under `cfg(loom)`, the combined codec module
+(`src/codec/combined.rs`, `CombinedCodec`) is excluded: the client runtime is
+compiled out under `cfg(loom)`, and the test-only application driver is
+compiled only in test builds. The preamble rejection reason, its label helper
+and both `inc_preamble_rejection` variants are also excluded, while the public
+`wireframe::metrics::PREAMBLE_REJECTIONS` name stays available.
+`DecodeRejectionReason::as_str` is gated where a Loom build without metrics
+would leave it uncalled. `make check-loom-warnings` compiles the library under
+`cfg(loom)` with warnings denied in both feature configurations, so an item
+that loses its only consumer fails in the blocking lane rather than the
+scheduled one.
+
 What Loom schedules, and what it cannot, decides what the models may assert:
 
 | Shared push-path state                 | Type under `cfg(loom)`                          | Scheduled by Loom |
@@ -3592,6 +3665,17 @@ stuck suite; keep the bound independent of the code under test. Use
 `prop_assert_eq!` on structured values rather than `prop_assert!` on booleans,
 so a shrunk counter-example prints actual against expected. Commit any
 `.proptest-regressions` file proptest writes.
+
+### Shared boundary cases for budget checks
+
+[`src/test_helpers/budget_cases.rs`](../src/test_helpers/budget_cases.rs)
+supplies the shared boundary strategy and checked-addition oracle for the
+byte-budget checks. It generates the four boundary labels — equality, one
+beyond, unrepresentable, and headroom — and the tests compare the per-message
+size check, the aggregate assembly check and `ReassemblyBudget::add_bytes`
+against the same oracle. Near-maximum accumulated values, near-maximum addends,
+and both operands near `usize::MAX` keep the extreme cases reachable without
+allocating payload buffers.
 
 ### Integration-test target layout
 
@@ -3885,7 +3969,7 @@ failure into a pass.
 
 #### Serializer and response-handler bounds
 
-Five fixtures pin the type-level contracts around response streaming and
+Seven fixtures pin the type-level contracts around response streaming and
 prepared applications:
 
 | Fixture                                                | Contract it pins                                                   |
@@ -3893,20 +3977,24 @@ prepared applications:
 | `tests/ui/codec_without_default_serializer.rs`         | `with_codec` needs no `S: Default` once a serializer is installed  |
 | `tests/ui/prepared_app_rejects_borrowed_serializer.rs` | `handle_connection_result` requires `S: 'static`                   |
 | `tests/ui/response_handler_borrows_request.rs`         | a response-handler future may borrow its request across an `await` |
+| `tests/ui/fallback_borrows_request.rs`                 | a fallback future may borrow its request across an `await`         |
 | `tests/ui/prepared_app_rejects_route.rs`               | `PreparedApp` has no `route` method                                |
 | `tests/ui/prepared_app_rejects_route_response.rs`      | `PreparedApp` has no `route_response` method                       |
+| `tests/ui/prepared_app_rejects_fallback.rs`            | `PreparedApp` has no `fallback` method                             |
 
 The first fixture prepares nothing; it only builds an application, so a
 regression that reintroduces the redundant `Default` bound fails to type check.
 The second prepares successfully and fails at the connection boundary, which
 pins that the `'static` requirement belongs to the connection and not to
-preparation. The third passes, because the response handler's higher-ranked
-lifetime lets a handler read request data after an asynchronous step instead of
-copying it up front. The fourth and fifth fixtures prepare successfully and
-then call `route` and `route_response` on the result, which fails to type check
-because `PreparedApp` deliberately has no route-registration surface.
-Preparation fixes the route table, so a call that adds a route belongs on
-`WireframeApp` before `prepare()` rather than on the prepared application.
+preparation. The third and fourth pass, because the response-handler and
+fallback higher-ranked lifetimes let a handler read request data after an
+asynchronous step instead of copying it up front. The last three fixtures
+prepare successfully and then call `route`, `route_response`, or `fallback` on
+the result, which fails to type check because `PreparedApp` deliberately
+exposes no route-registration surface and no method to install or replace a
+fallback after preparation. Preparation fixes the route table and the fallback,
+so a call that changes either belongs on `WireframeApp` before `prepare()`
+rather than on the prepared application.
 
 ### Feature files and step definitions
 
