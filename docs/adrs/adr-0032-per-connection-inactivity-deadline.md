@@ -190,3 +190,18 @@ rescue a deadline that had already passed.
 - [Users' guide: closing idle connections](../users-guide.md#closing-idle-connections).
 
 [^1]: [Hotline session and transport contracts](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#activity-clocks-and-incomplete-input).
+
+## Addendum: server-initiated close precedence (2026-12-07)
+
+Issue [#1017](https://github.com/leynos/wireframe/issues/1017) now provides a
+public server-initiated close. This supersedes the "Consequences" entry that
+said such a close remained outstanding.
+
+The two mechanisms meet at the same boundary between units of work. A close
+already requested when the connection reaches that boundary is carried out
+first, and the due inactivity expiry is not delivered; a graceful close flushes
+the output it had already accepted before the transport closes. A close
+requested while a handler or a streamed reply is running waits for that work,
+exactly as the expiry does. The composition is exercised on a real socket by
+`tests/connection_lifecycle.rs`, the regression for issue
+[#931](https://github.com/leynos/wireframe/issues/931).
