@@ -126,6 +126,9 @@ where
             if shutdown_observed && self.abandon_response_on_shutdown {
                 ResponseCancellationReason::Shutdown.record();
                 self.discard_push_lanes();
+                // The abandoned stream or receiver and its follow-ups must not
+                // outlive the response; clearing the output drops both.
+                self.active_output.clear();
                 return Ok(ResponseOutcome::Cancelled);
             }
             if shutdown_observed {
@@ -144,6 +147,7 @@ where
             };
             self.dispatch_event(event, &mut step)?;
             if self.write_after_peer_close(output, sink).await? == WriteOutcome::Cancelled {
+                self.active_output.clear();
                 return Ok(ResponseOutcome::Cancelled);
             }
             self.run_deferred_command_end();

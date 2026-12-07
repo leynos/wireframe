@@ -50,7 +50,33 @@ where
         if self.active_output.is_multi_packet() {
             return Err(ConnectionStateError::MultiPacketActive);
         }
-        self.active_output = stream.map_or_else(|| ActiveOutput::None, ActiveOutput::Response);
+        // Assigning the output drops any frames the previous one still owed.
+        self.active_output = stream.map_or_else(
+            || ActiveOutput::None,
+            |installed| ActiveOutput::response(installed, Vec::new()),
+        );
+        Ok(())
+    }
+
+    /// Set a streaming response that owes `follow_ups` after its terminator.
+    ///
+    /// The response installer splits a composition before installation, so the
+    /// follow-ups reach the actor already separated from the reply. Replacing
+    /// the output drops any frames the previous one owed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectionStateError::MultiPacketActive`] if a multi-packet
+    /// channel is currently active.
+    pub(super) fn set_response_with_follow_ups(
+        &mut self,
+        stream: FrameStream<F, E>,
+        follow_ups: Vec<F>,
+    ) -> Result<(), ConnectionStateError> {
+        if self.active_output.is_multi_packet() {
+            return Err(ConnectionStateError::MultiPacketActive);
+        }
+        self.active_output = ActiveOutput::response(stream, follow_ups);
         Ok(())
     }
 
@@ -99,14 +125,39 @@ where
         if self.active_output.is_response() {
             return Err(ConnectionStateError::ResponseActive);
         }
+        // Assigning the output drops any frames the previous one still owed.
         self.active_output = channel.map_or_else(
             || ActiveOutput::None,
             |rx| {
                 let mut ctx = MultiPacketContext::new();
                 ctx.install(Some(rx), correlation_id);
-                ActiveOutput::MultiPacket(ctx)
+                ActiveOutput::multi_packet(ctx, Vec::new())
             },
         );
+        Ok(())
+    }
+
+    /// Set a multi-packet channel that owes `follow_ups` after its terminator.
+    ///
+    /// The response installer splits a composition before installation, so the
+    /// follow-ups reach the actor already separated from the channel.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectionStateError::ResponseActive`] if a response stream is
+    /// currently active.
+    pub(super) fn set_multi_packet_with_follow_ups(
+        &mut self,
+        channel: mpsc::Receiver<F>,
+        correlation_id: Option<u64>,
+        follow_ups: Vec<F>,
+    ) -> Result<(), ConnectionStateError> {
+        if self.active_output.is_response() {
+            return Err(ConnectionStateError::ResponseActive);
+        }
+        let mut ctx = MultiPacketContext::new();
+        ctx.install(Some(channel), correlation_id);
+        self.active_output = ActiveOutput::multi_packet(ctx, follow_ups);
         Ok(())
     }
 }

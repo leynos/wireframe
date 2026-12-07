@@ -147,6 +147,16 @@ In ordered mode, reply emission waits behind earlier tickets in its declared
 lane; unordered mode requires explicit permission. Do not impose a global
 application order across independent lanes.
 
+A completion's outputs follow its reply in dispatch-lane submission order, and
+each output keeps the correlation context the adapter supplied. The shipped
+`Response::with_follow_ups` applies that rule to the current API: the reply,
+the stream terminator when one is owed, the follow-ups in submission order, and
+then completion. Outputs submitted through a shared push handle carry no
+dispatch attribution, so their order relative to a reply is unspecified. A
+future association API must define the binding point at which a push belongs to
+a dispatch and use bounded admission that cannot wait on the reply it precedes.
+See roadmap item 21.2.2.
+
 A control action may overtake unrelated unsent data only at a documented frame
 boundary. It must not overtake a causal prerequisite, such as cancellation
 passing the request it cancels. A completion for an unknown ticket, second

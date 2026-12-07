@@ -11,6 +11,7 @@ fn label(response: &Response<Envelope>) -> &'static str {
         Response::Stream(_) => "stream",
         Response::MultiPacket(_) => "multi",
         Response::Empty => "empty",
+        Response::WithFollowUps { .. } => "follow-ups",
     }
 }
 

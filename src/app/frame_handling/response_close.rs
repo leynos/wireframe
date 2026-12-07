@@ -64,7 +64,15 @@ impl ReplyClose {
     pub(super) const fn started(&self) -> Instant { self.started }
 }
 
-/// Deliver `response`, then apply the close its handler asked for, if any.
+/// A reply and the follow-ups it owes, carried through close handling.
+pub(super) struct ReplyDelivery {
+    /// The reply to deliver.
+    pub(super) response: Response<Envelope, ErasedProtocolError>,
+    /// Frames written after the reply and its terminator.
+    pub(super) follow_ups: Vec<Envelope>,
+}
+
+/// Deliver the reply, then apply the close its handler asked for, if any.
 ///
 /// With no close this is plain delivery. An immediate close has no deadline,
 /// so the reply is delivered in full and the connection closes behind it. A
@@ -83,7 +91,7 @@ impl ReplyClose {
 pub(super) async fn deliver_then_close<S, K, F>(
     ctx: &mut ResponseContext<'_, S, K, F>,
     delivery: DeliverySpan,
-    response: Response<Envelope, ErasedProtocolError>,
+    reply: ReplyDelivery,
     close: ReplyClose,
 ) -> io::Result<Dispatch>
 where
@@ -92,9 +100,13 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
+    let ReplyDelivery {
+        response,
+        follow_ups,
+    } = reply;
     let ReplyClose { mode, started } = close;
     let Some(CloseMode::Graceful { deadline }) = mode else {
-        let outcome = deliver(ctx, delivery, response).await?;
+        let outcome = deliver(ctx, delivery, response, follow_ups).await?;
         if let Err(error) = ctx.actor.close_after_reply(mode) {
             warn!("the delivered reply's close could not be recorded: {error}");
             return Ok(Dispatch::Stop);
@@ -102,7 +114,8 @@ where
         return Ok(dispatch_after(outcome));
     };
     let reply_window = deadline.saturating_sub(started.elapsed());
-    let delivered = tokio::time::timeout(reply_window, deliver(ctx, delivery, response)).await;
+    let delivered =
+        tokio::time::timeout(reply_window, deliver(ctx, delivery, response, follow_ups)).await;
     let Ok(outcome) = delivered else {
         if let Err(error) = ctx.actor.close_after_reply(Some(CloseMode::Immediate)) {
             warn!("the abandoned reply's close could not be recorded: {error}");
