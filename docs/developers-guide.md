@@ -803,19 +803,21 @@ caller-owned sink, or consume it as protocol control traffic. The pieces are:
   `ClientStream` that never reports `Pending` cannot stall the executor.
 - `src/client/streaming.rs` and `src/client/routed_response_stream.rs` —
   `call_streaming_routed` and `RoutedResponseStream`. The stream applies the
-  #833 terminator rule, bounds the frames consumed per poll, and returns
-  `Pending` with a self-wake when the budget is exhausted.
-- `src/client/error.rs` — `UnsolicitedSinkError`. `Full` and `Closed` retain the
-  rejected packet and mark the connection unsafe for pooled reuse;
-  `RejectedPending` requires `take_rejected()` before the next routed
+  #833 terminator rule, bounds the frames consumed per poll, returns `Pending`
+  with a self-wake when the budget is exhausted, and notifies the client error
+  hook before yielding a terminal error.
+- `src/client/unsolicited_sink.rs` — `UnsolicitedSinkError`. `Full` and
+  `Closed` retain the rejected packet and mark the connection unsafe for pooled
+  reuse; `RejectedPending` requires `take_rejected()` before the next routed
   operation. Recovering a packet does not restore request/reply
   synchronization, so reconnect after a `Full` or `Closed` failure.
 
 The unit tests live in `src/client/tests/unsolicited.rs`,
-`unsolicited_stream.rs`, and `unsolicited_properties.rs`; the live push-queue
-test is `tests/client_unsolicited_push.rs`, and the behavioural scenarios are
-in the `client_unsolicited` feature. The compile-time surface is covered by
-`tests/ui/client_const_api.rs`.
+`unsolicited_stream.rs`, `unsolicited_stream_errors.rs`,
+`unsolicited_stream_routing.rs`, and `unsolicited_properties.rs`; the live
+push-queue test is `tests/client_unsolicited_push.rs`, and the behavioural
+scenarios are in the `client_unsolicited` feature. The compile-time surface is
+covered by `tests/ui/client_const_api.rs`.
 
 ## Server push path
 
