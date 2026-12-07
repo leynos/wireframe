@@ -14,9 +14,13 @@
 use std::sync::Arc;
 
 use super::{ConnectionContext, WireframeProtocol};
-use crate::{codec::EofError, push::PushHandle};
+use crate::{
+    codec::EofError,
+    inactivity::{InactivityDecision, InactivityExpiry},
+    push::PushHandle,
+};
 
-/// Object-safe view of the six protocol operations.
+/// Object-safe view of the protocol operations.
 ///
 /// The public [`super::ProtocolDispatch`] erases the concrete protocol type
 /// through this trait so that a [`super::ProtocolHooks`] value can own one
@@ -35,6 +39,12 @@ trait ProtocolOperations<F, E>: Send {
     fn stream_end_frame(&mut self, ctx: &mut ConnectionContext) -> Option<F>;
     /// Run the explicit EOF operation.
     fn on_eof(&mut self, error: &EofError, partial_data: &[u8], ctx: &mut ConnectionContext);
+    /// Run the inactivity-expiry operation.
+    fn on_inactivity_expired(
+        &mut self,
+        expiry: &mut InactivityExpiry<F>,
+        ctx: &mut ConnectionContext,
+    ) -> InactivityDecision;
 }
 
 /// Sized adapter that owns the single strong reference to an installed
@@ -78,6 +88,14 @@ where
 
     fn on_eof(&mut self, error: &EofError, partial_data: &[u8], ctx: &mut ConnectionContext) {
         self.protocol.on_eof(error, partial_data, ctx);
+    }
+
+    fn on_inactivity_expired(
+        &mut self,
+        expiry: &mut InactivityExpiry<F>,
+        ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        self.protocol.on_inactivity_expired(expiry, ctx)
     }
 }
 
@@ -142,5 +160,14 @@ impl<F, E> ProtocolDispatch<F, E> {
         ctx: &mut ConnectionContext,
     ) {
         self.operations.on_eof(error, partial_data, ctx);
+    }
+
+    /// Run the `on_inactivity_expired` operation.
+    pub(crate) fn on_inactivity_expired(
+        &mut self,
+        expiry: &mut InactivityExpiry<F>,
+        ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        self.operations.on_inactivity_expired(expiry, ctx)
     }
 }

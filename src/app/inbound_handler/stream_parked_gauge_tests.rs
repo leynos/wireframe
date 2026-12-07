@@ -15,7 +15,7 @@
 //! child asserts its own numbers, so the parent only has to report a child that
 //! fails and refuse one that claims to have run nothing.
 
-use std::{io, process::Command, sync::Arc};
+use std::{io, process::Command, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
@@ -189,24 +189,29 @@ fn gauge_reads(snapshotter: &Snapshotter, expected: f64) -> bool {
 /// Wait until the parked-body gauge reads `expected`.
 ///
 /// The connection runs on its own task, so the publication that follows a park
-/// is observed by yielding until it lands. The wait is bounded by
-/// [`STEP_WAIT`] on the clock rather than by a count of yields, which would
-/// measure neither wall time nor the progress of the task being watched.
+/// is observed by waiting for it. The wait sleeps in small steps rather than
+/// spinning: a busy yield loop keeps the paused runtime ready, so auto-advance
+/// never runs and a connection blocked on its admission timer cannot progress.
+/// Sleeping lets the runtime advance to that timer, and the wait is bounded by
+/// virtual time rather than by a count of polls.
 pub(super) async fn await_gauge(snapshotter: &Snapshotter, expected: f64) -> TestResult<()> {
-    let observe = async {
-        loop {
-            if gauge_reads(snapshotter, expected) {
-                return;
-            }
-            tokio::task::yield_now().await;
+    /// Virtual time the watcher gives the connection task before failing.
+    const WAIT_LIMIT: Duration = Duration::from_secs(5);
+    /// Virtual time one observation step advances.
+    const STEP: Duration = Duration::from_millis(1);
+
+    let mut waited = Duration::ZERO;
+    while waited < WAIT_LIMIT {
+        if gauge_reads(snapshotter, expected) {
+            return Ok(());
         }
-    };
-    tokio::time::timeout(STEP_WAIT, observe).await.map_err(|_| {
-        TestError::Msg(format!(
-            "the parked gauge never read {expected} within {STEP_WAIT:?}; it reads {}",
-            parked_gauge(snapshotter)
-        ))
-    })
+        tokio::time::sleep(STEP).await;
+        waited += STEP;
+    }
+    Err(TestError::Msg(format!(
+        "the parked gauge never read {expected} within {WAIT_LIMIT:?}; it reads {}",
+        parked_gauge(snapshotter)
+    )))
 }
 
 #[cfg(test)]

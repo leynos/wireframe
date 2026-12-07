@@ -41,15 +41,15 @@ pub(super) enum NextFrame<F> {
 /// tick on every pass. Polling once costs no time at all, which is what a
 /// caller that owes the push lanes an attempt after each batch needs.
 async fn poll_frame<R, F>(
-    pending_frame: &mut Option<F>,
+    pending_frame: &mut Option<Buffered<F>>,
     reader: &mut R,
     bound: Duration,
 ) -> io::Result<NextFrame<F>>
 where
     R: Stream<Item = io::Result<F>> + Unpin,
 {
-    if let Some(frame) = pending_frame.take() {
-        return Ok(NextFrame::Ready(frame));
+    if let Some(buffered) = pending_frame.take() {
+        return Ok(NextFrame::Ready(buffered.item));
     }
     if bound.is_zero() {
         return Ok(match futures::poll!(reader.next()) {
@@ -151,6 +151,28 @@ impl<'a> InboundExpiry<'a> {
     }
 }
 
+/// A frame read while the loop was busy, and when it was read.
+///
+/// The arrival instant travels with the item, so a later deadline judgement
+/// measures when the peer sent it rather than when the loop reached it. One
+/// value also stops the item and its instant from being written apart.
+pub(super) struct Buffered<T> {
+    /// The buffered item.
+    pub(super) item: T,
+    /// Instant at which the item was read.
+    pub(super) read_at: Instant,
+}
+
+impl<T> Buffered<T> {
+    /// Buffer `item`, recording the instant it was read.
+    pub(super) fn new(item: T) -> Self {
+        Self {
+            item,
+            read_at: Instant::now(),
+        }
+    }
+}
+
 /// Read side of the inbound loop.
 ///
 /// Groups the frame buffered while the previous one was being handled with the
@@ -158,8 +180,9 @@ impl<'a> InboundExpiry<'a> {
 /// holding them as one value lets the loop read through a single call that also
 /// observes shutdown.
 pub(super) struct InboundFrames<T, F> {
-    /// Frame read while the previous one was still being handled.
-    pub(super) pending: Option<T>,
+    /// Frame read while the previous one was still being handled, with its
+    /// arrival instant.
+    pub(super) pending: Option<Buffered<T>>,
     /// Fragmentation pipeline, whose expired buffers a timeout drops.
     pub(super) pipeline: FramePipeline<F>,
     /// Reassembled messages, likewise purged on a timeout.

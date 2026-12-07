@@ -37,6 +37,7 @@ mod admission_tests;
 mod outcome_tests;
 
 use crate::{
+    inactivity::ReplySubject,
     message_assembler::{MessageKey, StreamingAssemblyId},
     metrics::StreamingBodyOutcome,
     request::{DEFAULT_BODY_CHANNEL_CAPACITY, QueuedBytes, SendChunkError, accounted_body_channel},
@@ -244,6 +245,7 @@ impl ConnectionStreams {
                 chunk,
                 is_last,
             }),
+            reply_subject: subject_after(is_last),
         });
     }
 
@@ -256,7 +258,15 @@ impl ConnectionStreams {
         let Some(active) = self.active.as_mut() else {
             return false;
         };
-        if active.key != Some(offer.key) || active.pending.is_some() {
+        if active.key != Some(offer.key) {
+            return false;
+        }
+        if offer.is_last {
+            // The peer has finished the message, even if the chunk cannot be
+            // queued because the handler stopped reading.
+            active.reply_subject = ReplySubject::CompletedMessage;
+        }
+        if active.pending.is_some() {
             return false;
         }
         let Some(sender) = active.sender.clone() else {
@@ -323,5 +333,14 @@ impl ConnectionStreams {
             .as_ref()
             .and_then(|active| active.key)
             .is_some_and(|key| keys.contains(&key))
+    }
+}
+
+/// Return what a reply answers once a chunk with this finality has been read.
+const fn subject_after(is_last: bool) -> ReplySubject {
+    if is_last {
+        ReplySubject::CompletedMessage
+    } else {
+        ReplySubject::UnfinishedMessage
     }
 }

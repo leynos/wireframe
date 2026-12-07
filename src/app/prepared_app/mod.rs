@@ -118,6 +118,8 @@ pub struct PreparedApp<
     pub(in crate::app) fragmentation: Option<crate::fragment::FragmentationConfig>,
     /// Maximum interval to wait for the next inbound frame.
     pub(in crate::app) read_timeout_ms: u64,
+    /// Optional inactivity deadline armed for every connection.
+    pub(in crate::app) inactivity: Option<crate::inactivity::InactivityConfig>,
     /// Optional byte caps protecting message and connection memory usage.
     pub(in crate::app) memory_budgets: Option<MemoryBudgets>,
     /// Optional cap on concurrently in-flight message assemblies.
@@ -213,6 +215,7 @@ where
             fragmentation,
             message_assembler,
             read_timeout_ms,
+            inactivity,
             memory_budgets,
             max_concurrent_assemblies,
             recovery_hook,
@@ -238,6 +241,7 @@ where
             session_registry,
             fragmentation,
             read_timeout_ms,
+            inactivity,
             memory_budgets,
             max_concurrent_assemblies,
             recovery_hook,
@@ -363,6 +367,7 @@ where
                 memory_budgets: self.memory_budgets,
                 max_concurrent_assemblies: self.max_concurrent_assemblies,
                 read_timeout_ms: self.read_timeout_ms,
+                inactivity: self.inactivity,
                 push_queues: self.push_queues(),
                 session_registry: Arc::clone(&self.session_registry),
                 peer_addr,

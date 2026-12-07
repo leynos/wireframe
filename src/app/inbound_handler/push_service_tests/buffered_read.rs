@@ -154,21 +154,23 @@ async fn a_stalled_push_write_keeps_the_first_item_it_read(
         "the peer never closed its write half in this case"
     );
     match inbound.pending {
-        Some(DecodedItem::Failure(failure)) => {
-            let (_, origin, consumed) = failure.into_parts();
-            assert_eq!(
-                origin,
-                DecodeOrigin::Decode,
-                "the buffered item must still be the decoder failure"
-            );
-            assert_eq!(
-                consumed, 4,
-                "the failure must keep its own consumed-byte count"
-            );
-        }
-        Some(DecodedItem::Frame(frame)) => {
-            panic!("a later frame overwrote the buffered failure: {frame:?}");
-        }
+        Some(buffered) => match buffered.item {
+            DecodedItem::Failure(failure) => {
+                let (_, origin, consumed) = failure.into_parts();
+                assert_eq!(
+                    origin,
+                    DecodeOrigin::Decode,
+                    "the buffered item must still be the decoder failure"
+                );
+                assert_eq!(
+                    consumed, 4,
+                    "the failure must keep its own consumed-byte count"
+                );
+            }
+            DecodedItem::Frame(frame) => {
+                panic!("a later frame overwrote the buffered failure: {frame:?}");
+            }
+        },
         None => panic!("the read item must be preserved for recovery"),
     }
 }

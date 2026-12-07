@@ -18,6 +18,7 @@ use wireframe::{
         ProtocolHooks,
         WireframeProtocol,
     },
+    inactivity::{InactivityDecision, InactivityExpiry},
     push::PushHandle,
     serializer::BincodeSerializer,
 };
@@ -57,6 +58,11 @@ fn main() {
         stream_end: Some(Box::new(|_ctx: &mut ConnectionContext| Some(Vec::new()))),
         on_eof: Some(Box::new(
             |_error: &EofError, _partial: &[u8], _ctx: &mut ConnectionContext| {},
+        )),
+        on_inactivity_expired: Some(Box::new(
+            |_expiry: &mut InactivityExpiry<Vec<u8>>, _ctx: &mut ConnectionContext| {
+                InactivityDecision::Rearm
+            },
         )),
     }
     .into();

@@ -2,17 +2,25 @@
 //!
 //! The connection entry point owns setup and teardown around the framed work.
 //! These helpers split the borrowed context into the runtime configuration and
-//! its hooks, race setup against the server drain, and turn a processing
-//! result into the connection's exit status.
+//! its hooks, race setup against the server drain, install the setup context
+//! observed on the pipeline, and turn a processing result into the connection's
+//! exit status.
 
 use log::warn;
 use tokio::io;
 
 use super::ConnectionProcessingContext;
 use crate::{
-    app::{connection_runtime::InboundConfig, envelope::Packet, lifecycle::ConnectionSetup},
+    app::{
+        codec_driver::FramePipeline,
+        connection_runtime::InboundConfig,
+        envelope::Packet,
+        lifecycle::ConnectionSetup,
+    },
     close::DrainSignal,
     codec::FrameCodec,
+    hooks::ConnectionContext,
+    inactivity::{InactivityHandle, InactivityTimer},
     serializer::Serializer,
 };
 
@@ -48,6 +56,7 @@ where
             memory_budgets: self.memory_budgets,
             max_concurrent_assemblies: self.max_concurrent_assemblies,
             read_timeout_ms: self.read_timeout_ms,
+            inactivity: self.inactivity,
             shutdown: self.shutdown,
             drain: self.drain,
             push_queues: self.push_queues,
@@ -92,4 +101,20 @@ pub(super) fn report_outcome(result: io::Result<()>) -> io::Result<()> {
             Err(error)
         }
     }
+}
+
+/// Give the pipeline the context setup observed, and return its deadline timer.
+///
+/// Installing the value setup observed — rather than rebuilding an equal one —
+/// means state setup leaves in the context carries into every later callback.
+/// The sink-owned pipeline runs `before_send` too, so it must know which
+/// connection the callback is running for. The timer is taken first because
+/// the loop waits on the same deadline the context's handle writes.
+pub(super) fn install_context<T>(
+    pipeline: &mut FramePipeline<T>,
+    context: ConnectionContext,
+) -> Option<InactivityTimer> {
+    let timer = context.inactivity().map(InactivityHandle::timer);
+    pipeline.set_context(context);
+    timer
 }

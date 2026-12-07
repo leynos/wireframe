@@ -299,7 +299,10 @@ assert!(matches!(explicit, WireframeError::Protocol(())));
 
 `ProtocolHooks` was a struct of optional callbacks. It is now an enum of `None`,
 `Protocol`, and `Custom`, so that a connection holds one reference to its
-protocol. The six callbacks, with the same names, move to `CustomProtocolHooks`.
+protocol. The six callbacks, with the same names, move to
+`CustomProtocolHooks`, which also has a seventh, `on_inactivity_expired`. End a
+literal with `..CustomProtocolHooks::default()` so that it need not name every
+field.
 
 Before:
 
@@ -952,6 +955,10 @@ These features are opt-in:
 - **`with_push_queues` and `with_session_registry`** let a server send frames
   nobody asked for. See
   [Server connections and push queues](users-guide.md#server-connections-and-push-queues).
+- **`WireframeApp::inactivity`** closes a connection that completes no message
+  for a configured period, and `on_inactivity_expired` lets a protocol send a
+  frame, wait again, or stay open instead. See
+  [Closing idle connections](users-guide.md#closing-idle-connections).
 - **`with_recovery_hook` and `recovery_config`** decide what a decoder failure
   does. See [Codec recovery policies](users-guide.md#codec-recovery-policies).
 - **`WireframeClientBuilder::with_codec`** frames a client with the same

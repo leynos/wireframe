@@ -14,6 +14,7 @@ use tracing_test::traced_test;
 use super::{ErasedProtocol, ErasedProtocolError, erase_response_error};
 use crate::{
     hooks::{ConnectionContext, WireframeProtocol},
+    inactivity::{InactivityDecision, InactivityExpiry},
     response::{FrameStream, Response, WireframeError},
 };
 
@@ -45,6 +46,36 @@ impl WireframeProtocol for RecordingProtocol {
             .unwrap_or_else(PoisonError::into_inner)
             .push(error);
     }
+}
+
+/// Protocol that answers an inactivity expiry with a frame and a re-arm.
+struct ProbingProtocol;
+
+impl WireframeProtocol for ProbingProtocol {
+    type Frame = Vec<u8>;
+    type ProtocolError = QueryError;
+
+    fn on_inactivity_expired(
+        &self,
+        expiry: &mut InactivityExpiry<Self::Frame>,
+        _ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        expiry.push_frame(b"probe".to_vec());
+        InactivityDecision::Rearm
+    }
+}
+
+/// The adapter is what every application installs, so a hook it left to its
+/// default would be disabled for all of them: an expiry would always close.
+#[test]
+fn adapter_forwards_the_inactivity_expiry_to_the_protocol() {
+    let adapter = ErasedProtocol::new(ProbingProtocol);
+    let mut expiry = InactivityExpiry::new(std::time::Duration::from_secs(60));
+
+    let decision = adapter.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
+
+    assert_eq!(decision, InactivityDecision::Rearm);
+    assert_eq!(expiry.into_frames(), vec![b"probe".to_vec()]);
 }
 
 /// Build an adapter and the record its protocol appends to.

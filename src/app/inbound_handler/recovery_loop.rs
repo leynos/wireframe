@@ -86,7 +86,9 @@ pub(in crate::app::inbound_handler) fn report_pending_failure<T>(
     inbound: &mut InboundFrames<DecodedItem<T>, T>,
     recovery: &RecoveryCoordinator<'_>,
 ) {
-    if let Some(DecodedItem::Failure(failure)) = inbound.pending.take() {
+    if let Some(DecodedItem::Failure(failure)) =
+        inbound.pending.take().map(|buffered| buffered.item)
+    {
         recovery.report_terminal(failure);
     }
 }

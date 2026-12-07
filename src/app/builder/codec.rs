@@ -43,6 +43,7 @@ where
             on_disconnect,
             push_dlq,
             read_timeout_ms,
+            inactivity,
             recovery_hook,
             recovery_config,
             ..
@@ -65,6 +66,7 @@ where
             session_registry: std::sync::Arc::new(SessionRegistry::new()),
             codec,
             read_timeout_ms,
+            inactivity,
             fragmentation: None,
             message_assembler,
             memory_budgets,

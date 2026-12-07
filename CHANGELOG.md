@@ -68,6 +68,23 @@ All notable changes to this project will be documented in this file.
   and the [users' guide](docs/users-guide.md#framing-with-the-servers-codec).
   ([#1027](https://github.com/leynos/wireframe/issues/1027))
 
+- Add a per-connection inactivity deadline. `WireframeApp::inactivity` arms a
+  deadline on every connection that expires after a configured period without
+  activity. `ActivityRule` selects what re-arms it — by default a completed
+  logical message, so the bytes of an unfinished frame or message never
+  postpone the expiry — and `InactivityHandle`, reached through
+  `ConnectionContext::inactivity`, re-arms or disarms it from any task. The
+  expiry is delivered on the connection's own task to the new
+  `WireframeProtocol::on_inactivity_expired` hook, which may queue frames and
+  returns `InactivityDecision::Close` (the default), `Rearm`, or `Disarm`. A
+  close for inactivity is a normal completion, so teardown runs once.
+  `CustomProtocolHooks` gains a matching `on_inactivity_expired` field, and
+  each expiry increments `wireframe_inactivity_expiries_total`.
+  `read_timeout_ms` keeps its meaning. See
+  [ADR 027](docs/adrs/adr-0027-per-connection-inactivity-deadline.md) and the
+  [users' guide](docs/users-guide.md#closing-idle-connections).
+  ([#1021](https://github.com/leynos/wireframe/issues/1021))
+
 - Adopt `bytebudget` for retained payload byte accounting. Fragment
   reassembly and message assembly now reserve and release payload bytes through
   one crate-private adapter over `bytebudget` `0.0.1-rc.1`, which is a new
@@ -81,7 +98,6 @@ All notable changes to this project will be documented in this file.
   `usize`; error variants and the `usize` accessors are unchanged, so there is
   no source-breaking API change.
   ([#988](https://github.com/leynos/wireframe/issues/988))
-
 - Remove the quadratic expiry scan from the inbound fragment reassembler.
   `Reassembler::push_at` now walks a start-time index holding one
   `(started_at, message id)` record per buffered partial, so an unexpired push

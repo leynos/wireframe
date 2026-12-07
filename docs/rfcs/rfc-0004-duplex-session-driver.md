@@ -128,7 +128,8 @@ Consumer fixtures also establish these observable outcomes:
   deadline's expiry, and the adapter chooses its protocol outcome. A PostgreSQL
   idle-session fixture provides a second consumer. No particular timeout value
   is required (issue #1021).[^4] RFC 0007 owns deadline classes and start
-  points.
+  points, and [ADR 027](../adrs/adr-0027-per-connection-inactivity-deadline.md)
+  records the inactivity deadline the shipped connection loop provides.
 
 mxd, which pins wireframe v0.3.0, illustrates the native-frame workaround in its
 codec.[^5] The Hotline protocol documentation records a login reply with

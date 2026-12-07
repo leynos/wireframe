@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     codec::FrameCodec,
-    connection::{ConnectionActor, PushSink},
+    connection::{ConnectionActor, PendingPushes, PushSink},
     hooks::ErasedProtocolError,
     push::PushPriority,
     serializer::Serializer,
@@ -109,7 +109,7 @@ where
     /// Read half of the connection's framed transport.
     pub(super) reader: &'a mut R,
     /// Item read during the write, kept for the next dispatch.
-    pub(super) pending_frame: &'a mut Option<I>,
+    pub(super) pending_frame: &'a mut Option<super::frames::Buffered<I>>,
     /// Inbound state that keeps expiring while the write is stalled.
     pub(super) expiry: InboundExpiry<'a>,
     /// Cancelled only by a clean EOF, which is permanent for the connection.
@@ -217,8 +217,32 @@ where
     F: FrameCodec,
 {
     let pending = actor.take_pending_pushes();
-    // Both lanes are drained here, so the batch has no single priority to
-    // report and every write is labelled `mixed`.
+    write_bounded(transport, actor, pending, shutdown).await
+}
+
+/// Write `pending` to a peer that is no longer being read from.
+///
+/// Each write is bounded by the connection's shutdown token and by the idle
+/// grace, which restarts for every frame. Reports whether every frame was
+/// written; the first abandoned write drops the frames after it, because a
+/// partial frame on the wire cannot be followed by a whole one.
+///
+/// # Errors
+///
+/// Returns the first transport error raised while writing.
+pub(super) async fn write_bounded<S, K, F>(
+    transport: &mut PushTransport<'_, S, K, F>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    pending: PendingPushes<F::Frame>,
+    shutdown: &CancellationToken,
+) -> io::Result<bool>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+{
+    // A batch drained from both lanes has no single priority to report, so
+    // every write is labelled `mixed`.
     let diagnostics = transport.diagnostics.with_priority(pending.priority);
     for frame in pending.frames {
         let write = transport.write(frame);

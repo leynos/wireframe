@@ -38,7 +38,7 @@ pub(crate) struct PendingPushes<P> {
 
 impl<P> PendingPushes<P> {
     /// Build a batch from frames whose lane no longer applies.
-    const fn mixed(frames: Vec<P>) -> Self {
+    pub(crate) const fn mixed(frames: Vec<P>) -> Self {
         Self {
             priority: None,
             frames,

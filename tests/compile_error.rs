@@ -60,6 +60,9 @@ fn compile_tests() {
     t.pass("tests/ui/connection_context_default_construction.rs");
     t.compile_fail("tests/ui/connection_context_is_non_exhaustive.rs");
     t.pass("tests/ui/protocol_hooks_construction.rs");
+    t.compile_fail("tests/ui/inactivity_decision_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/activity_rule_is_non_exhaustive.rs");
+    t.pass("tests/ui/inactivity_const_api.rs");
     t.pass("tests/ui/server_shutdown_auto_traits.rs");
     t.pass("tests/ui/server_task_guard_join.rs");
     t.compile_fail("tests/ui/server_task_guard_is_must_use.rs");

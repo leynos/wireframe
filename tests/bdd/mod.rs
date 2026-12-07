@@ -31,6 +31,12 @@ mod tested_examples;
 #[path = "../support.rs"]
 mod support;
 
+#[path = "../common/inactivity_support.rs"]
+mod inactivity_support;
+
+#[path = "../common/protocol_request.rs"]
+mod protocol_request;
+
 use wireframe::{app::Envelope, push::PushQueues, serializer::BincodeSerializer};
 
 pub(crate) type TestApp = wireframe::app::WireframeApp<BincodeSerializer, (), Envelope>;

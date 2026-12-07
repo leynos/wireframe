@@ -148,6 +148,17 @@ such as an ACP prompt or a human permission decision, must not inherit an
 unrelated short request timer. Expiry is local evidence, not proof of peer
 cancellation or process exit.
 
+Inactivity is a separate deadline class, and the only one in this list that is
+re-armed. It starts when the connection starts. The adapter or application
+re-arms it, either by selecting which occurrences count as activity — a
+completed logical message, or any decoded frame — or by re-arming it directly
+through a handle; the session never treats raw byte arrival as activity. The
+session owns the clock and cancellation, selects on the expiry, and delivers it
+on the connection's own task, where the adapter chooses the outcome: write a
+frame, change state, re-arm, disarm, or close. No timeout value is prescribed.
+[ADR 027](../adrs/adr-0027-per-connection-inactivity-deadline.md) records the
+shipped form of this class.
+
 Adapters may opt into replacing stale snapshots before publication. An already
 accepted but still-unpublished replaceable frame may be superseded exactly once
 under an atomic reservation exchange; account for any overlapping old/new

@@ -100,6 +100,8 @@ reference when navigating the project's design and architecture material.
 - [ADR 026: server-initiated connection close][adr-026]
   Accepted graceful and immediate close by push handle, connection identifier,
   handler response, and server stop with a drain deadline.
+- [ADR 027: per-connection inactivity deadline][adr-027]
+  Accepted connection-scoped deadline, activity rules, and expiry hook.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
@@ -109,6 +111,7 @@ reference when navigating the project's design and architecture material.
 [adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
 [adr-024]: adrs/adr-0024-unknown-route-fallback-handler.md
 [adr-026]: adrs/adr-0026-server-initiated-connection-close.md
+[adr-027]: adrs/adr-0027-per-connection-inactivity-deadline.md
 
 ## Execution plans
 

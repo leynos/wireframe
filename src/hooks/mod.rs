@@ -33,6 +33,7 @@ pub use protocol::ProtocolHooks;
 
 use crate::{
     codec::EofError,
+    inactivity::{InactivityDecision, InactivityExpiry, InactivityHandle},
     push::{FrameLike, PushHandle},
     session::ConnectionId,
 };
@@ -50,6 +51,8 @@ pub struct ConnectionContext {
     connection_id: Option<ConnectionId>,
     /// Peer address of the accepted socket, absent when it is not reported.
     peer_addr: Option<SocketAddr>,
+    /// Handle to this connection's inactivity deadline, when one is configured.
+    inactivity: Option<InactivityHandle>,
 }
 
 impl ConnectionContext {
@@ -69,6 +72,15 @@ impl ConnectionContext {
     /// absent.
     pub(crate) const fn with_peer_addr(mut self, peer_addr: Option<SocketAddr>) -> Self {
         self.peer_addr = peer_addr;
+        self
+    }
+
+    /// Attach the handle to this connection's inactivity deadline.
+    ///
+    /// The deadline is armed before setup runs, so the setup callback can
+    /// already clone the handle or re-arm through it.
+    pub(crate) fn with_inactivity(mut self, inactivity: Option<InactivityHandle>) -> Self {
+        self.inactivity = inactivity;
         self
     }
 
@@ -104,6 +116,24 @@ impl ConnectionContext {
     /// ```
     #[must_use]
     pub const fn peer_addr(&self) -> Option<SocketAddr> { self.peer_addr }
+
+    /// Return the handle to this connection's inactivity deadline.
+    ///
+    /// The handle is present when the application configured a deadline with
+    /// [`WireframeApp::inactivity`](crate::app::WireframeApp::inactivity) and
+    /// absent otherwise, including for a
+    /// [`crate::connection::ConnectionActor`] driven directly. Clone it to
+    /// re-arm or disarm the deadline from another task.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::hooks::ConnectionContext;
+    ///
+    /// assert!(ConnectionContext::default().inactivity().is_none());
+    /// ```
+    #[must_use]
+    pub const fn inactivity(&self) -> Option<&InactivityHandle> { self.inactivity.as_ref() }
 }
 
 /// Trait encapsulating protocol-specific logic and callbacks.
@@ -295,4 +325,63 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// }
     /// ```
     fn on_eof(&self, _error: &EofError, _partial_data: &[u8], _ctx: &mut ConnectionContext) {}
+
+    /// Called when the connection's inactivity deadline expires.
+    ///
+    /// A prepared server connection calls this hook on its own task when the
+    /// deadline configured with
+    /// [`WireframeApp::inactivity`](crate::app::WireframeApp::inactivity) passes
+    /// without the activity that re-arms it. No frame is part-written when it
+    /// runs. The returned decision is applied to the deadline as soon as the
+    /// hook returns; frames queued on `expiry` are then written to this
+    /// connection, in order and through `before_send`. A re-armed period
+    /// therefore starts before the write, and a closing connection ends only
+    /// after the frames it owes have been written.
+    ///
+    /// The default closes the connection, which is also what happens when no
+    /// protocol is installed. Return [`InactivityDecision::Rearm`] to wait
+    /// another period, or [`InactivityDecision::Disarm`] to leave the deadline
+    /// silent until activity arms it again.
+    ///
+    /// A [`ConnectionActor`][crate::connection::ConnectionActor] driven
+    /// directly has no inactivity deadline and never calls this hook.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::{
+    ///     hooks::{ConnectionContext, WireframeProtocol},
+    ///     inactivity::{InactivityDecision, InactivityExpiry},
+    /// };
+    ///
+    /// struct Probing;
+    ///
+    /// impl WireframeProtocol for Probing {
+    ///     type Frame = Vec<u8>;
+    ///     type ProtocolError = ();
+    ///
+    ///     fn on_inactivity_expired(
+    ///         &self,
+    ///         expiry: &mut InactivityExpiry<Self::Frame>,
+    ///         _ctx: &mut ConnectionContext,
+    ///     ) -> InactivityDecision {
+    ///         // Ask the peer whether it is still there, then wait once more.
+    ///         expiry.push_frame(b"PING".to_vec());
+    ///         InactivityDecision::Rearm
+    ///     }
+    /// }
+    ///
+    /// let mut expiry = InactivityExpiry::new(std::time::Duration::from_secs(60));
+    /// let decision = Probing.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
+    ///
+    /// assert_eq!(decision, InactivityDecision::Rearm);
+    /// assert_eq!(expiry.into_frames(), vec![b"PING".to_vec()]);
+    /// ```
+    fn on_inactivity_expired(
+        &self,
+        _expiry: &mut InactivityExpiry<Self::Frame>,
+        _ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        InactivityDecision::Close
+    }
 }

@@ -27,6 +27,8 @@ use crate::{
 mod fragmentation_properties;
 #[path = "codec_driver_tests/growth_properties.rs"]
 mod growth_properties;
+#[path = "codec_driver_tests/inactivity.rs"]
+mod inactivity;
 #[path = "codec_driver_tests/second_fragment_failure.rs"]
 mod second_fragment_failure;
 #[cfg(feature = "metrics")]

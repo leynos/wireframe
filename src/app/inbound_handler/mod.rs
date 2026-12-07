@@ -113,6 +113,8 @@ mod stream_frame;
 
 mod stream_handles;
 
+mod stream_inactivity;
+
 mod stream_observed;
 
 mod stream_parked;
@@ -156,6 +158,7 @@ use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ErasedProtocolError, ProtocolHooks},
+    inactivity::InactivityConfig,
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
@@ -201,6 +204,8 @@ where
     pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
     /// Maximum interval to wait for the next inbound frame.
     pub(crate) read_timeout_ms: u64,
+    /// Optional inactivity deadline armed for every connection.
+    pub(crate) inactivity: Option<InactivityConfig>,
     /// Server shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
     /// Server drain signal; requesting it closes this connection gracefully.

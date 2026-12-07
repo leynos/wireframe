@@ -23,7 +23,7 @@ const READ_TIMEOUT_MS: u64 = 400;
 #[tokio::test(start_paused = true)]
 async fn the_read_probe_spends_no_time_on_a_pending_reader() -> io::Result<()> {
     let mut reader = stream::pending::<io::Result<u8>>();
-    let mut pending: Option<u8> = None;
+    let mut pending: Option<Buffered<u8>> = None;
     let started = Instant::now();
 
     let next = poll_frame(&mut pending, &mut reader, Duration::ZERO).await?;
@@ -44,7 +44,10 @@ async fn the_read_probe_spends_no_time_on_a_pending_reader() -> io::Result<()> {
 #[tokio::test]
 async fn the_read_probe_returns_a_ready_frame() -> io::Result<()> {
     let mut reader = stream::iter([Ok(1_u8)]);
-    let mut pending = Some(2_u8);
+    let mut pending = Some(Buffered {
+        item: 2,
+        read_at: Instant::now(),
+    });
 
     let next = poll_frame(&mut pending, &mut reader, Duration::ZERO).await?;
 

@@ -21,7 +21,7 @@ use super::{
         recovery_codec::DecodedItem,
     },
     frames::InboundExpiry,
-    push_service::{PushBatch, PushTransport, deliver_pushes, drain_queued},
+    push_service::{PushBatch, PushTransport, deliver_pushes, write_bounded},
     recovery::hold_or_end,
     stream_actions::finish_step,
     stream_dispatch::Connection,
@@ -86,6 +86,7 @@ where
             // connection now, so a truncation is observed even mid-write.
             let held_reader = &mut **reader;
             let mut held = held_reader.map(|read: io::Result<DecodedItem<F::Frame>>| {
+                // Whatever is read here is buffered, so this is its arrival.
                 read.and_then(|item| hold_or_end(item, recovery))
             });
             let mut transport = PushTransport {
@@ -131,7 +132,22 @@ where
     }
 
     /// Deliver frames still queued when the peer stopped writing.
+    ///
+    /// Returns whether every frame was written; a write the peer or the
+    /// server stopped abandons the frames behind it.
     pub(super) async fn drain_pushes(&mut self) -> io::Result<bool> {
+        self.close_with_pushes(Vec::new()).await
+    }
+
+    /// Deliver the queued frames, then `closing`, to a connection that is ending.
+    ///
+    /// The queued frames go first so the frames a protocol supplies for the
+    /// close are the last the peer reads. Every write is bounded by the stop
+    /// token and the idle grace, so a peer that stopped reading cannot hold a
+    /// closing connection open; frames behind an abandoned write are dropped.
+    ///
+    /// Returns whether every frame was written.
+    pub(super) async fn close_with_pushes(&mut self, closing: Vec<F::Frame>) -> io::Result<bool> {
         let serializer = self.ctx.serializer;
         let codec = self.ctx.codec;
         let shutdown = self.shutdown;
@@ -148,7 +164,18 @@ where
             pipeline: &mut inbound.pipeline,
             diagnostics: push_diagnostics::<F>(&**actor),
         };
-        drain_queued(&mut transport, &mut **actor, shutdown).await
+        let queued = actor.take_pending_pushes();
+        if write_bounded(&mut transport, &mut **actor, queued, shutdown).await? {
+            write_bounded(
+                &mut transport,
+                &mut **actor,
+                PendingPushes::mixed(closing),
+                shutdown,
+            )
+            .await
+        } else {
+            Ok(false)
+        }
     }
 }
 

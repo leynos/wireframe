@@ -22,7 +22,7 @@ use metrics_util::{CompositeKey, debugging::DebugValue};
 use super::*;
 use crate::{
     app::{
-        inbound_handler::frames::InboundFrames,
+        inbound_handler::frames::{Buffered, InboundFrames},
         recovery_codec::{DecodeFailure, DecodeOrigin, DecodedItem},
     },
     codec::ProtocolError,
@@ -185,7 +185,10 @@ pub(in crate::app::inbound_handler) fn tight_config() -> RecoveryConfig {
 /// Inbound state holding one failure prefetched before a response finished.
 pub(super) fn inbound_with_pending_failure() -> InboundFrames<DecodedItem<u8>, u8> {
     InboundFrames {
-        pending: Some(DecodedItem::Failure(protocol_failure())),
+        pending: Some(Buffered {
+            item: DecodedItem::Failure(protocol_failure()),
+            read_at: tokio::time::Instant::now(),
+        }),
         pipeline: FramePipeline::new(None),
         message_assembly: None,
         read_deadline: None,

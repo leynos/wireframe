@@ -607,6 +607,58 @@ so a terminal first fragment follows the same index rule as a partial one. The
 [fragment design](generic-message-fragmentation-and-re-assembly-design.md)
 describes the surrounding reassembly boundary.
 
+### Inactivity deadline
+
+`src/inactivity/` owns the per-connection inactivity deadline recorded in
+[ADR 027](adrs/adr-0027-per-connection-inactivity-deadline.md). The deadline is
+one `Option<tokio::time::Instant>` in a `watch` channel. `InactivityHandle`
+writes it and `InactivityTimer`, which only the connection loop holds, reads it.
+`process_stream` arms the handle before protocol setup runs and stores it in
+the `ConnectionContext`, so the frame pipeline, which owns that context, is the
+one place that records activity:
+
+- `stream_frame::dispatch_frame` records `ActivityEvent::FrameDecoded` for every
+  decoded frame;
+- `core::decode_and_assemble` records `ActivityEvent::MessageCompleted` for an
+  outcome that completes a logical message; and
+- `FramePipeline::on_command_end` records `ActivityEvent::CommandEnded` after
+  the protocol's own completion hook.
+
+`ActivityRule::counts` decides which of those re-arm the deadline. Add a new
+kind of activity as an `ActivityEvent`, and decide in that one function which
+rules count it. `ConnectionProtocol` first asks the `ReplySubject` whether the
+event counts at all: `stream_close::forward_attributed` names the subject for
+the one reply it forwards, so the end of a streaming handler's reply to a body
+that is still arriving never reaches the deadline, and restores it afterwards.
+
+`stream_reads::read_event` races `inactivity::expired` against the wait for the
+transport, ahead of the read, and reports `Event::InactivityDue`. The race
+covers that wait alone: once an item has been read, resolving it may hold the
+connection in a decoder quarantine, which an expiry must not cut short. That
+event does no work: `Connection::expire_inactivity`, in `stream_inactivity`, is
+the only place an expiry is delivered, so a connection that never reaches the
+idle race still expires. It runs twice in a step, each time after awaited work
+that may have crossed the deadline and before a buffered frame can be
+dispatched: `upkeep` judges it once stalled and expired bodies have been failed
+(`Upkeep::Bodies`), and again once parked messages have been dispatched
+(`Upkeep::Parked`). It reads the clock itself for that reason, and it loops
+while an expiry's frames are written, because that write is awaited and can
+outlast the period it re-armed. The step checks a requested close before it
+judges the deadline, so a close already recorded wins at that same boundary;
+the idle race reports `Event::CloseRequested` ahead of `Event::InactivityDue`
+for the same reason. Any new await in the step that precedes a frame dispatch
+needs the same treatment. A frame buffered while the loop was busy carries its
+arrival instant in `InboundFrames::pending_since`: one read before the deadline
+passed is dispatched before the deadline is judged, and one read afterwards is
+not. The decision is applied to the deadline before writing anything. A
+connection that stays open writes the hook's frames through `write_pushes`; a
+closing one writes them through `close_with_pushes`, after the frames its push
+queues already held, with every write bounded by `PEER_CLOSED_RESPONSE_GRACE`.
+
+Tests drive the deadline with a paused Tokio clock and assert exact virtual
+instants; see `tests/connection_inactivity.rs` and
+`tests/features/connection_inactivity.feature`.
+
 ### Deferred handler responses
 
 A handler registered with `WireframeApp::route_response` returns a
