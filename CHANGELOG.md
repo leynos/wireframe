@@ -85,7 +85,6 @@ All notable changes to this project will be documented in this file.
   [users' guide](docs/users-guide.md#closing-idle-connections).
   ([#1021](https://github.com/leynos/wireframe/issues/1021))
 
-
 - Adopt `bytebudget` for retained payload byte accounting. Fragment
   reassembly and message assembly now reserve and release payload bytes through
   one crate-private adapter over `bytebudget` `0.0.1-rc.1`, which is a new
