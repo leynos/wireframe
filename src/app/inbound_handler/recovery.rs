@@ -15,16 +15,13 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use super::{
-    super::{
-        frame_handling::purge_expired_assemblies,
-        recovery_codec::{DecodeFailure, DecodeOrigin},
-    },
+    super::recovery_codec::{DecodeFailure, DecodeOrigin},
     frames::purge_expired,
 };
 use crate::{
     app::codec_driver::FramePipeline,
     codec::{CodecError, CodecErrorContext, RecoveryConfig, RecoveryPolicy, RecoveryPolicyHook},
-    message_assembler::{MessageAssemblyState, StreamingAssemblyId},
+    message_assembler::MessageAssemblyState,
 };
 
 // Sibling files rather than a `recovery/` directory: this module remains one
@@ -32,6 +29,8 @@ use crate::{
 // coordinator so the pure step and the hook-consulting step stay separable.
 #[path = "recovery_decision.rs"]
 mod decision;
+#[path = "recovery_pause.rs"]
+mod pause;
 #[path = "recovery_loop.rs"]
 mod recovery_loop;
 
@@ -170,7 +169,8 @@ impl<'a> RecoveryCoordinator<'a> {
         match action {
             RecoveryAction::Drop => None,
             RecoveryAction::Quarantine(duration) => {
-                await_quarantine(duration, shutdown, message_assembly, evicted_streams).await;
+                pause::await_quarantine(duration, shutdown, message_assembly, evicted_streams)
+                    .await;
                 evicted_streams.extend(purge_expired(pipeline, message_assembly));
                 None
             }
@@ -351,50 +351,6 @@ impl<'a> RecoveryCoordinator<'a> {
                 "codec error recovery"
             );
         }
-    }
-}
-
-/// Wait out a quarantine pause, or stop waiting when the connection shuts down.
-async fn await_quarantine(
-    duration: Duration,
-    shutdown: &CancellationToken,
-    message_assembly: &mut Option<MessageAssemblyState>,
-    evicted_streams: &mut Vec<StreamingAssemblyId>,
-) {
-    let deadline = tokio::time::Instant::now() + duration;
-    loop {
-        let now = tokio::time::Instant::now();
-        let remaining = deadline.saturating_duration_since(now);
-        // A partial message whose expiry falls inside the pause must not have
-        // its bytes and slot held until the pause ends. Wake at the earlier of
-        // the two deadlines and purge when the assembly one wins.
-        let next_expiry = message_assembly
-            .as_ref()
-            .and_then(MessageAssemblyState::next_expiry)
-            .map(tokio::time::Instant::from_std)
-            .map(|at| at.saturating_duration_since(now));
-        let wait = next_expiry.map_or(remaining, |expiry| remaining.min(expiry));
-        tokio::select! {
-            biased;
-            () = shutdown.cancelled() => return,
-            () = tokio::time::sleep(wait) => {}
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return;
-        }
-        let purged = purge_expired_assemblies(message_assembly);
-        if purged.is_empty() {
-            // The converted deadline was already past without the state
-            // agreeing it was due, which a paused timer clock can report.
-            // Wait out the pause rather than spin on that deadline.
-            tokio::select! {
-                biased;
-                () = shutdown.cancelled() => {}
-                () = tokio::time::sleep(remaining) => {}
-            }
-            return;
-        }
-        evicted_streams.extend_from_slice(purged.streaming());
     }
 }
 

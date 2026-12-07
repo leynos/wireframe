@@ -155,19 +155,27 @@ async fn send_assembly(
 fn assert_deadline_purge_reported(log: &mut LoggerHandle) -> TestResult {
     let mut reported = false;
     while let Some(record) = log.pop() {
-        let args = record.args();
-        if args.contains("streaming message assemblies expired")
-            && args.contains("newly_evicted=1")
-            && args.contains("deferred=0")
-        {
-            reported = true;
-        }
+        reported |= is_deadline_purge(record.args());
     }
     if reported {
         Ok(())
     } else {
         Err("the deadline wake never reported the evicted streaming body".into())
     }
+}
+
+/// Whether a captured record is the deadline purge's one-eviction report.
+///
+/// The record must name the eviction count and the absence of a deferred
+/// identity, so a later admission sweep's report cannot satisfy it.
+fn is_deadline_purge(args: &str) -> bool {
+    [
+        "streaming message assemblies expired",
+        "newly_evicted=1",
+        "deferred=0",
+    ]
+    .iter()
+    .all(|needle| args.contains(needle))
 }
 
 /// Wait until the loop has parked on the reader more than `after` times.
