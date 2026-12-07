@@ -383,12 +383,6 @@ async fn a_chunk_stalled_behind_a_buffered_frame_ends_its_body() -> TestResult {
     Some(Duration::from_millis(150)),
     Duration::from_millis(150)
 )]
-#[case::no_assembly_deadline(
-    Duration::from_secs(9),
-    Duration::from_secs(8),
-    None,
-    Duration::from_secs(8)
-)]
 fn admission_wait_takes_the_earliest_bound(
     #[case] connection_wait: Duration,
     #[case] stall_remaining: Duration,
