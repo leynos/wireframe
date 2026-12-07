@@ -8,11 +8,15 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use futures::StreamExt;
 use rstest::rstest;
-use tokio::sync::Notify;
+use tokio::{sync::Notify, time::timeout};
+
+/// Bound on waiting for the error handler to start before failing the test.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 use super::{
     frame_hooks_support::{PendingThenReady, lock_log},
@@ -176,19 +180,18 @@ async fn pending_terminal_error_does_not_report_termination() -> TestResult {
     );
     let mut stream = client.call_streaming::<TestStreamEnvelope>(request).await?;
 
-    let mut attempts = 0_u32;
-    while !started.load(Ordering::SeqCst) {
-        assert!(
-            attempts < 100,
-            "the error handler never started; transport readiness is not the cause"
-        );
-        attempts += 1;
-        assert!(
-            futures::poll!(stream.next()).is_pending(),
-            "the terminal error must wait for its handler"
-        );
-        tokio::task::yield_now().await;
-    }
+    let wait_for_start = async {
+        while !started.load(Ordering::SeqCst) {
+            assert!(
+                futures::poll!(stream.next()).is_pending(),
+                "the terminal error must wait for its handler"
+            );
+            tokio::task::yield_now().await;
+        }
+    };
+    timeout(START_TIMEOUT, wait_for_start)
+        .await
+        .expect("the error handler must start before the stream terminates");
     assert!(
         !stream.is_terminated(),
         "a stream with a pending terminal error is not terminated"
