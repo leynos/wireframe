@@ -3,9 +3,11 @@
 //! `capture_output` runs an action under a TRACE-level formatting subscriber
 //! and returns the action's result with a `CapturedLog` holding the formatted
 //! output. The subscriber omits ANSI styling, timestamps, levels and targets,
-//! so each event occupies one line that begins with its message. Capture
-//! decodes the buffered bytes as lossy UTF-8, and a poisoned buffer lock
-//! becomes an I/O error.
+//! so an event whose fields carry no line breaks is written as one line that
+//! begins with its message; callers must still Debug-escape untrusted fields.
+//! Capture decodes the buffered bytes as lossy UTF-8. A poisoned lock while
+//! writing becomes an I/O error, while the final buffer read expects the lock
+//! and panics if it is poisoned.
 //!
 //! `examples/support/client_echo_login_tests.rs` includes this file as its
 //! `capture` child module through `#[path]`.
