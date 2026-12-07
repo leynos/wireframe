@@ -33,9 +33,7 @@ pub(crate) use client_pool::{
 };
 mod decode_rejections;
 pub(crate) mod inactivity;
-
 mod pool_scheduler;
-
 mod preamble_rejections;
 
 mod push_writes;

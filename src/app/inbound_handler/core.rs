@@ -40,6 +40,7 @@ use super::{
     framing::{prepare_connection_framing, report_truncation},
     inbound_frames::{BoundState, build_inbound_frames},
     preemption::DiscardReporting,
+    process_support::install_context,
     recovery,
     stream_dispatch::{self, DispatchContext},
 };
@@ -48,7 +49,7 @@ use crate::{
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
-    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle, InactivityTimer},
+    inactivity::{ActivityEvent, InactivityConfig, InactivityHandle},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -161,22 +162,6 @@ where
             .with_peer_addr(peer_addr)
             .with_inactivity(inactivity.map(InactivityHandle::armed)),
     })
-}
-
-/// Give the pipeline the context setup observed, and return its deadline timer.
-///
-/// Installing the value setup observed — rather than rebuilding an equal one —
-/// means state setup leaves in the context carries into every later callback.
-/// The sink-owned pipeline runs `before_send` too, so it must know which
-/// connection the callback is running for. The timer is taken first because
-/// the loop waits on the same deadline the context's handle writes.
-fn install_context<T>(
-    pipeline: &mut FramePipeline<T>,
-    context: ConnectionContext,
-) -> Option<InactivityTimer> {
-    let timer = context.inactivity().map(InactivityHandle::timer);
-    pipeline.set_context(context);
-    timer
 }
 
 /// Read and process frames until the stream closes or an I/O error occurs.
