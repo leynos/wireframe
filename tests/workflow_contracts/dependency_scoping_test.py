@@ -23,7 +23,9 @@ def manifest() -> dict[str, typ.Any]:
         return tomllib.load(cargo_file)
 
 
-@pytest.mark.parametrize("name", ["tracing-subscriber", "metrics-exporter-prometheus", "itoa"])
+@pytest.mark.parametrize(
+    "name", ["tracing-subscriber", "metrics-exporter-prometheus", "itoa", "memchr"]
+)
 def test_test_dependencies_are_not_runtime_dependencies(manifest: dict[str, typ.Any], name: str) -> None:
     """Test and doctest helpers must not enter the published runtime graph."""
     assert name not in manifest["dependencies"], (
@@ -94,6 +96,17 @@ def test_itoa_remains_available_to_resp_example(manifest: dict[str, typ.Any]) ->
     example = ROOT / "examples" / "resp_codec_impl" / "encode.rs"
     assert "itoa::Buffer::new()" in example.read_text(), (
         "examples/resp_codec_impl/encode.rs must retain its itoa use"
+    )
+
+
+def test_memchr_remains_available_to_resp_example(manifest: dict[str, typ.Any]) -> None:
+    """The RESP example searches for CRLF without a runtime dependency."""
+    assert "memchr" in manifest["dev-dependencies"], (
+        "memchr must remain a dev dependency for the RESP example"
+    )
+    scanner = ROOT / "examples" / "resp_codec_impl" / "line.rs"
+    assert "memchr::memmem::find" in scanner.read_text(), (
+        "examples/resp_codec_impl/line.rs must retain its memchr search"
     )
 
 

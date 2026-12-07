@@ -205,6 +205,8 @@ the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md
   writing project documentation.
 - [Runtime-ownership baselines](runtime-ownership-baselines.md) Recorded
   baselines for the four hot paths Epic #635 proposes to re-topologize.
+- [RESP line-search baseline](resp-line-search-baseline.md) Before-and-after
+  timing for the RESP example's bounded CRLF search.
 - [Server configuration](server/configuration.md) Tuning accept loop backoff
   behaviour and builder options.
 

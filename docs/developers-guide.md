@@ -3145,7 +3145,12 @@ module so the test target exercises the same builder the server runs;
 `examples/packet_enum.rs` uses `examples/packet_enum_impl/` this way.
 `tracing-subscriber` and the Prometheus exporter are development dependencies
 for examples, tests, and doctests; applications supply their own tracing
-subscriber and exporter.
+subscriber and exporter. `memchr` is likewise a root development dependency
+(`Cargo.toml`, `[dev-dependencies]`, `memchr = "2.7"`): the RESP example uses
+`memchr::memmem::find` for its bounded CRLF search in
+`examples/resp_codec_impl/line.rs`, and the dependency stays out of the runtime
+`[dependencies]` table, which
+`tests/workflow_contracts/dependency_scoping_test.py` enforces.
 
 ### Nested-payload validation in `packet_enum`
 
@@ -3203,6 +3208,15 @@ Codec benchmark helpers live in `wireframe_testing::codec_benchmarks`. Bench
 targets, direct unit tests, and BDD fixtures should import the workload matrix,
 measurement helpers, fragmentation helpers, and allocation-label helpers from
 that module instead of coupling to files under `tests/common` with `#[path]`.
+
+The RESP example has a dedicated line-search benchmark, `resp_line_search`
+(`benches/resp_line_search.rs`), registered with
+`required-features = ["examples"]`. Run it with
+`RUSTFLAGS="-D warnings" cargo bench --features examples --bench resp_line_search`;
+it times `parse_frame` on `+OK\r\n` and on a 1024-byte frame (a 1021-byte body
+plus the prefix and CRLF), and writes Criterion baselines under the
+`resp/line_search` group. The recorded figures, timed boundary, and non-claims
+are in [RESP line-search baseline](resp-line-search-baseline.md).
 
 Two of the zero-copy gates assert rather than report, and neither belongs to
 `bench-codec`, because neither depends on host load. The first is
