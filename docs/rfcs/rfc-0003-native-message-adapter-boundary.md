@@ -177,7 +177,7 @@ adapter lets this codec return the Hotline message type and correlation token
 directly. Its inbound-series reassembly and configured bounds remain a
 session/protocol policy; RFC 0007 determines which accounting primitives can
 replace or complement that code.
-[ADR 0024](../adrs/adr-0024-defer-stateful-message-assembler-classification.md)
+[ADR 0025](../adrs/adr-0025-defer-stateful-message-assembler-classification.md)
 records why the shipped payload-only `MessageAssembler` cannot classify
 markerless fragments from connection-local series state; the RFC 0007
 [markerless fixture](rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture)

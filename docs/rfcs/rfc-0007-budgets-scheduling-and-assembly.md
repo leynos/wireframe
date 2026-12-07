@@ -309,7 +309,7 @@ ownership contract. A separately packaged accounting crate is not required.
 The shipped `MessageAssembler::parse_frame_header` hook still receives only
 envelope payload bytes through a shared assembler, so it cannot use live
 connection assembly state to classify markerless fragments.
-[ADR 0024](../adrs/adr-0024-defer-stateful-message-assembler-classification.md)
+[ADR 0025](../adrs/adr-0025-defer-stateful-message-assembler-classification.md)
 records the decision to defer a public extension until this RFC defines that
 boundary; the fixture above is the proposed acceptance target, not shipped
 behaviour. The codec-side series tracker remains the interim adapter

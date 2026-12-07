@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 0024: Defer stateful MessageAssembler classification until RFC 0007
+# Architectural decision record (ADR) 0025: Defer stateful MessageAssembler classification until RFC 0007
 
 ## Status
 
