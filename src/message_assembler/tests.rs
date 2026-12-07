@@ -271,6 +271,14 @@ mod metadata_size_property_tests;
 // accounting_property_tests.rs
 // =============================================================================
 
+#[path = "state_accessors_property_tests.rs"]
+mod state_accessors_property_tests;
+
+// =============================================================================
+// Earliest assembly deadline properties - see
+// state_accessors_property_tests.rs
+// =============================================================================
+
 #[path = "accounting_property_tests.rs"]
 mod accounting_property_tests;
 

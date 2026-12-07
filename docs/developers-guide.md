@@ -1555,7 +1555,9 @@ is split across these modules in `src/message_assembler/`:
   where it meets the fragmentation- and frame-derived values is
   `new_message_assembly_state` in `src/app/frame_handling/assembly.rs`; derived
   memory budgets are widened for an explicit cap in `default_memory_budgets`.
-  See
+  The precedence order and the budget-widening rule are stated in
+  [section 9](generic-message-fragmentation-and-re-assembly-design.md#9-composition-with-streaming-requests-and-messageassembler),
+  and the decision itself, including the finite-expiry rationale, is
   [ADR 025](adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
 - `state_test_support.rs` is the `cfg(test)` view used to compare the running
   totals and indexes against full recomputations.
@@ -1725,6 +1727,28 @@ partial. A rejection produces
 `MessageAssemblyError::TooManyConcurrentAssemblies`. The server path resolves
 the configured cap or `DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when it builds a
 connection's state; the direct constructors stay uncapped.
+
+`MessageAssemblyState::next_expiry` reports the instant the earliest live
+assembly reaches its expiry: the minimum of the oldest buffered start time, the
+oldest streaming start time, and the state's timeout, or `None` when nothing is
+live or the sum is unrepresentable. The connection layer uses it to bound every
+wait that would otherwise hold an expired assembly, so an expiry is always
+enforced at its deadline rather than on the next idle wake-up:
+
+- `InboundFrames::next_frame` waits for the earlier of the idle read deadline
+  and the next assembly expiry, and restarts the idle interval only when the
+  idle deadline itself passed;
+- `InboundExpiry` (the push-write and admission purge path) uses the same
+  earlier deadline; and
+- the quarantine pause in `recovery_pause.rs` and a pending streaming-chunk
+  admission in `stream_admission_watch.rs` include the assembly deadline in
+  their waits.
+
+A reply being written to a peer that is not reading is the one wait that cannot
+be interrupted without abandoning a partially written frame, so it defers the
+sweep until the write settles. Streaming assemblies evicted by any purge are
+reported to the loop as identities, never dropped, so their handlers learn the
+eviction.
 
 Test-only oracles keep the running state honest. `recompute_buffered_bytes`
 scans the map for the payload total, and `indexed_deadlines` reports the index
@@ -1986,6 +2010,26 @@ order and leave the gauge above the real total for good, because `Gauge::set`
 assigns rather than advances. A build without the feature compiles the tallies
 out entirely: every entry point has a `#[cfg(not(feature = "metrics"))]` no-op,
 so a disabled build spends nothing per chunk.
+
+### Assembly expiry metrics
+
+`src/metrics/assembly_expiries.rs` defines one series for assemblies dropped
+because they outlived their expiry:
+
+- `wireframe_message_assemblies_expired_total` — a counter whose single `kind`
+  label takes a value from `ExpiredAssemblyKind` (`buffered` or `streaming`),
+  so peer input cannot create new series. A zero count records nothing, so an
+  idle purge creates no series.
+
+`add_expired_assemblies` is the only write path, and it is recorded where
+`MessageAssemblyState` removes the assembly rather than at the reporting
+boundary. Admission-path sweeps evict assemblies the connection never sees, and
+a streaming identity an admission sweep evicted is reported by a later purge,
+so counting at the report would miss the first case and count the second twice.
+The state calls the recorder under the same `metrics` feature gate as the rest
+of the module, and a build without the feature compiles the call out. The
+counter names are the same series an operator scrapes; the users' guide gives
+their meaning.
 
 ### Streaming body diagnostics
 
