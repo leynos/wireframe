@@ -15,7 +15,7 @@ mod capture;
 
 use proptest::prelude::*;
 use rstest::{fixture, rstest};
-use wireframe::app::Envelope;
+use wireframe::{app::Envelope, correlation::CorrelatableFrame};
 
 use self::capture::{CapturedLog, capture_output};
 use super::{
@@ -167,13 +167,15 @@ fn assert_single_event_line(log: &CapturedLog) {
 }
 
 /// Builds the expected mismatch message with both usernames escaped.
-fn expected_mismatch(login: &LoginRequest, ack: &LoginAck) -> String {
+fn expected_mismatch(response: &Envelope, login: &LoginRequest, ack: &LoginAck) -> String {
     format!(
         concat!(
             "login acknowledgement mismatch: sent {:?}, ",
-            "received {:?}"
+            "received {:?}, correlation_id {:?}"
         ),
-        login.username, ack.username
+        login.username,
+        ack.username,
+        response.correlation_id()
     )
 }
 
@@ -233,7 +235,7 @@ fn mismatched_acknowledgement_is_rejected_before_logging(
     let error = outcome.expect_err("a mismatched acknowledgement must be rejected");
     assert_eq!(
         error.to_string(),
-        expected_mismatch(&login, &ack),
+        expected_mismatch(&acknowledgement_response, &login, &ack),
         "both usernames must be escaped in the returned error"
     );
     let mismatch = single_line(&output, LineKind::Mismatch);
@@ -244,6 +246,10 @@ fn mismatched_acknowledgement_is_rejected_before_logging(
     assert!(
         mismatch.contains(&format!("received={}", received.escaped())),
         "the rejected acknowledgement username must be Debug-formatted\n{output}"
+    );
+    assert!(
+        mismatch.contains("correlation_id=Some(42)"),
+        "the mismatch event must keep the correlation ID\n{output}"
     );
     assert_no_event(&output, LineKind::Acceptance);
     assert_single_event_line(&output);
@@ -263,9 +269,13 @@ fn mismatch_error_uses_debug_escaping() {
         error.to_string(),
         concat!(
             "login acknowledgement mismatch: sent \"a\\r\\n\\\"\\\\b\", ",
-            "received \"x\\r\\n\\\"\\\\y\""
+            "received \"x\\r\\n\\\"\\\\y\", correlation_id Some(42)"
         ),
         "the error must escape both usernames"
+    );
+    assert!(
+        output.contains("correlation_id=Some(42)"),
+        "the mismatch event must keep the correlation ID\n{output}"
     );
     assert!(
         output.contains(r"\r\n"),
@@ -335,11 +345,16 @@ proptest! {
         let error = outcome.expect_err("a mismatch must be rejected");
         prop_assert_eq!(
             error.to_string(),
-            expected_mismatch(&login, &ack),
+            expected_mismatch(&response, &login, &ack),
             "the mismatch error must escape both usernames"
         );
         assert_no_event(&output, LineKind::Acceptance);
         let mismatch = single_line(&output, LineKind::Mismatch);
+        prop_assert!(
+            mismatch.contains("correlation_id=Some(42)"),
+            "the mismatch event must keep the correlation ID: {}",
+            output
+        );
         prop_assert!(
             mismatch.contains(&format!("sent={}", sent.escaped())),
             "the mismatch event must escape the sent username: {}",

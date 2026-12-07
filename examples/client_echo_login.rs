@@ -70,17 +70,26 @@ fn log_acknowledgement(response: &Envelope, ack: &LoginAck) {
 /// successful application-level login.
 ///
 /// Both usernames are escaped in the event and the returned error so a hostile
-/// value cannot inject log lines or distort the failure message.
-fn validate_acknowledgement(login: &LoginRequest, ack: &LoginAck) -> ExampleResult<()> {
+/// value cannot inject log lines or distort the failure message. The rejection
+/// keeps the correlation token emitted by the pre-PR acceptance record, so a
+/// rejected reply remains paired with its request.
+fn validate_acknowledgement(
+    response: &Envelope,
+    login: &LoginRequest,
+    ack: &LoginAck,
+) -> ExampleResult<()> {
     if ack.username != login.username {
         error!(
             sent = ?login.username,
             received = ?ack.username,
+            correlation_id = ?response.correlation_id(),
             "login acknowledgement mismatch",
         );
         let error = std::io::Error::other(format!(
-            "login acknowledgement mismatch: sent {:?}, received {:?}",
-            login.username, ack.username
+            "login acknowledgement mismatch: sent {:?}, received {:?}, correlation_id {:?}",
+            login.username,
+            ack.username,
+            response.correlation_id()
         ));
         return Err(error.into());
     }
@@ -95,7 +104,7 @@ fn accept_acknowledgement(
     login: &LoginRequest,
     ack: &LoginAck,
 ) -> ExampleResult<()> {
-    validate_acknowledgement(login, ack)?;
+    validate_acknowledgement(response, login, ack)?;
     log_acknowledgement(response, ack);
     Ok(())
 }
