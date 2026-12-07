@@ -1182,9 +1182,10 @@ decides whether an origin exists: `handle_connection_with_shutdown` receives
 the one the server's handshake resolved, while the public
 `handle_connection_result` and `handle_connection` have none to report and pass
 an empty origin. The decoded preamble is a local of `complete_handshake` until
-the success callback accepts it, so a failed, rejected or abandoned handshake
-drops it there and no origin ever holds it. Envelope correlation identifiers
-remain per-frame state on the decoded envelope.
+the success callback accepts it, or until the handshake completes when no
+success callback is registered; a failed, rejected or abandoned handshake drops
+it there and no origin ever holds it. Envelope correlation identifiers remain
+per-frame state on the decoded envelope.
 
 The loop's own boundaries are worth knowing when reading or extending it:
 

@@ -136,9 +136,11 @@ otherwise: for a different `P`, for a standalone `ConnectionActor`, and for a
 stream passed directly to `PreparedApp::handle_connection_result`.
 
 `WireframeProtocol::on_connection_setup` receives the context, so connection
-setup sees the preamble for its own connection, and `before_send`,
-`on_command_end`, `handle_error`, `stream_end_frame`, and `on_eof` see the same
-value for the rest of the connection.
+setup sees the preamble for its own connection. Later hooks — `before_send`,
+`on_command_end`, `handle_error`, `stream_end_frame`, and `on_eof` — see the
+same value only if setup preserves the context: replacing it, for example with
+`ConnectionContext::default()`, discards the preamble for every later hook on
+that connection.
 
 The value is shared by reference. `ConnectionContext` is `Clone`, so the
 preamble sits behind an `Arc`; a consumer that needs to own a field copies it
