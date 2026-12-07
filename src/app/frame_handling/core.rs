@@ -71,7 +71,7 @@ where
     /// is the codec frame rather than the application [`Envelope`].
     pub(crate) actor: &'a mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     /// View of the connection lent to the route's middleware and handler.
-    pub(crate) connection: ConnectionView<'a>,
+    pub(crate) connection: &'a ConnectionView<'a>,
 }
 
 impl<S, K, F> ResponseContext<'_, S, K, F>

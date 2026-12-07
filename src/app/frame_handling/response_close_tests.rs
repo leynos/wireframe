@@ -201,7 +201,7 @@ async fn replacement_close(delay: bool, mode: CloseMode) -> ReplacementClose {
         pipeline: &mut pipeline,
         codec: &codec,
         actor: &mut actor,
-        connection: crate::app::ConnectionView::detached(),
+        connection: &crate::app::ConnectionView::detached(),
     };
     forward_response(Envelope::new(7, Some(3), vec![1]), &service, ctx)
         .await

@@ -97,16 +97,91 @@ fn lending_state_keeps_the_identity() {
 }
 
 #[test]
-fn copies_of_a_view_lend_the_same_state() {
+fn clones_of_a_view_lend_the_same_state() {
     let session = Session(2);
     let view = ConnectionView::detached().with_state(&session);
-    let copy = view;
+    let clone = view.clone();
 
     assert_eq!(
         view.state::<Session>(),
-        copy.state::<Session>(),
-        "a copied view must lend the same value"
+        clone.state::<Session>(),
+        "a cloned view must lend the same value"
     );
+}
+
+#[test]
+fn preamble_is_recovered_by_its_own_type() {
+    let view = ConnectionView::detached().with_preamble(Session(4));
+
+    assert_eq!(
+        view.preamble::<Session>(),
+        Some(&Session(4)),
+        "the view must report the preamble it was given"
+    );
+    assert!(
+        view.preamble::<u32>().is_none(),
+        "a mismatched preamble type must not downcast"
+    );
+}
+
+#[test]
+fn detached_view_reports_no_preamble() {
+    assert!(
+        ConnectionView::detached().preamble::<Session>().is_none(),
+        "a detached view carries no preamble"
+    );
+}
+
+#[test]
+fn clones_of_a_view_share_one_preamble() {
+    let witness = std::sync::Arc::new(());
+    let view = ConnectionView::detached().with_preamble(std::sync::Arc::clone(&witness));
+    let clone = view.clone();
+
+    assert_eq!(
+        std::sync::Arc::strong_count(&witness),
+        2,
+        "cloning a view must share its preamble, not copy it"
+    );
+    drop((view, clone));
+    assert_eq!(
+        std::sync::Arc::strong_count(&witness),
+        1,
+        "the preamble must be released with the last view"
+    );
+}
+
+#[test]
+fn lending_state_keeps_the_preamble() {
+    let session = Session(9);
+    let view = ConnectionView::detached()
+        .with_preamble(7_u16)
+        .with_state(&session);
+
+    assert_eq!(
+        view.preamble::<u16>(),
+        Some(&7),
+        "lending state must not discard the preamble"
+    );
+}
+
+#[test]
+fn view_from_an_origin_reports_its_peer_and_preamble() {
+    let peer = SocketAddr::from(([127, 0, 0, 1], 4000));
+    let origin = crate::hooks::ConnectionOrigin {
+        peer_addr: Some(peer),
+        preamble: Some(crate::hooks::DecodedPreamble::new(3_u16)),
+    };
+
+    let view = ConnectionView::from_origin(&origin);
+
+    assert_eq!(view.peer_addr(), Some(peer), "the origin's peer must carry");
+    assert_eq!(
+        view.preamble::<u16>(),
+        Some(&3),
+        "the origin's preamble must carry"
+    );
+    assert_eq!(view.connection_id(), None, "an origin names no connection");
 }
 
 #[test]

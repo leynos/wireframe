@@ -88,7 +88,7 @@ impl<'conn> ConnectionStreams<'conn> {
     }
 
     /// Set the view lent to the streaming handlers this slot starts.
-    pub(super) const fn lend(&mut self, connection: ConnectionView<'conn>) {
+    pub(super) fn lend(&mut self, connection: ConnectionView<'conn>) {
         self.connection = connection;
     }
 
@@ -239,7 +239,7 @@ impl<'conn> ConnectionStreams<'conn> {
         let correlation_id = parts.correlation_id();
         let (sender, body) =
             accounted_body_channel(DEFAULT_BODY_CHANNEL_CAPACITY, self.queued.clone());
-        let handler_future = handler(parts, body, self.connection);
+        let handler_future = handler(parts, body, self.connection.clone());
         // The final chunk still has to reach the handler, so the admission owns
         // its own sender clone until the loop records the result.
         let live_sender = (!is_last).then(|| sender.clone());

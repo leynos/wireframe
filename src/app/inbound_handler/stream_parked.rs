@@ -208,7 +208,7 @@ where
             pipeline: handles.pipeline,
             codec: handles.ctx.codec,
             actor: handles.actor,
-            connection: handles.ctx.connection,
+            connection: &handles.ctx.connection,
         },
     )
     .await
@@ -268,7 +268,7 @@ where
     let correlation_id = parts.correlation_id();
     let (sender, stream) =
         accounted_body_channel(DEFAULT_BODY_CHANNEL_CAPACITY, handles.queued.clone());
-    let mut response = streaming_handler(parts, stream, handles.ctx.connection);
+    let mut response = streaming_handler(parts, stream, handles.ctx.connection.clone());
     let budget = ChunkBudget::measure(&handles, parked);
     let offer = PrefilledOffer {
         body,
@@ -391,7 +391,7 @@ where
             pipeline: handles.pipeline,
             codec: handles.ctx.codec,
             actor: handles.actor,
-            connection: handles.ctx.connection,
+            connection: &handles.ctx.connection,
         },
     )
     .await

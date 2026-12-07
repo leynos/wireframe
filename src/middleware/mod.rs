@@ -111,8 +111,8 @@ impl<'conn> ServiceRequest<'conn> {
 
     /// Return the view of the connection this request arrived on.
     ///
-    /// The view is `Copy` and outlives the request, so middleware can keep it
-    /// after forwarding the request to the next service.
+    /// Clone the view to keep it after forwarding the request to the next
+    /// service; the clone outlives the request.
     ///
     /// # Examples
     ///
@@ -123,7 +123,7 @@ impl<'conn> ServiceRequest<'conn> {
     /// assert_eq!(request.connection().connection_id(), None);
     /// ```
     #[must_use]
-    pub const fn connection(&self) -> ConnectionView<'conn> { self.connection }
+    pub const fn connection(&self) -> &ConnectionView<'conn> { &self.connection }
     /// Attach the slot a response-building route publishes its reply through.
     #[must_use]
     pub(crate) fn with_deferred_slot(mut self, slot: DeferredSlot) -> Self {
@@ -243,7 +243,7 @@ where
     /// );
     /// ```
     #[must_use]
-    pub const fn with_connection(mut self, connection: ConnectionView<'a>) -> Self {
+    pub fn with_connection(mut self, connection: ConnectionView<'a>) -> Self {
         self.connection = Some(connection);
         self
     }
@@ -253,7 +253,7 @@ where
     /// The view is detached unless [`with_connection`](Self::with_connection)
     /// set one, which the [`from_fn`] adapter does for every request.
     #[must_use]
-    pub fn connection(&self) -> ConnectionView<'a> { self.connection.unwrap_or_default() }
+    pub fn connection(&self) -> ConnectionView<'a> { self.connection.clone().unwrap_or_default() }
 
     /// Call the next service with the provided request.
     ///
@@ -265,7 +265,7 @@ where
     /// request.
     #[must_use = "await the returned future"]
     pub async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, S::Error> {
-        match self.connection {
+        match self.connection.clone() {
             Some(connection) => self.service.call(req.with_connection(connection)).await,
             None => self.service.call(req).await,
         }
@@ -380,7 +380,7 @@ where
         // The callback's future type cannot vary with the request's lifetime,
         // so the request is handed over detached and the continuation carries
         // the view back to the wrapped service.
-        let connection = req.connection();
+        let connection = req.connection().clone();
         let next = Next::new(&self.service).with_connection(connection);
         (self.f)(req.with_connection(ConnectionView::detached()), next).await
     }

@@ -567,9 +567,10 @@ fn main() {
 
 A factory that collected the decoded preamble for each connection, for example
 from a task-local set by the success handler, no longer runs at that point.
-Behaviour that a protocol hook owns can read
-[`ConnectionContext::preamble`](users-guide.md#using-the-preamble-after-the-handshake)
-instead.
+Read it where it is needed instead: a protocol hook calls
+[`ConnectionContext::preamble`](users-guide.md#using-the-preamble-after-the-handshake),
+and connection setup, handlers, and middleware call `preamble::<P>()` on their
+`ConnectionView`.
 
 Handlers share the session, so it needs interior mutability for anything they
 change, and it must be `Sync`. Teardown still receives it by value, once. The

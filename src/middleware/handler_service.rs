@@ -95,7 +95,7 @@ impl<E: Packet> Service for RouteService<E> {
     async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         // The handler only borrows the envelope, allowing us to consume it
         // afterwards to extract the response payload.
-        let connection = req.connection();
+        let connection = req.connection().clone();
         let env = E::from_parts(PacketParts::new(
             self.id,
             req.correlation_id(),
@@ -138,7 +138,7 @@ impl<E: Packet> Service for ResponseRouteService<E> {
             DeferredSlot::default()
         });
         let correlation_id = req.correlation_id();
-        let connection = req.connection();
+        let connection = req.connection().clone();
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
         let response = (self.handler.as_ref())(&env, connection).await;
         let ticket = deferred.publish(response);

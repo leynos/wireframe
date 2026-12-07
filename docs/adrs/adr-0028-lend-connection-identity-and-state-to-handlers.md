@@ -65,7 +65,7 @@ teardown contract.
 
 ### Option A: lend a borrowed view as an explicit argument (chosen)
 
-Pass a `Copy` view, `ConnectionView<'conn>`, to every handler and store it in
+Pass a view, `ConnectionView<'conn>`, to every handler and store it in
 `ServiceRequest` for middleware. The view holds the connection identifier, the
 peer address, and a type-erased shared borrow of the setup value, recovered with
 `state::<T>()`. The runtime keeps owning the value and lends `&C` only while
@@ -126,13 +126,27 @@ Option A is adopted.
 
 ### The view
 
-`wireframe::app::ConnectionView<'conn>` is a `Copy` value with three accessors:
+`wireframe::app::ConnectionView<'conn>` is a cheaply cloned value with four
+accessors:
 
 - `connection_id()` returns the `ConnectionId` under which the connection's
   push handle is published in the `SessionRegistry`;
 - `peer_addr()` returns the accepted socket's peer address, when one exists;
-  and
+- `preamble::<P>()` returns the preamble the server accepted for the
+  connection, as
+  [ADR 027](adr-0027-carry-the-decoded-preamble-into-the-connection-context.md)
+  carries it; and
 - `state::<T>()` returns `Option<&'conn T>`, borrowing the setup value.
+
+The preamble and the state are held differently, because setup needs one and
+cannot have the other. The state is borrowed for `'conn`, which is what lets
+teardown take it by value. The preamble is immutable and shared behind the
+reference count ADR 027 already gave it, so the `'static` view passed to setup
+can carry it and setup can build its value from the opening exchange. The view
+is therefore `Clone` and not `Copy`: cloning copies the identity and the
+borrow, and shares the preamble. Borrowing the preamble instead would have kept
+the view `Copy`, but a setup callback's future could then not use its view
+after the first `await`.
 
 `state` returns `None` when no setup callback is registered, when the value is
 not a `T`, and during setup itself. The borrow is shared. Several handler
@@ -142,9 +156,9 @@ mutates its state gives it interior mutability, and one that needs part of the
 state in a spawned task stores an `Arc` inside the value and clones it out.
 Both choices stay with the application.
 
-`ConnectionView::detached()` and the `with_connection_id`, `with_peer_addr`, and
-`with_state` builders are public, so a handler or middleware can be
-unit-tested without a connection.
+`ConnectionView::detached()` and the `with_connection_id`, `with_peer_addr`,
+`with_preamble`, and `with_state` builders are public, so a handler or
+middleware can be unit-tested without a connection.
 
 The view is a new type and not the existing `hooks::ConnectionContext`. That
 context is owned by the frame pipeline and lent mutably to `before_send` while
@@ -169,7 +183,8 @@ new bound.
 ### Setup observes identity
 
 `on_connection_setup` takes a callback of `Fn(ConnectionView<'static>) -> Fut`.
-The view carries the identifier and peer address and lends no state.
+The view carries the identifier, the peer address, and the accepted preamble,
+and lends no state.
 
 To make that possible the connection is published before setup runs: the
 runtime builds the push queues and claims the identifier, then awaits setup.
@@ -258,6 +273,9 @@ example of each step.
   `WireframeServer` and asserts that one handler observes different state,
   identifiers, and peer addresses on each, across `route`, `route_response`,
   `streaming_route`, and `wrap`, and that teardown receives each value once.
+- `tests/preamble/view.rs` drives two concurrent connections that sent
+  different preambles through `WireframeServer`, and asserts each reads its own
+  in connection setup and in a route handler.
 - `tests/middleware_connection.rs` covers the `from_fn` contract: a callback
   future that owns its request, the view read from `Next`, and the view
   restored on the forwarded request.

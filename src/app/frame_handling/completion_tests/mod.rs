@@ -250,7 +250,7 @@ where
             pipeline: &mut pipeline,
             codec: &codec,
             actor,
-            connection: crate::app::ConnectionView::detached(),
+            connection: &crate::app::ConnectionView::detached(),
         },
     )
     .await

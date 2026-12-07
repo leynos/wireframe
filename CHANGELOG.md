@@ -8,11 +8,12 @@ All notable changes to this project will be documented in this file.
   state. Every `route`, `route_response`, and `streaming_route` handler now
   receives a `ConnectionView`, and routed middleware reads the same view from
   `ServiceRequest::connection`. The view carries the connection's
-  `ConnectionId`, its peer address, and `state::<T>()`, a shared borrow of the
-  value `on_connection_setup` produced for that connection. Setup receives the
-  view too, and the connection is published before it runs, so setup can find
-  its own push handle in the `SessionRegistry`. Teardown still receives the
-  setup value by value, exactly once. `Handler`, `ResponseHandler`, and
+  `ConnectionId`, its peer address, `preamble::<P>()`, the preamble the server
+  accepted, and `state::<T>()`, a shared borrow of the value
+  `on_connection_setup` produced for that connection. Setup receives the view
+  too, and the connection is published before it runs, so setup can find its
+  own push handle in the `SessionRegistry`. Teardown still receives the setup
+  value by value, exactly once. `Handler`, `ResponseHandler`, and
   `StreamingHandler` gain the view parameter and let the returned future borrow
   its arguments; `ServiceRequest` gains a lifetime; the `on_connection_setup`
   callback takes the view and its value must be `Sync`. A `from_fn` callback
@@ -33,9 +34,8 @@ All notable changes to this project will be documented in this file.
   success callback, or belongs to a handshake abandoned by shutdown is dropped
   before the connection closes, and an accepted one is dropped with its
   connection, or with the last clone of its context if a hook kept one.
-  Callback signatures are unchanged. Route handlers and middleware do not
-  receive the context yet; issue
-  [#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. See
+  Callback signatures are unchanged. Route handlers, middleware, and connection
+  setup read the same value from `ConnectionView::preamble`. See
   [ADR 027](docs/adrs/adr-0027-carry-the-decoded-preamble-into-the-connection-context.md).
   ([#1015](https://github.com/leynos/wireframe/issues/1015))
 

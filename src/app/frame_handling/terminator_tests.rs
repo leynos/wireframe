@@ -282,7 +282,7 @@ pub(super) async fn forward_finished_stream_with(
             pipeline: &mut pipeline,
             codec: &codec,
             actor: &mut actor,
-            connection: crate::app::ConnectionView::detached(),
+            connection: &crate::app::ConnectionView::detached(),
         },
     )
     .await?;

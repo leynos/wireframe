@@ -175,11 +175,10 @@ where
     // strong reference while setup is pending, so the value is taken out of
     // the context and a default left in its place.
     let mut protocol_hooks = std::mem::take(&mut connection.protocol_hooks);
-    // Handlers see the same identity the protocol hooks do, plus the setup
-    // state, which the hooks' own context never carries.
-    let view = ConnectionView::detached()
+    // Handlers see the same identity and preamble the protocol hooks do, plus
+    // the setup state, which the hooks' own context never carries.
+    let view = ConnectionView::from_origin(&connection.origin)
         .with_connection_id(published.connection_id())
-        .with_peer_addr(connection.origin.peer_addr)
         .with_lent_state(connection.state);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,

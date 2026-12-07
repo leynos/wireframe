@@ -1081,10 +1081,9 @@ Keep these in mind:
   server did not accept, such as a stream passed to
   `PreparedApp::handle_connection_result`. Treat `None` as a configuration
   error wherever the protocol requires a preamble.
-- **Only protocol hooks can read it today.** Route handlers and middleware
-  receive the message alone, and `on_connection_setup` on the application takes
-  no arguments. Issue [#1014](https://github.com/leynos/wireframe/issues/1014)
-  tracks giving them the connection's context.
+- **Handlers, middleware, and connection setup read it too.** They receive a
+  [`ConnectionView`](#reading-connection-state-in-a-handler) instead of the
+  context, and its `preamble::<P>()` returns the same value.
 - **Wireframe does not interpret the value.** Any version, capability, or
   sub-protocol field is your own.
 
@@ -1243,12 +1242,16 @@ fn main() -> wireframe::Result<()> {
 }
 ```
 
-The view offers three things:
+The view offers four things:
 
 - `connection_id()` is the identifier the connection is published under in the
   [session registry](#session-registry), which is how any task pushes to it.
 - `peer_addr()` is the accepted socket's peer address. It is `None` for a
   stream you [drive yourself](#driving-accepted-streams-yourself).
+- `preamble::<P>()` is the
+  [preamble the server accepted](#using-the-preamble-after-the-handshake) for
+  this connection. Setup can read it too, so a session can be built from the
+  opening exchange.
 - `state::<T>()` borrows the setup value. It returns `None` when no setup hook
   is registered or when the value is not a `T`.
 

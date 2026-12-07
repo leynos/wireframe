@@ -262,9 +262,8 @@ where
     // building state for. The runtime owns the published value from here, so
     // every early return below deregisters the connection.
     let published = publish_connection(&context.push_queues, &context.session_registry)?;
-    let identity = ConnectionView::detached()
-        .with_connection_id(published.connection_id())
-        .with_peer_addr(context.origin.peer_addr);
+    let identity =
+        ConnectionView::from_origin(&context.origin).with_connection_id(published.connection_id());
     let mut runtime = ConnectionRuntime::new(stream, context.into_inbound_config(published));
 
     // Setup runs before any frame is read. A setup panic or a dropped setup

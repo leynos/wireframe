@@ -238,7 +238,7 @@ where
             pipeline: handles.pipeline,
             codec: handles.ctx.codec,
             actor: handles.actor,
-            connection: handles.ctx.connection,
+            connection: &handles.ctx.connection,
         },
     )
     .await

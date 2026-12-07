@@ -3,20 +3,26 @@
 //! A prepared application is shared by every connection, so nothing captured
 //! by a route closure can belong to one connection. [`ConnectionView`] is how
 //! the runtime tells a handler which connection it is serving: it carries the
-//! [`ConnectionId`], the peer address, and a typed borrow of the value that
-//! [`WireframeApp::on_connection_setup`] produced for that connection.
+//! [`ConnectionId`], the peer address, the preamble the server accepted, and a
+//! typed borrow of the value that [`WireframeApp::on_connection_setup`]
+//! produced for that connection.
 //!
-//! The view borrows; it never owns. The connection runtime keeps the setup
-//! value for the whole connection and hands it by value to teardown once
-//! processing has stopped, so the lifetime `'conn` is what guarantees no
-//! handler can still hold the state when teardown receives it. See
+//! The view borrows the setup value; it never owns it. The connection runtime
+//! keeps that value for the whole connection and hands it by value to teardown
+//! once processing has stopped, so the lifetime `'conn` is what guarantees no
+//! handler can still hold the state when teardown receives it. The preamble is
+//! different: it is immutable and shared behind a reference count, which is
+//! what lets the `'static` view passed to setup carry it too. See
 //! [ADR 028](https://github.com/leynos/wireframe/blob/main/docs/adrs/adr-0028-lend-connection-identity-and-state-to-handlers.md).
 //!
 //! [`WireframeApp::on_connection_setup`]: crate::app::WireframeApp::on_connection_setup
 
 use std::{any::Any, fmt, net::SocketAddr};
 
-use crate::session::ConnectionId;
+use crate::{
+    hooks::{ConnectionOrigin, DecodedPreamble},
+    session::ConnectionId,
+};
 
 /// Type-erased borrow of a connection's setup value.
 ///
@@ -36,7 +42,8 @@ pub(crate) type StateLender<C> = for<'conn> fn(&'conn C) -> LentState<'conn>;
 /// Route handlers, streaming handlers, and connection setup receive the view
 /// as an argument; middleware reads it from
 /// [`ServiceRequest::connection`](crate::middleware::ServiceRequest::connection).
-/// The view is `Copy`, so pass it by value.
+/// The view is cheap to clone: cloning copies the identity and the borrow, and
+/// shares the preamble.
 ///
 /// The state it lends is shared (`&T`), because a streaming handler and the
 /// requests parked behind it can be live on one connection at once. Give the
@@ -69,12 +76,14 @@ pub(crate) type StateLender<C> = for<'conn> fn(&'conn C) -> LentState<'conn>;
 /// assert_eq!(session.requests.load(Ordering::Relaxed), 1);
 /// assert!(view.state::<String>().is_none());
 /// ```
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct ConnectionView<'conn> {
     /// Identifier the connection published under, absent when detached.
     connection_id: Option<ConnectionId>,
     /// Peer address of the accepted socket, absent when it is not reported.
     peer_addr: Option<SocketAddr>,
+    /// Preamble the server accepted for this connection, when it decoded one.
+    preamble: Option<DecodedPreamble>,
     /// Setup value lent for the connection's lifetime, absent without setup.
     state: Option<LentState<'conn>>,
 }
@@ -100,6 +109,21 @@ impl ConnectionView<'static> {
         Self {
             connection_id: None,
             peer_addr: None,
+            preamble: None,
+            state: None,
+        }
+    }
+
+    /// Create the view of a connection the accept side described as `origin`.
+    ///
+    /// The view carries no identifier and lends no state yet: the caller adds
+    /// the identifier once the connection is published, and the state once
+    /// setup has produced it.
+    pub(crate) fn from_origin(origin: &ConnectionOrigin) -> Self {
+        Self {
+            connection_id: None,
+            peer_addr: origin.peer_addr,
+            preamble: origin.preamble.clone(),
             state: None,
         }
     }
@@ -141,6 +165,33 @@ impl<'conn> ConnectionView<'conn> {
         self
     }
 
+    /// Return a copy of this view that reports `preamble` as accepted.
+    ///
+    /// A server fills this in from the preamble its success callback
+    /// accepted. Tests call it to exercise a handler that branches on the
+    /// connection's opening exchange.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::app::ConnectionView;
+    ///
+    /// struct Hello {
+    ///     version: u16,
+    /// }
+    ///
+    /// let view = ConnectionView::detached().with_preamble(Hello { version: 2 });
+    /// assert_eq!(view.preamble::<Hello>().map(|hello| hello.version), Some(2));
+    /// ```
+    #[must_use]
+    pub fn with_preamble<P>(mut self, preamble: P) -> Self
+    where
+        P: Any + Send + Sync,
+    {
+        self.preamble = Some(DecodedPreamble::new(preamble));
+        self
+    }
+
     /// Return a copy of this view that lends `state`.
     ///
     /// The returned view cannot outlive `state`, which is how a unit test
@@ -164,10 +215,11 @@ impl<'conn> ConnectionView<'conn> {
     }
 
     /// Return a copy of this view that lends an already erased state borrow.
-    pub(crate) const fn with_lent_state(self, state: Option<LentState<'_>>) -> ConnectionView<'_> {
+    pub(crate) fn with_lent_state(self, state: Option<LentState<'_>>) -> ConnectionView<'_> {
         ConnectionView {
             connection_id: self.connection_id,
             peer_addr: self.peer_addr,
+            preamble: self.preamble,
             state,
         }
     }
@@ -206,6 +258,28 @@ impl<'conn> ConnectionView<'conn> {
     #[must_use]
     pub const fn peer_addr(&self) -> Option<SocketAddr> { self.peer_addr }
 
+    /// Borrow the preamble the server accepted for this connection as a `P`.
+    ///
+    /// Returns `None` when the connection was not accepted by a
+    /// [`WireframeServer`](crate::server::WireframeServer) configured with a
+    /// preamble, and when the preamble it decoded is not a `P`. Unlike
+    /// [`state`](Self::state), the preamble is available during setup, so a
+    /// setup callback can build its value from the opening exchange.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::app::ConnectionView;
+    ///
+    /// let view = ConnectionView::detached().with_preamble(7_u16);
+    ///
+    /// assert_eq!(view.preamble::<u16>(), Some(&7));
+    /// assert_eq!(view.preamble::<u32>(), None);
+    /// assert_eq!(ConnectionView::detached().preamble::<u16>(), None);
+    /// ```
+    #[must_use]
+    pub fn preamble<P: Any>(&self) -> Option<&P> { self.preamble.as_ref()?.downcast_ref() }
+
     /// Borrow the connection's setup value as a `T`.
     ///
     /// Returns `None` when the application registered no setup callback, when
@@ -232,14 +306,15 @@ impl<'conn> ConnectionView<'conn> {
 }
 
 impl fmt::Debug for ConnectionView<'_> {
-    /// Report the identity and whether state is lent, never the state itself.
+    /// Report the identity and what the view carries, never the values.
     ///
-    /// The setup value is an opaque application type that may hold secrets, so
-    /// it must not reach a log through a derived `Debug`.
+    /// The setup value and the preamble are opaque application types that may
+    /// hold secrets, so neither may reach a log through a derived `Debug`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionView")
             .field("connection_id", &self.connection_id)
             .field("peer_addr", &self.peer_addr)
+            .field("has_preamble", &self.preamble.is_some())
             .field("has_state", &self.state.is_some())
             .finish()
     }

@@ -26,3 +26,5 @@ mod retention;
 mod support;
 #[path = "timeouts.rs"]
 mod timeouts;
+#[path = "view.rs"]
+mod view;

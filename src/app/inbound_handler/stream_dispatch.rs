@@ -130,7 +130,7 @@ where
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
     let mut state = LoopState::new(QueuedBytes::new());
-    state.streams.lend(connection.ctx.connection);
+    state.streams.lend(connection.ctx.connection.clone());
     let outcome = loop {
         match connection.step(&mut state).await {
             Ok(Step::Continue) => {}
