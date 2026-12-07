@@ -7,6 +7,7 @@ use std::{
 };
 
 use futures::StreamExt;
+use rstest::rstest;
 
 use super::{
     frame_hooks_support::{PendingThenReady, lock_log},
@@ -115,6 +116,69 @@ async fn stream_hook_rejection_notifies_before_yielding() -> TestResult {
         },
     )
     .await
+}
+
+/// A stream waiting for its error-hook notification must not report
+/// termination, or a guard loop could exit before the terminal error arrives.
+#[rstest]
+#[tokio::test]
+async fn pending_terminal_error_does_not_report_termination() -> TestResult {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let frames = vec![TestStreamEnvelope::data(
+        MessageId::new(1),
+        CorrelationId::new(1),
+        Payload::new(vec![1]),
+    )];
+    let server = spawn_test_server(frames, true).await?;
+
+    let mut client = WireframeClient::builder()
+        .on_error(delayed_error_handler(Arc::clone(&log)))
+        .try_after_receive(|_ctx| Err(ClientHookError::new("stream frame rejected")))
+        .connect(server.addr)
+        .await?;
+    let request = TestStreamEnvelope::data(
+        MessageId::new(99),
+        CorrelationId::new(1),
+        Payload::new(vec![]),
+    );
+    let mut stream = client.call_streaming::<TestStreamEnvelope>(request).await?;
+
+    assert!(
+        futures::poll!(stream.next()).is_pending(),
+        "the terminal error must wait for its handler"
+    );
+    assert!(
+        !stream.is_terminated(),
+        "a stream with a pending terminal error is not terminated"
+    );
+
+    let error = stream
+        .next()
+        .await
+        .expect("the stream must yield the terminal error")
+        .expect_err("the terminal result must be an error");
+    lock_log(&log).push(b'Y');
+
+    assert!(
+        matches!(
+            error,
+            ClientError::HookRejected {
+                origin: FrameOrigin::StreamResponse,
+                ..
+            }
+        ),
+        "unexpected terminal error: {error:?}"
+    );
+    assert_eq!(
+        &*lock_log(&log),
+        b"NY",
+        "the error hook must complete before the caller observes the error"
+    );
+    assert!(
+        stream.is_terminated(),
+        "termination is visible once the error is delivered"
+    );
+    Ok(())
 }
 
 #[tokio::test]

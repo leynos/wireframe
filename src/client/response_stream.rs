@@ -147,12 +147,15 @@ where
     #[must_use]
     pub const fn correlation_id(&self) -> u64 { self.correlation_id }
 
-    /// Returns `true` once the stream has ended.
+    /// Returns `true` once the stream has ended and any terminal error has
+    /// been delivered.
     ///
     /// A stream ends on a terminator, a decode or correlation error, or a
-    /// disconnect.
+    /// disconnect. While a terminal error is waiting for its error-hook
+    /// notification to complete, this returns `false`, so a guard loop cannot
+    /// exit before the error is yielded.
     #[must_use]
-    pub const fn is_terminated(&self) -> bool { self.terminated }
+    pub const fn is_terminated(&self) -> bool { self.terminated && self.pending_error.is_none() }
 
     /// Returns the number of data frames received so far.
     #[must_use]
