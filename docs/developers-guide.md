@@ -1734,7 +1734,7 @@ and the oldest streaming start time, plus the state's timeout. It is `None`
 when nothing is live or the sum is unrepresentable. The connection layer uses
 it to bound every wait that would otherwise hold an expired assembly, so an
 expiry is enforced at its deadline rather than on the next idle wake-up, except
-for the reply-write wait described below:
+for a reply-producing action described below:
 
 - `InboundFrames::next_frame` waits for the earlier of the idle read deadline
   and the next assembly expiry, and restarts the idle interval only when the
@@ -1745,11 +1745,12 @@ for the reply-write wait described below:
   admission in `stream_admission_watch.rs` include the assembly deadline in
   their waits.
 
-A reply being written to a peer that is not reading is the one wait that cannot
-be interrupted without abandoning a partially written frame, so it defers the
-sweep until the write settles. Streaming assemblies evicted by any purge are
-reported to the loop as identities, never dropped, so their handlers learn the
-eviction.
+A reply-producing action — a buffered handler still running, or a reply being
+written to a peer that is not reading — defers the sweep until it settles,
+because the action owns the assembly state. A reply write cannot be interrupted
+without abandoning a partially written frame. Streaming assemblies evicted by
+any purge are reported to the loop as identities, never dropped, so their
+handlers learn the eviction.
 
 Test-only oracles keep the running state honest. `recompute_buffered_bytes`
 scans the map for the payload total, and `indexed_deadlines` reports the index

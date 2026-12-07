@@ -560,10 +560,11 @@ finite, and every eviction increments
 `wireframe_message_assemblies_expired_total`. The connection's read wait is
 bounded by the earliest live assembly deadline, and the loop sweeps whenever it
 regains control, so a stalled partial is evicted at its configured expiry even
-when `read_timeout_ms` is longer. A reply being written to a peer that is not
-reading cannot be interrupted without abandoning a partially written frame, so
-that one wait defers the sweep until the write settles; the write is bounded by
-shutdown and, once the peer is unobservable, by the peer-close grace.
+when `read_timeout_ms` is longer. A reply-producing action — a buffered handler
+still running, or a reply being written — owns the assembly state until it
+settles, so it defers the sweep until then. A reply write cannot be interrupted
+without abandoning a partially written frame; it is bounded by shutdown and,
+once the peer is unobservable, by the peer-close grace.
 
 Budget enforcement is shared across the full inbound assembly pipeline:
 

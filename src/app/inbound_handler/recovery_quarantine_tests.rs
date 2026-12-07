@@ -332,3 +332,43 @@ async fn quarantine_pause_purges_at_the_assembly_deadline() {
         "the body must be evicted at its expiry, not at the end of the pause"
     );
 }
+
+/// A pause deadline that cannot be represented must not panic.
+///
+/// `Duration::MAX` reaches the pause from configuration and recovery hooks.
+/// The wait treats an unrepresentable deadline as no deadline, so the pause
+/// still ends when the connection shuts down.
+#[tokio::test]
+async fn quarantine_with_an_unrepresentable_duration_ends_on_shutdown() {
+    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, Duration::MAX);
+    let mut coordinator = RecoveryCoordinator::new(Some(&hook), RecoveryConfig::default());
+    let shutdown = CancellationToken::new();
+    let cancel = shutdown.clone();
+    let mut pipeline: FramePipeline<Envelope> = FramePipeline::new(None);
+    let mut message_assembly = None;
+    let mut evicted = Vec::new();
+
+    let cancel_task = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        cancel.cancel();
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        coordinator.apply(
+            protocol_failure(),
+            RecoveryState {
+                pipeline: &mut pipeline,
+                message_assembly: &mut message_assembly,
+                evicted_streams: &mut evicted,
+                shutdown: &shutdown,
+            },
+        ),
+    )
+    .await;
+    cancel_task.await.expect("the cancel task runs");
+
+    assert!(
+        matches!(result, Ok(None)),
+        "an unrepresentable pause ends on shutdown without a disconnect"
+    );
+}

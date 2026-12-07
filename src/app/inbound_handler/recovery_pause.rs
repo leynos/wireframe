@@ -25,35 +25,53 @@ pub(super) async fn await_quarantine(
     message_assembly: &mut Option<MessageAssemblyState>,
     evicted_streams: &mut Vec<StreamingAssemblyId>,
 ) {
-    let deadline = tokio::time::Instant::now() + duration;
+    // An unrepresentable pause deadline is treated as no deadline: the pause
+    // then ends on shutdown, or after its last assembly purge. Saturating the
+    // instant would invent a cap the public API does not define.
+    let deadline = tokio::time::Instant::now().checked_add(duration);
     loop {
         let now = tokio::time::Instant::now();
-        let remaining = deadline.saturating_duration_since(now);
+        let pause_wait = deadline.map(|at| at.saturating_duration_since(now));
         // Wake at the earlier of the two deadlines and purge when the assembly
         // one wins.
-        let next_expiry = message_assembly
+        let expiry_wait = message_assembly
             .as_ref()
             .and_then(MessageAssemblyState::next_expiry)
             .map(tokio::time::Instant::from_std)
             .map(|at| at.saturating_duration_since(now));
-        let wait = next_expiry.map_or(remaining, |expiry| remaining.min(expiry));
+        let wait = match (pause_wait, expiry_wait) {
+            (Some(pause), Some(expiry)) => pause.min(expiry),
+            (Some(pause), None) => pause,
+            (None, Some(expiry)) => expiry,
+            (None, None) => {
+                // Only shutdown can end a pause with no deadline and no live
+                // assembly.
+                shutdown.cancelled().await;
+                return;
+            }
+        };
         tokio::select! {
             biased;
             () = shutdown.cancelled() => return,
             () = tokio::time::sleep(wait) => {}
         }
-        if tokio::time::Instant::now() >= deadline {
+        if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
             return;
         }
         let purged = purge_expired_assemblies(message_assembly);
         if purged.is_empty() {
             // The converted deadline was already past without the state
             // agreeing it was due, which a paused timer clock can report.
-            // Wait out the pause rather than spin on that deadline.
-            tokio::select! {
-                biased;
-                () = shutdown.cancelled() => {}
-                () = tokio::time::sleep(remaining) => {}
+            // Wait out the rest of the original pause rather than spin.
+            match deadline {
+                Some(at) => {
+                    tokio::select! {
+                        biased;
+                        () = shutdown.cancelled() => {}
+                        () = tokio::time::sleep_until(at) => {}
+                    }
+                }
+                None => shutdown.cancelled().await,
             }
             return;
         }

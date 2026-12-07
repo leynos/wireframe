@@ -108,6 +108,7 @@ pub(super) fn default_memory_budgets(
 mod tests {
     //! Coverage for derived default memory budgets.
 
+    use proptest::prelude::*;
     use rstest::rstest;
 
     use super::*;
@@ -219,5 +220,41 @@ mod tests {
             "config.max_buffered_bytes should equal NonZeroUsize::new(frame_budget * \
              DEFAULT_CONNECTION_BUDGET_MULTIPLIER)"
         );
+    }
+    // A derived budget admits any explicit cap and is never lowered by it.
+    // The frame budget is clamped before the multipliers apply, so the
+    // generated values may lie far outside the supported range. The cap is
+    // arbitrary, including `usize::MAX`, where the aggregate floors saturate.
+    proptest! {
+        #[test]
+        fn derived_budgets_admit_any_cap_without_lowering(
+            frame_budget in 1_usize..=MAX_FRAME_LENGTH.saturating_mul(2),
+            cap in proptest::option::of(1_usize..=usize::MAX),
+        ) {
+            let cap_nz = cap.and_then(NonZeroUsize::new);
+            let baseline = default_memory_budgets(frame_budget, None);
+            let budgets = default_memory_budgets(frame_budget, cap_nz);
+
+            prop_assert!(
+                budgets.bytes_per_message().as_usize()
+                    >= baseline.bytes_per_message().as_usize()
+            );
+            prop_assert!(
+                budgets.bytes_per_connection().as_usize()
+                    >= baseline.bytes_per_connection().as_usize()
+            );
+            prop_assert!(
+                budgets.bytes_in_flight().as_usize()
+                    >= baseline.bytes_in_flight().as_usize()
+            );
+
+            if let Some(limited) = cap_nz {
+                let cap_bytes = limited.get();
+                let aggregate = cap_bytes.saturating_mul(ASSEMBLY_CAP_AGGREGATE_MULTIPLIER);
+                prop_assert!(budgets.bytes_per_message().as_usize() >= cap_bytes);
+                prop_assert!(budgets.bytes_per_connection().as_usize() >= aggregate);
+                prop_assert!(budgets.bytes_in_flight().as_usize() >= aggregate);
+            }
+        }
     }
 }
