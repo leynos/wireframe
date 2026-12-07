@@ -49,8 +49,29 @@ where
     run_stateful_test(configure, test_body, spawn_frame_server(ServerMode::Echo)).await
 }
 
-/// Spawn a server that records every received frame without replying.
-pub(super) async fn spawn_record_only_server() -> TestResult<(
+/// A fixed reply the recording server can send for each received frame.
+#[derive(Clone, Copy)]
+enum RecordingReply {
+    /// Write nothing back.
+    None,
+    /// Reply with bytes no test message type can decode.
+    Undecodable,
+}
+
+impl RecordingReply {
+    /// Bytes this reply writes, if any.
+    const fn bytes(self) -> Option<&'static [u8]> {
+        match self {
+            Self::None => None,
+            Self::Undecodable => Some(b"not a decodable envelope"),
+        }
+    }
+}
+
+/// Spawn a server that records every received frame, optionally replying.
+async fn spawn_recording_server(
+    reply: RecordingReply,
+) -> TestResult<(
     SocketAddr,
     tokio::task::JoinHandle<std::io::Result<Vec<Vec<u8>>>>,
 )> {
@@ -61,10 +82,21 @@ pub(super) async fn spawn_record_only_server() -> TestResult<(
         let mut captured = Vec::new();
         while let Some(frame) = framed.next().await {
             captured.push(frame?.to_vec());
+            if let Some(reply_bytes) = reply.bytes() {
+                framed.send(bytes::Bytes::from_static(reply_bytes)).await?;
+            }
         }
         Ok(captured)
     });
     Ok((addr, handle))
+}
+
+/// Spawn a server that records every received frame without replying.
+pub(super) async fn spawn_record_only_server() -> TestResult<(
+    SocketAddr,
+    tokio::task::JoinHandle<std::io::Result<Vec<Vec<u8>>>>,
+)> {
+    spawn_recording_server(RecordingReply::None).await
 }
 
 /// Spawn a server that answers every request with bytes that cannot decode.
@@ -76,20 +108,7 @@ pub(super) async fn spawn_malformed_reply_server() -> TestResult<(
     SocketAddr,
     tokio::task::JoinHandle<std::io::Result<Vec<Vec<u8>>>>,
 )> {
-    let (listener, addr) = bind_loopback().await?;
-    let handle = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await?;
-        let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
-        let mut captured = Vec::new();
-        while let Some(frame) = framed.next().await {
-            captured.push(frame?.to_vec());
-            framed
-                .send(bytes::Bytes::from_static(b"not a decodable envelope"))
-                .await?;
-        }
-        Ok(captured)
-    });
-    Ok((addr, handle))
+    spawn_recording_server(RecordingReply::Undecodable).await
 }
 
 /// Shared harness: start the server, connect, run the body, then reap.
