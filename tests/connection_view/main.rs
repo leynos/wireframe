@@ -12,6 +12,8 @@
 //!   `wrap`.
 //! - [`lifecycle`] proves setup observes the connection's identity and published push handle, and
 //!   that teardown receives each connection's value by value, exactly once.
+//! - [`setup_push`] proves a setup callback that pushes past its own full queue is told so at once,
+//!   and that the connection then starts, delivers what was accepted, and tears down.
 //!
 //! [`WireframeServer`]: wireframe::server::WireframeServer
 //! [`ConnectionView`]: wireframe::app::ConnectionView
@@ -20,4 +22,5 @@
 
 mod isolation;
 mod lifecycle;
+mod setup_push;
 mod support;

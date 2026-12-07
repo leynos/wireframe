@@ -258,12 +258,22 @@ example of each step.
   request keeps compiling. Routed middleware is written as a `Transform` and
   reads the view from the request directly.
 - Setup can now reach its own push handle before anything drains the
-  connection's queues. A frame queued from setup is delivered once the
-  connection starts, but an awaited push on a full queue cannot complete, and
-  setup has no deadline. Setup queues with `try_push`, within the configured
-  capacity. Draining during setup would need framing state that
+  connection's queues, so an awaited push on a full queue could wait for a
+  drain that was itself waiting on setup. The queues are therefore held while
+  setup runs: an awaited push that finds a lane full returns
+  `PushError::QueueFull` at once, and the refused frame is not queued. A push
+  within capacity is accepted and delivered once the connection starts. The
+  hold is released when the connection begins draining, after which a full lane
+  is ordinary back-pressure. Draining during setup was rejected, because it
+  would need framing state that
   [ADR 012](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
-  deliberately builds after setup.
+  deliberately builds after setup; so was a deadline on setup, which would
+  bound the wait without telling the caller why its push failed. Issue
+  [#1071](https://github.com/leynos/wireframe/issues/1071) records the contract.
+- The view travels on the request. Middleware that forwards a request it
+  built with `ServiceRequest::new` forwards a detached view, and the handler
+  behind it reads no state. Such middleware edits the request in place or
+  copies the view with `with_connection`.
 - The compatibility entry points on an unprepared `WireframeApp` follow the
   same contract, because they share the connection path.
 
@@ -273,6 +283,9 @@ example of each step.
   `WireframeServer` and asserts that one handler observes different state,
   identifiers, and peer addresses on each, across `route`, `route_response`,
   `streaming_route`, and `wrap`, and that teardown receives each value once.
+- `tests/connection_view/setup_push.rs` fills a single-slot queue from a setup
+  callback, pushes once more, and asserts the refusal, the delivery of the
+  accepted frame, one teardown, and a released registry entry.
 - `tests/preamble/view.rs` drives two concurrent connections that sent
   different preambles through `WireframeServer`, and asserts each reads its own
   in connection setup and in a route handler.

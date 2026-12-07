@@ -58,6 +58,8 @@ pub(crate) struct PushHandleInner<F> {
     pub(crate) close: Arc<CloseControl>,
     /// Gate serializing the final enqueue with the drain's seal.
     pub(crate) seal: Arc<super::seal::SealGate>,
+    /// Set while a server connection's setup runs and nothing drains the queues.
+    pub(crate) setup_hold: super::setup_hold::SetupHold,
     /// Test hook invoked at named points inside `try_push`.
     ///
     /// Only compiled for unit tests, where it lets a test force the
@@ -97,11 +99,18 @@ impl<F: FrameLike> PushHandle<F> {
     /// The final check and send are atomic with a close-time drain, so a push
     /// that returns `Ok(())` is one the drain can still write.
     ///
+    /// A server connection drains its queues only once its
+    /// [`on_connection_setup`](crate::app::WireframeApp::on_connection_setup)
+    /// callback has returned. Until then a full queue is not waited on: the
+    /// call returns [`PushError::QueueFull`] at once, because the wait could
+    /// only end when setup does, and setup may be the caller.
+    ///
     /// # Errors
     ///
-    /// Returns [`PushError::Closed`] if the receiving end has been dropped, and
+    /// Returns [`PushError::Closed`] if the receiving end has been dropped,
     /// [`PushError::FrameTooLarge`] if the connection's codec cannot encode
-    /// the frame.
+    /// the frame, and [`PushError::QueueFull`] if the queue is full while the
+    /// connection's setup is still running.
     ///
     /// # Examples
     ///
@@ -139,9 +148,11 @@ impl<F: FrameLike> PushHandle<F> {
     ///
     /// # Errors
     ///
-    /// Returns [`PushError::Closed`] if the receiving end has been dropped, and
+    /// Returns [`PushError::Closed`] if the receiving end has been dropped,
     /// [`PushError::FrameTooLarge`] if the connection's codec cannot encode
-    /// the frame.
+    /// the frame, and [`PushError::QueueFull`] if the queue is full while the
+    /// connection's setup is still running, as for
+    /// [`push_high_priority`](Self::push_high_priority).
     ///
     /// # Examples
     ///

@@ -20,6 +20,17 @@ use super::{
 };
 
 impl<F: FrameLike> PushHandle<F> {
+    /// Stop awaited pushes waiting for capacity until setup has finished.
+    ///
+    /// The server calls this before it publishes the handle, so no caller can
+    /// begin a wait that only the end of setup could satisfy.
+    pub(crate) fn hold_for_setup(&self) { self.0.setup_hold.hold(); }
+
+    /// Let awaited pushes wait for capacity again.
+    ///
+    /// Called once the connection is about to drain its queues.
+    pub(crate) fn release_after_setup(&self) { self.0.setup_hold.release(); }
+
     /// Internal helper to push a frame with the requested priority.
     ///
     /// Capacity is reserved before a rate permit is drawn. A permit taken
@@ -74,7 +85,16 @@ impl<F: FrameLike> PushHandle<F> {
         self.0.waits.record_capacity_probe();
         let permit = match tx.try_reserve() {
             Ok(permit) => permit,
-            Err(mpsc::error::TrySendError::Full(())) => self.reserve_capacity(tx).await?,
+            Err(mpsc::error::TrySendError::Full(())) => {
+                // Nothing drains the lanes while the connection's setup runs,
+                // so capacity can only appear once setup ends. Waiting for it
+                // would strand the connection whenever setup is the caller.
+                if self.0.setup_hold.is_held() {
+                    debug!("push refused during setup: priority={priority:?}, queue full");
+                    return Err(PushError::QueueFull);
+                }
+                self.reserve_capacity(tx).await?
+            }
             Err(mpsc::error::TrySendError::Closed(())) => return Err(PushError::Closed),
         };
 

@@ -28,11 +28,14 @@ where
     ///
     /// Nothing drains the connection's push queues until setup returns, so a
     /// frame pushed from setup is held and written once the connection
-    /// starts. Queue at most the configured capacity with
-    /// [`PushHandle::try_push`](crate::push::PushHandle::try_push): awaiting
-    /// `push_high_priority` or `push_low_priority` on a full queue from
-    /// inside setup waits for a drain that cannot begin, and the connection
-    /// never starts. Setup is not bounded by a deadline.
+    /// starts. A push that fits the configured capacity is accepted. A push
+    /// that finds the queue full cannot wait for room, because only the end
+    /// of setup can make any: `push_high_priority` and `push_low_priority`
+    /// return [`PushError::QueueFull`](crate::push::PushError::QueueFull) at
+    /// once, and [`PushHandle::try_push`](crate::push::PushHandle::try_push)
+    /// applies its policy as usual. The refused frame is not queued. The same
+    /// holds for any other task that pushes to this connection before its
+    /// setup has returned.
     ///
     /// The returned value is lent to every route handler, streaming handler,
     /// and middleware invocation on the connection through

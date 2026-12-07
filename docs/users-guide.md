@@ -1162,9 +1162,14 @@ that identifier. The view lends no state during setup, because the value does
 not exist until setup returns it.
 
 Frames pushed from setup are held until the connection starts, because nothing
-drains its queues before setup returns. Use `try_push`, and queue no more than
-the configured capacity: an awaited push on a full queue waits for a drain that
-cannot begin, and setup has no deadline, so the connection never starts.
+drains its queues before setup returns. A push within the configured capacity
+is accepted and delivered once the connection starts. A push that finds the
+queue full is refused at once: `push_high_priority` and `push_low_priority`
+return `PushError::QueueFull` instead of waiting for room that only the end of
+setup could make, and the refused frame is not queued. Any other task pushing
+to the connection before its setup returns sees the same result. Once setup has
+returned, a full queue is ordinary back-pressure again and an awaited push
+waits.
 
 ### Reading connection state in a handler
 
@@ -1257,7 +1262,10 @@ The view offers four things:
 
 The same view reaches every dispatch surface. A `streaming_route` handler takes
 it as a third argument, and middleware reads it from the request with
-`request.connection()`.
+`request.connection()`. Middleware that builds a new `ServiceRequest` instead
+of editing the one it was given must carry the view across with
+`.with_connection(request.connection().clone())`, or the handler behind it sees
+a detached view.
 
 Wireframe lends the value and nothing more:
 

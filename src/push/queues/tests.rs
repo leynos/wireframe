@@ -19,6 +19,9 @@ mod rate_permits;
 #[path = "tests/rate_permits_properties.rs"]
 mod rate_permits_properties;
 
+#[path = "tests/setup_hold.rs"]
+mod setup_hold;
+
 /// Frame type that deliberately does not implement `Clone`.
 struct NotClone;
 

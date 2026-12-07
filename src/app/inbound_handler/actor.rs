@@ -170,6 +170,9 @@ pub(crate) fn publish_connection<F: FrameLike>(
     let (queues, handle) = push_queues.clone().build().map_err(|error| {
         io::Error::other(format!("failed to build connection push queues: {error}"))
     })?;
+    // Held before the handle is published, so no caller can start a wait for
+    // capacity that only the end of setup could free.
+    handle.hold_for_setup();
     // Attached before the handle is published, so no caller can reach a handle
     // whose close request would be refused as unattached.
     let closed = ClosedGuard::attach(handle.close_control());
@@ -241,6 +244,10 @@ where
         connection_id,
         closed: closed_guard,
     } = published;
+    // Application setup has returned and the loop that drains these lanes
+    // starts in this same task, so a full lane is ordinary back-pressure from
+    // here on.
+    handle.release_after_setup();
 
     let mut connection_context = context.with_published_id(connection_id);
     // Setup runs through the hooks value itself, so the connection still owns
