@@ -28,7 +28,13 @@ use tracing::trace;
 
 use crate::{
     client::ClientError,
-    metrics::{inc_rejection, inc_settlement, inc_unmatched_frame, pending_added, pending_removed},
+    metrics::client_multiplex::{
+        inc_rejection,
+        inc_settlement,
+        inc_unmatched_frame,
+        pending_added,
+        pending_removed,
+    },
 };
 
 /// Lifecycle of one outstanding request.

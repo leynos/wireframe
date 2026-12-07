@@ -21,7 +21,7 @@ use super::{
     adapter::FrameCorrelation,
     pending::{PendingTable, RegistrationId},
 };
-use crate::{client::ClientError, codec::FrameCodec, metrics::inc_termination};
+use crate::{client::ClientError, codec::FrameCodec, metrics::client_multiplex::inc_termination};
 
 /// Owns the transport and pending table of a multiplexed client session.
 ///
