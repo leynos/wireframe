@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use wireframe::client::PoolTaskChurn;
 
-use super::{contenders::BurstError, harness::PoolHarness};
+use super::{error::BurstError, harness::PoolHarness};
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload::PoolWorkload;
 
 /// How many failure messages a distribution retains verbatim.

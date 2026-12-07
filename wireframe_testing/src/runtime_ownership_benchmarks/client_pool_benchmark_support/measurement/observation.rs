@@ -5,7 +5,10 @@
 //! failure means a contender may still be alive. Continuing on the same runtime
 //! could let that task contaminate a later observation, so the run stops.
 
-use super::{contenders::BurstError, distribution::ContendedLatency, error::MeasurementError};
+use super::{
+    distribution::ContendedLatency,
+    error::{BurstError, MeasurementError},
+};
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload::PoolWorkload;
 
 /// One observed contended workload, as handed to the benchmark's reporter.

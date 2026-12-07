@@ -356,25 +356,6 @@ pub(crate) async fn abort_and_join_contenders(
     }
 }
 
-/// Failure of a bounded contended burst.
-#[derive(Debug)]
-pub enum BurstError {
-    /// The burst failed, but its contenders were reaped; sampling can continue.
-    Burst(String),
-    /// Contender cleanup could not prove termination; sampling must stop.
-    Cleanup(String),
-}
-
-impl std::fmt::Display for BurstError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Burst(message) | Self::Cleanup(message) => formatter.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for BurstError {}
-
 /// Workload, pool, and observer for one bounded burst.
 pub(super) struct BurstTarget<'a> {
     /// Workload whose pool size and contenders define the burst.

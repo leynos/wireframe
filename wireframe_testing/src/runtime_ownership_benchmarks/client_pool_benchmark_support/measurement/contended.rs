@@ -36,12 +36,12 @@ use wireframe::client::PoolTaskChurnObserver;
 use super::{
     contenders::{
         BurstContenders,
-        BurstError,
         BurstTarget,
         ContenderWitness,
         Contenders,
         abort_and_join_contenders,
     },
+    error::{BurstError, classify_completed, classify_timed_out},
     phase::{TestHandle, TestPool},
     pool_config,
 };
@@ -174,41 +174,11 @@ async fn run_burst_once(
         observer,
     } = target;
     let burst = contended_round(workload, pool, observer, contenders);
-    if let Ok(result) = tokio::time::timeout(limit, burst).await {
-        let cleanup = abort_and_join_contenders(contenders).await;
-        match (result, cleanup) {
-            (Ok(grants), Ok(None)) => Ok(grants),
-            (Ok(_), Ok(Some(message))) => Err(BurstError::Burst(message)),
-            (Ok(_), Err(cleanup_error)) => Err(BurstError::Cleanup(cleanup_error)),
-            (Err(error), Ok(None)) => Err(BurstError::Burst(error)),
-            (Err(error), Ok(Some(message))) => {
-                Err(BurstError::Burst(format!("{error}; {message}")))
-            }
-            (Err(error), Err(cleanup_error)) => {
-                Err(BurstError::Cleanup(format!("{error}; {cleanup_error}")))
-            }
-        }
-    } else {
-        let cleanup = abort_and_join_contenders(contenders).await;
-        let mut error = format!(
-            "contended burst did not complete within {limit:?}: every contender is stalled with \
-             waiters still queued (pool acquire-path hang, last observed before #535 and not \
-             reproduced since; see docs/runtime-ownership-baselines.md and issue #647)"
-        );
-        match cleanup {
-            Ok(recorded) => {
-                if let Some(message) = recorded {
-                    error.push_str("; ");
-                    error.push_str(&message);
-                }
-                Err(BurstError::Burst(error))
-            }
-            Err(cleanup_error) => {
-                error.push_str("; ");
-                error.push_str(&cleanup_error);
-                Err(BurstError::Cleanup(error))
-            }
-        }
+    let timed_out = tokio::time::timeout(limit, burst).await;
+    let cleanup = abort_and_join_contenders(contenders).await;
+    match timed_out {
+        Ok(result) => classify_completed(result, cleanup),
+        Err(_) => classify_timed_out(limit, cleanup),
     }
 }
 
