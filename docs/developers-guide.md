@@ -731,6 +731,49 @@ The trybuild fixtures `tests/ui/client_with_codec.rs`,
 `client_codec_config_on_custom_codec.rs`, and
 `client_connect_pool_after_with_codec.rs` pin those type-level rules.
 
+## Client request-hook boundary
+
+A `WireframeClient` runs one request-hook chain per direction. Legacy byte
+closures (`before_send`, `after_receive`) and fallible, context-aware hooks
+(`try_before_send`, `try_after_receive`) share each chain in registration
+order. The pieces are:
+
+- `src/client/frame_hooks.rs` — `TryBeforeSendHook<C>` and
+  `TryAfterReceiveHook<C>` plus the opaque, non-exhaustive
+  `OutboundFrameContext` and `InboundFrameContext`, which expose the origin,
+  direction, correlation identifier, connection state, and payload.
+- `src/client/frame_origin.rs` — `FrameDirection` and `FrameOrigin`. The
+  origins name the covered paths: `Request`, `StreamChunk { index }`,
+  `Response`, and `StreamResponse`. A stream chunk index counts frames already
+  written in the current `send_streaming` operation.
+- `src/client/hook_error.rs` — `ClientHookError`, the hook's typed failure. It
+  is the source of `ClientError::HookRejected { origin, source }`.
+- `src/client/hooks.rs` — `RequestHooks<C>` stores both forms in one ordered
+  vector per direction. `retype::<C2>()` keeps legacy entries and drops
+  contextual ones when `on_connection_setup` changes the state type. Dispatch
+  goes through `dispatch_outbound_hooks` and `dispatch_inbound_hooks` with a
+  `FrameInfo`, which is what keeps the shared order.
+- `src/client/builder/request_hooks.rs` — the builder registration methods.
+  `src/client/connection_state.rs` exposes the same state to application code.
+
+Outbound hooks run after serialization and before framing, on every request
+frame and every `send_streaming` chunk. Inbound hooks run after de-framing and
+before deserialization, on `receive` and on every `ResponseStream` frame,
+including the terminator. The preamble is never hooked.
+
+A rejection returns `ClientError::HookRejected` and runs the error hook once.
+The connection must not be reused afterwards, because an earlier hook may have
+changed connection state or state captured in its closure. The pool acts on
+`ClientError::should_recycle_connection()` and discards the socket; a direct
+client's caller must close and reconnect. Recycling reruns
+`on_connection_setup`, but state captured in a hook closure is shared across
+connections and is never reset.
+
+`src/client/tests/frame_hooks_property.rs` pins the chain's shared invariants:
+registration order across mixed hook forms, and inbound hooks running before
+deserialization. Add a case there when a new dispatch property matters, and a
+focused test beside it for each covered path.
+
 ## Server push path
 
 Each accepted connection has its own push path, from the stored template to the

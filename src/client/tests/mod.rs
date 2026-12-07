@@ -5,6 +5,7 @@ mod frame_codec;
 mod frame_hooks;
 #[cfg(feature = "pool")]
 mod frame_hooks_pool;
+mod frame_hooks_property;
 mod frame_hooks_retype;
 mod frame_hooks_stream;
 mod frame_hooks_streaming;

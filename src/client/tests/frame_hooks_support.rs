@@ -18,7 +18,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures::{Future, StreamExt};
+use futures::{Future, SinkExt, StreamExt};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe_testing::ServerMode;
 
@@ -61,6 +61,31 @@ pub(super) async fn spawn_record_only_server() -> TestResult<(
         let mut captured = Vec::new();
         while let Some(frame) = framed.next().await {
             captured.push(frame?.to_vec());
+        }
+        Ok(captured)
+    });
+    Ok((addr, handle))
+}
+
+/// Spawn a server that answers every request with bytes that cannot decode.
+///
+/// A test can prove the inbound hook chain runs before deserialization by
+/// rejecting the reply: the caller must observe the hook rejection rather
+/// than a decode error.
+pub(super) async fn spawn_malformed_reply_server() -> TestResult<(
+    SocketAddr,
+    tokio::task::JoinHandle<std::io::Result<Vec<Vec<u8>>>>,
+)> {
+    let (listener, addr) = bind_loopback().await?;
+    let handle = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
+        let mut captured = Vec::new();
+        while let Some(frame) = framed.next().await {
+            captured.push(frame?.to_vec());
+            framed
+                .send(bytes::Bytes::from_static(b"not a decodable envelope"))
+                .await?;
         }
         Ok(captured)
     });
