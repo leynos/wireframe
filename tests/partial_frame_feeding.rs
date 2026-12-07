@@ -14,7 +14,7 @@ use std::{io, num::NonZeroUsize, sync::Arc};
 use futures::future::BoxFuture;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
     fragment::Fragmenter,
     serializer::{BincodeSerializer, Serializer},
 };
@@ -28,11 +28,11 @@ use wireframe_testing::{
     drive_with_partial_frames_mut,
 };
 
-fn hotline_codec() -> HotlineFrameCodec { HotlineFrameCodec::new(4096) }
+fn fixed_header_codec() -> FixedHeaderFrameCodec { FixedHeaderFrameCodec::new(4096) }
 
 fn build_echo_app(
-    codec: HotlineFrameCodec,
-) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>> {
+    codec: FixedHeaderFrameCodec,
+) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>> {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .map_err(|e| io::Error::other(format!("app init: {e}")))?
         .with_codec(codec)
@@ -62,7 +62,7 @@ fn deserialize_envelope(bytes: &[u8]) -> io::Result<Envelope> {
 }
 
 async fn test_partial_frames_with_chunk(payload: &[u8], chunk_size: usize) -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let serialized = serialize_envelope(payload)?;
     let chunk = NonZeroUsize::new(chunk_size).ok_or_else(|| io::Error::other("non-zero"))?;
@@ -98,7 +98,7 @@ async fn partial_frames_misaligned_chunks() -> io::Result<()> {
 
 #[tokio::test]
 async fn partial_frames_multiple_payloads() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let p1 = serialize_envelope(&[1])?;
     let p2 = serialize_envelope(&[2])?;
@@ -142,7 +142,7 @@ async fn partial_frames_multiple_payloads() -> io::Result<()> {
 
 #[tokio::test]
 async fn partial_codec_frames_preserves_metadata() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let serialized = serialize_envelope(&[42])?;
     let chunk = NonZeroUsize::new(5).ok_or_else(|| io::Error::other("non-zero"))?;
@@ -163,7 +163,7 @@ async fn partial_codec_frames_preserves_metadata() -> io::Result<()> {
 
 #[tokio::test]
 async fn partial_frames_mut_allows_reuse() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let mut app = build_echo_app(codec.clone())?;
     let serialized = serialize_envelope(&[1])?;
     let chunk = NonZeroUsize::new(2).ok_or_else(|| io::Error::other("non-zero"))?;
@@ -192,7 +192,7 @@ async fn partial_frames_mut_allows_reuse() -> io::Result<()> {
 
 #[tokio::test]
 async fn fragment_round_trip() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let cap = NonZeroUsize::new(20).ok_or_else(|| io::Error::other("non-zero"))?;
     let fragmenter = Fragmenter::new(cap);
@@ -203,7 +203,7 @@ async fn fragment_round_trip() -> io::Result<()> {
 
 #[tokio::test]
 async fn fragment_frames_returns_codec_frames() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let cap = NonZeroUsize::new(20).ok_or_else(|| io::Error::other("non-zero"))?;
     let fragmenter = Fragmenter::new(cap);
@@ -214,7 +214,7 @@ async fn fragment_frames_returns_codec_frames() -> io::Result<()> {
 
 #[tokio::test]
 async fn fragment_mut_allows_reuse() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let mut app = build_echo_app(codec.clone())?;
     let cap = NonZeroUsize::new(30).ok_or_else(|| io::Error::other("non-zero"))?;
     let fragmenter = Fragmenter::new(cap);
@@ -226,7 +226,7 @@ async fn fragment_mut_allows_reuse() -> io::Result<()> {
 
 #[tokio::test]
 async fn partial_fragments_combines_both() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let cap = NonZeroUsize::new(20).ok_or_else(|| io::Error::other("non-zero"))?;
     let fragmenter = Fragmenter::new(cap);

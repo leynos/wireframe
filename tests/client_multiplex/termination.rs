@@ -17,13 +17,13 @@ use wireframe::{
     WireframeError,
     byte_order::write_network_u32,
     client::{ClientError, MultiplexConfig, multiplex},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
 };
 use wireframe_testing::TestResult;
 
 use crate::support::{
     CALL_TIMEOUT,
-    HotlineIds,
+    FixedHeaderIds,
     Session,
     check,
     check_eq,
@@ -38,7 +38,7 @@ async fn start_outstanding_call(
     peer: &mut tokio::io::DuplexStream,
     key: u32,
 ) -> TestResult<
-    tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+    tokio::task::JoinHandle<Result<wireframe::codec::examples::FixedHeaderFrame, ClientError>>,
 > {
     let handle = session.handle.clone();
     let call =
@@ -52,8 +52,8 @@ async fn start_two_outstanding_calls(
     session: &mut Session,
     peer: &mut tokio::io::DuplexStream,
 ) -> TestResult<(
-    tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
-    tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+    tokio::task::JoinHandle<Result<wireframe::codec::examples::FixedHeaderFrame, ClientError>>,
+    tokio::task::JoinHandle<Result<wireframe::codec::examples::FixedHeaderFrame, ClientError>>,
 )> {
     let first = start_outstanding_call(session, peer, 1).await?;
     let second = start_outstanding_call(session, peer, 2).await?;
@@ -62,8 +62,12 @@ async fn start_two_outstanding_calls(
 
 /// Require both calls to be settled with a published session close.
 async fn expect_both_settled(
-    first: tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
-    second: tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+    first: tokio::task::JoinHandle<
+        Result<wireframe::codec::examples::FixedHeaderFrame, ClientError>,
+    >,
+    second: tokio::task::JoinHandle<
+        Result<wireframe::codec::examples::FixedHeaderFrame, ClientError>,
+    >,
 ) -> TestResult {
     check_session_closed(&expect_settled(first).await?, true)?;
     check_session_closed(&expect_settled(second).await?, true)?;
@@ -72,7 +76,9 @@ async fn expect_both_settled(
 
 /// Require the session to have settled `call` with an error.
 async fn expect_settled(
-    call: tokio::task::JoinHandle<Result<wireframe::codec::examples::HotlineFrame, ClientError>>,
+    call: tokio::task::JoinHandle<
+        Result<wireframe::codec::examples::FixedHeaderFrame, ClientError>,
+    >,
 ) -> TestResult<ClientError> {
     match timeout(CALL_TIMEOUT, call).await?? {
         Ok(_) => Err("the session must settle the waiter with an error".into()),
@@ -145,8 +151,8 @@ async fn dropping_an_unpolled_driver_settles_every_waiter() -> TestResult {
     let (client, _peer) = tokio::io::duplex(4096);
     let (handle, driver) = wireframe::client::multiplex(
         client,
-        wireframe::codec::examples::HotlineFrameCodec::new(1024),
-        HotlineIds,
+        wireframe::codec::examples::FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         wireframe::client::MultiplexConfig::default(),
     );
     let first_handle = handle.clone();
@@ -187,8 +193,8 @@ async fn a_close_fence_wins_over_ready_work() -> TestResult {
     let (client, mut peer) = tokio::io::duplex(4096);
     let (handle, driver) = wireframe::client::multiplex(
         client,
-        wireframe::codec::examples::HotlineFrameCodec::new(1024),
-        HotlineIds,
+        wireframe::codec::examples::FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         wireframe::client::MultiplexConfig::default(),
     );
     let call_handle = handle.clone();
@@ -284,8 +290,8 @@ async fn a_decode_failure_settles_waiters_and_fails_the_driver() -> TestResult {
 async fn a_write_failure_settles_the_waiter_and_fails_the_driver() -> TestResult {
     let (handle, driver) = multiplex(
         FailingWriter,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let driver_task = tokio::spawn(driver.run());
@@ -306,8 +312,8 @@ async fn the_writer_close_is_bounded() -> TestResult {
     let (client, mut peer) = tokio::io::duplex(64);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let driver_task = tokio::spawn(driver.run());

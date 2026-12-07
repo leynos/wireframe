@@ -169,10 +169,10 @@ where
 /// ```rust
 /// # use std::num::NonZeroUsize;
 /// # use wireframe::app::WireframeApp;
-/// # use wireframe::codec::examples::HotlineFrameCodec;
+/// # use wireframe::codec::examples::FixedHeaderFrameCodec;
 /// # use wireframe_testing::drive_with_partial_frames;
 /// # async fn demo() -> std::io::Result<()> {
-/// let codec = HotlineFrameCodec::new(4096);
+/// let codec = FixedHeaderFrameCodec::new(4096);
 /// let app = WireframeApp::new().expect("app").with_codec(codec.clone());
 /// let chunk = NonZeroUsize::new(1).expect("non-zero");
 /// let payloads = drive_with_partial_frames(app, &codec, vec![vec![1]], chunk).await?;
@@ -206,10 +206,10 @@ where
 /// ```rust
 /// # use std::num::NonZeroUsize;
 /// # use wireframe::app::WireframeApp;
-/// # use wireframe::codec::examples::HotlineFrameCodec;
+/// # use wireframe::codec::examples::FixedHeaderFrameCodec;
 /// # use wireframe_testing::drive_with_partial_frames_with_capacity;
 /// # async fn demo() -> std::io::Result<()> {
-/// let codec = HotlineFrameCodec::new(4096);
+/// let codec = FixedHeaderFrameCodec::new(4096);
 /// let app = WireframeApp::new().expect("app").with_codec(codec.clone());
 /// let chunk = NonZeroUsize::new(3).expect("non-zero");
 /// let payloads =
@@ -254,10 +254,10 @@ where
 /// ```rust
 /// # use std::num::NonZeroUsize;
 /// # use wireframe::app::WireframeApp;
-/// # use wireframe::codec::examples::HotlineFrameCodec;
+/// # use wireframe::codec::examples::FixedHeaderFrameCodec;
 /// # use wireframe_testing::drive_with_partial_frames_mut;
 /// # async fn demo() -> std::io::Result<()> {
-/// let codec = HotlineFrameCodec::new(4096);
+/// let codec = FixedHeaderFrameCodec::new(4096);
 /// let mut app = WireframeApp::new().expect("app").with_codec(codec.clone());
 /// let chunk = NonZeroUsize::new(5).expect("non-zero");
 /// let payloads = drive_with_partial_frames_mut(&mut app, &codec, vec![vec![1]], chunk).await?;
@@ -305,10 +305,10 @@ where
 /// ```rust
 /// # use std::num::NonZeroUsize;
 /// # use wireframe::app::WireframeApp;
-/// # use wireframe::codec::examples::HotlineFrameCodec;
+/// # use wireframe::codec::examples::FixedHeaderFrameCodec;
 /// # use wireframe_testing::drive_with_partial_codec_frames;
 /// # async fn demo() -> std::io::Result<()> {
-/// let codec = HotlineFrameCodec::new(4096);
+/// let codec = FixedHeaderFrameCodec::new(4096);
 /// let app = WireframeApp::new().expect("app").with_codec(codec.clone());
 /// let chunk = NonZeroUsize::new(2).expect("non-zero");
 /// let frames = drive_with_partial_codec_frames(app, &codec, vec![vec![1]], chunk).await?;

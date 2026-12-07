@@ -13,7 +13,7 @@ use std::{io, num::NonZeroUsize, sync::Arc, time::Duration};
 use futures::future::BoxFuture;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
     fragment::Fragmenter,
     message_assembler::{
         AssembledMessage,
@@ -39,11 +39,11 @@ use wireframe::{
     },
 };
 
-fn hotline_codec() -> HotlineFrameCodec { HotlineFrameCodec::new(4096) }
+fn fixed_header_codec() -> FixedHeaderFrameCodec { FixedHeaderFrameCodec::new(4096) }
 
 fn build_echo_app(
-    codec: HotlineFrameCodec,
-) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>> {
+    codec: FixedHeaderFrameCodec,
+) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>> {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .map_err(|error| io::Error::other(format!("app init: {error}")))?
         .with_codec(codec)
@@ -81,7 +81,7 @@ fn deserialize_payload(bytes: &[u8]) -> io::Result<Vec<u8>> {
 
 #[tokio::test]
 async fn root_testkit_exports_partial_frame_and_fragment_drivers() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let payload = serialize_envelope(b"partial-frame")?;
     let chunk = NonZeroUsize::new(3).ok_or_else(|| io::Error::other("chunk must be non-zero"))?;
@@ -144,7 +144,7 @@ fn assert_echoed_payload(payloads: &[Vec<u8>], expected: &[u8]) -> io::Result<()
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn root_testkit_exports_slow_io_helpers() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let payload = serialize_envelope(b"slow-io")?;
     let config = SlowIoConfig::new()

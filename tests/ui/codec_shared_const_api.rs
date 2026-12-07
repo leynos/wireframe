@@ -1,5 +1,10 @@
 //! Verifies codec and shared-source APIs remain callable in const contexts.
 
+#![expect(
+    deprecated,
+    reason = "the legacy alias must stay usable in a const context"
+)]
+
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     time::Duration,
@@ -7,7 +12,7 @@ use std::{
 
 use wireframe::{
     codec::{
-        examples::{HotlineFrameCodec, MysqlFrameCodec},
+        examples::{FixedHeaderFrameCodec, HotlineFrameCodec, MysqlFrameCodec},
         CodecError,
         CodecErrorContext,
         EofError,
@@ -55,6 +60,7 @@ const ERROR_CONTEXT: CodecErrorContext = CodecErrorContext {
 )))
 .with_correlation_id(9);
 
+const FIXED_HEADER_CODEC: FixedHeaderFrameCodec = FixedHeaderFrameCodec::new(1024);
 const HOTLINE_CODEC: HotlineFrameCodec = HotlineFrameCodec::new(1024);
 const MYSQL_CODEC: MysqlFrameCodec = MysqlFrameCodec::new(2048);
 
@@ -116,6 +122,7 @@ fn main() {
     let _ = (
         RECOVERY_CONFIG,
         ERROR_CONTEXT,
+        FIXED_HEADER_CODEC,
         HOTLINE_CODEC,
         MYSQL_CODEC,
         FRAME_HEADER,

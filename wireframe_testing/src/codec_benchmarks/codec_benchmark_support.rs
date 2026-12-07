@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder};
-use wireframe::codec::{FrameCodec, LengthDelimitedFrameCodec, examples::HotlineFrameCodec};
+use wireframe::codec::{FrameCodec, LengthDelimitedFrameCodec, examples::FixedHeaderFrameCodec};
 
 /// Payload size used for small-frame benchmark cases.
 pub const SMALL_PAYLOAD_BYTES: usize = 32;
@@ -23,8 +23,8 @@ pub const VALIDATION_ITERATIONS: u64 = 16;
 pub enum CodecUnderTest {
     /// `LengthDelimitedFrameCodec` default framing path.
     LengthDelimited,
-    /// `HotlineFrameCodec` custom framing path.
-    Hotline,
+    /// `FixedHeaderFrameCodec` custom framing path.
+    FixedHeader,
 }
 
 impl CodecUnderTest {
@@ -33,7 +33,7 @@ impl CodecUnderTest {
     pub const fn label(self) -> &'static str {
         match self {
             Self::LengthDelimited => "length_delimited",
-            Self::Hotline => "hotline",
+            Self::FixedHeader => "fixed_header",
         }
     }
 }
@@ -101,11 +101,11 @@ pub const fn benchmark_workloads() -> [BenchmarkWorkload; 4] {
             payload_class: PayloadClass::Large,
         },
         BenchmarkWorkload {
-            codec: CodecUnderTest::Hotline,
+            codec: CodecUnderTest::FixedHeader,
             payload_class: PayloadClass::Small,
         },
         BenchmarkWorkload {
-            codec: CodecUnderTest::Hotline,
+            codec: CodecUnderTest::FixedHeader,
             payload_class: PayloadClass::Large,
         },
     ]
@@ -155,7 +155,9 @@ pub fn measure_encode(workload: BenchmarkWorkload, iterations: u64) -> Result<Me
         CodecUnderTest::LengthDelimited => {
             measure_encode_length_delimited(payload, payload_len, iterations)
         }
-        CodecUnderTest::Hotline => measure_encode_hotline(payload, payload_len, iterations),
+        CodecUnderTest::FixedHeader => {
+            measure_encode_fixed_header(payload, payload_len, iterations)
+        }
     }
 }
 
@@ -180,7 +182,9 @@ pub fn measure_decode(workload: BenchmarkWorkload, iterations: u64) -> Result<Me
         CodecUnderTest::LengthDelimited => {
             measure_decode_length_delimited(payload, payload_len, iterations)
         }
-        CodecUnderTest::Hotline => measure_decode_hotline(payload, payload_len, iterations),
+        CodecUnderTest::FixedHeader => {
+            measure_decode_fixed_header(payload, payload_len, iterations)
+        }
     }
 }
 
@@ -216,7 +220,11 @@ codec_measure_encode_fn!(
     LengthDelimitedFrameCodec,
     "length-delimited"
 );
-codec_measure_encode_fn!(measure_encode_hotline, HotlineFrameCodec, "hotline");
+codec_measure_encode_fn!(
+    measure_encode_fixed_header,
+    FixedHeaderFrameCodec,
+    "fixed_header"
+);
 
 /// Defines a codec-specific decode probe with a common malformed-result check.
 macro_rules! codec_measure_decode_fn {
@@ -261,8 +269,8 @@ codec_measure_decode_fn!(
     LengthDelimitedFrameCodec::frame_payload
 );
 codec_measure_decode_fn!(
-    measure_decode_hotline,
-    HotlineFrameCodec,
-    "hotline",
-    HotlineFrameCodec::frame_payload
+    measure_decode_fixed_header,
+    FixedHeaderFrameCodec,
+    "fixed_header",
+    FixedHeaderFrameCodec::frame_payload
 );

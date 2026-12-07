@@ -15,7 +15,7 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::{HotlineFrame, HotlineFrameCodec},
+    codec::examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
     serializer::{BincodeSerializer, Serializer},
 };
 use wireframe_testing::{
@@ -27,11 +27,11 @@ use wireframe_testing::{
     extract_payloads,
 };
 
-fn hotline_codec() -> HotlineFrameCodec { HotlineFrameCodec::new(4096) }
+fn fixed_header_codec() -> FixedHeaderFrameCodec { FixedHeaderFrameCodec::new(4096) }
 
 fn build_echo_app(
-    codec: HotlineFrameCodec,
-) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>> {
+    codec: FixedHeaderFrameCodec,
+) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>> {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .map_err(|e| io::Error::other(format!("app init: {e}")))?
         .with_codec(codec)
@@ -51,14 +51,14 @@ fn serialize_envelope(payload: &[u8]) -> io::Result<Vec<u8>> {
 
 #[test]
 fn encode_payloads_with_codec_produces_decodable_frames() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let payloads = vec![vec![1, 2, 3], vec![4, 5]];
     let encoded = encode_payloads_with_codec(&codec, payloads.clone())?;
 
     let wire: Vec<u8> = encoded.into_iter().flatten().collect();
     let frames = decode_frames_with_codec(&codec, &wire)?;
 
-    let extracted = extract_payloads::<HotlineFrameCodec>(&frames);
+    let extracted = extract_payloads::<FixedHeaderFrameCodec>(&frames);
     if extracted != payloads {
         return Err(io::Error::other("round-trip payloads must match"));
     }
@@ -67,7 +67,7 @@ fn encode_payloads_with_codec_produces_decodable_frames() -> io::Result<()> {
 
 #[test]
 fn decode_frames_with_codec_handles_empty_input() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let frames = decode_frames_with_codec(&codec, &[])?;
     if !frames.is_empty() {
         return Err(io::Error::other("empty input should produce no frames"));
@@ -78,16 +78,16 @@ fn decode_frames_with_codec_handles_empty_input() -> io::Result<()> {
 #[test]
 fn extract_payloads_returns_payload_bytes() {
     let frames = vec![
-        HotlineFrame {
+        FixedHeaderFrame {
             transaction_id: 1,
             payload: Bytes::from_static(b"hello"),
         },
-        HotlineFrame {
+        FixedHeaderFrame {
             transaction_id: 2,
             payload: Bytes::from_static(b"world"),
         },
     ];
-    let payloads = extract_payloads::<HotlineFrameCodec>(&frames);
+    let payloads = extract_payloads::<FixedHeaderFrameCodec>(&frames);
     assert_eq!(
         payloads,
         vec![b"hello".to_vec(), b"world".to_vec()],
@@ -97,7 +97,7 @@ fn extract_payloads_returns_payload_bytes() {
 
 #[tokio::test]
 async fn drive_with_codec_payloads_round_trips_through_echo_app() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
 
     let payload = vec![10, 20, 30];
@@ -125,7 +125,7 @@ async fn drive_with_codec_payloads_round_trips_through_echo_app() -> io::Result<
 
 #[tokio::test]
 async fn drive_with_codec_frames_preserves_codec_metadata() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
 
     let serialized = serialize_envelope(&[42])?;
@@ -154,7 +154,7 @@ async fn drive_with_codec_frames_preserves_codec_metadata() -> io::Result<()> {
 
 #[tokio::test]
 async fn drive_with_codec_payloads_mut_allows_app_reuse() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let mut app = build_echo_app(codec.clone())?;
 
     let serialized = serialize_envelope(&[1])?;

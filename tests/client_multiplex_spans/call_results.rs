@@ -1,7 +1,7 @@
 //! Typed calls record one span across serialization, exchange and decode.
 //!
 //! These tests reuse the root test module's adapter, frame writer and bounded
-//! waits, so each failure path is exercised over the same Hotline codec.
+//! waits, so each failure path is exercised over the same fixed-header codec.
 
 use tokio::{
     io::{AsyncReadExt, duplex},
@@ -9,15 +9,15 @@ use tokio::{
 };
 use wireframe::{
     client::{MultiplexConfig, multiplex},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
     message::{DecodeWith, DeserializeContext, EncodeWith},
     serializer::{BincodeSerializer, Serializer},
 };
 use wireframe_testing::TestResult;
 
 use crate::{
+    FixedHeaderIds,
     HEADER_LEN,
-    HotlineIds,
     WAIT,
     fallible_check::check,
     support::{has_field, install, log},
@@ -85,8 +85,8 @@ async fn a_serialization_failure_is_recorded_inside_the_call_span() -> TestResul
     let (client, _peer) = duplex(4096);
     let (handle, _driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let outcome: Result<FailingReply, _> = handle
@@ -113,8 +113,8 @@ async fn a_reply_decode_failure_records_an_error_result() -> TestResult {
     let (client, mut peer) = duplex(4096);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let driver_task = tokio::spawn(driver.run());

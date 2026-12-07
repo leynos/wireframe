@@ -2,7 +2,7 @@
 //!
 //! This benchmark suite covers:
 //! - encode and decode throughput/latency for small and large payloads,
-//! - default and custom codec paths (`LengthDelimitedFrameCodec`, `HotlineFrameCodec`), and
+//! - default and custom codec paths (`LengthDelimitedFrameCodec`, `FixedHeaderFrameCodec`), and
 //! - fragmented versus unfragmented payload-wrapping overhead.
 
 #![forbid(unsafe_code)]

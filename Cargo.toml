@@ -259,8 +259,8 @@ path = "examples/ping_pong.rs"
 required-features = ["examples"]
 
 [[example]]
-name = "hotline_codec"
-path = "examples/hotline_codec.rs"
+name = "fixed_header_codec"
+path = "examples/fixed_header_codec.rs"
 required-features = ["examples"]
 
 [[example]]

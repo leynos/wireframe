@@ -24,7 +24,7 @@ use wireframe::{
     codec::{
         FrameCodec,
         LengthDelimitedFrameCodec,
-        examples::{HotlineFrameCodec, MysqlFrameCodec},
+        examples::{FixedHeaderFrameCodec, MysqlFrameCodec},
     },
     frame::LengthFormat,
     serializer::{BincodeSerializer, Serializer},
@@ -106,8 +106,8 @@ async fn client_round_trips_through_the_mysql_codec() -> TestResult {
 }
 
 #[tokio::test]
-async fn client_round_trips_through_the_hotline_codec() -> TestResult {
-    round_trip(HotlineFrameCodec::new(FRAME_LIMIT)).await
+async fn client_round_trips_through_the_fixed_header_codec() -> TestResult {
+    round_trip(FixedHeaderFrameCodec::new(FRAME_LIMIT)).await
 }
 
 #[tokio::test]
@@ -326,7 +326,7 @@ async fn send_streaming_rejects_a_header_that_fills_the_codec_limit() -> TestRes
 
 #[tokio::test]
 async fn request_hooks_see_the_payload_not_the_frame() -> TestResult {
-    let codec = HotlineFrameCodec::new(FRAME_LIMIT);
+    let codec = FixedHeaderFrameCodec::new(FRAME_LIMIT);
     let (mut server, _request_count) = spawn_echo_server(codec.clone()).await?;
 
     let sent = Arc::new(Mutex::new(Vec::new()));
@@ -359,7 +359,7 @@ async fn request_hooks_see_the_payload_not_the_frame() -> TestResult {
     )?;
     ensure(
         received_bytes == serialized,
-        "the after-receive hook must see the payload without the Hotline header",
+        "the after-receive hook must see the payload without the fixed-header header",
     )?;
 
     client.close().await;

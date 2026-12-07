@@ -5,7 +5,7 @@ use rstest_bdd_macros::{given, then, when};
 use crate::fixtures::testkit_export::{TestResult, TestkitExportWorld};
 
 #[given(
-    "a wireframe app with a Hotline codec allowing {max_frame_length:usize}-byte frames for \
+    "a wireframe app with a fixed-header codec allowing {max_frame_length:usize}-byte frames for \
      testkit export"
 )]
 fn given_app_with_codec(
