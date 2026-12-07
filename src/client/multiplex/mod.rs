@@ -4,8 +4,8 @@
 //! [`Packet::correlation_id`](crate::app::Packet), a field inside the
 //! serialized message, and borrows the client mutably for the whole exchange.
 //! That suits envelope protocols with one outstanding request per connection.
-//! Protocols such as FixedHeader, Modbus TCP, Kafka, DNS, SMB2, and 9P instead put
-//! the correlation key in the frame header and answer several requests
+//! Protocols such as Hotline, Modbus TCP, Kafka, DNS, SMB2, and 9P instead
+//! put the correlation key in the frame header and answer several requests
 //! concurrently on one connection.
 //!
 //! [`multiplex`] adds that model without changing the sequential client:

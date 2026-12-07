@@ -37,7 +37,7 @@ mod threaded;
 
 use threaded::{WAIT, WORKERS};
 
-/// Bytes in a FixedHeader frame header.
+/// Bytes in a fixed-header frame header.
 const HEADER_LEN: usize = 20;
 
 /// Test-local adapter over the fixed-header frame's transaction identifier.

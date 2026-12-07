@@ -275,7 +275,7 @@ fn fixed_header_decode_produces_zero_copy_payload() {
     use bytes::BufMut;
     use tokio_util::codec::Decoder;
 
-    // Build a valid FixedHeader frame in a buffer.
+    // Build a valid fixed-header frame in a buffer.
     // Header: data_size (u32) + total_size (u32) + transaction_id (u32) + reserved (8 bytes) = 20
     // bytes
     let payload_data: &[u8] = &[0xde, 0xad, 0xbe, 0xef];
@@ -283,7 +283,7 @@ fn fixed_header_decode_produces_zero_copy_payload() {
     let total_size: u32 = 20 + 4;
 
     let mut buf = BytesMut::with_capacity(total_size as usize);
-    // FixedHeader wire protocol uses big-endian encoding.
+    // fixed-header wire protocol uses big-endian encoding.
     buf.put_u32(data_size);
     buf.put_u32(total_size);
     buf.put_u32(42); // transaction_id

@@ -41,7 +41,7 @@ use support::{has_field, has_warning_in_span, install, log};
 
 /// Bound every wait so a routing bug fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(5);
-/// Bytes in a FixedHeader frame header.
+/// Bytes in a fixed-header frame header.
 const HEADER_LEN: usize = 20;
 
 /// Test-local adapter over the fixed-header frame's transaction identifier.
