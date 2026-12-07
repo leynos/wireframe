@@ -1046,9 +1046,10 @@ The relationships among these components are illustrated in the following
 diagram:
 
 For screen readers: The following class diagram shows the `Service`,
-`Transform`, `Middleware`, and `FromFn` traits; the `FnService` and
-`HandlerService` implementations of `Service`; the `Next` continuation that
-borrows a service; and `WireframeApp::wrap`, which accepts any `Middleware`.
+`Transform`, and `Middleware` traits; the `FromFn` transform and the
+`FnService` and `HandlerService` implementations of `Service`; the `Next`
+continuation that borrows a service; and `WireframeApp::wrap`, which accepts any
+`Middleware`.
 
 ```mermaid
 classDiagram
