@@ -66,6 +66,9 @@ mod connection_close;
 #[cfg(all(test, not(loom)))]
 #[path = "connection_close_stalled_tests.rs"]
 mod connection_close_stalled_tests;
+#[cfg(all(test, not(loom)))]
+#[path = "connection_preemption_tests.rs"]
+mod connection_preemption_tests;
 
 mod recovery;
 // The connection-local runtime drives the same frame loop from outside this

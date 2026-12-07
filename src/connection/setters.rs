@@ -207,6 +207,11 @@ where
         self.close = Some(close);
     }
 
+    /// The gate that serializes a producer's final enqueue with the seal.
+    pub(crate) fn seal_gate(&self) -> Arc<crate::push::queues::seal::SealGate> {
+        Arc::clone(&self.seal)
+    }
+
     /// Count one accepted push frame that reached the transport.
     pub(crate) fn accepted_frame_written(&self) {
         if let Some(close) = &self.close {

@@ -17,7 +17,7 @@
 //! A server drain is bridged here too: it becomes a graceful close of this
 //! connection, bounded by the server's deadline.
 
-use std::{future::Future, io};
+use std::{future::Future, io, sync::Arc};
 
 use futures::{Sink, Stream};
 use tokio::time::Instant;
@@ -85,7 +85,7 @@ pub(super) async fn run_until_preempted_with<R>(
     run: R,
     close: &CloseControl,
     drain: &DrainSignal,
-    diagnostics: crate::app::PushWriteDiagnostics,
+    discards: DiscardReporting,
 ) -> io::Result<()>
 where
     R: Future<Output = io::Result<()>>,
@@ -115,7 +115,7 @@ where
         Preemption::CloseRequest => ClosePreemptionCause::CloseRequest,
         Preemption::ServerDrain => ClosePreemptionCause::ServerDrain,
     });
-    report_discarded(diagnostics, close, started);
+    report_discarded(discards, close, started);
     debug!(
         stage = "connection_close",
         cause = preemption.as_str(),
@@ -141,9 +141,40 @@ where
         run,
         close,
         drain,
-        crate::app::PushWriteDiagnostics::new(None, None),
+        DiscardReporting {
+            diagnostics: crate::app::PushWriteDiagnostics::new(None, None),
+            gate: crate::push::queues::seal::new_gate(),
+        },
     )
     .await
+}
+
+/// How and where a preempting close reports the frames it discarded.
+#[derive(Clone)]
+pub(super) struct DiscardReporting {
+    /// Identity attached to the bounded warning and counter.
+    pub(super) diagnostics: crate::app::PushWriteDiagnostics,
+    /// Gate ordering the snapshot with a producer's final check and send.
+    pub(super) gate: Arc<crate::push::queues::seal::SealGate>,
+}
+
+impl DiscardReporting {
+    /// Gather the reporting inputs from the connection's actor.
+    ///
+    /// The actor owns both the connection's identity and the gate its push
+    /// producers use, so a caller that has the actor needs no separate
+    /// plumbing to report a preemption.
+    pub(super) fn from_actor<F>(
+        actor: &ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    ) -> Self
+    where
+        F: FrameCodec,
+    {
+        Self {
+            diagnostics: push_diagnostics::<F>(actor),
+            gate: actor.seal_gate(),
+        }
+    }
 }
 
 /// Report accepted frames a preempting close dropped before the writer ran.
@@ -151,10 +182,15 @@ where
 /// The writer takes the same count when it observes the deadline first, so
 /// each frame is reported once.
 fn report_discarded(
-    diagnostics: crate::app::PushWriteDiagnostics,
+    reporting: DiscardReporting,
     close: &CloseControl,
     started: std::time::Instant,
 ) {
+    let DiscardReporting { diagnostics, gate } = reporting;
+    // The gate orders this snapshot with a producer's final check and send: a
+    // producer that has passed its check either completes before the count is
+    // taken, or observes the refused phase under the gate and does not send.
+    let _gate = crate::push::queues::seal::enter(&gate);
     let discarded = close.take_undelivered();
     if discarded > 0 && close.is_aborting() {
         diagnostics.record_close_immediate(started.elapsed(), discarded);

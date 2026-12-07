@@ -22,6 +22,8 @@ mod close;
 
 mod lane;
 
+mod reserved;
+
 #[cfg(test)]
 mod test_hook;
 
@@ -322,24 +324,12 @@ impl<F: FrameLike> PushHandle<F> {
                     drop(permit);
                     return Err(PushError::RateLimited);
                 }
-                // Test-only synchronization points: the first sits after the
-                // reservation and before the gate, the second inside the gate.
-                // A test uses them to force an interleaving instead of racing.
+                // Test-only synchronization point after the reservation and
+                // before the gate. A test uses it to force an interleaving
+                // instead of racing.
                 #[cfg(test)]
                 self.run_test_hook("try_reserved");
-                // The final check and send are atomic with the drain's seal, so
-                // a frame this call accepts is one the drain can still write.
-                let _seal = super::seal::enter(&self.0.seal);
-                #[cfg(test)]
-                self.run_test_hook("try_in_gate");
-                if tx.is_closed() {
-                    return Err(PushError::Closed);
-                }
-                // Counted before the send for the same reason the awaited path
-                // is: the consumer may take the frame immediately.
-                self.0.close.frame_queued();
-                permit.send(frame);
-                Ok(())
+                self.send_reserved(permit, tx, frame)
             }
             Err(mpsc::error::TrySendError::Full(())) => {
                 self.apply_full_policy(frame, priority, policy)

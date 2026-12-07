@@ -77,6 +77,8 @@ async fn a_peer_that_does_not_read_cannot_hold_the_drain_past_its_deadline() -> 
     let (addr, shutdown) = spawn_server(app).await?;
     let client = connect_stalled_peer(&fixture, addr).await?;
 
+    let mut log = wireframe_testing::logger();
+    log.clear();
     let started = Instant::now();
     shutdown.stop_with_drain(DEADLINE);
     timeout(DEADLINE + SLACK, shutdown.drained())
@@ -85,6 +87,12 @@ async fn a_peer_that_does_not_read_cannot_hold_the_drain_past_its_deadline() -> 
 
     if started.elapsed() < DEADLINE {
         return Err("a blocked write should keep the whole drain deadline".into());
+    }
+    // The real connection loop reports the deadline that discarded the write.
+    let reported = std::iter::from_fn(|| log.pop())
+        .any(|record| record.args().to_owned().contains("close deadline passed"));
+    if !reported {
+        return Err("the drain deadline must report the frames it discarded".into());
     }
     fixture.expect_teardowns(1).await?;
     wait_until_registry_empty(&fixture.registry).await?;

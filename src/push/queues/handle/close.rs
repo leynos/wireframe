@@ -97,4 +97,8 @@ impl<F: FrameLike> PushHandle<F> {
 
     /// Share the close control with the connection task that will observe it.
     pub(crate) fn close_control(&self) -> Arc<CloseControl> { Arc::clone(&self.0.close) }
+
+    /// The gate that serializes a producer's final enqueue with the seal.
+    #[cfg(test)]
+    pub(crate) fn seal_gate(&self) -> Arc<super::super::seal::SealGate> { Arc::clone(&self.0.seal) }
 }

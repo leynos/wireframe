@@ -791,8 +791,10 @@ are:
   snapshot itself; `take_pending_pushes` enters the `SealGate`
   (`src/push/queues/seal.rs`) before calling it, and `PushHandle::try_push`
   enters the same gate after reserving capacity and any rate-limit permit,
-  before its final closed-lane check and send. A frame a producer accepts is
-  therefore either in the snapshot or refused.
+  before its final closed-lane check and send. A preempting close holds the
+  same gate while it takes the frames producers counted but never wrote, so the
+  either-in-the-snapshot-or-refused rule covers that report as well. A frame a
+  producer accepts is therefore either in the snapshot or refused.
 - **Write bounds** — `src/connection/writes.rs` bounds every write.
   `write_before_bound` races one write against the stop token and a
   caller-supplied grace deadline and reports a `WriteBound` of `Finished`,

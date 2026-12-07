@@ -90,7 +90,7 @@ impl<F: FrameLike> PushHandle<F> {
         // reporting `Closed` here keeps a successful push a promise the
         // connection can still keep.
         let _seal = seal::enter(&self.0.seal);
-        if tx.is_closed() {
+        if tx.is_closed() || self.0.close.refuses_new_pushes() {
             return Err(PushError::Closed);
         }
         // Counted before the send: the consumer can take the frame as soon as

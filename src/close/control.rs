@@ -198,6 +198,20 @@ impl CloseControl {
         }
     }
 
+    /// Whether a producer's final check must refuse a push.
+    ///
+    /// Once an immediate close is recorded, or a graceful deadline has passed,
+    /// output can no longer be written, so a producer holding the seal gate
+    /// must refuse rather than increment and send after the preemption
+    /// snapshot.
+    pub(crate) fn refuses_new_pushes(&self) -> bool {
+        match *self.phase() {
+            Phase::Aborting | Phase::Closed { .. } => true,
+            Phase::Draining(deadline) => Instant::now() >= deadline,
+            Phase::Unattached | Phase::Open => false,
+        }
+    }
+
     /// Whether an immediate close has been requested.
     ///
     /// A preemption under this phase discards output by design; only a
