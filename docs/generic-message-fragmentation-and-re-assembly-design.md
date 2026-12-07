@@ -558,8 +558,12 @@ default (sixteen frames, thirty seconds). Derived memory budgets grow to admit
 an explicit cap, while explicit budgets apply as written. The expiry is always
 finite, and every eviction increments
 `wireframe_message_assemblies_expired_total`. The connection's read wait is
-bounded by the earliest live assembly deadline, so a stalled partial is evicted
-at its configured expiry even when `read_timeout_ms` is longer.
+bounded by the earliest live assembly deadline, and the loop sweeps whenever it
+regains control, so a stalled partial is evicted at its configured expiry even
+when `read_timeout_ms` is longer. A reply being written to a peer that is not
+reading cannot be interrupted without abandoning a partially written frame, so
+that one wait defers the sweep until the write settles; the write is bounded by
+shutdown and, once the peer is unobservable, by the peer-close grace.
 
 Budget enforcement is shared across the full inbound assembly pipeline:
 

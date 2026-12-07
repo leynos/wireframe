@@ -1756,8 +1756,12 @@ An expired partial message is dropped, and a streaming handler waiting on one
 receives a timeout error. Each eviction also increments
 `wireframe_message_assemblies_expired_total`, described under
 [metrics](#metrics). The connection waits no later than the earliest live
-assembly deadline, so a stalled partial is evicted at its expiry even when
-`read_timeout_ms` is longer; a frame that arrives first also triggers the sweep.
+assembly deadline, and the loop sweeps expired assemblies whenever it regains
+control, so a stalled partial is evicted at its expiry even when
+`read_timeout_ms` is longer. One wait cannot be interrupted: while a reply is
+being written to a peer that is not reading, the sweep runs as soon as that
+write settles. The write is bounded by shutdown and, once the peer is
+unobservable, by the peer-close grace.
 
 `message_assembly` replaces the whole configuration, including a cap set
 earlier through `max_concurrent_assemblies`. To keep all three limits in one

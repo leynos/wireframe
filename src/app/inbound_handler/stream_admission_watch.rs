@@ -10,7 +10,7 @@
 //! state machine and the actions it schedules together outgrew the
 //! repository's module limit.
 
-use std::io;
+use std::{io, time::Duration};
 
 use futures::{Sink, Stream};
 use tokio::time::Instant;
@@ -29,6 +29,7 @@ use crate::{
     codec::FrameCodec,
     frame::FrameMetadata,
     message::{DecodeWith, EncodeWith},
+    message_assembler::MessageAssemblyState,
     request::QueuedBytes,
     serializer::Serializer,
 };
@@ -92,7 +93,16 @@ where
         // long read timeout would otherwise let one drive hide a body whose
         // handler never reads.
         let remaining = state.streams.stall_remaining_at(STALLED_BODY_BOUND, now);
-        let wait = self.wait.min(remaining);
+        // An assembly deadline inside the drive must end it too, so a partial
+        // message is still evicted at its expiry while a chunk waits for
+        // admission. The next step's expiry sweep does the purging.
+        let expiry_remaining = self
+            .inbound
+            .message_assembly
+            .as_ref()
+            .and_then(MessageAssemblyState::next_expiry)
+            .map(|at| at.saturating_duration_since(std::time::Instant::now()));
+        let wait = admission_wait(self.wait, remaining, expiry_remaining);
         // A frame already buffered ends direct observation: the reader is
         // deliberately not polled again until that frame is dispatched, so
         // only the admission or a server shutdown can settle this step. A
@@ -155,4 +165,19 @@ fn settle_admission<T>(settled: AdmissionStep) -> AdmissionWait<T> {
         // A settled admission and an expired wait both continue the loop.
         AdmissionStep::Continue => AdmissionWait::Continue,
     }
+}
+
+/// Shortest bound for one admission drive.
+///
+/// The drive ends at whichever comes first: the connection wait, what remains
+/// of the stall bound, or the next assembly expiry. Including the expiry keeps
+/// a partial message leaving at its deadline while a chunk waits for
+/// admission; the loop's next step performs the sweep.
+pub(super) fn admission_wait(
+    connection_wait: Duration,
+    stall_remaining: Duration,
+    expiry_remaining: Option<Duration>,
+) -> Duration {
+    let wait = connection_wait.min(stall_remaining);
+    expiry_remaining.map_or(wait, |expiry| wait.min(expiry))
 }

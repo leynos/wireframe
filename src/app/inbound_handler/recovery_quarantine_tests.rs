@@ -201,9 +201,20 @@ enum Admission {
 
 /// An assembly state holding one incomplete message, admitted by `kind`.
 fn incomplete_assembly(key: u64, metadata: &[u8], kind: Admission) -> MessageAssemblyState {
+    incomplete_assembly_with_expiry(key, metadata, kind, Duration::ZERO)
+}
+
+/// An assembly state holding one incomplete message that expires after
+/// `timeout`.
+fn incomplete_assembly_with_expiry(
+    key: u64,
+    metadata: &[u8],
+    kind: Admission,
+    timeout: Duration,
+) -> MessageAssemblyState {
     let mut state = MessageAssemblyState::new(
         NonZeroUsize::new(4096).expect("a non-zero message size limit"),
-        Duration::ZERO,
+        timeout,
     );
     let header = FirstFrameHeader {
         message_key: MessageKey(key),
@@ -272,5 +283,52 @@ async fn quarantine_pause_stages_the_streaming_bodies_it_evicts() {
         evicted.len(),
         1,
         "the evicted streaming body must reach the loop rather than be dropped"
+    );
+}
+
+/// A pause must purge an assembly whose deadline falls inside it.
+///
+/// Waiting for the pause to end before sweeping would hold the partial's bytes
+/// and its concurrent-assembly slot for the whole pause, which a configured
+/// recovery policy may make far longer than the expiry.
+#[tokio::test]
+async fn quarantine_pause_purges_at_the_assembly_deadline() {
+    let expiry = Duration::from_millis(20);
+    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, Duration::from_secs(30));
+    let mut coordinator = RecoveryCoordinator::new(Some(&hook), RecoveryConfig::default());
+    let shutdown = CancellationToken::new();
+    let mut pipeline: FramePipeline<Envelope> = FramePipeline::new(None);
+    let mut message_assembly = Some(incomplete_assembly_with_expiry(
+        3,
+        &[],
+        Admission::Streaming,
+        expiry,
+    ));
+    let mut evicted = Vec::new();
+
+    {
+        let apply = coordinator.apply(
+            protocol_failure(),
+            RecoveryState {
+                pipeline: &mut pipeline,
+                message_assembly: &mut message_assembly,
+                evicted_streams: &mut evicted,
+                shutdown: &shutdown,
+            },
+        );
+        tokio::pin!(apply);
+        // The pause is far longer than this window, so an eviction observed
+        // here must have happened at the assembly deadline inside the pause.
+        let still_paused = tokio::time::timeout(Duration::from_secs(1), &mut apply).await;
+        assert!(
+            still_paused.is_err(),
+            "the quarantine pause must outlive the observation window"
+        );
+    }
+
+    assert_eq!(
+        evicted.len(),
+        1,
+        "the body must be evicted at its expiry, not at the end of the pause"
     );
 }
