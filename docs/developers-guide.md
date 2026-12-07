@@ -1687,6 +1687,12 @@ deadline index together. Every mutation goes through one of its helpers:
 - `purge_expired_at` removes the expired prefix of the deadline index and stops
   at the first assembly still inside its timeout.
 
+The retained-payload total is a `RetainedBytes` ledger. `insert` and
+`append_body` reserve through the adapter before changing the map, buffer, or
+index, and `take`, expiry, and terminal rejection release the recorded charge
+once. A refused reservation leaves the tracker untouched; admission proves the
+charged total representable first, so the reservation is a defensive invariant.
+
 Because the three values change together, `total_buffered_bytes` reads a field
 rather than rescanning, and an idle purge inspects one index entry rather than
 every assembly. Streaming partials keep their own
@@ -1748,6 +1754,12 @@ mutation paths for the index:
   `ReassemblyBudget::remove_partial` to release the payload, and stops at the
   first partial still inside its timeout.
 
+`ReassemblyBudget` keeps its retained total in a `RetainedBytes` ledger.
+`add_bytes` checks the configured cap explicitly and then reserves through the
+adapter; `release_bytes` releases through it. A refusal leaves the ledger
+unchanged, so the removal path releases only the offending partial's earlier
+charge.
+
 Admission charges the first fragment's bytes before insertion, and a
 continuation appends bytes through `ReassemblyBudget::add_bytes`, so those
 charges happen outside the index helpers. Completion and rejection use
@@ -1768,6 +1780,31 @@ Test-only oracles keep the index honest. `expiry_index_len` must equal
 `buffered_len` after every mutation, and `expiry_sweep_checks` counts
 start-time comparisons so a regression test can require an unexpired push to
 inspect exactly one deadline.
+
+### Retained payload ledger
+
+`src/retained_bytes.rs` is a crate-private adapter over
+[`bytebudget`](https://docs.rs/bytebudget/latest/bytebudget/) `0.0.1-rc.1`.
+`RetainedBytes` owns one `ByteBudget` and is the only place that converts
+between the callers' `usize` domain and the primitive's fixed `u64` domain.
+`ReservationFailure` reports a refused reservation as either a representable
+attempted total or an unrepresentable one, and `attempted()` maps that result
+to the `usize::MAX` sentinel the public errors already use. `ReleaseFailure`
+reports an over-release, including the primitive's own `OverRelease` detail.
+
+The adapter holds no protocol policy. Limits, error categories, expiry, and the
+decision about which bytes to charge stay in the owning reassembly or assembly
+module. Its `check`, `try_reserve`, and `release` operations leave the ledger
+unchanged on failure, and `used()` is `const` so the public byte accessors
+remain const. An uncapped ledger uses the `usize` domain as its limit, so a
+total that cannot be represented is refused rather than truncated.
+
+`Cargo.toml` carries `bytebudget = "0.0.1-rc.1"` as a mandatory dependency. The
+crate has no features or dependencies, is `no_std`, and declares a
+`rust-version` of 1.88. The
+[Retained-byte adapter](generic-message-fragmentation-and-re-assembly-design.md#retained-byte-adapter)
+section of the design document records the licence review, the measurement
+policy, and the limits against RFC 0007.
 
 ### Inbound frame outcomes
 

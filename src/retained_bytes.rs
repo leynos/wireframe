@@ -215,8 +215,7 @@ fn domain_limit() -> ByteCount { ByteCount::try_from(usize::MAX).unwrap_or(ByteC
 /// Convert an accounting count to `usize`, saturating when it is larger.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "the comparison proves the value fits usize; a guarded cast is the only \
-              const-compatible conversion"
+    reason = "the comparison proves the value fits usize; the guarded cast is lossless"
 )]
 const fn count_to_usize_saturating(count: ByteCount) -> usize {
     let bytes = count.get();
