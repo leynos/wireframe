@@ -120,6 +120,30 @@ async fn send_scripted_frames<T>(
     }
 }
 
+/// Read one stream item before `deadline`.
+///
+/// `timeout_at` can return an already-ready item even after the deadline has
+/// elapsed, so the deadline is checked explicitly as well; otherwise an
+/// endlessly immediately-ready stream would never be cut off.
+async fn next_before_deadline<S>(stream: &mut S, deadline: Instant) -> TestResult<Option<S::Item>>
+where
+    S: futures::Stream + Unpin,
+{
+    if Instant::now() >= deadline {
+        return Err(TestError::Msg(
+            "the routed stream did not finish before the deadline".into(),
+        ));
+    }
+    timeout_at(deadline, stream.next()).await.map_or_else(
+        |_| {
+            Err(TestError::Msg(
+                "the routed stream stalled before its terminator".into(),
+            ))
+        },
+        Ok,
+    )
+}
+
 /// Fixture for `ClientUnsolicitedWorld`.
 #[rustfmt::skip]
 #[fixture]
@@ -273,11 +297,7 @@ impl ClientUnsolicitedWorld {
             }
         };
         loop {
-            let Ok(next) = timeout_at(deadline, stream.next()).await else {
-                return Err(TestError::Msg(
-                    "the routed stream stalled before its terminator".into(),
-                ));
-            };
+            let next = next_before_deadline(&mut stream, deadline).await?;
             match next {
                 Some(Ok(frame)) => {
                     self.stream_frames.push(frame);
@@ -320,5 +340,30 @@ impl ClientUnsolicitedWorld {
             drained.push(frame);
         }
         drained
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Regression tests for the routed BDD deadlines.
+
+    use std::time::Duration;
+
+    use futures::stream;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_immediately_ready_stream_hits_the_deadline() {
+        let deadline = Instant::now() + Duration::from_millis(1);
+        let mut endless = stream::repeat(1u8);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+
+        let result = next_before_deadline(&mut endless, deadline).await;
+
+        assert!(
+            result.is_err(),
+            "an endlessly immediately-ready stream must hit the deadline"
+        );
     }
 }
