@@ -3,11 +3,16 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc,
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use futures::StreamExt;
 use rstest::rstest;
+use tokio::sync::Notify;
 
 use super::{
     frame_hooks_support::{PendingThenReady, lock_log},
@@ -118,12 +123,36 @@ async fn stream_hook_rejection_notifies_before_yielding() -> TestResult {
     .await
 }
 
+/// Build a handler that signals its start, waits for release, then records.
+///
+/// Signalling the start lets a test distinguish "the transport has no frame
+/// yet" from "the terminal error is waiting for its handler".
+fn gated_error_handler(
+    log: Arc<Mutex<Vec<u8>>>,
+    started: Arc<AtomicBool>,
+    release: Arc<Notify>,
+) -> impl for<'a> Fn(&'a ClientError) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static
+{
+    move |_error| {
+        let notification_log = Arc::clone(&log);
+        let handler_started = Arc::clone(&started);
+        let handler_release = Arc::clone(&release);
+        Box::pin(async move {
+            handler_started.store(true, Ordering::SeqCst);
+            handler_release.notified().await;
+            lock_log(&notification_log).push(b'N');
+        })
+    }
+}
+
 /// A stream waiting for its error-hook notification must not report
 /// termination, or a guard loop could exit before the terminal error arrives.
 #[rstest]
 #[tokio::test]
 async fn pending_terminal_error_does_not_report_termination() -> TestResult {
     let log = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(Notify::new());
     let frames = vec![TestStreamEnvelope::data(
         MessageId::new(1),
         CorrelationId::new(1),
@@ -132,7 +161,11 @@ async fn pending_terminal_error_does_not_report_termination() -> TestResult {
     let server = spawn_test_server(frames, true).await?;
 
     let mut client = WireframeClient::builder()
-        .on_error(delayed_error_handler(Arc::clone(&log)))
+        .on_error(gated_error_handler(
+            Arc::clone(&log),
+            Arc::clone(&started),
+            Arc::clone(&release),
+        ))
         .try_after_receive(|_ctx| Err(ClientHookError::new("stream frame rejected")))
         .connect(server.addr)
         .await?;
@@ -143,15 +176,25 @@ async fn pending_terminal_error_does_not_report_termination() -> TestResult {
     );
     let mut stream = client.call_streaming::<TestStreamEnvelope>(request).await?;
 
-    assert!(
-        futures::poll!(stream.next()).is_pending(),
-        "the terminal error must wait for its handler"
-    );
+    let mut attempts = 0_u32;
+    while !started.load(Ordering::SeqCst) {
+        assert!(
+            attempts < 100,
+            "the error handler never started; transport readiness is not the cause"
+        );
+        attempts += 1;
+        assert!(
+            futures::poll!(stream.next()).is_pending(),
+            "the terminal error must wait for its handler"
+        );
+        tokio::task::yield_now().await;
+    }
     assert!(
         !stream.is_terminated(),
         "a stream with a pending terminal error is not terminated"
     );
 
+    release.notify_one();
     let error = stream
         .next()
         .await
