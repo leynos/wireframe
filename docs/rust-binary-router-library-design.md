@@ -212,9 +212,9 @@ query as a model for API aesthetics. Its design offers valuable lessons for
   `Transform` and `Service` traits.26 Common use cases include logging 27,
   authentication, and request/response modification. Middleware functions can
   be simple `async fn`s when using `middleware::from_fn()`. The "wireframe"
-  implementation takes a different path: its own `middleware::from_fn` returns
-  a transform over `FnService` that `WireframeApp::wrap` does not accept,
-  because routed middleware must output a `HandlerService` (see
+  implementation takes a different path: its own `middleware::from_fn` produces
+  a transform whose output is `FnService`, which `WireframeApp::wrap` does not
+  accept, because routed middleware must output a `HandlerService` (see
   [What `from_fn` is for](users-guide.md#what-from_fn-is-for)).
 
 - **Application Structure and State**: Applications are built around an `App`
