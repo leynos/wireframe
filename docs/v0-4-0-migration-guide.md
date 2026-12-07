@@ -925,6 +925,10 @@ These features are opt-in:
   [Testing a protocol](users-guide.md#testing-your-protocol).
 - **More `const fn`s** across configuration. See
   [Compile-time configuration](users-guide.md#compile-time-configuration).
+- **`wireframe::client::multiplex`** opens several correlated requests on one
+  connection with protocol-native frame-header keys. See
+  [Native correlation and multiplexed sessions](users-guide.md#native-correlation-and-multiplexed-sessions).
+
 - **`WireframeClient::call_correlated_routed` and `call_streaming_routed`**
   accept a caller-owned `UnsolicitedRouter` and route frames the classifier
   does not claim to a bounded sink. They are opt-in; `call`, `call_correlated`,

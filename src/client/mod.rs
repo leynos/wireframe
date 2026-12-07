@@ -28,6 +28,7 @@ mod framed_frame;
 mod hook_error;
 mod hooks;
 mod messaging;
+pub mod multiplex;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;
@@ -69,6 +70,13 @@ pub use hooks::{
     ClientConnectionSetupHandler,
     ClientConnectionTeardownHandler,
     ClientErrorHandler,
+};
+pub use multiplex::{
+    FrameCorrelation,
+    MultiplexConfig,
+    MultiplexDriver,
+    MultiplexHandle,
+    multiplex,
 };
 #[cfg(all(feature = "pool", any(test, feature = "test-support")))]
 pub use pool::PoolAcquisitionStrategy;
