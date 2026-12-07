@@ -118,9 +118,10 @@ async fn a_peer_that_does_not_read_cannot_hold_the_drain_past_its_deadline() -> 
         )
         .into());
     };
-    if !message.contains("frames_discarded=1") {
+    if discarded_frames(&message) != Some(1) {
         return Err(format!(
-            "the deadline report should name one discarded frame for this connection: {message}"
+            "the deadline report should name exactly one discarded frame for this connection: \
+             {message}"
         )
         .into());
     }
@@ -213,6 +214,15 @@ async fn a_pending_setup_cannot_hold_the_drain_past_its_deadline() -> TestResult
     }
     drop(client);
     Ok(())
+}
+
+/// The `frames_discarded` count named by a formatted record.
+///
+/// Parsing the whole field keeps `frames_discarded=10` from matching a claim
+/// of exactly one discarded frame.
+fn discarded_frames(record: &str) -> Option<usize> {
+    let (_, rest) = record.split_once("frames_discarded=")?;
+    rest.split_whitespace().next()?.parse().ok()
 }
 
 /// The abandonment counts recorded for the two close causes.
