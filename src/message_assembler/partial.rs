@@ -122,8 +122,18 @@ impl PartialAssembly {
     pub(super) fn push_body(&mut self, body: &[u8]) { self.body.extend_from_slice(body); }
 
     /// Bytes retained for this assembly, including metadata.
-    pub(super) const fn buffered_bytes(&self) -> usize {
-        self.metadata.len().saturating_add(self.body.len())
+    pub(super) const fn buffered_bytes(&self) -> usize { self.retained_len() }
+
+    /// Body and metadata lengths added without wrapping.
+    ///
+    /// A sum that `usize` cannot represent is reported as [`usize::MAX`]. The
+    /// ledger refuses such a reservation, so a live partial never reaches this
+    /// fallback; it exists to keep the addition total.
+    pub(super) const fn retained_len(&self) -> usize {
+        match self.metadata.len().checked_add(self.body.len()) {
+            Some(total) => total,
+            None => usize::MAX,
+        }
     }
 
     /// First-frame metadata retained by this partial.

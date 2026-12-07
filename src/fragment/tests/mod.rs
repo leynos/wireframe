@@ -11,4 +11,5 @@ mod expiry_semantics_tests;
 mod expiry_test_support;
 mod fragmenter_tests;
 mod header_series_tests;
+mod reassembler_property_tests;
 mod reassembler_tests;

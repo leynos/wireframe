@@ -37,6 +37,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                        |
 | Review if enabled  | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)      |
 | Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                       |
+| Review if enabled  | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)       |
 | Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare) |
 | Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                         |
 | Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                             |
@@ -593,7 +594,7 @@ a fragmentation `reassembly_timeout` is used as written, as before. The limits
 apply once a `MessageAssembler` is installed. Expired assemblies are counted by
 the new `wireframe_message_assemblies_expired_total` metric, which a directly
 constructed `MessageAssemblyState` also records. See
-[ADR 025](adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
+[ADR 026](adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md).
 
 ### Fragments count towards budgets
 
@@ -742,6 +743,76 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Client request hooks are fallible and cover streaming
+
+Existing `before_send` and `after_receive` closures still compile unchanged,
+but the hook chain around them grew in three ways that can change behaviour
+silently:
+
+- **`send_streaming` now runs the outbound chain for every chunk.** Each chunk
+  was previously written straight to the transport. A hook that counts or
+  rewrites frames now sees streamed bodies, including a frame's protocol
+  header. A hook that enlarges a chunk is not clamped; keep the result within
+  the codec's maximum frame length.
+- **Hooks can reject a frame.** `try_before_send` and `try_after_receive`
+  receive an opaque context and return `ClientHookError`. A rejection becomes
+  `ClientError::HookRejected { origin, source }`, and the error hook runs once
+  before the caller sees it. The connection must not be reused afterwards,
+  because an earlier hook may have changed state the peer has not seen; a
+  pooled client recycles the socket, while a direct client's caller must close
+  and reconnect. Only a fresh connection reruns `on_connection_setup`. State
+  captured in a hook closure is shared across reconnections and is not reset,
+  so hooks that keep protocol state must move it into the connection state.
+  Validating before mutating or rolling back on `Err` only prevents a
+  speculative mutation; neither resynchronizes captured state with a
+  replacement connection.
+- **Hooks can read setup state.** The context's `state()` and `state_mut()`
+  borrow the value returned by `on_connection_setup`. Registering a setup
+  handler changes the state type: legacy hooks survive in order, while
+  contextual hooks typed on the previous state are dropped.
+
+Before, an inbound transform could only rewrite bytes and hope deserialization
+failed:
+
+<!-- tested-example: migration-client-hooks-before -->
+```rust,no_run
+use wireframe::client::WireframeClientBuilder;
+
+let builder = WireframeClientBuilder::new().after_receive(|bytes: &mut bytes::BytesMut| {
+    if bytes.first() != Some(&0x7f) {
+        // The hook cannot reject the frame, so corrupt it and hope decoding fails.
+        bytes.clear();
+    }
+});
+let _ = builder;
+```
+
+After, the same check rejects the frame with a typed error and can consult
+per-connection state:
+
+<!-- tested-example: migration-client-hooks-after -->
+```rust,no_run
+use wireframe::client::{ClientHookError, WireframeClientBuilder};
+
+let builder = WireframeClientBuilder::new()
+    .on_connection_setup(|| async { 0_usize })
+    .try_after_receive(|ctx| {
+        if ctx.payload().first() != Some(&0x7f) {
+            return Err(ClientHookError::new("bad frame marker"));
+        }
+        if let Some(requests) = ctx.state_mut() {
+            *requests += 1;
+        }
+        Ok(())
+    });
+let _ = builder;
+```
+
+A `ResponseStream` now yields a terminal decode, correlation, I/O, or hook
+error only after its error-hook notification completes. Dropping the stream
+before then cancels the notification, and a `typed_with` mapper error does not
+run the error hook.
+
 ### Metrics that mean something new
 
 - **`wireframe_connections_active`** counts accepted connections, from `accept`
@@ -883,6 +954,10 @@ These features are opt-in:
 - **`wireframe_testing::spawn_wireframe_server`** starts a real test server
   under the protocol configuration. See
   [the lifecycle harness](#start-a-test-server-with-the-lifecycle-harness).
+- **`wireframe_testing::spawn_wireframe_server_and_connect`** composes a ready
+  server with a caller-supplied asynchronous connector that speaks any
+  protocol. See
+  [A caller-supplied connector](users-guide.md#a-caller-supplied-connector).
 - **`benchmark_alloc_support`** in `wireframe_testing` measures allocations. See
   [Counting allocations](users-guide.md#counting-allocations).
 - **`drive_with_frame_with_capacity_mut` and
@@ -891,6 +966,9 @@ These features are opt-in:
   [Testing a protocol](users-guide.md#testing-your-protocol).
 - **More `const fn`s** across configuration. See
   [Compile-time configuration](users-guide.md#compile-time-configuration).
+- **`wireframe::client::multiplex`** opens several correlated requests on one
+  connection with protocol-native frame-header keys. See
+  [Native correlation and multiplexed sessions](users-guide.md#native-correlation-and-multiplexed-sessions).
 
 ### Receiving an upload
 
@@ -934,7 +1012,10 @@ for error handling, replies and back-pressure.
 For a real loopback server under a custom protocol configuration, pass a
 configured, unbound `WireframeServer` to `spawn_wireframe_server`. It waits
 until the server is ready and returns a handle with the bound address. Keep
-using `spawn_wireframe_pair` when the default test client is also needed.
+using `spawn_wireframe_pair` when the default test client is also needed. When
+the test must speak a protocol of its own, `spawn_wireframe_server_and_connect`
+passes the ready address to a caller-supplied asynchronous connector and
+returns the running handle with that connector's client.
 
 <!-- tested-example: migration-server-lifecycle-harness -->
 ```rust,no_run
@@ -1024,6 +1105,7 @@ tracks the staged plan.
 - [ ] Check preambles, trailing bytes, and declared body lengths.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
+- [ ] Review client request hooks for streamed frames and new rejections.
 - [ ] Check stream terminators omit or match the request's correlation.
 - [ ] Update dashboards, alerts, and log scraping.
 - [ ] Declare exporter and subscriber dependencies used indirectly.

@@ -10,7 +10,11 @@ use tracing::Instrument;
 
 use super::{
     ClientError,
+    ClientHookError,
+    FrameOrigin,
+    hooks::FrameInfo,
     runtime::ClientStream,
+    send_pipeline::SendContext,
     tracing_helpers::{call_correlated_span, emit_timing_event, receive_span, send_envelope_span},
     tracing_timing::ClientOperation,
 };
@@ -133,9 +137,11 @@ where
             .tracing_config
             .timing_enabled(ClientOperation::Send)
             .then(Instant::now);
-        self.serialize_and_send(&envelope, timing_start, |config, frame_bytes| {
-            send_envelope_span(config, correlation_id, frame_bytes)
-        })
+        self.serialize_and_send(
+            &envelope,
+            SendContext::new(Some(correlation_id), timing_start),
+            |config, frame_bytes| send_envelope_span(config, correlation_id, frame_bytes),
+        )
         .await?;
         Ok(correlation_id)
     }
@@ -304,7 +310,13 @@ where
             }
         };
         span.record("frame.bytes", bytes.len());
-        self.invoke_after_receive_hooks(&mut bytes);
+        if let Err(source) = self.invoke_inbound_hooks(&mut bytes, FrameOrigin::Response, None) {
+            let err = ClientError::HookRejected {
+                origin: FrameOrigin::Response,
+                source,
+            };
+            return Err(self.traced_error(span, timing_start, err).await);
+        }
         let (message, _consumed) = match self.serializer.deserialize(&bytes) {
             Ok(result) => result,
             Err(e) => {
@@ -343,15 +355,41 @@ where
         emit_timing_event(timing_start);
     }
 
-    /// Invoke all registered before-send hooks in registration order.
-    pub(crate) fn invoke_before_send_hooks(&self, bytes: &mut Vec<u8>) {
-        super::hooks::dispatch_before_send(&self.request_hooks.before_send, bytes);
+    /// Run the outbound request-hook chain in registration order.
+    ///
+    /// Legacy and contextual hooks share one chain, so the order they were
+    /// registered is preserved across both forms. The connection state is
+    /// passed to contextual hooks by mutable reference.
+    pub(crate) fn invoke_outbound_hooks(
+        &mut self,
+        bytes: &mut Vec<u8>,
+        origin: FrameOrigin,
+        correlation_id: Option<u64>,
+    ) -> Result<(), ClientHookError> {
+        super::hooks::dispatch_outbound_hooks(
+            &self.request_hooks.before_send,
+            bytes,
+            FrameInfo::new(origin, correlation_id),
+            self.connection_state.as_mut(),
+        )
     }
 
-    /// Invoke all registered after-receive hooks in registration order.
-    pub(crate) fn invoke_after_receive_hooks(&self, bytes: &mut bytes::BytesMut) {
-        for hook in &self.request_hooks.after_receive {
-            hook(bytes);
-        }
+    /// Run the inbound request-hook chain in registration order.
+    ///
+    /// Legacy and contextual hooks share one chain, so the order they were
+    /// registered is preserved across both forms. The connection state is
+    /// passed to contextual hooks by mutable reference.
+    pub(crate) fn invoke_inbound_hooks(
+        &mut self,
+        bytes: &mut bytes::BytesMut,
+        origin: FrameOrigin,
+        correlation_id: Option<u64>,
+    ) -> Result<(), ClientHookError> {
+        super::hooks::dispatch_inbound_hooks(
+            &self.request_hooks.after_receive,
+            bytes,
+            FrameInfo::new(origin, correlation_id),
+            self.connection_state.as_mut(),
+        )
     }
 }

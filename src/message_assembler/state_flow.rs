@@ -138,7 +138,7 @@ impl MessageAssemblyState {
         // Start new assembly, preserving envelope routing metadata from the
         // first frame so the completed message is dispatched correctly.
         let partial = PartialAssembly::from_first_frame(input, now);
-        self.assemblies.insert(key, partial);
+        self.assemblies.insert(key, partial)?;
         debug_assert_eq!(
             self.assemblies.checked_total_charged_bytes(),
             current_total.checked_add(incoming_bytes),
@@ -258,7 +258,12 @@ impl MessageAssemblyState {
             self.assemblies.take(key);
             return Err(e);
         }
-        self.assemblies.append_body(key, body);
+        if let Err(e) = self.assemblies.append_body(key, body) {
+            // The partial could not be charged. Free it through the same path
+            // as an admission rejection so its previous charge is released.
+            self.assemblies.take(key);
+            return Err(e);
+        }
         debug_assert_eq!(
             self.assemblies.checked_total_charged_bytes(),
             buffered_total.and_then(|total| total.checked_add(body.len())),

@@ -1,0 +1,31 @@
+error[E0277]: expected `Fn(&'ctx mut OutboundFrameContext<'payload, String>)` signature, found `{closure@$DIR/tests/ui/client_request_hook_state_type_mismatch.rs:10:44: 10:85}`
+  --> tests/ui/client_request_hook_state_type_mismatch.rs:10:44
+   |
+10 |       let _builder = builder.try_before_send(|ctx: &mut OutboundFrameContext<'_, u32>| {
+   |  ____________________________---------------_^
+   | |                            |
+   | |                            required by a bound introduced by this call
+11 | |         let _ = ctx.state();
+12 | |         Ok(())
+13 | |     });
+   | |_____^ expected `Fn(&'ctx mut OutboundFrameContext<'payload, String>)` signature, found `{closure@$DIR/tests/ui/client_request_hook_state_type_mismatch.rs:10:44: 10:85}`
+   |
+help: the trait `for<'ctx, 'payload> Fn(&'ctx mut OutboundFrameContext<'payload, String>)` is not implemented for closure `{closure@$DIR/tests/ui/client_request_hook_state_type_mismatch.rs:10:44: 10:85}`
+  --> tests/ui/client_request_hook_state_type_mismatch.rs:10:44
+   |
+10 |     let _builder = builder.try_before_send(|ctx: &mut OutboundFrameContext<'_, u32>| {
+   |                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: expected type with signature `for<'ctx, 'payload> fn(&'ctx mut OutboundFrameContext<'payload, String>)`
+           found closure with signature `fn(&mut OutboundFrameContext<'_, u32>)`
+note: required by a bound in `client::builder::request_hooks::<impl WireframeClientBuilder<S, P, C, F>>::try_before_send`
+  --> src/client/builder/request_hooks.rs
+   |
+   |   impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+...
+   |       pub fn try_before_send<H>(mut self, f: H) -> Self
+   |       where
+   |           H: for<'ctx, 'payload> Fn(
+   |  ____________^
+   | |                 &'ctx mut OutboundFrameContext<'payload, C>,
+   | |             ) -> Result<(), ClientHookError>
+   | |____________________________________________^ required by this bound in `client::builder::request_hooks::<impl WireframeClientBuilder<S, P, C, F>>::try_before_send`

@@ -94,6 +94,17 @@ pub(super) const fn aggregate_overflow_error(
     }
 }
 
+/// The overflow error for a ledger with no configured aggregate budgets.
+pub(super) const fn uncapped_overflow_error(key: MessageKey) -> MessageAssemblyError {
+    aggregate_overflow_error(
+        key,
+        &AggregateBudgets {
+            connection: None,
+            in_flight: None,
+        },
+    )
+}
+
 /// Every limit that governs whether a continuation body may be buffered.
 ///
 /// Bundled so admission receives one value rather than a growing list of

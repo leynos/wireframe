@@ -22,8 +22,20 @@ All notable changes to this project will be documented in this file.
   reading defers the sweep until that write settles. Every expired assembly
   increments the new `wireframe_message_assemblies_expired_total` counter,
   labelled by `kind` (`buffered` or `streaming`). See
-  [ADR 025](docs/adrs/adr-0025-configure-message-assembly-independently-of-fragmentation.md).
+  [ADR 026](docs/adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md).
   ([#1019](https://github.com/leynos/wireframe/issues/1019))
+
+- Add an additive multiplexed client session. `wireframe::client::multiplex`
+  keeps several requests outstanding on one connection and routes replies by a
+  protocol-supplied frame-header key through `FrameCorrelation`, without
+  rewriting payloads or casting keys to `u64`. The pending table is bounded by
+  `MultiplexConfig::max_pending`, rejects duplicate keys and overflow, retains
+  abandoned keys until their reply or close, and settles every waiter on
+  termination. `WireframeClient` and the client pool are unchanged. See the
+  [users' guide](docs/users-guide.md#native-correlation-and-multiplexed-sessions)
+  and
+  [client design](docs/wireframe-client-design.md#native-correlation-and-multiplexed-sessions).
+  ([#1029](https://github.com/leynos/wireframe/issues/1029))
 
 - Release the slot's protocol permit when a checked-out pooled operation is
   cancelled. The retained lease and every other lease on the same slot can make
@@ -68,6 +80,20 @@ All notable changes to this project will be documented in this file.
   [ADR 022](docs/adrs/adr-0022-client-frames-with-the-servers-codec-contract.md)
   and the [users' guide](docs/users-guide.md#framing-with-the-servers-codec).
   ([#1027](https://github.com/leynos/wireframe/issues/1027))
+
+- Adopt `bytebudget` for retained payload byte accounting. Fragment
+  reassembly and message assembly now reserve and release payload bytes through
+  one crate-private adapter over `bytebudget` `0.0.1-rc.1`, which is a new
+  mandatory dependency. Charges remain logical payload lengths;
+  `max_buffered_bytes` and the message-assembly aggregate budgets keep their
+  existing meanings. Message-assembly aggregate arithmetic is now checked: a
+  charged total that `usize` cannot represent is rejected as an overflow
+  instead of saturating, and an uncapped state reports
+  `ConnectionBudgetExceeded` with `attempted: usize::MAX` and
+  `limit: NonZeroUsize::MAX`. This is a behaviour change for totals that exceed
+  `usize`; error variants and the `usize` accessors are unchanged, so there is
+  no source-breaking API change.
+  ([#988](https://github.com/leynos/wireframe/issues/988))
 
 - Remove the quadratic expiry scan from the inbound fragment reassembler.
   `Reassembler::push_at` now walks a start-time index holding one

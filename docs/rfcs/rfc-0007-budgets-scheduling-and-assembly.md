@@ -180,6 +180,114 @@ conditions or receives an explicit scoped failure; pressure must not fabricate
 successful lossless delivery. Verify protected terminal visibility with event
 consumption stopped and measure retained-after-close usage separately.
 
+### Markerless assembly fixture
+
+Include a fixture protocol whose frames carry only a protocol key, declared
+total body length, this part's body length, and the body. There is no
+first/continuation marker or last flag. The adapter parses the header and uses
+connection-local assembly state: an eligible key without a live assembly starts
+a series; a live key continues it. The adapter declares completion only when
+accumulated body length equals the declared total. It must not re-encode a
+synthetic classification header into each payload for the core assembler to
+parse.
+
+The harness presents each intended part exactly once and in source order for
+its key; parts for different keys may interleave. Any retransmissions are
+hidden below the adapter. The frame header has no part identity, so the fixture
+does not claim that the adapter detects replay.
+
+For this fixture, each new message has a connection-unique protocol key. The
+first accepted part binds that key to its declared total for the connection's
+lifetime. Completion, terminal rejection, or expiry of an admitted series
+retires its key. The adapter rejects later frames for that key without creating
+an assembly. Admission rejection before any part is accepted creates no
+binding. A changed total on continuation is a terminal rejection. Cover two
+messages declaring four bytes each: `ab` expires under the first key, freeing
+its wireframe assembly slot while retaining the adapter key binding. A distinct
+eligible key can use the freed slot. Late `cd` for the expired key is rejected
+without an assembly, budget charge, or slot; `ef` under the second key remains
+incomplete and expires independently. Assert that neither series completes and
+their accounting stays separate. This is the fixture adapter's key-lifetime
+contract, not a core tombstone or key-generation mechanism.
+
+Use fixed-width keys and totals in this fixture and bound its adapter to eight
+retained key bindings per connection, including live, completed, rejected, and
+expired series. Once all eight are bound, reject an unseen key without
+allocating a binding, assembly, budget charge, or concurrent slot; existing
+eligible keys remain usable. Do not evict bindings during the connection;
+release them at connection teardown. Exercise seven completed keys and one live
+key, then reject a ninth key and complete the live series normally. Assert that
+the binding count never exceeds eight and returns to zero at teardown. This
+fixed adapter identity-history limit is independent of wireframe's
+concurrent-assembly cap and assembly byte budgets.
+
+Apply the exact-completion and authoritative-total policy in
+[ADR 0015](../adrs/adr-0015-declared-total-body-length-is-authoritative.md),
+rejecting overshoot and additionally rejecting a changed declared total on
+continuation and zero-length parts. Include distinct fixture cases for each
+rejection. These terminal failures release that series' partial and occupied
+assembly slot; later frames cannot replace the original total, and overshoot
+cannot complete a message. After rejecting a changed total of five for a key
+bound to four, send another frame for that key declaring five. Assert that the
+retired key remains rejected, no assembly or completion is produced, and no
+assembly budget or slot is acquired. Also reject a frame for a completed key.
+Keep these retirement cases separate from the expiry case above. This
+fixture-specific terminal policy does not change the shipped handling of a
+continuation whose header length disagrees with its payload; that error
+currently retains the partial.
+
+The fixture must cover two interleaved keys that each complete at exactly the
+declared length; rejection of overshoot; an incomplete series that remains
+pending until expiry; concurrent-cap exhaustion and slot reuse after
+completion, rejection, and expiry; and byte-budget rejection for one key
+without changing the other key's assembly. Inject monotonic time from the first
+fragment and expire at `age >= timeout`. Verify which wireframe account and
+slot is reclaimed on completion, rejection, and expiry. For a buffered partial,
+the shipped state charges retained payload and metadata plus 64 bytes of entry
+overhead against both the per-connection and in-flight assembly budgets. On
+completion or a terminal rejection, it removes that partial and releases that
+charge, cap slot, and deadline record; expiry does the same. A rejected new
+series charges nothing. A terminal continuation rejection removes only the
+offending series, leaving the other interleaved key and its account unchanged.
+Streaming partials count toward the concurrent cap and deadline index, but
+retain no payload and incur no aggregate assembly byte charge; the route's
+streaming body queue has its own lifecycle. Successful stream completion,
+terminal rejection, and expiry each remove the partial's cap slot and deadline
+record. The proposed kernel's ownership-following payload-charge transfer
+remains a separate RFC 0007 contract. The fixture pins the current accounting
+baseline and does not require that transfer as an interim capability.
+
+Exercise both buffered assembly and a streaming route. The streaming route
+receives each body chunk as its frame is accepted, without waiting for message
+completion. Add streaming cases for exact completion, each terminal
+continuation rejection, and expiry after an accepted chunk. Assert that exact
+completion produces a normal end, while a rejected or expired live series
+delivers an explicit terminal failure distinguishable from normal completion.
+An expired stream stays closed: later frames for its retired key produce no
+chunks or normal completion on that route. The route must not receive the
+rejected frame's body as an accepted chunk.
+
+Wireframe enforces byte budgets, concurrent cap, and expiry; the adapter owns
+only the protocol key and completion rule. Store golden bytes in the
+[RFC 0008 harness](rfc-0008-external-adapter-conformance-harness.md); RFC 0008
+owns the detailed conformance matrix.
+
+Add property-based tests, using `proptest`, for the markerless fixture's
+key-lifetime and accounting invariants. Generate interleaved sequences of parts
+over arbitrary keys, totals, and part lengths. Assert these properties after
+every step:
+
+- the binding count never exceeds eight and returns to zero at teardown;
+- a retired key produces no assembly, budget charge, or concurrent slot;
+- the accounting for each key stays separate from the others;
+- a streamed body chunk is never a rejected frame body.
+
+Keep the enumerated cases in this section as named conformance examples. The
+fixture state machine belongs to the external adapter, not to shipped workspace
+Rust, so the example table and these property tests suffice; a bounded model
+check such as `kani` applies only if that state machine is later implemented in
+Rust.
+
 ## Staging and open decisions
 
 Start with policy validation and accounting/retirement invariants, then
@@ -197,3 +305,13 @@ proposed until a later decision records adoption. Replace interpretations of
 `MAX_FRAME_LENGTH` as a universal message or memory limit. Reconcile existing
 assembly/queue docs and retain useful APIs only when they satisfy the stronger
 ownership contract. A separately packaged accounting crate is not required.
+
+The shipped `MessageAssembler::parse_frame_header` hook still receives only
+envelope payload bytes through a shared assembler, so it cannot use live
+connection assembly state to classify markerless fragments.
+[ADR 0025](../adrs/adr-0025-defer-stateful-message-assembler-classification.md)
+records the decision to defer a public extension until this RFC defines that
+boundary; the fixture above is the proposed acceptance target, not shipped
+behaviour. The codec-side series tracker remains the interim adapter
+workaround. Byte budgets, the concurrent cap, and expiry remain in core, as
+also scoped by [#1019](https://github.com/leynos/wireframe/issues/1019).

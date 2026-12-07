@@ -7,7 +7,9 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        Mutex,
+        PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -16,7 +18,13 @@ use tokio::sync::mpsc;
 
 use super::pool_client::{ClientHello, PoolTestServer, TestClientPool, read_server_ack};
 use crate::{
-    client::{ClientError, ClientPoolConfig, WireframeClient, WireframeClientBuilder},
+    client::{
+        ClientError,
+        ClientHookError,
+        ClientPoolConfig,
+        WireframeClient,
+        WireframeClientBuilder,
+    },
     serializer::BincodeSerializer,
 };
 
@@ -137,4 +145,140 @@ pub async fn build_lifecycle_pool(
             error_count,
         },
     ))
+}
+
+/// Pool type whose contextual hooks record the setup generation.
+pub type ContextualTestClientPool =
+    crate::client::WireframeClientPool<BincodeSerializer, ClientHello, LifecycleGeneration>;
+
+/// Observations and controls produced by [`build_contextual_pool`].
+pub struct ContextualPoolControls {
+    /// How many setup callbacks have run.
+    pub setup_count: Arc<AtomicUsize>,
+    /// Generations observed by the outbound hook, in call order.
+    pub observed_generations: Arc<Mutex<Vec<LifecycleGeneration>>>,
+    /// Signing sequence advanced by the first outbound hook.
+    pub signing_sequence: Arc<AtomicUsize>,
+    /// When set, the next outbound hook mutates the connection state.
+    pub mutate_next_request: Arc<AtomicBool>,
+    /// When set, the next outbound frame is rejected.
+    pub reject_next_request: Arc<AtomicBool>,
+    /// When set, the next inbound frame is rejected.
+    pub reject_next_response: Arc<AtomicBool>,
+}
+
+/// Build a pooled client whose contextual hooks expose the setup generation.
+///
+/// The outbound hooks can mutate the generation and record it, which lets a
+/// caller prove whether two leases observed the same physical socket. Either
+/// hook can be armed to reject one frame, so tests can compare the recycling
+/// policy for outbound and inbound rejections.
+///
+/// # Errors
+///
+/// Returns an error if the pool cannot be constructed. Connections open
+/// lazily, so handshake failures surface on the first lease operation.
+pub async fn build_contextual_pool(
+    addr: SocketAddr,
+    config: ClientPoolConfig,
+) -> Result<(ContextualTestClientPool, ContextualPoolControls), ClientError> {
+    let setup_count = Arc::new(AtomicUsize::new(0));
+    let observed_generations = Arc::new(Mutex::new(Vec::new()));
+    let signing_sequence = Arc::new(AtomicUsize::new(0));
+    let mutate_next_request = Arc::new(AtomicBool::new(false));
+    let reject_next_request = Arc::new(AtomicBool::new(false));
+    let reject_next_response = Arc::new(AtomicBool::new(false));
+    // This fixture only needs the handshake to complete; it does not inspect
+    // how many preamble callbacks ran.
+    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+
+    let setup_counter = Arc::clone(&setup_count);
+    let observed = Arc::clone(&observed_generations);
+    let sequence = Arc::clone(&signing_sequence);
+    let mutate_request = Arc::clone(&mutate_next_request);
+    let reject_request = Arc::clone(&reject_next_request);
+    let reject_response = Arc::clone(&reject_next_response);
+
+    let pool = pooled_client_builder(preamble_callback_count)
+        .on_connection_setup(move || {
+            let counter = Arc::clone(&setup_counter);
+            async move { counter.fetch_add(1, Ordering::SeqCst) + 1 }
+        })
+        .try_before_send(move |ctx| {
+            // A signing-style hook advances captured shared state before any
+            // later hook runs. If the later hook rejects, the frame never
+            // reaches the wire, so the connection must not be reused.
+            sequence.fetch_add(1, Ordering::SeqCst);
+            if mutate_request.swap(false, Ordering::SeqCst)
+                && let Some(state) = ctx.state_mut()
+            {
+                *state += 100;
+            }
+            Ok(())
+        })
+        .try_before_send(move |ctx| {
+            let mut log = observed.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(generation) = ctx.state() {
+                log.push(*generation);
+            }
+            drop(log);
+            if reject_request.swap(false, Ordering::SeqCst) {
+                return Err(ClientHookError::new("request rejected by pool hook"));
+            }
+            Ok(())
+        })
+        .try_after_receive(move |_ctx| {
+            if reject_response.swap(false, Ordering::SeqCst) {
+                return Err(ClientHookError::new("response rejected by pool hook"));
+            }
+            Ok(())
+        })
+        .connect_pool(addr, config)
+        .await?;
+
+    Ok((
+        pool,
+        ContextualPoolControls {
+            setup_count,
+            observed_generations,
+            signing_sequence,
+            mutate_next_request,
+            reject_next_request,
+            reject_next_response,
+        },
+    ))
+}
+
+/// Build a pooled client without connection state whose outbound hook can
+/// reject one request.
+///
+/// No `on_connection_setup` handler is installed, so the client has no
+/// connection state. That is the case where a rejection could appear safe to
+/// reuse; the client must still discard the socket before the next lease.
+///
+/// # Errors
+///
+/// Returns an error if the pool cannot be constructed. Connections open
+/// lazily, so handshake failures surface on the first lease operation.
+pub async fn build_stateless_rejecting_pool(
+    addr: SocketAddr,
+    config: ClientPoolConfig,
+) -> Result<(TestClientPool, Arc<AtomicBool>), ClientError> {
+    let reject_next_request = Arc::new(AtomicBool::new(false));
+    let reject = Arc::clone(&reject_next_request);
+    // This fixture only needs the handshake to complete; it does not inspect
+    // how many preamble callbacks ran.
+    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+
+    let pool = pooled_client_builder(preamble_callback_count)
+        .try_before_send(move |_ctx| {
+            if reject.swap(false, Ordering::SeqCst) {
+                return Err(ClientHookError::new("stateless request rejected"));
+            }
+            Ok(())
+        })
+        .connect_pool(addr, config)
+        .await?;
+
+    Ok((pool, reject_next_request))
 }

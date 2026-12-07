@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use wireframe_testing::{
     benchmark_alloc_support::count_allocations,
-    runtime_ownership_benchmarks::{PoolHarness, PoolWorkload},
+    runtime_ownership_benchmarks::{MeasurementError, PoolHarness, PoolWorkload},
 };
 
 use crate::{probes::expect_bench, scopes::ALLOCATION_ITERATIONS};
@@ -40,7 +40,7 @@ pub(crate) fn run_pool_acquisition(
     let measured = runtime.block_on(harness.measure(iterations));
     let elapsed = started.elapsed();
     runtime.block_on(harness.close());
-    measured.map(|_| elapsed)
+    measured.map(|_| elapsed).map_err(|error| error.to_string())
 }
 
 /// Count the allocations of one pool scope, with construction outside the window.
@@ -66,13 +66,29 @@ pub(crate) fn count_pool_acquisition_window(
     runtime: &Runtime,
     workload: PoolWorkload,
     iterations: u64,
-) -> Result<usize, String> {
+) -> Result<usize, MeasurementError> {
     // Outside the window: construction and warm-up.
-    let harness = runtime.block_on(PoolHarness::build(workload))?;
-    let counted = count_allocations(|| runtime.block_on(harness.measure(iterations)).map(|_| ()));
+    let harness = runtime
+        .block_on(PoolHarness::build(workload))
+        .map_err(MeasurementError::Failed)?;
+    // `count_allocations` has a `String` boundary, so keep the typed failure
+    // in a side channel and return it unchanged after the window closes.
+    let mut failure = None;
+    let counted = count_allocations(|| {
+        runtime
+            .block_on(harness.measure(iterations))
+            .map(|_| ())
+            .map_err(|error| {
+                failure = Some(error);
+                "pool measurement failed".to_owned()
+            })
+    });
     // Outside the window: teardown.
     runtime.block_on(harness.close());
-    counted
+    match counted {
+        Ok(allocations) => Ok(allocations),
+        Err(message) => Err(failure.unwrap_or(MeasurementError::Failed(message))),
+    }
 }
 
 /// Take one reading from each window over the same workload.
@@ -90,7 +106,8 @@ fn pool_bracket_readings(
     workload: PoolWorkload,
     iterations: u64,
 ) -> Result<(usize, usize), String> {
-    let bracketed = count_pool_acquisition_window(runtime, workload, iterations)?;
+    let bracketed = count_pool_acquisition_window(runtime, workload, iterations)
+        .map_err(|error| error.to_string())?;
     // The whole-window reading is about the count, not the clock: this call
     // exists to be the unbracketed comparison, so its duration is discarded
     // rather than reported.
@@ -100,7 +117,18 @@ fn pool_bracket_readings(
 }
 
 /// Build the workload the bracket checks measure, at their own parameters.
-fn bracket_workload() -> PoolWorkload { PoolWorkload::default() }
+///
+/// Deliberately the actor-only route: its command and oneshot allocation is
+/// what lets [`verify_measured_phase_is_bracketed`] tell a window that wraps the
+/// acquire path from one that wraps nothing. The caller fast path may allocate
+/// nothing inside the window — that is the improvement the capture records —
+/// which would make the second half of the bracket check vacuous.
+fn bracket_workload() -> PoolWorkload {
+    PoolWorkload {
+        strategy: wireframe::client::PoolAcquisitionStrategy::ActorOnly,
+        ..PoolWorkload::default()
+    }
+}
 
 /// Prove the pool scope's bracketed window really excludes pool construction.
 ///

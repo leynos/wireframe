@@ -283,6 +283,14 @@ mod state_accessors_property_tests;
 mod accounting_property_tests;
 
 // =============================================================================
+// Rejection accounting properties (issue #988) - see
+// accounting_rejection_property_tests.rs
+// =============================================================================
+
+#[path = "accounting_rejection_property_tests.rs"]
+mod accounting_rejection_property_tests;
+
+// =============================================================================
 // Deadline-indexed expiry (issue #830) - see expiry_tests.rs
 // =============================================================================
 

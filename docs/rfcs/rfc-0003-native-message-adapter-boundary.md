@@ -176,8 +176,13 @@ through `route_id_for`, and translates with a bincode `Envelope`. The proposed
 adapter lets this codec return the Hotline message type and correlation token
 directly. Its inbound-series reassembly and configured bounds remain a
 session/protocol policy; RFC 0007 determines which accounting primitives can
-replace or complement that code. This is evidence for a generic native
-boundary, not a Hotline-specific core API.
+replace or complement that code.
+[ADR 0025](../adrs/adr-0025-defer-stateful-message-assembler-classification.md)
+records why the shipped payload-only `MessageAssembler` cannot classify
+markerless fragments from connection-local series state; the RFC 0007
+[markerless fixture](rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture)
+defines the proposed acceptance criterion. This is evidence for a generic
+native boundary, not a Hotline-specific core API.
 
 ## Staging and decisions
 

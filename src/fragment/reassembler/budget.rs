@@ -11,7 +11,10 @@ use std::{
 };
 
 use super::PartialMessage;
-use crate::fragment::{MessageId, ReassemblyError};
+use crate::{
+    fragment::{MessageId, ReassemblyError},
+    retained_bytes::RetainedBytes,
+};
 
 /// Mutable bookkeeping shared by the admission and removal paths.
 ///
@@ -68,15 +71,14 @@ pub(super) struct ReassemblyBudget {
     max_message_size: NonZeroUsize,
     /// Optional cap preventing too many incomplete messages at once.
     max_concurrent_partials: Option<NonZeroUsize>,
-    /// Optional cap on payload bytes retained across all incomplete messages.
-    max_buffered_bytes: Option<NonZeroUsize>,
-    /// Exact total payload bytes currently retained in the reassembly map.
-    buffered_bytes: usize,
+    /// Exact total payload bytes currently retained in the reassembly map,
+    /// bounded by the configured aggregate cap when one was supplied.
+    retained: RetainedBytes,
 }
 
 impl ReassemblyBudget {
     /// Create a fresh budget with no retained payload bytes.
-    pub(super) const fn new(
+    pub(super) fn new(
         max_message_size: NonZeroUsize,
         max_concurrent_partials: Option<NonZeroUsize>,
         max_buffered_bytes: Option<NonZeroUsize>,
@@ -84,8 +86,7 @@ impl ReassemblyBudget {
         Self {
             max_message_size,
             max_concurrent_partials,
-            max_buffered_bytes,
-            buffered_bytes: 0,
+            retained: RetainedBytes::new(max_buffered_bytes),
         }
     }
 
@@ -123,29 +124,38 @@ impl ReassemblyBudget {
     }
 
     /// Add retained bytes when the aggregate cap permits the growth.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReassemblyError::AggregateBufferCapExceeded`] when the sum is
+    /// unrepresentable or exceeds the configured cap, or when the ledger
+    /// refuses the reservation. An unrepresentable attempt is reported with
+    /// `attempted: usize::MAX`; an uncapped ledger reports `NonZeroUsize::MAX`
+    /// as the limit.
     pub(super) fn add_bytes(&mut self, additional: usize) -> Result<(), ReassemblyError> {
-        let Some(attempted) = self.buffered_bytes.checked_add(additional) else {
+        let limit = self.retained.configured_cap().unwrap_or(NonZeroUsize::MAX);
+        let Some(attempted) = self.retained.used().checked_add(additional) else {
             return Err(ReassemblyError::AggregateBufferCapExceeded {
                 attempted: usize::MAX,
-                limit: self.max_buffered_bytes.unwrap_or(NonZeroUsize::MAX),
+                limit,
             });
         };
-        if let Some(limit) = self.max_buffered_bytes
-            && attempted > limit.get()
-        {
+        if attempted > limit.get() {
             return Err(ReassemblyError::AggregateBufferCapExceeded { attempted, limit });
         }
-        self.buffered_bytes = attempted;
-        Ok(())
+        self.retained.try_reserve(additional).map_err(|failure| {
+            ReassemblyError::AggregateBufferCapExceeded {
+                attempted: failure.attempted(),
+                limit,
+            }
+        })
     }
 
     /// Release bytes when a partial leaves the in-flight map.
     pub(super) fn release_bytes(&mut self, bytes: usize) {
-        debug_assert!(
-            self.buffered_bytes >= bytes,
-            "reassembly byte count underflow"
-        );
-        self.buffered_bytes -= bytes;
+        if self.retained.release(bytes).is_err() {
+            debug_assert!(false, "reassembly byte count underflow");
+        }
     }
 
     /// Remove a partial and release its contribution from aggregate accounting.
@@ -159,14 +169,17 @@ impl ReassemblyBudget {
     }
 
     /// Return the number of retained payload bytes.
-    pub(super) const fn buffered_bytes(&self) -> usize { self.buffered_bytes }
+    #[must_use]
+    pub(super) const fn buffered_bytes(&self) -> usize { self.retained.used() }
 
     /// Seed the retained-byte counter without an admission check.
     ///
     /// Test-only: overflow tests construct numeric ledgers directly instead of
-    /// allocating payloads near `usize::MAX`.
+    /// allocating payloads near `usize::MAX`. The synthetic ledger accepts the
+    /// seed even when it is already past the configured cap; `add_bytes`
+    /// enforces the cap explicitly.
     #[cfg(test)]
-    pub(super) const fn seed_buffered_bytes(&mut self, bytes: usize) {
-        self.buffered_bytes = bytes;
+    pub(super) fn seed_buffered_bytes(&mut self, bytes: usize) {
+        self.retained = RetainedBytes::with_seed(self.retained.configured_cap(), bytes);
     }
 }

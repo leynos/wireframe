@@ -2,9 +2,19 @@
 
 mod error_handling;
 mod frame_codec;
+mod frame_hooks;
+#[cfg(feature = "pool")]
+mod frame_hooks_pool;
+mod frame_hooks_property;
+mod frame_hooks_retype;
+mod frame_hooks_stream;
+mod frame_hooks_streaming;
+mod frame_hooks_support;
 mod helpers;
 mod lifecycle;
 mod messaging;
+mod multiplex;
+mod multiplex_property;
 #[cfg(feature = "pool")]
 mod pool;
 #[cfg(feature = "pool")]
