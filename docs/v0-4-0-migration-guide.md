@@ -888,10 +888,10 @@ target, its Criterion labels and the `wireframe_testing` fixtures now use
 neutral fixed-header names. The byte layout and behaviour are unchanged.
 
 Table 4 maps the old names to their replacements. The old Rust names remain as
-deprecated aliases for this release, so existing code still compiles but warns;
-builds using `-D warnings` fail until the names are updated. The
-`hotline_codec` example target and `CodecUnderTest::Hotline` are removed rather
-than aliased.
+deprecated aliases until a later breaking release, so existing code still
+compiles but warns; builds using `-D warnings` fail until the names are
+updated. The `hotline_codec` example target and `CodecUnderTest::Hotline` are
+removed rather than aliased.
 
 | Old                               | New                              |
 | --------------------------------- | -------------------------------- |
