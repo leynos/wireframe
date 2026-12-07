@@ -9,12 +9,13 @@
 use std::{future::Future, io, pin::Pin};
 
 use futures::Sink;
+use log::warn;
 use tokio::time::Instant;
 
 use super::ResponseContext;
 use crate::{
     app::Envelope,
-    close::CloseMode,
+    close::{CloseError, CloseMode},
     codec::FrameCodec,
     connection::ConnectionActor,
     hooks::ErasedProtocolError,
@@ -94,7 +95,11 @@ impl<Fut: Future> HandlerRun<'_, Fut> {
         if recorded {
             self.watching_close = false;
         }
-        actor.close_after_reply_started(close);
+        if let Err(error) = actor.close_after_reply_started(close) {
+            // A server connection always carries a close control, so an
+            // unrecordable close is a defect the connection boundary reports.
+            warn!("the reply's close could not be recorded while middleware ran: {error}");
+        }
         recorded
     }
 }
@@ -150,14 +155,16 @@ pub(super) fn record_blocked_finish<P, Fut>(
     handler: &mut HandlerRun<'_, Fut>,
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, P>,
     pending: Fut::Output,
-) where
+) -> Result<(), CloseError>
+where
     P: FrameLike,
     Fut: Future,
 {
     handler.finished_at = Some(Instant::now());
     let mode = (handler.close_mode)(&pending);
     if matches!(mode, Some(CloseMode::Graceful { .. })) && !handler.record_route_close(actor) {
-        actor.close_after_reply(mode);
+        actor.close_after_reply(mode)?;
     }
     handler.finished = Some(pending);
+    Ok(())
 }

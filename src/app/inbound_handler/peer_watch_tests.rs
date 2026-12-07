@@ -44,13 +44,16 @@ async fn buffered_frame_signals_an_unobserved_peer() -> io::Result<()> {
         Duration::from_secs(120),
         handle_watching_peer(
             handling,
-            &mut reader,
-            PeerObservation {
-                eof: &peer_eof,
-                unobserved: &unobserved,
-                cause: &cause,
+            PeerWatch {
+                reader: &mut reader,
+                observation: PeerObservation {
+                    eof: &peer_eof,
+                    unobserved: &unobserved,
+                    cause: &cause,
+                },
+                pending_frame: &mut pending,
             },
-            &mut pending,
+            std::future::pending(),
         ),
     )
     .await
@@ -98,13 +101,16 @@ async fn a_frame_buffered_before_the_dispatch_is_signalled() -> io::Result<()> {
         Duration::from_secs(120),
         handle_watching_peer(
             handling,
-            &mut reader,
-            PeerObservation {
-                eof: &peer_eof,
-                unobserved: &unobserved,
-                cause: &cause,
+            PeerWatch {
+                reader: &mut reader,
+                observation: PeerObservation {
+                    eof: &peer_eof,
+                    unobserved: &unobserved,
+                    cause: &cause,
+                },
+                pending_frame: &mut pending,
             },
-            &mut pending,
+            std::future::pending(),
         ),
     )
     .await
@@ -146,13 +152,16 @@ async fn clean_eof_signals_an_unobserved_peer() -> io::Result<()> {
         Duration::from_secs(120),
         handle_watching_peer(
             handling,
-            &mut reader,
-            PeerObservation {
-                eof: &peer_eof,
-                unobserved: &unobserved,
-                cause: &cause,
+            PeerWatch {
+                reader: &mut reader,
+                observation: PeerObservation {
+                    eof: &peer_eof,
+                    unobserved: &unobserved,
+                    cause: &cause,
+                },
+                pending_frame: &mut pending,
             },
-            &mut pending,
+            std::future::pending(),
         ),
     )
     .await
@@ -173,6 +182,57 @@ async fn clean_eof_signals_an_unobserved_peer() -> io::Result<()> {
     Ok(())
 }
 
+/// A graceful close stops the reader mid-response and lets the action finish.
+///
+/// The close and a ready inbound frame race at the first poll; the close must
+/// win. Nothing read after the close could be dispatched, and cancelling the
+/// response's grace would misattribute the close to the peer, so the action is
+/// allowed to finish without either.
+#[tokio::test(start_paused = true)]
+async fn a_graceful_close_stops_reading_without_cancelling_the_response() -> io::Result<()> {
+    let peer_eof = CancellationToken::new();
+    let unobserved = peer_eof.child_token();
+    let cause = OnceLock::new();
+    let handling = async {
+        // Paused time advances once the close branch awaits this action, so
+        // the response finishes without the reader being polled.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Ok(Dispatch::Continue)
+    };
+    let mut reader = stream::iter([Ok(1_u8)]);
+    let mut pending = None;
+
+    let dispatch = handle_watching_peer(
+        handling,
+        PeerWatch {
+            reader: &mut reader,
+            observation: PeerObservation {
+                eof: &peer_eof,
+                unobserved: &unobserved,
+                cause: &cause,
+            },
+            pending_frame: &mut pending,
+        },
+        std::future::ready(()),
+    )
+    .await?;
+
+    ensure(
+        dispatch == Dispatch::Continue,
+        "the admitted action still finishes after the close",
+    )?;
+    ensure(
+        pending.is_none(),
+        "no inbound frame may be read after the close",
+    )?;
+    ensure(
+        !unobserved.is_cancelled(),
+        "a close must not signal an unobserved peer",
+    )?;
+    ensure(!peer_eof.is_cancelled(), "a close is not a peer EOF")?;
+    Ok(())
+}
+
 /// A read error fails the connection without marking the peer unobservable;
 /// the error itself is what ends the connection.
 #[tokio::test(start_paused = true)]
@@ -186,13 +246,16 @@ async fn read_error_fails_the_connection() -> io::Result<()> {
 
     let error = handle_watching_peer(
         handling,
-        &mut reader,
-        PeerObservation {
-            eof: &peer_eof,
-            unobserved: &unobserved,
-            cause: &cause,
+        PeerWatch {
+            reader: &mut reader,
+            observation: PeerObservation {
+                eof: &peer_eof,
+                unobserved: &unobserved,
+                cause: &cause,
+            },
+            pending_frame: &mut pending,
         },
-        &mut pending,
+        std::future::pending(),
     )
     .await
     .expect_err("a read error must fail the connection");

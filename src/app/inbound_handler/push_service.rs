@@ -168,7 +168,13 @@ where
     if !peer_closed {
         return Ok(true);
     }
-    drain_queued(transport, actor, batch.shutdown).await?;
+    let flushed = drain_queued(transport, actor, batch.shutdown).await?;
+    if flushed {
+        // The drain completed after the peer half-closed, so every accepted
+        // frame reached the transport even though this batch ends the
+        // connection. A close waiting at that moment must see `Flushed`.
+        actor.record_flushed();
+    }
     Ok(false)
 }
 

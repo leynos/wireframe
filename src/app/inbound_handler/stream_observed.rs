@@ -22,7 +22,7 @@ use super::{
         recovery_codec::DecodedItem,
     },
     actor::observe_peer,
-    peer_watch::{PeerObservation, handle_watching_peer},
+    peer_watch::{PeerObservation, PeerWatch, handle_watching_peer},
     recovery::{hold_or_end, settle_dispatch},
     stream_actions::{drain_parked, fail_body_ending_with},
     stream_dispatch::Connection,
@@ -74,6 +74,12 @@ where
         queued: QueuedBytes,
         action: ObservedAction<'_, F::Frame>,
     ) -> io::Result<Dispatch> {
+        // A close may be requested between the loop's step boundary and this
+        // action. Once it is, no inbound frame may be dispatched, so the
+        // terminal exchange takes over and the reader is not polled at all.
+        if self.is_closing() {
+            return self.dispatch_terminal(state, queued, action).await;
+        }
         // Built from field borrows rather than through `handles`, because the
         // reader and its buffered frame must stay reachable for the action.
         let handles = DispatchHandles {
@@ -98,7 +104,20 @@ where
         // One action is chosen here, so the peer watch is entered once for
         // whichever reply the loop asked for.
         let handling = run_action(action, state, handles);
-        let dispatch = handle_watching_peer(handling, &mut held, observation, pending).await;
+        // The close future is taken from the reference before the mutable
+        // field borrows exist, so a close requested while the action runs stops
+        // the reader without cancelling the action.
+        let close = self.close;
+        let dispatch = handle_watching_peer(
+            handling,
+            PeerWatch {
+                reader: &mut held,
+                observation,
+                pending_frame: pending,
+            },
+            close.drain_requested(),
+        )
+        .await;
         // A dispatch that ends the connection abandons any failure buffered
         // behind it, so the failure is reported here as the disconnect it is.
         settle_dispatch(dispatch, self.inbound, &self.recovery)

@@ -63,7 +63,7 @@ impl PushWriteDiagnostics {
             elapsed_ms = elapsed_ms(waited),
             "abandoning queued push frames: the close deadline passed"
         );
-        PushWriteAbandonReason::CloseDeadline.record();
+        PushWriteAbandonReason::CloseDeadline.record_frames(frames_discarded);
     }
 
     /// Count frames an immediate close discarded without warning.
@@ -79,7 +79,7 @@ impl PushWriteDiagnostics {
                 frames_discarded,
                 "discarding queued push frames: the connection closed immediately"
             );
-            PushWriteAbandonReason::CloseImmediate.record();
+            PushWriteAbandonReason::CloseImmediate.record_frames(frames_discarded);
         }
     }
 
@@ -278,8 +278,8 @@ mod tests {
                 .find(|(key, ..)| key.key().name() == PUSH_WRITES_ABANDONED && has_reason(key));
             let (_, _, _, value) = sample.expect("the close deadline must be counted");
             assert!(
-                matches!(value, DebugValue::Counter(n) if n >= 1),
-                "the close deadline must be counted under its own reason"
+                matches!(value, DebugValue::Counter(n) if n == 3),
+                "the close deadline must count each of the three discarded frames"
             );
         }
     }

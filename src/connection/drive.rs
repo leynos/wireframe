@@ -7,7 +7,7 @@
 
 use std::{io, time::Duration};
 
-use log::info;
+use log::{info, warn};
 
 use super::{
     ConnectionActor,
@@ -205,7 +205,12 @@ where
                 // Boxed because the reply is installed through this same
                 // function, and an async fn cannot hold itself inline.
                 let outcome = Box::pin(self.install_response(reply, correlation_id, sink)).await?;
-                self.close_after_reply(close);
+                if let Err(error) = self.close_after_reply(close) {
+                    // A standalone actor has no connection to close; the
+                    // caller that owns its lifetime must know the request
+                    // could not be recorded.
+                    warn!("the reply's close could not be recorded: {error}");
+                }
                 Ok(outcome)
             }
         }

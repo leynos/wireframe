@@ -1,15 +1,17 @@
-//! The route service finds the connection's close slot after a rebuild.
+//! What a route service does with the connection's close slot.
 //!
 //! Middleware may consume a [`ServiceRequest`](super::ServiceRequest) and pass
-//! a fresh one to the next service, which drops the slot the connection
-//! attached. The connection also publishes the slot for the call, so the route
-//! service can still hand its close back while post-handler middleware runs.
-//! A rebuild forwarded through a spawned task keeps the close too: the slot is
-//! a shared handle the middleware can copy across the task boundary.
+//! a fresh one to the next service, dropping the slot the connection attached.
+//! A rebuilt request must carry the slot explicitly; without one the handler's
+//! close cannot reach the connection, and the absence is logged rather than
+//! silently replaced by an unobservable fallback. A public connection scope for
+//! middleware is tracked by issue #1014.
 
 use std::sync::Arc;
 
-use super::{CONNECTION_CLOSE, DeferredSlot, HandlerService, Service, ServiceRequest};
+use wireframe_testing::logger;
+
+use super::{DeferredSlot, HandlerService, Service, ServiceRequest};
 use crate::{
     app::{Envelope, Packet, ResponseHandler, Route},
     close::CloseMode,
@@ -30,60 +32,49 @@ fn closing_handler() -> ResponseHandler<Envelope, ErasedProtocolError> {
     })
 }
 
-/// A request rebuilt without the connection's slot still publishes the close.
+/// A request rebuilt without the connection's slot reports the lost close.
 #[tokio::test]
-async fn a_rebuilt_request_publishes_the_handlers_close() {
-    let slot = DeferredSlot::new();
+async fn a_rebuilt_request_without_a_slot_is_reported() {
+    let mut log = logger();
+    log.clear();
     let service =
         HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
     // `ServiceRequest::new` models a middleware rebuilding the request.
     let request = ServiceRequest::new(Vec::new(), None);
 
-    let response = CONNECTION_CLOSE
-        .scope(slot.clone(), service.call(request))
+    let _response = service
+        .call(request)
         .await
         .expect("the handler service is infallible");
 
-    let (mode, started) = slot.close().expect("the handler's close is published");
+    let reports: Vec<String> = std::iter::from_fn(|| log.pop())
+        .map(|record| record.args().to_owned())
+        .filter(|message| message.contains("no connection close slot"))
+        .collect();
     assert!(
-        started <= tokio::time::Instant::now(),
-        "the close records the handler's return instant"
-    );
-    assert!(
-        matches!(mode, CloseMode::Graceful { .. }),
-        "the handler asked for a graceful close"
-    );
-    assert!(
-        response.take_deferred().is_some(),
-        "the reply remains available for delivery"
+        !reports.is_empty(),
+        "the missing slot must be reported, not silently replaced; captured: {reports:#?}"
     );
 }
 
-/// A rebuild forwarded through a spawned task still publishes the close.
+/// A spawned rebuild that carries the slot still publishes the close.
 ///
-/// Tokio task-local values do not follow a `tokio::spawn` child, so the route
-/// service inside that child cannot read `CONNECTION_CLOSE`. The slot is a
-/// shared handle, so a request that carries it across the boundary still
-/// reaches the connection. This is the mechanism a connection scope for
-/// middleware would expose; without such a scope the public middleware API
-/// cannot copy the handle, and a forwarded reply simply carries its own close.
+/// Tokio task-local values do not follow a `tokio::spawn` child, so the slot
+/// travels on the request itself. `DeferredSlot` is a shared handle, so a
+/// middleware that rebuilds in another task can keep the connection's close
+/// hand-off by copying it onto the rebuilt request.
 #[tokio::test(flavor = "current_thread")]
-async fn a_spawned_rebuild_publishes_the_handlers_close() {
+async fn a_spawned_rebuild_with_the_slot_publishes_the_close() {
     let slot = DeferredSlot::new();
     let service =
         HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
 
-    // The middleware receives the slot on its request, drops the task-local,
-    // and forwards a rebuilt request into a spawned task.
     let rebuilt = ServiceRequest::new(Vec::new(), None).with_deferred_slot(slot.clone());
-    let child = CONNECTION_CLOSE
-        .scope(
-            DeferredSlot::new(),
-            tokio::spawn(async move { service.call(rebuilt).await }),
-        )
+    let child = tokio::spawn(async move { service.call(rebuilt).await });
+    let _response = child
         .await
-        .expect("the spawned call completes");
-    let response = child.expect("the handler service is infallible");
+        .expect("the spawned call completes")
+        .expect("the handler service is infallible");
 
     let (mode, _started) = slot
         .close()
@@ -91,10 +82,6 @@ async fn a_spawned_rebuild_publishes_the_handlers_close() {
     assert!(
         matches!(mode, CloseMode::Graceful { .. }),
         "the handler asked for a graceful close"
-    );
-    assert!(
-        response.take_deferred().is_some(),
-        "the spawned reply remains available for delivery"
     );
 }
 
@@ -128,18 +115,12 @@ async fn repeated_calls_keep_their_own_response() {
         })),
     );
 
-    let first = CONNECTION_CLOSE
-        .scope(
-            slot.clone(),
-            service.call(ServiceRequest::new(vec![b'1'], None)),
-        )
+    let first = service
+        .call(ServiceRequest::new(vec![b'1'], None).with_deferred_slot(slot.clone()))
         .await
         .expect("the handler service is infallible");
-    let second = CONNECTION_CLOSE
-        .scope(
-            slot.clone(),
-            service.call(ServiceRequest::new(vec![b'2'], None)),
-        )
+    let second = service
+        .call(ServiceRequest::new(vec![b'2'], None).with_deferred_slot(slot.clone()))
         .await
         .expect("the handler service is infallible");
 

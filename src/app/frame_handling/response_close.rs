@@ -16,6 +16,7 @@
 use std::io;
 
 use futures::Sink;
+use log::warn;
 use tokio::time::Instant;
 
 use super::{
@@ -94,17 +95,27 @@ where
     let ReplyClose { mode, started } = close;
     let Some(CloseMode::Graceful { deadline }) = mode else {
         let outcome = deliver(ctx, delivery, response).await?;
-        ctx.actor.close_after_reply(mode);
+        if let Err(error) = ctx.actor.close_after_reply(mode) {
+            warn!("the delivered reply's close could not be recorded: {error}");
+            return Ok(Dispatch::Stop);
+        }
         return Ok(dispatch_after(outcome));
     };
     let reply_window = deadline.saturating_sub(started.elapsed());
     let delivered = tokio::time::timeout(reply_window, deliver(ctx, delivery, response)).await;
     let Ok(outcome) = delivered else {
-        ctx.actor.close_after_reply(Some(CloseMode::Immediate));
+        if let Err(error) = ctx.actor.close_after_reply(Some(CloseMode::Immediate)) {
+            warn!("the abandoned reply's close could not be recorded: {error}");
+        }
         return Ok(Dispatch::Stop);
     };
     let drain_window = deadline.saturating_sub(started.elapsed());
-    ctx.actor
-        .close_after_reply(Some(CloseMode::graceful(drain_window)));
+    if let Err(error) = ctx
+        .actor
+        .close_after_reply(Some(CloseMode::graceful(drain_window)))
+    {
+        warn!("the delivered reply's close could not be recorded: {error}");
+        return Ok(Dispatch::Stop);
+    }
     Ok(dispatch_after(outcome?))
 }

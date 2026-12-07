@@ -37,7 +37,12 @@ impl<F: FrameLike> PushHandle<F> {
         // Test-only synchronization point inside the gate.
         #[cfg(test)]
         self.run_test_hook("try_in_gate");
-        if tx.is_closed() || self.0.close.refuses_new_pushes() {
+        if tx.is_closed()
+            || self
+                .0
+                .close
+                .refuses_new_pushes_at(tokio::time::Instant::now())
+        {
             return Err(PushError::Closed);
         }
         // Counted before the send for the same reason the awaited path is: the

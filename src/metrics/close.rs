@@ -15,7 +15,10 @@ use metrics::counter;
 /// Name of the counter tracking close requests.
 ///
 /// The `mode` label is `"graceful"`, `"immediate"`, or `"drain"` for a server
-/// drain. A request is counted once where it is recorded, not once per waiter.
+/// drain. A request is counted once where it is recorded, not once per waiter:
+/// a repeat against a connection that is already closing is a no-op and is not
+/// counted. A server drain counts once under `"drain"`, and each connection
+/// that forwards it records its own `"graceful"` request.
 ///
 /// ```plaintext
 /// # HELP wireframe_close_requests_total Connection closes requested.

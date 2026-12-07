@@ -89,15 +89,24 @@ impl<F: FrameLike> PushHandle<F> {
         // which a frame is accepted by a lane nothing will read again, and
         // reporting `Closed` here keeps a successful push a promise the
         // connection can still keep.
-        let _seal = seal::enter(&self.0.seal);
-        if tx.is_closed() || self.0.close.refuses_new_pushes() {
-            return Err(PushError::Closed);
+        {
+            let _seal = seal::enter(&self.0.seal);
+            if tx.is_closed()
+                || self
+                    .0
+                    .close
+                    .refuses_new_pushes_at(tokio::time::Instant::now())
+            {
+                return Err(PushError::Closed);
+            }
+            // Counted before the send: the consumer can take the frame as soon
+            // as it is sent, so an increment afterwards could be missed by a
+            // concurrent take and leave a stale count behind.
+            self.0.close.frame_queued();
+            permit.send(frame);
         }
-        // Counted before the send: the consumer can take the frame as soon as
-        // it is sent, so an increment afterwards could be missed by a
-        // concurrent take and leave a stale count behind.
-        self.0.close.frame_queued();
-        permit.send(frame);
+        // Logging happens after the gate is released: the critical section
+        // holds a synchronous mutex that every producer and drain shares.
         debug!("frame pushed: priority={priority:?}");
         Ok(())
     }

@@ -182,19 +182,21 @@ returned, and the drain behind them: a streamed reply still being written when
 the deadline passes is abandoned, and the connection closes immediately. The
 publication instant precedes any post-handler middleware, so the loop can
 enforce the deadline while that middleware is pending. The connection hands the
-route a shared slot: middleware that rebuilds the request in the same task
-finds it through the task-local, and forwarding the original request into a
-spawned task keeps the slot it carries. Tokio task-locals do not follow a
-`tokio::spawn` child, so only a request rebuilt in that child without the
-carried slot cannot publish; such a reply still carries its own close, so
-forwarding it preserves the close, but the deadline cannot bound middleware
-that waits outside the connection's task. A middleware that calls the route
-more than once keeps every response: each call publishes its own entry and the
-reply takes the entry its own call published, so a second body or close cannot
-overwrite the first. Middleware that replaces the response discards its body
-but does not cancel the close: a graceful close keeps the handler's deadline
-and bounds the replacement, and an immediate close is applied after the
-replacement is written. A graceful close is recorded before the reply is
+route a shared slot, and middleware that rebuilds the request must carry that
+slot onto the rebuilt request; without it the handler's close cannot reach the
+connection, and the route service logs the absence instead of substituting a
+hidden fallback. Forwarding the original request keeps the slot it carries. A
+spawned task does not inherit any connection state, so a request rebuilt in
+that child without the carried slot cannot publish; such a reply still carries
+its own close, so forwarding it preserves the close, but the deadline cannot
+bound middleware that waits outside the connection's task. A public connection
+scope for middleware is tracked by issue #1014. A middleware that calls the
+route more than once keeps every response: each call publishes its own entry
+and the reply takes the entry its own call published, so a second body or close
+cannot overwrite the first. Middleware that replaces the response discards its
+body but does not cancel the close: a graceful close keeps the handler's
+deadline and bounds the replacement, and an immediate close is applied after
+the replacement is written. A graceful close is recorded before the reply is
 delivered, so its deadline bounds that delivery; an immediate handler close is
 applied after the reply has been written, because an immediate close still
 delivers its reply in full. A handler must not await `PushHandle::close` on its

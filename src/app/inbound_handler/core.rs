@@ -35,10 +35,11 @@ use super::{
         ConnectionResponseActor,
         build_connection_actor,
     },
-    connection_close::{DiscardReporting, run_until_preempted_with},
+    connection_close::run_until_preempted_with,
     dispatch::parse_envelope,
     framing::{prepare_connection_framing, report_truncation},
     inbound_frames::{BoundState, build_inbound_frames},
+    preemption::DiscardReporting,
     recovery,
     stream_dispatch::{self, DispatchContext},
 };

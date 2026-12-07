@@ -62,7 +62,7 @@ async fn preempt_pending(
         std::future::pending::<std::io::Result<()>>(),
         control,
         drain,
-        super::connection_close::DiscardReporting {
+        super::preemption::DiscardReporting {
             diagnostics: PushWriteDiagnostics::new(None, None),
             gate,
         },

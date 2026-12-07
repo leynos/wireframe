@@ -9,7 +9,6 @@
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use log::debug;
 use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -24,7 +23,7 @@ use super::{
 };
 use crate::{
     app::Packet,
-    close::{CloseControl, CloseMode},
+    close::{CloseControl, CloseError, CloseMode, CloseRequest},
     correlation::CorrelatableFrame,
     fragment::{FragmentationConfig, Fragmenter},
     push::FrameLike,
@@ -219,6 +218,17 @@ where
         }
     }
 
+    /// Record that every accepted push frame reached the transport.
+    ///
+    /// The push-batch path that drains after a peer half-close ends the
+    /// connection without returning to the loop, so it reports its completed
+    /// drain here rather than leaving a waiting close to observe `Abandoned`.
+    pub(crate) fn record_flushed(&self) {
+        if let Some(close) = &self.close {
+            close.record_flushed();
+        }
+    }
+
     /// Take the accepted push frames that never reached the transport.
     pub(crate) fn take_undelivered_frames(&self) -> usize {
         self.close
@@ -233,42 +243,56 @@ where
     /// runs, so the connection loop bounds that middleware by the deadline.
     /// An immediate close is still applied after delivery, because an
     /// immediate close delivers its reply in full.
-    pub(crate) fn close_after_reply_started(&self, close: Option<(CloseMode, Instant)>) {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CloseError::Unattached`] when a graceful close was requested
+    /// but the actor serves no connection to record it on. The caller decides
+    /// whether that is a defect to report or a standalone actor's no-op.
+    pub(crate) fn close_after_reply_started(
+        &self,
+        close: Option<(CloseMode, Instant)>,
+    ) -> Result<Option<CloseRequest>, CloseError> {
         let Some((mode, started)) = close else {
-            return;
+            return Ok(None);
         };
         let CloseMode::Graceful { deadline } = mode else {
-            return;
+            return Ok(None);
         };
         let at = crate::close::deadline_from(started, deadline);
-        let request = self
-            .close
+        // The caller decides what an unrecordable close means: a standalone
+        // actor has no connection task, while a server connection always has
+        // one and a refusal is a defect the boundary must report.
+        self.close
             .as_ref()
-            .map(|control| control.request_drain_by(at));
-        debug!(
-            concat!(
-                "close requested by a reply before its middleware returned: ",
-                "id={:?}, mode={:?}, request={:?}"
-            ),
-            self.connection_id, mode, request
-        );
+            .map_or(Err(CloseError::Unattached), |control| {
+                control.request_drain_by(at).map(Some)
+            })
     }
 
     /// Carry out the close a reply asked for, once that reply is written.
     ///
-    /// A standalone actor has no connection task to close, so the request is
-    /// reported and dropped; its caller owns the connection's lifetime.
-    pub(crate) fn close_after_reply(&self, requested: Option<CloseMode>) {
+    /// A standalone actor has no connection task to close, so the refusal is
+    /// returned to the caller; it owns the connection's lifetime.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CloseError::Unattached`] when a close was requested but the
+    /// actor serves no connection to record it on.
+    pub(crate) fn close_after_reply(
+        &self,
+        requested: Option<CloseMode>,
+    ) -> Result<Option<CloseRequest>, CloseError> {
         let Some(mode) = requested else {
-            return;
+            return Ok(None);
         };
-        // An installed control is attached to a live connection task, so the
-        // only refusal a request can meet does not arise here.
-        let request = self.close.as_ref().map(|close| close.request(mode));
-        debug!(
-            "close requested by a reply: id={:?}, mode={mode:?}, request={request:?}",
-            self.connection_id
-        );
+        // The caller decides what an unrecordable close means; a server
+        // connection always carries a control, so a refusal there is a defect.
+        self.close
+            .as_ref()
+            .map_or(Err(CloseError::Unattached), |close| {
+                close.request(mode).map(Some)
+            })
     }
 
     /// Whether the connection this actor serves has been asked to close.

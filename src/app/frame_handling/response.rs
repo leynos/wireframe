@@ -33,14 +33,7 @@ use crate::{
     connection::{ResponseOutcome, TerminatorCorrelation},
     hooks::ErasedProtocolError,
     message::EncodeWith,
-    middleware::{
-        CONNECTION_CLOSE,
-        DeferredSlot,
-        HandlerService,
-        Service,
-        ServiceRequest,
-        ServiceResponse,
-    },
+    middleware::{DeferredSlot, HandlerService, Service, ServiceRequest, ServiceResponse},
     response::Response,
     serializer::Serializer,
 };
@@ -113,11 +106,10 @@ where
     let close_slot = DeferredSlot::new();
     let request =
         ServiceRequest::new(env.payload, correlation_id).with_deferred_slot(close_slot.clone());
-    // The scope lets a middleware that rebuilds the request in this task reach
-    // the connection's slot. A rebuild forwarded into a spawned task does not
-    // see the scope, so middleware that spawns must copy the slot onto the
-    // rebuilt request itself; `DeferredSlot` is a shared handle for that.
-    let call = CONNECTION_CLOSE.scope(close_slot.clone(), service.call(request));
+    // Middleware that rebuilds the request must carry the slot itself; there is
+    // no implicit task-local fallback, and a rebuild that drops the slot loses
+    // the close hand-off (#1014).
+    let call = service.call(request);
     let Some((handled, finished_at)) = run_handler_with_pushes(
         &mut ctx,
         call,

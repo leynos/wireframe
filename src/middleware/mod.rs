@@ -17,20 +17,6 @@ use async_trait::async_trait;
 pub(crate) use self::service_response::DeferredSlot;
 pub use self::{handler_service::HandlerService, service_response::ServiceResponse};
 
-tokio::task_local! {
-    /// Slot the connection watches for a route handler's close.
-    ///
-    /// Middleware may rebuild a [`ServiceRequest`], which drops the slot the
-    /// request carried, so the connection also publishes the slot here for the
-    /// route service to find while it builds the response. Tokio task-locals do
-    /// not follow a `tokio::spawn` child: a route call forwarded into another
-    /// task cannot publish, so its reply carries its own close but the
-    /// connection cannot enforce the deadline over middleware outside its own
-    /// task. A connection scope for every handler and middleware is the
-    /// subject of issue #1014.
-    pub(crate) static CONNECTION_CLOSE: DeferredSlot;
-}
-
 /// Generic container for request and response frame data.
 #[derive(Debug, Default)]
 pub struct FrameContainer<F> {

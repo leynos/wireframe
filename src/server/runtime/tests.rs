@@ -257,7 +257,7 @@ async fn test_accept_loop_shutdown_signal(
 }
 
 /// Creates a mock listener that fails with exponential backoff tracking.
-fn setup_backoff_mock_listener(
+pub(super) fn setup_backoff_mock_listener(
     calls: &Arc<Mutex<Vec<Instant>>>,
     num_calls: usize,
 ) -> MockAcceptListener {

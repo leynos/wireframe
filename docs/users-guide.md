@@ -3444,10 +3444,11 @@ for the rate limit, holding their reserved slot while they wait. If the
 connection closes before the frame is sent, the push returns
 `PushError::Closed` and that permit is not refunded. The final closure check
 and send are atomic with a close-time drain, so a push that returns `Ok(())` is
-one the drain will still write. `try_push` shares the same limit but never
-awaits capacity or the rate limiter; its final send may briefly block while the
-seal gate is held by another enqueue or a drain. It checks in the following
-order:
+one the drain can still take — but only until the close deadline. The write can
+still be abandoned when the connection closes or its deadline passes.
+`try_push` shares the same limit but never awaits capacity or the rate limiter;
+its final send may briefly block while the seal gate is held by another enqueue
+or a drain. It checks in the following order:
 
 | Step                   | Check                    | Outcome                                            |
 | ---------------------- | ------------------------ | -------------------------------------------------- |
@@ -3473,9 +3474,11 @@ succeeded.** `wireframe_push_drops_total` is how you find out.
 
 `try_push` can race with a connection closing while it reserves capacity or
 draws a permit: it may then consume a permit or return
-`PushError::RateLimited`. A frame it enqueues is one the drain will write,
-because the final check and send are atomic with the seal. It is still not a
-delivery receipt: the frame may wait, and a write may still be abandoned.
+`PushError::RateLimited`. A frame it enqueues is eligible for draining, because
+the final check and send are atomic with the seal, but the close deadline still
+bounds that drain. It is not a delivery receipt: the frame may wait, a
+full-lane drop policy can return `Ok(())` without queueing it, and a write may
+be abandoned when the connection closes or its deadline passes.
 
 If the DLQ is itself full or closed, a throttled `DLQ dropped frames` warning
 reports how many frames were lost since the last report, along with the DLQ's

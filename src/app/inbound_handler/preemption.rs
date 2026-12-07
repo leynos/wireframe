@@ -1,0 +1,95 @@
+//! Attribution and reporting for a close that preempts the connection loop.
+//!
+//! The loop's own control flow lives in
+//! [`super::connection_close`]. This module owns what a preemption means for
+//! diagnostics: which cause it is recorded under, and how the frames a
+//! producer had already counted are reported once.
+
+use std::{sync::Arc, time::Instant};
+
+use crate::{
+    app::{Envelope, PushWriteDiagnostics},
+    close::CloseControl,
+    codec::FrameCodec,
+    connection::ConnectionActor,
+    hooks::ErasedProtocolError,
+    metrics::close::ClosePreemptionCause,
+    push::queues::seal,
+};
+
+/// Why the connection loop was dropped before it returned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Preemption {
+    /// An immediate close was requested, or a graceful close ran out of time.
+    CloseRequest,
+    /// The server's drain deadline passed.
+    ServerDrain,
+}
+
+impl Preemption {
+    /// Stable label used in structured diagnostics.
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::CloseRequest => "close_request",
+            Self::ServerDrain => "server_drain",
+        }
+    }
+
+    /// How this preemption is recorded in the preemption counter.
+    pub(super) const fn cause(self) -> ClosePreemptionCause {
+        match self {
+            Self::CloseRequest => ClosePreemptionCause::CloseRequest,
+            Self::ServerDrain => ClosePreemptionCause::ServerDrain,
+        }
+    }
+}
+
+/// How and where a preempting close reports the frames it discarded.
+#[derive(Clone)]
+pub(super) struct DiscardReporting {
+    /// Identity attached to the bounded warning and counter.
+    pub(super) diagnostics: PushWriteDiagnostics,
+    /// Gate ordering the snapshot with a producer's final check and send.
+    pub(super) gate: Arc<seal::SealGate>,
+}
+
+impl DiscardReporting {
+    /// Gather the reporting inputs from the connection's actor.
+    ///
+    /// The actor owns both the connection's identity and the gate its push
+    /// producers use, so a caller that has the actor needs no separate
+    /// plumbing to report a preemption.
+    pub(super) fn from_actor<F>(
+        actor: &ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    ) -> Self
+    where
+        F: FrameCodec,
+    {
+        Self {
+            diagnostics: super::stream_pushes::push_diagnostics::<F>(actor),
+            gate: actor.seal_gate(),
+        }
+    }
+}
+
+/// Report accepted frames a preempting close dropped before the writer ran.
+///
+/// The writer takes the same count when it observes the deadline first, so
+/// each frame is reported once.
+pub(super) fn report_discarded(
+    reporting: DiscardReporting,
+    close: &CloseControl,
+    started: Instant,
+) {
+    let DiscardReporting { diagnostics, gate } = reporting;
+    // The gate orders this snapshot with a producer's final check and send: a
+    // producer that has passed its check either completes before the count is
+    // taken, or observes the refused phase under the gate and does not send.
+    let _gate = seal::enter(&gate);
+    let discarded = close.take_undelivered();
+    if discarded > 0 && close.is_aborting() {
+        diagnostics.record_close_immediate(started.elapsed(), discarded);
+    } else if discarded > 0 {
+        diagnostics.record_close_deadline(started.elapsed(), discarded);
+    }
+}

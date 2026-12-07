@@ -677,13 +677,18 @@ at `debug!` with the connection identifier, so a lookup that finds nothing can
 be told apart from a connection that never registered.
 
 Close traffic has its own bounded counters. `wireframe_close_requests_total`
-labels `mode` as `graceful`, `immediate`, or `drain`;
+labels `mode` as `graceful`, `immediate`, or `drain`, and counts a request when
+it is recorded: a repeat against a connection that is already closing is a
+no-op and is not counted, while a server drain counts once under `drain` and
+each connection records its own `graceful` request.
 `wireframe_close_outcomes_total` labels `outcome` as `flushed`, `abandoned`,
-`already_closed`, or `unattached`, and counts only connections a close request
-reached; and `wireframe_close_preemptions_total` labels `cause` as
-`close_request` or `server_drain` when a close drops the connection loop before
-its next step. None of the labels carries a connection identifier, peer
-address, or error text.
+`already_closed`, or `unattached`. `already_closed` and `unattached` are the
+refused or no-op outcomes: a request met an ended connection, or queues no
+connection observes. Only connections a close request reached are counted, so
+an unsolicited ending adds nothing here. `wireframe_close_preemptions_total`
+labels `cause` as `close_request` or `server_drain` when a close drops the
+connection loop before its next step. None of the labels carries a connection
+identifier, peer address, or error text.
 
 ## Client framing boundary
 
@@ -796,7 +801,11 @@ are:
   counted but never wrote, so the either-in-the-snapshot-or-refused rule covers
   that report as well — including a server drain that preempts earlier than the
   connection's own graceful deadline. A frame a producer accepts is therefore
-  either in the snapshot or refused.
+  either in the snapshot or refused. `PushHandle::send_reserved`
+  (`src/push/queues/handle/reserved.rs`) performs the non-blocking path's final
+  check and send, and `handle/lane.rs` does the same for the awaited path; the
+  gate is released before either logs. `handle/test_hook.rs` is compiled only
+  for unit tests and parks a producer at those boundaries.
 - **Write bounds** — `src/connection/writes.rs` bounds every write.
   `write_before_bound` races one write against the stop token and a
   caller-supplied grace deadline and reports a `WriteBound` of `Finished`,
@@ -813,11 +822,18 @@ are:
   `response_pushes_watch.rs` holds `HandlerRun`, which watches the publication
   slot so a handler's graceful deadline bounds post-handler middleware.
   `src/middleware/service_response.rs` provides `DeferredSlot`, the shared
-  per-request log the route publishes into, and `src/middleware/mod.rs` scopes
-  it as the `CONNECTION_CLOSE` task-local; a spawned task does not inherit that
-  task-local, so only a request rebuilt in the child without the carried slot
-  cannot publish. `Response::into_stream` yields a `CloseAfter` reply's frames
-  but drops the close, because a frame stream has no connection.
+  per-request log the route publishes into. A request rebuilt by middleware
+  must carry that slot explicitly; without one the handler's close cannot reach
+  the connection, and the route service logs the absence rather than hiding it
+  behind a task-local fallback. A public connection scope for middleware is
+  tracked by issue #1014. `Response::into_stream` yields a `CloseAfter` reply's
+  frames but drops the close, because a frame stream has no connection.
+- **Reply driving and correlation** —
+  `src/app/frame_handling/response_drive.rs` installs a reply on the actor's
+  output and writes the protocol terminator under the actor's write bounds;
+  `src/app/frame_handling/response_correlation.rs` stamps the request's
+  correlation identifier onto each frame a streamed reply yields, since those
+  frames are produced one poll at a time.
 - **Delivery between reads** — `src/app/inbound_handler/push_service.rs`
   writes pushes between inbound reads. `deliver_pushes` keeps polling the read
   half while a write is pending, because this is the last place that can notice
@@ -1151,7 +1167,14 @@ The loop's own boundaries are worth knowing when reading or extending it:
   `push_service.rs`.
 - `src/app/inbound_handler/peer_watch.rs` — `PeerObservation` and
   `handle_watching_peer` notice a peer that disconnected while a frame was
-  being handled.
+  being handled, and stop polling the reader once a graceful close is requested.
+- `src/app/inbound_handler/stream_upkeep.rs` — the per-step upkeep the loop
+  runs before it waits: `fail_stalled_body`, `expire_bodies`, memory pressure,
+  and `drain_parked` as `Connection` operations that `stream_dispatch.rs` calls.
+- `src/app/inbound_handler/process_support.rs` — `await_setup` races a pending
+  `on_connection_setup` callback against the drain deadline and reports the
+  result as a `SetupOutcome`, and `report_outcome` reports a processing error
+  after teardown has run.
 
 `process_connection` is the single entry point and drives the runtime. `run`
 destructures the staged runtime and wraps initialization together with inbound
@@ -1925,10 +1948,12 @@ a pre-filled, single-chunk body on a byte-accounted body channel; a body the
 connection cannot retain within the budget is failed terminally instead of
 being split.
 
-The per-step maintenance actions the loop schedules live in
-`stream_actions.rs`: admission, assembly expiry, memory pressure, parked
-delivery, and the terminal paths. `stream_dispatch.rs` reads as the decision of
-what happens next, and `stream_actions.rs` as the work each decision does.
+The per-step maintenance actions the loop schedules live in `stream_upkeep.rs`
+as `Connection` operations: stalled-body failure, assembly expiry, memory
+pressure, and parked delivery. `stream_actions.rs` keeps the remaining free
+functions — the pending-admission drive, step translation, and the terminal
+body failure — while `stream_dispatch.rs` reads as the decision of what happens
+next and the upkeep module as the work each decision does.
 
 The actions that write, drain, or close a reply run through
 `stream_observed.rs`, as `ObservedAction` values, rather than being awaited

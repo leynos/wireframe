@@ -121,11 +121,6 @@ impl CloseControl {
     /// Returns [`CloseError::Unattached`] when no connection task observes
     /// this control.
     pub(crate) fn request(&self, mode: CloseMode) -> Result<CloseRequest, CloseError> {
-        let kind = match mode {
-            CloseMode::Graceful { .. } => CloseRequestKind::Graceful,
-            CloseMode::Immediate => CloseRequestKind::Immediate,
-        };
-        inc_close_request(kind);
         let result = match mode {
             CloseMode::Graceful { deadline } => self.request_drain_by(deadline_after(deadline)),
             CloseMode::Immediate => self.request_abort(),
@@ -149,6 +144,9 @@ impl CloseControl {
                 // Cancelled under the lock, so a waiter woken by the token
                 // always reads the deadline that woke it.
                 self.draining.cancel();
+                // A later request for a close already under way is a no-op,
+                // so only the request that changes the phase is counted.
+                inc_close_request(CloseRequestKind::Graceful);
                 Ok(CloseRequest::Accepted)
             }
             Phase::Draining(_) | Phase::Aborting => Ok(CloseRequest::AlreadyClosing),
@@ -164,6 +162,9 @@ impl CloseControl {
             Phase::Open | Phase::Draining(_) => {
                 *phase = Phase::Aborting;
                 self.aborting.cancel();
+                // Escalating a drain to an immediate close is a new request;
+                // a repeat against an already aborting connection is not.
+                inc_close_request(CloseRequestKind::Immediate);
                 Ok(CloseRequest::Accepted)
             }
             Phase::Aborting => Ok(CloseRequest::AlreadyClosing),
@@ -205,19 +206,20 @@ impl CloseControl {
         }
     }
 
-    /// Whether a producer's final check must refuse a push.
+    /// Whether a producer's final check must refuse a push at `now`.
     ///
     /// Once an immediate close is recorded, a graceful deadline has passed, or
     /// the loop was preempted for any other reason, output can no longer be
     /// written, so a producer holding the seal gate must refuse rather than
-    /// increment and send after the preemption snapshot.
-    pub(crate) fn refuses_new_pushes(&self) -> bool {
+    /// increment and send after the preemption snapshot. The instant is passed
+    /// in so a caller can decide against one reading of the clock.
+    pub(crate) fn refuses_new_pushes_at(&self, now: Instant) -> bool {
         if self.preempting.load(Ordering::Acquire) {
             return true;
         }
         match *self.phase() {
             Phase::Aborting | Phase::Closed { .. } => true,
-            Phase::Draining(deadline) => Instant::now() >= deadline,
+            Phase::Draining(deadline) => now >= deadline,
             Phase::Unattached | Phase::Open => false,
         }
     }

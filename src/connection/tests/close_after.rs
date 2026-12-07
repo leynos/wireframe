@@ -6,7 +6,8 @@
 //! abandoned both end with the close requested, because the handler asked for
 //! the connection to end either way; a transport error ends the connection by
 //! itself, so nothing is recorded on top of it. A standalone actor has no
-//! connection task to close, so there the reply is all that happens.
+//! connection task to close, so there the reply is all that happens and the
+//! unrecordable close is returned to the caller.
 
 use std::{future::Future, io, sync::Arc, time::Duration};
 
@@ -17,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use super::{test_actor, test_actor_with_shutdown};
 use crate::{
     app::Envelope,
-    close::{CloseControl, CloseMode, ClosedGuard},
+    close::{CloseControl, CloseError, CloseMode, ClosedGuard},
     connection::{ConnectionActor, FrameSink, PushSink, ResponseOutcome},
     hooks::ProtocolHooks,
     response::Response,
@@ -112,6 +113,29 @@ async fn a_standalone_actor_delivers_the_reply_and_closes_nothing() {
     assert!(
         !actor.is_closing(),
         "a standalone actor has no connection to close"
+    );
+}
+
+/// A standalone actor reports a reply close it cannot record.
+///
+/// The caller owns the connection lifetime, so the refusal must be visible to
+/// it rather than only appearing in a debug log.
+#[test]
+fn a_standalone_actor_reports_an_unrecordable_reply_close() {
+    let actor = test_actor(ProtocolHooks::default()).expect("actor should build");
+
+    assert_eq!(
+        actor.close_after_reply(Some(CloseMode::graceful(Duration::from_secs(1)))),
+        Err(CloseError::Unattached),
+        "the caller must see that no connection could record the close"
+    );
+    assert_eq!(
+        actor.close_after_reply_started(Some((
+            CloseMode::graceful(Duration::from_secs(1)),
+            tokio::time::Instant::now(),
+        ))),
+        Err(CloseError::Unattached),
+        "a close recorded before middleware returns is reported the same way"
     );
 }
 

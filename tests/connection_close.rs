@@ -19,6 +19,9 @@ mod support;
 #[path = "common/stalled_peer.rs"]
 mod stalled_peer;
 
+#[cfg(feature = "metrics")]
+#[path = "connection_close/counters.rs"]
+mod counters;
 #[path = "connection_close/drain.rs"]
 mod drain;
 #[path = "connection_close/external.rs"]

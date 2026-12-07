@@ -192,7 +192,7 @@ fn gauge_reads(snapshotter: &Snapshotter, expected: f64) -> bool {
 /// is observed by yielding until it lands. The wait is bounded by
 /// [`STEP_WAIT`] on the clock rather than by a count of yields, which would
 /// measure neither wall time nor the progress of the task being watched.
-async fn await_gauge(snapshotter: &Snapshotter, expected: f64) -> TestResult<()> {
+pub(super) async fn await_gauge(snapshotter: &Snapshotter, expected: f64) -> TestResult<()> {
     let observe = async {
         loop {
             if gauge_reads(snapshotter, expected) {

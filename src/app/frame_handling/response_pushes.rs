@@ -365,7 +365,9 @@ where
             handler.record_route_close(&mut **actor);
         }
         if let Some(pending) = response {
-            record_blocked_finish(handler, &mut **actor, pending);
+            record_blocked_finish(handler, &mut **actor, pending).map_err(|error| {
+                io::Error::other(format!("the reply's close was not recorded: {error}"))
+            })?;
         }
     }
 }
