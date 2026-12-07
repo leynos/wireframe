@@ -4,9 +4,8 @@
 //! so it must report exactly the first instant at which any live assembly is
 //! due. These properties generate arbitrary mixes of buffered and streaming
 //! start times and check that the reported deadline is the minimum over both
-//! stores once the admission sweeps are modelled, and that a sweep at that
-//! instant evicts at least one assembly while a sweep one nanosecond earlier
-//! evicts none.
+//! stores once the admission sweeps are modelled, and that a reporting purge
+//! at that instant drops the live assembly count.
 
 use std::{
     num::NonZeroUsize,

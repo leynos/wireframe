@@ -1728,12 +1728,12 @@ partial. A rejection produces
 the configured cap or `DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when it builds a
 connection's state; the direct constructors stay uncapped.
 
-`MessageAssemblyState::next_expiry` reports the instant the earliest live
-assembly reaches its expiry: the minimum of the oldest buffered start time, the
-oldest streaming start time, and the state's timeout, or `None` when nothing is
-live or the sum is unrepresentable. The connection layer uses it to bound every
-wait that would otherwise hold an expired assembly, so an expiry is always
-enforced at its deadline rather than on the next idle wake-up:
+`MessageAssemblyState::next_expiry` reports the earliest instant at which a
+live assembly reaches its expiry: the minimum of the oldest buffered start time
+and the oldest streaming start time, plus the state's timeout. It is `None`
+when nothing is live or the sum is unrepresentable. The connection layer uses
+it to bound every wait that would otherwise hold an expired assembly, so an
+expiry is always enforced at its deadline rather than on the next idle wake-up:
 
 - `InboundFrames::next_frame` waits for the earlier of the idle read deadline
   and the next assembly expiry, and restarts the idle interval only when the

@@ -90,9 +90,11 @@ fn arm_deadline(deadline: &mut Option<Instant>, read_timeout_ms: u64) -> Instant
 ///
 /// [`MessageAssemblyState`] records its deadlines with [`std::time::Instant`],
 /// while the connection's timers use Tokio's clock. On a real-time runtime the
-/// two advance together; on a paused timer the conversion leaves the deadline
-/// no earlier than the paused clock, so the idle deadline still bounds a wait
-/// that could not otherwise end.
+/// two advance together. A paused Tokio clock does not rebase the converted
+/// instant, so the deadline can already be in the past for the timer while the
+/// state has not expired; the wait then wakes immediately and finds nothing to
+/// purge. That is a paused-clock limitation left for a follow-up, not a
+/// production path.
 fn assembly_deadline(expiry: std::time::Instant) -> Instant { Instant::from_std(expiry) }
 
 /// Start the next idle interval after a purge.
