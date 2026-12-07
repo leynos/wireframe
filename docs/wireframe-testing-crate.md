@@ -438,7 +438,9 @@ Add reusable fixtures to avoid duplicated framing logic in tests:
 - Default codec fixtures that yield `Bytes` frames, oversized payloads, and
   truncated prefixes for negative tests.
 - Example codec fixtures that mirror `wireframe::codec::examples` (for example
-  Hotline and MySQL), including helpers for correlation identifiers.
+  the custom fixed header and MySQL), including helpers for correlation
+  identifiers. The fixed-header fixtures produce the custom layout, not a real
+  protocol's wire bytes.
 - Invalid frame builders (bad lengths, missing headers, truncated payloads) for
   codec error and recovery assertions.
 

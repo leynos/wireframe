@@ -141,6 +141,11 @@ needed. Update documentation where new decisions are captured.
 8. Run the validation commands in the Acceptance section. If any fail, fix the
    root cause and rerun the affected command.
 
+> **Rename note (2026-12-07):** The example target named above was renamed to
+> `fixed_header_codec` in v0.4.0. This execution plan is a point-in-time
+> record; see the
+> [migration guide](../v0-4-0-migration-guide.md#hotline-named-codec-and-fixtures-are-now-fixed-header-names).
+
 ## Interfaces and Dependencies
 
 At the end of this work, the following interfaces must exist and be public:

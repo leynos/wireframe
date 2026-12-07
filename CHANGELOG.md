@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- **Breaking:** Rename the Hotline-named example codec, example target and
+  `wireframe_testing` fixtures to fixed-header names. The codec never
+  implemented the Hotline transaction header: its field order, field meaning
+  and size words all differ, so the formats are not interoperable and Hotline
+  bytes can be misinterpreted. The byte layout and behaviour are unchanged.
+  `FixedHeaderFrameCodec`, `examples/fixed_header_codec.rs` and the
+  `valid_fixed_header_wire` fixture family replace the old names, which remain
+  as deprecated aliases until a later breaking release.
+  `CodecUnderTest::Hotline` and the `hotline_codec` example target are removed.
+  Criterion identifiers change from `hotline_*` to `fixed_header_*`, so saved
+  baselines need new measurements. See the
+  [migration guide](docs/v0-4-0-migration-guide.md#hotline-named-codec-and-fixtures-are-now-fixed-header-names).
+  ([#1026](https://github.com/leynos/wireframe/issues/1026))
+
+- Document the exact scope of the bundled example codecs. The MySQL example
+  implements only the classic packet header and does not reassemble
+  continuation packets or track sequence numbers. The RESP example implements a
+  restricted RESP2 subset, rejects RESP3 types and is not a conformant Redis
+  codec. ([#1026](https://github.com/leynos/wireframe/issues/1026))
+
 - Add an additive multiplexed client session. `wireframe::client::multiplex`
   keeps several requests outstanding on one connection and routes replies by a
   protocol-supplied frame-header key through `FrameCorrelation`, without
