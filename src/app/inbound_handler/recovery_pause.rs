@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -28,53 +29,75 @@ pub(super) async fn await_quarantine(
     // An unrepresentable pause deadline is treated as no deadline: the pause
     // then ends on shutdown, or after its last assembly purge. Saturating the
     // instant would invent a cap the public API does not define.
-    let deadline = tokio::time::Instant::now().checked_add(duration);
+    let deadline = Instant::now().checked_add(duration);
     loop {
-        let now = tokio::time::Instant::now();
-        let pause_wait = deadline.map(|at| at.saturating_duration_since(now));
-        // Wake at the earlier of the two deadlines and purge when the assembly
-        // one wins.
-        let expiry_wait = message_assembly
-            .as_ref()
-            .and_then(MessageAssemblyState::next_expiry)
-            .map(tokio::time::Instant::from_std)
-            .map(|at| at.saturating_duration_since(now));
-        let wait = match (pause_wait, expiry_wait) {
-            (Some(pause), Some(expiry)) => pause.min(expiry),
-            (Some(pause), None) => pause,
-            (None, Some(expiry)) => expiry,
-            (None, None) => {
-                // Only shutdown can end a pause with no deadline and no live
-                // assembly.
-                shutdown.cancelled().await;
-                return;
-            }
+        let Some(wait) = next_wait(deadline, message_assembly.as_ref(), Instant::now()) else {
+            // Only shutdown can end a pause with no deadline and no live
+            // assembly.
+            shutdown.cancelled().await;
+            return;
         };
         tokio::select! {
             biased;
             () = shutdown.cancelled() => return,
             () = tokio::time::sleep(wait) => {}
         }
-        if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
+        if deadline.is_some_and(|at| Instant::now() >= at) {
             return;
         }
-        let purged = purge_expired_assemblies(message_assembly);
-        if purged.is_empty() {
+        if !purge_due(message_assembly, evicted_streams) {
             // The converted deadline was already past without the state
             // agreeing it was due, which a paused timer clock can report.
             // Wait out the rest of the original pause rather than spin.
-            match deadline {
-                Some(at) => {
-                    tokio::select! {
-                        biased;
-                        () = shutdown.cancelled() => {}
-                        () = tokio::time::sleep_until(at) => {}
-                    }
-                }
-                None => shutdown.cancelled().await,
-            }
+            wait_out_pause(deadline, shutdown).await;
             return;
         }
-        evicted_streams.extend_from_slice(purged.streaming());
+    }
+}
+
+/// Duration until the next pause wake-up, or `None` when only shutdown can wake.
+///
+/// The wait ends at the earlier of the pause deadline and the next assembly
+/// expiry, so an assembly inside the pause is purged when it becomes due.
+fn next_wait(
+    deadline: Option<Instant>,
+    message_assembly: Option<&MessageAssemblyState>,
+    now: Instant,
+) -> Option<Duration> {
+    let pause_wait = deadline.map(|at| at.saturating_duration_since(now));
+    let expiry_wait = message_assembly
+        .and_then(MessageAssemblyState::next_expiry)
+        .map(Instant::from_std)
+        .map(|at| at.saturating_duration_since(now));
+    match (pause_wait, expiry_wait) {
+        (Some(pause), Some(expiry)) => Some(pause.min(expiry)),
+        (Some(pause), None) => Some(pause),
+        (None, Some(expiry)) => Some(expiry),
+        (None, None) => None,
+    }
+}
+
+/// Purge expired assemblies, reporting whether any were evicted.
+fn purge_due(
+    message_assembly: &mut Option<MessageAssemblyState>,
+    evicted_streams: &mut Vec<StreamingAssemblyId>,
+) -> bool {
+    let purged = purge_expired_assemblies(message_assembly);
+    let evicted = !purged.is_empty();
+    evicted_streams.extend_from_slice(purged.streaming());
+    evicted
+}
+
+/// Wait until the pause deadline, or until shutdown when there is no deadline.
+async fn wait_out_pause(deadline: Option<Instant>, shutdown: &CancellationToken) {
+    match deadline {
+        Some(at) => {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => {}
+                () = tokio::time::sleep_until(at) => {}
+            }
+        }
+        None => shutdown.cancelled().await,
     }
 }

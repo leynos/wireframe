@@ -26,27 +26,40 @@ use crate::{
     },
 };
 
-#[tokio::test]
-async fn shutdown_ends_a_quarantine_pause_early() {
-    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, Duration::from_secs(3600));
+/// Apply one quarantine pause over empty state and return its outcome.
+///
+/// The pipeline is empty and no assembly is live, so the pause observes only
+/// its own deadline, shutdown, and the absence of anything to purge.
+async fn apply_empty_pause(
+    pause: Duration,
+    shutdown: &CancellationToken,
+) -> Option<std::io::Error> {
+    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, pause);
     let mut coordinator = RecoveryCoordinator::new(Some(&hook), RecoveryConfig::default());
-    let shutdown = CancellationToken::new();
-    shutdown.cancel();
-    let mut pipeline: FramePipeline<()> = FramePipeline::new(None);
+    let mut pipeline: FramePipeline<Envelope> = FramePipeline::new(None);
     let mut message_assembly = None;
     let mut evicted = Vec::new();
-
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        coordinator.apply(
+    coordinator
+        .apply(
             protocol_failure(),
             RecoveryState {
                 pipeline: &mut pipeline,
                 message_assembly: &mut message_assembly,
                 evicted_streams: &mut evicted,
-                shutdown: &shutdown,
+                shutdown,
             },
-        ),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn shutdown_ends_a_quarantine_pause_early() {
+    let shutdown = CancellationToken::new();
+    shutdown.cancel();
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        apply_empty_pause(Duration::from_secs(3600), &shutdown),
     )
     .await;
 
@@ -58,25 +71,9 @@ async fn shutdown_ends_a_quarantine_pause_early() {
 
 #[tokio::test]
 async fn quarantine_pause_completes_without_shutdown() {
-    let pause = Duration::from_millis(5);
-    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, pause);
-    let mut coordinator = RecoveryCoordinator::new(Some(&hook), RecoveryConfig::default());
     let shutdown = CancellationToken::new();
-    let mut pipeline: FramePipeline<()> = FramePipeline::new(None);
-    let mut message_assembly = None;
-    let mut evicted = Vec::new();
 
-    let result = coordinator
-        .apply(
-            protocol_failure(),
-            RecoveryState {
-                pipeline: &mut pipeline,
-                message_assembly: &mut message_assembly,
-                evicted_streams: &mut evicted,
-                shutdown: &shutdown,
-            },
-        )
-        .await;
+    let result = apply_empty_pause(Duration::from_millis(5), &shutdown).await;
 
     assert!(result.is_none(), "quarantine keeps the connection alive");
 }
@@ -340,29 +337,16 @@ async fn quarantine_pause_purges_at_the_assembly_deadline() {
 /// still ends when the connection shuts down.
 #[tokio::test]
 async fn quarantine_with_an_unrepresentable_duration_ends_on_shutdown() {
-    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, Duration::MAX);
-    let mut coordinator = RecoveryCoordinator::new(Some(&hook), RecoveryConfig::default());
     let shutdown = CancellationToken::new();
     let cancel = shutdown.clone();
-    let mut pipeline: FramePipeline<Envelope> = FramePipeline::new(None);
-    let mut message_assembly = None;
-    let mut evicted = Vec::new();
-
     let cancel_task = tokio::spawn(async move {
         tokio::task::yield_now().await;
         cancel.cancel();
     });
+
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        coordinator.apply(
-            protocol_failure(),
-            RecoveryState {
-                pipeline: &mut pipeline,
-                message_assembly: &mut message_assembly,
-                evicted_streams: &mut evicted,
-                shutdown: &shutdown,
-            },
-        ),
+        apply_empty_pause(Duration::MAX, &shutdown),
     )
     .await;
     cancel_task.await.expect("the cancel task runs");
