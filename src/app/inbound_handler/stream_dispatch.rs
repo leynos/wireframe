@@ -178,28 +178,18 @@ where
             return self.close_gracefully(state).await;
         }
         let queued = state.streams.queued();
-        if self.upkeep(state, queued.clone(), Upkeep::Bodies).await? {
-            return Ok(Step::Closed);
-        }
-        // Read after upkeep, which can await: the checks below share it.
+        // One reading of the clock per step: the stall check and the drive cap
+        // then decide against the same instant.
         let now = Instant::now();
-        if self.fail_stalled_body(state, queued.clone(), now).await? {
-            return Ok(Step::Closed);
+        if let Some(step) = self.settle_stalled_body(state, queued.clone(), now).await? {
+            return Ok(step);
         }
-        match self.drive_admission(state, queued.clone(), now).await? {
-            AdmissionWait::Handler(outcome) => {
-                // The handler's reply may stream for an unbounded time, so it is
-                // forwarded through the same peer-observed path as a frame's
-                // reply.
-                let dispatch = self
-                    .dispatch_observed(state, queued, ObservedAction::Handler(outcome))
-                    .await?;
-                return Ok(finish_step(dispatch));
-            }
-            // The read half settled the step, so it is handled exactly as an
-            // event read outside an admission would be.
-            AdmissionWait::Peer(event) => return self.handle_event(state, event, queued).await,
-            AdmissionWait::Continue => {}
+        let admission = self.drive_admission(state, queued.clone(), now).await?;
+        if let Some(step) = self
+            .settle_admission(state, admission, queued.clone())
+            .await?
+        {
+            return Ok(step);
         }
         if state.streams.has_pending_send() {
             // A chunk still waiting for admission cannot be joined by another:
@@ -209,8 +199,11 @@ where
             // admission is driven against a freshly measured budget.
             return Ok(Step::Continue);
         }
-        if self.upkeep(state, queued.clone(), Upkeep::Parked).await? {
-            return Ok(Step::Closed);
+        if let Some(step) = self
+            .settle_upkeep(state, queued.clone(), Upkeep::Parked)
+            .await?
+        {
+            return Ok(step);
         }
         let event = self.next_event(state).await;
         self.handle_event(state, event, queued).await
@@ -234,7 +227,7 @@ where
     }
 
     /// Route one loop event to its handler.
-    async fn handle_event(
+    pub(super) async fn handle_event(
         &mut self,
         state: &mut LoopState,
         event: Event<F::Frame>,
