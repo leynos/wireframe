@@ -4,7 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
-<<<<<<< HEAD
+- Carry the decoded preamble into the connection that follows it.
+  `WireframeServer` no longer drops the preamble once the success callback has
+  accepted it: the value moves into the connection and protocol hooks read it
+  with the new `ConnectionContext::preamble::<P>()`, so a protocol whose
+  opening exchange selects per-connection behaviour needs no global or
+  task-local side channel. A preamble that fails to decode, is rejected by the
+  success callback, or belongs to a handshake abandoned by shutdown is dropped
+  before the connection closes, and an accepted one is dropped with its
+  connection, or with the last clone of its context if a hook kept one.
+  Callback signatures are unchanged. Route handlers and middleware do not
+  receive the context yet; issue
+  [#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. See
+  [ADR 026](docs/adrs/adr-0026-carry-the-decoded-preamble-into-the-connection-context.md).
+  ([#1015](https://github.com/leynos/wireframe/issues/1015))
+
 - **Breaking:** Provide a public server-initiated connection close with
   flush-before-close. `PushHandle::close` and `SessionRegistry::close` end one
   connection from any task, by handle or by `ConnectionId`, and report a
@@ -24,23 +38,6 @@ All notable changes to this project will be documented in this file.
   [users' guide](docs/users-guide.md#closing-a-connection), and the
   [migration guide](docs/v0-4-0-migration-guide.md#response-gained-a-variant).
   ([#1017](https://github.com/leynos/wireframe/issues/1017))
-||||||| parent of 0219265e (Carry the decoded preamble into the connection)
-=======
-- Carry the decoded preamble into the connection that follows it.
-  `WireframeServer` no longer drops the preamble once the success callback has
-  accepted it: the value moves into the connection and protocol hooks read it
-  with the new `ConnectionContext::preamble::<P>()`, so a protocol whose
-  opening exchange selects per-connection behaviour needs no global or
-  task-local side channel. A preamble that fails to decode, is rejected by the
-  success callback, or belongs to a handshake abandoned by shutdown is dropped
-  before the connection closes, and an accepted one is dropped with its
-  connection, or with the last clone of its context if a hook kept one.
-  Callback signatures are unchanged. Route handlers and middleware do not
-  receive the context yet; issue
-  [#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. See
-  [ADR 026](docs/adrs/adr-0026-carry-the-decoded-preamble-into-the-connection-context.md).
-  ([#1015](https://github.com/leynos/wireframe/issues/1015))
->>>>>>> 0219265e (Carry the decoded preamble into the connection)
 
 - Release the slot's protocol permit when a checked-out pooled operation is
   cancelled. The retained lease and every other lease on the same slot can make
