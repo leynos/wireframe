@@ -2891,7 +2891,9 @@ async fn main() -> Result<(), wireframe::client::ClientError> {
 
 Table 9 lists the settings. The `Fifo` fairness policy serves waiting handles
 in the order they blocked, whereas `RoundRobin`, the default, rotates among
-them.
+them. An acquisition on an idle pool is granted directly from the calling task,
+but it cannot overtake a handle that is already waiting: when any acquisition
+is pending, a new caller joins or awaits the fairness queue instead.
 
 | Setting                    | Default      | Meaning                                                 |
 | -------------------------- | ------------ | ------------------------------------------------------- |
@@ -2923,7 +2925,8 @@ Some behaviour worth knowing:
 - **Preambles and setup hooks run per socket.** Reuse keeps preamble state, and
   replacing a socket runs them again.
 - **Slots rotate.** Each acquisition starts one slot further round and skips
-  full slots. If all are full, it waits.
+  full slots. If all are full, it waits. A free slot is granted without a
+  scheduler round trip unless another acquisition is already in flight.
 - **Saturation is immediate.** Once `max_waiters` is reached, `acquire` returns
   `ClientError::PoolSaturated { limit }`. No socket is affected, so retrying
   later is fine.
@@ -2938,15 +2941,15 @@ Some behaviour worth knowing:
 Table 10 lists the metrics, all with fixed labels, so they never identify slots
 or callers.
 
-| Metric                                               | Kind      | Labels and meaning                                                                            |
-| ---------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
-| `wireframe_pool_acquisitions_total`                  | Counter   | `mode` (`immediate`, `permit_race`), `outcome` (`granted`, `exhausted`, `shutdown`, `error`). |
-| `wireframe_pool_permit_races_started_total`          | Counter   | A blocked race began, because every slot was busy.                                            |
-| `wireframe_pool_permit_races_total`                  | Counter   | `outcome` (`granted`, `shutdown`, `error`, `cancelled`).                                      |
-| `wireframe_pool_permit_race_duration_seconds`        | Histogram | Time spent blocked, by the same `outcome`.                                                    |
-| `wireframe_pool_connection_discards_total`           | Counter   | Sockets discarded, by `reason`. Watch this for socket churn.                                  |
-| `wireframe_pool_scheduler_failures_total`            | Counter   | Abnormal scheduler exits.                                                                     |
-| `wireframe_pool_bookkeeping_poison_recoveries_total` | Counter   | Recoveries from poisoned internal locks.                                                      |
+| Metric                                               | Kind      | Labels and meaning                                                                                                                                                |
+| ---------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wireframe_pool_acquisitions_total`                  | Counter   | `mode` (`immediate`, `permit_race`), `outcome` (`granted`, `exhausted`, `shutdown`, `error`). `immediate` counts a caller-side probe or the actor's inline sweep. |
+| `wireframe_pool_permit_races_started_total`          | Counter   | A blocked race began, because every slot was busy.                                                                                                                |
+| `wireframe_pool_permit_races_total`                  | Counter   | `outcome` (`granted`, `shutdown`, `error`, `cancelled`).                                                                                                          |
+| `wireframe_pool_permit_race_duration_seconds`        | Histogram | Time spent blocked, by the same `outcome`.                                                                                                                        |
+| `wireframe_pool_connection_discards_total`           | Counter   | Sockets discarded, by `reason`. Watch this for socket churn.                                                                                                      |
+| `wireframe_pool_scheduler_failures_total`            | Counter   | Abnormal scheduler exits.                                                                                                                                         |
+| `wireframe_pool_bookkeeping_poison_recoveries_total` | Counter   | Recoveries from poisoned internal locks.                                                                                                                          |
 
 _Table 10: Client pool metrics._
 
@@ -2955,6 +2958,13 @@ it. Dropping your own `acquire()` future does not end a race, which still
 records `granted`, so `cancelled` appears only when a pool and all its handles
 are dropped without `close()` in the middle of a race. Compare started and
 finished races to find any that stay active.
+`wireframe_pool_permit_races_total{outcome="granted"}` counts only blocked
+races that obtained a permit. A fast-path probe does not start or finish a
+race. A probe that loses its post-probe re-check returns its permit and still
+increments
+`wireframe_pool_acquisitions_total{mode="immediate",outcome="granted"}`. That
+counter also includes the scheduler's inline grants, so it does not count
+leases delivered to callers.
 
 ## Streaming responses and server pushes
 

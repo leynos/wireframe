@@ -58,10 +58,11 @@ pub(crate) fn inc_pool_pending_response_discard() {}
 /// outcome.
 ///
 /// Both labels use fixed vocabularies, so pool activity cannot create new
-/// series. The `mode` label is `"immediate"` for the scheduler's inline grant
-/// sweep and `"permit_race"` for its blocked race; both are decided inside the
-/// one scheduler task, not by a caller-side fast path. The `outcome` label is
-/// one of `"granted"`, `"exhausted"`, `"shutdown"`, or `"error"`.
+/// series. The `mode` label is `"immediate"` for a caller-side probe or the
+/// scheduler's inline grant sweep, and `"permit_race"` for a blocked race. A
+/// caller-side probe therefore records `"immediate"` outside the scheduler
+/// task. The `outcome` label is one of `"granted"`, `"exhausted"`,
+/// `"shutdown"`, or `"error"`.
 ///
 /// ```plaintext
 /// # HELP wireframe_pool_acquisitions_total Count of client-pool acquisition attempts by mode and outcome.
@@ -178,7 +179,10 @@ impl Drop for PoolPermitRaceGuard<'_> {
 #[cfg(all(feature = "pool", not(loom)))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PoolAcquisitionMode {
-    /// The synchronous fast path tries each slot once without waiting.
+    /// An immediate probe tries each rotated slot once without waiting.
+    ///
+    /// Since #945 this label covers both the caller-side fast path and the
+    /// actor's inline grant sweep; it does not distinguish them.
     Immediate,
     /// The asynchronous path probes rotated slots, then races borrowed permit
     /// futures only when all slots are blocked. [`POOL_PERMIT_RACES`] counts
@@ -204,7 +208,11 @@ impl PoolAcquisitionMode {
 #[cfg(all(feature = "pool", not(loom)))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PoolAcquisitionOutcome {
-    /// A slot granted capacity and the caller received a lease.
+    /// A slot issued capacity to the probe.
+    ///
+    /// Since #945 a caller-side probe may still reject its own grant at the
+    /// post-probe gate. This outcome records the permit, not the delivered
+    /// lease; the pool's `immediate_grants` counter records the latter.
     Granted,
     /// Every slot was scanned without free capacity.
     Exhausted,

@@ -22,6 +22,8 @@ use wireframe::{
 };
 
 use super::{
+    BurstError,
+    MeasurementError,
     WARMUP_ACQUISITIONS,
     acquire_round,
     alive_tasks,
@@ -124,7 +126,7 @@ impl PoolHarness {
     /// Returns a description of the first acquisition phase that failed. Later
     /// iterations do not run once one has failed, but the pool stays open so
     /// the caller can still close it.
-    pub async fn measure(&self, iterations: u64) -> Result<PoolMeasurement, String> {
+    pub async fn measure(&self, iterations: u64) -> Result<PoolMeasurement, MeasurementError> {
         let started = Instant::now();
         // Zero churn: the totals are the measured phases' delta, and the
         // warm-up is outside every counted window. See `build`.
@@ -165,27 +167,38 @@ impl PoolHarness {
     ///
     /// # Errors
     ///
-    /// Returns a description of the invalid workload, or of a task gauge that
-    /// would not settle between bursts. Individual burst failures are recorded
-    /// on the returned distribution rather than propagated.
-    pub async fn sample_bursts(&self, samples: usize) -> Result<ContendedLatency, String> {
+    /// Returns a description of the invalid workload, of a task gauge that
+    /// would not settle between bursts, or of a cleanup that could not prove
+    /// its contenders stopped. Individual burst failures are recorded on the
+    /// returned distribution rather than propagated; a cleanup failure stops
+    /// the run so the pool is not reused.
+    pub async fn sample_bursts(&self, samples: usize) -> Result<ContendedLatency, BurstError> {
         let mut latency = ContendedLatency::default();
         for _ in 0..samples {
             let churn_before = self.observer.snapshot();
+            let immediate_before = self.observer.immediate_grants();
             let started = Instant::now();
             let outcome = contended_round_bounded(self.workload, &self.pool, &self.observer).await;
             // Timed before classifying, so a failure's duration is available
             // for diagnostics even though it contributes no sample.
             let elapsed = started.elapsed();
             latency.push_churn(self.observer.snapshot().since(churn_before));
+            latency.push_immediate_grants(
+                self.observer
+                    .immediate_grants()
+                    .saturating_sub(immediate_before),
+            );
             match outcome {
                 Ok(_) => latency.push_sample(elapsed),
-                Err(error) => latency.push_failure(error),
+                Err(BurstError::Burst(error)) => latency.push_failure(error),
+                // Cleanup could not prove the contenders stopped, so reusing
+                // this pool would contaminate every later sample.
+                Err(BurstError::Cleanup(error)) => return Err(BurstError::Cleanup(error)),
             }
             // Settle between bursts for the same reason the phase bracket does:
             // a task the released capacity touched is still being polled, and
             // the next burst must not inherit its exit.
-            settled_alive_tasks().await?;
+            settled_alive_tasks().await.map_err(BurstError::Burst)?;
         }
         Ok(latency)
     }

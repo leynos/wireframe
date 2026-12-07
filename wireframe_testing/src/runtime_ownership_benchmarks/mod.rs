@@ -47,13 +47,17 @@ pub mod connection_startup_benchmark_support;
 pub mod push_benchmark_support;
 
 pub use client_pool_benchmark_support::{
+    ACQUISITION_STRATEGIES,
     AcquisitionMode,
+    BurstError,
     CONTENDED_BURST_TIMEOUT,
     CONTENDED_LATENCY_SAMPLES,
     CONTENDED_ROUNDS_PER_CONTENDER,
     ContendedLatency,
+    ContendedObservation,
     DEFAULT_ACQUISITIONS,
     DEFAULT_CONTENDERS,
+    MeasurementError,
     POOL_SIZES,
     PoolHarness,
     PoolMeasurement,
@@ -61,6 +65,8 @@ pub use client_pool_benchmark_support::{
     contended_fifo_pool_workloads,
     measure_contended_latency,
     measure_pool_acquisition,
+    observe_contended_allocations,
+    observe_contended_workloads,
 };
 pub use connection_actor_benchmark_support::{
     ActorMeasurement,
@@ -141,6 +147,8 @@ impl RuntimeOwnershipWorkload for client_pool_benchmark_support::PoolWorkload {
 mod tests {
     //! Coverage for the label contract the baseline table depends on.
 
+    use wireframe::client::PoolAcquisitionStrategy;
+
     use super::{
         AcquisitionMode,
         ActorWorkload,
@@ -182,6 +190,7 @@ mod tests {
                 mode: AcquisitionMode::ContendedRoundRobin,
                 acquisitions: 32,
                 contenders: 64,
+                strategy: PoolAcquisitionStrategy::CallerFastPath,
             },
         ]);
 
