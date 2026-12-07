@@ -333,8 +333,8 @@ Measured on the delivered tree against the rebased target `63387a6a` with the
 commands above (earlier rebase bases were `62188f48`, `ebca7a33`, `56b0ab58` and
 `bfb3b1d8`; the pre-rebase implementation base was `9fee5ca4`):
 
-- files: 34 (budget 25)
-- code: +1,984 / -140 = net 1,844 (budget 1,000)
+- files: 35 (budget 25)
+- code: +1,992 / -144 = net 1,848 (budget 1,000)
 - configuration: net 0 (budget 40)
 - documentation: +240 / -63 = net 177 (budget 220)
 
