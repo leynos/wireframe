@@ -128,7 +128,7 @@ where
     /// Judge the deadline once and act on an expiry.
     async fn deliver_expiry(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
     ) -> io::Result<Delivery> {
         let Some(timer) = self.inactivity.as_ref() else {
