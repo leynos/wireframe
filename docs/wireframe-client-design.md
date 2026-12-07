@@ -1021,8 +1021,10 @@ it. That driver could absorb this model or supersede it, in which case
 
 Issue #1027 (framing `WireframeClient` with any `FrameCodec`) is a separate
 prerequisite for the envelope path and does not block this API. Issue #1028
-(delivering unsolicited inbound frames) shares the reader and pending-table
-mechanism but is out of scope here.
+(delivering unsolicited inbound frames) adds opt-in routed operations on the
+sequential `WireframeClient`; it does not provide unsolicited delivery for
+`MultiplexDriver`, which remains a separate reader and counts frames that have
+no deliverable waiter.
 
 ## Unsolicited inbound frames and stream terminator correlation
 
