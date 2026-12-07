@@ -1,11 +1,12 @@
 //! What a protocol can do when an inactivity deadline expires.
 //!
-//! The expiry hook may close, re-arm, or disarm. Each case drives one prepared
-//! connection under a paused clock and asserts the instant the connection
+//! The expiry hook may close, re-arm, or disarm. Most cases drive one prepared
+//! connection under a paused clock and assert the instant the connection
 //! closes or stays open and that teardown runs exactly once. Where the peer
-//! reads, the case also asserts the frames it reads; the case for a peer that
-//! stops reading instead asserts that each closing write is bounded by the
-//! idle grace.
+//! reads, they also assert the frames it reads. The queued-push case asserts
+//! the frames and teardown without the close instant, and the case for a peer
+//! that stops reading asserts that the connection still ends within a fixed
+//! bound.
 
 use std::{sync::Arc, time::Duration};
 
