@@ -10,7 +10,18 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use bytes::BytesMut;
 
-use super::ClientError;
+use super::{
+    ClientError,
+    frame_hooks::{
+        ContextSeed,
+        InboundFrameContext,
+        OutboundFrameContext,
+        TryAfterReceiveHook,
+        TryBeforeSendHook,
+    },
+    frame_origin::FrameOrigin,
+    hook_error::ClientHookError,
+};
 
 /// A boxed future that is `Send` with a specified lifetime.
 ///
@@ -200,15 +211,181 @@ pub fn benchmark_run_before_send_hooks(hooks: &[BeforeSendHook], bytes: &mut Vec
 /// ```
 pub type AfterReceiveHook = Arc<dyn Fn(&mut BytesMut) + Send + Sync>;
 
+/// One entry in the outbound hook chain.
+///
+/// Legacy and contextual hooks share one chain so registration order is
+/// preserved across both forms.
+pub(crate) enum OutboundHookEntry<C> {
+    /// A synchronous `Fn(&mut Vec<u8>)` closure.
+    Legacy(BeforeSendHook),
+    /// A fallible, context-aware closure.
+    Contextual(TryBeforeSendHook<C>),
+}
+
+/// One entry in the inbound hook chain.
+pub(crate) enum InboundHookEntry<C> {
+    /// A synchronous `Fn(&mut BytesMut)` closure.
+    Legacy(AfterReceiveHook),
+    /// A fallible, context-aware closure.
+    Contextual(TryAfterReceiveHook<C>),
+}
+
 /// Configuration for client request/response hooks.
 ///
 /// Stores hooks that fire on every outgoing frame (after serialization) and
 /// every incoming frame (before deserialization). Multiple hooks of each type
-/// may be registered; they execute in registration order.
-#[derive(Clone, Default)]
-pub(crate) struct RequestHooks {
+/// may be registered; they execute in registration order, mixing legacy and
+/// contextual forms in the order they were added.
+pub(crate) struct RequestHooks<C> {
     /// Hooks invoked before each outgoing frame is sent.
-    pub(crate) before_send: Vec<BeforeSendHook>,
+    pub(crate) before_send: Vec<OutboundHookEntry<C>>,
     /// Hooks invoked after each incoming frame is received.
-    pub(crate) after_receive: Vec<AfterReceiveHook>,
+    pub(crate) after_receive: Vec<InboundHookEntry<C>>,
+}
+
+impl<C> Clone for RequestHooks<C> {
+    fn clone(&self) -> Self {
+        Self {
+            before_send: self.before_send.clone(),
+            after_receive: self.after_receive.clone(),
+        }
+    }
+}
+
+impl<C> Clone for OutboundHookEntry<C> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Legacy(hook) => Self::Legacy(hook.clone()),
+            Self::Contextual(hook) => Self::Contextual(hook.clone()),
+        }
+    }
+}
+
+impl<C> Clone for InboundHookEntry<C> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Legacy(hook) => Self::Legacy(hook.clone()),
+            Self::Contextual(hook) => Self::Contextual(hook.clone()),
+        }
+    }
+}
+
+impl<C> Default for RequestHooks<C> {
+    fn default() -> Self {
+        Self {
+            before_send: Vec::new(),
+            after_receive: Vec::new(),
+        }
+    }
+}
+
+impl<C> RequestHooks<C> {
+    /// Retarget the chain at a new connection state type.
+    ///
+    /// A contextual hook closes over the state type it was registered for, so
+    /// it cannot follow a setup handler that changes `C`. Legacy hooks do not
+    /// depend on `C` and are retained in their original order.
+    pub(crate) fn retype<C2>(self) -> RequestHooks<C2> {
+        let before_send = self
+            .before_send
+            .into_iter()
+            .filter_map(|entry| match entry {
+                OutboundHookEntry::Legacy(hook) => Some(OutboundHookEntry::Legacy(hook)),
+                OutboundHookEntry::Contextual(_) => None,
+            })
+            .collect();
+        let after_receive = self
+            .after_receive
+            .into_iter()
+            .filter_map(|entry| match entry {
+                InboundHookEntry::Legacy(hook) => Some(InboundHookEntry::Legacy(hook)),
+                InboundHookEntry::Contextual(_) => None,
+            })
+            .collect();
+        RequestHooks {
+            before_send,
+            after_receive,
+        }
+    }
+}
+
+/// Labels shared by every hook in one dispatch.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrameInfo {
+    /// The kind of frame being dispatched.
+    pub(crate) origin: FrameOrigin,
+    /// The correlation identifier the caller knows, when there is one.
+    pub(crate) correlation_id: Option<u64>,
+}
+
+impl FrameInfo {
+    /// Build the labels for one frame dispatch.
+    pub(crate) const fn new(origin: FrameOrigin, correlation_id: Option<u64>) -> Self {
+        Self {
+            origin,
+            correlation_id,
+        }
+    }
+}
+
+/// Run the outbound hook chain in registration order.
+///
+/// Stops at the first contextual hook that returns an error. Legacy hooks are
+/// infallible and always run until a contextual rejection intervenes.
+pub(crate) fn dispatch_outbound_hooks<C>(
+    entries: &[OutboundHookEntry<C>],
+    payload: &mut Vec<u8>,
+    frame: FrameInfo,
+    mut state: Option<&mut C>,
+) -> Result<(), ClientHookError> {
+    for entry in entries {
+        match entry {
+            // Route through the canonical loop so the benchmark harness keeps
+            // timing the same legacy dispatch the client executes.
+            OutboundHookEntry::Legacy(hook) => {
+                dispatch_before_send(std::slice::from_ref(hook), payload);
+            }
+            OutboundHookEntry::Contextual(hook) => {
+                let mut context = OutboundFrameContext {
+                    payload: &mut *payload,
+                    seed: ContextSeed::new(
+                        frame.origin,
+                        frame.correlation_id,
+                        state.as_deref_mut(),
+                    ),
+                };
+                hook(&mut context)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run the inbound hook chain in registration order.
+///
+/// Stops at the first contextual hook that returns an error. Legacy hooks are
+/// infallible and always run until a contextual rejection intervenes.
+pub(crate) fn dispatch_inbound_hooks<C>(
+    entries: &[InboundHookEntry<C>],
+    payload: &mut BytesMut,
+    frame: FrameInfo,
+    mut state: Option<&mut C>,
+) -> Result<(), ClientHookError> {
+    for entry in entries {
+        match entry {
+            InboundHookEntry::Legacy(hook) => hook(payload),
+            InboundHookEntry::Contextual(hook) => {
+                let mut context = InboundFrameContext {
+                    payload: &mut *payload,
+                    seed: ContextSeed::new(
+                        frame.origin,
+                        frame.correlation_id,
+                        state.as_deref_mut(),
+                    ),
+                };
+                hook(&mut context)?;
+            }
+        }
+    }
+    Ok(())
 }

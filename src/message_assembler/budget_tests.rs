@@ -151,3 +151,10 @@ mod enforcement;
 
 #[path = "concurrency_cap_tests.rs"]
 mod concurrency_cap;
+
+// =============================================================================
+// First-frame domain-overflow admission — see overflow_admission_tests.rs
+// =============================================================================
+
+#[path = "overflow_admission_tests.rs"]
+mod overflow_admission;

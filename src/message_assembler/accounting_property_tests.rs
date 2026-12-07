@@ -244,7 +244,6 @@ fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> 
         state.recompute_buffered_bytes(),
         "running payload total diverged from a full rescan"
     );
-
     let expected_charged =
         checked_charged_total(state.recompute_buffered_bytes(), state.buffered_count());
     prop_assert!(
@@ -252,19 +251,23 @@ fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> 
         "generated operations must leave the charged total representable"
     );
     prop_assert_eq!(
-        state.checked_total_charged_bytes(),
-        expected_charged,
-        "charged total must be the checked payload plus one fixed charge per live entry"
-    );
-    prop_assert_eq!(
         state.total_charged_bytes(),
         expected_charged.unwrap_or(usize::MAX),
         "the public accessor must report the representable charged total"
     );
     prop_assert_eq!(
+        state.checked_total_charged_bytes(),
+        expected_charged,
+        "charged total must be the checked payload plus one fixed charge per live entry"
+    );
+    prop_assert_eq!(
         state.indexed_deadlines(),
         state.buffered_count(),
         "the expiry index must hold one record per live assembly"
+    );
+    prop_assert!(
+        state.buffered_index_matches_live_keys(),
+        "every deadline record must name a live partial with its start time"
     );
     prop_assert_eq!(
         state.indexed_streaming_deadlines(),

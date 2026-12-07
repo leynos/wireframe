@@ -17,7 +17,12 @@ use std::{hint::black_box, time::Duration};
 
 use wireframe::client::{PoolHandle, PoolTaskChurn, PoolTaskChurnObserver, WireframeClientPool};
 
-use super::{acquire_round, contended::contended_round_bounded, settled_alive_tasks};
+use super::{
+    MeasurementError,
+    acquire_round,
+    contended::contended_round_bounded,
+    settled_alive_tasks,
+};
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload::{
     PoolMeasurement,
     PoolWorkload,
@@ -44,6 +49,8 @@ pub(super) struct PhaseOutcome {
     pub(super) granted: u64,
     /// Scheduler and capacity-wait churn the phase accumulated.
     pub(super) churn: PoolTaskChurn,
+    /// Leases granted by the caller-side immediate path during the phase.
+    pub(super) immediate_grants: u64,
     /// Live tasks immediately before the phase.
     pub(super) alive_before: usize,
     /// Live tasks once the phase has settled.
@@ -63,6 +70,9 @@ impl PhaseOutcome {
         Self {
             granted: self.granted,
             churn: running.churn.saturating_add(self.churn),
+            immediate_grants: running
+                .immediate_grants
+                .saturating_add(self.immediate_grants),
             alive_before: running.alive_before,
             alive_after: self.alive_after,
         }
@@ -81,6 +91,7 @@ impl PhaseOutcome {
         Self {
             granted,
             churn,
+            immediate_grants: 0,
             alive_before,
             alive_after: alive_before,
         }
@@ -106,28 +117,34 @@ pub(super) async fn acquisition_phase(
     workload: PoolWorkload,
     pool: &TestPool,
     observer: &PoolTaskChurnObserver,
-) -> Result<PhaseOutcome, String> {
+) -> Result<PhaseOutcome, MeasurementError> {
     let churn_before = observer.snapshot();
+    let immediate_before = observer.immediate_grants();
     let alive_before = super::alive_tasks();
 
     let granted = if workload.mode.is_contended() {
-        contended_round_bounded(workload, pool, observer).await?
+        contended_round_bounded(workload, pool, observer)
+            .await
+            .map_err(MeasurementError::Burst)?
     } else {
         let mut handle = pool.handle();
         acquire_round(&mut handle, workload.acquisitions)
             .await
-            .map_err(|err| format!("uncontended acquire failed: {err}"))?
+            .map_err(|err| MeasurementError::Failed(format!("uncontended acquire failed: {err}")))?
     };
 
     // Read the gauge only after the acquisition has succeeded. After a stall it
     // is not expected to hold steady, and the settle wait would fail for a
     // reason that only restates the stall. The churn snapshot is taken after the
     // same wait, so any worker the settle saw exit has already been counted.
-    let alive_after = settled_alive_tasks().await?;
+    let alive_after = settled_alive_tasks()
+        .await
+        .map_err(MeasurementError::Failed)?;
 
     Ok(PhaseOutcome {
         granted,
         churn: observer.snapshot().since(churn_before),
+        immediate_grants: observer.immediate_grants().saturating_sub(immediate_before),
         alive_before,
         alive_after,
     })
@@ -152,6 +169,7 @@ pub(super) const fn finish(
         construction,
         scheduler_spawns: outcome.churn.scheduler_spawns,
         capacity_waits: outcome.churn.capacity_waits,
+        immediate_grants: outcome.immediate_grants,
         alive_tasks_before: outcome.alive_before,
         alive_tasks_after: outcome.alive_after,
     }

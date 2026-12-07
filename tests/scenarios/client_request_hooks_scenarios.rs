@@ -64,3 +64,33 @@ fn after_receive_hook_mutates_frame(
 ) -> Result<(), TestError> {
     Ok(())
 }
+
+#[scenario(
+    path = "tests/features/client_request_hooks.feature",
+    name = "A contextual before-send hook rejects an outbound request"
+)]
+fn contextual_before_send_rejects(
+    client_request_hooks_world: Result<ClientRequestHooksWorld, TestError>,
+) -> Result<(), TestError> {
+    Ok(())
+}
+
+#[scenario(
+    path = "tests/features/client_request_hooks.feature",
+    name = "A contextual after-receive hook rejects an inbound response"
+)]
+fn contextual_after_receive_rejects(
+    client_request_hooks_world: Result<ClientRequestHooksWorld, TestError>,
+) -> Result<(), TestError> {
+    Ok(())
+}
+
+#[scenario(
+    path = "tests/features/client_request_hooks.feature",
+    name = "Streaming chunks run the outbound hook chain"
+)]
+fn streaming_chunks_run_outbound_hooks(
+    client_request_hooks_world: Result<ClientRequestHooksWorld, TestError>,
+) -> Result<(), TestError> {
+    Ok(())
+}

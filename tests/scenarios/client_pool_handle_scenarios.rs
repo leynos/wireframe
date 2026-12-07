@@ -22,6 +22,14 @@ fn client_pool_handle_fifo_fairness(client_pool_handle_world: ClientPoolHandleWo
 
 #[scenario(
     path = "tests/features/client_pool_handle.feature",
+    name = "A queued session is served before a new immediate caller"
+)]
+fn client_pool_handle_waiter_priority(client_pool_handle_world: ClientPoolHandleWorld) {
+    let _ = client_pool_handle_world;
+}
+
+#[scenario(
+    path = "tests/features/client_pool_handle.feature",
     name = "Waiting handle remains blocked until a lease is released"
 )]
 fn client_pool_handle_back_pressure(client_pool_handle_world: ClientPoolHandleWorld) {

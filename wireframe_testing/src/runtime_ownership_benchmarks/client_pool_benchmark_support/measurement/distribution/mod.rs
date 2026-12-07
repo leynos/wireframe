@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use wireframe::client::PoolTaskChurn;
 
-use super::harness::PoolHarness;
+use super::{error::BurstError, harness::PoolHarness};
 use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload::PoolWorkload;
 
 /// How many failure messages a distribution retains verbatim.
@@ -74,6 +74,8 @@ pub struct ContendedLatency {
     failures: Vec<String>,
     /// Scheduler churn the sampled bursts cost, folded across the run.
     churn: PoolTaskChurn,
+    /// Leases granted by the caller-side immediate path across the run.
+    immediate_grants: u64,
 }
 
 impl ContendedLatency {
@@ -99,6 +101,11 @@ impl ContendedLatency {
     /// Fold one burst's churn into the run's total.
     pub(super) const fn push_churn(&mut self, churn: PoolTaskChurn) {
         self.churn = self.churn.saturating_add(churn);
+    }
+
+    /// Fold one burst's caller-side immediate grants into the run's total.
+    pub(super) const fn push_immediate_grants(&mut self, grants: u64) {
+        self.immediate_grants = self.immediate_grants.saturating_add(grants);
     }
 
     /// Bursts that produced a lease and contributed a sample.
@@ -168,6 +175,22 @@ impl ContendedLatency {
     /// ```
     #[must_use]
     pub const fn churn(&self) -> PoolTaskChurn { self.churn }
+
+    /// Leases granted by the caller-side immediate path across the run.
+    ///
+    /// The actor-only arm reports zero; a caller-fast-path run reports the
+    /// grants that never became mailbox traffic, including the scaffolding
+    /// leases a burst takes to exhaust the pool.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe_testing::runtime_ownership_benchmarks::ContendedLatency;
+    ///
+    /// assert_eq!(ContendedLatency::default().immediate_grants(), 0);
+    /// ```
+    #[must_use]
+    pub const fn immediate_grants(&self) -> u64 { self.immediate_grants }
 
     /// The fastest successful burst, or `None` if none succeeded.
     #[must_use]
@@ -247,8 +270,8 @@ impl ContendedLatency {
 pub async fn measure_contended_latency(
     workload: PoolWorkload,
     samples: usize,
-) -> Result<ContendedLatency, String> {
-    workload.validate()?;
+) -> Result<ContendedLatency, BurstError> {
+    workload.validate().map_err(BurstError::Burst)?;
     if samples == 0 {
         // Nothing is measured, so nothing needs a live peer. Answering before
         // the harness exists matches how `measure_pool_acquisition` treats its
@@ -257,7 +280,9 @@ pub async fn measure_contended_latency(
         return Ok(ContendedLatency::default());
     }
 
-    let harness = PoolHarness::build(workload).await?;
+    let harness = PoolHarness::build(workload)
+        .await
+        .map_err(BurstError::Burst)?;
     let measured = harness.sample_bursts(samples).await;
     // Close before deciding what to report, so a sampling failure still tears
     // the pool down. The samples are already taken, so closing first cannot

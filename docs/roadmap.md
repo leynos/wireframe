@@ -573,7 +573,13 @@ byte model while preserving explicit editing ergonomics.
 
 - [ ] 12.2.1. Update `BeforeSendHook` and `Serializer::serialize` to the
   approved byte surface. Requires 10.1.1 and 11.1.1. Serializer delivery is
-  tracked by 11.1.2; hook editing remains open.
+  tracked by 11.1.2. `AfterReceiveHook` already uses `BytesMut` and stays
+  unchanged. The fallible, context-aware hook contract from issue
+  [#1032](https://github.com/leynos/wireframe/issues/1032) has landed beside
+  the legacy closures, so this item also adds the approved editor accessor and
+  deprecates `OutboundFrameContext::payload_vec_mut` and
+  `InboundFrameContext::payload_mut` for one release, per ADR 009's policy.
+  That sequencing keeps the hook signature change to one release.
 - [ ] 12.2.2. Re-evaluate client preamble leftovers and document whether they
   remain `Vec<u8>` for the first breaking release or migrate with the rest of
   the client byte surface. Requires 10.1.2 and 12.2.1.
@@ -859,7 +865,7 @@ document so larger deployments can adopt the library confidently.
   The source-compatibility wrapper clause applies to the existing harness
   audience; it does not constrain the separate pre-1.0 native-protocol API
   redesign in phase 21.
-- [ ] 17.3.4. Add a caller-supplied asynchronous connector that composes the
+- [x] 17.3.4. Add a caller-supplied asynchronous connector that composes the
   running server with any protocol-specific client while cleaning up the server
   if connection fails. Prove the public API with a non-default codec, a typed
   preamble, type-changing builder configuration, downstream-style behavioural
@@ -1055,6 +1061,13 @@ it with consumers.
     retention, reject overflow, and roll back without holding partial permits
     while waiting. Assembly completion transfers its payload charge; independent
     lanes have finite control capacity and stated scheduling guarantees.
+  - Success: a markerless fixture protocol with (key, declared total, part
+    length) fragments assembles two interleaved keys under wireframe byte
+    budgets, concurrent cap, and expiry, without a codec-side synthetic header,
+    and a streaming route receives its body chunk by chunk. See the [RFC 0007
+    fixture](rfcs/rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture)
+    and [ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md).
+    This criterion may also fold into [#1018](https://github.com/leynos/wireframe/issues/1018).
 - [ ] 21.2.2. Implement the full-duplex connection actor on the shared
   connection-local runtime for Hotline, Modbus, and standalone consumers. See
   [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md).

@@ -1256,8 +1256,13 @@ the message assembler sees it. Four limits protect the reassembling side:
 - `max_concurrent_partials` limits incomplete messages per connection.
 - `max_buffered_bytes` caps their total size. It counts retained payload bytes
   only: per-partial metadata, spare buffer capacity, and any minimum per-entry
-  charge are excluded. The concurrent-partial cap is what bounds empty or tiny
-  incomplete series that the byte cap would admit cheaply.
+  charge are excluded. The count is the logical payload length, not the
+  capacity of the backing `Vec`, allocator overhead, or bytes retained after a
+  partial leaves the map. An aggregate total that `usize` cannot represent is
+  rejected rather than saturated: the error reports `attempted: usize::MAX`
+  and, when no cap is configured, `limit: NonZeroUsize::MAX`. The
+  concurrent-partial cap is what bounds empty or tiny incomplete series that
+  the byte cap would admit cheaply.
 
 Exceeding either of the last two closes the connection immediately.
 `for_frame_budget` sets them to `min(frame_budget, 64)` partial messages and
@@ -1684,8 +1689,9 @@ when a limit is `NonZeroUsize::MAX` or no aggregate budget is configured. When
 both budgets apply, the connection budget is reported first. A refused first
 frame admits nothing, while a refused continuation frees its partial assembly.
 Admission sweeps expired assemblies before it decides, so a refusal preserves
-the post-sweep state. See
-[ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
+the post-sweep state. The figures are logical payload lengths, not the capacity
+of the backing buffers, allocator overhead, or bytes retained after an assembly
+closes. See [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
 #### Concurrent assembly cap
 
@@ -2360,21 +2366,21 @@ cargo run --example client_echo_login --features examples
 
 Table 8 lists what you can configure on the builder.
 
-| Surface            | API                                    | Default                                        | Use when                                             |
-| ------------------ | -------------------------------------- | ---------------------------------------------- | ---------------------------------------------------- |
-| Serializer         | `serializer(...)`                      | `BincodeSerializer`                            | The protocol uses another encoding.                  |
-| Frame limits       | `codec_config(ClientCodecConfig)`      | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.         |
-| Frame codec        | `with_codec(F)`                        | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.         |
-| Socket tuning      | `socket_options(SocketOptions)`        | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.        |
-| Preamble           | `with_preamble(T)`                     | Disabled                                       | The protocol negotiates before framed traffic.       |
-| Preamble timeout   | `preamble_timeout(Duration)`           | Disabled                                       | A stalled handshake should fail fast.                |
-| Setup hook         | `on_connection_setup(...)`             | Disabled                                       | You keep per-connection state.                       |
-| Teardown hook      | `on_connection_teardown(...)`          | Disabled                                       | Closing should flush or release something.           |
-| Error hook         | `on_error(...)`                        | Disabled                                       | Failures should reach your observability.            |
-| Before-send hook   | `before_send(...)`                     | Disabled                                       | You inspect or change bytes before they are written. |
-| After-receive hook | `after_receive(...)`                   | Disabled                                       | You inspect or change bytes after they are read.     |
-| Tracing            | `tracing_config(TracingConfig)`        | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing.   |
-| Pool               | `connect_pool(addr, ClientPoolConfig)` | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.       |
+| Surface            | API                                            | Default                                        | Use when                                           |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------- | -------------------------------------------------- |
+| Serializer         | `serializer(...)`                              | `BincodeSerializer`                            | The protocol uses another encoding.                |
+| Frame limits       | `codec_config(ClientCodecConfig)`              | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.       |
+| Frame codec        | `with_codec(F)`                                | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.       |
+| Socket tuning      | `socket_options(SocketOptions)`                | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.      |
+| Preamble           | `with_preamble(T)`                             | Disabled                                       | The protocol negotiates before framed traffic.     |
+| Preamble timeout   | `preamble_timeout(Duration)`                   | Disabled                                       | A stalled handshake should fail fast.              |
+| Setup hook         | `on_connection_setup(...)`                     | Disabled                                       | You keep per-connection state.                     |
+| Teardown hook      | `on_connection_teardown(...)`                  | Disabled                                       | Closing should flush or release something.         |
+| Error hook         | `on_error(...)`                                | Disabled                                       | Failures should reach your observability.          |
+| Before-send hook   | `before_send(...)`, `try_before_send(...)`     | Disabled                                       | You inspect or change bytes, or reject a frame.    |
+| After-receive hook | `after_receive(...)`, `try_after_receive(...)` | Disabled                                       | You inspect, change, or verify a frame.            |
+| Tracing            | `tracing_config(TracingConfig)`                | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing. |
+| Pool               | `connect_pool(addr, ClientPoolConfig)`         | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.     |
 
 _Table 8: Client builder configuration._
 
@@ -2580,12 +2586,33 @@ preamble, and its state goes to teardown when you call `close()`. Dropping a
 client without calling `close()` skips teardown. Register setup first, because
 it resets the teardown hook.
 
-The error hook sees failures from `send`, `receive`, and `call` operations. It
+The error hook sees failures from `send`, `receive`, `call`, and
+`send_streaming` operations, including a frame rejected by a request hook. It
 does not see failures from connecting or from the preamble, because the client
-does not exist yet, or errors yielded by a `ResponseStream`.
+does not exist yet. It does see a `ResponseStream`'s terminal error, as
+described below.
 
-Request hooks run on bytes. They are synchronous, so capture an `Arc` for any
-mutable state, and several of a kind run in the order they were registered:
+Each direction has one hook chain built from two forms. The legacy forms run on
+bytes, cannot fail, and cannot see connection state:
+
+- `before_send` is `Fn(&mut Vec<u8>)`, invoked after serialization and before
+  framing.
+- `after_receive` is `Fn(&mut bytes::BytesMut)`, invoked after de-framing and
+  before deserialization.
+
+The contextual forms, `try_before_send` and `try_after_receive`, receive an
+[`OutboundFrameContext`](https://docs.rs/wireframe/latest/wireframe/client/struct.OutboundFrameContext.html)
+or
+[`InboundFrameContext`](https://docs.rs/wireframe/latest/wireframe/client/struct.InboundFrameContext.html)
+and return `Result<(), ClientHookError>`. A context exposes `origin()`,
+`direction()`, `correlation_id()`, `state()`, `state_mut()`, `payload()`, and a
+mutable payload accessor. `state()` is the value returned by
+`on_connection_setup`, or `None` when no setup handler is registered, so a hook
+no longer needs to capture a separate shared handle for negotiated state.
+
+Both forms share one chain per direction and run in registration order. The
+hooks are synchronous, so a legacy hook that needs mutable state captures an
+`Arc`; a contextual hook can mutate the setup state through `state_mut()`.
 
 <!-- tested-example: guide-client-hooks -->
 ```rust,no_run
@@ -2594,7 +2621,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use wireframe::client::WireframeClient;
+use wireframe::client::{ClientHookError, WireframeClient};
 
 struct Session {
     requests: AtomicUsize,
@@ -2625,6 +2652,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .after_receive(move |_bytes: &mut bytes::BytesMut| {
             received_counter.fetch_add(1, Ordering::SeqCst);
         })
+        .try_before_send(|ctx| {
+            if let Some(session) = ctx.state_mut() {
+                session.requests.fetch_add(1, Ordering::SeqCst);
+            }
+            if ctx.payload().is_empty() {
+                return Err(ClientHookError::new("empty requests are not allowed"));
+            }
+            Ok(())
+        })
+        .try_after_receive(|ctx| {
+            if ctx.state().is_none() {
+                return Err(ClientHookError::new("connection state is unavailable"));
+            }
+            Ok(())
+        })
         .connect("127.0.0.1:7878".parse()?)
         .await?;
 
@@ -2633,9 +2675,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Request hooks fire on `send`, `send_envelope`, `call`, `call_correlated`, the
-request in `call_streaming`, `receive`, `receive_envelope`, and
-`ResponseStream` polling. Frames from `send_streaming` bypass `before_send`.
+These are the exact covered paths:
+
+| Origin                               | When it runs                                                                                                                                                     |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                                                                         |
+| `FrameOrigin::StreamChunk { index }` | Every frame emitted by `send_streaming`, including the first. `index` is zero-based and counts frames already written in the current `send_streaming` operation. |
+| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                                                                    |
+| `FrameOrigin::StreamResponse`        | Every frame read by `ResponseStream`, including the terminator. The context's `correlation_id()` is the identifier the request expects.                          |
+
+The preamble is not hooked. Frames written or read during the preamble exchange
+never reach either chain.
+
+Rejecting a frame returns `ClientHookError` from the hook. The caller receives
+[`ClientError::HookRejected`](https://docs.rs/wireframe/latest/wireframe/client/enum.ClientError.html)
+carrying the origin and the hook's own error, and the error hook runs exactly
+once before the rejection is returned. The connection must not be reused after
+a hook rejection: `ClientError::should_recycle_connection()` returns `true` for
+every rejection. An earlier hook in the chain may have changed the connection
+state, or state captured in its closure, and the client cannot prove that the
+peer observed the same state. A later `StreamChunk` also leaves a partial body
+on the wire, and any inbound `Response` or `StreamResponse` has already
+consumed a frame.
+
+A pooled client acts on that classification and discards the socket. A direct
+client is not closed automatically, so its caller must close and reconnect
+before sending again; reconnecting does not reset state captured in a hook
+closure.
+
+Recycling rebuilds only the state produced by `on_connection_setup`: the next
+connection reruns the setup handler. The hook chain itself is registered once
+on the builder and shared by every connection, so state captured inside a hook
+closure survives recycling and is never reset by the client. A hook that keeps
+protocol state, such as a signing sequence, must therefore do one of the
+following:
+
+- Keep that state in the connection state `C`, which a rejection discards and
+  setup rebuilds. This is the only option that resynchronizes a new connection.
+- Register a validating hook before the hook that advances the state. Ordering
+  prevents a speculative mutation for the rejected frame, but it does not
+  restore a captured sequence that already advanced on an earlier successful
+  frame, and a replacement peer may restart that sequence at zero.
+- Restore the rejected frame's changes before returning `Err`. Like ordering,
+  this limits the blast radius of one rejection; it is not reconnection
+  recovery.
+
+When a new connection starts, captured state must either be connection-owned or
+be explicitly resynchronized with the peer; neither ordering nor rollback does
+that. A hook that mutates captured state and then returns `Err` leaves that
+state advanced; the client does not roll it back.
+
+Registering `on_connection_setup` changes the connection state type. Legacy
+hooks survive the change in registration order; contextual hooks registered for
+the previous state type are dropped, because their signatures name that type.
+Register `try_before_send` and `try_after_receive` after the setup handler. The
+client also exposes
+[`connection_state`](https://docs.rs/wireframe/latest/wireframe/client/struct.WireframeClient.html)
+and `connection_state_mut` so application code can read or update the same
+state outside a hook.
+
+When a `ResponseStream` ends in an error, it invokes the error hook and yields
+the error only after the handler completes. Dropping the stream before then
+cancels the notification. A mapper error raised by `typed_with` is outside the
+transport stream and does not invoke the error hook.
 
 ### Tracing the client
 
@@ -2952,7 +3054,9 @@ async fn main() -> Result<(), wireframe::client::ClientError> {
 
 Table 9 lists the settings. The `Fifo` fairness policy serves waiting handles
 in the order they blocked, whereas `RoundRobin`, the default, rotates among
-them.
+them. An acquisition on an idle pool is granted directly from the calling task,
+but it cannot overtake a handle that is already waiting: when any acquisition
+is pending, a new caller joins or awaits the fairness queue instead.
 
 | Setting                    | Default      | Meaning                                                 |
 | -------------------------- | ------------ | ------------------------------------------------------- |
@@ -2984,7 +3088,8 @@ Some behaviour worth knowing:
 - **Preambles and setup hooks run per socket.** Reuse keeps preamble state, and
   replacing a socket runs them again.
 - **Slots rotate.** Each acquisition starts one slot further round and skips
-  full slots. If all are full, it waits.
+  full slots. If all are full, it waits. A free slot is granted without a
+  scheduler round trip unless another acquisition is already in flight.
 - **Saturation is immediate.** Once `max_waiters` is reached, `acquire` returns
   `ClientError::PoolSaturated { limit }`. No socket is affected, so retrying
   later is fine.
@@ -2999,15 +3104,15 @@ Some behaviour worth knowing:
 Table 10 lists the metrics, all with fixed labels, so they never identify slots
 or callers.
 
-| Metric                                               | Kind      | Labels and meaning                                                                            |
-| ---------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------- |
-| `wireframe_pool_acquisitions_total`                  | Counter   | `mode` (`immediate`, `permit_race`), `outcome` (`granted`, `exhausted`, `shutdown`, `error`). |
-| `wireframe_pool_permit_races_started_total`          | Counter   | A blocked race began, because every slot was busy.                                            |
-| `wireframe_pool_permit_races_total`                  | Counter   | `outcome` (`granted`, `shutdown`, `error`, `cancelled`).                                      |
-| `wireframe_pool_permit_race_duration_seconds`        | Histogram | Time spent blocked, by the same `outcome`.                                                    |
-| `wireframe_pool_connection_discards_total`           | Counter   | Sockets discarded, by `reason`. Watch this for socket churn.                                  |
-| `wireframe_pool_scheduler_failures_total`            | Counter   | Abnormal scheduler exits.                                                                     |
-| `wireframe_pool_bookkeeping_poison_recoveries_total` | Counter   | Recoveries from poisoned internal locks.                                                      |
+| Metric                                               | Kind      | Labels and meaning                                                                                                                                                |
+| ---------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wireframe_pool_acquisitions_total`                  | Counter   | `mode` (`immediate`, `permit_race`), `outcome` (`granted`, `exhausted`, `shutdown`, `error`). `immediate` counts a caller-side probe or the actor's inline sweep. |
+| `wireframe_pool_permit_races_started_total`          | Counter   | A blocked race began, because every slot was busy.                                                                                                                |
+| `wireframe_pool_permit_races_total`                  | Counter   | `outcome` (`granted`, `shutdown`, `error`, `cancelled`).                                                                                                          |
+| `wireframe_pool_permit_race_duration_seconds`        | Histogram | Time spent blocked, by the same `outcome`.                                                                                                                        |
+| `wireframe_pool_connection_discards_total`           | Counter   | Sockets discarded, by `reason`. Watch this for socket churn.                                                                                                      |
+| `wireframe_pool_scheduler_failures_total`            | Counter   | Abnormal scheduler exits.                                                                                                                                         |
+| `wireframe_pool_bookkeeping_poison_recoveries_total` | Counter   | Recoveries from poisoned internal locks.                                                                                                                          |
 
 _Table 10: Client pool metrics._
 
@@ -3016,6 +3121,13 @@ it. Dropping your own `acquire()` future does not end a race, which still
 records `granted`, so `cancelled` appears only when a pool and all its handles
 are dropped without `close()` in the middle of a race. Compare started and
 finished races to find any that stay active.
+`wireframe_pool_permit_races_total{outcome="granted"}` counts only blocked
+races that obtained a permit. A fast-path probe does not start or finish a
+race. A probe that loses its post-probe re-check returns its permit and still
+increments
+`wireframe_pool_acquisitions_total{mode="immediate",outcome="granted"}`. That
+counter also includes the scheduler's inline grants, so it does not count
+leases delivered to callers.
 
 ## Streaming responses and server pushes
 
@@ -4048,8 +4160,52 @@ async fn main() -> TestResult<()> {
 ```
 
 `pair.client_mut()` gives you the client. `spawn_wireframe_pair_default` uses
-default client settings. If the client cannot connect, the server is torn down,
-so nothing leaks into later tests.
+default client settings. If the client cannot connect, the server is stopped
+and its drain awaited before the client's error is returned, so nothing leaks
+into later tests.
+
+### A caller-supplied connector
+
+`wireframe_testing::spawn_wireframe_server_and_connect` composes a ready server
+with any protocol-specific client. It accepts a configured but unbound
+`WireframeServer` and one asynchronous connector closure. The helper starts the
+server, passes the bound loopback address to the connector once, and returns
+the running handle and the connector's client together:
+
+<!-- tested-example: guide-testing-connector -->
+```rust,no_run
+use wireframe::{app::WireframeApp, server::WireframeServer};
+use wireframe_testing::{TestResult, spawn_wireframe_server_and_connect};
+
+async fn example() -> TestResult<()> {
+    let (mut server, peer) = spawn_wireframe_server_and_connect(
+        WireframeServer::new(|| -> WireframeApp { WireframeApp::default() }),
+        |addr| async move { Ok(tokio::net::TcpStream::connect(addr).await?) },
+    )
+    .await?;
+
+    // Use the caller's protocol client here.
+    drop(peer);
+    server.shutdown().await?;
+    Ok(())
+}
+```
+
+The connector owns the protocol details: it may perform a typed handshake,
+build a client through a type-changing builder method, or return a client that
+is not a `WireframeClient` at all. The helper adds no lifetime, `Send`,
+`Clone`, or teardown bound to the connector or its client. Closing the client
+belongs to its owner, which then calls `shutdown().await` on the handle.
+
+If the connector fails, the helper stops the server and awaits its drain before
+resolving. A clean drain returns the connector's error unchanged; the wait is
+bounded by the server's configured shutdown timeout (five seconds for the
+default harness options), and a timed-out drain leaves in-flight work to finish
+on its own, returning a `TestError::Msg` that names the connector failure first
+and the shutdown failure second. A clean drain keeps the connector's own typed
+error, for example `TestError::Client`. Cancelling the helper future while the
+connector is still running drops the running handle, which requests shutdown
+without waiting; the listener is released once the accept loops exit.
 
 ### Counting allocations
 

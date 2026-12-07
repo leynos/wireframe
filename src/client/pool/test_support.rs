@@ -26,6 +26,32 @@ use crate::{
     serializer::BincodeSerializer,
 };
 
+/// Yield until the pool records at least `target` capacity waits.
+pub(super) async fn wait_for_capacity_waits(
+    observer: &crate::client::PoolTaskChurnObserver,
+    target: u64,
+    message: &str,
+) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while observer.snapshot().capacity_waits < target {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect(message);
+}
+
+/// Yield until both the core and its by-value slot have dropped.
+pub(super) async fn wait_for_core_drops(drops: &Arc<AtomicUsize>, expected: usize, message: &str) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while drops.load(Ordering::Acquire) != expected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect(message);
+}
+
 /// Build a slot without connecting; `build_unchecked` creates its pool lazily.
 pub(super) fn test_pool_slot(
     max_in_flight: usize,

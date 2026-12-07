@@ -94,7 +94,10 @@ reference when navigating the project's design and architecture material.
 - [ADR 024: answer unknown routes with a fallback handler][adr-024] Accepted
   optional application-wide fallback for buffered messages whose identifier has
   no registered route.
-- [ADR 025: server-initiated connection close][adr-025]
+- [ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md):
+  Defers a public extension until RFC 0007 and records the shipped payload-only
+  classifier limit.
+- [ADR 026: server-initiated connection close][adr-026]
   Accepted graceful and immediate close by push handle, connection identifier,
   handler response, and server stop with a drain deadline.
 
@@ -105,7 +108,7 @@ reference when navigating the project's design and architecture material.
 [adr-022]: adrs/adr-0022-client-frames-with-the-servers-codec-contract.md
 [adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
 [adr-024]: adrs/adr-0024-unknown-route-fallback-handler.md
-[adr-025]: adrs/adr-0025-server-initiated-connection-close.md
+[adr-026]: adrs/adr-0026-server-initiated-connection-close.md
 
 ## Execution plans
 
@@ -209,6 +212,8 @@ the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md
   writing project documentation.
 - [Runtime-ownership baselines](runtime-ownership-baselines.md) Recorded
   baselines for the four hot paths Epic #635 proposes to re-topologize.
+- [RESP line-search baseline](resp-line-search-baseline.md) Before-and-after
+  timing for the RESP example's bounded CRLF search.
 - [Server configuration](server/configuration.md) Tuning accept loop backoff
   behaviour and builder options.
 

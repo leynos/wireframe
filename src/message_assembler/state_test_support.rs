@@ -54,7 +54,7 @@ impl MessageAssemblyState {
     ///
     /// Overflow tests construct numeric ledgers directly instead of allocating
     /// buffers near `usize::MAX`.
-    pub(crate) const fn seed_buffered_payload_bytes(&mut self, bytes: usize) {
+    pub(crate) fn seed_buffered_payload_bytes(&mut self, bytes: usize) {
         self.assemblies.seed_buffered_payload_bytes(bytes);
     }
 
@@ -75,6 +75,12 @@ impl MessageAssemblyState {
     ///
     /// This must always match [`Self::buffered_count`].
     pub(crate) fn indexed_deadlines(&self) -> usize { self.assemblies.indexed_deadlines() }
+
+    /// Whether every buffered deadline record names a live partial, and every
+    /// live partial has a record with its start time.
+    pub(crate) fn buffered_index_matches_live_keys(&self) -> bool {
+        self.assemblies.index_matches_live_keys()
+    }
 
     /// Number of deadline records held by the streaming expiry index.
     ///
