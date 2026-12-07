@@ -36,6 +36,10 @@ pub(crate) struct DecodedPreamble(Arc<dyn Any + Send + Sync>);
 
 impl DecodedPreamble {
     /// Take ownership of a preamble the success callback accepted.
+    ///
+    /// Only the server's accept path constructs a carrier, and that module is
+    /// absent from Loom builds, so the constructor follows it.
+    #[cfg(not(loom))]
     pub(crate) fn new<P>(preamble: P) -> Self
     where
         P: Any + Send + Sync,
