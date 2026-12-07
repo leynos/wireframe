@@ -1,17 +1,23 @@
-//! Regression tests for acknowledgement escaping and validation order.
+//! Regression tests for acknowledgement escaping, mismatch rejection, and
+//! validation order in the client_echo_login example.
+//!
+//! Capture formatted tracing output in memory, then assert with rstest cases
+//! and fixtures and with proptest properties over arbitrary matching and
+//! mismatched usernames.
+//!
+//! This file is the `tests` child module of `examples/client_echo_login.rs`,
+//! included through `#[path]`. It exercises `accept_acknowledgement` and
+//! `validate_acknowledgement` from the parent and uses the `LoginAck` and
+//! `LoginRequest` types from the `echo_login_contract` support module.
 
-use std::{
-    fmt,
-    io::Write,
-    ops::Deref,
-    sync::{Arc, Mutex},
-};
+#[path = "client_echo_login_capture.rs"]
+mod capture;
 
 use proptest::prelude::*;
 use rstest::{fixture, rstest};
-use tracing_subscriber::fmt::MakeWriter;
 use wireframe::app::Envelope;
 
+use self::capture::{CapturedLog, capture_output};
 use super::{
     accept_acknowledgement,
     echo_login_contract::{LoginAck, LoginRequest},
@@ -40,23 +46,8 @@ impl Username {
     fn escaped(&self) -> String { format!("{:?}", self.0) }
 }
 
-/// Formatted tracing output captured from one test action.
-struct CapturedLog(String);
-
-impl fmt::Display for CapturedLog {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl Deref for CapturedLog {
-    type Target = str;
-
-    fn deref(&self) -> &str { &self.0 }
-}
-
 /// Selects a stable event message to locate in captured output.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum LineKind {
     /// The acknowledgement acceptance event.
     Acceptance,
@@ -66,7 +57,7 @@ enum LineKind {
 
 impl LineKind {
     /// Returns the message that identifies this event.
-    const fn needle(self) -> &'static str {
+    const fn message(self) -> &'static str {
         match self {
             Self::Acceptance => "decoded login acknowledgement",
             Self::Mismatch => "login acknowledgement mismatch",
@@ -100,6 +91,9 @@ enum MismatchCase {
     EmbeddedQuoteAndBackslash,
     /// Line breaks and quoting in both usernames.
     LineBreaksWithQuoting,
+    /// The acceptance message used as the acknowledged username, which must
+    /// not be mistaken for an acceptance event.
+    AcceptanceMessageAsUsername,
 }
 
 impl MismatchCase {
@@ -108,6 +102,7 @@ impl MismatchCase {
         match self {
             Self::EmbeddedQuoteAndBackslash => Username("a\r\n\"\\b".to_owned()),
             Self::LineBreaksWithQuoting => Username("evil\r\n\"\\admin".to_owned()),
+            Self::AcceptanceMessageAsUsername => Username("guest".to_owned()),
         }
     }
 
@@ -116,65 +111,46 @@ impl MismatchCase {
         match self {
             Self::EmbeddedQuoteAndBackslash => Username("x\r\n\"\\y".to_owned()),
             Self::LineBreaksWithQuoting => Username("evil\r\n\"\\root".to_owned()),
+            Self::AcceptanceMessageAsUsername => {
+                Username("decoded login acknowledgement".to_owned())
+            }
         }
     }
 }
 
-/// Writer that appends formatted tracing output to a shared buffer.
-#[derive(Clone, Debug)]
-struct CaptureWriter {
-    buffer: Arc<Mutex<Vec<u8>>>,
+/// Returns whether `line` carries `kind`'s message as its event message.
+fn has_event_message(line: &str, kind: LineKind) -> bool {
+    line.strip_prefix(kind.message())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
-impl CaptureWriter {
-    /// Creates a writer that appends to `buffer`.
-    fn new(buffer: Arc<Mutex<Vec<u8>>>) -> Self { Self { buffer } }
+/// Iterates over captured lines whose event message is `kind`'s message.
+fn event_lines<'log>(log: &'log CapturedLog, kind: LineKind) -> impl Iterator<Item = &'log str> {
+    log.lines()
+        .filter(move |line| has_event_message(line, kind))
 }
 
-impl Write for CaptureWriter {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.buffer
-            .lock()
-            .map_err(|error| std::io::Error::other(error.to_string()))?
-            .extend_from_slice(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-}
-
-impl<'writer> MakeWriter<'writer> for CaptureWriter {
-    type Writer = Self;
-
-    fn make_writer(&'writer self) -> Self::Writer { self.clone() }
-}
-
-/// Runs `action` under a subscriber that captures formatted output.
-fn capture_output<R>(action: impl FnOnce() -> R) -> (R, CapturedLog) {
-    let buffer = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(CaptureWriter::new(Arc::clone(&buffer)))
-        .finish();
-    let outcome = tracing::subscriber::with_default(subscriber, action);
-    let captured = buffer.lock().expect("captured tracing buffer");
-    let text = String::from_utf8_lossy(&captured).into_owned();
-    (outcome, CapturedLog(text))
-}
-
-/// Returns the only captured line containing `kind`'s message.
+/// Returns the only captured line carrying `kind`'s event message.
 fn single_line<'log>(log: &'log CapturedLog, kind: LineKind) -> &'log str {
-    let needle = kind.needle();
-    let mut matching = log.lines().filter(|line| line.contains(needle));
+    let message = kind.message();
+    let mut matching = event_lines(log, kind);
     let first = matching
         .next()
-        .unwrap_or_else(|| panic!("expected a line containing {needle:?}\n{log}"));
+        .unwrap_or_else(|| panic!("expected a {message:?} event\n{log}"));
     assert!(
         matching.next().is_none(),
-        "expected exactly one line containing {needle:?}\n{log}"
+        "expected exactly one {message:?} event\n{log}"
     );
     first
+}
+
+/// Asserts that the capture contains no line carrying `kind`'s event message.
+fn assert_no_event(log: &CapturedLog, kind: LineKind) {
+    assert!(
+        event_lines(log, kind).next().is_none(),
+        "unexpected {:?} event\n{log}",
+        kind.message()
+    );
 }
 
 /// Asserts that a single-event capture cannot forge extra lines.
@@ -233,10 +209,7 @@ fn matching_acknowledgement_is_accepted_and_logged(
         acceptance.contains("correlation_id=Some(42)"),
         "the correlation ID must be logged\n{output}"
     );
-    assert!(
-        !output.contains("login acknowledgement mismatch"),
-        "a matching acknowledgement must not log a mismatch\n{output}"
-    );
+    assert_no_event(&output, LineKind::Mismatch);
     assert_single_event_line(&output);
 }
 
@@ -244,6 +217,7 @@ fn matching_acknowledgement_is_accepted_and_logged(
 #[rstest]
 #[case::embedded_quote_and_backslash(MismatchCase::EmbeddedQuoteAndBackslash)]
 #[case::line_breaks_with_quoting(MismatchCase::LineBreaksWithQuoting)]
+#[case::acceptance_message_as_username(MismatchCase::AcceptanceMessageAsUsername)]
 fn mismatched_acknowledgement_is_rejected_before_logging(
     acknowledgement_response: Envelope,
     #[case] case: MismatchCase,
@@ -271,9 +245,27 @@ fn mismatched_acknowledgement_is_rejected_before_logging(
         mismatch.contains(&format!("received={}", received.escaped())),
         "the rejected acknowledgement username must be Debug-formatted\n{output}"
     );
-    assert!(
-        !output.contains("decoded login acknowledgement"),
-        "a rejected acknowledgement must not log acceptance\n{output}"
+    assert_no_event(&output, LineKind::Acceptance);
+    assert_single_event_line(&output);
+}
+
+/// The exact mismatch message for CR, LF, quote and backslash payloads.
+#[test]
+fn mismatch_error_uses_debug_escaping() {
+    let login = Username("a\r\n\"\\b".to_owned()).request();
+    let ack = Username("x\r\n\"\\y".to_owned()).acknowledgement();
+    let response = Envelope::new(1, Some(42), Vec::new());
+
+    let (outcome, output) = capture_output(|| accept_acknowledgement(&response, &login, &ack));
+    let error = outcome.expect_err("a mismatched acknowledgement must be rejected");
+
+    assert_eq!(
+        error.to_string(),
+        concat!(
+            "login acknowledgement mismatch: sent \"a\\r\\n\\\"\\\\b\", ",
+            "received \"x\\r\\n\\\"\\\\y\""
+        ),
+        "the error must escape both usernames"
     );
     assert!(
         output.contains(r"\r\n"),
@@ -287,26 +279,7 @@ fn mismatched_acknowledgement_is_rejected_before_logging(
         output.contains(r"\\"),
         "backslashes must be escaped\n{output}"
     );
-    assert_single_event_line(&output);
-}
-
-/// The exact mismatch message for CR, LF, quote and backslash payloads.
-#[test]
-fn mismatch_error_uses_debug_escaping() {
-    let login = Username("a\r\n\"\\b".to_owned()).request();
-    let ack = Username("x\r\n\"\\y".to_owned()).acknowledgement();
-
-    let error = super::validate_acknowledgement(&login, &ack)
-        .expect_err("a mismatched acknowledgement must be rejected");
-
-    assert_eq!(
-        error.to_string(),
-        concat!(
-            "login acknowledgement mismatch: sent \"a\\r\\n\\\"\\\\b\", ",
-            "received \"x\\r\\n\\\"\\\\y\""
-        ),
-        "the error must escape both usernames"
-    );
+    assert_no_event(&output, LineKind::Acceptance);
 }
 
 /// Generates arbitrary usernames for property tests.
@@ -365,11 +338,7 @@ proptest! {
             expected_mismatch(&login, &ack),
             "the mismatch error must escape both usernames"
         );
-        prop_assert!(
-            !output.contains("decoded login acknowledgement"),
-            "a rejected acknowledgement must not log acceptance: {}",
-            output
-        );
+        assert_no_event(&output, LineKind::Acceptance);
         prop_assert!(
             !output.contains('\r'),
             "a raw carriage return reached the log: {}",
