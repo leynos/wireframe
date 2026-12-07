@@ -643,15 +643,17 @@ dispatched: `upkeep` judges it once stalled and expired bodies have been failed
 (`Upkeep::Bodies`), and again once parked messages have been dispatched
 (`Upkeep::Parked`). It reads the clock itself for that reason, and it loops
 while an expiry's frames are written, because that write is awaited and can
-outlast the period it re-armed. Any new await in the step that precedes a frame
-dispatch needs the same treatment. A frame buffered while the loop was busy
-carries its arrival instant in `InboundFrames::pending_since`: one read before
-the deadline passed is dispatched before the deadline is judged, and one read
-afterwards is not. The decision is applied to the deadline before writing
-anything. A connection that stays open writes the hook's frames through
-`write_pushes`; a closing one writes them through `close_with_pushes`, after
-the frames its push queues already held, with every write bounded by
-`PEER_CLOSED_RESPONSE_GRACE`.
+outlast the period it re-armed. The step checks a requested close before it
+judges the deadline, so a close already recorded wins at that same boundary;
+the idle race reports `Event::CloseRequested` ahead of `Event::InactivityDue`
+for the same reason. Any new await in the step that precedes a frame dispatch
+needs the same treatment. A frame buffered while the loop was busy carries its
+arrival instant in `InboundFrames::pending_since`: one read before the deadline
+passed is dispatched before the deadline is judged, and one read afterwards is
+not. The decision is applied to the deadline before writing anything. A
+connection that stays open writes the hook's frames through `write_pushes`; a
+closing one writes them through `close_with_pushes`, after the frames its push
+queues already held, with every write bounded by `PEER_CLOSED_RESPONSE_GRACE`.
 
 Tests drive the deadline with a paused Tokio clock and assert exact virtual
 instants; see `tests/connection_inactivity.rs` and

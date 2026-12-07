@@ -2099,6 +2099,14 @@ it up: each closing frame has 30 seconds to be written, and a frame that takes
 longer is abandoned along with those behind it. Without a protocol, an expired
 connection simply closes.
 
+A [close requested](#closing-a-connection) through the server-initiated close
+API takes precedence over an expiry that is due at the same boundary. If the
+connection has already been asked to close when it next reaches a boundary
+between units of work, it carries out that close and flushes the output it had
+already accepted; the expiry is not delivered. A close requested while a
+handler or a streamed reply is running waits for that work, exactly as the
+expiry does.
+
 The deadline keeps running while a handler does, and an expiry is delivered
 only between a connection's units of work. It therefore waits for a running
 handler to return and for a streamed or multi-packet reply to finish, however
@@ -2294,11 +2302,10 @@ _Table 8: Server limits and their defaults._
 
 **`read_timeout_ms` does not close idle connections**, despite its name. A
 quiet peer stays connected until it disconnects, the application
-[closes the connection](#closing-a-connection), or the process exits. To
-bound idle time, configure an
-[inactivity deadline](#closing-idle-connections), or bound it at the
-protocol level, such as with a heartbeat whose timer closes a silent
-connection.
+[closes the connection](#closing-a-connection), or the process exits. To bound
+idle time, configure an [inactivity deadline](#closing-idle-connections), or
+bound it at the protocol level, such as with a heartbeat whose timer closes a
+silent connection.
 
 There is no built-in Transport Layer Security (TLS), so terminate it upstream.
 
