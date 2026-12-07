@@ -13,12 +13,7 @@
 //! carried without middleware transformation, so a streaming route never
 //! enters a prepared service chain.
 
-use std::{
-    collections::HashMap,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use monotony::{MonotonicClock, StdMonotonicClock};
 use tokio::{

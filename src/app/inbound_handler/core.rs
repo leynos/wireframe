@@ -177,15 +177,15 @@ where
     // strong reference while setup is pending, so the value is taken out of
     // the context and a default left in its place.
     let mut protocol_hooks = std::mem::take(&mut connection.protocol_hooks);
-    // Read before the origin moves into the context the actor is built with.
-    let peer_addr = connection.origin.peer_addr;
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
             shutdown: connection_shutdown,
             registry: &connection.session_registry,
             push_queues: &connection.push_queues,
-            origin: connection.origin,
+            // Cloned rather than moved: the dispatch context below borrows the
+            // connection, and the clone shares the same preamble behind its arc.
+            origin: connection.origin.clone(),
         },
     )?;
     // The transport is declared after the actor bundle, so every exit path —
@@ -215,7 +215,7 @@ where
     let dispatch = dispatch_context(&connection, &connection_codec, effective_budgets);
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
-            .with_peer_address(peer_addr);
+            .with_peer_address(connection.origin.peer_addr);
     let close = response_actor.close_control();
     let discards = DiscardReporting::from_actor::<F>(&response_actor.actor);
     let run = stream_dispatch::run(stream_dispatch::Connection {
