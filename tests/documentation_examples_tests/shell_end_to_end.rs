@@ -252,16 +252,41 @@ impl HostileRun {
             "the hostile acknowledgement must fail the \
              client\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
-        // The fixture echoes whichever correlation ID the client generated, so
-        // only the field's presence is stable.
-        assert!(
-            stdout.contains("correlation_id=Some("),
-            "the rejection event must keep the correlation \
-             ID\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        );
         assert!(
             !stdout.contains('\r') && !stderr.contains('\r'),
             "the client must not emit a raw carriage return\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        // Strip styling so the event can be isolated by its message field.
+        // Each line carrying the message must also carry every field: a raw
+        // line feed in the payload would split it into incomplete fragments.
+        let plain = strip_ansi(stdout);
+        let events: Vec<&str> = plain
+            .lines()
+            .filter(|line| line.contains("login acknowledgement mismatch"))
+            .collect();
+        assert!(
+            !events.is_empty(),
+            "the rejection must be logged as an event\nstdout:\n{plain}"
+        );
+        for event in &events {
+            assert!(
+                event.contains(r#"sent="guest""#),
+                "the event must carry the sent username\nstdout:\n{plain}"
+            );
+            assert!(
+                event.contains(r#"received="a\r\n\"\\b""#),
+                "the event must carry the escaped received username\nstdout:\n{plain}"
+            );
+            assert!(
+                event.contains("correlation_id=Some("),
+                "the event must keep the correlation ID\nstdout:\n{plain}"
+            );
+        }
+        assert!(
+            plain
+                .lines()
+                .all(|line| !line.contains("decoded login acknowledgement")),
+            "a rejected acknowledgement must not be logged as accepted\nstdout:\n{plain}"
         );
         // `main` renders the error with Debug, so the report carries the
         // already-escaped message inside a quoted, escaped string literal.
@@ -275,18 +300,27 @@ impl HostileRun {
             "the failure must report the escaped sent \
              username\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
-        assert!(
-            stdout
-                .lines()
-                .all(|line| !line.contains("decoded login acknowledgement")),
-            "a rejected acknowledgement must not be logged as accepted\nstdout:\n{stdout}"
-        );
         // The hostile line breaks appear only as escape sequences.
         assert!(
             stderr.contains("\\\\r\\\\n"),
             "the failure report must escape the hostile line breaks\nstderr:\n{stderr}"
         );
     }
+}
+
+/// Removes ANSI colour escape sequences from `text`.
+fn strip_ansi(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            // Consume the CSI parameters and the final command byte.
+            chars.by_ref().any(|next| next.is_ascii_alphabetic());
+        } else {
+            plain.push(ch);
+        }
+    }
+    plain
 }
 
 /// Starts the hostile fixture and waits until it is listening.
