@@ -246,6 +246,12 @@ where
     W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
+    // Setup and teardown surround the runtime, so both are read before the
+    // rest of the context moves into its configuration.
+    let setup = context.on_connect;
+    let teardown = context.on_disconnect;
+    let drain = context.drain;
+    let mut runtime = ConnectionRuntime::new(stream, context.into_inbound_config());
 
     // Setup runs before any frame is read. A setup panic or a dropped setup
     // future leaves the finalizer `NotSetUp`, so teardown is never invoked

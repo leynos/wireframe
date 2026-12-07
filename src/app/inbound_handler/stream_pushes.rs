@@ -168,8 +168,14 @@ where
             diagnostics: push_diagnostics::<F>(&**actor),
         };
         let queued = actor.take_pending_pushes();
-        if write_bounded(&mut transport, queued, shutdown).await? {
-            write_bounded(&mut transport, PendingPushes::mixed(closing), shutdown).await
+        if write_bounded(&mut transport, &mut **actor, queued, shutdown).await? {
+            write_bounded(
+                &mut transport,
+                &mut **actor,
+                PendingPushes::mixed(closing),
+                shutdown,
+            )
+            .await
         } else {
             Ok(false)
         }

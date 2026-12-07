@@ -217,7 +217,7 @@ where
     F: FrameCodec,
 {
     let pending = actor.take_pending_pushes();
-    write_bounded(transport, pending, shutdown).await.map(drop)
+    write_bounded(transport, actor, pending, shutdown).await
 }
 
 /// Write `pending` to a peer that is no longer being read from.
@@ -232,6 +232,7 @@ where
 /// Returns the first transport error raised while writing.
 pub(super) async fn write_bounded<S, K, F>(
     transport: &mut PushTransport<'_, S, K, F>,
+    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     pending: PendingPushes<F::Frame>,
     shutdown: &CancellationToken,
 ) -> io::Result<bool>

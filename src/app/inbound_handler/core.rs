@@ -182,7 +182,7 @@ fn install_context<T>(
 /// Read and process frames until the stream closes or an I/O error occurs.
 pub(crate) async fn process_stream<S, E, F, W>(
     stream: W,
-    connection: StreamProcessingContext<'_, S, E, F>,
+    mut connection: StreamProcessingContext<'_, S, E, F>,
 ) -> io::Result<()>
 where
     S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
@@ -191,10 +191,6 @@ where
     W: AsyncRead + AsyncWrite + Send + Unpin,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    let mut connection = context;
-    // A child token so the guard below cancels only this connection, while a
-    // server shutdown still reaches it through the parent.
-    let connection_shutdown = connection.shutdown.child_token();
     // Cancelled only by a clean EOF, which is permanent for the connection.
     let peer_eof = CancellationToken::new();
     // Protocol setup borrows the hooks value that will own this connection's
