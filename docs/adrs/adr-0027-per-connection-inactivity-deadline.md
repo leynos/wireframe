@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Accepted on 2026-12-04.
 
 wireframe provides a first-class, connection-scoped inactivity deadline. The
 application configures it with `WireframeApp::inactivity`, the application or

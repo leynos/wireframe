@@ -1802,9 +1802,9 @@ whereas a custom codec must enforce the limit itself. The
 
 `ConnectionContext` belongs to one connection, and offers its
 `connection_id()`, its `peer_addr()`, and the handle to its
-[inactivity deadline](#closing-idle-connections). It cannot yet hold your own
-data, and state inside your `WireframeProtocol` value is shared by every
-connection, so key anything per-connection by the identifier.
+[inactivity deadline](#closing-idle-connections). It cannot yet hold
+application data, and state inside a `WireframeProtocol` value is shared by
+every connection, so key anything per-connection by the identifier.
 
 **`on_command_end` is not a cleanup guarantee.** It does not run for a reply
 that was cancelled, or whose terminator could not be written. Use connection
@@ -1989,34 +1989,40 @@ use std::time::Duration;
 
 use wireframe::{app::WireframeApp, inactivity::InactivityConfig};
 
-let app: WireframeApp = WireframeApp::new().expect("builder");
-let _app = app.inactivity(InactivityConfig::new(Duration::from_secs(120)));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app: WireframeApp = WireframeApp::new()?;
+    let _app = app.inactivity(InactivityConfig::new(Duration::from_secs(120)));
+    Ok(())
+}
 ```
 
-You decide what counts as activity, with `InactivityConfig::rearm_on`. Table 6
-lists the rules.
+`InactivityConfig::rearm_on` selects what counts as activity. Table 6 lists the
+rules.
 
 | `ActivityRule`     | What restarts the period                                                   |
 | ------------------ | -------------------------------------------------------------------------- |
 | `CompletedMessage` | A completed message, and the end of the reply to one. This is the default. |
 | `InboundFrame`     | Every frame the codec decodes, as well as the above.                       |
-| `Manual`           | Nothing; only your own code does.                                          |
+| `Manual`           | Nothing; only application code does.                                       |
 
 _Table 6: Activity rules for the inactivity deadline._
 
 The bytes of a frame that has not finished arriving never restart the period,
 and under the default rule neither does a fragment or a frame that only
-continues a longer message. A peer cannot hold a connection open by trickling a
-message it never finishes. A reply counts only as the end of a completed
-message's cycle: one that a streaming handler sends before its request body has
-finished arriving does not restart the period.
+continues a longer message. A peer cannot postpone the expiry by trickling a
+message it never finishes. The expiry is still delivered only when the
+connection is between units of work, as described at the end of this section,
+so a handler or streamed reply that is still running holds it back. A reply
+counts only as the end of a completed message's cycle: one that a streaming
+handler sends before its request body has finished arriving does not restart
+the period.
 
-To record activity yourself, use the connection's `InactivityHandle`, which
-`ConnectionContext::inactivity()` returns. `touch()` restarts the period and
-`disarm()` silences the deadline until it is next armed. The handle is cheap to
-clone and works from any task, so a protocol can keep it from
-`on_connection_setup`, beside the connection's `PushHandle`. A route handler
-cannot reach it yet.
+To record activity from application code, use the connection's
+`InactivityHandle`, which `ConnectionContext::inactivity()` returns. `touch()`
+restarts the period and `disarm()` silences the deadline until it is next
+armed. The handle is cheap to clone and works from any task, so a protocol can
+keep it from `on_connection_setup`, beside the connection's `PushHandle`. A
+route handler cannot reach it yet.
 
 When the deadline expires, the connection calls `on_inactivity_expired` on its
 own task, with no frame part-written. The hook can queue frames for that
@@ -2055,15 +2061,19 @@ impl WireframeProtocol for Goodbye {
     }
 }
 
-let mut expiry = InactivityExpiry::new(Duration::from_secs(120));
-let decision = Goodbye.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
-assert_eq!(decision, InactivityDecision::Close);
-assert_eq!(expiry.idle_for(), Duration::from_secs(120));
-assert_eq!(expiry.into_frames().len(), 1);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let period = Duration::from_secs(120);
+    let mut expiry = InactivityExpiry::new(period);
+    let decision = Goodbye.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
+    assert_eq!(decision, InactivityDecision::Close);
+    assert_eq!(expiry.idle_for(), period);
+    assert_eq!(expiry.into_frames().len(), 1);
 
-let config = InactivityConfig::new(Duration::from_secs(120)).rearm_on(ActivityRule::InboundFrame);
-let app: WireframeApp = WireframeApp::new().expect("builder");
-let _app = app.inactivity(config).with_protocol(Goodbye);
+    let config = InactivityConfig::new(period).rearm_on(ActivityRule::InboundFrame);
+    let app: WireframeApp = WireframeApp::new()?;
+    let _app = app.inactivity(config).with_protocol(Goodbye);
+    Ok(())
+}
 ```
 
 A queued frame is written as a push is. It is a codec frame that passes through
@@ -2094,11 +2104,12 @@ only between a connection's units of work. It therefore waits for a running
 handler to return and for a streamed or multi-packet reply to finish, however
 long that takes; bound a reply that may never end in the handler that produces
 it. Under the default rule the end of the reply restarts the period, so a slow
-handler does not cost the connection its deadline. Input the connection had
-already read is judged by when it arrived: a frame the peer sent before the
-deadline counts, and one sent after it does not. `InactivityExpiry::idle_for()`
-reports the whole idle time. The deadline runs on Tokio's clock, so a test can
-drive it with `tokio::time::pause`.
+handler does not cost the connection its deadline. A frame the connection read
+before the deadline passed, but had not yet dispatched, is dispatched before
+the expiry is delivered; it restarts the period only if the activity rule
+counts it. A frame read after the deadline does not hold the expiry back.
+`InactivityExpiry::idle_for()` reports the whole idle time. The deadline runs
+on Tokio's clock, so a test can drive it with `tokio::time::pause`.
 
 ## Running servers
 

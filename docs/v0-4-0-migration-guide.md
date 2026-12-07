@@ -956,7 +956,7 @@ These features are opt-in:
   nobody asked for. See
   [Server connections and push queues](users-guide.md#server-connections-and-push-queues).
 - **`WireframeApp::inactivity`** closes a connection that completes no message
-  for a period you choose, and `on_inactivity_expired` lets a protocol send a
+  for a configured period, and `on_inactivity_expired` lets a protocol send a
   frame, wait again, or stay open instead. See
   [Closing idle connections](users-guide.md#closing-idle-connections).
 - **`with_recovery_hook` and `recovery_config`** decide what a decoder failure
