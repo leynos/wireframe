@@ -10,6 +10,7 @@ mod client_frame_codec_steps;
 mod client_frame_hooks_steps;
 mod client_lifecycle_steps;
 mod client_messaging_steps;
+mod client_multiplex_steps;
 mod client_pair_harness_steps;
 mod client_preamble_steps;
 mod client_request_hooks_steps;
