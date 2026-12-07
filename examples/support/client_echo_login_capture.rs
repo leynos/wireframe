@@ -1,4 +1,14 @@
-//! In-memory tracing capture shared by the client_echo_login regression tests.
+//! In-memory tracing capture for the client_echo_login regression tests.
+//!
+//! `capture_output` runs an action under a TRACE-level formatting subscriber
+//! and returns the action's result with a `CapturedLog` holding the formatted
+//! output. The subscriber omits ANSI styling, timestamps, levels and targets,
+//! so each event occupies one line that begins with its message. Capture
+//! decodes the buffered bytes as lossy UTF-8, and a poisoned buffer lock
+//! becomes an I/O error.
+//!
+//! `examples/support/client_echo_login_tests.rs` includes this file as its
+//! `capture` child module through `#[path]`.
 
 use std::{
     fmt,
