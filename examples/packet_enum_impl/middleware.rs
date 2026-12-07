@@ -37,7 +37,11 @@ where
         match decode_frame(req.frame()) {
             Ok((frame, _)) => match frame.packet {
                 ExamplePacket::Ping => info!("ping: {:?}", frame.headers),
-                ExamplePacket::Chat { user, msg } => info!("{user} says: {msg}"),
+                // Debug fields keep peer-controlled CR, LF and escape sequences
+                // inside one log record, so chat text cannot forge lines (CWE-117).
+                ExamplePacket::Chat { user, msg } => {
+                    info!(user = ?user, msg = ?msg, "chat message");
+                }
                 ExamplePacket::Stats(values) => info!("stats: {values:?}"),
             },
             Err(error) => {
