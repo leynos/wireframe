@@ -40,11 +40,12 @@ mod tracing_config;
 mod tracing_helpers;
 mod tracing_timing;
 mod unsolicited;
+mod unsolicited_sink;
 
 pub use builder::WireframeClientBuilder;
 pub use codec_config::ClientCodecConfig;
 pub use config::SocketOptions;
-pub use error::{ClientError, ClientProtocolError, ClientWireframeError, UnsolicitedSinkError};
+pub use error::{ClientError, ClientProtocolError, ClientWireframeError};
 pub use frame_hooks::{
     InboundFrameContext,
     OutboundFrameContext,
@@ -82,6 +83,7 @@ pub use send_streaming::{SendStreamingConfig, SendStreamingOutcome};
 pub use streaming_helpers::{StreamingResponseExt, TypedResponseStream};
 pub use tracing_config::TracingConfig;
 pub use unsolicited::{CorrelationClassifier, InboundClass, InboundClassifier, UnsolicitedRouter};
+pub use unsolicited_sink::UnsolicitedSinkError;
 
 /// Handler invoked after the client successfully writes its preamble.
 ///

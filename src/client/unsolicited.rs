@@ -64,7 +64,7 @@ use std::num::NonZeroUsize;
 
 use tokio::sync::mpsc::{self, error::TrySendError};
 
-use super::{ClientError, error::UnsolicitedSinkError};
+use super::{ClientError, unsolicited_sink::UnsolicitedSinkError};
 use crate::app::Packet;
 
 /// How a routed operation should treat one decoded inbound frame.
