@@ -23,6 +23,17 @@ All notable changes to this project will be documented in this file.
   [users' guide](docs/users-guide.md#closing-a-connection), and the
   [migration guide](docs/v0-4-0-migration-guide.md#response-gained-a-variant).
   ([#1017](https://github.com/leynos/wireframe/issues/1017))
+- Add an additive multiplexed client session. `wireframe::client::multiplex`
+  keeps several requests outstanding on one connection and routes replies by a
+  protocol-supplied frame-header key through `FrameCorrelation`, without
+  rewriting payloads or casting keys to `u64`. The pending table is bounded by
+  `MultiplexConfig::max_pending`, rejects duplicate keys and overflow, retains
+  abandoned keys until their reply or close, and settles every waiter on
+  termination. `WireframeClient` and the client pool are unchanged. See the
+  [users' guide](docs/users-guide.md#native-correlation-and-multiplexed-sessions)
+  and
+  [client design](docs/wireframe-client-design.md#native-correlation-and-multiplexed-sessions).
+  ([#1029](https://github.com/leynos/wireframe/issues/1029))
 
 - Release the slot's protocol permit when a checked-out pooled operation is
   cancelled. The retained lease and every other lease on the same slot can make

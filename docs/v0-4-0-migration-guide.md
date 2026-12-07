@@ -958,6 +958,9 @@ These features are opt-in:
   [Testing a protocol](users-guide.md#testing-your-protocol).
 - **More `const fn`s** across configuration. See
   [Compile-time configuration](users-guide.md#compile-time-configuration).
+- **`wireframe::client::multiplex`** opens several correlated requests on one
+  connection with protocol-native frame-header keys. See
+  [Native correlation and multiplexed sessions](users-guide.md#native-correlation-and-multiplexed-sessions).
 
 ### Receiving an upload
 
