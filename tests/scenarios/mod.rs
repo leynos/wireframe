@@ -45,6 +45,7 @@ mod partial_frame_feeding_scenarios;
 mod request_parts_scenarios;
 mod result_alias_dispatch_scenarios;
 mod serializer_boundaries_scenarios;
+mod server_connector_scenarios;
 mod server_harness_lifecycle_scenarios;
 mod server_streaming_scenarios;
 mod slow_io_backpressure_scenarios;

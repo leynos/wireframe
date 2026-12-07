@@ -2,9 +2,10 @@
 
 `build-test` must run `make test-ui` unconditionally, after Rust and linker
 setup and with a finite budget, and it must not carry coverage instrumentation.
-The gate itself keeps both harnesses, `tests/compile_error.rs` and
+The gate itself keeps the root, connector, and Loom harnesses,
+`tests/compile_error.rs`, `wireframe_testing/tests/connector_ui.rs`, and
 `wireframe_testing/tests/loom_api_surface.rs`, and coverage opts out of exactly
-those two nested compiler drivers rather than the runtime suite around them.
+those nested compiler drivers rather than the runtime suite around them.
 
 The job must also run `make check-loom-warnings`, bounded and unsuppressed, so
 the scheduled lane's warnings-denied Loom build is reproduced on every change
@@ -290,13 +291,16 @@ def test_loom_warnings_step_rejects_suppression(mutation: str) -> None:
 
 UI_HARNESSES = frozenset({
     REPO_ROOT / "tests" / "compile_error.rs",
+    REPO_ROOT / "wireframe_testing" / "tests" / "connector_ui.rs",
     REPO_ROOT / "wireframe_testing" / "tests" / "loom_api_surface.rs",
 })
 
 
 def assert_coverage_guard_scope(guarded: set[Path]) -> None:
-    """Keep coverage exclusion restricted to both compiler-driving tests."""
-    assert guarded == UI_HARNESSES, "only the two UI harnesses need coverage guards"
+    """Keep coverage exclusion restricted to compiler-driving tests."""
+    assert guarded == UI_HARNESSES, (
+        "only the compiler-driving UI harnesses need coverage guards"
+    )
 
 
 def test_coverage_guards_only_compiler_driving_harnesses() -> None:

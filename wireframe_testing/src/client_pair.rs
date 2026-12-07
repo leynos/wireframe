@@ -37,8 +37,9 @@
 //! # }
 //! ```
 
-use std::net::SocketAddr;
+use std::{future::Future, net::SocketAddr};
 
+use tokio::net::TcpStream;
 use wireframe::{
     app::Packet,
     client::{WireframeClient, WireframeClientBuilder},
@@ -54,12 +55,27 @@ use crate::{
     client_pair_errors::{map_pair_shutdown_error, map_pair_startup_error},
     integration_helpers::unused_listener,
     server_harness::{
+        ConnectFailure,
         RunningWireframeServer,
         ServerHarnessOptions,
         bind_with_readiness,
+        connect_ready,
         start_bound,
     },
 };
+
+/// Connected client type produced by the pair's default builder.
+type PairClient = WireframeClient<BincodeSerializer, RewindStream<TcpStream>, ()>;
+
+/// Inputs the pair needs to start its server.
+struct PairStart<F> {
+    /// Application factory passed to the server.
+    app_factory: F,
+    /// Caller-supplied listener the server binds.
+    listener: std::net::TcpListener,
+    /// Readiness and drain policy.
+    options: ServerHarnessOptions,
+}
 
 /// Active server handle and connected client.
 ///
@@ -67,7 +83,7 @@ use crate::{
 /// while keeping the `Running` struct in place until all awaits complete.
 struct Running {
     /// Connected client retained until graceful teardown closes its hooks.
-    client: Option<WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>, ()>>,
+    client: Option<PairClient>,
     /// Harness handle owning the running server.
     server: RunningWireframeServer,
 }
@@ -173,9 +189,9 @@ impl<T> Drop for AbortOnDrop<T> {
 /// [`WireframeClientBuilder`] and returns the configured builder — use this
 /// to set frame length, hooks, or other client-side options.
 ///
-/// If the client connection fails, the server handle is dropped before the
-/// error is returned, so the server is asked to stop and no listener leaks
-/// into subsequent tests.
+/// If the client connection fails, the server is stopped and its drain awaited
+/// before the client's own error is returned, so no listener leaks into
+/// subsequent tests.
 ///
 /// [`WireframeServer`]: wireframe::server::WireframeServer
 /// [`WireframeClient`]: wireframe::client::WireframeClient
@@ -241,7 +257,44 @@ where
     let options = ServerHarnessOptions::default()
         .with_readiness_timeout(None)
         .with_shutdown_timeout(None);
+    start_pair_with(
+        PairStart {
+            app_factory,
+            listener,
+            options,
+        },
+        configure_client,
+        |builder, addr| async move { Ok(builder.connect(addr).await?) },
+    )
+    .await
+}
 
+/// Start a pair with an injected connection step and harness options.
+///
+/// The production path passes the default client's `connect` and the pair's
+/// unbounded options. Tests use this seam to inject a recorded failure at the
+/// pair's call site and, for the dual-failure case, to bound the drain; a
+/// public-path preamble failure is covered separately.
+async fn start_pair_with<F, E, Codec, B, Connect, Fut>(
+    start: PairStart<F>,
+    configure_client: B,
+    connect: Connect,
+) -> TestResult<WireframePair>
+where
+    F: AppFactory<BincodeSerializer, (), E, Codec>,
+    E: Packet,
+    Codec: FrameCodec,
+    B: FnOnce(
+        WireframeClientBuilder<BincodeSerializer, (), ()>,
+    ) -> WireframeClientBuilder<BincodeSerializer, (), ()>,
+    Connect: FnOnce(WireframeClientBuilder<BincodeSerializer, (), ()>, SocketAddr) -> Fut,
+    Fut: Future<Output = TestResult<PairClient>>,
+{
+    let PairStart {
+        app_factory,
+        listener,
+        options,
+    } = start;
     let server = WireframeServer::new(app_factory).workers(1);
     let (bound, addr, ready_rx) = bind_with_readiness(server, listener)?;
 
@@ -260,13 +313,15 @@ where
     };
 
     let builder = configure_client(WireframeClientBuilder::new());
-    let client = builder.connect(addr).await?;
+    let (running, client) = connect_ready(running_server, move |ready| connect(builder, ready))
+        .await
+        .map_err(ConnectFailure::into_primary)?;
 
     Ok(WireframePair {
         addr,
         running: Some(Running {
             client: Some(client),
-            server: running_server,
+            server: running,
         }),
     })
 }
@@ -305,6 +360,9 @@ where
     spawn_wireframe_pair(app_factory, |builder| builder).await
 }
 
+#[cfg(test)]
+#[path = "client_pair_connect_tests.rs"]
+mod connect_failure_tests;
 #[cfg(test)]
 #[path = "client_pair_cancellation_tests.rs"]
 mod startup_cancellation_tests;

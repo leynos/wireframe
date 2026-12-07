@@ -859,7 +859,7 @@ document so larger deployments can adopt the library confidently.
   The source-compatibility wrapper clause applies to the existing harness
   audience; it does not constrain the separate pre-1.0 native-protocol API
   redesign in phase 21.
-- [ ] 17.3.4. Add a caller-supplied asynchronous connector that composes the
+- [x] 17.3.4. Add a caller-supplied asynchronous connector that composes the
   running server with any protocol-specific client while cleaning up the server
   if connection fails. Prove the public API with a non-default codec, a typed
   preamble, type-changing builder configuration, downstream-style behavioural

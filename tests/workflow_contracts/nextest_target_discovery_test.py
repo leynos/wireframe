@@ -45,6 +45,29 @@ if typ.TYPE_CHECKING:
     from collections.abc import Sequence
 
 
+COMPILE_ERROR_FILTER: str = (
+    "package(=wireframe) & binary(=compile_error) & test(=compile_tests)"
+)
+
+
+def root_harness_config() -> dict[str, typ.Any]:
+    """Return the repository policy narrowed to the root compile-error override.
+
+    The synthetic crates below model only the root harness, so the companion's
+    connector override would name a target they do not define. The real
+    override set over the real workspace is covered by
+    ``test_repository_override_resolves_to_the_compile_error_target``.
+    """
+    config = repository_config()
+    default = config["profile"]["default"]
+    default["overrides"] = [
+        override
+        for override in default["overrides"]
+        if override["filter"] == COMPILE_ERROR_FILTER
+    ]
+    return config
+
+
 def test_repository_override_resolves_to_the_compile_error_target() -> None:
     """The checked-in override names a target Cargo actually discovers."""
     assert_no_override_violations(
@@ -94,7 +117,7 @@ def test_fixture_crate_discovery(
     )
     targets = read_test_targets(manifest)
     violations = override_target_violations(
-        repository_config(), targets, read_source
+        root_harness_config(), targets, read_source
     )
     if is_clean:
         assert violations == [], f"{case}: {violations}"
@@ -109,7 +132,7 @@ def test_nested_module_violation_names_the_qualified_path(tmp_path: Path) -> Non
         files={"tests/compile_error.rs": NESTED_MODULE_TEST_SOURCE},
     )
     violations = override_target_violations(
-        repository_config(), read_test_targets(manifest), read_source
+        root_harness_config(), read_test_targets(manifest), read_source
     )
     assert any(
         "contracts::compile_tests" in violation for violation in violations
