@@ -98,7 +98,13 @@ Admission and memory-pressure checks use the charged total. A new first frame
 charges its metadata, its body, and one overhead; a continuation charges only
 the incoming body because the entry already exists. `total_buffered_bytes`
 remains the exact retained payload, and its public meaning does not change.
-Arithmetic saturates rather than wrapping.
+Aggregate arithmetic is checked: a total that `usize` cannot represent is
+rejected as an overflow instead of saturating. The connection budget is checked
+first; when neither aggregate budget is configured, the overflow is reported as
+`ConnectionBudgetExceeded` with `attempted: usize::MAX` and
+`limit: NonZeroUsize::MAX`. The payload ledger itself uses `bytebudget` through
+a crate-private adapter, which applies the same checked conversion and release
+discipline to the `usize`/`u64` boundary.
 
 ### Concurrent-assembly cap
 
@@ -219,6 +225,17 @@ metadata-coverage fix in [#825](https://github.com/leynos/wireframe/issues/825)
 remains separate work, and
 [#595](https://github.com/leynos/wireframe/issues/595) covers equality and
 expiry-test gaps.
+
+## Addendum (2026-12-04): retained payload ledger
+
+Issue [#988](https://github.com/leynos/wireframe/issues/988) moves the retained
+payload total onto the `bytebudget` `ByteBudget` primitive through a
+crate-private adapter. The checked admission contract above is unchanged: the
+adapter enforces `used <= limit`, converts between `usize` and the primitive's
+`u64` domain with checked arithmetic, and leaves protocol limits, error
+categories, expiry, and the per-entry charge in Wireframe. Uncapped ledgers use
+the `usize` domain as their limit, so an unrepresentable total is still refused
+with the mapping in Table 2.
 
 ## References
 
