@@ -100,6 +100,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-state-max-concurrent-assemblies",
     "guide-streaming-request-handler",
     "guide-testing-dependencies",
+    "guide-testing-connector",
     "guide-testing-fixtures",
     "guide-testing-observability",
     "guide-testing-pair",

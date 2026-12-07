@@ -329,12 +329,12 @@ obligation. Waiting for compiler admission consumes no retry.
 
 ### Tolerance outcome (2026-12-03)
 
-Measured on the delivered tree against the rebased target `62188f48` with the
-commands above (earlier rebase bases were `ebca7a33`, `56b0ab58` and
+Measured on the delivered tree against the rebased target `63387a6a` with the
+commands above (earlier rebase bases were `62188f48`, `ebca7a33`, `56b0ab58` and
 `bfb3b1d8`; the pre-rebase implementation base was `9fee5ca4`):
 
-- files: 35 (budget 25)
-- code: +1,992 / -144 = net 1,848 (budget 1,000)
+- files: 34 (budget 25)
+- code: +1,984 / -140 = net 1,844 (budget 1,000)
 - configuration: net 0 (budget 40)
 - documentation: +240 / -63 = net 177 (budget 220)
 
@@ -563,8 +563,17 @@ operator directed this branch to be merged, ratifying the recorded breach.
       after a semantic merge driver auto-resolved them away. The exact gated
       candidate is commit `974ff545` (tree `a12c7a65`, base `62188f48`); all 13
       gates passed on that tree and hosted CI, CodeScene and the security
-      checks passed on it. This evidence paragraph is the only tracked change
-      after the gated tree, and only the Markdown gates were re-run for it.
+      checks passed on it. Gate logs:
+      `/tmp/r8-<gate>-wireframe-17-3-4-caller-supplied-asynchronous-connector.out`.
+      This evidence paragraph is the only tracked change after the gated tree,
+      and only the Markdown gates were re-run for it.
+- [x] (2026-12-07) Rebased again onto `63387a6a` after main advanced six
+      commits. The replay was patch-identical; the four registration lines in
+      `tests/fixtures/mod.rs`, `tests/scenarios/mod.rs`, `tests/steps/mod.rs`
+      and `tests/documentation_examples_tests.rs` were restored once more
+      after a no-op merge-driver override silently dropped them. All 13 gates
+      were re-run on the rebased tree; logs:
+      `/tmp/r9-<gate>-wireframe-17-3-4-caller-supplied-asynchronous-connector.out`.
 
 ## Surprises and discoveries
 
@@ -672,8 +681,11 @@ above.
 
 Terminal evidence: the final candidate `974ff545` (tree `a12c7a65`, base
 `62188f48`) passed all 13 commit gates, hosted CI (build-test 21m42s), the
-CodeScene delta and the security checks; the local CodeRabbit CLI milestone
-reviews are recorded in the Progress section. The merge belongs to PR #1005.
+CodeScene delta and the security checks; the same patch content was re-gated
+after the rebase onto `63387a6a` with logs
+`/tmp/r9-<gate>-wireframe-17-3-4-caller-supplied-asynchronous-connector.out`.
+The local CodeRabbit CLI milestone reviews are recorded in the Progress
+section. The merge belongs to PR #1005.
 
 Revision (2 December 2026): initial approval draft, incorporating the Wyvern
 survey and community review of ownership, drain evidence, diagnostic
