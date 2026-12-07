@@ -169,8 +169,9 @@ an embedded I/O error.
 Installing a typed decoder pair takes precedence over the legacy failure
 callback regardless of registration order. Registering another pair replaces
 the previous decoder and handler. Calling `with_preamble::<T>()` clears the
-typed pair and both legacy preamble callbacks. The success handler remains
-independent and still runs after successful decoding.
+typed pair, the failure callback and any earlier success handler, so register
+the success handler again after `with_preamble`. The success handler is
+independent of the typed pair and still runs after a successful decode.
 
 Consumer decoder rejections use
 `wireframe_preamble_rejections_total{reason="decoder_rejection"}`. Framework
