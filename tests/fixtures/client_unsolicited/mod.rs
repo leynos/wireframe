@@ -1,4 +1,13 @@
 //! `ClientUnsolicitedWorld` fixture for routed client BDD tests.
+//!
+//! Each scenario starts a scripted TCP server that replays canned frames to a
+//! connected `WireframeClient`. The world drives `call_correlated_routed` and
+//! `call_streaming_routed` through a router whose sink is configurable in
+//! capacity or deliberately closed, then records the routed reply, stream
+//! frames, sink frames and any rejected packet for the step definitions in
+//! `tests/steps/client_unsolicited_steps.rs` to assert. The scenarios that use
+//! it live in `tests/scenarios/client_unsolicited_scenarios.rs`; verification
+//! helpers shared by the steps are in the `verify` submodule.
 
 use std::{net::SocketAddr, num::NonZeroUsize};
 

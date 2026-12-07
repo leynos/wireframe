@@ -10,7 +10,16 @@ use tokio::sync::mpsc;
 
 use super::{
     streaming_infra::{TestStreamEnvelope, setup_streaming_test},
-    unsolicited_support::{PUSH_ID, REPLY_ID, frame, notification_classifier, push, reply, router},
+    unsolicited_support::{
+        PUSH_ID,
+        REPLY_ID,
+        frame,
+        notification_classifier,
+        push,
+        reply,
+        router,
+        terminator,
+    },
 };
 use crate::{
     client::{
@@ -94,6 +103,29 @@ async fn call_ignores_frames_the_classifier_discards() {
         sink.try_recv().is_err(),
         "ignored frames are consumed without delivery"
     );
+}
+
+#[tokio::test]
+async fn call_rejects_a_reply_classified_with_a_foreign_identifier() {
+    let frames = vec![terminator(Some(999))];
+    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    // Claim every frame as a reply so the guard, rather than the classifier,
+    // decides that a foreign identifier cannot answer the call.
+    let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
+    let (mut router, _sink) = UnsolicitedRouter::with_classifier(classifier, NonZeroUsize::MIN);
+
+    let error = client
+        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+        .await
+        .expect_err("a foreign identifier must not be accepted as the reply");
+
+    match error {
+        ClientError::CorrelationMismatch { expected, received } => {
+            assert_eq!(expected, Some(1), "the auto-generated request identifier");
+            assert_eq!(received, Some(999), "the foreign identifier");
+        }
+        other => panic!("expected CorrelationMismatch, got {other:?}"),
+    }
 }
 
 #[tokio::test]

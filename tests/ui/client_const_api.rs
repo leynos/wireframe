@@ -1,4 +1,10 @@
-//! Verifies public client configuration methods remain callable in const contexts.
+//! Verifies public client and routed-client APIs remain callable in const
+//! contexts.
+//!
+//! Beyond the client configuration builders, the fixture pins const use of
+//! `UnsolicitedRouter` construction and accessors, `RoutedResponseStream`
+//! state accessors, and `UnsolicitedSinkError::should_recycle_connection()`.
+//! `main` monomorphizes each item so the compiler const-evaluates the calls.
 
 use std::time::Duration;
 

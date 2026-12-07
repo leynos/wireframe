@@ -4,6 +4,12 @@
 //! server's framing and serialization layers. The client supports connection
 //! lifecycle hooks that mirror the server's hooks, enabling consistent
 //! instrumentation across both ends of a wireframe connection.
+//!
+//! `framed_frame`, `routed_messaging`, `routed_response_stream` and
+//! `unsolicited` add opt-in routed operations beside the strict
+//! `call_correlated` and `call_streaming` methods. Routed calls and streams
+//! classify each inbound packet and deliver frames no reply claims to a
+//! caller-owned sink instead of failing the operation.
 
 use std::{io, sync::Arc};
 
