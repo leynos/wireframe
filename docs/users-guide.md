@@ -2534,13 +2534,19 @@ protocol state, such as a signing sequence, must therefore do one of the
 following:
 
 - Keep that state in the connection state `C`, which a rejection discards and
-  setup rebuilds.
-- Register a validating hook before the hook that advances the state, so a
-  rejection happens before any mutation.
-- Restore its own captured state before returning `Err`.
+  setup rebuilds. This is the only option that resynchronizes a new connection.
+- Register a validating hook before the hook that advances the state. Ordering
+  prevents a speculative mutation for the rejected frame, but it does not
+  restore a captured sequence that already advanced on an earlier successful
+  frame, and a replacement peer may restart that sequence at zero.
+- Restore the rejected frame's changes before returning `Err`. Like ordering,
+  this limits the blast radius of one rejection; it is not reconnection
+  recovery.
 
-A hook that mutates captured state and then returns `Err` leaves that state
-advanced; the client does not roll it back.
+When a new connection starts, captured state must either be connection-owned or
+be explicitly resynchronized with the peer; neither ordering nor rollback does
+that. A hook that mutates captured state and then returns `Err` leaves that
+state advanced; the client does not roll it back.
 
 Registering `on_connection_setup` changes the connection state type. Legacy
 hooks survive the change in registration order; contextual hooks registered for

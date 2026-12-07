@@ -721,8 +721,10 @@ silently:
   pooled client recycles the socket, while a direct client's caller must close
   and reconnect. Only a fresh connection reruns `on_connection_setup`. State
   captured in a hook closure is shared across reconnections and is not reset,
-  so hooks that keep protocol state must move it into the connection state,
-  validate before mutating, or roll it back before returning `Err`.
+  so hooks that keep protocol state must move it into the connection state.
+  Validating before mutating or rolling back on `Err` only prevents a
+  speculative mutation; neither resynchronizes captured state with a
+  replacement connection.
 - **Hooks can read setup state.** The context's `state()` and `state_mut()`
   borrow the value returned by `on_connection_setup`. Registering a setup
   handler changes the state type: legacy hooks survive in order, while
