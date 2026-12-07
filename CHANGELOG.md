@@ -38,7 +38,7 @@ All notable changes to this project will be documented in this file.
   Callback signatures are unchanged. Route handlers and middleware do not
   receive the context yet; issue
   [#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. See
-  [ADR 022](docs/adrs/adr-0022-carry-the-decoded-preamble-into-the-connection-context.md).
+  [ADR 026](docs/adrs/adr-0026-carry-the-decoded-preamble-into-the-connection-context.md).
   ([#1015](https://github.com/leynos/wireframe/issues/1015))
 >>>>>>> 0219265e (Carry the decoded preamble into the connection)
 

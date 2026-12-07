@@ -9,7 +9,7 @@
 //! The application graph is not generic over the preamble type, so the value
 //! is carried type-erased and recovered by its concrete type. Wireframe never
 //! interprets it. See
-//! [ADR 022](https://github.com/leynos/wireframe/blob/main/docs/adrs/adr-0022-carry-the-decoded-preamble-into-the-connection-context.md).
+//! [ADR 026](https://github.com/leynos/wireframe/blob/main/docs/adrs/adr-0026-carry-the-decoded-preamble-into-the-connection-context.md).
 
 use std::{any::Any, fmt, net::SocketAddr, sync::Arc};
 
