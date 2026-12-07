@@ -7,7 +7,7 @@ use rstest::fixture;
 use tokio::{
     net::TcpListener,
     sync::mpsc,
-    time::{Duration, timeout},
+    time::{Duration, Instant, timeout, timeout_at},
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
@@ -250,8 +250,9 @@ impl ClientUnsolicitedWorld {
             .router
             .take()
             .ok_or_else(|| TestError::Msg("router not configured".into()))?;
-        let started = timeout(
-            OPERATION_TIMEOUT,
+        let deadline = Instant::now() + OPERATION_TIMEOUT;
+        let started = timeout_at(
+            deadline,
             client.call_streaming_routed::<TestEnvelope, _>(request(STREAM_ROUTE), &mut router),
         )
         .await;
@@ -272,7 +273,7 @@ impl ClientUnsolicitedWorld {
             }
         };
         loop {
-            let Ok(next) = timeout(OPERATION_TIMEOUT, stream.next()).await else {
+            let Ok(next) = timeout_at(deadline, stream.next()).await else {
                 return Err(TestError::Msg(
                     "the routed stream stalled before its terminator".into(),
                 ));
