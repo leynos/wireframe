@@ -339,6 +339,17 @@ proptest! {
             "the mismatch error must escape both usernames"
         );
         assert_no_event(&output, LineKind::Acceptance);
+        let mismatch = single_line(&output, LineKind::Mismatch);
+        prop_assert!(
+            mismatch.contains(&format!("sent={}", sent.escaped())),
+            "the mismatch event must escape the sent username: {}",
+            output
+        );
+        prop_assert!(
+            mismatch.contains(&format!("received={}", received.escaped())),
+            "the mismatch event must escape the received username: {}",
+            output
+        );
         prop_assert!(
             !output.contains('\r'),
             "a raw carriage return reached the log: {}",
