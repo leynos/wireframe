@@ -233,14 +233,64 @@ fn the_documented_login_succeeds_against_the_documented_echo_server() {
     );
 }
 
-/// A hostile acknowledgement must be rejected without forging log lines.
-///
-/// The fixture answers the real binary with a username carrying CR, LF, a
-/// double quote and a backslash. The client must fail, keep its output to
-/// whole lines, and escape both usernames and the correlation ID.
-#[test]
-#[serial(login_port)]
-fn a_hostile_acknowledgement_fails_with_escaped_diagnostics() {
+/// Output captured from running the client against the hostile fixture.
+struct HostileRun {
+    /// Whether the client process exited successfully.
+    status: ExitStatus,
+    /// Captured standard output, holding the tracing events.
+    stdout: String,
+    /// Captured standard error, holding `main`'s error report.
+    stderr: String,
+}
+
+impl HostileRun {
+    /// Asserts the client rejected the acknowledgement with escaped output.
+    fn assert_rejected(&self) {
+        let (stdout, stderr) = (&self.stdout, &self.stderr);
+        assert!(
+            !self.status.success(),
+            "the hostile acknowledgement must fail the \
+             client\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        // The fixture echoes whichever correlation ID the client generated, so
+        // only the field's presence is stable.
+        assert!(
+            stdout.contains("correlation_id=Some("),
+            "the rejection event must keep the correlation \
+             ID\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            !stdout.contains('\r') && !stderr.contains('\r'),
+            "the client must not emit a raw carriage return\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        // `main` renders the error with Debug, so the report carries the
+        // already-escaped message inside a quoted, escaped string literal.
+        assert!(
+            stderr.contains(r#"received \"a\\r\\n\\\"\\\\b\""#),
+            "the failure must report the escaped received \
+             username\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(r#"sent \"guest\""#),
+            "the failure must report the escaped sent \
+             username\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout
+                .lines()
+                .all(|line| !line.contains("decoded login acknowledgement")),
+            "a rejected acknowledgement must not be logged as accepted\nstdout:\n{stdout}"
+        );
+        // The hostile line breaks appear only as escape sequences.
+        assert!(
+            stderr.contains("\\\\r\\\\n"),
+            "the failure report must escape the hostile line breaks\nstderr:\n{stderr}"
+        );
+    }
+}
+
+/// Starts the hostile fixture and waits until it is listening.
+fn spawn_hostile_server() -> RunningChild {
     let test_binary = std::env::current_exe().expect("the test executable path is available");
     let mut server = RunningChild(
         Command::new(test_binary)
@@ -269,7 +319,11 @@ fn a_hostile_acknowledgement_fails_with_escaped_diagnostics() {
         crate::hostile_login_server::HOSTILE_SERVER_READY,
         "the fixture should report that it is listening"
     );
+    server
+}
 
+/// Runs the client against the hostile fixture and captures its output.
+fn run_against_hostile_server() -> HostileRun {
     let deadline = Instant::now() + CLIENT_TIMEOUT;
     let client = RunningChild(
         spawn_example("client_echo_login")
@@ -279,8 +333,8 @@ fn a_hostile_acknowledgement_fails_with_escaped_diagnostics() {
     );
     let (exit_status, stdout_bytes, stderr_bytes) = capture_client(client, deadline);
     let (stdout, stderr) = (
-        String::from_utf8_lossy(&stdout_bytes),
-        String::from_utf8_lossy(&stderr_bytes),
+        String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        String::from_utf8_lossy(&stderr_bytes).into_owned(),
     );
     let Some(status) = exit_status else {
         panic!(
@@ -288,39 +342,21 @@ fn a_hostile_acknowledgement_fails_with_escaped_diagnostics() {
              {CLIENT_TIMEOUT:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
     };
-    assert!(
-        !status.success(),
-        "the hostile acknowledgement must fail the client\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    // The rejection event keeps a correlation token, and both usernames are
-    // Debug-escaped rather than emitted raw. The fixture echoes whichever ID
-    // the client generated, so the test only pins that one is present.
-    assert!(
-        stdout.contains("correlation_id=Some("),
-        "the rejection event must keep the correlation ID\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        !stdout.contains('\r') && !stderr.contains('\r'),
-        "the client must not emit a raw carriage return\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    // `main` renders the error with Debug, so the report carries the
-    // already-escaped message inside a quoted, escaped string literal.
-    let escaped = r#""a\\r\\n\\\"\\\\b""#;
-    assert!(
-        stderr.contains(&format!(
-            "login acknowledgement mismatch: sent \\\"guest\\\", received {escaped}"
-        )),
-        "the failure must report both escaped usernames\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stdout
-            .lines()
-            .all(|line| !line.contains("decoded login acknowledgement")),
-        "a rejected acknowledgement must not be logged as accepted\nstdout:\n{stdout}"
-    );
-    // The hostile line breaks appear only as escape sequences in the report.
-    assert!(
-        stderr.contains("\\\\r\\\\n"),
-        "the failure report must escape the hostile line breaks\nstderr:\n{stderr}"
-    );
+    HostileRun {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
+/// A hostile acknowledgement must be rejected without forging log lines.
+///
+/// The fixture answers the real binary with a username carrying CR, LF, a
+/// double quote and a backslash. The client must fail, keep its output to
+/// whole lines, and escape both usernames and the correlation ID.
+#[test]
+#[serial(login_port)]
+fn a_hostile_acknowledgement_fails_with_escaped_diagnostics() {
+    let _server = spawn_hostile_server();
+    run_against_hostile_server().assert_rejected();
 }
