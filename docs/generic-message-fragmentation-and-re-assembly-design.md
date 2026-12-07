@@ -470,6 +470,13 @@ In operational terms, each layer owns a distinct hand-off:
   streaming route observes `RequestParts` and each delivered chunk; no
   `StreamingBody` extractor exists.
 
+The shared, payload-only hook cannot classify markerless fragments from a
+connection's assembly state or infer completion from accumulated body length.
+The interface change is deferred; see
+[ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md)
+and the proposed
+[RFC 0007 markerless assembly fixture](rfcs/rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture).
+
 For screen readers: the following sequence diagram shows the decode → fragment
 reassembly → message assembly → handler pipeline.
 

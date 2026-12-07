@@ -94,6 +94,9 @@ reference when navigating the project's design and architecture material.
 - [ADR 024: answer unknown routes with a fallback handler][adr-024] Accepted
   optional application-wide fallback for buffered messages whose identifier has
   no registered route.
+- [ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md):
+  Defers a public extension until RFC 0007 and records the shipped payload-only
+  classifier limit.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
