@@ -6,6 +6,7 @@
 //! caller-owned [`UnsolicitedRouter`] instead of ending the stream.
 
 use std::{
+    future::Future,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -14,6 +15,7 @@ use futures::Stream;
 
 use super::{
     ClientError,
+    ClientErrorHandler,
     framed_frame::poll_decoded_frame,
     runtime::ClientStream,
     unsolicited::{CorrelationClassifier, InboundClassifier, UnsolicitedRouter},
@@ -57,6 +59,13 @@ pub(crate) const MAX_ROUTED_FRAMES_PER_POLL: usize = 64;
 /// classifier that classifies a terminator as unsolicited or ignored keeps the
 /// stream waiting, as documented on
 /// [`InboundClassifier`](super::InboundClassifier).
+///
+/// # Error notification
+///
+/// A decode error, correlation mismatch, hook rejection, sink failure, I/O
+/// error, or EOF terminates the stream. The terminal error is yielded only
+/// after the registered `on_error` handler completes; dropping the stream
+/// before then cancels the notification.
 ///
 /// # Examples
 ///
@@ -143,6 +152,12 @@ where
     terminated: bool,
     /// Number of successfully decoded reply data frames, excluding terminators.
     frame_count: usize,
+    /// Terminal error waiting for its error-hook notification to complete.
+    ///
+    /// The stream yields the error once this future resolves, so `on_error`
+    /// has run by the time the caller observes the failure. Dropping the
+    /// stream before the future resolves cancels the notification.
+    pending_error: Option<Pin<Box<dyn Future<Output = ClientError> + Send>>>,
 }
 
 impl<'a, P, S, T, C, F, K> RoutedResponseStream<'a, P, S, T, C, F, K>
@@ -165,6 +180,7 @@ where
             correlation_id,
             terminated: false,
             frame_count: 0,
+            pending_error: None,
         }
     }
 
@@ -173,9 +189,15 @@ where
     #[must_use]
     pub const fn correlation_id(&self) -> u64 { self.correlation_id }
 
-    /// Returns `true` once the stream has terminated for any reason.
+    /// Returns `true` once the stream has ended and any terminal error has
+    /// been delivered.
+    ///
+    /// A stream ends on a terminator, a decode or correlation error, a sink
+    /// failure, or a disconnect. While a terminal error is waiting for its
+    /// error-hook notification to complete, this returns `false`, so a guard
+    /// loop cannot exit before the error is yielded.
     #[must_use]
-    pub const fn is_terminated(&self) -> bool { self.terminated }
+    pub const fn is_terminated(&self) -> bool { self.terminated && self.pending_error.is_none() }
 
     /// Returns the number of reply data frames received so far.
     #[must_use]
@@ -201,11 +223,60 @@ where
         }
     }
 
+    /// Arm the error-hook notification for a terminal error.
+    ///
+    /// The stream stops polling the transport immediately. The returned error
+    /// is held by the future and yielded only after `on_error` completes, so
+    /// the caller observes the failure after the handler has seen it.
+    fn terminate_with_error(&mut self, error: ClientError) {
+        self.terminated = true;
+        let handler: Option<ClientErrorHandler> = self.client.on_error.clone();
+        self.pending_error = Some(Box::pin(async move {
+            if let Some(notify) = handler {
+                notify(&error).await;
+            }
+            error
+        }));
+    }
+
+    /// Poll the pending terminal notification, if one is armed.
+    fn poll_pending_error(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Option<Poll<Option<Result<P, ClientError>>>> {
+        let poll = {
+            let pending = self.pending_error.as_mut()?;
+            pending.as_mut().poll(cx)
+        };
+        match poll {
+            Poll::Pending => Some(Poll::Pending),
+            Poll::Ready(error) => {
+                self.pending_error = None;
+                Some(Poll::Ready(Some(Err(error))))
+            }
+        }
+    }
+
+    /// Poll the terminal notification and fall back to end-of-stream.
+    ///
+    /// Reaching this method without an armed notification would mean a
+    /// terminal path forgot to call [`terminate_with_error`](Self::terminate_with_error);
+    /// ending the stream is the safe outcome because no error can be yielded
+    /// twice.
+    fn poll_after_termination(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<P, ClientError>>> {
+        self.poll_pending_error(cx)
+            .unwrap_or_else(|| Poll::Ready(None))
+    }
+
     /// Apply the routed reply rules to one frame classified as a reply.
     fn poll_reply(
         &mut self,
         packet: P,
         frame_bytes: usize,
+        cx: &mut Context<'_>,
     ) -> Poll<Option<Result<P, ClientError>>> {
         if packet.is_stream_terminator() {
             // #833: a terminator may end only this response. An absent
@@ -214,11 +285,11 @@ where
             if let Some(received) = packet.correlation_id()
                 && received != self.correlation_id
             {
-                self.terminated = true;
-                return Poll::Ready(Some(Err(ClientError::StreamCorrelationMismatch {
+                self.terminate_with_error(ClientError::StreamCorrelationMismatch {
                     expected: Some(self.correlation_id),
                     received: Some(received),
-                })));
+                });
+                return self.poll_after_termination(cx);
             }
             self.terminated = true;
             tracing::debug!(
@@ -231,11 +302,11 @@ where
 
         let received_cid = packet.correlation_id();
         if received_cid != Some(self.correlation_id) {
-            self.terminated = true;
-            return Poll::Ready(Some(Err(ClientError::StreamCorrelationMismatch {
+            self.terminate_with_error(ClientError::StreamCorrelationMismatch {
                 expected: Some(self.correlation_id),
                 received: received_cid,
-            })));
+            });
+            return self.poll_after_termination(cx);
         }
 
         self.frame_count = self.frame_count.saturating_add(1);
@@ -276,6 +347,11 @@ where
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
 
+        // A terminal error is yielded once its error-hook notification has
+        // completed, even though the transport is no longer polled.
+        if let Some(result) = this.poll_pending_error(cx) {
+            return result;
+        }
         if this.terminated {
             return Poll::Ready(None);
         }
@@ -292,16 +368,16 @@ where
             match this.poll_step(cx) {
                 RoutedStep::Pending => return Poll::Pending,
                 RoutedStep::Disconnected => {
-                    this.terminated = true;
-                    return Poll::Ready(Some(Err(ClientError::disconnected())));
+                    this.terminate_with_error(ClientError::disconnected());
+                    return this.poll_after_termination(cx);
                 }
                 RoutedStep::Continue => consumed = consumed.saturating_add(1),
                 RoutedStep::Reply(reply, frame_bytes) => {
-                    return this.poll_reply(reply, frame_bytes);
+                    return this.poll_reply(reply, frame_bytes, cx);
                 }
                 RoutedStep::Failed(error) => {
-                    this.terminated = true;
-                    return Poll::Ready(Some(Err(error)));
+                    this.terminate_with_error(error);
+                    return this.poll_after_termination(cx);
                 }
             }
         }

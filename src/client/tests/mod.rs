@@ -38,6 +38,7 @@ mod tracing_streaming;
 mod unsolicited;
 mod unsolicited_properties;
 mod unsolicited_stream;
+mod unsolicited_stream_errors;
 mod unsolicited_support;
 
 use std::time::Duration;

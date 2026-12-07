@@ -986,8 +986,9 @@ zero-capacity channel is rejected at construction: constructors take
 `RoutedResponseStream` consumes at most `MAX_ROUTED_FRAMES_PER_POLL` frames in
 one `poll_next` call. On reaching the budget it calls `wake_by_ref` and returns
 `Pending`, so a sustained push burst yields to the executor rather than
-monopolizing it. No async error hook runs from `poll_next`; sink failures are
-yielded once and then the stream is fused.
+monopolizing it. A terminal error — including a sink failure — is yielded only
+after the client's `on_error` handler completes, matching `ResponseStream`; the
+error is yielded once and then the stream is fused.
 
 ### Stream terminator correlation (#833)
 

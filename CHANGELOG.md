@@ -77,8 +77,10 @@ All notable changes to this project will be documented in this file.
   `UnsolicitedSinkError::RejectedPending`. `RoutedResponseStream` ends cleanly
   on a reply terminator carrying the in-flight identifier or no identifier,
   yields `StreamCorrelationMismatch` for a different identifier, and bounds the
-  frames consumed per poll. The existing `call`, `call_correlated`,
-  `call_streaming`, and `receive_streaming` keep their behaviour. See
+  frames consumed per poll. A terminal routed-stream error notifies the client
+  error hook before the error is yielded. The existing `call`,
+  `call_correlated`, `call_streaming`, and `receive_streaming` keep their
+  behaviour. See
   [receiving server pushes on the client](docs/users-guide.md#receiving-server-pushes-on-the-client).
   ([#1028](https://github.com/leynos/wireframe/issues/1028))
 

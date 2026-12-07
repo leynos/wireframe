@@ -2673,10 +2673,11 @@ client also exposes
 and `connection_state_mut` so application code can read or update the same
 state outside a hook.
 
-When a `ResponseStream` ends in an error, it invokes the error hook and yields
-the error only after the handler completes. Dropping the stream before then
-cancels the notification. A mapper error raised by `typed_with` is outside the
-transport stream and does not invoke the error hook.
+When a response stream (`ResponseStream` or `RoutedResponseStream`) ends in an
+error, it invokes the error hook and yields the error only after the handler
+completes. Dropping the stream before then cancels the notification. A mapper
+error raised by `typed_with` is outside the transport stream and does not
+invoke the error hook.
 
 ### Tracing the client
 
