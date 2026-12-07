@@ -123,5 +123,3 @@ fn trybuild_target_directory(cargo: &str) -> Result<Utf8PathBuf, Box<dyn Error>>
         .ok_or_else(|| io::Error::other("cargo metadata omitted target_directory"))?;
     Ok(Utf8PathBuf::from(target))
 }
-// weave: run 'weave explain tests/compile_error.rs' for per-hunk detail, 'weave check' to verify
-// your resolution
