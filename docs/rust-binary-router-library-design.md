@@ -1038,9 +1038,11 @@ pipeline.
 - The `Service` trait defines the actual request/response processing logic. A
   `ServiceRequest` carries the frame's payload bytes and an optional
   correlation identifier; it does not carry deserialized messages or connection
-  setup state. Middleware may inspect or rewrite both, and middleware on a
-  response route must mutate the incoming `ServiceResponse` in place so that a
-  deferred handler response is not discarded.
+  setup state. Middleware may inspect or rewrite both. On a response route,
+  middleware must preserve the `ServiceResponse` it received rather than
+  replace it when the handler's deferred reply is still needed: clones share
+  the take-once body slot, and changing `frame_mut()` does not change the
+  deferred reply.
 
 The relationships among these components are illustrated in the following
 diagram:
@@ -1090,7 +1092,10 @@ classDiagram
     note for Middleware "Marker for Transform from HandlerService to HandlerService"
 ```
 
-*Figure 1: Middleware traits, service implementations, and the `wrap` bound.*
+*Figure 1: Middleware traits, service implementations, and the `wrap` bound.
+Signatures are simplified: `Service::call` returns
+`Result<ServiceResponse, Self::Error>` and `WireframeApp::wrap` returns
+`Result<Self>`.*
 
 `middleware::from_fn` turns an async function or closure into a `Transform`.
 `FromFn` implements `Transform<S>` for any `Service` with
@@ -1126,10 +1131,10 @@ through a complete `Tally` example, and
   handler, and the response returns through B, then A. This assumes normal
   delegation; a layer may return early without calling the inner service.
 
-- **Scope**: `wrap` applies to buffered `route` and `route_response` routes.
-  Streaming routes registered with `streaming_route` bypass the chain because
-  they own the request body incrementally, and a fallback handler also runs
-  outside it.
+- **Scope**: `wrap` applies to buffered `route`, `route_response`, and
+  `route_fallible_response` routes. Streaming routes registered with
+  `streaming_route` bypass the chain because they own the request body
+  incrementally, and a fallback handler also runs outside it.
 
 - **Use Cases**:
 
