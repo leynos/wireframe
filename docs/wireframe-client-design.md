@@ -1016,8 +1016,10 @@ single reply, including a terminator.
 ### Consequences
 
 - **Idle delivery.** A client with no operation in flight still reads pushed
-  frames through `receive_envelope` or `receive_streaming`; the routed sink is
-  only populated while a routed operation is reading.
+  frames through `receive_envelope`; the routed sink is only populated while a
+  routed operation is reading. `receive_streaming` remains a strict stream, so
+  an identifier-less push is a correlation mismatch to it rather than an idle
+  notification.
 - **Concurrency.** Routed operations serialize on `&mut self`, exactly as the
   strict methods do. Routing does not add multiplexing.
 - **Back-pressure.** Stream reads still propagate TCP back-pressure. The
@@ -1025,8 +1027,9 @@ single reply, including a terminator.
   fail-fast, with recovery through `take_rejected()` and reconnection.
 - **Pooled leases.** `PooledClientLease` checks out a socket per operation and
   never exposes a `WireframeClient`, so it cannot hold a router across calls.
-  Routed operations are unavailable through leases; use a dedicated client or
-  the lease's split-phase envelope methods.
+  Routed operations are unavailable through leases; use a dedicated client. A
+  lease's split-phase receive cannot tell a push from the reply and releases
+  the reply reservation on a successful receive, so it is not a substitute.
 - **Strict methods.** `call`, `call_correlated`, `call_streaming`, and
   `receive_streaming` retain their published behaviour and error variants.
 

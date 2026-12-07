@@ -86,6 +86,16 @@ pub enum InboundClass {
 /// operation that is waiting. It must not consume or mutate the packet; the
 /// router owns it after classification.
 ///
+/// # Stream terminators
+///
+/// [`RoutedResponseStream`](crate::client::RoutedResponseStream) applies the
+/// `#833` terminator rule only to frames this classifier returns as
+/// [`InboundClass::Reply`]. The bundled [`CorrelationClassifier`] does that,
+/// but a custom classifier that returns `Unsolicited` or `Ignore` for the
+/// protocol's terminator routes or discards it and the stream keeps waiting.
+/// A classifier that expects a routed stream to terminate must return `Reply`
+/// for the protocol's terminator.
+///
 /// Any `FnMut(&P, u64) -> InboundClass` closure is a classifier, so a protocol
 /// can pass a closure directly:
 ///

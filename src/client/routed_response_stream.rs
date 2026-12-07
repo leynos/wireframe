@@ -52,7 +52,11 @@ pub(crate) const MAX_ROUTED_FRAMES_PER_POLL: usize = 64;
 /// stream cleanly. A reply terminator carrying a different identifier yields
 /// [`ClientError::StreamCorrelationMismatch`] and terminates the stream, so it
 /// cannot end the wrong response. Non-terminator replies must carry
-/// `Some(expected)`.
+/// `Some(expected)`. Terminator handling applies only to frames the classifier
+/// returns as [`InboundClass::Reply`](super::InboundClass::Reply); a custom
+/// classifier that classifies a terminator as unsolicited or ignored keeps the
+/// stream waiting, as documented on
+/// [`InboundClassifier`](super::InboundClassifier).
 ///
 /// # Examples
 ///

@@ -30,8 +30,10 @@ pub type ClientWireframeError = WireframeError<ClientProtocolError>;
 /// `try_send`; when the bounded sink cannot accept it, the packet is retained
 /// by [`UnsolicitedRouter`](crate::client::UnsolicitedRouter) rather than
 /// dropped. Recover it with
-/// [`take_rejected`](crate::client::UnsolicitedRouter::take_rejected) before
-/// starting another routed operation.
+/// [`take_rejected`](crate::client::UnsolicitedRouter::take_rejected) and
+/// replace the connection before starting another routed operation: recovery
+/// does not restore request/reply synchronization, because the failed
+/// operation's reply may still be unread.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum UnsolicitedSinkError {
@@ -55,8 +57,10 @@ pub enum UnsolicitedSinkError {
     Closed,
     /// An earlier failed delivery left a packet that must be recovered first.
     ///
-    /// The connection is not marked unsafe by this variant alone: once the
-    /// caller takes the retained packet, routed operations may continue.
+    /// The variant records the caller's ordering obligation. Whether the
+    /// underlying connection is reusable depends on the failure that retained
+    /// the packet: `Full` and `Closed` require a replacement connection even
+    /// after recovery.
     #[error(
         "an unsolicited frame is retained after an earlier sink failure; call take_rejected() \
          before starting another routed operation"

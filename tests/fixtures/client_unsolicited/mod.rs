@@ -4,7 +4,11 @@ use std::{net::SocketAddr, num::NonZeroUsize};
 
 use futures::{SinkExt, StreamExt};
 use rstest::fixture;
-use tokio::{net::TcpListener, sync::mpsc};
+use tokio::{
+    net::TcpListener,
+    sync::mpsc,
+    time::{Duration, timeout},
+};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     client::{
@@ -31,6 +35,8 @@ pub const STREAM_ROUTE: u32 = 2;
 pub const PUSH_ROUTE: u32 = 7;
 /// Correlation identifier used by every routed request.
 pub const CORRELATION: u64 = 42;
+/// Deadline for one routed operation, so a stalled client fails the step.
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Build a request for `route`.
 pub const fn request(route: u32) -> TestEnvelope {
@@ -215,14 +221,21 @@ impl ClientUnsolicitedWorld {
             .router
             .take()
             .ok_or_else(|| TestError::Msg("router not configured".into()))?;
-        let result = client
-            .call_correlated_routed(request(CALL_ROUTE), &mut router)
-            .await;
+        let result = timeout(
+            OPERATION_TIMEOUT,
+            client.call_correlated_routed(request(CALL_ROUTE), &mut router),
+        )
+        .await;
         self.client = Some(client);
         self.router = Some(router);
         match result {
-            Ok(reply) => self.reply = Some(reply),
-            Err(error) => self.last_error = Some(error),
+            Ok(Ok(reply)) => self.reply = Some(reply),
+            Ok(Err(error)) => self.last_error = Some(error),
+            Err(_) => {
+                return Err(TestError::Msg(
+                    "the routed call did not complete before the deadline".into(),
+                ));
+            }
         }
         let drained = self.drain_sink();
         self.sink_observed.extend(drained);
@@ -241,20 +254,34 @@ impl ClientUnsolicitedWorld {
             .router
             .take()
             .ok_or_else(|| TestError::Msg("router not configured".into()))?;
-        let mut stream = match client
-            .call_streaming_routed::<TestEnvelope, _>(request(STREAM_ROUTE), &mut router)
-            .await
-        {
-            Ok(stream) => stream,
-            Err(error) => {
+        let started = timeout(
+            OPERATION_TIMEOUT,
+            client.call_streaming_routed::<TestEnvelope, _>(request(STREAM_ROUTE), &mut router),
+        )
+        .await;
+        let mut stream = match started {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
                 self.client = Some(client);
                 self.router = Some(router);
                 self.last_error = Some(error);
                 return Ok(());
             }
+            Err(_) => {
+                self.client = Some(client);
+                self.router = Some(router);
+                return Err(TestError::Msg(
+                    "the routed stream did not start before the deadline".into(),
+                ));
+            }
         };
         loop {
-            match stream.next().await {
+            let Ok(next) = timeout(OPERATION_TIMEOUT, stream.next()).await else {
+                return Err(TestError::Msg(
+                    "the routed stream stalled before its terminator".into(),
+                ));
+            };
+            match next {
                 Some(Ok(frame)) => {
                     self.stream_frames.push(frame);
                     let drained = self.drain_sink();
