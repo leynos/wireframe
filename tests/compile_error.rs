@@ -122,4 +122,3 @@ fn trybuild_target_directory(cargo: &str) -> Result<Utf8PathBuf, Box<dyn Error>>
 }
 // weave: run 'weave explain tests/compile_error.rs' for per-hunk detail, 'weave check' to verify
 // your resolution
-// weave: run 'weave explain tests/compile_error.rs' for per-hunk detail, 'weave check' to verify your resolution

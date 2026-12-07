@@ -125,4 +125,3 @@ pub type ClientPreambleFailureHandler = Arc<
 
 #[cfg(test)]
 mod tests;
-// weave: run 'weave explain src/client/mod.rs' for per-hunk detail, 'weave check' to verify your resolution
