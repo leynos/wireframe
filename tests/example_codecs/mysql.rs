@@ -1,4 +1,4 @@
-//! Independent wire vectors for the MySQL classic packet-header example.
+//! Independent wire vectors for the `MySQL` classic packet-header example.
 //!
 //! The example implements only the 4-byte packet header and deliberately does
 //! not reassemble continuation packets or empty terminator packets.
