@@ -1098,9 +1098,9 @@ Signatures are simplified: `Service::call` returns
 `Result<Self>`.*
 
 `middleware::from_fn` turns an async function or closure into a `Transform`.
-`FromFn` implements `Transform<S>` for any `Service` with
-`Output = FnService<S, F>`, which makes it useful for composing services of
-your own and for testing. The `FnService` it produces is not a
+`FromFn` implements `Transform<S>` for compatible service and callback types,
+with `Output = FnService<S, F>`, which makes it useful for composing services
+of your own and for testing. The `FnService` it produces is not a
 `HandlerService`, however, and `WireframeApp::wrap` accepts only a
 `Middleware`: the marker for
 `Transform<HandlerService<E>, Output = HandlerService<E>>`. A `from_fn`-derived
