@@ -1,11 +1,17 @@
-//! End-to-end TCP coverage for the connection view lent to handlers.
+//! End-to-end coverage for the connection view lent to handlers.
 //!
-//! Every scenario drives a real [`WireframeServer`] over a socket, so the
-//! tests cover the path a deployed server takes: accept, publish, set up,
+//! [`isolation`] and [`lifecycle`] drive a real [`WireframeServer`] over TCP,
+//! so they cover the path a deployed server takes: accept, publish, set up,
 //! dispatch, and tear down. One prepared application serves every connection,
 //! which is what makes per-connection state observable only through the
 //! [`ConnectionView`]: nothing a route closure captures can differ between
 //! two connections.
+//!
+//! [`setup_close`] and [`setup_push`] drive
+//! [`PreparedApp::handle_connection_result`] over an in-memory duplex stream
+//! instead. They test what happens while setup runs, which involves no accept
+//! path, and a duplex stream lets each test hold the connection task and
+//! observe exactly when it ends.
 //!
 //! - [`isolation`] proves two concurrent connections observe different state, identifiers, and peer
 //!   addresses in the same handlers, across `route`, `route_response`, `streaming_route`, and
@@ -17,6 +23,7 @@
 //!   and that the connection then starts, delivers what was accepted, and tears down.
 //!
 //! [`WireframeServer`]: wireframe::server::WireframeServer
+//! [`PreparedApp::handle_connection_result`]: wireframe::app::PreparedApp::handle_connection_result
 //! [`ConnectionView`]: wireframe::app::ConnectionView
 
 #![forbid(unsafe_code)]

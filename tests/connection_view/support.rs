@@ -335,10 +335,11 @@ impl Client {
         .await??;
         // The server closes its half once teardown is underway, so reading to
         // the end is what orders this call before the caller's assertions.
-        while bounded("draining the connection", self.framed.next())
-            .await?
-            .is_some()
-        {}
+        // A frame error ends the stream too, so it is propagated: a
+        // truncated frame after a valid reply must fail the test.
+        while let Some(frame) = bounded("draining the connection", self.framed.next()).await? {
+            frame?;
+        }
         Ok(())
     }
 }

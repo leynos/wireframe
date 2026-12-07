@@ -22,7 +22,7 @@ use tokio::{io::duplex, time::timeout};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{ConnectionView, Envelope, WireframeApp},
-    push::{PushError, PushQueues},
+    push::{PushError, PushHandle, PushQueues},
     serializer::BincodeSerializer,
     session::{ConnectionId, SessionRegistry},
 };
@@ -43,6 +43,12 @@ struct SetupPushes {
     within_capacity: Option<Result<(), PushError>>,
     /// Outcome of the push attempted once the queue was full.
     beyond_capacity: Option<Result<(), PushError>>,
+    /// The handle setup pushed through, kept alive for the test.
+    ///
+    /// The registry holds weak references, so a lookup also reports nothing
+    /// once every handle is gone. Keeping this one means a missing entry can
+    /// only be an entry the connection removed.
+    handle: Option<PushHandle<Bytes>>,
 }
 
 /// Setup values handed to teardown, in order.
@@ -59,6 +65,7 @@ async fn push_past_capacity(
             connection_id,
             within_capacity: None,
             beyond_capacity: None,
+            handle: None,
         };
     };
     let within_capacity = handle
@@ -73,6 +80,7 @@ async fn push_past_capacity(
         connection_id,
         within_capacity: Some(within_capacity),
         beyond_capacity: Some(beyond_capacity),
+        handle: Some(handle),
     }
 }
 
@@ -152,6 +160,9 @@ async fn setup_push_past_a_full_queue_is_refused_and_the_connection_starts() -> 
     let connection_id = observed
         .connection_id
         .ok_or("setup observed no connection identifier")?;
+    if observed.handle.is_none() {
+        return Err("setup should have kept the handle it pushed through".into());
+    }
     if registry.get(&connection_id).is_some() {
         return Err("the finished connection left its registry entry behind".into());
     }
