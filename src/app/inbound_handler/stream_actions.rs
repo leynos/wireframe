@@ -13,22 +13,27 @@
 use std::{io, time::Duration};
 
 use bytes::Bytes;
-use futures::Sink;
+use futures::{Sink, Stream};
 
 use super::{
     super::{
         envelope::{Envelope, Packet},
         frame_handling::{self, Dispatch, MemoryPressureAction},
+        recovery_codec::DecodedItem,
     },
     stream_active::PendingEvent,
-    stream_dispatch::Step,
+    stream_dispatch::{AdmissionWait, Connection, Step},
     stream_handles::{ChunkBudget, DispatchHandles, LoopState},
+    stream_inactivity::Upkeep,
+    stream_observed::ObservedAction,
     stream_parked::{dispatch_parked, parked_bytes},
 };
 use crate::{
     codec::FrameCodec,
-    message::EncodeWith,
+    frame::FrameMetadata,
+    message::{DecodeWith, EncodeWith},
     message_assembler::StreamingAssemblyId,
+    request::QueuedBytes,
     serializer::Serializer,
 };
 
@@ -190,4 +195,67 @@ where
         .streams
         .close_active(Some(reason), budget, handles.reborrow())
         .await
+}
+
+impl<S, E, R, K, F> Connection<'_, S, E, R, K, F>
+where
+    S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync,
+    E: Packet,
+    R: Stream<Item = io::Result<DecodedItem<F::Frame>>> + Unpin,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+    Envelope: DecodeWith<S> + EncodeWith<S>,
+{
+    /// Fail a stalled body, then settle the upkeep its failure makes due.
+    ///
+    /// The failure awaits the body's handler and reply, so the deadline can
+    /// pass there. Judging it immediately afterwards keeps a later handler
+    /// from re-arming a deadline that had already expired.
+    pub(super) async fn settle_stalled_body(
+        &mut self,
+        state: &mut LoopState,
+        queued: QueuedBytes,
+        now: tokio::time::Instant,
+    ) -> io::Result<Option<Step>> {
+        if self.fail_stalled_body(state, queued.clone(), now).await? {
+            return Ok(Some(Step::Closed));
+        }
+        self.settle_upkeep(state, queued, Upkeep::Bodies).await
+    }
+
+    /// Run one piece of upkeep, then a requested close before the deadline.
+    ///
+    /// The work just awaited can record a close. A close already requested wins
+    /// at the same boundary, so the deadline is left to the next step, which
+    /// carries the close out first.
+    pub(super) async fn settle_upkeep(
+        &mut self,
+        state: &mut LoopState,
+        queued: QueuedBytes,
+        upkeep: Upkeep,
+    ) -> io::Result<Option<Step>> {
+        if self.upkeep(state, queued, upkeep).await? {
+            return Ok(Some(Step::Closed));
+        }
+        Ok(self.is_closing().then_some(Step::Continue))
+    }
+
+    /// Settle the outcome of driving the admission wait.
+    pub(super) async fn settle_admission(
+        &mut self,
+        state: &mut LoopState,
+        admission: AdmissionWait<F::Frame>,
+        queued: QueuedBytes,
+    ) -> io::Result<Option<Step>> {
+        match admission {
+            AdmissionWait::Handler(outcome) => {
+                let dispatch = self
+                    .dispatch_observed(state, queued, ObservedAction::Handler(outcome))
+                    .await?;
+                Ok(Some(finish_step(dispatch)))
+            }
+            AdmissionWait::Peer(event) => Ok(Some(self.handle_event(state, event, queued).await?)),
+            AdmissionWait::Continue => Ok(None),
+        }
+    }
 }

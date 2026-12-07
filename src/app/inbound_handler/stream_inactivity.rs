@@ -79,6 +79,12 @@ where
         if must_stop {
             return Ok(true);
         }
+        // The work just awaited can record a close. A close already requested
+        // wins at the same boundary, so the deadline is left to the next step,
+        // which carries the close out first.
+        if self.is_closing() {
+            return Ok(false);
+        }
         self.expire_inactivity(state, queued).await
     }
 
