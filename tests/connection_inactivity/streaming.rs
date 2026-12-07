@@ -1,10 +1,11 @@
 //! Replies to streaming requests, and what they do to the deadline.
 //!
 //! A streaming handler may answer before its request body has finished
-//! arriving. That reply is not activity: the peer has completed nothing. These
-//! tests drive real connections to show the reply is attributed to its own
-//! request, neither borrowing another message's completion nor costing a later
-//! reply its own.
+//! arriving. That reply is not activity: the peer has completed nothing. Once
+//! the body has arrived in full, the reply's end is activity like any other.
+//! These tests drive real connections to show the reply is attributed to its
+//! own request, neither borrowing another message's completion nor costing a
+//! later reply its own.
 
 use std::time::Duration;
 
@@ -68,6 +69,29 @@ async fn a_request_parked_behind_an_early_reply_still_restarts_the_period() -> T
     // activity. The parked request is dispatched then, and the end of its own
     // reply cycle is: the period restarts from that instant, not from when the
     // request arrived.
+    check_equal(
+        &closed_at,
+        &(started_at + HANDLER_DELAY + PERIOD),
+        "closed at",
+    )?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_completed_streaming_request_makes_its_reply_activity() -> TestResult {
+    let started_at = Duration::from_secs(5);
+    let mut connection = Connection::start(app(early_replier(HANDLER_DELAY))?).await?;
+
+    // The streaming request arrives in full: its last frame completes it.
+    sleep(started_at).await;
+    let complete = assembly_frame(STREAMING_ROUTE, 1, true)?;
+    connection.client.write_all(&complete).await?;
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    // The reply answers a completed message, so its end restarts the period.
+    // Without that activity the period would run from the request's completion
+    // at `started_at`; with it, from the reply's end.
     check_equal(
         &closed_at,
         &(started_at + HANDLER_DELAY + PERIOD),
