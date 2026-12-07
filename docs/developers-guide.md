@@ -1733,7 +1733,8 @@ live assembly reaches its expiry: the minimum of the oldest buffered start time
 and the oldest streaming start time, plus the state's timeout. It is `None`
 when nothing is live or the sum is unrepresentable. The connection layer uses
 it to bound every wait that would otherwise hold an expired assembly, so an
-expiry is always enforced at its deadline rather than on the next idle wake-up:
+expiry is enforced at its deadline rather than on the next idle wake-up, except
+for the reply-write wait described below:
 
 - `InboundFrames::next_frame` waits for the earlier of the idle read deadline
   and the next assembly expiry, and restarts the idle interval only when the
