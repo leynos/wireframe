@@ -296,9 +296,9 @@ where
     PreambleHooks {
         on_success: Some(PreambleSuccessSlot::Outcome(Arc::new(
             move |_preamble: &TestPreamble, _stream| {
-                let handler_slot = Arc::clone(&handler_slot);
+                let handler_for_call = Arc::clone(&handler_slot);
                 Box::pin(async move {
-                    let handover = handler_slot
+                    let handover = handler_for_call
                         .lock()
                         .map_err(|_| std::io::Error::other("handover slot poisoned"))?
                         .take()
