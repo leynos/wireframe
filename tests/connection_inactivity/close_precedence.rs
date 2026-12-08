@@ -237,3 +237,62 @@ async fn an_overdue_expiry_is_judged_before_parked_work_after_a_stall() -> TestR
     check_equal(&connection.finish().await?, &1, "teardown count")?;
     Ok(())
 }
+
+/// A request parked before a stall is not run after the body is failed.
+///
+/// The touching request parks behind the live body while the body is still
+/// healthy, so it is not a frame the read path buffered. Failing the stalled
+/// body then waits on its handler past the deadline. The overdue expiry is
+/// judged before the parked queue can hand the request to a handler that
+/// would touch the handle and replace the expired deadline.
+#[tokio::test(start_paused = true)]
+async fn an_expiry_overdue_after_a_stall_precedes_an_already_parked_request() -> TestResult {
+    let captured = Captured::<InactivityHandle>::default();
+    let touches = Arc::new(AtomicUsize::new(0));
+    let protocol = ScriptedProtocol::new(&[], None).with_setup({
+        let capture_slot = captured.clone();
+        move |_handle, ctx: &ConnectionContext| {
+            capture_slot.set(ctx.inactivity().cloned());
+        }
+    });
+    let live_started = Arc::new(Notify::new());
+    let log = protocol.log();
+    let app = InactivityApp::new()?
+        .inactivity(InactivityConfig::new(STALLED_PERIOD).rearm_on(ActivityRule::Manual))
+        .with_message_assembler(TestAssembler)
+        .streaming_route(STREAMING_ROUTE, stalling_stream(Arc::clone(&live_started)))?
+        .route_response(ROUTE, touching_parked(captured, Arc::clone(&touches)))?
+        .with_protocol(protocol)
+        .read_timeout_ms(STALLED_READ_TIMEOUT_MS);
+    let mut connection = Connection::start(app).await?;
+
+    // The live body starts, then a complete request for the touching handler
+    // arrives while the body is still live, so it parks behind the body.
+    // Filling the body's channel afterwards makes the admission stall.
+    connection
+        .client
+        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+        .await?;
+    bounded("the stalled handler starting", live_started.notified()).await?;
+    connection
+        .client
+        .write_all(&assembly_frame(ROUTE, 2, true)?)
+        .await?;
+    for sequence in 1..=CHANNEL_CAPACITY {
+        connection
+            .client
+            .write_all(&continuation_frame(1, sequence)?)
+            .await?;
+    }
+
+    let (_received, closed_at) = connection.read_until_closed().await?;
+
+    check_equal(&log.expiries().len(), &1, "expiries delivered")?;
+    check_equal(&touches.load(Ordering::SeqCst), &0, "parked handler runs")?;
+    check(
+        closed_at >= STALLED_PERIOD,
+        format!("closed after {closed_at:?}, before the overdue deadline"),
+    )?;
+    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    Ok(())
+}
