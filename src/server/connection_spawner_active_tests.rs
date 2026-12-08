@@ -292,18 +292,18 @@ fn handover_hooks<H>(handler: H) -> PreambleHooks<TestPreamble>
 where
     H: FnOnce(TcpStream, Vec<u8>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
 {
-    let handler = Arc::new(std::sync::Mutex::new(Some(handler)));
+    let handler_slot = Arc::new(std::sync::Mutex::new(Some(handler)));
     PreambleHooks {
         on_success: Some(PreambleSuccessSlot::Outcome(Arc::new(
             move |_preamble: &TestPreamble, _stream| {
-                let handler = Arc::clone(&handler);
+                let handler_slot = Arc::clone(&handler_slot);
                 Box::pin(async move {
-                    let handler = handler
+                    let handover = handler_slot
                         .lock()
                         .map_err(|_| std::io::Error::other("handover slot poisoned"))?
                         .take()
                         .ok_or_else(|| std::io::Error::other("handover handler ran twice"))?;
-                    Ok(PreambleOutcome::handover(handler))
+                    Ok(PreambleOutcome::handover(handover))
                 })
             },
         ))),
@@ -328,11 +328,11 @@ fn gauge_covers_a_raw_phase_handover() {
         let teardowns_in_handler = Arc::clone(&teardowns);
         let started_in_handler = Arc::clone(&started);
         let hooks = handover_hooks(move |_stream, _unread| {
-            let teardowns = Arc::clone(&teardowns_in_handler);
-            let started = Arc::clone(&started_in_handler);
+            let teardowns_for_handler = Arc::clone(&teardowns_in_handler);
+            let started_for_handler = Arc::clone(&started_in_handler);
             Box::pin(async move {
-                let _teardown = RawPhaseTeardown(teardowns);
-                started.notify_one();
+                let _teardown = RawPhaseTeardown(teardowns_for_handler);
+                started_for_handler.notify_one();
                 std::future::pending::<()>().await;
             })
         });

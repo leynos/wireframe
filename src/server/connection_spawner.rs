@@ -306,8 +306,8 @@ async fn run_preamble_success<T: Preamble>(
         Some(PreambleSuccessSlot::Outcome(outcome_handler)) => {
             match outcome_handler(preamble, stream).await {
                 Ok(PreambleOutcome::Framed) => Ok(PreambleSuccessOutcome::Framed),
-                Ok(PreambleOutcome::Handover(handler)) => {
-                    Ok(PreambleSuccessOutcome::Handover(handler))
+                Ok(PreambleOutcome::Handover(handover)) => {
+                    Ok(PreambleSuccessOutcome::Handover(handover))
                 }
                 Err(e) => Err(record_success_handler_error(e, peer_addr)),
             }

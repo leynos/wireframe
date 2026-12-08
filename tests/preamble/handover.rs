@@ -46,19 +46,19 @@ where
     F: Fn() -> WireframeApp + Send + Sync + Clone + 'static,
     H: FnOnce(TcpStream, Vec<u8>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
 {
-    let handler = Arc::new(Mutex::new(Some(handler)));
+    let handler_slot = Arc::new(Mutex::new(Some(handler)));
     WireframeServer::new(factory)
         .workers(1)
         .with_preamble::<HotlinePreamble>()
         .on_preamble_decode_outcome(move |_preamble, _stream| {
-            let handler = Arc::clone(&handler);
+            let handler_slot = Arc::clone(&handler_slot);
             async move {
-                let handler = handler
+                let handover = handler_slot
                     .lock()
                     .map_err(|_| io::Error::other("handover slot poisoned"))?
                     .take()
                     .ok_or_else(|| io::Error::other("handover handler ran twice"))?;
-                Ok(PreambleOutcome::handover(handler))
+                Ok(PreambleOutcome::handover(handover))
             }
             .boxed()
         })
@@ -71,9 +71,9 @@ async fn raw_handover_receives_the_bytes_after_the_preamble(
     factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
 ) -> TestResult {
     let (observed_tx, observed_rx) = oneshot::channel::<Vec<u8>>();
-    let observed = Arc::new(Mutex::new(Some(observed_tx)));
+    let observed_slot = Arc::new(Mutex::new(Some(observed_tx)));
     let server = handover_server(factory, move |mut stream, unread| {
-        let observed = Arc::clone(&observed);
+        let observed_slot = Arc::clone(&observed_slot);
         Box::pin(async move {
             // Consume the handed-over bytes first; only the remainder can
             // still be waiting in the socket.
@@ -85,7 +85,7 @@ async fn raw_handover_receives_the_bytes_after_the_preamble(
                 }
                 all.extend(rest);
             }
-            if let Ok(mut slot) = observed.lock()
+            if let Ok(mut slot) = observed_slot.lock()
                 && let Some(tx) = slot.take()
             {
                 let _sent = tx.send(all);
@@ -141,11 +141,11 @@ async fn server_stop_cancels_a_pending_raw_phase(
     factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
 ) -> TestResult {
     let (started_tx, started_rx) = oneshot::channel::<()>();
-    let started = Arc::new(Mutex::new(Some(started_tx)));
+    let started_slot = Arc::new(Mutex::new(Some(started_tx)));
     let server = handover_server(factory, move |_stream, _unread| {
-        let started = Arc::clone(&started);
+        let started_slot = Arc::clone(&started_slot);
         Box::pin(async move {
-            if let Ok(mut slot) = started.lock()
+            if let Ok(mut slot) = started_slot.lock()
                 && let Some(tx) = slot.take()
             {
                 let _sent = tx.send(());

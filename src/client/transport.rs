@@ -159,7 +159,7 @@ where
 
 /// Run a registered client teardown hook at most once.
 async fn run_teardown<C>(state: Option<C>, handler: Option<&ClientConnectionTeardownHandler<C>>) {
-    if let (Some(state), Some(handler)) = (state, handler) {
-        handler(state).await;
+    if let (Some(setup_state), Some(teardown)) = (state, handler) {
+        teardown(setup_state).await;
     }
 }
