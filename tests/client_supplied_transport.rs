@@ -228,6 +228,24 @@ async fn preamble_failure_handler_receives_the_supplied_stream() -> TestResult {
         1,
         "the failure callback must run with the supplied stream"
     );
+
+    // The client writes its preamble before the callbacks run, so the peer
+    // must drain it before the failure signal can be observed.
+    let mut preamble_bytes = Vec::new();
+    bincode::encode_into_std_write(
+        TestPreamble::new(9),
+        &mut preamble_bytes,
+        bincode::config::standard()
+            .with_big_endian()
+            .with_fixed_int_encoding(),
+    )?;
+    let mut sent_preamble = vec![0_u8; preamble_bytes.len()];
+    timeout(STEP_TIMEOUT, peer.read_exact(&mut sent_preamble)).await??;
+    assert_eq!(
+        sent_preamble, preamble_bytes,
+        "the client must send its preamble before the failure signal"
+    );
+
     let mut signal = [0_u8; 1];
     timeout(STEP_TIMEOUT, peer.read_exact(&mut signal)).await??;
     assert_eq!(

@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder, LengthDelimitedCodec, LengthDelimitedCodecError};
 
 use super::{CodecError, EofError, FrameCodec, FramingError, clamp_frame_length};
-use crate::byte_order::read_network_u32;
+use crate::frame::{Endianness, LengthFormat};
 
 /// Default codec using `tokio_util`'s `LengthDelimitedCodec`.
 ///
@@ -135,7 +135,7 @@ impl Decoder for LengthDelimitedDecoder {
 
 /// How much of the next frame the read buffer holds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BufferState {
+pub(crate) enum BufferState {
     /// Fewer than [`LENGTH_HEADER_SIZE`] bytes are buffered.
     HeaderIncomplete {
         /// Header bytes received so far.
@@ -155,14 +155,24 @@ enum BufferState {
 }
 
 impl BufferState {
-    /// Classify `src` without consuming any of it.
-    fn classify(src: &BytesMut, max_frame_length: usize) -> Self {
-        if src.len() < LENGTH_HEADER_SIZE {
+    /// Classify `src` against the default four-byte big-endian prefix.
+    fn classify(src: &[u8], max_frame_length: usize) -> Self {
+        Self::classify_with(src, LengthFormat::u32_be(), max_frame_length)
+    }
+
+    /// Classify `src` against `format` without consuming any of it.
+    ///
+    /// A caller that decodes only [`Complete`](Self::Complete) or
+    /// [`Oversized`](Self::Oversized) buffers never consumes a partial frame,
+    /// so those bytes remain available to whoever takes over the stream.
+    pub(crate) fn classify_with(src: &[u8], format: LengthFormat, max_frame_length: usize) -> Self {
+        let header_len = format.bytes();
+        if src.len() < header_len {
             return Self::HeaderIncomplete {
                 bytes_received: src.len(),
             };
         }
-        let Some(declared) = declared_payload_length(src) else {
+        let Some(declared) = declared_payload_length_with(src, format) else {
             // The header slice is present, so this is unreachable in practice;
             // treat it as an incomplete header rather than guessing.
             return Self::HeaderIncomplete {
@@ -172,7 +182,7 @@ impl BufferState {
         if declared > max_frame_length {
             return Self::Oversized;
         }
-        let received = src.len() - LENGTH_HEADER_SIZE;
+        let received = src.len() - header_len;
         if received < declared {
             return Self::PayloadIncomplete {
                 bytes_received: received,
@@ -183,11 +193,31 @@ impl BufferState {
     }
 }
 
-/// Read the big-endian length prefix without consuming it.
-fn declared_payload_length(src: &BytesMut) -> Option<usize> {
-    let header = src.get(..LENGTH_HEADER_SIZE)?;
-    let bytes = <[u8; LENGTH_HEADER_SIZE]>::try_from(header).ok()?;
-    usize::try_from(read_network_u32(bytes)).ok()
+/// Read the default big-endian length prefix without consuming it.
+fn declared_payload_length(src: &[u8]) -> Option<usize> {
+    declared_payload_length_with(src, LengthFormat::u32_be())
+}
+
+/// Read a length prefix in `format` without consuming it.
+///
+/// The prefix is widened into a `u64`, so a platform with a 32-bit `usize`
+/// saturates at [`usize::MAX`] and reports the frame as oversized instead of
+/// truncating it.
+fn declared_payload_length_with(src: &[u8], format: LengthFormat) -> Option<usize> {
+    let header = src.get(..format.bytes())?;
+    let mut padded = [0_u8; 8];
+    match format.endianness() {
+        Endianness::Big => {
+            let tail = padded.len().saturating_sub(header.len());
+            padded.get_mut(tail..)?.copy_from_slice(header);
+        }
+        Endianness::Little => padded.get_mut(..header.len())?.copy_from_slice(header),
+    }
+    let value = match format.endianness() {
+        Endianness::Big => u64::from_be_bytes(padded),
+        Endianness::Little => u64::from_le_bytes(padded),
+    };
+    Some(usize::try_from(value).unwrap_or(usize::MAX))
 }
 
 /// Reclassify `tokio_util`'s oversize error as a structured framing error.

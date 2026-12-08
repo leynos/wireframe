@@ -34,7 +34,7 @@ mod length_delimited;
 pub mod recovery;
 
 pub use error::{CodecError, EofError, FramingError, ProtocolError};
-pub(crate) use length_delimited::eof_condition;
+pub(crate) use length_delimited::{BufferState, eof_condition};
 pub use length_delimited::{
     LENGTH_HEADER_SIZE,
     LengthDelimitedDecoder,

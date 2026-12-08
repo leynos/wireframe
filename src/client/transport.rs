@@ -110,7 +110,9 @@ where
     /// layer come first, followed by any preamble leftover the framing layer
     /// has not read yet. Reading them before the returned stream continues at
     /// the protocol boundary the caller chooses; wireframe does not interpret
-    /// them.
+    /// them. A custom [`FrameCodec`] whose decoder consumes part of a frame
+    /// without delivering it cannot return those bytes; the default client
+    /// codec leaves every incomplete frame in the buffer.
     ///
     /// A flush failure returns [`ClientError`] after the teardown hook runs.
     /// The transport is dropped in that case, because the connection can no

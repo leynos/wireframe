@@ -147,8 +147,12 @@ first. It then runs the registered teardown hook exactly as `close` does; the
 connection itself stays open, and the caller owns the protocol boundary from
 that point. The unread bytes are in wire order: bytes already buffered by
 `Framed` come first, followed by any preamble leftover the framing layer has
-not read. A flush failure returns `ClientError` after teardown and drops the
-transport, because it cannot be handed over with a known write position.
+not read. The default client decoder classifies the buffered prefix before
+decoding it, so an incomplete frame stays in `Framed`'s read buffer instead of
+being consumed into decoder state and lost at hand-over; a custom decoder that
+consumes part of a frame without delivering it cannot return those bytes. A
+flush failure returns `ClientError` after teardown and drops the transport,
+because it cannot be handed over with a known write position.
 
 ### 2. Server: one success slot, two callback forms
 
