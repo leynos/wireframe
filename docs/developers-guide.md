@@ -707,9 +707,13 @@ The pieces are:
   `TcpStream` recipe, and `connect_with(stream)` for the recipe's selected
   stream type. `WireframeClientBuilder::for_stream` re-types the recipe before
   callbacks are registered.
-- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`
-  over `tokio_util`'s `LengthDelimitedCodec`. Its frame type is `BytesMut`, the
-  type that codec decodes to, so the default receive path gains no copy.
+- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`.
+  Its `ClientLengthDelimitedDecoder` classifies buffered input with the
+  crate-visible `BufferState::classify_with` and passes only complete or
+  oversized frames to `tokio_util`'s `LengthDelimitedCodec`. An incomplete
+  frame therefore stays in `Framed`'s read buffer. Its frame type is
+  `BytesMut`, the type the inner decoder yields, so the default receive path
+  gains no copy.
 - `src/client/transport.rs` — the consuming operations for any transport:
   `close` sends EOF, and `into_transport` flushes, runs teardown, and returns
   the stream with the framing buffer followed by any unreplayed rewind leftover.
@@ -730,6 +734,16 @@ mind when writing or wrapping a codec:
   against its limit, and for a length field that cannot declare the configured
   limit. `src/codec/tests/payload_budget.rs` pins each bundled codec's budget
   to its encoder's actual boundary; add a case there for a new codec.
+
+`BufferState::classify_with` in `src/codec/length_delimited.rs` parses a prefix
+of any configured `LengthFormat` width and `Endianness`. A prefix wider than
+`usize` saturates at `usize::MAX` and classifies as oversized; the server's
+`LengthDelimitedDecoder` uses the four-byte big-endian default. The default
+client decoder keeps every incomplete frame in `Framed`'s read buffer instead
+of consuming its prefix into decoder state, which is what lets `into_transport`
+return a partially read frame. A custom codec whose decoder consumes part of an
+incomplete frame cannot have those bytes recovered, so a codec used with
+hand-over must preserve them in the source buffer.
 
 A wrapper that delegates to an inner codec must forward every provided method
 the inner codec may override, as `CloneCountingCodec` in
