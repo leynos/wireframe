@@ -12,36 +12,37 @@ even when the build is already green.
 
 Table 1 classifies each change, so inapplicable changes can be skipped.
 
-| Priority           | Area                                           | What to do                                                                            |
-| ------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Required           | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                         |
-| Required if called | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                         |
-| Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                      |
-| Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                  |
-| Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                      |
-| Required if called | Exhaustive `Response` matches                  | [Add the new arm](#response-gained-a-variant)                                         |
-| Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                             |
-| Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                    |
-| Required if called | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                           |
-| Required if called | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)            |
-| Required if called | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                |
-| Required if called | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                      |
-| Review if enabled  | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                           |
-| Review if enabled  | Preambles, or none                             | [Deadlines and empty preambles](#preambles-have-a-deadline)                           |
-| Review if enabled  | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                       |
-| Review if enabled  | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                    |
-| Review if enabled  | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)            |
-| Review if enabled  | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                   |
-| Review if enabled  | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                            |
-| Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                 |
-| Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                      |
-| Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                        |
-| Review if enabled  | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)      |
-| Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                       |
-| Review if enabled  | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)       |
-| Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare) |
-| Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                         |
-| Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                             |
+| Priority            | Area                                           | What to do                                                                            |
+| ------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Required            | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                         |
+| Required if called  | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                         |
+| Required if called  | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                      |
+| Required if called  | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                  |
+| Required if called  | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                      |
+| Required if called  | Exhaustive `Response` matches                  | [Add the new arm](#response-gained-a-variant)                                         |
+| Required if matched | Exhaustive `Response` follow-up matches        | [Add the composition arm](#response-gained-a-follow-up-variant)                       |
+| Required if called  | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                             |
+| Required if called  | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                    |
+| Required if called  | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                           |
+| Required if called  | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)            |
+| Required if called  | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                |
+| Required if called  | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                      |
+| Review if enabled   | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                           |
+| Review if enabled   | Preambles, or none                             | [Deadlines and empty preambles](#preambles-have-a-deadline)                           |
+| Review if enabled   | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                       |
+| Review if enabled   | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                    |
+| Review if enabled   | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)            |
+| Review if enabled   | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                   |
+| Review if enabled   | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                            |
+| Review if enabled   | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                 |
+| Review if enabled   | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                      |
+| Review if enabled   | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                        |
+| Review if enabled   | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)      |
+| Review if enabled   | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                       |
+| Review if enabled   | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)       |
+| Review if enabled   | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare) |
+| Recommended         | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                         |
+| Optional            | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                             |
 
 _Table 1: Obligations when moving from v0.3.0 to v0.4.0._
 
@@ -230,6 +231,7 @@ fn frame_count(response: Response<u8>) -> Option<usize> {
         Response::Vec(frames) => Some(frames.len()),
         Response::Empty => Some(0),
         Response::CloseAfter { reply, .. } => frame_count(*reply),
+        Response::WithFollowUps { reply, .. } => frame_count(*reply),
         Response::Stream(_) | Response::MultiPacket(_) => None,
     }
 }
@@ -241,6 +243,33 @@ fn main() {
 
 `Response::into_stream` already does this: it yields the reply's frames and
 drops the close, because a frame stream has no connection to close.
+
+### `Response` gained a follow-up variant
+
+`Response` gained `WithFollowUps`, so an exhaustive match needs one more arm.
+The variant composes a reply with frames written after it, each keeping its own
+correlation identifier:
+
+<!-- tested-example: migration-response-follow-up-match -->
+```rust
+use wireframe::response::Response;
+
+fn is_composed<F, E>(response: &Response<F, E>) -> bool {
+    match response {
+        Response::WithFollowUps { .. } => true,
+        Response::Single(_) | Response::Vec(_) | Response::Stream(_)
+        | Response::MultiPacket(_) | Response::Empty | Response::CloseAfter { .. } => false,
+    }
+}
+```
+
+Applications should return the composition unchanged so the connection can
+deliver it in order. Code that inspects a response should match the variant it
+understands and handle `WithFollowUps` explicitly; splitting the composition is
+internal. `Response::with_follow_ups` is the supported way to append the
+frames. The [users' guide](users-guide.md#replies-and-their-follow-ups) states
+the wire order, and ordinary push-queue order relative to a reply remains
+unspecified.
 
 ### Purge results now report streaming evictions
 
@@ -1091,7 +1120,8 @@ tracks the staged plan.
 
 - [ ] Build with Rust 1.95 or newer, and pin both crates.
 - [ ] Remove `linger`, extractors, and `app_data`.
-- [ ] Add the fragmentation limits, and the new error and `Response` arms.
+- [ ] Add the fragmentation limits, and the new error, close and
+  follow-up `Response` arms.
 - [ ] Update `ProtocolHooks`, `ConnectionContext`, and assembler code.
 - [ ] Move per-connection state out of the application factory.
 - [ ] Check preambles, trailing bytes, and declared body lengths.

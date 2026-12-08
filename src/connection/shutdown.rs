@@ -25,6 +25,7 @@ where
     /// Close all receivers and mark streaming sources as closed if present.
     pub(super) fn start_shutdown(&mut self, state: &mut ActorState) {
         self.close_push_lanes();
+        // Shutdown takes the active output, which drops any frames it owed.
 
         // Check if multi-packet is active before shutdown clears it
         let was_multi_packet = self.active_output.is_multi_packet();
@@ -65,9 +66,12 @@ where
             self.emit_multi_packet_frame(frame, out);
             self.after_low();
         }
+        // Follow-ups belong after the terminator and before the completion
+        // hook, so they join the same buffered batch.
+        self.emit_pending_follow_ups(out);
         self.active_output.clear();
-        // The terminator was just buffered for the sink; completion follows
-        // its successful write.
+        // The terminator and follow-ups were just buffered for the sink;
+        // completion follows their successful writes.
         self.defer_command_end();
     }
 

@@ -104,6 +104,19 @@ All notable changes to this project will be documented in this file.
   unchanged; the order in which evicted identifiers are reported is unspecified.
   ([#829](https://github.com/leynos/wireframe/issues/829))
 
+- **Breaking:** Add `Response::WithFollowUps` and the
+  `Response::with_follow_ups` builder. A handler can now write a correlated
+  reply followed by frames that keep their own correlation identifiers,
+  including none, as protocols such as Hotline require. The follow-ups are
+  written after the reply and its stream terminator, and before
+  `on_command_end`; a failed or cancelled reply skips them, and middleware that
+  returns a fresh `ServiceResponse` discards them. Ordinary push-queue order
+  relative to a handler's reply remains unspecified. `Response` gained a
+  variant, so exhaustive downstream matches need a new arm. See the
+  [users' guide](docs/users-guide.md#replies-and-their-follow-ups) and the
+  [migration guide](docs/v0-4-0-migration-guide.md#response-gained-a-follow-up-variant).
+  ([#1022](https://github.com/leynos/wireframe/issues/1022))
+
 - Reject a stream terminator whose correlation identifier names another
   request. `ResponseStream` used to accept any terminator, so a frame intended
   for a different request could end the current stream successfully, and the

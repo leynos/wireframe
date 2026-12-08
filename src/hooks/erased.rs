@@ -198,8 +198,9 @@ where
 /// Erase the protocol error type a handler's response may raise.
 ///
 /// Only a [`Response::Stream`] can carry an error, so every other variant
-/// passes through untouched. Stream items are converted lazily, as the
-/// connection polls them.
+/// passes through untouched. A [`Response::WithFollowUps`] composition erases
+/// the error type of the reply it wraps, because that reply may stream. Stream
+/// items are converted lazily, as the connection polls them.
 pub(crate) fn erase_response_error<F, E>(
     response: Response<F, E>,
 ) -> Response<F, ErasedProtocolError>
@@ -220,6 +221,10 @@ where
         Response::CloseAfter { reply, mode } => Response::CloseAfter {
             reply: Box::new(erase_response_error(*reply)),
             mode,
+        },
+        Response::WithFollowUps { reply, follow_ups } => Response::WithFollowUps {
+            reply: Box::new(erase_response_error(*reply)),
+            follow_ups,
         },
     }
 }

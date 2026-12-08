@@ -3675,6 +3675,55 @@ Pushes too large for the codec are refused with `PushError::FrameTooLarge` when
 you queue them. A `before_send` hook that enlarges a frame afterwards is not
 checked again until the frame is encoded, when it ends the connection.
 
+#### Replies and their follow-ups
+
+The order of an ordinary own-connection push relative to the handler's reply is
+**unspecified**. A push queued before the handler next suspends may be written
+before the reply, while one queued in the handler's final poll is written after
+it, so a protocol must not rely on either order. Ordinary pushes may also be
+written between the frames of a streamed reply.
+
+When one request must produce a correlated reply and then frames that carry
+their own identifiers, compose them with `Response::with_follow_ups`:
+
+<!-- tested-example: guide-response-follow-ups -->
+```rust
+use wireframe::{app::Envelope, response::Response};
+
+let reply = Envelope::new(7, None, b"ack".to_vec());
+let notice = Envelope::new(7, Some(99), b"logged in".to_vec());
+let response: Response<Envelope, ()> =
+    Response::Single(reply).with_follow_ups(vec![notice]);
+
+println!("{response:?}");
+```
+
+The reply is written first. It inherits the request's correlation identifier,
+keeping any identifier the handler supplied when the request has none. A
+streamed reply writes its data and its terminator before the follow-ups. Each
+follow-up is encoded, fragmented, and passed through `before_send` exactly like
+a reply frame, but it keeps the correlation identifier the handler supplied,
+including `None`; the request's identifier is never stamped onto it. Follow-ups
+are written before `on_command_end` and before the next inbound frame is
+dispatched.
+
+A reply that fails or is cancelled writes no follow-ups. Middleware that
+returns a fresh `ServiceResponse` discards the composition, in the same way it
+discards any other deferred body. Pushes from other tasks may interleave with
+the reply and its follow-ups, but only at frame boundaries; a push is never
+spliced into the middle of a frame.
+
+`WireframeClient::call_correlated` reads exactly one frame and compares its
+correlation identifier with the request's. A follow-up is not demultiplexed for
+you: one that carries a different identifier makes the call return
+`ClientError::CorrelationMismatch`, while one that carries the request's
+identifier is returned as the reply. A decoding failure is reported before the
+correlation check. An application that expects follow-ups must therefore
+demultiplex them with knowledge of its protocol. A handler cannot otherwise
+obtain its own connection's `PushHandle`; the handle reaches application code
+through `on_connection_setup` or the session registry (see
+[#1014](https://github.com/leynos/wireframe/issues/1014)).
+
 #### Pushes, closing, and shutdown
 
 - **When a client closes cleanly**, the connection tries to write what is

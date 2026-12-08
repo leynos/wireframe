@@ -25,7 +25,6 @@ use super::{
 use crate::{
     app::Packet,
     correlation::CorrelatableFrame,
-    metrics::ResponseCancellationReason,
     push::FrameLike,
     response::WireframeError,
 };
@@ -135,13 +134,13 @@ pub(crate) enum WriteOutcome {
 /// deadline separately, which keeps its signature readable as bounds change.
 pub(super) struct WriteBounds<'a> {
     /// Token cancelled when the connection must stop.
-    shutdown: &'a CancellationToken,
+    pub(super) shutdown: &'a CancellationToken,
     /// Token cancelled once the peer can no longer be observed.
-    peer_closed: &'a CancellationToken,
+    pub(super) peer_closed: &'a CancellationToken,
     /// Deadline source used to bound a write after peer observation ends.
-    timer: Arc<dyn GraceTimer>,
+    pub(super) timer: Arc<dyn GraceTimer>,
     /// How long such a write may stay pending before it is abandoned.
-    grace: Duration,
+    pub(super) grace: Duration,
 }
 
 /// Why a bounded write stopped.
@@ -187,6 +186,9 @@ where
         };
         self.dispatch_event(event, &mut step)?;
         if self.flush_or_cancel(pushes, frames, sink).await? == WriteOutcome::Cancelled {
+            // A cancelled write abandons the response; clearing the output
+            // drops the stream or receiver and any follow-ups it still owed.
+            self.active_output.clear();
             return Ok(Some(ResponseOutcome::Cancelled));
         }
         self.run_deferred_command_end();
@@ -315,31 +317,6 @@ where
             write_bounded(writing, &bounds, progress).await?
         };
         Ok(self.record_write_limit(limit))
-    }
-
-    /// Report and record why a bounded write stopped.
-    pub(super) fn record_write_limit(&mut self, limit: WriteLimit) -> WriteOutcome {
-        match limit {
-            WriteLimit::Written => WriteOutcome::Written,
-            WriteLimit::Shutdown => {
-                ResponseCancellationReason::Shutdown.record();
-                WriteOutcome::Cancelled
-            }
-            WriteLimit::Grace => {
-                self.cancel_stalled_response();
-                WriteOutcome::Cancelled
-            }
-        }
-    }
-
-    /// Snapshot the bounds that apply to one buffered write.
-    pub(super) fn write_bounds(&self) -> WriteBounds<'_> {
-        WriteBounds {
-            shutdown: &self.shutdown,
-            peer_closed: &self.peer_closed,
-            timer: Arc::clone(&self.grace_timer),
-            grace: self.peer_closed_grace,
-        }
     }
 }
 

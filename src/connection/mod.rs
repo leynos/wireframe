@@ -14,6 +14,7 @@ mod event;
 mod frame;
 mod grace;
 mod init;
+mod install;
 mod interruption;
 mod multi_packet;
 mod observation;
@@ -346,7 +347,10 @@ where
         let seal = queues.seal;
         let connection_id = ctx.connection_id();
         let peer_addr = ctx.peer_addr();
-        let active_output = response.map_or_else(|| ActiveOutput::None, ActiveOutput::Response);
+        let active_output = response.map_or_else(
+            || ActiveOutput::None,
+            |stream| ActiveOutput::response(stream, Vec::new()),
+        );
         let actor = Self {
             high_rx: Some(queues.high_priority_rx),
             low_rx: Some(queues.low_priority_rx),
