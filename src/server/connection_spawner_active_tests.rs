@@ -17,7 +17,7 @@ use std::{
 
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::Notify,
     time::timeout,
@@ -327,10 +327,13 @@ fn gauge_covers_a_raw_phase_handover() {
 
         let teardowns_in_handler = Arc::clone(&teardowns);
         let started_in_handler = Arc::clone(&started);
-        let hooks = handover_hooks(move |_stream, _unread| {
+        let hooks = handover_hooks(move |stream, _unread| {
             let teardowns_for_handler = Arc::clone(&teardowns_in_handler);
             let started_for_handler = Arc::clone(&started_in_handler);
             Box::pin(async move {
+                // The raw phase must own the live connection until it is
+                // cancelled, or the gauge would cover only a dead socket.
+                let _stream = stream;
                 let _teardown = RawPhaseTeardown(teardowns_for_handler);
                 started_for_handler.notify_one();
                 std::future::pending::<()>().await;
@@ -361,6 +364,17 @@ fn gauge_covers_a_raw_phase_handover() {
             .await
             .expect("the raw phase must start before the assertion");
         tokio::task::yield_now().await;
+
+        // The peer must not observe a close while the raw phase is pending;
+        // a socket dropped when the handler closure returned would fail here.
+        let mut probe = [0_u8; 1];
+        assert!(
+            timeout(Duration::from_millis(100), client.read(&mut probe))
+                .await
+                .is_err(),
+            "the raw phase must keep the connection open"
+        );
+
         assert_eq!(
             read_active_gauge(&snapshotter),
             1.0,
@@ -372,6 +386,15 @@ fn gauge_covers_a_raw_phase_handover() {
         timeout(Duration::from_secs(5), tracker.wait())
             .await
             .expect("cancelling the raw phase must let the tracker drain");
+
+        let closed = timeout(Duration::from_secs(5), client.read(&mut probe))
+            .await
+            .expect("the peer must observe the closed connection");
+        assert_eq!(
+            closed.expect("reading the closed connection must not fail"),
+            0,
+            "dropping the raw phase must close the socket"
+        );
 
         assert_eq!(
             read_active_gauge(&snapshotter),

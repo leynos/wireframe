@@ -20,7 +20,8 @@ use tokio::{
     time::timeout,
 };
 use wireframe::{
-    app::WireframeApp,
+    app::{Envelope, Packet, WireframeApp},
+    client::WireframeClient,
     server::{PreambleOutcome, WireframeServer},
 };
 use wireframe_testing::{TestResult, factory, unused_listener, wait_for_server_readiness};
@@ -110,9 +111,27 @@ async fn raw_handover_receives_the_bytes_after_the_preamble(
 /// Framed outcomes still reach the configured application.
 #[rstest]
 #[tokio::test]
-async fn framed_outcome_continues_into_the_application(
-    factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
-) -> TestResult {
+async fn framed_outcome_continues_into_the_application() -> TestResult {
+    let (dispatched_tx, dispatched_rx) = oneshot::channel::<()>();
+    let dispatched_slot = Arc::new(Mutex::new(Some(dispatched_tx)));
+    let slot_for_factory = Arc::clone(&dispatched_slot);
+    let factory = move || -> wireframe::Result<WireframeApp> {
+        let slot_for_handler = Arc::clone(&slot_for_factory);
+        WireframeApp::default().route(
+            1,
+            Arc::new(move |_request: &Envelope| {
+                let slot = Arc::clone(&slot_for_handler);
+                Box::pin(async move {
+                    if let Ok(mut guard) = slot.lock()
+                        && let Some(tx) = guard.take()
+                    {
+                        let _sent = tx.send(());
+                    }
+                })
+            }),
+        )
+    };
+
     let server = WireframeServer::new(factory)
         .workers(1)
         .with_preamble::<HotlinePreamble>()
@@ -121,13 +140,27 @@ async fn framed_outcome_continues_into_the_application(
         });
 
     with_running_server(server, |addr| async move {
-        let mut stream = TcpStream::connect(addr).await?;
-        stream.write_all(b"TRTPHOTL\x00\x01\x00\x02").await?;
-        stream.shutdown().await?;
-        // A framed outcome leaves the connection with the application, which
-        // closes it when the peer half-closes.
-        let mut tail = Vec::new();
-        timeout(STEP_TIMEOUT, stream.read_to_end(&mut tail)).await??;
+        let request = Envelope::new(1, Some(7), b"framed".to_vec());
+        let mut client = WireframeClient::builder()
+            .with_preamble(HotlinePreamble {
+                magic: HotlinePreamble::MAGIC,
+                min_version: 1,
+                client_version: 2,
+            })
+            .connect(addr)
+            .await?;
+        let reply = client.call_correlated(request).await?;
+        client.close().await;
+
+        assert_eq!(reply.id(), 1, "the reply must carry the routed identifier");
+        assert_eq!(
+            reply.payload_bytes(),
+            b"framed",
+            "the application must echo the request payload"
+        );
+        timeout(STEP_TIMEOUT, dispatched_rx)
+            .await
+            .map_err(|_| io::Error::other("the framed connection never reached a route"))??;
         Ok(())
     })
     .await?;
@@ -142,9 +175,12 @@ async fn server_stop_cancels_a_pending_raw_phase(
 ) -> TestResult {
     let (started_tx, started_rx) = oneshot::channel::<()>();
     let started_slot = Arc::new(Mutex::new(Some(started_tx)));
-    let server = handover_server(factory, move |_stream, _unread| {
+    let server = handover_server(factory, move |stream, _unread| {
         let started_for_handler = Arc::clone(&started_slot);
         Box::pin(async move {
+            // The pending future must own the connection until shutdown
+            // cancels it; otherwise the peer sees a close too early.
+            let _stream = stream;
             if let Ok(mut slot) = started_for_handler.lock()
                 && let Some(tx) = slot.take()
             {
@@ -167,9 +203,25 @@ async fn server_stop_cancels_a_pending_raw_phase(
     send_preamble_with_raw(&mut stream).await?;
     timeout(STEP_TIMEOUT, started_rx).await??;
 
+    // While the raw phase is pending it owns the connection: the peer must
+    // see neither data nor a close.
+    let mut probe = [0_u8; 1];
+    assert!(
+        timeout(Duration::from_millis(100), stream.read(&mut probe))
+            .await
+            .is_err(),
+        "the pending raw phase must keep the connection open"
+    );
+
     shutdown.stop();
     timeout(STEP_TIMEOUT, shutdown.drained())
         .await
         .map_err(|_| io::Error::other("server shutdown did not cancel the raw phase"))??;
+
+    let closed = timeout(STEP_TIMEOUT, stream.read(&mut probe)).await??;
+    assert_eq!(
+        closed, 0,
+        "cancelling the raw phase must close the connection"
+    );
     Ok(())
 }
