@@ -6,7 +6,7 @@
 
 use std::io;
 
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder, LengthDelimitedCodec, LengthDelimitedCodecError};
 
 use super::{CodecError, EofError, FrameCodec, FramingError, clamp_frame_length};
@@ -204,18 +204,13 @@ fn declared_payload_length(src: &[u8]) -> Option<usize> {
 /// saturates at [`usize::MAX`] and reports the frame as oversized instead of
 /// truncating it.
 fn declared_payload_length_with(src: &[u8], format: LengthFormat) -> Option<usize> {
+    // A format is at most eight bytes wide and the header slice was taken with
+    // that width, so `get_uint` cannot exhaust the buffer or exceed `u64`.
     let header = src.get(..format.bytes())?;
-    let mut padded = [0_u8; 8];
-    match format.endianness() {
-        Endianness::Big => {
-            let tail = padded.len().saturating_sub(header.len());
-            padded.get_mut(tail..)?.copy_from_slice(header);
-        }
-        Endianness::Little => padded.get_mut(..header.len())?.copy_from_slice(header),
-    }
+    let mut wire_bytes = header;
     let value = match format.endianness() {
-        Endianness::Big => u64::from_be_bytes(padded),
-        Endianness::Little => u64::from_le_bytes(padded),
+        Endianness::Big => wire_bytes.get_uint(header.len()),
+        Endianness::Little => wire_bytes.get_uint_le(header.len()),
     };
     Some(usize::try_from(value).unwrap_or(usize::MAX))
 }
