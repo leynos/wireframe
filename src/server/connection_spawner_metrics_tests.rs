@@ -94,3 +94,40 @@ async fn success_handler_errors_are_counted_as_preamble_rejections() {
     );
     drop(client);
 }
+
+/// An outcome-handler error increments the same post-decode rejection counter.
+#[tokio::test]
+async fn outcome_handler_errors_are_counted_as_preamble_rejections() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test listener");
+    let addr = listener.local_addr().expect("read test listener address");
+    let client = TcpStream::connect(addr).await.expect("connect test client");
+    let (mut stream, _) = listener.accept().await.expect("accept test client");
+    let handler: PreambleSuccessSlot<()> =
+        PreambleSuccessSlot::Outcome(Arc::new(|_preamble, _stream| {
+            Box::pin(async {
+                Err::<crate::server::PreambleOutcome, io::Error>(io::Error::other("rejected"))
+            })
+        }));
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+
+    let result = ::metrics::with_local_recorder(&recorder, || {
+        futures::executor::block_on(run_preamble_success(Some(&handler), &(), &mut stream, None))
+    });
+    assert!(result.is_err(), "a failing outcome handler must reject");
+
+    let metric_samples = snapshotter.snapshot().into_vec();
+    assert!(
+        metric_samples.iter().any(|(key, _, _, value)| {
+            key.key().name() == crate::metrics::PREAMBLE_REJECTIONS
+                && key.key().labels().any(|label| {
+                    label.key() == "reason" && label.value() == "success_handler_error"
+                })
+                && matches!(value, DebugValue::Counter(count) if *count == 1)
+        }),
+        "assertion failed: the outcome handler error must increment the rejection counter"
+    );
+    drop(client);
+}

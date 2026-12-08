@@ -14,7 +14,7 @@ use super::{
     ClientStream,
     WireframeClient,
     hooks::ClientConnectionTeardownHandler,
-    tracing_helpers::{close_span, emit_timing_event},
+    tracing_helpers::{close_span, emit_timing_event, into_transport_span},
     tracing_timing::ClientOperation,
 };
 use crate::{codec::FrameCodec, rewind_stream::RewindStream, serializer::Serializer};
@@ -144,24 +144,69 @@ where
     /// # }
     /// ```
     pub async fn into_transport(mut self) -> Result<(T, Vec<u8>), ClientError> {
-        if let Err(error) = SinkExt::<F::Frame>::flush(&mut self.framed).await {
+        let span = into_transport_span(&self.tracing_config);
+        let timing_start = self
+            .tracing_config
+            .timing_enabled(ClientOperation::IntoTransport)
+            .then(Instant::now);
+
+        async move {
+            if let Err(error) = SinkExt::<F::Frame>::flush(&mut self.framed).await {
+                run_teardown(self.connection_state.take(), self.on_disconnect.as_ref()).await;
+                emit_timing_event(timing_start);
+                return Err(error.into());
+            }
+
+            let parts = self.framed.into_parts();
+            let (stream, rewind_leftover) = parts.io.into_parts();
+            let unread = unread_bytes(&parts.read_buf, rewind_leftover);
+
             run_teardown(self.connection_state.take(), self.on_disconnect.as_ref()).await;
-            return Err(error.into());
+            emit_timing_event(timing_start);
+            Ok((stream, unread))
         }
-
-        let parts = self.framed.into_parts();
-        let mut unread = parts.read_buf.to_vec();
-        let (stream, rewind_leftover) = parts.io.into_parts();
-        unread.extend(rewind_leftover);
-
-        run_teardown(self.connection_state.take(), self.on_disconnect.as_ref()).await;
-        Ok((stream, unread))
+        .instrument(span)
+        .await
     }
+}
+
+/// Assemble the hand-over bytes in wire order.
+///
+/// Bytes already consumed from the stream into the framing buffer were read
+/// first, so they precede any preamble leftover the framed reader never
+/// touched.
+fn unread_bytes(read_buf: &[u8], rewind_leftover: Vec<u8>) -> Vec<u8> {
+    let mut unread = read_buf.to_vec();
+    unread.extend(rewind_leftover);
+    unread
 }
 
 /// Run a registered client teardown hook at most once.
 async fn run_teardown<C>(state: Option<C>, handler: Option<&ClientConnectionTeardownHandler<C>>) {
     if let (Some(setup_state), Some(teardown)) = (state, handler) {
         teardown(setup_state).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Property tests for the hand-over byte order.
+
+    use proptest::prelude::*;
+
+    use super::unread_bytes;
+
+    proptest! {
+        /// Framing-buffer bytes come first, then the rewind leftover.
+        #[test]
+        fn hand_over_bytes_follow_wire_order(
+            read_buf in proptest::collection::vec(any::<u8>(), 0..64),
+            leftover in proptest::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let mut expected = read_buf.clone();
+            expected.extend_from_slice(&leftover);
+
+            prop_assert_eq!(unread_bytes(&read_buf, leftover), expected);
+        }
     }
 }

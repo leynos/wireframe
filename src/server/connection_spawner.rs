@@ -6,7 +6,7 @@ use futures::FutureExt;
 use log::{error, warn};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use tracing::Instrument;
+use tracing::{Instrument, debug};
 
 use crate::{
     app::{Envelope, Packet, PreparedApp},
@@ -131,6 +131,11 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
             handle_app_connection(&app, rewind_stream, shutdown, peer_addr).await;
         }
         HandshakeOutcome::Handover { handler, leftover } => {
+            debug!(
+                peer_addr = ?peer_addr,
+                outcome = "raw_phase",
+                "connection.handover"
+            );
             run_raw_phase(handler, stream, leftover, &shutdown).await;
         }
     }
@@ -162,9 +167,11 @@ async fn run_raw_phase(
     leftover: Vec<u8>,
     shutdown: &CancellationToken,
 ) {
-    let _completed_before_shutdown = unless_stopping(shutdown, handler(stream, leftover))
+    let completed = unless_stopping(shutdown, handler(stream, leftover))
         .await
         .is_some();
+    let outcome = if completed { "completed" } else { "cancelled" };
+    debug!(outcome, "raw_phase.finished");
 }
 
 /// Complete the preamble handshake and report what follows it.

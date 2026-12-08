@@ -8,17 +8,19 @@
 
 use std::{
     io,
+    pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    task::{Context, Poll},
     time::Duration,
 };
 
 use futures::{FutureExt, SinkExt, StreamExt};
 use rstest::rstest;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex},
     time::timeout,
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
@@ -68,6 +70,45 @@ async fn echo_frames(mut stream: DuplexStream) -> io::Result<()> {
         framed.send(frame?.freeze()).await?;
     }
     Ok(())
+}
+
+/// A duplex stream whose flush can be made to fail on demand.
+struct FailingFlushStream {
+    /// The stream used for ordinary I/O.
+    inner: DuplexStream,
+    /// When set, `poll_flush` reports an injected failure.
+    fail_flush: Arc<AtomicBool>,
+}
+
+impl AsyncRead for FailingFlushStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for FailingFlushStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.fail_flush.load(Ordering::SeqCst) {
+            return Poll::Ready(Err(io::Error::other("injected flush failure")));
+        }
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 /// A request and its reply complete over a duplex stream with no TCP socket.
@@ -183,6 +224,55 @@ async fn client_recovers_bytes_buffered_by_the_frame_reader() -> TestResult {
     Ok(())
 }
 
+/// Framing-buffer bytes precede the preamble leftover in the hand-over.
+#[rstest]
+#[tokio::test]
+async fn into_transport_returns_buffered_bytes_before_preamble_leftovers() -> TestResult {
+    let (client_stream, mut peer) = duplex(4096);
+    let mut acknowledgement = Vec::new();
+    bincode::encode_into_std_write(
+        ServerAck(1),
+        &mut acknowledgement,
+        bincode::config::standard()
+            .with_big_endian()
+            .with_fixed_int_encoding(),
+    )?;
+    let mut first_write = acknowledgement;
+    first_write.extend_from_slice(RAW_TAIL);
+    peer.write_all(&first_write).await?;
+
+    let builder = WireframeClient::builder()
+        .for_stream::<DuplexStream>()
+        .with_preamble(TestPreamble::new(3))
+        .on_preamble_success(|_preamble, stream: &mut DuplexStream| {
+            async move {
+                let mut combined = [0_u8; 8];
+                stream.read_exact(&mut combined).await?;
+                Ok(combined.get(4..).unwrap_or_default().to_vec())
+            }
+            .boxed()
+        });
+    let mut client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
+
+    let mut partial_frame = wireframe::byte_order::write_network_u32(64).to_vec();
+    partial_frame.extend_from_slice(b"part");
+    peer.write_all(&partial_frame).await?;
+    let timed_out = timeout(Duration::from_millis(50), client.receive::<Ping>()).await;
+    assert!(
+        timed_out.is_err(),
+        "an incomplete frame must not produce a reply"
+    );
+
+    let (_stream, unread) = timeout(STEP_TIMEOUT, client.into_transport()).await??;
+    let mut expected = partial_frame;
+    expected.extend_from_slice(RAW_TAIL);
+    assert_eq!(
+        unread, expected,
+        "framing-buffer bytes must precede the preamble leftover"
+    );
+    Ok(())
+}
+
 /// A preamble failure callback can observe a supplied stream too.
 #[rstest]
 #[tokio::test]
@@ -251,6 +341,44 @@ async fn preamble_failure_handler_receives_the_supplied_stream() -> TestResult {
     assert_eq!(
         signal, *b"!",
         "the failure callback must write through the supplied stream"
+    );
+    Ok(())
+}
+
+/// A flush failure returns an error, runs teardown once, and withholds the stream.
+#[rstest]
+#[tokio::test]
+async fn into_transport_flush_failure_runs_teardown_once() -> TestResult {
+    let (client_stream, _peer) = duplex(4096);
+    let fail_flush = Arc::new(AtomicBool::new(false));
+    let teardown_runs = Arc::new(AtomicUsize::new(0));
+    let teardown_counter = Arc::clone(&teardown_runs);
+    let stream = FailingFlushStream {
+        inner: client_stream,
+        fail_flush: Arc::clone(&fail_flush),
+    };
+
+    let builder = WireframeClient::builder()
+        .for_stream::<FailingFlushStream>()
+        .on_connection_setup(|| async {})
+        .on_connection_teardown(move |()| {
+            let counter = Arc::clone(&teardown_counter);
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    let client = timeout(STEP_TIMEOUT, builder.connect_with(stream)).await??;
+
+    fail_flush.store(true, Ordering::SeqCst);
+    let result = timeout(STEP_TIMEOUT, client.into_transport()).await?;
+    assert!(
+        result.is_err(),
+        "a flush failure must not hand over the stream"
+    );
+    assert_eq!(
+        teardown_runs.load(Ordering::SeqCst),
+        1,
+        "a failed hand-over must run teardown exactly once"
     );
     Ok(())
 }

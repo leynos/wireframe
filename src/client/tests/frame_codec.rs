@@ -81,6 +81,30 @@ proptest! {
     }
 }
 
+proptest! {
+    /// An incomplete frame is never consumed, whatever the prefix or split.
+    #[test]
+    fn default_decoder_keeps_incomplete_frames(
+        format in length_format(),
+        payload in vec(any::<u8>(), 1..=MAX_GENERATED_PAYLOAD),
+        keep in any::<usize>(),
+    ) {
+        let config = ClientCodecConfig::default()
+            .length_format(format)
+            .max_frame_length(MAX_GENERATED_PAYLOAD);
+        let wire = frame_codec_bytes(config, &payload)?;
+        let keep = keep % wire.len();
+        let mut truncated = wire.clone();
+        truncated.truncate(keep);
+        let buffered = truncated.clone();
+
+        let decoded = config.decoder().decode(&mut truncated)?;
+
+        prop_assert!(decoded.is_none(), "an incomplete frame must not decode");
+        prop_assert_eq!(truncated, buffered, "the input buffer must be unchanged");
+    }
+}
+
 #[rstest]
 #[case::at_limit(64, true)]
 #[case::over_limit(65, false)]

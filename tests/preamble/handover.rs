@@ -79,6 +79,10 @@ async fn raw_handover_receives_the_bytes_after_the_preamble(
             // Consume the handed-over bytes first; only the remainder can
             // still be waiting in the socket.
             let mut all = unread;
+            assert!(
+                RAW_BYTES.starts_with(&all),
+                "the handed-over bytes must be the exact prefix of the raw phase"
+            );
             if all.len() < RAW_BYTES.len() {
                 let mut rest = vec![0_u8; RAW_BYTES.len() - all.len()];
                 if stream.read_exact(&mut rest).await.is_err() {

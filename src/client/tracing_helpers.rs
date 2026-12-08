@@ -121,6 +121,13 @@ pub(crate) fn close_span(config: &TracingConfig) -> Span {
     dynamic_span!(config.close_level, "client.close")
 }
 
+/// Create a span for the `into_transport` operation.
+///
+/// Like `close`, this ends framed ownership, so it shares the close level.
+pub(crate) fn into_transport_span(config: &TracingConfig) -> Span {
+    dynamic_span!(config.close_level, "client.into_transport")
+}
+
 /// Record elapsed time if timing was enabled for this operation.
 ///
 /// The `start` parameter is `None` when timing is disabled and
