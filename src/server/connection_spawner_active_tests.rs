@@ -312,6 +312,57 @@ where
     }
 }
 
+/// Assert that the peer sees neither data nor a close while a raw phase is
+/// pending.
+async fn assert_peer_pending(client: &mut TcpStream) {
+    let mut probe = [0_u8; 1];
+    assert!(
+        timeout(Duration::from_millis(100), client.read(&mut probe))
+            .await
+            .is_err(),
+        "the raw phase must keep the connection open"
+    );
+}
+
+/// Assert that the peer observes EOF once the raw phase is dropped.
+async fn assert_peer_closed(client: &mut TcpStream) {
+    let mut probe = [0_u8; 1];
+    let closed = timeout(Duration::from_secs(5), client.read(&mut probe))
+        .await
+        .expect("the peer must observe the closed connection");
+    assert_eq!(
+        closed.expect("reading the closed connection must not fail"),
+        0,
+        "dropping the raw phase must close the socket"
+    );
+}
+
+/// Write the preamble and wait until the handed-over raw phase has started.
+async fn start_raw_phase(client: &mut TcpStream, started: &Notify) {
+    write_preamble(
+        client,
+        &TestPreamble {
+            id: 11,
+            message: String::from("handover"),
+        },
+    )
+    .await
+    .expect("write preamble");
+    timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("the raw phase must start before the assertion");
+    tokio::task::yield_now().await;
+}
+
+/// Cancel the raw phase and wait for the tracker to drain.
+async fn cancel_and_drain(shutdown: &CancellationToken, tracker: &TaskTracker) {
+    shutdown.cancel();
+    tracker.close();
+    timeout(Duration::from_secs(5), tracker.wait())
+        .await
+        .expect("cancelling the raw phase must let the tracker drain");
+}
+
 /// The gauge covers a connection whose raw phase owns the stream.
 #[test]
 fn gauge_covers_a_raw_phase_handover() {
@@ -327,13 +378,13 @@ fn gauge_covers_a_raw_phase_handover() {
 
         let teardowns_in_handler = Arc::clone(&teardowns);
         let started_in_handler = Arc::clone(&started);
-        let hooks = handover_hooks(move |stream, _unread| {
+        let hooks = handover_hooks(move |handed_over_stream, _unread| {
             let teardowns_for_handler = Arc::clone(&teardowns_in_handler);
             let started_for_handler = Arc::clone(&started_in_handler);
             Box::pin(async move {
                 // The raw phase must own the live connection until it is
                 // cancelled, or the gauge would cover only a dead socket.
-                let _stream = stream;
+                let _stream = handed_over_stream;
                 let _teardown = RawPhaseTeardown(teardowns_for_handler);
                 started_for_handler.notify_one();
                 std::future::pending::<()>().await;
@@ -351,29 +402,11 @@ fn gauge_covers_a_raw_phase_handover() {
             &tracker,
         );
 
-        write_preamble(
-            &mut client,
-            &TestPreamble {
-                id: 11,
-                message: String::from("handover"),
-            },
-        )
-        .await
-        .expect("write preamble");
-        timeout(Duration::from_secs(5), started.notified())
-            .await
-            .expect("the raw phase must start before the assertion");
-        tokio::task::yield_now().await;
+        start_raw_phase(&mut client, &started).await;
 
         // The peer must not observe a close while the raw phase is pending;
         // a socket dropped when the handler closure returned would fail here.
-        let mut probe = [0_u8; 1];
-        assert!(
-            timeout(Duration::from_millis(100), client.read(&mut probe))
-                .await
-                .is_err(),
-            "the raw phase must keep the connection open"
-        );
+        assert_peer_pending(&mut client).await;
 
         assert_eq!(
             read_active_gauge(&snapshotter),
@@ -381,20 +414,9 @@ fn gauge_covers_a_raw_phase_handover() {
             "a raw phase owning the stream must keep the connection counted"
         );
 
-        shutdown.cancel();
-        tracker.close();
-        timeout(Duration::from_secs(5), tracker.wait())
-            .await
-            .expect("cancelling the raw phase must let the tracker drain");
+        cancel_and_drain(&shutdown, &tracker).await;
 
-        let closed = timeout(Duration::from_secs(5), client.read(&mut probe))
-            .await
-            .expect("the peer must observe the closed connection");
-        assert_eq!(
-            closed.expect("reading the closed connection must not fail"),
-            0,
-            "dropping the raw phase must close the socket"
-        );
+        assert_peer_closed(&mut client).await;
 
         assert_eq!(
             read_active_gauge(&snapshotter),
