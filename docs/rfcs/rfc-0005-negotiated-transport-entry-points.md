@@ -85,11 +85,13 @@ are shipped:
 
 A handed-over connection never enters `PreparedApp`; the application's
 setup/teardown lifecycle hooks do not run for it. That is the setup-time
-hand-over this RFC now treats as in scope, and it satisfies the raw-stream
-consumer criterion in the acceptance section. The alternative from "Staging,
-trade-offs and open decisions" — modelling the raw phase as an in-session
-initial phase with a pass-through framer — remains future work for protocols
-that need in-band transitions after framing has started.
+hand-over this RFC now treats as in scope, and it supplies the mechanism the
+raw-stream consumer criterion in the acceptance section requires. The named HTTP
+`CONNECT`/`Upgrade`, SOCKS5, FTP, and PostgreSQL `CancelRequest` consumer
+fixtures are not part of this change and remain open. The alternative from
+"Staging, trade-offs and open decisions" — modelling the raw phase as an
+in-session initial phase with a pass-through framer — remains future work for
+protocols that need in-band transitions after framing has started.
 
 ## Alternatives
 

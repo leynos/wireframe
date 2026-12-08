@@ -1037,7 +1037,7 @@ callback.
 <!-- tested-example: guide-server-raw-handover -->
 ```rust,no_run
 use futures::FutureExt;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use wireframe::{
     app::WireframeApp,
     server::{PreambleOutcome, WireframeServer},
@@ -1048,6 +1048,22 @@ struct Hello {
     magic: [u8; 4],
 }
 
+/// Read exactly `buf`: handed-over bytes first, then the socket.
+async fn read_exact_raw<S>(
+    stream: &mut S,
+    unread: &mut Vec<u8>,
+    buf: &mut [u8],
+) -> std::io::Result<()>
+where
+    S: AsyncRead + Unpin,
+{
+    let from_unread = unread.len().min(buf.len());
+    let (prefix, rest) = buf.split_at_mut(from_unread);
+    prefix.copy_from_slice(&unread[..from_unread]);
+    unread.drain(..from_unread);
+    stream.read_exact(rest).await
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
@@ -1056,17 +1072,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             async move {
                 Ok(PreambleOutcome::handover(|mut stream, unread| {
                     Box::pin(async move {
-                        // The handed-over bytes precede anything still in the
-                        // socket, so consume them before reading `stream`.
+                        let mut unread = unread;
                         let mut header = [0_u8; 16];
-                        let from_unread = unread.len().min(header.len());
-                        header[..from_unread].copy_from_slice(&unread[..from_unread]);
-                        if from_unread < header.len()
-                            && stream.read_exact(&mut header[from_unread..]).await.is_err()
+                        if read_exact_raw(&mut stream, &mut unread, &mut header)
+                            .await
+                            .is_err()
                         {
                             return;
                         }
-                        let _ = header;
+                        // `unread` now starts at the first body byte. Keep it
+                        // for the next raw read instead of dropping it.
+                        let _body_prefix = unread;
                     })
                 }))
             }
@@ -2895,21 +2911,50 @@ returns the stream with every byte the framing layer read but did not consume.
 The bytes are in wire order: framing-buffer bytes come first, followed by any
 preamble leftover not yet read. Consume them before reading the returned
 stream; together they continue at the exact position the framed client stopped.
+A custom codec whose decoder consumes part of an incomplete frame into its own
+state cannot return those bytes; the default client codec leaves every
+incomplete frame in the buffer.
 
 <!-- tested-example: guide-client-supplied-transport -->
 ```rust,no_run
 use futures::FutureExt;
-use tokio::io::{AsyncReadExt, DuplexStream};
-use wireframe::client::{ClientError, WireframeClient};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream};
+use wireframe::client::WireframeClient;
 
 #[derive(bincode::Encode, bincode::BorrowDecode)]
 struct Hello {
     version: u16,
 }
 
+/// Read exactly `buf`: handed-over bytes first, then the stream.
+async fn read_exact_raw<S>(
+    stream: &mut S,
+    unread: &mut Vec<u8>,
+    buf: &mut [u8],
+) -> std::io::Result<()>
+where
+    S: AsyncRead + Unpin,
+{
+    let from_unread = unread.len().min(buf.len());
+    let (prefix, rest) = buf.split_at_mut(from_unread);
+    prefix.copy_from_slice(&unread[..from_unread]);
+    unread.drain(..from_unread);
+    stream.read_exact(rest).await
+}
+
 #[tokio::main]
-async fn main() -> Result<(), ClientError> {
-    let (stream, _peer) = tokio::io::duplex(1024);
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // The peer acknowledges the one-byte callback read and sends the first
+    // raw header, so the preamble exchange can finish.
+    let (stream, mut peer) = tokio::io::duplex(1024);
+    let peer_task = tokio::spawn(async move {
+        let mut preamble = [0_u8; 2];
+        peer.read_exact(&mut preamble).await?;
+        peer.write_all(&[0x01]).await?;
+        peer.write_all(&[0xAB; 16]).await?;
+        Ok::<(), std::io::Error>(())
+    });
+
     let client = WireframeClient::builder()
         .for_stream::<DuplexStream>()
         .with_preamble(Hello { version: 1 })
@@ -2925,12 +2970,12 @@ async fn main() -> Result<(), ClientError> {
         .await?;
 
     let (mut raw, unread) = client.into_transport().await?;
+    let mut unread = unread;
     let mut header = [0_u8; 16];
-    let from_unread = unread.len().min(header.len());
-    header[..from_unread].copy_from_slice(&unread[..from_unread]);
-    if from_unread < header.len() {
-        raw.read_exact(&mut header[from_unread..]).await?;
-    }
+    read_exact_raw(&mut raw, &mut unread, &mut header).await?;
+    // `unread` now starts at the first body byte, ready for the next read.
+    let _body_prefix = unread;
+    peer_task.await??;
     Ok(())
 }
 ```

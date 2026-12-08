@@ -10,7 +10,9 @@ All notable changes to this project will be documented in this file.
   framed client over it. The builder's stream type defaults to `TcpStream`, so
   existing preamble callbacks, `connect`, and pooled clients are unchanged.
   `WireframeClient::into_transport` flushes accepted frames, runs teardown, and
-  returns the stream with its exact unread bytes in wire order.
+  returns the stream with its unread bytes in wire order. The default client
+  codec leaves every incomplete frame in the buffer for that hand-over; a
+  custom codec whose decoder consumes part of a frame cannot return it.
   `WireframeServer::on_preamble_decode_outcome` returns a `PreambleOutcome`
   that either enters the framed application or hands the owned `TcpStream` and
   its unread bytes to an application-owned raw phase, which runs under the same
