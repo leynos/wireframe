@@ -1,0 +1,13 @@
+error[E0599]: no method named `connect` found for struct `WireframeClientBuilder<BincodeSerializer, (), (), ClientCodecConfig, DuplexStream>` in the current scope
+  --> tests/ui/client_for_stream_connect_rejected.rs:12:10
+   |
+10 |     let _ = WireframeClientBuilder::new()
+   |             ----------------------------- method `connect` is available on `WireframeClientBuilder`
+11 |         .for_stream::<DuplexStream>()
+12 |         .connect(addr)
+   |          ^^^^^^^
+   |
+help: there is a method `connect_with` with a similar name
+   |
+12 |         .connect_with(addr)
+   |                 +++++
