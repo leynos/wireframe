@@ -2962,6 +2962,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             async move {
                 let mut accepted = [0_u8; 1];
                 stream.read_exact(&mut accepted).await?;
+                if accepted[0] != 0x01 {
+                    return Err(std::io::Error::other("peer rejected the handshake"));
+                }
                 Ok(Vec::new())
             }
             .boxed()

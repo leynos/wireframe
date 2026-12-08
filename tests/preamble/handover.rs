@@ -149,7 +149,9 @@ async fn framed_outcome_continues_into_the_application() -> TestResult {
             })
             .connect(addr)
             .await?;
-        let reply = client.call_correlated(request).await?;
+        let reply = timeout(STEP_TIMEOUT, client.call_correlated(request))
+            .await
+            .map_err(|_| io::Error::other("the framed request must receive a reply"))??;
         client.close().await;
 
         assert_eq!(reply.id(), 1, "the reply must carry the routed identifier");
