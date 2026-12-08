@@ -35,7 +35,15 @@ use super::buffered::{CHANNEL_CAPACITY, continuation_frame};
 use crate::{
     fallible_check::check,
     fallible_check_equal::check_equal,
-    inactivity_support::{Captured, Connection, InactivityApp, PERIOD, ROUTE, ScriptedProtocol},
+    inactivity_support::{
+        Captured,
+        Connection,
+        ExpiryLog,
+        InactivityApp,
+        PERIOD,
+        ROUTE,
+        ScriptedProtocol,
+    },
     streaming_support::{STREAMING_ROUTE, assembly_frame},
 };
 
@@ -120,6 +128,47 @@ fn touching_parked(
     })
 }
 
+/// A connection whose live body stalls and whose parked handler would touch
+/// the deadline.
+struct StalledFixture {
+    /// Connection driven by the case.
+    connection: Connection,
+    /// Expiries the scripted protocol observed.
+    log: ExpiryLog,
+    /// Times the parked handler touched the deadline.
+    touches: Arc<AtomicUsize>,
+    /// Signals that the stalled handler started.
+    live_started: Arc<Notify>,
+}
+
+/// Prepare the two stalled-body boundary cases.
+async fn stalled_fixture() -> TestResult<StalledFixture> {
+    let captured = Captured::<InactivityHandle>::default();
+    let touches = Arc::new(AtomicUsize::new(0));
+    let protocol = ScriptedProtocol::new(&[], None).with_setup({
+        let capture_slot = captured.clone();
+        move |_handle, ctx: &ConnectionContext| {
+            capture_slot.set(ctx.inactivity().cloned());
+        }
+    });
+    let live_started = Arc::new(Notify::new());
+    let log = protocol.log();
+    let app = InactivityApp::new()?
+        .inactivity(InactivityConfig::new(STALLED_PERIOD).rearm_on(ActivityRule::Manual))
+        .with_message_assembler(TestAssembler)
+        .streaming_route(STREAMING_ROUTE, stalling_stream(Arc::clone(&live_started)))?
+        .route_response(ROUTE, touching_parked(captured, Arc::clone(&touches)))?
+        .with_protocol(protocol)
+        .read_timeout_ms(STALLED_READ_TIMEOUT_MS);
+    let connection = Connection::start(app).await?;
+    Ok(StalledFixture {
+        connection,
+        log,
+        touches,
+        live_started,
+    })
+}
+
 /// A close requested by parked work is carried out before a due expiry.
 ///
 /// The parked handler records the close while the drain runs, and the deadline
@@ -184,24 +233,12 @@ async fn a_close_requested_by_parked_work_wins_over_a_due_expiry() -> TestResult
 /// before the parked work starts.
 #[tokio::test(start_paused = true)]
 async fn an_overdue_expiry_is_judged_before_parked_work_after_a_stall() -> TestResult {
-    let captured = Captured::<InactivityHandle>::default();
-    let touches = Arc::new(AtomicUsize::new(0));
-    let protocol = ScriptedProtocol::new(&[], None).with_setup({
-        let capture_slot = captured.clone();
-        move |_handle, ctx: &ConnectionContext| {
-            capture_slot.set(ctx.inactivity().cloned());
-        }
-    });
-    let live_started = Arc::new(Notify::new());
-    let log = protocol.log();
-    let app = InactivityApp::new()?
-        .inactivity(InactivityConfig::new(STALLED_PERIOD).rearm_on(ActivityRule::Manual))
-        .with_message_assembler(TestAssembler)
-        .streaming_route(STREAMING_ROUTE, stalling_stream(Arc::clone(&live_started)))?
-        .route_response(ROUTE, touching_parked(captured, Arc::clone(&touches)))?
-        .with_protocol(protocol)
-        .read_timeout_ms(STALLED_READ_TIMEOUT_MS);
-    let mut connection = Connection::start(app).await?;
+    let StalledFixture {
+        mut connection,
+        log,
+        touches,
+        live_started,
+    } = stalled_fixture().await?;
 
     // The first frame and the continuations fill the body channel; the next
     // chunk cannot be admitted, and the body stalls until the connection gives
@@ -247,24 +284,12 @@ async fn an_overdue_expiry_is_judged_before_parked_work_after_a_stall() -> TestR
 /// would touch the handle and replace the expired deadline.
 #[tokio::test(start_paused = true)]
 async fn an_expiry_overdue_after_a_stall_precedes_an_already_parked_request() -> TestResult {
-    let captured = Captured::<InactivityHandle>::default();
-    let touches = Arc::new(AtomicUsize::new(0));
-    let protocol = ScriptedProtocol::new(&[], None).with_setup({
-        let capture_slot = captured.clone();
-        move |_handle, ctx: &ConnectionContext| {
-            capture_slot.set(ctx.inactivity().cloned());
-        }
-    });
-    let live_started = Arc::new(Notify::new());
-    let log = protocol.log();
-    let app = InactivityApp::new()?
-        .inactivity(InactivityConfig::new(STALLED_PERIOD).rearm_on(ActivityRule::Manual))
-        .with_message_assembler(TestAssembler)
-        .streaming_route(STREAMING_ROUTE, stalling_stream(Arc::clone(&live_started)))?
-        .route_response(ROUTE, touching_parked(captured, Arc::clone(&touches)))?
-        .with_protocol(protocol)
-        .read_timeout_ms(STALLED_READ_TIMEOUT_MS);
-    let mut connection = Connection::start(app).await?;
+    let StalledFixture {
+        mut connection,
+        log,
+        touches,
+        live_started,
+    } = stalled_fixture().await?;
 
     // The live body starts, then a complete request for the touching handler
     // arrives while the body is still live, so it parks behind the body.
