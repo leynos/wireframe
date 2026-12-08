@@ -1,4 +1,13 @@
-//! Shared helpers for the preamble integration tests.
+//! Shared fixtures for the preamble integration tests.
+//!
+//! [`HotlinePreamble`] and its encoders build the handshake the tests send,
+//! [`request_frame`] builds the framed request they write afterwards, and
+//! [`connect_announcing`] opens a connection that has already announced a
+//! client version. The callback helpers signal through a shared holder so a
+//! test can observe the server's success or failure path. [`WAIT_LIMIT`]
+//! bounds every wait so a regression fails instead of hanging, and
+//! [`SetupCounter`] with [`wait_for_setups`] tells a test when the server has
+//! finished the handshake before it sends a request.
 
 use std::{
     error::Error,

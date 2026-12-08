@@ -1,4 +1,15 @@
-//! Connection task spawning for [`WireframeServer`].
+//! Spawn per-connection tasks for [`WireframeServer`].
+//!
+//! The accept loop hands each accepted socket to one spawned task. The task
+//! reads and validates the typed preamble, runs the configured success or
+//! failure callback, and then drives the prepared application. Once the
+//! success callback accepts the decoded preamble, the task carries the value
+//! with the peer address in a
+//! [`ConnectionOrigin`](crate::hooks::ConnectionOrigin) and forwards it
+//! through `PreparedApp::handle_connection_with_shutdown`, so the
+//! connection's processing context can expose it to protocol hooks. A failed,
+//! rejected or abandoned handshake drops the preamble before any origin holds
+//! it.
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 

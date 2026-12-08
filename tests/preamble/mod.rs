@@ -1,4 +1,12 @@
-//! Tests for connection preamble reading.
+//! Integration coverage for connection preamble reading and hand-off.
+//!
+//! `basic` covers parsing, and `callbacks` covers the success and failure
+//! callback contract. `carried` and `isolation` prove that an accepted
+//! preamble reaches only its own connection's context, while `retention`
+//! proves that failed, rejected and abandoned handshakes keep nothing.
+//! `responses` and `timeouts` cover the handler replies and the timing
+//! boundaries. `support` holds the preamble types, frame builders, callback
+//! holders and setup counters shared by those modules.
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 

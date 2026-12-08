@@ -1,4 +1,9 @@
 //! Unit coverage for connection-local runtime finalization.
+//!
+//! The cases drive `ConnectionRuntime` through cancellation, a decode
+//! rejection and a teardown panic, and assert that teardown runs at most once
+//! and only for a connection whose setup state was armed. The finalizer tests
+//! cover the transition from not-set-up through armed to finalized.
 
 use std::{
     io,

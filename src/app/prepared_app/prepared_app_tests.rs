@@ -1,4 +1,9 @@
 //! Tests for prepared-application instrumentation seams.
+//!
+//! The cases drive `PreparedApp`'s preparation and connection entry points
+//! with an injected monotonic clock, a counting seam or a recorded protocol,
+//! and assert the values the instrumentation reports for the installed
+//! protocol and message assembler.
 
 use std::{
     cell::Cell,
