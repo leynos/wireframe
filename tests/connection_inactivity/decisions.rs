@@ -2,11 +2,10 @@
 //!
 //! The expiry hook may close, re-arm, or disarm. Most cases drive one prepared
 //! connection under a paused clock and assert the instant the connection
-//! closes or stays open and that teardown runs exactly once. Where the peer
-//! reads, they also assert the frames it reads. The queued-push case asserts
-//! the frames and teardown without the close instant, and the case for a peer
-//! that stops reading asserts that the connection still ends within a fixed
-//! bound.
+//! closes or stays open and that teardown runs exactly once. Some also assert
+//! the frames the peer reads. The queued-push case asserts the frames and
+//! teardown without the close instant, and the case for a peer that stops
+//! reading asserts that the connection still ends within a fixed bound.
 
 use std::{sync::Arc, time::Duration};
 
