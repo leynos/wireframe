@@ -409,16 +409,16 @@ mod tests {
             leftover in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
             consumed in 0usize..=64,
         ) {
-            let consumed = consumed.min(leftover.len());
+            let cursor = consumed.min(leftover.len());
             let mut stream = RewindStream::new(leftover.clone(), ());
-            stream.set_pos_for_tests(consumed);
+            stream.set_pos_for_tests(cursor);
 
             let (inner, unread) = stream.into_parts();
 
             proptest::prop_assert_eq!(inner, ());
             proptest::prop_assert_eq!(
                 unread.as_slice(),
-                leftover.get(consumed..).unwrap_or_default(),
+                leftover.get(cursor..).unwrap_or_default(),
             );
         }
     }

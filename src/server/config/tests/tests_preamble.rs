@@ -188,12 +188,11 @@ async fn test_preamble_handler_registration(
     let mut stream = accept_stream(bound_listener?).await?;
     match handler {
         PreambleHandlerKind::Success => {
-            let success_handler = configured_server
+            let success_slot = configured_server
                 .on_preamble_success
                 .as_ref()
                 .expect("success handler missing");
-            let crate::server::PreambleSuccessSlot::Legacy(success_handler) = success_handler
-            else {
+            let crate::server::PreambleSuccessSlot::Legacy(success_handler) = success_slot else {
                 return Err(io::Error::other("expected a legacy success handler"));
             };
             let preamble = TestPreamble {
