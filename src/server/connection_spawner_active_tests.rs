@@ -327,30 +327,34 @@ async fn assert_peer_pending(client: &mut TcpStream) {
 /// Assert that the peer observes EOF once the raw phase is dropped.
 async fn assert_peer_closed(client: &mut TcpStream) {
     let mut probe = [0_u8; 1];
-    let closed = timeout(Duration::from_secs(5), client.read(&mut probe))
-        .await
-        .expect("the peer must observe the closed connection");
+    let Ok(closed) = timeout(Duration::from_secs(5), client.read(&mut probe)).await else {
+        panic!("the peer must observe the closed connection");
+    };
+    let Ok(byte_count) = closed else {
+        panic!("reading the closed connection must not fail");
+    };
     assert_eq!(
-        closed.expect("reading the closed connection must not fail"),
-        0,
+        byte_count, 0,
         "dropping the raw phase must close the socket"
     );
 }
 
 /// Write the preamble and wait until the handed-over raw phase has started.
 async fn start_raw_phase(client: &mut TcpStream, started: &Notify) {
-    write_preamble(
+    let written = write_preamble(
         client,
         &TestPreamble {
             id: 11,
             message: String::from("handover"),
         },
     )
-    .await
-    .expect("write preamble");
-    timeout(Duration::from_secs(5), started.notified())
-        .await
-        .expect("the raw phase must start before the assertion");
+    .await;
+    assert!(written.is_ok(), "writing the preamble must succeed");
+    let started_on_time = timeout(Duration::from_secs(5), started.notified()).await;
+    assert!(
+        started_on_time.is_ok(),
+        "the raw phase must start before the assertion"
+    );
     tokio::task::yield_now().await;
 }
 
@@ -358,9 +362,11 @@ async fn start_raw_phase(client: &mut TcpStream, started: &Notify) {
 async fn cancel_and_drain(shutdown: &CancellationToken, tracker: &TaskTracker) {
     shutdown.cancel();
     tracker.close();
-    timeout(Duration::from_secs(5), tracker.wait())
-        .await
-        .expect("cancelling the raw phase must let the tracker drain");
+    let drained = timeout(Duration::from_secs(5), tracker.wait()).await;
+    assert!(
+        drained.is_ok(),
+        "cancelling the raw phase must let the tracker drain"
+    );
 }
 
 /// The gauge covers a connection whose raw phase owns the stream.
