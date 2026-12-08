@@ -200,7 +200,10 @@ async fn server_stop_cancels_a_pending_raw_phase(
     wait_for_server_readiness(ready_rx).await?;
 
     let mut stream = TcpStream::connect(addr).await?;
-    send_preamble_with_raw(&mut stream).await?;
+    // Send only the preamble. Bytes left unread in the socket would make the
+    // eventual close a reset instead of a FIN, which is a different scenario
+    // from the one under test.
+    stream.write_all(b"TRTPHOTL\x00\x01\x00\x02").await?;
     timeout(STEP_TIMEOUT, started_rx).await??;
 
     // While the raw phase is pending it owns the connection: the peer must
