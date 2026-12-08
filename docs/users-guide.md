@@ -1061,7 +1061,7 @@ where
     let (prefix, rest) = buf.split_at_mut(from_unread);
     prefix.copy_from_slice(&unread[..from_unread]);
     unread.drain(..from_unread);
-    stream.read_exact(rest).await
+    stream.read_exact(rest).await.map(|_| ())
 }
 
 #[tokio::main]
@@ -2939,7 +2939,7 @@ where
     let (prefix, rest) = buf.split_at_mut(from_unread);
     prefix.copy_from_slice(&unread[..from_unread]);
     unread.drain(..from_unread);
-    stream.read_exact(rest).await
+    stream.read_exact(rest).await.map(|_| ())
 }
 
 #[tokio::main]
