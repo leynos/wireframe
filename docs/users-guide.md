@@ -1032,7 +1032,10 @@ stays counted while it owns the stream, server shutdown cancels the future, and
 connection never enters `WireframeApp`, so the application's setup and teardown
 hooks do not run for it; the handler owns its own cleanup. An error returned by
 the outcome callback rejects the connection exactly like the legacy success
-callback.
+callback. Hand-over and raw-phase completion are logged at `debug!`: the
+`connection.handover` event carries `peer_addr` and `outcome = "raw_phase"`, and
+`raw_phase.finished` carries `outcome = "completed"` or `"cancelled"`. Neither
+event includes the stream or the buffered bytes.
 
 <!-- tested-example: guide-server-raw-handover -->
 ```rust,no_run

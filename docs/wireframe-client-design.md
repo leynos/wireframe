@@ -387,6 +387,7 @@ high-frequency data operations (send, receive, call, streaming). When no
 | `call_correlated()` | `client.call_correlated` | `correlation_id` (deferred), `result`      |
 | `call_streaming()`  | `client.call_streaming`  | `correlation_id`, `frame.bytes` (deferred) |
 | `close()`           | `client.close`           | (none)                                     |
+| `into_transport()`  | `client.into_transport`  | (none)                                     |
 
 **Per-frame streaming events**: `ResponseStream` emits `tracing::debug!` events
 (not spans) on each received data frame and on stream termination:
