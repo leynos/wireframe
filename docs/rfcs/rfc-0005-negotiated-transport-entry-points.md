@@ -74,8 +74,10 @@ are shipped:
 - On the client, `WireframeClientBuilder::for_stream` selects any
   `AsyncRead + AsyncWrite + Unpin` stream, `connect_with` runs the framed
   client over it, and `WireframeClient::into_transport` flushes accepted
-  frames, runs teardown, and returns the stream with the exact unread bytes in
-  wire order.
+  frames, runs teardown, and returns the stream with the unread bytes it
+  buffered in wire order. The default client decoder leaves every incomplete
+  frame in that buffer; a custom decoder that consumes part of a frame cannot
+  return those bytes.
 - On the server, `WireframeServer::on_preamble_decode_outcome` accepts a
   callback returning `PreambleOutcome`. `PreambleOutcome::Framed` continues
   into the prepared application; `PreambleOutcome::Handover` passes the owned

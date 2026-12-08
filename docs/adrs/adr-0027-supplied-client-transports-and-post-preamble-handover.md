@@ -214,9 +214,10 @@ releases the accept-time guard exactly once.
   unread bytes must be the only copy.
 - Do not hand the stream to a task outside the tracker: that would let
   `drained()` resolve before the application stopped using the socket.
-- Do not run teardown inside the future that shutdown drops: teardown must run
-  once, after the stream is no longer owned, and must not depend on a future
-  the stop token can discard.
+- Do not rely on asynchronous cleanup after an `await` in a raw-phase future:
+  shutdown drops the future, so only synchronous destructors run. A raw phase
+  that must release resources should hold cancellation-safe `Drop` guards, and
+  no framework teardown runs once the stream has been dropped.
 - Do not let `connect_with` accept a stream type other than the builder's
   selected type: the mismatch is a compile-time error.
 - Do not change the legacy success callback or the bincode preamble wire

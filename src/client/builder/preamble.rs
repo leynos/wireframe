@@ -59,9 +59,10 @@ where
     ///
     /// Call this before [`with_preamble`](Self::with_preamble) and before
     /// registering preamble callbacks. A callback is typed for the stream it
-    /// reads from, so it cannot be moved to another stream type; this method
-    /// therefore clears any preamble callbacks already registered. The
-    /// preamble value, its timeout, and every other builder setting are kept.
+    /// reads from, so it cannot be moved to another stream type. Registering a
+    /// callback before this method is a programming error: debug builds panic,
+    /// and release builds discard the callback. The preamble value, its
+    /// timeout, and every other builder setting are kept.
     ///
     /// Use [`connect_with`](Self::connect_with) to connect over the selected
     /// stream.
