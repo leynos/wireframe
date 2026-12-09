@@ -7,6 +7,7 @@
 
 use log::warn;
 use tokio::io;
+use tracing::debug;
 
 use super::{ConnectionProcessingContext, PublishedConnection};
 use crate::{
@@ -18,7 +19,9 @@ use crate::{
     },
     close::{CloseControl, DrainSignal},
     codec::FrameCodec,
+    metrics::close::{ClosePreemptionCause, inc_close_preemption},
     serializer::Serializer,
+    session::ConnectionId,
 };
 
 /// What setup produced before the connection's framed work began.
@@ -105,6 +108,27 @@ pub(super) async fn await_setup<C>(
         () = stops.drain.expired() => SetupOutcome::Drained,
         () = stops.close.preempted() => SetupOutcome::Closed,
     }
+}
+
+/// Report a close or drain that ended setup before it produced state.
+///
+/// The connection is published before setup runs, so a caller can end it
+/// while the callback is still pending. That is a new way for a connection to
+/// stop without ever entering the framed loop, and the stage is named in the
+/// log because an operator otherwise cannot tell it from a loop preemption.
+/// The counter is the same one the frame loop increments, so a dashboard sees
+/// every close that had to preempt work.
+pub(super) fn report_setup_preemption(
+    connection_id: Option<ConnectionId>,
+    cause: ClosePreemptionCause,
+) {
+    inc_close_preemption(cause);
+    debug!(
+        stage = "setup",
+        cause = cause.as_str(),
+        connection_id = ?connection_id,
+        "connection setup preempted before it produced state"
+    );
 }
 
 /// Report a processing failure after teardown has run, then return it.

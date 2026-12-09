@@ -121,17 +121,26 @@ fn login_handler() -> Handler<Envelope> {
     })
 }
 
+/// Reply with what the connection view lends, or a fixed diagnostic.
+fn session_reply(connection: &ConnectionView<'_>) -> Response<Envelope, ()> {
+    let report = connection.state::<Session>().map_or_else(
+        || String::from("no session"),
+        |session| session.report(connection),
+    );
+    Response::Single(Envelope::new(WHOAMI_ROUTE, None, report.into_bytes()))
+}
+
 /// Reply with the session the connection view lends.
 fn whoami_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope, connection| {
-        Box::pin(async move {
-            let report = connection.state::<Session>().map_or_else(
-                || String::from("no session"),
-                |session| session.report(&connection),
-            );
-            Response::Single(Envelope::new(WHOAMI_ROUTE, None, report.into_bytes()))
-        })
-    })
+    Arc::new(|_request: &Envelope, connection| Box::pin(async move { session_reply(&connection) }))
+}
+
+/// Reply with the session for an identifier no route registered.
+///
+/// The fallback receives the same view as a routed handler, so a connection
+/// that falls back must still read its own state.
+fn fallback_handler() -> ResponseHandler<Envelope> {
+    Arc::new(|_request: &Envelope, connection| Box::pin(async move { session_reply(&connection) }))
 }
 
 /// Reply with the session and the number of body bytes received.
@@ -199,6 +208,7 @@ fn build_app(
         .route(LOGIN_ROUTE, login_handler())?
         .route_response(WHOAMI_ROUTE, whoami_handler())?
         .streaming_route(UPLOAD_ROUTE, upload_handler())?
+        .fallback(fallback_handler())
         .wrap(CountRequests)?
         .on_connection_setup(move |connection: ConnectionView<'static>| {
             let published = Arc::clone(&setup_registry);

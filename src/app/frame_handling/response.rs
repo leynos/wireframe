@@ -109,7 +109,7 @@ where
         .with_deferred_slot(close_slot.clone());
     // Middleware that rebuilds the request must carry the slot itself; there is
     // no implicit task-local fallback, and a rebuild that drops the slot loses
-    // the close hand-off (#1014).
+    // the close hand-off.
     let call = service.call(request);
     let Some((handled, finished_at)) = run_handler_with_pushes(
         &mut ctx,

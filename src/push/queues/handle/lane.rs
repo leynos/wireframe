@@ -18,6 +18,7 @@ use super::{
     super::{FrameLike, PushError, PushPriority, seal, waits::record_first_pending},
     PushHandle,
 };
+use crate::metrics::push_writes::{PushRefusalReason, inc_push_refusal};
 
 impl<F: FrameLike> PushHandle<F> {
     /// Stop awaited pushes waiting for capacity until setup has finished.
@@ -90,6 +91,7 @@ impl<F: FrameLike> PushHandle<F> {
                 // so capacity can only appear once setup ends. Waiting for it
                 // would strand the connection whenever setup is the caller.
                 if self.0.setup_hold.is_held() {
+                    inc_push_refusal(PushRefusalReason::Setup);
                     debug!("push refused during setup: priority={priority:?}, queue full");
                     return Err(PushError::QueueFull);
                 }

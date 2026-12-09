@@ -849,6 +849,19 @@ application's `SessionRegistry`.
   `PushError::RateLimited` when there is room but no permit.
 - **The awaited pushes reserve capacity first**, and then wait for a permit. The
   order used to be the other way round.
+- **Setup holds the queues.** Until `on_connection_setup` returns, nothing
+  drains a connection's push lanes. A push within capacity is accepted and
+  delivered once the connection starts. An awaited push that finds a lane full
+  returns `PushError::QueueFull` at once, rather than waiting for a drain that
+  cannot start until setup returns; the same applies to every other producer
+  that addresses the published connection. Once setup returns, a full lane is
+  ordinary back-pressure again. See
+  [Setup and teardown](users-guide.md#setup-and-teardown).
+- **An unusable push-queue template ends the connection before setup.**
+  Preparation already rejects one with `PrepareError::InvalidPushConfig`; a
+  template that still fails when the connection is published is a defensive
+  backstop. That connection ends before setup, so neither setup nor teardown
+  runs.
 - **`with_codec` clears the queue template and registry**, as it does the
   protocol.
 
@@ -1276,6 +1289,8 @@ tracks the staged plan.
 - [ ] Build with Rust 1.95 or newer, and pin both crates.
 - [ ] Remove `linger`, extractors, and `app_data`.
 - [ ] Add the connection view to handlers, middleware, and connection setup.
+- [ ] Handle `PushError::QueueFull` from awaited pushes inside
+      `on_connection_setup`.
 - [ ] Add the fragmentation limits, and the new error and `Response` arms.
 - [ ] Update `ProtocolHooks`, `ConnectionContext`, and assembler code.
 - [ ] Move per-connection state out of the application factory, into the

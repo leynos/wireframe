@@ -64,7 +64,7 @@ async fn prepared_with_teardown(calls: Arc<AtomicUsize>) -> TestPrepared {
 }
 
 /// Borrow the prepared application as the runtime's processing context.
-fn context<'a, C, F>(
+pub(super) fn context<'a, C, F>(
     prepared: &'a PreparedApp<BincodeSerializer, C, Envelope, F>,
     shutdown: &'a CancellationToken,
 ) -> ConnectionProcessingContext<'a, BincodeSerializer, C, Envelope, F>

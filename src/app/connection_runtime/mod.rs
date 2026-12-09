@@ -105,6 +105,10 @@ mod recovery_peer_tests;
 #[path = "lending_tests.rs"]
 mod lending_tests;
 
+#[cfg(test)]
+#[path = "publish_failure_tests.rs"]
+mod publish_failure_tests;
+
 use std::{collections::HashMap, io, num::NonZeroUsize, panic::AssertUnwindSafe};
 
 use finalizer::{ConnectionFinalizer, FinalizationOutcome};

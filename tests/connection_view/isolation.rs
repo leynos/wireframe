@@ -1,8 +1,14 @@
 //! Proof that concurrent connections observe their own state and identity.
+//!
+//! Every dispatch surface that receives a `ConnectionView` is exercised:
+//! `route`, `route_response`, `streaming_route`, and the fallback handler.
 
 use wireframe_testing::TestResult;
 
 use super::support::{Client, LOGIN_ROUTE, UPLOAD_ROUTE, WHOAMI_ROUTE, field, finish, serve};
+
+/// Identifier no route registers, so the fallback handler answers it.
+const FALLBACK_ROUTE: u32 = 4;
 
 /// What one client learned about its connection from each dispatch surface.
 struct Observed {
@@ -10,6 +16,8 @@ struct Observed {
     whoami: String,
     /// Reply from the `streaming_route` handler.
     upload: String,
+    /// Reply from the fallback handler for an unregistered identifier.
+    fallback: String,
     /// Address the server should have reported as this connection's peer.
     local_addr: String,
 }
@@ -32,12 +40,14 @@ async fn converse(
     // that read shared state would report the other connection's name.
     both_logged_in.wait().await;
     let whoami = client.request(WHOAMI_ROUTE, b"").await?;
+    let fallback = client.request(FALLBACK_ROUTE, b"").await?;
     let upload = client.request(UPLOAD_ROUTE, b"12345").await?;
     let local_addr = client.local_addr.to_string();
     client.close().await?;
     Ok(Observed {
         whoami,
         upload,
+        fallback,
         local_addr,
     })
 }
@@ -52,15 +62,16 @@ fn expect_field(report: &str, key: &str, expected: &str) -> TestResult {
 
 /// Check every surface reported this client's own session.
 fn expect_own_session(observed: &Observed, name: &str) -> TestResult {
-    for report in [&observed.whoami, &observed.upload] {
+    for report in [&observed.whoami, &observed.upload, &observed.fallback] {
         expect_field(report, "name", name)?;
         expect_field(report, "peer", &observed.local_addr)?;
     }
     // The middleware counted the login before the handler ran, then the
-    // whoami request itself; the streaming route bypasses the chain, so the
-    // count it reports is unchanged.
+    // whoami request itself; the streaming route and the fallback bypass the
+    // chain, so the count they report is unchanged.
     expect_field(&observed.whoami, "requests", "2")?;
     expect_field(&observed.upload, "requests", "2")?;
+    expect_field(&observed.fallback, "requests", "2")?;
     expect_field(&observed.upload, "body", "5")
 }
 
@@ -97,6 +108,8 @@ async fn concurrent_connections_observe_their_own_state_in_every_handler() -> Te
     }
     expect_field(&alice.upload, "id", alice_id)?;
     expect_field(&bob.upload, "id", bob_id)?;
+    expect_field(&alice.fallback, "id", alice_id)?;
+    expect_field(&bob.fallback, "id", bob_id)?;
 
     finish(server).await?;
     Ok(())

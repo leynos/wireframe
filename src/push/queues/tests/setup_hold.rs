@@ -8,9 +8,13 @@
 //! ordinary back-pressure again.
 
 use futures::FutureExt;
+#[cfg(feature = "metrics")]
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use rstest::rstest;
 
 use super::super::{PushHandle, PushQueues};
+#[cfg(feature = "metrics")]
+use crate::metrics::PUSH_REFUSALS;
 use crate::push::{PushError, PushPriority};
 
 /// Build single-slot queues whose handle is held as a server holds it.
@@ -61,6 +65,14 @@ async fn held_lane_accepts_a_push_below_capacity(#[case] priority: PushPriority)
 #[case::low(PushPriority::Low)]
 #[tokio::test]
 async fn held_lane_refuses_a_push_at_capacity_without_waiting(#[case] priority: PushPriority) {
+    #[cfg(feature = "metrics")]
+    let recorder = DebuggingRecorder::new();
+    #[cfg(feature = "metrics")]
+    let snapshotter = recorder.snapshotter();
+    // The recorder is thread-local, and a current-thread runtime keeps the
+    // push on this test's thread.
+    #[cfg(feature = "metrics")]
+    let _recorder = ::metrics::set_default_local_recorder(&recorder);
     let (mut queues, handle) = held_queues();
     push(&handle, priority, 1)
         .await
@@ -87,6 +99,27 @@ async fn held_lane_refuses_a_push_at_capacity_without_waiting(#[case] priority: 
         queues.recv().now_or_never().is_none(),
         "the refused frame must not have been queued"
     );
+    #[cfg(feature = "metrics")]
+    {
+        let rows = snapshotter.snapshot().into_vec();
+        let counted = rows.iter().find_map(|(key, _, _, value)| {
+            let labelled = key
+                .key()
+                .labels()
+                .any(|label| label.key() == "reason" && label.value() == "setup");
+            match value {
+                DebugValue::Counter(total) if labelled && key.key().name() == PUSH_REFUSALS => {
+                    Some(*total)
+                }
+                _ => None,
+            }
+        });
+        assert_eq!(
+            counted,
+            Some(1),
+            "a setup-time refusal must be counted once under reason=setup"
+        );
+    }
 }
 
 /// The hold on one lane does not refuse a push the other lane has room for.

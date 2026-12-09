@@ -2459,6 +2459,7 @@ label.
 | `wireframe_response_cancellations_total`                  | Counter   | Streamed replies cut short, by `reason`.                 |
 | `wireframe_push_writes_abandoned_total`                   | Counter   | Pushed frames dropped before delivery, by `reason`.      |
 | `wireframe_push_rate_limited_total`                       | Counter   | Only `try_push` calls refused by the rate limit.         |
+| `wireframe_push_refusals_total`                           | Counter   | Awaited pushes refused while setup holds a full lane.    |
 | `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`. |
 
 _Table 7: Server metrics._
@@ -2468,15 +2469,18 @@ task ends, so the gauge covers the preamble and teardown, and is released after
 a panic.
 
 The `recovery_policy` label of `wireframe_codec_errors_total` is the policy
-that was applied, rather than the one a hook asked for. The cancellation and
-abandonment `reason` labels are `idle_grace_expired` and `shutdown`. The
-`outcome` of `wireframe_push_drops_total` is `no_dlq`, `dlq_full`, or
-`dlq_closed`, and a frame that the dead-letter queue accepted is not counted.
+that was applied, rather than the one a hook asked for. The cancellation
+`reason` labels are `idle_grace_expired` and `shutdown`; the abandonment
+`reason` labels add `close_deadline` and `close_immediate`. The `outcome` of
+`wireframe_push_drops_total` is `no_dlq`, `dlq_full`, or `dlq_closed`, and a
+frame that the dead-letter queue accepted is not counted.
 
 The `outcome` of `wireframe_app_response_sends_total` is one of `success`,
 `serialization_failure`, `codec_rejected`, or `transport_failure`. A failed
 send also logs a warning with a matching `category`, along with a `stage` of
-`serialize` or `write`, so that logs and metrics can be correlated.
+`serialize` or `write`, so that logs and metrics can be correlated. The
+`reason` of `wireframe_push_refusals_total` is `setup`, the window in which a
+connection's setup callback has not returned and nothing drains its lanes.
 
 #### Streaming body metrics
 
@@ -3925,9 +3929,12 @@ task carries out:
 
 Operators can observe close traffic through `wireframe_close_requests_total` (by
 `mode`), `wireframe_close_outcomes_total` (by `outcome`), and
-`wireframe_close_preemptions_total` (by `cause`). When a graceful close's
-deadline discards push frames it had accepted, it logs a warning naming the
-connection, peer address, number of discarded frames, and elapsed time.
+`wireframe_close_preemptions_total` (by `cause`). A close that preempts a
+pending setup counts in the preemption counter exactly as one that preempts the
+frame loop, and its debug record names `stage=setup`, the cause, and the
+connection identifier. When a graceful close's deadline discards push frames it
+had accepted, it logs a warning naming the connection, peer address, number of
+discarded frames, and elapsed time.
 
 A task that is not the connection's own pushes a final frame and closes like
 this:

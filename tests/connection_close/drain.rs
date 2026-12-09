@@ -1,6 +1,12 @@
 //! A server stop with a drain deadline closes every connection gracefully.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use bytes::Bytes;
 #[cfg(feature = "metrics")]
@@ -13,6 +19,7 @@ use tokio::{
 use wireframe::{
     app::WireframeApp,
     close::{CloseMode, CloseRequest},
+    session::SessionRegistry,
 };
 use wireframe_testing::TestResult;
 
@@ -189,14 +196,25 @@ async fn a_pending_setup_cannot_hold_the_drain_past_its_deadline() -> TestResult
     const SLACK: Duration = Duration::from_secs(3);
 
     let entered = Arc::new(Notify::new());
+    let registry = Arc::new(SessionRegistry::<Bytes>::new());
+    let teardowns = Arc::new(AtomicUsize::new(0));
+    let setup_teardowns = Arc::clone(&teardowns);
     let default_app: WireframeApp = WireframeApp::default();
-    let app = default_app.on_connection_setup({
-        let setup_entered = Arc::clone(&entered);
-        move |_| {
-            setup_entered.notify_one();
-            std::future::pending::<()>()
-        }
-    })?;
+    let app = default_app
+        .with_session_registry(Arc::clone(&registry))
+        .on_connection_setup({
+            let setup_entered = Arc::clone(&entered);
+            move |_| {
+                setup_entered.notify_one();
+                std::future::pending::<()>()
+            }
+        })?
+        .on_connection_teardown(move |()| {
+            let count = Arc::clone(&setup_teardowns);
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        })?;
     let (addr, shutdown) = spawn_server(app).await?;
     let client = TcpStream::connect(addr).await?;
     timeout(EVENT_TIMEOUT, entered.notified())
@@ -212,6 +230,10 @@ async fn a_pending_setup_cannot_hold_the_drain_past_its_deadline() -> TestResult
     if started.elapsed() < DEADLINE {
         return Err("a pending setup should keep the whole drain deadline".into());
     }
+    if teardowns.load(Ordering::SeqCst) != 0 {
+        return Err("a setup preempted by the drain must not run teardown".into());
+    }
+    wait_until_registry_empty(&registry).await?;
     drop(client);
     Ok(())
 }

@@ -128,12 +128,13 @@ impl<E: Packet> Service for ResponseRouteService<E> {
         // asks for while post-handler middleware is still running. A request
         // rebuilt by middleware must carry that slot explicitly; without one
         // the close cannot reach the connection, and the absence is reported
-        // here rather than silently replaced by an unobservable fallback. A
-        // public connection scope for middleware is tracked by #1014.
+        // here rather than silently replaced by an unobservable fallback. The
+        // connection view travels separately on the request, so a rebuild must
+        // copy that too with `ServiceRequest::with_connection`.
         let deferred = req.take_deferred_slot().unwrap_or_else(|| {
             debug!(concat!(
                 "route call carries no connection close slot; ",
-                "a rebuilt request loses the close hand-off (#1014)"
+                "a rebuilt request loses the close hand-off"
             ));
             DeferredSlot::default()
         });

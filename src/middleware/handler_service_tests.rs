@@ -4,8 +4,8 @@
 //! a fresh one to the next service, dropping the slot the connection attached.
 //! A rebuilt request must carry the slot explicitly; without one the handler's
 //! close cannot reach the connection, and the absence is logged rather than
-//! silently replaced by an unobservable fallback. A public connection scope for
-//! middleware is tracked by issue #1014.
+//! silently replaced by an unobservable fallback. The connection view travels
+//! separately and must be copied with `ServiceRequest::with_connection`.
 
 use std::sync::Arc;
 

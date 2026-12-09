@@ -6,8 +6,13 @@
 //! request must be observed by the wait on setup itself. Otherwise the socket
 //! and the registry entry would outlive the request for as long as setup
 //! took, and the caller awaiting the close would wait with them.
+//!
+//! An immediate close ends setup at once, while a graceful close leaves it
+//! running until its deadline passes. Neither runs teardown, because setup
+//! produced no value for it to release.
 
 use std::{
+    io,
     sync::{
         Arc,
         Mutex,
@@ -18,10 +23,16 @@ use std::{
 };
 
 use bytes::Bytes;
-use tokio::{io::duplex, sync::Notify, time::timeout};
+use tokio::{
+    io::{DuplexStream, duplex},
+    sync::Notify,
+    task::JoinHandle,
+    time::{Instant, timeout},
+};
 use wireframe::{
-    app::{ConnectionView, Envelope, WireframeApp},
-    close::CloseMode,
+    app::{ConnectionView, Envelope, PreparedApp, WireframeApp},
+    close::{CloseMode, CloseRequest},
+    push::PushHandle,
     serializer::BincodeSerializer,
     session::{ConnectionId, SessionRegistry},
 };
@@ -41,16 +52,28 @@ struct PendingSetup {
     entered: Notify,
 }
 
-/// A close asked for while setup is pending closes the connection.
-#[tokio::test]
-async fn immediate_close_during_setup_ends_the_connection_without_teardown() -> TestResult {
-    let registry: Arc<SessionRegistry<Bytes>> = Arc::new(SessionRegistry::new());
-    let pending = Arc::new(PendingSetup::default());
-    let teardowns = Arc::new(AtomicUsize::new(0));
-    let setup_pending = Arc::clone(&pending);
-    let teardown_count = Arc::clone(&teardowns);
-    let prepared = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
-        .with_session_registry(Arc::clone(&registry))
+/// One published connection whose setup callback never finishes.
+struct PendingConnection {
+    /// Client half, kept open for as long as the connection should live.
+    client: DuplexStream,
+    /// Identifier the connection published under.
+    connection_id: ConnectionId,
+    /// Handle the registry published for this connection.
+    handle: PushHandle<Bytes>,
+    /// Supervised connection task.
+    connection: JoinHandle<io::Result<()>>,
+}
+
+/// Build an application whose setup never finishes by itself.
+async fn build_pending_app(
+    registry: &Arc<SessionRegistry<Bytes>>,
+    pending: &Arc<PendingSetup>,
+    teardowns: &Arc<AtomicUsize>,
+) -> TestResult<PreparedApp<BincodeSerializer, (), Envelope>> {
+    let setup_pending = Arc::clone(pending);
+    let teardown_count = Arc::clone(teardowns);
+    WireframeApp::<BincodeSerializer, (), Envelope>::new()?
+        .with_session_registry(Arc::clone(registry))
         .on_connection_setup(move |connection: ConnectionView<'static>| {
             let shared = Arc::clone(&setup_pending);
             async move {
@@ -71,10 +94,17 @@ async fn immediate_close_during_setup_ends_the_connection_without_teardown() -> 
         })?
         .prepare()
         .await
-        .map_err(|error| format!("prepare app: {error}"))?;
-    let (client, server) = duplex(64);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
+        .map_err(|error| format!("prepare app: {error}").into())
+}
 
+/// Start one connection and wait until its setup callback is pending.
+async fn start_pending_setup(
+    registry: Arc<SessionRegistry<Bytes>>,
+    app: PreparedApp<BincodeSerializer, (), Envelope>,
+    pending: &PendingSetup,
+) -> TestResult<PendingConnection> {
+    let (client, server) = duplex(64);
+    let connection = tokio::spawn(async move { app.handle_connection_result(server).await });
     timeout(STEP_BOUND, pending.entered.notified())
         .await
         .map_err(|_| "connection setup never started")?;
@@ -86,6 +116,27 @@ async fn immediate_close_during_setup_ends_the_connection_without_teardown() -> 
     let handle = registry
         .get(&connection_id)
         .ok_or("the connection should be published while setup runs")?;
+    Ok(PendingConnection {
+        client,
+        connection_id,
+        handle,
+        connection,
+    })
+}
+
+/// A close asked for while setup is pending closes the connection.
+#[tokio::test]
+async fn immediate_close_during_setup_ends_the_connection_without_teardown() -> TestResult {
+    let registry: Arc<SessionRegistry<Bytes>> = Arc::new(SessionRegistry::new());
+    let pending = Arc::new(PendingSetup::default());
+    let teardowns = Arc::new(AtomicUsize::new(0));
+    let app = build_pending_app(&registry, &pending, &teardowns).await?;
+    let PendingConnection {
+        client,
+        connection_id,
+        handle,
+        connection,
+    } = start_pending_setup(Arc::clone(&registry), app, &pending).await?;
 
     timeout(STEP_BOUND, handle.close(CloseMode::Immediate))
         .await
@@ -98,6 +149,58 @@ async fn immediate_close_during_setup_ends_the_connection_without_teardown() -> 
 
     if registry.get(&connection_id).is_some() {
         return Err("the closed connection left its registry entry behind".into());
+    }
+    let ran = teardowns.load(Ordering::SeqCst);
+    if ran != 0 {
+        return Err(format!("setup produced no state, yet teardown ran {ran} time(s)").into());
+    }
+    Ok(())
+}
+
+/// A graceful close leaves setup running until its deadline, then ends it.
+#[tokio::test(start_paused = true)]
+async fn graceful_close_during_setup_waits_for_its_deadline_without_teardown() -> TestResult {
+    /// Deadline the graceful close is given.
+    const DEADLINE: Duration = Duration::from_millis(200);
+    /// Portion of the deadline after which setup must still be pending.
+    const EARLY_STEP: Duration = Duration::from_millis(50);
+
+    let registry: Arc<SessionRegistry<Bytes>> = Arc::new(SessionRegistry::new());
+    let pending = Arc::new(PendingSetup::default());
+    let teardowns = Arc::new(AtomicUsize::new(0));
+    let app = build_pending_app(&registry, &pending, &teardowns).await?;
+    let PendingConnection {
+        client,
+        connection_id,
+        handle,
+        connection,
+    } = start_pending_setup(Arc::clone(&registry), app, &pending).await?;
+
+    let started = Instant::now();
+    let request = handle
+        .request_close(CloseMode::graceful(DEADLINE))
+        .map_err(|error| format!("the close request was refused: {error}"))?;
+    if request != CloseRequest::Accepted {
+        return Err(format!("the graceful close should be accepted, got {request:?}").into());
+    }
+    // A graceful close is a deadline, not an instruction to abandon setup.
+    // The clock is paused, so only the explicit advance can let the deadline
+    // pass; a busy host cannot race this check.
+    tokio::time::advance(EARLY_STEP).await;
+    if connection.is_finished() {
+        return Err("a graceful close ended setup before its deadline passed".into());
+    }
+    tokio::time::advance(DEADLINE).await;
+    timeout(STEP_BOUND, connection)
+        .await
+        .map_err(|_| "the connection outlived its graceful deadline")???;
+    if started.elapsed() < DEADLINE {
+        return Err("setup should have kept running until the graceful deadline".into());
+    }
+    drop(client);
+
+    if registry.get(&connection_id).is_some() {
+        return Err("the gracefully closed connection left its registry entry behind".into());
     }
     let ran = teardowns.load(Ordering::SeqCst);
     if ran != 0 {

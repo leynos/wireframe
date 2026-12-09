@@ -141,7 +141,13 @@ use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
 
 #[cfg(feature = "test-support")]
 pub use dispatch::benchmark_decode_envelope;
-use process_support::{SetupOutcome, SetupStops, await_setup, report_outcome};
+use process_support::{
+    SetupOutcome,
+    SetupStops,
+    await_setup,
+    report_outcome,
+    report_setup_preemption,
+};
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
@@ -164,6 +170,7 @@ use crate::{
     hooks::{ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
+    metrics::close::ClosePreemptionCause,
     middleware::HandlerService,
     push::PushQueuesBuilder,
     serializer::Serializer,
@@ -238,6 +245,10 @@ where
 /// [`ConnectionView`] that already names the connection and can find its push
 /// handle in the registry. A push-queue template that cannot be built
 /// therefore fails the connection before setup, and no teardown is owed.
+/// Preparation already rejects an unusable template with
+/// [`PrepareError::InvalidPushConfig`](crate::app::PrepareError::InvalidPushConfig),
+/// so that branch is a defensive backstop rather than a reachable
+/// configuration error.
 ///
 /// Setup completes before any framing state is built, and the framed transport
 /// is released before teardown is awaited.
@@ -276,8 +287,17 @@ where
         drain,
         close: &close,
     };
-    let SetupOutcome::Ready(setup_state) = await_setup(setup, identity, stops).await else {
-        return Ok(());
+    let connection_id = identity.connection_id();
+    let setup_state = match await_setup(setup, identity, stops).await {
+        SetupOutcome::Ready(state) => state,
+        SetupOutcome::Closed => {
+            report_setup_preemption(connection_id, ClosePreemptionCause::CloseRequest);
+            return Ok(());
+        }
+        SetupOutcome::Drained => {
+            report_setup_preemption(connection_id, ClosePreemptionCause::ServerDrain);
+            return Ok(());
+        }
     };
     if let (Some(state), Some(hook)) = (setup_state, setup) {
         runtime.arm_setup(state, hook.lender());

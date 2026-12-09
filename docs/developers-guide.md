@@ -674,13 +674,16 @@ does log a warning naming the connection, peer, priority lane,
 push the rate limiter refuses increments the unlabelled
 `wireframe_push_rate_limited_total`, which is the only aggregate signal
 available when the producer discards the `PushError::RateLimited` it receives.
-A frame a drop policy discards increments `wireframe_push_drops_total` at the
-loss site in `src/push/queues/dlq.rs`, labelled by the discarding policy and by
-the outcome `no_dlq`, `dlq_full`, or `dlq_closed`; a frame the dead-letter
-queue accepted is not a loss and is not counted, so the counter reports frames
-no consumer will ever see. Session-registry publication and removal are logged
-at `debug!` with the connection identifier, so a lookup that finds nothing can
-be told apart from a connection that never registered.
+A push the setup hold refuses, because a full lane cannot drain until
+`on_connection_setup` returns, increments `wireframe_push_refusals_total` with
+`reason="setup"`; the producer sees only its `PushError::QueueFull`. A frame a
+drop policy discards increments `wireframe_push_drops_total` at the loss site in
+`src/push/queues/dlq.rs`, labelled by the discarding policy and by the outcome
+`no_dlq`, `dlq_full`, or `dlq_closed`; a frame the dead-letter queue accepted
+is not a loss and is not counted, so the counter reports frames no consumer
+will ever see. Session-registry publication and removal are logged at `debug!`
+with the connection identifier, so a lookup that finds nothing can be told
+apart from a connection that never registered.
 
 Close traffic has its own bounded counters. `wireframe_close_requests_total`
 labels `mode` as `graceful`, `immediate`, or `drain`, and counts a request when
@@ -692,8 +695,10 @@ each connection records its own `graceful` request.
 refused or no-op outcomes: a request met an ended connection, or queues no
 connection observes. Only connections a close request reached are counted, so
 an unsolicited ending adds nothing here. `wireframe_close_preemptions_total`
-labels `cause` as `close_request` or `server_drain` when a close drops the
-connection loop before its next step. None of the labels carries a connection
+labels `cause` as `close_request` or `server_drain` when a close drops a
+pending connection setup or the connection loop before its next step; the debug
+record names the preempted `stage` as `setup` or `connection_close`, so the
+counter series stay bounded. None of the labels carries a connection
 identifier, peer address, or error text.
 
 ## Client framing boundary
@@ -835,6 +840,17 @@ are:
   error, a panic, a failed setup, and task cancellation all deregister the
   connection. Publication and removal are logged at `debug!` with the
   connection identifier.
+- **Setup hold** — `SetupHold` in `src/push/queues/setup_hold.rs` holds a
+  connection's lanes between publication and the start of its loop.
+  `publish_connection` calls `PushHandle::hold_for_setup`
+  (`src/push/queues/handle/lane.rs`) before it publishes the handle, and
+  `build_connection_actor` calls `release_after_setup` once application setup
+  has returned and the loop is about to drain the queues. While the hold is
+  set, an awaited push that finds a lane full returns `PushError::QueueFull` at
+  once instead of waiting, because nothing can free a slot until setup returns.
+  The rule covers every producer, not only setup, since any task can address
+  the published handle. Once released, a full lane is ordinary back-pressure
+  again. Queues built outside a server are never held.
 - **Lane polling** — `src/connection/pushes.rs` owns how the two lanes are
   read. `PushKind` names the high and low lanes, and `PushComposer` decides
   whether a frame is composed like a response (`Inline`) or handed to the sink
@@ -878,8 +894,9 @@ are:
   per-request log the route publishes into. A request rebuilt by middleware
   must carry that slot explicitly; without one the handler's close cannot reach
   the connection, and the route service logs the absence rather than hiding it
-  behind a task-local fallback. A public connection scope for middleware is
-  tracked by issue #1014. `Response::into_stream` yields a `CloseAfter` reply's
+  behind a task-local fallback. A middleware reads the connection view from
+  `ServiceRequest::connection` and copies it with `with_connection` when it
+  rebuilds a request. `Response::into_stream` yields a `CloseAfter` reply's
   frames but drops the close, because a frame stream has no connection.
 - **Reply driving and correlation** —
   `src/app/frame_handling/response_drive.rs` installs a reply on the actor's
@@ -1173,6 +1190,16 @@ that only `on_connection_setup` needs `C: Sync`: every other bound stays
 `Send + 'static`. See
 [ADR 028](adrs/adr-0028-lend-connection-identity-and-state-to-handlers.md).
 
+The view itself is `src/app/connection_view.rs`. `ConnectionView` carries the
+published `ConnectionId`, the peer address, the accepted preamble (shared
+behind a reference count), and a type-erased borrow of the setup value. Route
+and streaming handlers receive it directly; buffered dispatch copies it into
+each `ServiceRequest`, and `Next` restores it for a `from_fn` continuation, so
+a middleware that rebuilds a request must copy it with
+`ServiceRequest::with_connection`. Its accessors are `connection_id`,
+`peer_addr`, `preamble::<P>`, and `state::<T>`, and the view is `Clone` so a
+handler can keep one copy while forwarding the request.
+
 Framing state is built inside `run`, after setup has completed, by the shared
 frame-processing loop in `inbound_handler::core::process_stream`. The framed
 stream, frame pipeline, message-assembly instance, decode-failure count,
@@ -1243,9 +1270,10 @@ The loop's own boundaries are worth knowing when reading or extending it:
   runs before it waits: `fail_stalled_body`, `expire_bodies`, memory pressure,
   and `drain_parked` as `Connection` operations that `stream_dispatch.rs` calls.
 - `src/app/inbound_handler/process_support.rs` — `await_setup` races a pending
-  `on_connection_setup` callback against the drain deadline and reports the
-  result as a `SetupOutcome`, and `report_outcome` reports a processing error
-  after teardown has run.
+  `on_connection_setup` callback against the server drain's deadline and the
+  connection's close control, and reports the result as a `SetupOutcome`.
+  `report_setup_preemption` records a setup preemption in the close counter and
+  log, and `report_outcome` reports a processing error after teardown has run.
 
 `process_connection` is the single entry point and drives the runtime. `run`
 destructures the staged runtime and wraps initialization together with inbound

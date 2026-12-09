@@ -14,8 +14,8 @@
 //! observe exactly when it ends.
 //!
 //! - [`isolation`] proves two concurrent connections observe different state, identifiers, and peer
-//!   addresses in the same handlers, across `route`, `route_response`, `streaming_route`, and
-//!   `wrap`.
+//!   addresses in the same handlers, across `route`, `route_response`, `streaming_route`, the
+//!   fallback, and `wrap`.
 //! - [`lifecycle`] proves setup observes the connection's identity and published push handle, and
 //!   that teardown receives each connection's value by value, exactly once.
 //! - [`setup_close`] proves a close requested while setup is still pending ends the connection.

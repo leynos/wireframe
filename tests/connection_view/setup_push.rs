@@ -12,13 +12,18 @@
 //! the refusal to setup, tore down once, and left no registry entry behind.
 
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc,
+        Mutex,
+        PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 use bytes::Bytes;
-use futures::StreamExt;
-use tokio::{io::duplex, time::timeout};
+use futures::{FutureExt, SinkExt, StreamExt};
+use tokio::{io::duplex, sync::Notify, time::timeout};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{ConnectionView, Envelope, WireframeApp},
@@ -110,6 +115,142 @@ fn build_app(
                     .push(pushes);
             }
         })
+}
+
+/// What a pending setup shares with the task pushing to its connection.
+#[derive(Default)]
+struct HeldSetup {
+    /// Connection the callback was started for.
+    connection_id: Mutex<Option<ConnectionId>>,
+    /// Notified once setup has recorded its connection.
+    entered: Notify,
+    /// Notified when the test lets setup return.
+    release: Notify,
+}
+
+/// Build an application whose setup waits until the test releases it.
+fn build_held_app(
+    registry: &Arc<SessionRegistry<Bytes>>,
+    held: &Arc<HeldSetup>,
+    setups: &Arc<AtomicUsize>,
+    teardowns: &Arc<AtomicUsize>,
+) -> TestResult<WireframeApp<BincodeSerializer, (), Envelope>> {
+    let setup_held = Arc::clone(held);
+    let setup_count = Arc::clone(setups);
+    let teardown_count = Arc::clone(teardowns);
+    let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
+        .with_session_registry(Arc::clone(registry))
+        .with_push_queues(
+            PushQueues::<Bytes>::builder()
+                .high_capacity(1)
+                .low_capacity(1)
+                .unlimited(),
+        )
+        .on_connection_setup(move |connection: ConnectionView<'static>| {
+            let shared = Arc::clone(&setup_held);
+            let count = Arc::clone(&setup_count);
+            async move {
+                *shared
+                    .connection_id
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = connection.connection_id();
+                count.fetch_add(1, Ordering::SeqCst);
+                shared.entered.notify_one();
+                shared.release.notified().await;
+            }
+        })?
+        .on_connection_teardown(move |()| {
+            let count = Arc::clone(&teardown_count);
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        })?;
+    Ok(app)
+}
+
+/// Fill a held lane, then require the next push to be refused at once.
+fn refuse_on_a_full_held_lane(handle: &PushHandle<Bytes>) -> TestResult {
+    // Room in the lane is usable, whether or not setup is running.
+    handle
+        .push_high_priority(Bytes::from_static(b"accepted"))
+        .now_or_never()
+        .ok_or("a held lane with room must accept at once")?
+        .map_err(|error| format!("the accepted push was refused: {error:?}"))?;
+    // The lane is now full and nothing can drain it until setup returns, so a
+    // waiting push here would strand the connection.
+    let refused = handle
+        .push_high_priority(Bytes::from_static(b"refused"))
+        .now_or_never();
+    if refused != Some(Err(PushError::QueueFull)) {
+        return Err(format!("a full held lane must refuse at once, got {refused:?}").into());
+    }
+    Ok(())
+}
+
+/// A push from a second task while setup is pending is refused on a full lane.
+///
+/// The hold applies to every producer, not only to setup itself: another task
+/// that found a full lane must not wait for a drain that cannot start until
+/// setup returns.
+#[tokio::test]
+async fn a_second_task_pushing_during_setup_is_refused_at_once_on_a_full_lane() -> TestResult {
+    let registry = Arc::new(SessionRegistry::new());
+    let setups = Arc::new(AtomicUsize::new(0));
+    let teardowns = Arc::new(AtomicUsize::new(0));
+    let held = Arc::new(HeldSetup::default());
+    let prepared = build_held_app(&registry, &held, &setups, &teardowns)?
+        .prepare()
+        .await
+        .map_err(|error| format!("prepare app: {error}"))?;
+    let (client_io, server) = duplex(1024);
+    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
+
+    timeout(CONNECTION_BOUND, held.entered.notified())
+        .await
+        .map_err(|_| "connection setup never started")?;
+    let connection_id = held
+        .connection_id
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .ok_or("setup observed no connection identifier")?;
+    let handle = registry
+        .get(&connection_id)
+        .ok_or("the connection should be published while setup runs")?;
+
+    refuse_on_a_full_held_lane(&handle)?;
+    held.release.notify_one();
+
+    let mut client = Framed::new(client_io, LengthDelimitedCodec::new());
+    let delivered = timeout(CONNECTION_BOUND, client.next())
+        .await
+        .map_err(|_| "the connection never started after setup was released")?
+        .ok_or("the connection closed before delivering the accepted frame")??;
+    if delivered.as_ref() != b"accepted" {
+        return Err(format!("expected the accepted frame, got {delivered:?}").into());
+    }
+    // Closing the sending half lets the connection finish; any frame read
+    // before the end of the stream would be the one the hold refused.
+    SinkExt::<Bytes>::close(&mut client).await?;
+    if let Some(frame) = timeout(CONNECTION_BOUND, client.next())
+        .await
+        .map_err(|_| "the connection did not close after its peer left")?
+    {
+        return Err(format!("a refused frame must not be delivered, got {frame:?}").into());
+    }
+    timeout(CONNECTION_BOUND, connection)
+        .await
+        .map_err(|_| "the connection task was stranded after its peer left")???;
+
+    if setups.load(Ordering::SeqCst) != 1 {
+        return Err("setup should run once".into());
+    }
+    if teardowns.load(Ordering::SeqCst) != 1 {
+        return Err("teardown should run once after the released setup".into());
+    }
+    if registry.get(&connection_id).is_some() {
+        return Err("the finished connection left its registry entry behind".into());
+    }
+    Ok(())
 }
 
 /// A push past a full queue during setup is refused, and the connection runs.

@@ -211,15 +211,16 @@ async fn teardown_receives_the_value_the_handler_changed(#[case] ending: Handler
 
     let outcome = serve_one_request(&prepared).await;
 
-    assert_eq!(
-        outcome.is_err(),
-        ending.is_panic(),
-        "a handler panic must be re-raised, and a clean handler must not panic"
-    );
-    assert!(
-        matches!(outcome, Err(_) | Ok(Ok(()))),
-        "a connection whose handler returned must finish cleanly"
-    );
+    match ending {
+        HandlerEnding::Returns => assert!(
+            matches!(&outcome, Ok(Ok(()))),
+            "a connection whose handler returned must finish cleanly, got {outcome:?}"
+        ),
+        HandlerEnding::Panics => assert!(
+            outcome.is_err(),
+            "a handler panic must be re-raised after teardown"
+        ),
+    }
     let probe = only_probe(&observations);
     assert!(
         probe.was_touched.load(Ordering::SeqCst),
