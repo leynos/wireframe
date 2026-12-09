@@ -58,6 +58,7 @@ where
             codec: self.codec,
             socket_options: self.socket_options,
             preamble_config: self.preamble_config,
+            preamble_timeout: self.preamble_timeout,
             lifecycle_hooks: LifecycleHooks {
                 connect: Some(Arc::new(move || Box::pin(f()))),
                 disconnect: None,

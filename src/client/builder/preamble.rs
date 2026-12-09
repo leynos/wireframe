@@ -17,6 +17,15 @@ where
     /// response and [`preamble_timeout`](Self::preamble_timeout) to bound the
     /// exchange.
     ///
+    /// The exchange has a
+    /// [`DEFAULT_PREAMBLE_TIMEOUT`](crate::preamble::DEFAULT_PREAMBLE_TIMEOUT)
+    /// deadline unless
+    /// [`preamble_timeout`](Self::preamble_timeout) or
+    /// [`disable_preamble_timeout`](Self::disable_preamble_timeout) changes
+    /// it. That setting is independent of this method's position in the
+    /// builder chain, so either order keeps it. Selecting a preamble clears
+    /// any reply or failure handler registered for a previous preamble type.
+    ///
     /// # Examples
     ///
     /// ```

@@ -7,10 +7,10 @@ use std::{
 };
 
 use rstest::rstest;
-use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use wireframe_testing::TestResult;
 
-use super::{MAX_PREAMBLE_LEN, read_more, read_preamble};
+use super::{MAX_PREAMBLE_LEN, encode_and_write_preamble, read_more, read_preamble};
 
 /// Fixed I/O message the terminal reader reports, letting a test prove that
 /// `read_more` preserves the original error alongside the shortfall count.
@@ -216,4 +216,58 @@ async fn empty_preamble_decodes_without_reading(#[case] pending: &[u8]) {
         0,
         "the application reads the peer's bytes itself"
     );
+}
+
+/// Writer that records accepted bytes and counts flushes.
+#[derive(Debug, Default)]
+struct FlushProbe {
+    /// Bytes accepted by the writer.
+    written: Vec<u8>,
+    /// Number of flushes observed.
+    flushes: usize,
+}
+
+impl AsyncWrite for FlushProbe {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        this.written.extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.get_mut().flushes += 1;
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// The unit preamble encodes to no bytes, and the staged helper still flushes.
+#[tokio::test]
+async fn unit_preamble_encodes_to_no_bytes_and_still_flushes() -> TestResult {
+    let config = bincode::config::standard()
+        .with_big_endian()
+        .with_fixed_int_encoding();
+    let encoded = bincode::encode_to_vec((), config)?;
+    if !encoded.is_empty() {
+        return Err("the unit preamble must encode to no bytes".into());
+    }
+
+    let mut probe = FlushProbe::default();
+    if encode_and_write_preamble(&mut probe, &()).await.is_err() {
+        return Err("the unit preamble must stage and flush".into());
+    }
+    if !probe.written.is_empty() {
+        return Err("the unit preamble must write no bytes".into());
+    }
+    if probe.flushes != 1 {
+        return Err(format!("the staged helper must flush once, got {}", probe.flushes).into());
+    }
+    Ok(())
 }
