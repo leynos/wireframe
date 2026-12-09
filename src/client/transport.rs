@@ -189,24 +189,5 @@ async fn run_teardown<C>(state: Option<C>, handler: Option<&ClientConnectionTear
 }
 
 #[cfg(test)]
-mod tests {
-    //! Property tests for the hand-over byte order.
-
-    use proptest::prelude::*;
-
-    use super::unread_bytes;
-
-    proptest! {
-        /// Framing-buffer bytes come first, then the rewind leftover.
-        #[test]
-        fn hand_over_bytes_follow_wire_order(
-            read_buf in proptest::collection::vec(any::<u8>(), 0..64),
-            leftover in proptest::collection::vec(any::<u8>(), 0..64),
-        ) {
-            let mut expected = read_buf.clone();
-            expected.extend_from_slice(&leftover);
-
-            prop_assert_eq!(unread_bytes(&read_buf, leftover), expected);
-        }
-    }
-}
+#[path = "transport_tests.rs"]
+mod tests;

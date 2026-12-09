@@ -228,6 +228,13 @@ async fn client_recovers_bytes_buffered_by_the_frame_reader() -> TestResult {
 #[rstest]
 #[tokio::test]
 async fn into_transport_returns_buffered_bytes_before_preamble_leftovers() -> TestResult {
+    const MAX_FRAME: usize = 64;
+    // A frame that declares the full payload but supplies one byte fewer, so
+    // it stays incomplete and valid for the decoder.
+    let mut partial_frame = wireframe::byte_order::write_network_u32(64).to_vec();
+    partial_frame.extend(std::iter::repeat_n(0xab_u8, MAX_FRAME - 1));
+    let partial_len = partial_frame.len();
+
     let (client_stream, mut peer) = duplex(4096);
     let mut acknowledgement = Vec::new();
     bincode::encode_into_std_write(
@@ -238,37 +245,36 @@ async fn into_transport_returns_buffered_bytes_before_preamble_leftovers() -> Te
             .with_fixed_int_encoding(),
     )?;
     let mut first_write = acknowledgement;
-    first_write.extend_from_slice(RAW_TAIL);
+    first_write.extend_from_slice(&partial_frame);
     peer.write_all(&first_write).await?;
 
     let builder = WireframeClient::builder()
         .for_stream::<DuplexStream>()
+        .max_frame_length(MAX_FRAME)
         .with_preamble(TestPreamble::new(3))
-        .on_preamble_success(|_preamble, stream: &mut DuplexStream| {
+        .on_preamble_success(move |_preamble, stream: &mut DuplexStream| {
             async move {
-                let mut combined = [0_u8; 8];
+                let mut combined = vec![0_u8; 4 + partial_len];
                 stream.read_exact(&mut combined).await?;
-                Ok(combined.get(4..).unwrap_or_default().to_vec())
+                Ok(combined.split_off(4))
             }
             .boxed()
         });
     let mut client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
 
-    let mut partial_frame = wireframe::byte_order::write_network_u32(64).to_vec();
-    partial_frame.extend_from_slice(b"part");
-    peer.write_all(&partial_frame).await?;
+    // The incomplete frame is replayed from the rewind buffer. One framed
+    // read takes at most the configured 64-byte buffer, leaving a suffix
+    // unreplayed, so the hand-over must combine both sources in wire order.
     let timed_out = timeout(Duration::from_millis(50), client.receive::<Ping>()).await;
     assert!(
         timed_out.is_err(),
-        "an incomplete frame must not produce a reply"
+        "an incomplete frame must not produce a reply or a decode error"
     );
 
     let (_stream, unread) = timeout(STEP_TIMEOUT, client.into_transport()).await??;
-    let mut expected = partial_frame;
-    expected.extend_from_slice(RAW_TAIL);
     assert_eq!(
-        unread, expected,
-        "framing-buffer bytes must precede the preamble leftover"
+        unread, partial_frame,
+        "framing-buffer bytes must precede the unreplayed preamble suffix"
     );
     Ok(())
 }

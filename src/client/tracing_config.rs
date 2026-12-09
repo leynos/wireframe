@@ -261,7 +261,7 @@ mod tests {
 
     /// Assert all timing flags match the expected pattern.
     ///
-    /// Order: connect, send, receive, call, streaming, close, into_transport.
+    /// Order: connect, send, receive, call, streaming, close, `into_transport`.
     #[track_caller]
     fn assert_timing_flags(cfg: &TracingConfig, expected: [bool; 7]) {
         let actual = [

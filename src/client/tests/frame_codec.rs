@@ -93,9 +93,9 @@ proptest! {
             .length_format(format)
             .max_frame_length(MAX_GENERATED_PAYLOAD);
         let wire = frame_codec_bytes(config, &payload)?;
-        let keep = keep % wire.len();
+        let retained_len = keep.min(wire.len().saturating_sub(1));
         let mut truncated = wire.clone();
-        truncated.truncate(keep);
+        truncated.truncate(retained_len);
         let buffered = truncated.clone();
 
         let decoded = config.decoder().decode(&mut truncated)?;
