@@ -1026,16 +1026,23 @@ callback choose that path. It returns a `PreambleOutcome`: `Framed` continues
 into the application, while `Handover` carries a handler that takes the owned
 `TcpStream` and the exact unread bytes.
 
-The handler future runs inside the tracked connection task. The connection
-stays counted while it owns the stream, server shutdown cancels the future, and
-`drained()` resolves only after it finishes or is cancelled. A handed-over
-connection never enters `WireframeApp`, so the application's setup and teardown
-hooks do not run for it; the handler owns its own cleanup. An error returned by
-the outcome callback rejects the connection exactly like the legacy success
-callback. Hand-over and raw-phase completion are logged at `debug!`: the
-`connection.handover` event carries `peer_addr` and `outcome = "raw_phase"`, and
-`raw_phase.finished` carries `outcome = "completed"` or `"cancelled"`. Neither
-event includes the stream or the buffered bytes.
+The runner future runs inside the tracked connection task. The connection stays
+counted while it owns the stream, server shutdown cancels the future, and
+`drained()` resolves only after the runner and its teardown finish.
+`PreambleOutcome::handover` supplies a no-op teardown;
+`PreambleOutcome::handover_with_teardown` adds a one-shot asynchronous teardown
+that runs exactly once after the runner completes, fails, panics, or is
+cancelled. Teardown starts after the transport has been dropped, so it may wait
+for the peer to observe the close, and the connection stays counted until it
+finishes. A runner panic runs the teardown once and is then re-raised to the
+existing task supervision. A handed-over connection never enters
+`WireframeApp`, so the application's setup and teardown hooks do not run for
+it. An error returned by the outcome callback rejects the connection exactly
+like the legacy success callback. Hand-over and raw-phase completion are logged
+at `debug!`: the `connection.handover` event carries `peer_addr` and
+`outcome = "raw_phase"`, and `raw_phase.finished` carries
+`outcome = "completed"`, `"panicked"`, or `"cancelled"`. Neither event includes
+the stream or the buffered bytes.
 
 <!-- tested-example: guide-server-raw-handover -->
 ```rust,no_run

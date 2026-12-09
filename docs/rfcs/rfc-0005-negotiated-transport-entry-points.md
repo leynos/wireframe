@@ -81,9 +81,11 @@ are shipped:
 - On the server, `WireframeServer::on_preamble_decode_outcome` accepts a
   callback returning `PreambleOutcome`. `PreambleOutcome::Framed` continues
   into the prepared application; `PreambleOutcome::Handover` passes the owned
-  `TcpStream` and the unread bytes to a `RawPhaseHandler`. The handler future
-  runs inside the tracked connection task, so the connection stays counted,
-  server shutdown cancels it, `drained()` waits for it, and teardown runs once.
+  `TcpStream` and the unread bytes to a `RawPhaseHandler` paired with a
+  separate one-shot teardown. The runner and teardown run inside the tracked
+  connection task, so the connection stays counted, server shutdown cancels the
+  runner, `drained()` waits for both, and teardown runs once after completion,
+  failure, cancellation, or a caught panic.
 
 A handed-over connection never enters `PreparedApp`; the application's
 setup/teardown lifecycle hooks do not run for it. That is the setup-time

@@ -163,18 +163,20 @@ unchanged. The slot holds either the existing `io::Result<()>` callback or a new
 means the same as the legacy `Ok(())`; an `Err` rejects the connection through
 the existing logging and metric path.
 
-`PreambleOutcome::Handover` carries a `RawPhaseHandler`: a `FnOnce` that takes
-the owned `TcpStream` and the exact unread bytes and returns a `'static`
-future. The connection task awaits that future inside the same tracked task,
-while the `ActiveConnection` guard acquired at accept time is still held. The
-application therefore owns the stream but not the accounting:
+`PreambleOutcome::Handover` carries a `RawConnectionHandoff`: a runner that
+takes the owned `TcpStream` and the exact unread bytes and returns a `'static`
+future, plus a separate one-shot asynchronous teardown. The connection task
+awaits the runner inside the same tracked task, while the `ActiveConnection`
+guard acquired at accept time is still held. The application therefore owns the
+stream but not the accounting:
 
-- the connection stays counted while the handler future runs;
-- server shutdown races the future against the worker stop token and drops it,
-  which closes the stream and releases the guard;
-- `drained()` resolves only after the handler future finishes or is cancelled;
-- the guard is dropped exactly once, and a handler future dropped by shutdown
-  runs its own destructors once.
+- the connection stays counted while the runner and the teardown run;
+- server shutdown races the runner against the worker stop token and drops it;
+  the teardown is still awaited;
+- `drained()` resolves only after both the runner and the teardown finish;
+- a caught runner panic runs the teardown once and is then re-raised so the
+  existing task supervision counts it once;
+- the guard is dropped exactly once.
 
 A handed-over connection never enters `PreparedApp`, so the application's
 `on_connection_setup` and `on_connection_teardown` hooks do not run for it. ADR
@@ -214,10 +216,9 @@ releases the accept-time guard exactly once.
   unread bytes must be the only copy.
 - Do not hand the stream to a task outside the tracker: that would let
   `drained()` resolve before the application stopped using the socket.
-- Do not rely on asynchronous cleanup after an `await` in a raw-phase future:
-  shutdown drops the future, so only synchronous destructors run. A raw phase
-  that must release resources should hold cancellation-safe `Drop` guards, and
-  no framework teardown runs once the stream has been dropped.
+- Do not put teardown inside the droppable runner future: shutdown cancels
+  that future, so the hand-off carries a separate teardown that is awaited
+  after completion, failure, cancellation, and a caught panic.
 - Do not let `connect_with` accept a stream type other than the builder's
   selected type: the mismatch is a compile-time error.
 - Do not change the legacy success callback or the bincode preamble wire

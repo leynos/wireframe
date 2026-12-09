@@ -156,11 +156,12 @@ Submit any rejection response before returning the error.
 A protocol that may leave framing after the handshake registers
 `on_preamble_decode_outcome` instead. It returns `PreambleOutcome::Framed` to
 enter the application, or `PreambleOutcome::Handover` with a handler that takes
-the owned `TcpStream` and its unread bytes. The handler future runs inside the
-tracked connection task, so the connection stays counted and server stop
-cancels it; `drained()` waits for it to end. The application's setup and
-teardown hooks do not run for a handed-over connection. The two success
-registration methods share one slot, and the last one called wins.
+the owned `TcpStream` and its unread bytes, plus an optional separate teardown.
+The handler future and its teardown run inside the tracked connection task, so
+the connection stays counted and server stop cancels the handler; `drained()`
+waits for both to finish. The application's setup and teardown hooks do not run
+for a handed-over connection. The two success registration methods share one
+slot, and the last one called wins.
 
 <!-- tested-example: configuration-005 -->
 ```rust,no_run
