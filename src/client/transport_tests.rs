@@ -51,10 +51,10 @@ proptest! {
             let mut client = WireframeClient::builder()
                 .for_stream::<DuplexStream>()
                 .with_preamble(PropertyPreamble { version: 1 })
-                .on_preamble_success(move |_preamble, stream: &mut DuplexStream| {
+                .on_preamble_success(move |_preamble, client_stream: &mut DuplexStream| {
                     async move {
                         let mut combined = vec![0_u8; 4 + partial_len];
-                        stream.read_exact(&mut combined).await?;
+                        client_stream.read_exact(&mut combined).await?;
                         Ok(combined.split_off(4))
                     }
                     .boxed()
