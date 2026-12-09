@@ -17,11 +17,16 @@ use wireframe_testing::TestResult;
 use super::{
     App,
     CHUNK_BYTES,
+    PROBE_KEY,
+    PROBE_REPLY,
+    PROBE_ROUTE,
     STALLED_KEY,
     STALLED_ROUTE,
+    STEP_WAIT,
     Scenario,
     bounded,
     ensure,
+    read_reply_within,
     send_request,
     spawn_connection,
     stalled_app,
@@ -92,8 +97,9 @@ fn expiry_wait_uses_the_supplied_instant() {
     assert_eq!(expiry_wait(None, now), None);
 }
 
-/// Assembly expiry under test: short enough to beat the stall bound.
-const ASSEMBLY_EXPIRY: Duration = Duration::from_millis(20);
+/// Assembly expiry under test: short enough to beat the stall bound, long
+/// enough for the buffered frame behind the stalled chunk to arrive.
+const ASSEMBLY_EXPIRY: Duration = Duration::from_millis(300);
 /// Read wake-up interval long enough that only the expiry can end the drive.
 const LONG_READ_TIMEOUT_MS: u64 = 60_000;
 /// Bound for observing the expiry counter after the refused chunk.
@@ -146,7 +152,7 @@ fn a_stalled_chunk_admission_ends_at_the_assembly_expiry() -> TestResult {
     let outcome = ::metrics::with_local_recorder(&recorder, || {
         runtime.block_on(admission_expiry_scenario(&snapshotter))
     });
-    let (elapsed, expired) = outcome?;
+    let (elapsed, expired, reply) = outcome?;
 
     ensure(
         expired >= 1,
@@ -155,12 +161,18 @@ fn a_stalled_chunk_admission_ends_at_the_assembly_expiry() -> TestResult {
     ensure(
         elapsed < EXPIRY_WAIT,
         format!("the drive must not run to the read timeout, took {elapsed:?}"),
+    )?;
+    ensure(
+        reply == PROBE_REPLY,
+        format!("the buffered probe must be served after the eviction, got {reply:?}"),
     )
 }
 
 /// Drive the refused-admission scenario and report the elapsed time and count.
 #[cfg(feature = "metrics")]
-async fn admission_expiry_scenario(snapshotter: &Snapshotter) -> TestResult<(Duration, u64)> {
+async fn admission_expiry_scenario(
+    snapshotter: &Snapshotter,
+) -> TestResult<(Duration, u64, Vec<u8>)> {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let read = Arc::new(AtomicUsize::new(0));
@@ -193,6 +205,24 @@ async fn admission_expiry_scenario(snapshotter: &Snapshotter) -> TestResult<(Dur
     )
     .await?;
 
+    // A continuation read while the refused chunk waits is buffered behind it,
+    // and the probe behind that frame is read into the dispatch hold. The
+    // next drive therefore waits with a buffered frame, where only the
+    // admission, the stall bound, the connection wait and the expiry can end
+    // it; the read half is not polled again there.
+    send_request(
+        &mut client,
+        STALLED_ROUTE,
+        &continuation_frame_payload(STALLED_KEY.into(), 2_u32.into(), &chunk, false)?,
+    )
+    .await?;
+    send_request(
+        &mut client,
+        PROBE_ROUTE,
+        &first_frame_payload(PROBE_KEY.into(), b"probe", true, None)?,
+    )
+    .await?;
+
     let deadline = sent_at + EXPIRY_WAIT;
     let mut expired = 0;
     while expired == 0 && std::time::Instant::now() < deadline {
@@ -200,8 +230,12 @@ async fn admission_expiry_scenario(snapshotter: &Snapshotter) -> TestResult<(Dur
         expired += drain_streaming_expiries(snapshotter);
     }
     let elapsed = sent_at.elapsed();
+
+    // The buffered probe is served only after the expired body frees the slot,
+    // which shows a frame was held behind the stalled admission.
+    let reply = read_reply_within(STEP_WAIT, &mut client, "the buffered probe reply").await?;
     drop(client);
     connection.abort();
     let _joined = connection.await;
-    Ok((elapsed, expired))
+    Ok((elapsed, expired, reply))
 }
