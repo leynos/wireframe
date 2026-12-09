@@ -11,7 +11,9 @@ use tokio::{
 use super::{RAW_AFTER_HANDOVER, RAW_TAIL, ServerAck, TestPreamble};
 
 /// Encode a value the way the wire format writes it.
-fn encode_wire<T: bincode::Encode>(value: T) -> Result<Vec<u8>, bincode::error::EncodeError> {
+pub(super) fn encode_wire<T: bincode::Encode>(
+    value: T,
+) -> Result<Vec<u8>, bincode::error::EncodeError> {
     let mut bytes = Vec::new();
     bincode::encode_into_std_write(
         value,
@@ -24,7 +26,7 @@ fn encode_wire<T: bincode::Encode>(value: T) -> Result<Vec<u8>, bincode::error::
 }
 
 /// Verify the client preamble, then write the acknowledgement and raw tail.
-async fn verify_preamble_and_write(
+pub(super) async fn verify_preamble_and_write(
     mut peer: DuplexStream,
     expected_preamble: Vec<u8>,
     first_write: Vec<u8>,
@@ -42,7 +44,7 @@ async fn verify_preamble_and_write(
 }
 
 /// Validate the server acknowledgement and buffer the coalesced raw suffix.
-fn validate_ack<'a>(
+pub(super) fn validate_ack<'a>(
     _preamble: &'a TestPreamble,
     stream: &'a mut DuplexStream,
 ) -> BoxFuture<'a, io::Result<Vec<u8>>> {
