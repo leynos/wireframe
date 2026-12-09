@@ -81,8 +81,8 @@ async fn start_handover(client: &mut TcpStream) {
 async fn wait_for_teardown_start(receiver: oneshot::Receiver<()>, context: &str) {
     let timed = timeout(Duration::from_secs(5), receiver).await;
     assert!(timed.is_ok(), "{context}");
-    let received = timed.ok().flatten();
-    assert!(received.is_some(), "teardown start signal");
+    let arrived = timed.ok().and_then(Result::ok);
+    assert!(arrived.is_some(), "teardown start signal");
 }
 
 /// Assert that a pending teardown keeps the connection counted and the drain
