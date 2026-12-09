@@ -171,10 +171,11 @@ fn a_stalled_chunk_admission_ends_at_the_assembly_expiry() -> TestResult {
 
 /// Spawn a connection whose streaming handler parks without reading.
 ///
-/// The returned notification fires when the handler starts, which happens only
-/// after the first frame is sent.
+/// The first notification fires when the handler starts, which happens only
+/// after the first frame is sent; the second releases the handler so a body
+/// close can complete once the test has observed the eviction.
 #[cfg(feature = "metrics")]
-async fn spawn_stalled_body() -> TestResult<(Scenario, Arc<Notify>)> {
+async fn spawn_stalled_body() -> TestResult<(Scenario, Arc<Notify>, Arc<Notify>)> {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let read = Arc::new(AtomicUsize::new(0));
@@ -184,7 +185,7 @@ async fn spawn_stalled_body() -> TestResult<(Scenario, Arc<Notify>)> {
         Arc::clone(&read),
     ))?)
     .await?;
-    Ok((scenario, started))
+    Ok((scenario, started, release))
 }
 
 /// Stall one chunk admission and buffer the frames behind it.
@@ -249,13 +250,16 @@ async fn admission_expiry_scenario(
             connection,
         },
         started,
+        release,
     ) = spawn_stalled_body().await?;
     let sent_at = stall_admission(&mut client, &started).await?;
     let expired = await_streaming_expiry(snapshotter, sent_at + EXPIRY_WAIT).await;
     let elapsed = sent_at.elapsed();
 
-    // The buffered probe is served only after the expired body frees the slot,
-    // which shows a frame was held behind the stalled admission.
+    // The close awaits the parked handler for up to the read timeout, so
+    // release it now that the eviction is observed. The buffered probe is then
+    // served, which shows a frame was held behind the stalled admission.
+    release.notify_one();
     let reply = read_reply_within(STEP_WAIT, &mut client, "the buffered probe reply").await?;
     drop(client);
     connection.abort();
