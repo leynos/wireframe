@@ -20,7 +20,14 @@ use tokio::{
 };
 use wireframe::{
     app::WireframeApp,
-    server::{PreambleOutcome, PreambleSuccessHandler, ServerShutdown, WireframeServer},
+    server::{
+        PreambleOutcome,
+        PreambleSuccessHandler,
+        RawPhaseHandler,
+        RawPhaseTeardown,
+        ServerShutdown,
+        WireframeServer,
+    },
 };
 use wireframe_testing::{TestResult, factory, unused_listener, wait_for_server_readiness};
 
@@ -75,6 +82,19 @@ fn counting_legacy(
     }
 }
 
+/// Runner used by [`counting_outcome`].
+fn counting_outcome_runner(counter: Arc<AtomicUsize>, started: Arc<Notify>) -> RawPhaseHandler {
+    Box::new(move |_handed_over_stream, _handed_over_unread| {
+        let counter_for_future = Arc::clone(&counter);
+        let started_for_future = Arc::clone(&started);
+        Box::pin(async move {
+            counter_for_future.fetch_add(1, Ordering::SeqCst);
+            started_for_future.notify_one();
+            std::future::pending::<()>().await;
+        })
+    })
+}
+
 /// Outcome callback that hands over to a runner recording its run.
 fn counting_outcome(
     counter: Arc<AtomicUsize>,
@@ -90,17 +110,10 @@ fn counting_outcome(
         let counter_for_handoff = Arc::clone(&counter);
         let started_for_handoff = Arc::clone(&started);
         async move {
-            Ok(PreambleOutcome::handover(
-                move |_handed_over_stream, _handed_over_unread| {
-                    let counter_for_future = Arc::clone(&counter_for_handoff);
-                    let started_for_future = Arc::clone(&started_for_handoff);
-                    Box::pin(async move {
-                        counter_for_future.fetch_add(1, Ordering::SeqCst);
-                        started_for_future.notify_one();
-                        std::future::pending::<()>().await;
-                    })
-                },
-            ))
+            Ok(PreambleOutcome::handover(counting_outcome_runner(
+                counter_for_handoff,
+                started_for_handoff,
+            )))
         }
         .boxed()
     }
@@ -258,6 +271,52 @@ impl Drop for RunnerDrop {
     fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
 }
 
+/// Combine the handed-over bytes with the rest still in the socket.
+async fn collect_raw(stream: &mut TcpStream, unread: Vec<u8>) -> Option<Vec<u8>> {
+    let mut all = unread;
+    if all.len() < RAW_BYTES.len() {
+        let mut rest = vec![0_u8; RAW_BYTES.len() - all.len()];
+        if stream.read_exact(&mut rest).await.is_err() {
+            return None;
+        }
+        all.extend(rest);
+    }
+    Some(all)
+}
+
+/// Runner used by the combined scenario.
+fn combined_runner(
+    observed: Arc<Mutex<Option<oneshot::Sender<Vec<u8>>>>>,
+    runner_drops: Arc<AtomicUsize>,
+) -> RawPhaseHandler {
+    Box::new(move |mut stream, unread| {
+        let observed_for_future = Arc::clone(&observed);
+        let drop_counter_for_future = Arc::clone(&runner_drops);
+        Box::pin(async move {
+            let _drop_guard = RunnerDrop(drop_counter_for_future);
+            let Some(all) = collect_raw(&mut stream, unread).await else {
+                return;
+            };
+            if let Ok(mut guard) = observed_for_future.lock()
+                && let Some(tx) = guard.take()
+            {
+                let _sent = tx.send(all);
+            }
+            std::future::pending::<()>().await;
+        })
+    })
+}
+
+/// Teardown used by the combined scenario.
+fn combined_teardown(teardowns: Arc<AtomicUsize>) -> RawPhaseTeardown {
+    Box::new(move || {
+        let counter = Arc::clone(&teardowns);
+        Box::pin(async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+    })
+}
+
 /// Spawn a server whose hand-over reports bytes, runner drops, and teardown.
 async fn spawn_combined_server(
     observed_slot: Arc<Mutex<Option<oneshot::Sender<Vec<u8>>>>>,
@@ -273,33 +332,8 @@ async fn spawn_combined_server(
             let teardown = Arc::clone(&teardowns);
             async move {
                 Ok(PreambleOutcome::handover_with_teardown(
-                    move |mut stream, unread| {
-                        let observed = Arc::clone(&observed);
-                        let drop_counter = Arc::clone(&drop_counter);
-                        Box::pin(async move {
-                            let _drop_guard = RunnerDrop(drop_counter);
-                            let mut all = unread;
-                            if all.len() < RAW_BYTES.len() {
-                                let mut rest = vec![0_u8; RAW_BYTES.len() - all.len()];
-                                if stream.read_exact(&mut rest).await.is_err() {
-                                    return;
-                                }
-                                all.extend(rest);
-                            }
-                            if let Ok(mut guard) = observed.lock()
-                                && let Some(tx) = guard.take()
-                            {
-                                let _sent = tx.send(all);
-                            }
-                            std::future::pending::<()>().await;
-                        })
-                    },
-                    move || {
-                        let counter = Arc::clone(&teardown);
-                        Box::pin(async move {
-                            counter.fetch_add(1, Ordering::SeqCst);
-                        })
-                    },
+                    combined_runner(observed, drop_counter),
+                    combined_teardown(teardown),
                 ))
             }
             .boxed()
