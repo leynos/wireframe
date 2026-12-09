@@ -202,6 +202,12 @@ where
             state.streams.abort();
             return Ok(Step::Closed);
         }
+        // An immediate close cancels the remaining work; only a graceful close
+        // drains output the connection had already accepted.
+        if self.close.is_aborting() {
+            state.streams.abort();
+            return Ok(Step::Closed);
+        }
         // One reading of the clock decides the remaining exchange window and
         // the drain bound below.
         let now = Instant::now();
