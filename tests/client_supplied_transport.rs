@@ -21,6 +21,7 @@ use futures::{FutureExt, SinkExt, StreamExt};
 use rstest::rstest;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex},
+    sync::oneshot,
     time::timeout,
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
@@ -136,8 +137,14 @@ async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
     let teardown_runs = Arc::new(AtomicUsize::new(0));
     let teardown_counter = Arc::clone(&teardown_runs);
 
-    // Preload the acknowledgement and the coalesced raw bytes: the preamble
-    // callback reads them before `connect_with` returns.
+    let mut preamble_bytes = Vec::new();
+    bincode::encode_into_std_write(
+        TestPreamble::new(3),
+        &mut preamble_bytes,
+        bincode::config::standard()
+            .with_big_endian()
+            .with_fixed_int_encoding(),
+    )?;
     let mut acknowledgement = Vec::new();
     bincode::encode_into_std_write(
         ServerAck(1),
@@ -148,18 +155,39 @@ async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
     )?;
     let mut first_write = acknowledgement;
     first_write.extend_from_slice(RAW_TAIL);
-    peer.write_all(&first_write).await?;
+    let expected_preamble = preamble_bytes.clone();
+    let (handover_tx, handover_rx) = oneshot::channel::<()>();
+    let peer_task = tokio::spawn(async move {
+        let mut observed = vec![0_u8; expected_preamble.len()];
+        peer.read_exact(&mut observed).await?;
+        assert_eq!(
+            observed, expected_preamble,
+            "the peer must receive the client's bincode preamble"
+        );
+        peer.write_all(&first_write).await?;
+        let _ = handover_rx.await;
+        peer.write_all(RAW_AFTER_HANDOVER).await?;
+        Ok::<(), io::Error>(())
+    });
 
     let builder = WireframeClient::builder()
         .for_stream::<DuplexStream>()
         .with_preamble(TestPreamble::new(3))
         .on_preamble_success(|_preamble, stream: &mut DuplexStream| {
             async move {
-                // Read the acknowledgement and the raw bytes coalesced with it
-                // in one read, returning the raw bytes for replay.
-                let mut combined = [0_u8; 8];
-                stream.read_exact(&mut combined).await?;
-                Ok(combined.get(4..).unwrap_or_default().to_vec())
+                let mut ack = [0_u8; 4];
+                stream.read_exact(&mut ack).await?;
+                let (decoded, _) = bincode::borrow_decode_from_slice::<ServerAck, _>(
+                    &ack,
+                    bincode::config::standard()
+                        .with_big_endian()
+                        .with_fixed_int_encoding(),
+                )
+                .map_err(|_| io::Error::other("acknowledgement decode failed"))?;
+                if decoded != ServerAck(1) {
+                    return Err(io::Error::other("peer rejected the handshake"));
+                }
+                Ok(RAW_TAIL.to_vec())
             }
             .boxed()
         })
@@ -171,7 +199,6 @@ async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
             }
         });
     let client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
-
     let (mut stream, unread) = timeout(STEP_TIMEOUT, client.into_transport()).await??;
     assert_eq!(
         unread, RAW_TAIL,
@@ -183,13 +210,14 @@ async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
         "recovering the transport must run teardown once"
     );
 
-    peer.write_all(RAW_AFTER_HANDOVER).await?;
+    let _ = handover_tx.send(());
     let mut tail = vec![0_u8; RAW_AFTER_HANDOVER.len()];
     timeout(STEP_TIMEOUT, stream.read_exact(&mut tail)).await??;
     assert_eq!(
         tail, RAW_AFTER_HANDOVER,
         "the recovered stream must continue where the framed client stopped"
     );
+    timeout(STEP_TIMEOUT, peer_task).await???;
     Ok(())
 }
 

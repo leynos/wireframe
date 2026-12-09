@@ -22,7 +22,7 @@ use wireframe::{
     app::WireframeApp,
     server::{PreambleOutcome, WireframeServer},
 };
-use wireframe_testing::{TestResult, factory};
+use wireframe_testing::{TestResult, factory, unused_listener, wait_for_server_readiness};
 
 use super::{HotlinePreamble, RAW_BYTES, STEP_TIMEOUT, with_running_server};
 
@@ -230,5 +230,101 @@ async fn raw_handover_preserves_a_buffered_prefix() -> TestResult {
         Ok(())
     })
     .await?;
+    Ok(())
+}
+
+/// Signals when the raw runner future is dropped.
+struct RunnerDrop(Arc<AtomicUsize>);
+
+impl Drop for RunnerDrop {
+    fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+}
+
+/// Bytes arrive once, shutdown cancels the runner, and teardown drains.
+#[rstest]
+#[tokio::test]
+async fn combined_handover_delivers_bytes_and_cancels_with_teardown() -> TestResult {
+    let (observed_tx, observed_rx) = oneshot::channel::<Vec<u8>>();
+    let observed_slot = Arc::new(Mutex::new(Some(observed_tx)));
+    let runner_drops = Arc::new(AtomicUsize::new(0));
+    let teardowns = Arc::new(AtomicUsize::new(0));
+    let runner_drop_counter = Arc::clone(&runner_drops);
+    let teardown_counter = Arc::clone(&teardowns);
+
+    let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+        .workers(1)
+        .with_preamble::<HotlinePreamble>()
+        .on_preamble_decode_outcome(move |_preamble, _stream| {
+            let observed = Arc::clone(&observed_slot);
+            let drop_counter = Arc::clone(&runner_drop_counter);
+            let teardown = Arc::clone(&teardown_counter);
+            async move {
+                Ok(PreambleOutcome::handover_with_teardown(
+                    move |mut stream, unread| {
+                        let observed = Arc::clone(&observed);
+                        let drop_counter = Arc::clone(&drop_counter);
+                        Box::pin(async move {
+                            let _drop_guard = RunnerDrop(drop_counter);
+                            let mut all = unread;
+                            if all.len() < RAW_BYTES.len() {
+                                let mut rest = vec![0_u8; RAW_BYTES.len() - all.len()];
+                                if stream.read_exact(&mut rest).await.is_err() {
+                                    return;
+                                }
+                                all.extend(rest);
+                            }
+                            if let Ok(mut guard) = observed.lock()
+                                && let Some(tx) = guard.take()
+                            {
+                                let _sent = tx.send(all);
+                            }
+                            std::future::pending::<()>().await;
+                        })
+                    },
+                    move || {
+                        let counter = Arc::clone(&teardown);
+                        Box::pin(async move {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                        })
+                    },
+                ))
+            }
+            .boxed()
+        });
+
+    let listener = unused_listener()?;
+    let bound = server.bind_existing_listener(listener)?;
+    let addr = bound
+        .local_addr()
+        .ok_or_else(|| io::Error::other("server local address missing"))?;
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let shutdown = bound.ready_signal(ready_tx).spawn().await?;
+    wait_for_server_readiness(ready_rx).await?;
+
+    let mut stream = TcpStream::connect(addr).await?;
+    let mut bytes = b"TRTPHOTL\x00\x01\x00\x02".to_vec();
+    bytes.extend_from_slice(RAW_BYTES);
+    stream.write_all(&bytes).await?;
+
+    let observed = timeout(STEP_TIMEOUT, observed_rx).await??;
+    assert_eq!(
+        observed, RAW_BYTES,
+        "the raw phase must receive the post-preamble bytes exactly once"
+    );
+
+    shutdown.stop();
+    timeout(STEP_TIMEOUT, shutdown.drained())
+        .await
+        .map_err(|_| io::Error::other("server shutdown did not cancel the raw phase"))??;
+    assert_eq!(
+        runner_drops.load(Ordering::SeqCst),
+        1,
+        "shutdown must drop the pending runner exactly once"
+    );
+    assert_eq!(
+        teardowns.load(Ordering::SeqCst),
+        1,
+        "the separate teardown must run exactly once after cancellation"
+    );
     Ok(())
 }
