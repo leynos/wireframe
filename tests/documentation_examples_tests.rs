@@ -12,6 +12,9 @@
 #[path = "documentation_examples_tests/example_validation.rs"]
 mod example_validation;
 
+#[path = "documentation_examples_tests/hostile_login_server.rs"]
+mod hostile_login_server;
+
 #[path = "documentation_examples_tests/links.rs"]
 mod links;
 
