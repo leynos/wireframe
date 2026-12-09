@@ -79,10 +79,10 @@ async fn start_handover(client: &mut TcpStream) {
 
 /// Wait for a teardown start signal, failing the test on timeout.
 async fn wait_for_teardown_start(receiver: oneshot::Receiver<()>, context: &str) {
-    timeout(Duration::from_secs(5), receiver)
-        .await
-        .unwrap_or_else(|_| panic!("{context}"))
-        .unwrap_or_else(|_| panic!("teardown start signal"));
+    let timed = timeout(Duration::from_secs(5), receiver).await;
+    assert!(timed.is_ok(), "{context}");
+    let received = timed.ok().flatten();
+    assert!(received.is_ok(), "teardown start signal");
 }
 
 /// Assert that a pending teardown keeps the connection counted and the drain
@@ -104,9 +104,8 @@ async fn assert_drain_waits(tracker: &TaskTracker, snapshotter: &Snapshotter) {
 
 /// Wait for the tracked task to finish, failing the test on timeout.
 async fn wait_for_drain(tracker: &TaskTracker, context: &str) {
-    timeout(Duration::from_secs(5), tracker.wait())
-        .await
-        .unwrap_or_else(|_| panic!("{context}"));
+    let drained = timeout(Duration::from_secs(5), tracker.wait()).await;
+    assert!(drained.is_ok(), "{context}");
 }
 
 /// Fire a oneshot sender held in a mutex, if it is still present.
