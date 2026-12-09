@@ -170,8 +170,11 @@ fn a_stalled_chunk_admission_ends_at_the_assembly_expiry() -> TestResult {
 }
 
 /// Spawn a connection whose streaming handler parks without reading.
+///
+/// The returned notification fires when the handler starts, which happens only
+/// after the first frame is sent.
 #[cfg(feature = "metrics")]
-async fn spawn_stalled_body() -> TestResult<Scenario> {
+async fn spawn_stalled_body() -> TestResult<(Scenario, Arc<Notify>)> {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let read = Arc::new(AtomicUsize::new(0));
@@ -181,8 +184,7 @@ async fn spawn_stalled_body() -> TestResult<Scenario> {
         Arc::clone(&read),
     ))?)
     .await?;
-    bounded("the live handler starting", started.notified()).await?;
-    Ok(scenario)
+    Ok((scenario, started))
 }
 
 /// Stall one chunk admission and buffer the frames behind it.
@@ -191,7 +193,7 @@ async fn spawn_stalled_body() -> TestResult<Scenario> {
 /// wait starts. The continuation and the probe behind it leave the drive with
 /// a buffered frame, where the read half is not polled again.
 #[cfg(feature = "metrics")]
-async fn stall_admission(client: &mut Client) -> TestResult<std::time::Instant> {
+async fn stall_admission(client: &mut Client, started: &Notify) -> TestResult<std::time::Instant> {
     let chunk = vec![7_u8; CHUNK_BYTES];
     send_request(
         client,
@@ -199,6 +201,7 @@ async fn stall_admission(client: &mut Client) -> TestResult<std::time::Instant> 
         &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
     )
     .await?;
+    bounded("the live handler starting", started.notified()).await?;
 
     let sent_at = std::time::Instant::now();
     // The second chunk cannot be admitted while the first is charged, so the
@@ -240,11 +243,14 @@ async fn await_streaming_expiry(snapshotter: &Snapshotter, deadline: std::time::
 async fn admission_expiry_scenario(
     snapshotter: &Snapshotter,
 ) -> TestResult<(Duration, u64, Vec<u8>)> {
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_stalled_body().await?;
-    let sent_at = stall_admission(&mut client).await?;
+    let (
+        Scenario {
+            mut client,
+            connection,
+        },
+        started,
+    ) = spawn_stalled_body().await?;
+    let sent_at = stall_admission(&mut client, &started).await?;
     let expired = await_streaming_expiry(snapshotter, sent_at + EXPIRY_WAIT).await;
     let elapsed = sent_at.elapsed();
 
