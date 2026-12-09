@@ -129,68 +129,33 @@ async fn client_runs_a_request_and_reply_over_a_duplex_stream() -> TestResult {
     Ok(())
 }
 
+#[path = "client_supplied_transport/support.rs"]
+mod support;
+use support::{encode_wire, validate_ack, verify_preamble_and_write};
+
 /// The transport returns with preamble leftovers, delivered in wire order.
 #[rstest]
 #[tokio::test]
 async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
-    let (client_stream, mut peer) = duplex(4096);
+    let (client_stream, peer) = duplex(4096);
     let teardown_runs = Arc::new(AtomicUsize::new(0));
     let teardown_counter = Arc::clone(&teardown_runs);
 
-    let mut preamble_bytes = Vec::new();
-    bincode::encode_into_std_write(
-        TestPreamble::new(3),
-        &mut preamble_bytes,
-        bincode::config::standard()
-            .with_big_endian()
-            .with_fixed_int_encoding(),
-    )?;
-    let mut acknowledgement = Vec::new();
-    bincode::encode_into_std_write(
-        ServerAck(1),
-        &mut acknowledgement,
-        bincode::config::standard()
-            .with_big_endian()
-            .with_fixed_int_encoding(),
-    )?;
-    let mut first_write = acknowledgement;
+    let expected_preamble = encode_wire(TestPreamble::new(3))?;
+    let mut first_write = encode_wire(ServerAck(1))?;
     first_write.extend_from_slice(RAW_TAIL);
-    let expected_preamble = preamble_bytes.clone();
     let (handover_tx, handover_rx) = oneshot::channel::<()>();
-    let peer_task = tokio::spawn(async move {
-        let mut observed = vec![0_u8; expected_preamble.len()];
-        peer.read_exact(&mut observed).await?;
-        assert_eq!(
-            observed, expected_preamble,
-            "the peer must receive the client's bincode preamble"
-        );
-        peer.write_all(&first_write).await?;
-        let _ = handover_rx.await;
-        peer.write_all(RAW_AFTER_HANDOVER).await?;
-        Ok::<(), io::Error>(())
-    });
+    let peer_task = tokio::spawn(verify_preamble_and_write(
+        peer,
+        expected_preamble,
+        first_write,
+        handover_rx,
+    ));
 
     let builder = WireframeClient::builder()
         .for_stream::<DuplexStream>()
         .with_preamble(TestPreamble::new(3))
-        .on_preamble_success(|_preamble, stream: &mut DuplexStream| {
-            async move {
-                let mut ack = [0_u8; 4];
-                stream.read_exact(&mut ack).await?;
-                let (decoded, _) = bincode::borrow_decode_from_slice::<ServerAck, _>(
-                    &ack,
-                    bincode::config::standard()
-                        .with_big_endian()
-                        .with_fixed_int_encoding(),
-                )
-                .map_err(|_| io::Error::other("acknowledgement decode failed"))?;
-                if decoded != ServerAck(1) {
-                    return Err(io::Error::other("peer rejected the handshake"));
-                }
-                Ok(RAW_TAIL.to_vec())
-            }
-            .boxed()
-        })
+        .on_preamble_success(validate_ack)
         .on_connection_setup(|| async {})
         .on_connection_teardown(move |()| {
             let counter = Arc::clone(&teardown_counter);

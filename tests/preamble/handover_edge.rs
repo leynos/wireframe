@@ -10,7 +10,7 @@ use std::{
 };
 
 use bincode::de::read::Reader;
-use futures::FutureExt;
+use futures::{FutureExt, future::BoxFuture};
 use rstest::rstest;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -20,7 +20,7 @@ use tokio::{
 };
 use wireframe::{
     app::WireframeApp,
-    server::{PreambleOutcome, WireframeServer},
+    server::{PreambleOutcome, PreambleSuccessHandler, ServerShutdown, WireframeServer},
 };
 use wireframe_testing::{TestResult, factory, unused_listener, wait_for_server_readiness};
 
@@ -49,127 +49,145 @@ impl<'de> bincode::BorrowDecode<'de, ()> for PeekingPreamble {
     }
 }
 
-/// The later outcome registration replaces an earlier legacy callback.
-#[rstest]
-#[tokio::test]
-async fn outcome_registration_replaces_a_legacy_callback(
-    factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
-) -> TestResult {
-    let legacy_runs = Arc::new(AtomicUsize::new(0));
-    let outcome_runs = Arc::new(AtomicUsize::new(0));
-    let handover_started = Arc::new(Notify::new());
-
-    let legacy_counter = Arc::clone(&legacy_runs);
-    let outcome_counter = Arc::clone(&outcome_runs);
-    let started_for_handler = Arc::clone(&handover_started);
-    let server = WireframeServer::new(factory)
-        .workers(1)
-        .with_preamble::<HotlinePreamble>()
-        .on_preamble_decode_success(move |_preamble, _stream| {
-            let counter = Arc::clone(&legacy_counter);
-            Box::pin(async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            })
-        })
-        .on_preamble_decode_outcome(move |_preamble, _stream| {
-            let counter = Arc::clone(&outcome_counter);
-            let started = Arc::clone(&started_for_handler);
-            async move {
-                Ok(PreambleOutcome::handover(
-                    move |_handed_over_stream, _handed_over_unread| {
-                        let counter_for_future = Arc::clone(&counter);
-                        let started_for_future = Arc::clone(&started);
-                        Box::pin(async move {
-                            counter_for_future.fetch_add(1, Ordering::SeqCst);
-                            started_for_future.notify_one();
-                            std::future::pending::<()>().await;
-                        })
-                    },
-                ))
-            }
-            .boxed()
-        });
-
-    with_running_server(server, |addr| async move {
-        let mut stream = TcpStream::connect(addr).await?;
-        stream.write_all(b"TRTPHOTL\x00\x01\x00\x02").await?;
-        timeout(STEP_TIMEOUT, handover_started.notified())
-            .await
-            .map_err(|_| io::Error::other("the outcome hand-over must run"))?;
-        assert_eq!(
-            legacy_runs.load(Ordering::SeqCst),
-            0,
-            "the replaced legacy callback must not run"
-        );
-        assert_eq!(
-            outcome_runs.load(Ordering::SeqCst),
-            1,
-            "only the outcome hand-over may run"
-        );
-        stream.shutdown().await?;
-        Ok(())
-    })
-    .await?;
-    Ok(())
+/// Which success callback is registered last.
+#[derive(Clone, Copy, Debug)]
+enum RegistrationOrder {
+    /// Legacy first, then outcome.
+    LegacyThenOutcome,
+    /// Outcome first, then legacy.
+    OutcomeThenLegacy,
 }
 
-/// The later legacy registration replaces an earlier outcome callback.
-#[rstest]
-#[tokio::test]
-async fn legacy_registration_replaces_an_outcome_callback(
-    factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
-) -> TestResult {
-    let legacy_runs = Arc::new(AtomicUsize::new(0));
-    let outcome_runs = Arc::new(AtomicUsize::new(0));
-    let legacy_started = Arc::new(Notify::new());
+/// Legacy callback that records a run and reports the winner.
+fn counting_legacy(
+    counter: Arc<AtomicUsize>,
+    started: Arc<Notify>,
+) -> impl PreambleSuccessHandler<HotlinePreamble> {
+    move |_preamble, _stream| {
+        let counter_for_future = Arc::clone(&counter);
+        let started_for_future = Arc::clone(&started);
+        async move {
+            counter_for_future.fetch_add(1, Ordering::SeqCst);
+            started_for_future.notify_one();
+            Ok(())
+        }
+        .boxed()
+    }
+}
 
-    let legacy_counter = Arc::clone(&legacy_runs);
-    let outcome_counter = Arc::clone(&outcome_runs);
-    let started_for_legacy = Arc::clone(&legacy_started);
+/// Outcome callback that hands over to a runner recording its run.
+fn counting_outcome(
+    counter: Arc<AtomicUsize>,
+    started: Arc<Notify>,
+) -> impl for<'a> Fn(
+    &'a HotlinePreamble,
+    &'a mut TcpStream,
+) -> BoxFuture<'a, io::Result<PreambleOutcome>>
++ Send
++ Sync
++ 'static {
+    move |_preamble, _stream| {
+        let counter_for_handoff = Arc::clone(&counter);
+        let started_for_handoff = Arc::clone(&started);
+        async move {
+            Ok(PreambleOutcome::handover(
+                move |_handed_over_stream, _handed_over_unread| {
+                    let counter_for_future = Arc::clone(&counter_for_handoff);
+                    let started_for_future = Arc::clone(&started_for_handoff);
+                    Box::pin(async move {
+                        counter_for_future.fetch_add(1, Ordering::SeqCst);
+                        started_for_future.notify_one();
+                        std::future::pending::<()>().await;
+                    })
+                },
+            ))
+        }
+        .boxed()
+    }
+}
+
+/// Counters and signal shared by the registration-order cases.
+struct OrderProbe {
+    /// Legacy callback run count.
+    legacy_runs: Arc<AtomicUsize>,
+    /// Outcome runner run count.
+    outcome_runs: Arc<AtomicUsize>,
+    /// Signals which callback ran.
+    started: Arc<Notify>,
+}
+
+/// Build a server with both success callbacks in the requested order.
+fn server_with_order<F>(
+    factory: F,
+    order: RegistrationOrder,
+    probe: &OrderProbe,
+) -> WireframeServer<F, HotlinePreamble>
+where
+    F: Fn() -> WireframeApp + Send + Sync + Clone + 'static,
+{
     let server = WireframeServer::new(factory)
         .workers(1)
-        .with_preamble::<HotlinePreamble>()
-        .on_preamble_decode_outcome(move |_preamble, _stream| {
-            let counter = Arc::clone(&outcome_counter);
-            async move {
-                Ok(PreambleOutcome::handover(
-                    move |_handed_over_stream, _handed_over_unread| {
-                        let counter_for_future = Arc::clone(&counter);
-                        Box::pin(async move {
-                            counter_for_future.fetch_add(1, Ordering::SeqCst);
-                        })
-                    },
-                ))
-            }
-            .boxed()
-        })
-        .on_preamble_decode_success(move |_preamble, _stream| {
-            let counter = Arc::clone(&legacy_counter);
-            let started = Arc::clone(&started_for_legacy);
-            Box::pin(async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-                started.notify_one();
-                Ok(())
-            })
-        });
+        .with_preamble::<HotlinePreamble>();
+    let legacy = counting_legacy(Arc::clone(&probe.legacy_runs), Arc::clone(&probe.started));
+    let outcome = counting_outcome(Arc::clone(&probe.outcome_runs), Arc::clone(&probe.started));
+    match order {
+        RegistrationOrder::LegacyThenOutcome => server
+            .on_preamble_decode_success(legacy)
+            .on_preamble_decode_outcome(outcome),
+        RegistrationOrder::OutcomeThenLegacy => server
+            .on_preamble_decode_outcome(outcome)
+            .on_preamble_decode_success(legacy),
+    }
+}
+
+/// The later success registration replaces the earlier callback.
+#[rstest]
+#[case::outcome_last(RegistrationOrder::LegacyThenOutcome)]
+#[case::legacy_last(RegistrationOrder::OutcomeThenLegacy)]
+#[tokio::test]
+async fn later_registration_replaces_the_earlier_success_callback(
+    factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
+    #[case] order: RegistrationOrder,
+) -> TestResult {
+    let probe = OrderProbe {
+        legacy_runs: Arc::new(AtomicUsize::new(0)),
+        outcome_runs: Arc::new(AtomicUsize::new(0)),
+        started: Arc::new(Notify::new()),
+    };
+    let server = server_with_order(factory, order, &probe);
 
     with_running_server(server, |addr| async move {
         let mut stream = TcpStream::connect(addr).await?;
         stream.write_all(b"TRTPHOTL\x00\x01\x00\x02").await?;
-        timeout(STEP_TIMEOUT, legacy_started.notified())
+        timeout(STEP_TIMEOUT, probe.started.notified())
             .await
-            .map_err(|_| io::Error::other("the replacement legacy callback must run"))?;
-        assert_eq!(
-            outcome_runs.load(Ordering::SeqCst),
-            0,
-            "the replaced outcome callback must not run"
-        );
-        assert_eq!(
-            legacy_runs.load(Ordering::SeqCst),
-            1,
-            "only the legacy callback may run"
-        );
+            .map_err(|_| io::Error::other("the winning success callback must run"))?;
+        match order {
+            RegistrationOrder::LegacyThenOutcome => {
+                assert_eq!(
+                    probe.legacy_runs.load(Ordering::SeqCst),
+                    0,
+                    "the replaced legacy callback must not run"
+                );
+                assert_eq!(
+                    probe.outcome_runs.load(Ordering::SeqCst),
+                    1,
+                    "only the outcome hand-over may run"
+                );
+            }
+            RegistrationOrder::OutcomeThenLegacy => {
+                assert_eq!(
+                    probe.outcome_runs.load(Ordering::SeqCst),
+                    0,
+                    "the replaced outcome callback must not run"
+                );
+                assert_eq!(
+                    probe.legacy_runs.load(Ordering::SeqCst),
+                    1,
+                    "only the legacy callback may run"
+                );
+            }
+        }
         stream.shutdown().await?;
         Ok(())
     })
@@ -240,24 +258,19 @@ impl Drop for RunnerDrop {
     fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
 }
 
-/// Bytes arrive once, shutdown cancels the runner, and teardown drains.
-#[rstest]
-#[tokio::test]
-async fn combined_handover_delivers_bytes_and_cancels_with_teardown() -> TestResult {
-    let (observed_tx, observed_rx) = oneshot::channel::<Vec<u8>>();
-    let observed_slot = Arc::new(Mutex::new(Some(observed_tx)));
-    let runner_drops = Arc::new(AtomicUsize::new(0));
-    let teardowns = Arc::new(AtomicUsize::new(0));
-    let runner_drop_counter = Arc::clone(&runner_drops);
-    let teardown_counter = Arc::clone(&teardowns);
-
+/// Spawn a server whose hand-over reports bytes, runner drops, and teardown.
+async fn spawn_combined_server(
+    observed_slot: Arc<Mutex<Option<oneshot::Sender<Vec<u8>>>>>,
+    runner_drops: Arc<AtomicUsize>,
+    teardowns: Arc<AtomicUsize>,
+) -> TestResult<(std::net::SocketAddr, ServerShutdown)> {
     let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
         .workers(1)
         .with_preamble::<HotlinePreamble>()
         .on_preamble_decode_outcome(move |_preamble, _stream| {
             let observed = Arc::clone(&observed_slot);
-            let drop_counter = Arc::clone(&runner_drop_counter);
-            let teardown = Arc::clone(&teardown_counter);
+            let drop_counter = Arc::clone(&runner_drops);
+            let teardown = Arc::clone(&teardowns);
             async move {
                 Ok(PreambleOutcome::handover_with_teardown(
                     move |mut stream, unread| {
@@ -300,6 +313,23 @@ async fn combined_handover_delivers_bytes_and_cancels_with_teardown() -> TestRes
     let (ready_tx, ready_rx) = oneshot::channel();
     let shutdown = bound.ready_signal(ready_tx).spawn().await?;
     wait_for_server_readiness(ready_rx).await?;
+    Ok((addr, shutdown))
+}
+
+/// Bytes arrive once, shutdown cancels the runner, and teardown drains.
+#[rstest]
+#[tokio::test]
+async fn combined_handover_delivers_bytes_and_cancels_with_teardown() -> TestResult {
+    let (observed_tx, observed_rx) = oneshot::channel::<Vec<u8>>();
+    let observed_slot = Arc::new(Mutex::new(Some(observed_tx)));
+    let runner_drops = Arc::new(AtomicUsize::new(0));
+    let teardowns = Arc::new(AtomicUsize::new(0));
+    let (addr, shutdown) = spawn_combined_server(
+        Arc::clone(&observed_slot),
+        Arc::clone(&runner_drops),
+        Arc::clone(&teardowns),
+    )
+    .await?;
 
     let mut stream = TcpStream::connect(addr).await?;
     let mut bytes = b"TRTPHOTL\x00\x01\x00\x02".to_vec();

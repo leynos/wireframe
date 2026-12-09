@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::{
     net::TcpStream,
     sync::{Notify, oneshot},
@@ -74,6 +74,38 @@ async fn start_handover(client: &mut TcpStream) {
     .expect("write preamble");
 }
 
+/// Wait for a teardown start signal, failing the test on timeout.
+async fn wait_for_teardown_start(receiver: oneshot::Receiver<()>, context: &str) {
+    timeout(Duration::from_secs(5), receiver)
+        .await
+        .unwrap_or_else(|_| panic!("{context}"))
+        .unwrap_or_else(|_| panic!("teardown start signal"));
+}
+
+/// Assert that a pending teardown keeps the connection counted and the drain
+/// waiting.
+async fn assert_drain_waits(tracker: &TaskTracker, snapshotter: &Snapshotter) {
+    assert_eq!(
+        read_active_gauge(snapshotter),
+        1.0,
+        "a pending teardown must keep the connection counted"
+    );
+    tracker.close();
+    assert!(
+        timeout(Duration::from_millis(50), tracker.wait())
+            .await
+            .is_err(),
+        "the tracker must wait for the teardown to finish"
+    );
+}
+
+/// Wait for the tracked task to finish, failing the test on timeout.
+async fn wait_for_drain(tracker: &TaskTracker, context: &str) {
+    timeout(Duration::from_secs(5), tracker.wait())
+        .await
+        .unwrap_or_else(|_| panic!("{context}"));
+}
+
 /// A completion teardown is awaited; the connection stays counted meanwhile.
 #[test]
 fn teardown_is_awaited_after_completion() {
@@ -118,28 +150,12 @@ fn teardown_is_awaited_after_completion() {
         );
 
         start_handover(&mut client).await;
-        timeout(Duration::from_secs(5), started_rx)
-            .await
-            .expect("teardown must start after the runner completes")
-            .expect("teardown start signal");
+        wait_for_teardown_start(started_rx, "teardown must start after the runner completes").await;
 
-        assert_eq!(
-            read_active_gauge(&snapshotter),
-            1.0,
-            "a pending teardown must keep the connection counted"
-        );
-        tracker.close();
-        assert!(
-            timeout(Duration::from_millis(50), tracker.wait())
-                .await
-                .is_err(),
-            "the tracker must wait for the teardown to finish"
-        );
+        assert_drain_waits(&tracker, &snapshotter).await;
 
         let _released = release_tx.send(());
-        timeout(Duration::from_secs(5), tracker.wait())
-            .await
-            .expect("teardown completion must let the tracker drain");
+        wait_for_drain(&tracker, "teardown completion must let the tracker drain").await;
         assert_eq!(
             read_active_gauge(&snapshotter),
             -1.0,
@@ -202,20 +218,11 @@ fn teardown_is_awaited_after_cancellation() {
             .await
             .expect("the runner must start");
         shutdown.cancel();
-        timeout(Duration::from_secs(5), started_rx)
-            .await
-            .expect("teardown must run after cancellation")
-            .expect("teardown start signal");
+        wait_for_teardown_start(started_rx, "teardown must run after cancellation").await;
 
-        assert_eq!(
-            read_active_gauge(&snapshotter),
-            1.0,
-            "the cancellation teardown must keep the connection counted"
-        );
-        tracker.close();
-        timeout(Duration::from_secs(5), tracker.wait())
-            .await
-            .expect("the cancellation teardown must drain");
+        assert_drain_waits(&tracker, &snapshotter).await;
+
+        wait_for_drain(&tracker, "the cancellation teardown must drain").await;
         assert_eq!(
             teardowns.load(Ordering::SeqCst),
             1,
@@ -263,9 +270,7 @@ fn teardown_runs_before_a_runner_panic_is_counted() {
 
         start_handover(&mut client).await;
         tracker.close();
-        timeout(Duration::from_secs(5), tracker.wait())
-            .await
-            .expect("the panicking raw phase must drain");
+        wait_for_drain(&tracker, "the panicking raw phase must drain").await;
         assert_eq!(
             teardowns.load(Ordering::SeqCst),
             1,
