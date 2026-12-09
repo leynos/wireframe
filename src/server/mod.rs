@@ -79,7 +79,15 @@ pub type PreambleHandler<T> = Arc<dyn PreambleSuccessHandler<T>>;
 
 mod handover;
 pub(crate) use handover::PreambleSuccessSlot;
-pub use handover::{PreambleOutcome, PreambleOutcomeHandler, RawPhaseFuture, RawPhaseHandler};
+pub use handover::{
+    PreambleOutcome,
+    PreambleOutcomeHandler,
+    RawConnectionHandoff,
+    RawPhaseFuture,
+    RawPhaseHandler,
+    RawPhaseTeardown,
+    RawPhaseTeardownFuture,
+};
 
 /// Handler invoked when decoding a connection preamble fails.
 ///

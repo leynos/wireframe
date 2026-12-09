@@ -1,12 +1,16 @@
 //! Connection task spawning for [`WireframeServer`].
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
 use futures::FutureExt;
 use log::{error, warn};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::{Instrument, debug};
+
+#[path = "connection_spawner_raw_phase.rs"]
+mod raw_phase;
+use raw_phase::run_raw_phase;
 
 use crate::{
     app::{Envelope, Packet, PreparedApp},
@@ -21,7 +25,7 @@ use crate::{
         PreambleFailure,
         PreambleOutcome,
         PreambleSuccessSlot,
-        RawPhaseHandler,
+        RawConnectionHandoff,
         runtime::PreambleHooks,
     },
 };
@@ -130,13 +134,13 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
             let rewind_stream = RewindStream::new(leftover, stream);
             handle_app_connection(&app, rewind_stream, shutdown, peer_addr).await;
         }
-        HandshakeOutcome::Handover { handler, leftover } => {
+        HandshakeOutcome::Handover { handoff, leftover } => {
             debug!(
                 peer_addr = ?peer_addr,
                 outcome = "raw_phase",
                 "connection.handover"
             );
-            run_raw_phase(handler, stream, leftover, &shutdown).await;
+            run_raw_phase(handoff, stream, leftover, &shutdown).await;
         }
     }
 }
@@ -147,31 +151,11 @@ enum HandshakeOutcome {
     Framed(Vec<u8>),
     /// Hand the stream and its unread bytes to application code.
     Handover {
-        /// Application future that owns the stream.
-        handler: RawPhaseHandler,
+        /// Runner and teardown selected by the outcome.
+        handoff: RawConnectionHandoff,
         /// Bytes the preamble read buffered for this owner.
         leftover: Vec<u8>,
     },
-}
-
-/// Run an application-owned raw phase under the connection's stop token.
-///
-/// The handler future owns the stream. Racing it against the stop token means
-/// a server shutdown drops the future and the stream together, releasing the
-/// connection guard and allowing `drained()` to resolve. The guard lives in
-/// `process_stream`, outside this future, so cancellation still lowers the
-/// active-connection gauge exactly once.
-async fn run_raw_phase(
-    handler: RawPhaseHandler,
-    stream: TcpStream,
-    leftover: Vec<u8>,
-    shutdown: &CancellationToken,
-) {
-    let completed = unless_stopping(shutdown, handler(stream, leftover))
-        .await
-        .is_some();
-    let outcome = if completed { "completed" } else { "cancelled" };
-    debug!(outcome, "raw_phase.finished");
 }
 
 /// Complete the preamble handshake and report what follows it.
@@ -191,8 +175,8 @@ where
     let success = run_preamble_success(hooks.on_success.as_ref(), &preamble, stream, peer_addr);
     match unless_stopping(shutdown, success).await? {
         Ok(PreambleSuccessOutcome::Framed) => Some(HandshakeOutcome::Framed(leftover)),
-        Ok(PreambleSuccessOutcome::Handover(handler)) => {
-            Some(HandshakeOutcome::Handover { handler, leftover })
+        Ok(PreambleSuccessOutcome::Handover(handoff)) => {
+            Some(HandshakeOutcome::Handover { handoff, leftover })
         }
         Err(_) => None,
     }
@@ -288,7 +272,7 @@ enum PreambleSuccessOutcome {
     /// Continue into the framed application.
     Framed,
     /// Hand the stream to application code.
-    Handover(RawPhaseHandler),
+    Handover(RawConnectionHandoff),
 }
 
 /// Invoke the success callback while the stream remains exclusively borrowed.
@@ -313,8 +297,8 @@ async fn run_preamble_success<T: Preamble>(
         Some(PreambleSuccessSlot::Outcome(outcome_handler)) => {
             match outcome_handler(preamble, stream).await {
                 Ok(PreambleOutcome::Framed) => Ok(PreambleSuccessOutcome::Framed),
-                Ok(PreambleOutcome::Handover(handover)) => {
-                    Ok(PreambleSuccessOutcome::Handover(handover))
+                Ok(PreambleOutcome::Handover(handoff)) => {
+                    Ok(PreambleSuccessOutcome::Handover(handoff))
                 }
                 Err(e) => Err(record_success_handler_error(e, peer_addr)),
             }

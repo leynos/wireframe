@@ -187,3 +187,6 @@ fn gauge_covers_a_raw_phase_handover() {
     })
     .expect("run the raw-phase handover scenario");
 }
+
+#[path = "connection_spawner_teardown_tests.rs"]
+mod teardown;
