@@ -266,15 +266,17 @@ async fn outcome_registration_replaces_a_legacy_callback(
             let counter = Arc::clone(&outcome_counter);
             let started = Arc::clone(&started_for_handler);
             async move {
-                Ok(PreambleOutcome::handover(move |_stream, _unread| {
-                    let counter_for_future = Arc::clone(&counter);
-                    let started_for_future = Arc::clone(&started);
-                    Box::pin(async move {
-                        counter_for_future.fetch_add(1, Ordering::SeqCst);
-                        started_for_future.notify_one();
-                        std::future::pending::<()>().await;
-                    })
-                }))
+                Ok(PreambleOutcome::handover(
+                    move |_handed_over_stream, _handed_over_unread| {
+                        let counter_for_future = Arc::clone(&counter);
+                        let started_for_future = Arc::clone(&started);
+                        Box::pin(async move {
+                            counter_for_future.fetch_add(1, Ordering::SeqCst);
+                            started_for_future.notify_one();
+                            std::future::pending::<()>().await;
+                        })
+                    },
+                ))
             }
             .boxed()
         });
@@ -321,12 +323,14 @@ async fn legacy_registration_replaces_an_outcome_callback(
         .on_preamble_decode_outcome(move |_preamble, _stream| {
             let counter = Arc::clone(&outcome_counter);
             async move {
-                Ok(PreambleOutcome::handover(move |_stream, _unread| {
-                    let counter_for_future = Arc::clone(&counter);
-                    Box::pin(async move {
-                        counter_for_future.fetch_add(1, Ordering::SeqCst);
-                    })
-                }))
+                Ok(PreambleOutcome::handover(
+                    move |_handed_over_stream, _handed_over_unread| {
+                        let counter_for_future = Arc::clone(&counter);
+                        Box::pin(async move {
+                            counter_for_future.fetch_add(1, Ordering::SeqCst);
+                        })
+                    },
+                ))
             }
             .boxed()
         })
