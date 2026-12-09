@@ -899,14 +899,19 @@ are:
   caller-supplied grace deadline and reports a `WriteBound` of `Finished`,
   `Stopped`, or `GraceExpired`; a ready write is always preferred, so a stop
   observed while the transport still accepts frames does not discard output it
-  would have taken. `write_within_grace` bounds the actor's own buffered output
-  the same way but re-arms the deadline on `next_progress`, so a peer that
-  keeps reading is never abandoned because one frame outlasted a grace.
-  `WriteBounds` groups the tokens, timer, and grace.
+  would have taken. `write_before_bound_with` is the same bound for a write
+  that reports a value the caller must act on, which is how the close drain
+  distinguishes a frame discarded at its deadline from one the transport took.
+  `write_within_grace` bounds the actor's own buffered output the same way but
+  re-arms the deadline on `next_progress`, so a peer that keeps reading is
+  never abandoned because one frame outlasted a grace. `WriteBounds` groups the
+  tokens, timer, and grace.
 - **Response close path** — `src/app/frame_handling/response_close.rs` owns
   `ReplyClose` and `deliver_then_close`: a graceful close records its deadline
   before delivery and bounds both the reply and the drain with what remains of
-  it, while an immediate close is applied after the reply is written.
+  it, while an immediate close is applied after the reply is written. The
+  delivery unit takes the instant it decides against from its caller, so the
+  expired-deadline branch can be driven deterministically.
   `response_pushes_watch.rs` holds `HandlerRun`, which watches the publication
   slot so a handler's graceful deadline bounds post-handler middleware.
   `src/middleware/service_response.rs` provides `DeferredSlot`, the shared
@@ -926,10 +931,17 @@ are:
   writes pushes between inbound reads. `deliver_pushes` keeps polling the read
   half while a write is pending, because this is the last place that can notice
   a peer which half-closed and then stopped reading, and `drain_queued` flushes
-  what is still queued after a clean EOF or a shutdown.
-  `src/app/inbound_handler/push_write.rs` owns the per-frame write: each frame
-  gets its own grace deadline, so the bound measures idleness rather than the
-  batch's elapsed time.
+  what is still queued after a clean EOF or a shutdown. A recorded close stops
+  that observation: nothing read after it could be dispatched, so the reader is
+  not polled and the frame is discarded with the loop state. A completed
+  peer-EOF drain is reported to the caller as `PushBatchEnd::Drained` rather
+  than recording the flush itself, because only the caller knows whether a live
+  exchange was settled. `src/app/inbound_handler/push_write.rs` owns the
+  per-frame write: each frame gets its own grace deadline, so the bound
+  measures idleness rather than the batch's elapsed time. A close-drain write
+  re-checks its deadline after the `before_send` hook and before the transport
+  send, so a hook that returns past the deadline discards the frame instead of
+  putting it on the wire.
 - **Delivery during a handler** — `src/app/frame_handling/response_pushes.rs`
   drains the same lanes while a handler runs, so a handler that pushes into a
   full lane does not wait for itself. A run that has already written a batch
@@ -943,10 +955,16 @@ are:
   before the handle is published, attaches the control and publishes the ending
   on drop, so every exit path releases a caller awaiting the close.
   `src/app/inbound_handler/connection_close.rs` is where the connection task
-  acts: `run_until_preempted` drops the whole loop future for an immediate
-  close, an expired deadline, or an expired server drain, and
-  `close_gracefully` seals the lanes and writes what they hold at a step
-  boundary. `DrainSignal` carries a server-wide drain to every connection, and
+  acts: `preempting_run` drops the whole loop future for an immediate close, an
+  expired deadline, or an expired server drain and returns the cause, and
+  `record_preemption` is the boundary that counts it and reports the frames it
+  discarded. `close_gracefully` seals the lanes and writes what they hold at a
+  step boundary; `drain_admitted` carries out the exchange and returns its
+  flush evidence, which `close_gracefully` records. A server stop interrupts
+  the terminal handler wait as well as a blocked write. An admitted handler's
+  wait observes the close's deadline once one is requested, rather than the
+  read timeout it was dispatched under, so the close window it was granted is
+  usable. `DrainSignal` carries a server-wide drain to every connection, and
   `ConnectionStop` bundles it with the worker stop token on the way from the
   accept loop. See
   [ADR 026](adrs/adr-0026-server-initiated-connection-close.md).

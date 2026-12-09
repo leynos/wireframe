@@ -9,14 +9,14 @@
 use std::{future::Future, io, time::Duration};
 
 use bytes::Bytes;
-use tokio::time::{Instant, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::{
     stream_active::{BodyIdentity, HandlerFuture, PendingSend},
     stream_diagnostics,
     stream_handles::ChunkBudget,
 };
-use crate::{metrics::StreamingBodyOutcome, request::AccountedBodySender};
+use crate::{close::CloseControl, metrics::StreamingBodyOutcome, request::AccountedBodySender};
 
 #[cfg(test)]
 #[cfg(feature = "metrics")]
@@ -64,10 +64,39 @@ pub(super) enum Delivery {
 }
 
 /// Await the handler under the connection's teardown bound.
-pub(super) async fn await_handler(wait: Duration, handler: &mut HandlerFuture) -> HandlerWait {
-    timeout(wait, handler.as_mut())
-        .await
-        .map_or_else(|_elapsed| HandlerWait::Deadline, HandlerWait::Replied)
+pub(super) async fn await_handler(
+    wait: Duration,
+    close: &CloseControl,
+    handler: &mut HandlerFuture,
+) -> HandlerWait {
+    let deadline = Instant::now() + wait;
+    tokio::select! {
+        biased;
+        outcome = handler.as_mut() => HandlerWait::Replied(outcome),
+        () = wait_until(deadline, close) => HandlerWait::Deadline,
+    }
+}
+
+/// Complete when a teardown wait ends.
+///
+/// The ordinary read timeout applies until a graceful close is requested. From
+/// then on the close's deadline bounds the exchange: the handler was admitted
+/// before the close, so it may use what remains of the close window, which can
+/// be longer than the timeout the wait started with. A close recorded before
+/// the wait begins governs it from the first poll.
+async fn wait_until(read_deadline: Instant, close: &CloseControl) {
+    if close.drain_deadline().is_none() {
+        tokio::select! {
+            biased;
+            // The deadline is stored before the token is cancelled, so the
+            // re-read below always sees the close that woke this wait.
+            () = close.drain_requested() => {}
+            () = sleep_until(read_deadline) => return,
+        }
+    }
+    // A draining request stores its deadline before it cancels the token, so
+    // a close observed above always has one.
+    sleep_until(close.drain_deadline().unwrap_or(read_deadline)).await;
 }
 
 /// Deliver a terminal body error while the handler drains, then await it.
@@ -83,6 +112,7 @@ pub(super) async fn await_handler(wait: Duration, handler: &mut HandlerFuture) -
 /// never reads still cannot hold the connection open.
 pub(super) async fn deliver_then_await(
     wait: Duration,
+    close: &CloseControl,
     failure: TerminalFailure,
     sender: AccountedBodySender,
     handler: &mut HandlerFuture,
@@ -90,6 +120,7 @@ pub(super) async fn deliver_then_await(
     let deadline = Instant::now() + wait;
     race_delivery(
         deadline,
+        close,
         deliver_terminal(deadline, failure, sender),
         handler,
         UnsettledDelivery::counted(StreamingBodyOutcome::DeliveryTimeout),
@@ -114,6 +145,7 @@ pub(super) async fn deliver_then_await(
 /// a body as delivered that the bounded wait then dropped.
 pub(super) async fn deliver_final_chunk_then_await(
     wait: Duration,
+    close: &CloseControl,
     delivery: FinalDelivery,
     handler: &mut HandlerFuture,
 ) -> HandlerWait {
@@ -124,6 +156,7 @@ pub(super) async fn deliver_final_chunk_then_await(
     let sending = send_final_chunk(deadline, delivery);
     race_delivery(
         deadline,
+        close,
         sending,
         handler,
         UnsettledDelivery::final_chunk(identity),
@@ -201,6 +234,7 @@ impl UnsettledDelivery {
 /// own timeout arm.
 pub(super) async fn race_delivery<D>(
     deadline: Instant,
+    close: &CloseControl,
     delivery: D,
     handler: &mut HandlerFuture,
     unsettled: UnsettledDelivery,
@@ -209,7 +243,7 @@ where
     D: Future<Output = Delivery>,
 {
     tokio::pin!(delivery);
-    let timer = sleep_until(deadline);
+    let timer = wait_until(deadline, close);
     tokio::pin!(timer);
     let mut delivered: Option<Delivery> = None;
     loop {

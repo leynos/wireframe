@@ -19,7 +19,13 @@ use futures::Sink;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{ResponseContext, forward_response, response::effective_reply_close};
+use super::{
+    Dispatch,
+    ResponseContext,
+    forward_response,
+    response::{DeliverySpan, effective_reply_close},
+    response_close::{ReplyClose, deliver_then_close},
+};
 use crate::{
     app::{Envelope, Packet, ResponseHandler, Route, codec_driver::FramePipeline},
     close::{CloseControl, CloseMode},
@@ -73,6 +79,79 @@ fn no_close_uses_the_completion_instant() {
     let close = effective_reply_close(None, None, None, finished);
     assert_eq!(close.mode(), None);
     assert_eq!(close.started(), finished);
+}
+
+/// A graceful deadline that passed before delivery writes nothing.
+///
+/// The decision instant is supplied explicitly, so the expired branch is
+/// reached deterministically rather than by a real-time delay. The expired
+/// close escalates to an immediate one, and the loop is told to stop rather
+/// than to serve another frame.
+#[tokio::test(start_paused = true)]
+async fn an_expired_deadline_is_abandoned_before_delivery() {
+    let close_control = Arc::new(CloseControl::new());
+    close_control.attach();
+    let (queues, handle) = PushQueues::<Bytes>::builder()
+        .high_capacity(1)
+        .low_capacity(1)
+        .build()
+        .expect("the queues build");
+    let mut actor = ConnectionActor::<Envelope, ErasedProtocolError, Bytes>::new_untracked(
+        UntrackedActorInit {
+            channels: ConnectionChannels::new(queues, handle),
+            response: None,
+            shutdown: CancellationToken::new(),
+            hooks: ProtocolHooks::default(),
+            ctx: ConnectionContext::default(),
+        },
+    );
+    actor.set_close_control(Arc::clone(&close_control));
+    let mut sink = RecordingSink::default();
+    let mut pipeline: FramePipeline<Bytes> = FramePipeline::new(None);
+    let codec = LengthDelimitedFrameCodec::new(1024);
+    let serializer = BincodeSerializer;
+    let mut ctx = ResponseContext {
+        serializer: &serializer,
+        sink: &mut sink,
+        pipeline: &mut pipeline,
+        codec: &codec,
+        actor: &mut actor,
+    };
+    let started = Instant::now();
+    let close = ReplyClose::new(
+        Some(CloseMode::graceful(std::time::Duration::from_secs(5))),
+        started,
+    );
+    let now = started + std::time::Duration::from_secs(6);
+    let delivery = DeliverySpan {
+        request_id: 7,
+        correlation_id: Some(3),
+        is_streaming: false,
+    };
+
+    let dispatch = deliver_then_close(
+        &mut ctx,
+        delivery,
+        Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
+        close,
+        now,
+    )
+    .await
+    .expect("the expiry is not a transport error");
+
+    assert_eq!(
+        dispatch,
+        Dispatch::Stop,
+        "an expired deadline must stop dispatch"
+    );
+    assert!(
+        sink.frames.is_empty(),
+        "nothing may be written once the deadline has passed"
+    );
+    assert!(
+        close_control.is_aborting(),
+        "the expiry must escalate to an immediate close"
+    );
 }
 
 /// Sink that records every frame the prepared path writes.

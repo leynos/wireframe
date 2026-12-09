@@ -110,13 +110,47 @@ where
     W: Future<Output = io::Result<()>>,
     G: Future<Output = ()>,
 {
+    Ok(
+        match write_before_bound_with(write, shutdown, grace).await? {
+            BoundedWrite::Finished(()) => WriteBound::Finished,
+            BoundedWrite::Stopped => WriteBound::Stopped,
+            BoundedWrite::GraceExpired => WriteBound::GraceExpired,
+        },
+    )
+}
+
+/// Outcome of a bounded write that keeps what the write itself reported.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BoundedWrite<T> {
+    /// The write finished, reporting its own result.
+    Finished(T),
+    /// The server stopped while the write was still pending.
+    Stopped,
+    /// The bound expired while the write was still pending.
+    GraceExpired,
+}
+
+/// Await `write` under the same bounds, preserving its completion value.
+///
+/// A write may report something the caller must act on even when it finishes,
+/// such as a frame discarded at a close boundary rather than written. The
+/// plain [`write_before_bound`] is this helper for a write that reports `()`.
+pub(crate) async fn write_before_bound_with<W, G, T>(
+    write: W,
+    shutdown: &CancellationToken,
+    grace: G,
+) -> io::Result<BoundedWrite<T>>
+where
+    W: Future<Output = io::Result<T>>,
+    G: Future<Output = ()>,
+{
     tokio::pin!(write);
     tokio::pin!(grace);
     tokio::select! {
         biased;
-        result = &mut write => result.map(|()| WriteBound::Finished),
-        () = shutdown.cancelled() => Ok(WriteBound::Stopped),
-        () = &mut grace => Ok(WriteBound::GraceExpired),
+        result = &mut write => result.map(BoundedWrite::Finished),
+        () = shutdown.cancelled() => Ok(BoundedWrite::Stopped),
+        () = &mut grace => Ok(BoundedWrite::GraceExpired),
     }
 }
 

@@ -157,7 +157,10 @@ where
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
     let close = effective_reply_close(delivered_close, handler_close, handler_started, finished_at);
-    deliver_then_close(&mut ctx, delivery, response, close).await
+    // One reading of the clock at the boundary: the delivery unit is driven
+    // deterministically by this instant rather than reading its own.
+    let now = Instant::now();
+    deliver_then_close(&mut ctx, delivery, response, close, now).await
 }
 
 /// Choose the close a delivered reply applies.

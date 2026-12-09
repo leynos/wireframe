@@ -280,6 +280,7 @@ where
     let deadline = Instant::now() + handles.wait;
     let settled = race_delivery(
         deadline,
+        handles.close,
         deliver_prefilled(sender, offer, budget, deadline),
         &mut response,
         UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),

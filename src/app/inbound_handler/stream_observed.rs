@@ -96,6 +96,7 @@ where
             queued,
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         };
         let (unobserved, cause) = observe_peer(handles.actor, self.peer_eof);
         let observation = PeerObservation::new(self.peer_eof, &unobserved, &cause);
@@ -150,6 +151,7 @@ where
             queued,
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         };
         let dispatch = run_action(action, state, handles).await;
         settle_dispatch(dispatch, self.inbound, &self.recovery)

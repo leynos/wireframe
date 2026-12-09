@@ -59,7 +59,13 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 // The close drain names `WriteBound` to decide which bound stopped a frame,
 // so it is re-exported with the other write types.
-pub(crate) use writes::{WriteBound, WriteOutcome, write_before_bound};
+pub(crate) use writes::{
+    BoundedWrite,
+    WriteBound,
+    WriteOutcome,
+    write_before_bound,
+    write_before_bound_with,
+};
 
 pub use crate::fairness::FairnessConfig;
 use crate::{

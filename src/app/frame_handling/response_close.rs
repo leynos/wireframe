@@ -65,6 +65,16 @@ impl ReplyClose {
     #[cfg(test)]
     #[must_use]
     pub(super) const fn started(&self) -> Instant { self.started }
+
+    /// The instant a graceful close must finish by, if one applies.
+    pub(super) fn expires_at(&self) -> Option<Instant> {
+        match self.mode {
+            Some(CloseMode::Graceful { deadline }) => {
+                Some(crate::close::deadline_from(self.started, deadline))
+            }
+            Some(CloseMode::Immediate) | None => None,
+        }
+    }
 }
 
 /// Deliver `response`, then apply the close its handler asked for, if any.
@@ -88,6 +98,7 @@ pub(super) async fn deliver_then_close<S, K, F>(
     delivery: DeliverySpan,
     response: Response<Envelope, ErasedProtocolError>,
     close: ReplyClose,
+    now: Instant,
 ) -> io::Result<Dispatch>
 where
     S: Serializer + Send + Sync,
@@ -95,32 +106,33 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
-    let ReplyClose { mode, started } = close;
-    let Some(CloseMode::Graceful { deadline }) = mode else {
+    let mode = close.mode;
+    let Some(expires) = close.expires_at() else {
         let outcome = deliver(ctx, delivery, response).await?;
-        if let Err(error) = ctx.actor.close_after_reply(mode) {
+        if let Err(error) = ctx.actor.close_after_reply_at(mode, now) {
             warn!("the delivered reply's close could not be recorded: {error}");
             return Ok(Dispatch::Stop);
         }
         return Ok(dispatch_after(outcome));
     };
-    let expires = crate::close::deadline_from(started, deadline);
     // Recorded before delivery, with the handler's own start instant, so the
     // close is visible from the reply's first poll: the peer watch stops
     // reading inbound input and the deadline bounds the delivery itself.
-    let window = deadline.saturating_sub(started.elapsed());
+    let window = expires.saturating_duration_since(now);
     if let Err(error) = ctx
         .actor
-        .close_after_reply(Some(CloseMode::graceful(window)))
+        .close_after_reply_at(Some(CloseMode::graceful(window)), now)
     {
         warn!("the reply's close could not be recorded: {error}");
         return Ok(Dispatch::Stop);
     }
-    let now = Instant::now();
     if expires <= now {
         // The deadline passed before delivery began: nothing more may be
         // written. Escalate so the loop preempts rather than draining.
-        if let Err(error) = ctx.actor.close_after_reply(Some(CloseMode::Immediate)) {
+        if let Err(error) = ctx
+            .actor
+            .close_after_reply_at(Some(CloseMode::Immediate), now)
+        {
             warn!("the expired reply's close could not be recorded: {error}");
         }
         return Ok(Dispatch::Stop);
@@ -131,7 +143,10 @@ where
     )
     .await;
     let Ok(outcome) = delivered else {
-        if let Err(error) = ctx.actor.close_after_reply(Some(CloseMode::Immediate)) {
+        if let Err(error) = ctx
+            .actor
+            .close_after_reply_at(Some(CloseMode::Immediate), now)
+        {
             warn!("the abandoned reply's close could not be recorded: {error}");
         }
         return Ok(Dispatch::Stop);

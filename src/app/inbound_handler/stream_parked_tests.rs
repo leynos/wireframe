@@ -28,6 +28,7 @@ use crate::{
             stream_terminal::{HandlerWait, UnsettledDelivery},
         },
     },
+    close::{CloseControl, CloseMode},
     metrics::StreamingBodyOutcome,
     request::{QueuedBytes, RequestParts, accounted_body_channel},
 };
@@ -209,8 +210,10 @@ async fn a_parked_handler_frees_the_capacity_its_body_waits_for() {
         message_id: PARKED_MESSAGE_ID,
     };
     let deadline = deadline();
+    let close = CloseControl::new();
     let settled = race_delivery(
         deadline,
+        &close,
         deliver_prefilled(sender, offer, tight_budget(), deadline),
         &mut response,
         UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
@@ -221,6 +224,50 @@ async fn a_parked_handler_frees_the_capacity_its_body_waits_for() {
         settled,
         HandlerWait::Replied(Some(Bytes::from_static(b"abcd"))),
         "the handler freed room, so the whole body should reach it"
+    );
+}
+
+/// A recorded graceful close replaces the read timeout for a parked handler.
+///
+/// The pre-filled handler was admitted before the close, so it may use what
+/// remains of the close window even though the ordinary read wait is shorter.
+/// The reply arrives after that ordinary wait and must still be forwarded.
+#[tokio::test(start_paused = true)]
+async fn a_graceful_close_extends_a_prefilled_handler_wait() {
+    let queued = QueuedBytes::new();
+    let (sender, mut body) = accounted_body_channel(1, queued);
+    let mut response: HandlerFuture = Box::pin(async move {
+        while let Some(_chunk) = body.next().await {}
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        Some(Bytes::from_static(b"late"))
+    });
+    let close = CloseControl::new();
+    close.attach();
+    close
+        .request(CloseMode::graceful(Duration::from_secs(5)))
+        .expect("the attached control accepts a close");
+    let offer = PrefilledOffer {
+        body: Bytes::from_static(b"body"),
+        message_id: PARKED_MESSAGE_ID,
+    };
+    let deadline = Instant::now() + Duration::from_millis(100);
+    let budget = ChunkBudget {
+        other_retained: 0,
+        limit: usize::MAX,
+    };
+    let settled = race_delivery(
+        deadline,
+        &close,
+        deliver_prefilled(sender, offer, budget, deadline),
+        &mut response,
+        UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
+    )
+    .await;
+
+    assert_eq!(
+        settled,
+        HandlerWait::Replied(Some(Bytes::from_static(b"late"))),
+        "the close window, not the read timeout, bounds an admitted handler"
     );
 }
 

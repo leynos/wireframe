@@ -171,6 +171,13 @@ async fn child_close_during_drain() -> TestResult {
     )?;
     let joined = bounded_for(STEP_WAIT, "the connection ending", paired.connection).await?;
     joined??;
+    ensure(
+        gauge_reads(&snapshotter, 1.0),
+        format!(
+            "a closed connection must release what it parked, gauge reads {}",
+            parked_gauge(&snapshotter)
+        ),
+    )?;
     println!("scenario={} closed=1", Ending::CloseDuringDrain.label());
     Ok(())
 }

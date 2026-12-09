@@ -227,6 +227,7 @@ where
             queued,
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         }
     }
 

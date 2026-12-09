@@ -36,6 +36,12 @@ use crate::{
 #[path = "push_service_tests/buffered_read.rs"]
 mod buffered_read;
 
+#[path = "push_service_tests/close_stop_reading.rs"]
+mod close_stop_reading;
+
+#[path = "push_service_tests/send_boundary.rs"]
+mod send_boundary;
+
 #[cfg(feature = "metrics")]
 #[path = "push_service_tests/idle_grace.rs"]
 mod idle_grace;

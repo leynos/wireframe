@@ -13,7 +13,7 @@
 //! a peer closing its write half.
 
 use futures::{Sink, Stream};
-use tokio::io;
+use tokio::{io, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -74,6 +74,32 @@ where
     /// Returns the transport error raised by the write.
     pub(super) async fn write(&mut self, frame: F::Frame) -> io::Result<()> {
         self.frame_sink().send_push(frame).await
+    }
+
+    /// Write one queued push frame, unless the close deadline passes while the
+    /// protocol hook prepares it.
+    ///
+    /// The hook runs before the transport send, so a check placed before the
+    /// write starts cannot see a hook that returns after the deadline. The
+    /// deadline is re-checked between the two steps; a frame it discards is
+    /// reported as `Ok(false)` so the caller accounts for it as close output
+    /// rather than as a transport error.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport error raised by the write.
+    pub(super) async fn write_before_close(
+        &mut self,
+        mut frame: F::Frame,
+        deadline: Option<Instant>,
+    ) -> io::Result<bool> {
+        let mut sink = self.frame_sink();
+        sink.prepare_push(&mut frame);
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            return Ok(false);
+        }
+        sink.write_prepared(frame).await?;
+        Ok(true)
     }
 
     /// Drop fragment buffers whose reassembly deadline has passed.

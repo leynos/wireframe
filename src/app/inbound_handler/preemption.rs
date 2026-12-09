@@ -9,14 +9,15 @@ use std::sync::Arc;
 
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use tracing::debug;
 
 use crate::{
     app::{Envelope, PushWriteDiagnostics},
     close::CloseControl,
     codec::FrameCodec,
-    connection::{ConnectionActor, WriteBound},
+    connection::ConnectionActor,
     hooks::ErasedProtocolError,
-    metrics::close::ClosePreemptionCause,
+    metrics::close::{ClosePreemptionCause, inc_close_preemption},
     push::queues::seal,
 };
 
@@ -80,11 +81,33 @@ impl DiscardReporting {
     }
 }
 
+/// Record a preemption and the frames it discarded.
+///
+/// The state that refuses later pushes is set first, so a producer entering
+/// the seal gate after this point cannot enqueue output the dropped loop will
+/// never write. Diagnostics are emitted after the snapshot, under their own
+/// boundary, rather than by the control-flow unit that observed the close.
+pub(super) fn record_preemption(
+    reporting: DiscardReporting,
+    close: &CloseControl,
+    preemption: Preemption,
+    started: Instant,
+) {
+    close.refuse_pushes();
+    inc_close_preemption(preemption.cause());
+    report_discarded(reporting, close, preemption, started);
+    debug!(
+        stage = "connection_close",
+        cause = preemption.as_str(),
+        "connection work cancelled by a close request"
+    );
+}
+
 /// Report accepted frames a preempting close dropped before the writer ran.
 ///
 /// The writer takes the same count when it observes the deadline first, so
 /// each frame is reported once.
-pub(super) fn report_discarded(
+fn report_discarded(
     reporting: DiscardReporting,
     close: &CloseControl,
     preemption: Preemption,
@@ -140,15 +163,4 @@ pub(super) fn stop_before_write(
         return Some(WriteStop::Shutdown);
     }
     Some(WriteStop::Deadline)
-}
-
-/// Which bound stopped a frame write that did not finish.
-pub(super) const fn stopped_by(bound: WriteBound) -> Option<WriteStop> {
-    if bound.is_finished() {
-        return None;
-    }
-    if bound.is_grace_expired() {
-        return Some(WriteStop::Deadline);
-    }
-    Some(WriteStop::Shutdown)
 }
