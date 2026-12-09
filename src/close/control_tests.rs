@@ -23,6 +23,21 @@ fn attached() -> (Arc<CloseControl>, ClosedGuard) {
     (control, guard)
 }
 
+/// Record a close, then wait for the connection to end.
+///
+/// Production requesters record once through `PushHandle` or
+/// `SessionRegistry`; the control itself only offers the two steps, which these
+/// cases compose here.
+async fn close_and_wait(
+    control: &CloseControl,
+    mode: CloseMode,
+) -> Result<CloseOutcome, CloseError> {
+    if control.request(mode)? == CloseRequest::AlreadyClosed {
+        return Ok(CloseOutcome::AlreadyClosed);
+    }
+    Ok(control.wait_closed().await)
+}
+
 #[rstest]
 #[case::graceful(CloseMode::graceful(LONG))]
 #[case::immediate(CloseMode::Immediate)]
@@ -110,7 +125,7 @@ async fn closing_an_ended_connection_is_a_reported_no_op(#[case] mode: CloseMode
         "a request against an ended connection is reported"
     );
     assert_eq!(
-        control.close(mode).await,
+        close_and_wait(&control, mode).await,
         Ok(CloseOutcome::AlreadyClosed),
         "waiting on an ended connection returns at once"
     );
@@ -128,7 +143,7 @@ async fn a_waiting_caller_learns_how_the_connection_ended(
     let (control, guard) = attached();
     let waiter = tokio::spawn({
         let waiting = Arc::clone(&control);
-        async move { waiting.close(CloseMode::graceful(LONG)).await }
+        async move { close_and_wait(&waiting, CloseMode::graceful(LONG)).await }
     });
     // The waiter records its request before the connection task ends.
     timeout(STEP_WAIT, control.drain_requested())

@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use async_trait::async_trait;
 use log::warn;
 
-use super::{DeferredSlot, Service, ServiceRequest, ServiceResponse};
+use super::{Service, ServiceRequest, ServiceResponse};
 use crate::{
     app::{Handler, Packet, PacketParts, ResponseHandler, Route},
     hooks::ErasedProtocolError,

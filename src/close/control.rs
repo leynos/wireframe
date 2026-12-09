@@ -172,24 +172,11 @@ impl CloseControl {
         }
     }
 
-    /// Request a close and wait for the connection task to end.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CloseError::Unattached`] when no connection task observes
-    /// this control.
-    pub(crate) async fn close(&self, mode: CloseMode) -> Result<CloseOutcome, CloseError> {
-        if self.request(mode)? == CloseRequest::AlreadyClosed {
-            return Ok(CloseOutcome::AlreadyClosed);
-        }
-        Ok(self.wait_closed().await)
-    }
-
     /// Wait for the connection to end and report its outcome.
     ///
-    /// A caller that already recorded its request uses this rather than
-    /// [`close`](Self::close), so a connection that ends between the request
-    /// and the wait still reports its ending instead of `AlreadyClosed`.
+    /// A caller records its request first and then waits here, so a connection
+    /// that ends between the request and the wait still reports its ending
+    /// instead of `AlreadyClosed`.
     pub(crate) async fn wait_closed(&self) -> CloseOutcome {
         self.closed.cancelled().await;
         self.ending()

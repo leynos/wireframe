@@ -39,9 +39,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-// The close drain names `WriteBound` to decide which bound stopped a frame,
-// so it is re-exported with the other write types.
-pub(crate) use bounds::{BoundedWrite, WriteBound, write_before_bound, write_before_bound_with};
+pub(crate) use bounds::{BoundedWrite, write_before_bound, write_before_bound_with};
 pub use channels::ConnectionChannels;
 pub(crate) use counter::ActiveConnection;
 #[cfg(loom)]
