@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 use wireframe_testing::TestResult;
 
 use super::{
+    super::watch_support::Client,
     App,
     CHUNK_BYTES,
     PROBE_KEY,
@@ -32,7 +33,6 @@ use super::{
     stalled_app,
     stalled_handler,
 };
-use super::super::watch_support::Client;
 use crate::{
     app::{
         MessageAssemblyConfig,
