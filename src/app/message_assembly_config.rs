@@ -83,9 +83,10 @@ impl MessageAssemblyConfig {
     /// Set the largest message an assembly may retain.
     ///
     /// The cap counts the first frame's metadata plus the assembled body. It
-    /// replaces the cap derived from transport fragmentation or from sixteen
-    /// times the codec's `max_frame_length`, so it may be larger or smaller
-    /// than either. An explicit
+    /// replaces the cap derived from transport fragmentation or, when
+    /// fragmentation is off, from sixteen times the codec's frame length after
+    /// that length is clamped to the 16 MiB maximum, so it may be larger or
+    /// smaller than either. An explicit
     /// [`MemoryBudgets::bytes_per_message`](crate::app::MemoryBudgets::bytes_per_message)
     /// still bounds it: the stricter of the two applies.
     ///

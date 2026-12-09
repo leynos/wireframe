@@ -237,7 +237,7 @@ fn apply_continuation(state: &mut MessageAssemblyState, base: Instant, operation
 }
 
 /// Check every running-total and index invariant against a full recomputation.
-fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> {
+fn assert_invariants(state: &MessageAssemblyState, timeout: Duration) -> Result<(), TestCaseError> {
     let payload = state.total_buffered_bytes();
     prop_assert_eq!(
         payload,
@@ -274,6 +274,20 @@ fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> 
         state.streaming_count(),
         "the streaming index must hold one record per live streaming assembly"
     );
+
+    let snapshot = state.snapshot();
+    let earliest = snapshot
+        .buffered
+        .iter()
+        .map(|partial| partial.started_at)
+        .chain(snapshot.streaming.iter().map(|partial| partial.started_at))
+        .min();
+    let expected = earliest.and_then(|start| start.checked_add(timeout));
+    prop_assert_eq!(
+        state.next_expiry(),
+        expected,
+        "next_expiry must be the earliest live start plus the timeout"
+    );
     Ok(())
 }
 
@@ -297,7 +311,7 @@ proptest! {
 
         for operation in operations {
             apply(&mut state, base, operation);
-            assert_invariants(&state)?;
+            assert_invariants(&state, Duration::from_millis(timeout_ms))?;
         }
 
         // A sweep beyond every generated timestamp must release all state and

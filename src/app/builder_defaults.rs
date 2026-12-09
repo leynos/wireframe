@@ -222,13 +222,13 @@ mod tests {
         );
     }
     // A derived budget admits any explicit cap and is never lowered by it.
-    // The frame budget is clamped before the multipliers apply, so the
-    // generated values may lie far outside the supported range. The cap is
-    // arbitrary, including `usize::MAX`, where the aggregate floors saturate.
+    // The frame budget is arbitrary, including values outside the range the
+    // codec clamps to, and the cap is arbitrary including `usize::MAX`, where
+    // the aggregate floors saturate.
     proptest! {
         #[test]
         fn derived_budgets_admit_any_cap_without_lowering(
-            frame_budget in 1_usize..=MAX_FRAME_LENGTH.saturating_mul(2),
+            frame_budget in any::<usize>(),
             cap in proptest::option::of(1_usize..=usize::MAX),
         ) {
             let cap_nz = cap.and_then(NonZeroUsize::new);

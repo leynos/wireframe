@@ -96,12 +96,13 @@ where
         // An assembly deadline inside the drive must end it too, so a partial
         // message is still evicted at its expiry while a chunk waits for
         // admission. The next step's expiry sweep does the purging.
-        let expiry_remaining = self
-            .inbound
-            .message_assembly
-            .as_ref()
-            .and_then(MessageAssemblyState::next_expiry)
-            .map(|at| at.saturating_duration_since(std::time::Instant::now()));
+        let expiry_remaining = expiry_wait(
+            self.inbound
+                .message_assembly
+                .as_ref()
+                .and_then(MessageAssemblyState::next_expiry),
+            now,
+        );
         let wait = admission_wait(self.wait, remaining, expiry_remaining);
         // A frame already buffered ends direct observation: the reader is
         // deliberately not polled again until that frame is dispatched, so
@@ -165,6 +166,18 @@ fn settle_admission<T>(settled: AdmissionStep) -> AdmissionWait<T> {
         // A settled admission and an expired wait both continue the loop.
         AdmissionStep::Continue => AdmissionWait::Continue,
     }
+}
+
+/// Remaining wait until the next assembly expiry, measured on `now`'s clock.
+///
+/// The state records its deadlines with [`std::time::Instant`], so each is
+/// converted to `now`'s clock before subtracting. A fresh clock reading would
+/// mix domains with the wait that consumes this duration.
+pub(super) fn expiry_wait(
+    next_expiry: Option<std::time::Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    next_expiry.map(|at| Instant::from_std(at).saturating_duration_since(now))
 }
 
 /// Shortest bound for one admission drive.

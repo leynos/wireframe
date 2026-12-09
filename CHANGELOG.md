@@ -9,19 +9,21 @@ All notable changes to this project will be documented in this file.
   the largest assembled message (`with_max_message_size`) and the expiry of an
   incomplete one (`with_expiry`) for an installed `MessageAssembler`, whether
   or not fragmentation is enabled. An unset field keeps the value derived from
-  fragmentation or from sixteen times the codec's `max_frame_length` and thirty
-  seconds, so existing applications are unaffected. The codec's
-  `max_frame_length` now only needs to describe the largest wire frame, and
-  raising the assembly cap does not grow the read buffer. Derived memory
-  budgets grow to admit an explicit cap; explicit `MemoryBudgets` apply as
-  written. An expiry set with `with_expiry` is clamped between 1 ms and 24
-  hours and cannot be disabled; an expiry inherited from fragmentation is used
-  as written, as before. The connection wakes at the earliest live assembly
-  deadline, so a stalled assembly is evicted at its expiry even when
-  `read_timeout_ms` is longer; a reply being written to a peer that is not
-  reading defers the sweep until that write settles. Every expired assembly
-  increments the new `wireframe_message_assemblies_expired_total` counter,
-  labelled by `kind` (`buffered` or `streaming`). See
+  fragmentation, or, when fragmentation is off, from thirty seconds and sixteen
+  times the codec's frame length after it is clamped to the 16 MiB maximum;
+  existing applications are unaffected. The codec's `max_frame_length` now only
+  needs to describe the largest wire frame, and raising the assembly cap does
+  not grow the read buffer. Derived memory budgets grow to admit an explicit
+  cap; explicit `MemoryBudgets` apply as written. An expiry set with
+  `with_expiry` is clamped between 1 ms and 24 hours and cannot be disabled; an
+  expiry inherited from fragmentation is used as written, as before. The
+  connection wakes at the earliest live assembly deadline, so a stalled
+  assembly is evicted at its expiry even when `read_timeout_ms` is longer; an
+  in-flight reply-producing action — a buffered handler or a reply being
+  written to a peer that is not reading — defers the sweep until it settles.
+  Every expired assembly increments the new
+  `wireframe_message_assemblies_expired_total` counter, labelled by `kind`
+  (`buffered` or `streaming`). See
   [ADR 026](docs/adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md).
   ([#1019](https://github.com/leynos/wireframe/issues/1019))
 

@@ -1,0 +1,207 @@
+//! Connection-level coverage of the admission wait's assembly expiry.
+//!
+//! A chunk that cannot be admitted keeps the loop off the reader. The drive
+//! wait must include the next assembly expiry, so a stalled streaming body is
+//! evicted at its configured deadline rather than at the read timeout.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+use rstest::rstest;
+use tokio::sync::Notify;
+use wireframe_testing::TestResult;
+
+use super::{
+    CHUNK_BYTES,
+    STALLED_KEY,
+    STALLED_ROUTE,
+    Scenario,
+    admission_wait,
+    bounded,
+    ensure,
+    expiry_wait,
+    send_request,
+    spawn_connection,
+    stalled_app,
+    stalled_handler,
+};
+use crate::{
+    app::{MessageAssemblyConfig, StreamingHandler},
+    metrics::MESSAGE_ASSEMBLIES_EXPIRED,
+    test_helpers::{continuation_frame_payload, first_frame_payload},
+};
+
+/// The admission drive ends at the earliest of its three bounds.
+///
+/// The assembly deadline is folded in so a partial message still leaves at its
+/// expiry while a chunk waits for admission.
+#[rstest]
+#[case::stall_bound_first(
+    Duration::from_secs(9),
+    Duration::from_secs(4),
+    None,
+    Duration::from_secs(4)
+)]
+#[case::connection_wait_first(
+    Duration::from_secs(2),
+    Duration::from_secs(8),
+    None,
+    Duration::from_secs(2)
+)]
+#[case::assembly_deadline_first(
+    Duration::from_secs(9),
+    Duration::from_secs(8),
+    Some(Duration::from_millis(150)),
+    Duration::from_millis(150)
+)]
+fn admission_wait_takes_the_earliest_bound(
+    #[case] connection_wait: Duration,
+    #[case] stall_remaining: Duration,
+    #[case] expiry_remaining: Option<Duration>,
+    #[case] expected: Duration,
+) {
+    assert_eq!(
+        admission_wait(connection_wait, stall_remaining, expiry_remaining),
+        expected
+    );
+}
+
+/// The expiry wait is measured on the supplied clock, not a fresh reading.
+#[test]
+fn expiry_wait_uses_the_supplied_instant() {
+    let now = tokio::time::Instant::now();
+    let future = now
+        .checked_add(Duration::from_millis(50))
+        .expect("the clock supports 50 ms")
+        .into_std();
+    assert_eq!(
+        expiry_wait(Some(future), now),
+        Some(Duration::from_millis(50))
+    );
+    let past = now
+        .checked_sub(Duration::from_millis(1))
+        .expect("the clock supports one millisecond earlier")
+        .into_std();
+    assert_eq!(expiry_wait(Some(past), now), Some(Duration::ZERO));
+    assert_eq!(expiry_wait(None, now), None);
+}
+
+/// Assembly expiry under test: short enough to beat the stall bound.
+const ASSEMBLY_EXPIRY: Duration = Duration::from_millis(20);
+/// Read wake-up interval long enough that only the expiry can end the drive.
+const LONG_READ_TIMEOUT_MS: u64 = 60_000;
+/// Bound for observing the expiry counter after the refused chunk.
+const EXPIRY_WAIT: Duration = Duration::from_secs(2);
+
+/// Build the stalled-body app with a long read wake-up and a short expiry.
+#[cfg(feature = "metrics")]
+fn expiring_app(handler: StreamingHandler) -> TestResult<App> {
+    let app = stalled_app(handler)?
+        .read_timeout_ms(LONG_READ_TIMEOUT_MS)
+        .message_assembly(MessageAssemblyConfig::new().with_expiry(ASSEMBLY_EXPIRY));
+    Ok(app)
+}
+
+/// Streaming expiries recorded since the previous reading.
+#[cfg(feature = "metrics")]
+fn drain_streaming_expiries(snapshotter: &Snapshotter) -> u64 {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| {
+            key.key().name() == MESSAGE_ASSEMBLIES_EXPIRED
+                && key
+                    .key()
+                    .labels()
+                    .any(|label| label.key() == "kind" && label.value() == "streaming")
+        })
+        .map(|(.., value)| match value {
+            DebugValue::Counter(count) => count,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A refused chunk admission ends at the assembly expiry, not the read timeout.
+///
+/// The handler never reads, so the first chunk stays charged and the second is
+/// refused. The drive wait must include the short assembly expiry; without it
+/// the wait would run to the stall bound or the 60-second read timeout.
+#[cfg(feature = "metrics")]
+#[test]
+fn a_stalled_chunk_admission_ends_at_the_assembly_expiry() -> TestResult {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("the runtime builds: {error}"))?;
+    let outcome = ::metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(admission_expiry_scenario(&snapshotter))
+    });
+    let (elapsed, expired) = outcome?;
+
+    ensure(
+        expired >= 1,
+        "the stalled streaming assembly must be evicted at its expiry",
+    )?;
+    ensure(
+        elapsed < EXPIRY_WAIT,
+        format!("the drive must not run to the read timeout, took {elapsed:?}"),
+    )
+}
+
+/// Drive the refused-admission scenario and report the elapsed time and count.
+#[cfg(feature = "metrics")]
+async fn admission_expiry_scenario(snapshotter: &Snapshotter) -> TestResult<(Duration, u64)> {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let read = Arc::new(AtomicUsize::new(0));
+    let Scenario {
+        mut client,
+        connection,
+    } = spawn_connection(expiring_app(stalled_handler(
+        Arc::clone(&started),
+        Arc::clone(&release),
+        Arc::clone(&read),
+    ))?)
+    .await?;
+
+    let chunk = vec![7_u8; CHUNK_BYTES];
+    send_request(
+        &mut client,
+        STALLED_ROUTE,
+        &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
+    )
+    .await?;
+    bounded("the live handler starting", started.notified()).await?;
+
+    let sent_at = std::time::Instant::now();
+    // The second chunk cannot be admitted while the first is charged, so the
+    // connection is left holding one pending admission when the expiry falls.
+    send_request(
+        &mut client,
+        STALLED_ROUTE,
+        &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, false)?,
+    )
+    .await?;
+
+    let deadline = sent_at + EXPIRY_WAIT;
+    let mut expired = 0;
+    while expired == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        expired += drain_streaming_expiries(snapshotter);
+    }
+    let elapsed = sent_at.elapsed();
+    drop(client);
+    connection.abort();
+    let _ = connection.await;
+    Ok((elapsed, expired))
+}

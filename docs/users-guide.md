@@ -1735,7 +1735,8 @@ leave unset keeps its derived value, so each limit is the first of:
 - your explicit setting: `with_max_message_size` or `with_expiry`;
 - with fragmentation enabled, its `max_message_size` or `reassembly_timeout`;
   and
-- otherwise, sixteen times the frame size, or 30 seconds.
+- otherwise, thirty seconds, and sixteen times the frame size after it is
+  clamped to the 16 MiB maximum.
 
 The size cap interacts with the memory budgets in two ways:
 
@@ -1758,8 +1759,9 @@ deadline, choose a generous one. The clamp applies to the explicit setting
 only: an expiry inherited from a fragmentation `reassembly_timeout` is used as
 written, as it was before.
 
-An expired partial message is dropped, and a streaming handler waiting on one
-receives a timeout error. Each eviction also increments
+An expired partial message is dropped, and the loop attempts to fail a
+streaming handler waiting on one with a timeout error; delivery can fail, for
+example when the handler has already finished. Each eviction also increments
 `wireframe_message_assemblies_expired_total`, described under
 [metrics](#metrics). The connection waits no later than the earliest live
 assembly deadline, and the loop sweeps expired assemblies whenever it regains
@@ -2177,7 +2179,7 @@ Table 6 summarizes the server's defaults.
 | `preamble_timeout`       | 10 seconds              | Bounds a preamble read; on expiry, the failure handler runs and the connection closes. |
 | Decode limit             | 16 MiB                  | Bounds peer-declared container lengths in bundled decoders; fixed.                     |
 | Memory budgets           | 16, 64, 64 × frame size | See [memory budgets](#per-connection-memory-budgets).                                  |
-| Assembly size cap        | 16 × frame size         | The largest assembled message; see [assembly limits](#assembly-size-cap-and-expiry).   |
+| Assembly size cap        | 16 × min(frame, 16 MiB) | The largest assembled message; see [assembly limits](#assembly-size-cap-and-expiry).   |
 | Assembly expiry          | 30 seconds              | Evicts a partial message this long after its first frame; cannot be disabled.          |
 | Concurrent assemblies    | 64                      | See [concurrent assembly cap](#concurrent-assembly-cap).                               |
 | Fragmentation            | Off                     | See [fragmentation](#fragmentation).                                                   |

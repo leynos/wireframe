@@ -66,6 +66,10 @@ async fn quarantine_fallback_ends_at_the_original_deadline() {
 
     assert!(result.is_none(), "the pause keeps the connection alive");
     assert!(
+        elapsed >= pause,
+        "the pause must not end before its deadline, took {elapsed:?}"
+    );
+    assert!(
         elapsed < pause + Duration::from_millis(10),
         "the fallback must end at the original pause deadline, took {elapsed:?}"
     );
@@ -81,6 +85,10 @@ async fn quarantine_fallback_stops_on_shutdown() {
         apply_paused_pause(pause, expiry, Some(Duration::from_millis(30))).await;
 
     assert!(result.is_none(), "the pause keeps the connection alive");
+    assert!(
+        elapsed >= Duration::from_millis(30),
+        "the shutdown must fire before the fallback ends, took {elapsed:?}"
+    );
     assert!(
         elapsed < pause,
         "a shutdown must end the fallback before the pause deadline"

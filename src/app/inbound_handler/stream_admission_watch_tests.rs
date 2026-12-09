@@ -21,14 +21,14 @@ use std::{
 
 use bytes::Bytes;
 use futures::SinkExt;
-use rstest::rstest;
+#[cfg(feature = "metrics")]
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::sync::Notify;
 use wireframe_testing::{TestError, TestResult};
 
 #[cfg(feature = "metrics")]
 use super::super::stream_outcome_support::{paused_block_on, recorded};
 use super::{
-    super::stream_admission_watch::admission_wait,
     STALLED_BODY_BOUND,
     watch_support::{
         App,
@@ -44,7 +44,10 @@ use super::{
     },
 };
 #[cfg(feature = "metrics")]
-use crate::metrics::StreamingBodyOutcome;
+use crate::{
+    app::MessageAssemblyConfig,
+    metrics::{MESSAGE_ASSEMBLIES_EXPIRED, StreamingBodyOutcome},
+};
 use crate::{
     app::{BudgetBytes, Envelope, MemoryBudgets, ResponseHandler, StreamingHandler, WireframeApp},
     request::{RequestBodyStream, RequestParts},
@@ -360,37 +363,8 @@ async fn a_chunk_stalled_behind_a_buffered_frame_ends_its_body() -> TestResult {
     Ok(())
 }
 
-/// The admission drive ends at the earliest of its three bounds.
-///
-/// The assembly deadline is folded in so a partial message still leaves at its
-/// expiry while a chunk waits for admission.
-#[rstest]
-#[case::stall_bound_first(
-    Duration::from_secs(9),
-    Duration::from_secs(4),
-    None,
-    Duration::from_secs(4)
-)]
-#[case::connection_wait_first(
-    Duration::from_secs(2),
-    Duration::from_secs(8),
-    None,
-    Duration::from_secs(2)
-)]
-#[case::assembly_deadline_first(
-    Duration::from_secs(9),
-    Duration::from_secs(8),
-    Some(Duration::from_millis(150)),
-    Duration::from_millis(150)
-)]
-fn admission_wait_takes_the_earliest_bound(
-    #[case] connection_wait: Duration,
-    #[case] stall_remaining: Duration,
-    #[case] expiry_remaining: Option<Duration>,
-    #[case] expected: Duration,
-) {
-    assert_eq!(
-        admission_wait(connection_wait, stall_remaining, expiry_remaining),
-        expected
-    );
-}
+// The connection-level admission-expiry scenario lives apart to keep this
+// module within the line cap.
+#[cfg(feature = "metrics")]
+#[path = "stream_admission_expiry_tests.rs"]
+mod expiry_tests;

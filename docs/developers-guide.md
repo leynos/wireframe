@@ -1718,9 +1718,14 @@ unrecoverable continuity error removes it. The inbound adapter in
 `MessageAssemblyError` into `io::ErrorKind::InvalidData` through
 `DeserFailureTracker`; the domain never sees `io::Error`.
 `new_message_assembly_state` in that module builds one connection's state from
-the fragmentation settings, frame budget, and optional memory budgets. It takes
-the optional concurrent-assembly cap and resolves
-`DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when the cap is absent.
+the explicit `MessageAssemblyConfig`, the fragmentation settings, and the frame
+budget. Precedence is the explicit setting, then the fragmentation setting,
+then the frame-derived default, as described in
+[ADR 026](adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md)
+and
+[section 9](generic-message-fragmentation-and-re-assembly-design.md#9-composition-with-streaming-requests-and-messageassembler).
+`DEFAULT_MAX_CONCURRENT_ASSEMBLIES` applies when the configuration leaves the
+concurrent cap unset.
 
 #### Per-message admission accounting
 
@@ -1875,14 +1880,16 @@ for a reply-producing action described below:
   earlier deadline; and
 - the quarantine pause in `recovery_pause.rs` and a pending streaming-chunk
   admission in `stream_admission_watch.rs` include the assembly deadline in
-  their waits.
+  their waits; `admission_wait` returns the shortest of the connection wait,
+  the remaining stall bound and the optional assembly expiry.
 
 A reply-producing action — a buffered handler still running, or a reply being
 written to a peer that is not reading — defers the sweep until it settles,
 because the action owns the assembly state. A reply write cannot be interrupted
 without abandoning a partially written frame. Streaming assemblies evicted by
-any purge are reported to the loop as identities, never dropped, so their
-handlers learn the eviction.
+any purge are reported to the loop as identities, never dropped; the loop
+attempts to fail each matching live body, and delivery can fail, for example
+when the handler has already finished.
 
 Test-only oracles keep the running state honest. `recompute_buffered_bytes`
 scans the map for the payload total, and `indexed_deadlines` reports the index
