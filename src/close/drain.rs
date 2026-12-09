@@ -15,8 +15,6 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(not(loom))]
 use super::deadline_after;
-#[cfg(not(loom))]
-use crate::metrics::close::{CloseRequestKind, inc_close_request};
 
 /// Cloneable, one-shot request to drain every connection by a deadline.
 ///
@@ -47,7 +45,6 @@ impl DrainSignal {
     /// directly, so the method is gated to match.
     #[cfg(not(loom))]
     pub(crate) fn request(&self, deadline: Duration) {
-        inc_close_request(CloseRequestKind::Drain);
         // A deadline that is already set belongs to the first request.
         self.inner.deadline.get_or_init(|| deadline_after(deadline));
         // Cancelled after the deadline is stored, so a connection woken by the
@@ -92,11 +89,7 @@ impl DrainSignal {
     /// A shared signal that is never requested, for fixtures that only
     /// borrow one.
     #[cfg(test)]
-    pub(crate) fn never() -> &'static Self {
-        static NEVER: std::sync::LazyLock<DrainSignal> =
-            std::sync::LazyLock::new(DrainSignal::default);
-        &NEVER
-    }
+    pub(crate) fn never() -> Self { Self::default() }
 }
 
 impl ConnectionStop {

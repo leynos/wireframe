@@ -2,8 +2,11 @@
 //!
 //! A handler ends its own connection by returning its reply wrapped with
 //! [`Response::close_after`](crate::response::Response::close_after). The
-//! reply is delivered exactly as it would be unwrapped, and the close is
-//! recorded once that delivery has ended.
+//! reply is delivered exactly as it would be unwrapped, and a graceful close
+//! is recorded before delivery, with the handler's own start instant, so the
+//! deadline bounds the reply and the connection stops reading inbound input
+//! while it is written. An immediate close is recorded once the reply has been
+//! written, because it delivers that reply in full.
 //!
 //! A graceful close carries a deadline, and the handler stated it when it
 //! returned. The deadline therefore runs from that moment and covers the
@@ -101,21 +104,37 @@ where
         }
         return Ok(dispatch_after(outcome));
     };
-    let reply_window = deadline.saturating_sub(started.elapsed());
-    let delivered = tokio::time::timeout(reply_window, deliver(ctx, delivery, response)).await;
+    let expires = crate::close::deadline_from(started, deadline);
+    // Recorded before delivery, with the handler's own start instant, so the
+    // close is visible from the reply's first poll: the peer watch stops
+    // reading inbound input and the deadline bounds the delivery itself.
+    let window = deadline.saturating_sub(started.elapsed());
+    if let Err(error) = ctx
+        .actor
+        .close_after_reply(Some(CloseMode::graceful(window)))
+    {
+        warn!("the reply's close could not be recorded: {error}");
+        return Ok(Dispatch::Stop);
+    }
+    let now = Instant::now();
+    if expires <= now {
+        // The deadline passed before delivery began: nothing more may be
+        // written. Escalate so the loop preempts rather than draining.
+        if let Err(error) = ctx.actor.close_after_reply(Some(CloseMode::Immediate)) {
+            warn!("the expired reply's close could not be recorded: {error}");
+        }
+        return Ok(Dispatch::Stop);
+    }
+    let delivered = tokio::time::timeout(
+        expires.saturating_duration_since(now),
+        deliver(ctx, delivery, response),
+    )
+    .await;
     let Ok(outcome) = delivered else {
         if let Err(error) = ctx.actor.close_after_reply(Some(CloseMode::Immediate)) {
             warn!("the abandoned reply's close could not be recorded: {error}");
         }
         return Ok(Dispatch::Stop);
     };
-    let drain_window = deadline.saturating_sub(started.elapsed());
-    if let Err(error) = ctx
-        .actor
-        .close_after_reply(Some(CloseMode::graceful(drain_window)))
-    {
-        warn!("the delivered reply's close could not be recorded: {error}");
-        return Ok(Dispatch::Stop);
-    }
     Ok(dispatch_after(outcome?))
 }

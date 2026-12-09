@@ -1011,7 +1011,9 @@ mid-frame is observed whichever step noticed it.
 
 The prepared application and the rebuild helpers are split to match. Prepared
 state lives in `src/app/prepared_app/mod.rs`, with the read-only surface split
-into `src/app/prepared_app/accessors.rs`; the shared type-parameter rebuild
+into `src/app/prepared_app/accessors.rs`; `src/app/prepared_app/time_source.rs`
+provides `SystemPreparationTimeSource`, the production preparation-time source
+that `prepared_app/mod.rs` imports, and the shared type-parameter rebuild
 helpers live in `src/app/builder/rebuild.rs`.
 
 ## Runtime ownership model
@@ -1263,6 +1265,13 @@ The loop's own boundaries are worth knowing when reading or extending it:
   `on_connection_setup` callback against the drain deadline and reports the
   result as a `SetupOutcome`, and `report_outcome` reports a processing error
   after teardown has run.
+- `src/app/inbound_handler/connection_close.rs` — `run_until_preempted_with`
+  drops the loop at an immediate close or an expired deadline, and
+  `close_gracefully` performs the accepted-output drain at a step boundary.
+- `src/app/inbound_handler/preemption.rs` — `Preemption` distinguishes a close
+  request from a server drain, and `DiscardReporting` carries the identity and
+  seal gate. `report_discarded` records undelivered frames under the matching
+  preemption cause, using the deadline or immediate discard metric.
 
 `process_connection` is the single entry point and drives the runtime. `run`
 destructures the staged runtime and wraps initialization together with inbound
@@ -1459,7 +1468,10 @@ cancelled only after the drain completes, the deadline passes, or `stop()` is
 called, which is what lets admitted connections finish.
 `ServerShutdown::stop_with_drain(deadline)` is the entry point: it records the
 drain deadline, and every connection treats it as a graceful close bounded by
-that instant.
+that instant. Every call increments `wireframe_close_requests_total` with
+`mode="drain"` even when an earlier call already fixed the deadline; a
+connection that is already closing does not record another `graceful` request
+when the drain is forwarded to it.
 
 The private `SupervisorLifecycle` state starts as `Running` and records one
 terminal outcome: `Graceful` when the shutdown future resolves, `Dropped` when
@@ -4250,6 +4262,16 @@ for request streaming ([#792](https://github.com/leynos/wireframe/issues/792)).
 `tests/connection_close_observability.rs` requires the `metrics` feature; the
 workspace test target builds it with the other integration tests, and the
 feature-gate probe above covers the metrics-disabled build.
+
+The connection-close suite shares its support:
+`tests/common/connection_close_support.rs` provides `CloseFixture`,
+`tests/common/stalled_peer.rs` provides the stalled-peer helpers,
+`tests/fixtures/connection_close.rs` defines `ConnectionCloseWorld`, and
+`tests/features/connection_close.feature` with
+`tests/scenarios/connection_close_scenarios.rs` drive the behavioural
+scenarios. The public entry points are `PushHandle::close` and
+`SessionRegistry::close`, documented in the users' guide under
+[closing a connection](users-guide.md#closing-a-connection).
 
 The consumer also runs a metrics-disabled server and asserts, through a custom
 subscriber, that both cancellation events record `reason` through `record_str`.

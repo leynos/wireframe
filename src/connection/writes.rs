@@ -261,7 +261,7 @@ where
                     .write_one(sink.send_push(push), progress.as_deref())
                     .await?;
                 if outcome == WriteOutcome::Written {
-                    self.accepted_frame_written();
+                    self.record_frame_written();
                 }
                 Ok(outcome)
             }

@@ -326,3 +326,58 @@ proptest! {
         }
     }
 }
+
+/// The read-only close queries leave the phase unchanged.
+///
+/// A query is used from producer checks and diagnostics; none may start a
+/// close, move a deadline, or alter what a later producer observes.
+#[test]
+fn close_queries_do_not_change_the_phase() {
+    let control = CloseControl::new();
+    control.attach();
+    let far_future = Instant::now() + std::time::Duration::from_secs(60);
+
+    assert!(!control.is_closing());
+    assert_eq!(control.drain_deadline(), None);
+    assert!(!control.refuses_new_pushes_at(far_future));
+
+    assert_eq!(
+        control.request(CloseMode::graceful(std::time::Duration::from_secs(5))),
+        Ok(CloseRequest::Accepted)
+    );
+    let deadline = control.drain_deadline();
+    assert!(control.is_closing());
+    assert_eq!(
+        control.drain_deadline(),
+        deadline,
+        "reading the deadline must not move it"
+    );
+    assert!(
+        !control.refuses_new_pushes_at(Instant::now()),
+        "a draining connection still admits pushes before its deadline"
+    );
+    assert_eq!(
+        control.drain_deadline(),
+        deadline,
+        "a producer check must not alter the deadline"
+    );
+}
+
+/// A request decided at an explicit instant starts its deadline there.
+#[test]
+fn request_at_uses_the_given_instant() {
+    let control = CloseControl::new();
+    control.attach();
+    let now = Instant::now();
+    let window = std::time::Duration::from_secs(5);
+
+    assert_eq!(
+        control.request_at(CloseMode::graceful(window), now),
+        Ok(CloseRequest::Accepted)
+    );
+    assert_eq!(
+        control.drain_deadline(),
+        Some(now + window),
+        "the graceful deadline must start from the supplied instant"
+    );
+}

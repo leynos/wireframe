@@ -123,21 +123,25 @@ fn assert_counts(snapshotter: &Snapshotter) -> TestResult {
     Ok(())
 }
 
-/// The recorded total for one labelled series, if it was recorded at all.
+/// Whether `key` carries the requested label pair.
+fn has_label(key: &metrics_util::CompositeKey, label_key: &str, label_value: &str) -> bool {
+    key.key()
+        .labels()
+        .any(|label| label.key() == label_key && label.value() == label_value)
+}
+
+/// The recorded total over every matching series, or `None` if none exists.
 fn count(
     rows: &[(metrics_util::CompositeKey, DebugValue)],
     metric: &str,
     label_key: &str,
     label_value: &str,
 ) -> Option<u64> {
-    rows.iter().find_map(|(key, value)| {
-        let labelled = key
-            .key()
-            .labels()
-            .any(|label| label.key() == label_key && label.value() == label_value);
-        match value {
-            DebugValue::Counter(total) if labelled && key.key().name() == metric => Some(*total),
+    rows.iter()
+        .filter(|(key, _)| key.key().name() == metric && has_label(key, label_key, label_value))
+        .filter_map(|(_, value)| match value {
+            DebugValue::Counter(total) => Some(*total),
             _ => None,
-        }
-    })
+        })
+        .reduce(u64::saturating_add)
 }

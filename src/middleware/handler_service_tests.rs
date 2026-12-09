@@ -127,11 +127,37 @@ async fn repeated_calls_keep_their_own_response() {
     let first_body = first.take_deferred().expect("the first body is kept");
     let second_body = second.take_deferred().expect("the second body is kept");
     assert!(
-        matches!(second_body, Response::CloseAfter { .. }),
-        "the second call's close travels with the second call"
+        matches!(&first_body, Response::Single(env) if env.payload_bytes() == b"1"),
+        "the first call's body is its own"
     );
     assert!(
-        !matches!(first_body, Response::CloseAfter { .. }),
-        "the second call's close must not be applied to the first"
+        matches!(&second_body, Response::CloseAfter { reply, mode }
+            if *mode == CloseMode::Immediate
+                && matches!(reply.as_ref(), Response::Single(env) if env.payload_bytes() == b"2")),
+        "the second call's body and close travel together"
+    );
+}
+
+/// A rebuild can carry the connection's slot with the supported method.
+#[tokio::test]
+async fn a_rebuilt_request_that_carries_the_slot_publishes_the_close() {
+    let slot = DeferredSlot::new();
+    let service =
+        HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
+    let original = ServiceRequest::new(Vec::new(), None).with_deferred_slot(slot.clone());
+    let mut rebuilt = ServiceRequest::new(Vec::new(), None);
+    rebuilt.carry_close_from(&original);
+
+    let _response = service
+        .call(rebuilt)
+        .await
+        .expect("the handler service is infallible");
+
+    let (mode, _started) = slot
+        .close()
+        .expect("the carried slot publishes the handler's close");
+    assert!(
+        matches!(mode, CloseMode::Graceful { .. }),
+        "the handler asked for a graceful close"
     );
 }

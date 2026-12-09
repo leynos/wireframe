@@ -116,6 +116,9 @@ where
     pub(super) peer_eof: &'a CancellationToken,
     /// Cancels when the server stops or this connection ends.
     pub(super) shutdown: &'a CancellationToken,
+    /// Close requests for this connection; a graceful close stops inbound
+    /// reads during the write.
+    pub(super) close: &'a crate::close::CloseControl,
 }
 
 /// Write one batch of queued pushes, observing the peer while it is pending.
@@ -163,7 +166,7 @@ where
         if !written.may_continue() {
             return Ok(false);
         }
-        actor.accepted_frame_written();
+        actor.record_frame_written();
     }
     if !peer_closed {
         return Ok(true);
@@ -226,7 +229,7 @@ where
         if !finish_write(write.as_mut(), shutdown, diagnostics).await? {
             return Ok(false);
         }
-        actor.accepted_frame_written();
+        actor.record_frame_written();
     }
     Ok(true)
 }

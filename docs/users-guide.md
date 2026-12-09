@@ -2069,13 +2069,13 @@ use wireframe::{
     session::{ConnectionId, SessionRegistry},
 };
 
-/// Queue a farewell where there is room, stop, and report who missed it.
+/// Queue a farewell where there is room, stop, and report refused enqueues.
 async fn announce_and_stop(
     registry: &SessionRegistry<Bytes>,
     shutdown: &ServerShutdown,
     farewell: Bytes,
 ) -> Result<Vec<ConnectionId>, Box<dyn std::error::Error>> {
-    let mut missed = Vec::new();
+    let mut refused = Vec::new();
     for (id, handle) in registry.active_handles() {
         // `try_push` does not await capacity, so a full lane or a peer that
         // stopped reading cannot delay the stop.
@@ -2085,30 +2085,33 @@ async fn announce_and_stop(
             PushPolicy::ReturnErrorIfFull,
         );
         if queued.is_err() {
-            missed.push(id);
+            refused.push(id);
         }
     }
     shutdown.stop_with_drain(Duration::from_secs(10));
     shutdown.drained().await?;
-    Ok(missed)
+    Ok(refused)
 }
 ```
 
 The loop covers the connections registered when `active_handles` ran. A
 connection accepted between that call and `stop_with_drain` is drained without
 a farewell, and so is one whose lane was full, whose frame was too large, or
-whose rate limit had no permit; the example reports those. Use the awaited
-pushes only under a timeout of your own, because the drain's deadline does not
-start until `stop_with_drain` is called.
+whose rate limit had no permit; the example reports those refused enqueues.
+`drained()` confirms that the server finished; it does not report whether each
+queued frame reached its peer, and a successful enqueue does not guarantee its
+write completed before the deadline. Use the awaited pushes only under an
+external timeout, because the drain's deadline does not start until
+`stop_with_drain` is called.
 
 The deadline bounds the whole drain. A peer that stops reading, or a handler
 that never returns, is abandoned when it passes, and the server then stops as
 `stop()` would. A connection still waiting in `on_connection_setup` at the
 deadline is dropped without teardown, because setup produced no state. A
-teardown callback is never cut short, so `drained()` waits for one that is
-slow: bound teardown work yourself. Calling `stop()` during the drain applies
-its rules at once, so a write that would block is abandoned without waiting for
-the deadline; a handler that never returns still keeps its connection until the
+teardown callback is never cut short, so `drained()` waits for a slow one:
+bound teardown work explicitly. Calling `stop()` during the drain applies its
+rules at once, so a write that would block is abandoned without waiting for the
+deadline; a handler that never returns still keeps its connection until the
 drain deadline. The first deadline wins, and `run` and `run_with_shutdown` have
 no drain: use `spawn`.
 
@@ -2126,11 +2129,13 @@ work may be interrupted before a reply is written.
 - **A streamed reply** keeps going while its producer and its peer make
   progress. A producer that yields nothing for 30 seconds has its reply
   cancelled, and a write that would block is abandoned.
-- **Queued pushes** may be discarded by `stop()`. `stop_with_drain` writes
-  them first. See [closing and shutdown](#pushes-closing-and-shutdown).
+- **Queued pushes** may be discarded by `stop()`. `stop_with_drain` attempts
+  to write them first, only until its deadline; if the peer stops reading and
+  the deadline expires, they may be abandoned. See
+  [closing and shutdown](#pushes-closing-and-shutdown).
 
-For a test that needs a real server with your protocol configuration, pass a
-configured, unbound `WireframeServer` to
+For a test that needs a real server with the application's protocol
+configuration, pass a configured, unbound `WireframeServer` to
 `wireframe_testing::spawn_wireframe_server`. The returned
 `RunningWireframeServer` provides the bound address through `local_addr()`. The
 helper installs its own `ready_signal`, so leave that setting unset. Dropping
@@ -4027,6 +4032,14 @@ abandoned, and the connection closes at once. If middleware replaces the
 response, the close still applies: a graceful close bounds the replacement by
 the handler's deadline, and an immediate close is applied after the replacement
 is written.
+
+Middleware that rebuilds a `ServiceRequest` must carry the connection's close
+slot with `ServiceRequest::carry_close_from` before calling the next service.
+Without it, the handler's close is lost when the middleware replaces the
+response, and the graceful deadline cannot bound waits after the handler.
+Forwarding the original request keeps the slot automatically. A connection
+scope that reaches middleware in a spawned task is tracked by issue
+[#1014](https://github.com/leynos/wireframe/issues/1014).
 
 **A handler must not await `close` on its own connection**: the connection
 cannot finish closing until the handler returns. Use `Response::close_after`, or

@@ -188,9 +188,10 @@ async fn a_slow_but_progressing_peer_receives_every_queued_frame(
     }
 
     let started = tokio::time::Instant::now();
-    drain_queued(&mut harness.transport(), &mut actor, &shutdown)
+    let completed = drain_queued(&mut harness.transport(), &mut actor, &shutdown)
         .await
         .expect("the drain must not fail");
+    assert!(completed, "every queued frame must be written");
     let elapsed = started.elapsed();
 
     assert!(
@@ -218,6 +219,8 @@ async fn a_closed_batch_renews_the_grace_for_every_frame(
     let shutdown = CancellationToken::new();
     let (mut actor, _handle) = build_actor(&shutdown).expect("actor should build");
     let peer_eof = CancellationToken::new();
+    // No close is requested during this write; the reader stays observed.
+    let control = crate::close::CloseControl::new();
     peer_eof.cancel();
     let mut inbound = empty_inbound();
     let mut reader = stream::pending::<io::Result<Bytes>>();
@@ -240,6 +243,7 @@ async fn a_closed_batch_renews_the_grace_for_every_frame(
             ),
             peer_eof: &peer_eof,
             shutdown: &shutdown,
+            close: &control,
         },
     )
     .await
@@ -279,9 +283,10 @@ async fn a_ready_collection_is_written_after_a_stop(
     }
     shutdown.cancel();
 
-    drain_queued(&mut harness.transport(), &mut actor, &shutdown)
+    let completed = drain_queued(&mut harness.transport(), &mut actor, &shutdown)
         .await
         .expect("the drain must not fail");
+    assert!(completed, "a ready collection must be reported as written");
 
     assert_eq!(
         harness.accepted_frames(),
@@ -305,13 +310,14 @@ async fn an_unsent_reservation_does_not_hold_up_the_drain(
     let shutdown = CancellationToken::new();
     let (mut actor, reservations) = build_reserved_actor(&shutdown).expect("actor should build");
 
-    tokio::time::timeout(
+    let completed = tokio::time::timeout(
         Duration::from_secs(1),
         drain_queued(&mut harness.transport(), &mut actor, &shutdown),
     )
     .await
     .expect("the drain must not wait for an unsent reservation")
     .expect("the drain must not fail");
+    assert!(completed, "the accepted frame must be written");
 
     assert_eq!(
         harness.accepted_frames(),

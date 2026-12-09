@@ -6,7 +6,10 @@
 //! [`crate::close`] for what each mode does.
 
 use super::{Arc, CloseControl, FrameLike, PushHandle};
-use crate::close::{CloseError, CloseMode, CloseOutcome, CloseRequest};
+use crate::{
+    close::{CloseError, CloseMode, CloseOutcome, CloseRequest},
+    metrics::close::{CloseRequestKind, record_request_result},
+};
 
 impl<F: FrameLike> PushHandle<F> {
     /// Ask the connection to close, without waiting for it to do so.
@@ -45,7 +48,13 @@ impl<F: FrameLike> PushHandle<F> {
     /// );
     /// ```
     pub fn request_close(&self, mode: CloseMode) -> Result<CloseRequest, CloseError> {
-        self.0.close.request(mode)
+        let result = self.0.close.request(mode);
+        let kind = match mode {
+            CloseMode::Graceful { .. } => CloseRequestKind::Graceful,
+            CloseMode::Immediate => CloseRequestKind::Immediate,
+        };
+        record_request_result(kind, result);
+        result
     }
 
     /// Ask the connection to close and wait until it has stopped.
@@ -92,6 +101,10 @@ impl<F: FrameLike> PushHandle<F> {
     /// }
     /// ```
     pub async fn close(&self, mode: CloseMode) -> Result<CloseOutcome, CloseError> {
+        match self.request_close(mode)? {
+            CloseRequest::AlreadyClosed => return Ok(CloseOutcome::AlreadyClosed),
+            CloseRequest::Accepted | CloseRequest::AlreadyClosing => {}
+        }
         self.0.close.close(mode).await
     }
 

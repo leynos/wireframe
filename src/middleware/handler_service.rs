@@ -140,11 +140,8 @@ impl<E: Packet> Service for ResponseRouteService<E> {
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
         let response = (self.handler.as_ref())(&env).await;
         let ticket = deferred.publish(response);
-        Ok(ServiceResponse::with_published(
-            correlation_id,
-            &deferred,
-            ticket,
-        ))
+        let published = deferred.take_published(ticket);
+        Ok(ServiceResponse::from_published(correlation_id, published))
     }
 }
 

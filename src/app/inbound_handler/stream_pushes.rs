@@ -108,6 +108,7 @@ where
                 ),
                 peer_eof,
                 shutdown,
+                close: self.close,
             };
             deliver_pushes(&mut transport, &mut **actor, batch).await?
         };

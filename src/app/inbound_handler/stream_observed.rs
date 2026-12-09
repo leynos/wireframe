@@ -78,6 +78,12 @@ where
         // action. Once it is, no inbound frame may be dispatched, so the
         // terminal exchange takes over and the reader is not polled at all.
         if self.is_closing() {
+            // A frame read before the close is discarded: no request may be
+            // served after it, and the loop carries the close out at its next
+            // step. The live reply still takes the terminal exchange.
+            if let ObservedAction::Frame(_) = action {
+                return Ok(Dispatch::Continue);
+            }
             return self.dispatch_terminal(state, queued, action).await;
         }
         // Built from field borrows rather than through `handles`, because the

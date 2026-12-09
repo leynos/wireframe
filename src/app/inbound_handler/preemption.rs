@@ -5,7 +5,9 @@
 //! diagnostics: which cause it is recorded under, and how the frames a
 //! producer had already counted are reported once.
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
+
+use tokio::time::Instant;
 
 use crate::{
     app::{Envelope, PushWriteDiagnostics},
@@ -20,8 +22,10 @@ use crate::{
 /// Why the connection loop was dropped before it returned.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Preemption {
-    /// An immediate close was requested, or a graceful close ran out of time.
-    CloseRequest,
+    /// A graceful close ran out of time.
+    GracefulClose,
+    /// An immediate close was requested.
+    ImmediateClose,
     /// The server's drain deadline passed.
     ServerDrain,
 }
@@ -30,7 +34,7 @@ impl Preemption {
     /// Stable label used in structured diagnostics.
     pub(super) const fn as_str(self) -> &'static str {
         match self {
-            Self::CloseRequest => "close_request",
+            Self::GracefulClose | Self::ImmediateClose => "close_request",
             Self::ServerDrain => "server_drain",
         }
     }
@@ -38,10 +42,13 @@ impl Preemption {
     /// How this preemption is recorded in the preemption counter.
     pub(super) const fn cause(self) -> ClosePreemptionCause {
         match self {
-            Self::CloseRequest => ClosePreemptionCause::CloseRequest,
+            Self::GracefulClose | Self::ImmediateClose => ClosePreemptionCause::CloseRequest,
             Self::ServerDrain => ClosePreemptionCause::ServerDrain,
         }
     }
+
+    /// Whether the discarded output is counted as an immediate-close loss.
+    pub(super) const fn is_immediate(self) -> bool { matches!(self, Self::ImmediateClose) }
 }
 
 /// How and where a preempting close reports the frames it discarded.
@@ -79,17 +86,24 @@ impl DiscardReporting {
 pub(super) fn report_discarded(
     reporting: DiscardReporting,
     close: &CloseControl,
+    preemption: Preemption,
     started: Instant,
 ) {
     let DiscardReporting { diagnostics, gate } = reporting;
     // The gate orders this snapshot with a producer's final check and send: a
     // producer that has passed its check either completes before the count is
     // taken, or observes the refused phase under the gate and does not send.
-    let _gate = seal::enter(&gate);
-    let discarded = close.take_undelivered();
-    if discarded > 0 && close.is_aborting() {
+    // Diagnostics are emitted only after the gate is released.
+    let discarded = {
+        let _gate = seal::enter(&gate);
+        close.take_undelivered()
+    };
+    if discarded == 0 {
+        return;
+    }
+    if preemption.is_immediate() {
         diagnostics.record_close_immediate(started.elapsed(), discarded);
-    } else if discarded > 0 {
+    } else {
         diagnostics.record_close_deadline(started.elapsed(), discarded);
     }
 }

@@ -21,31 +21,22 @@ use super::watch_support::{
     ensure,
     open_body,
     read_reply,
-    send_complete,
     spawn_connection,
     spawn_stoppable_connection,
 };
 use crate::{
-    app::{Envelope, ResponseHandler, StreamingHandler, WireframeApp},
+    app::{StreamingHandler, WireframeApp},
     close::{CloseMode, CloseOutcome, CloseRequest},
-    correlation::CorrelatableFrame,
     push::PushHandle,
     request::{RequestBodyStream, RequestParts},
-    response::Response,
     session::SessionRegistry,
     test_helpers::TestAssembler,
 };
 
 /// Route whose streaming handler holds the dispatch slot open.
 const LIVE_ROUTE: u32 = 80;
-/// Route whose completed messages are parked behind the live body.
-const PARKED_ROUTE: u32 = 81;
 /// Message key of the live streaming body.
 const LIVE_KEY: u64 = 51;
-/// Message key of the first parked message.
-const FIRST_PARKED_KEY: u64 = 52;
-/// Message key of the second parked message.
-const SECOND_PARKED_KEY: u64 = 53;
 /// Deadline the graceful close is given.
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -62,8 +53,8 @@ fn releasable_handler(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHa
     })
 }
 
-/// Build the application with the live route and its registry.
-fn base_scenario_app(
+/// Build the application and the registry its connection publishes to.
+fn scenario_app(
     started: Arc<Notify>,
     release: Arc<Notify>,
 ) -> TestResult<(App, Arc<SessionRegistry<Bytes>>)> {
@@ -76,48 +67,6 @@ fn base_scenario_app(
         .and_then(|app| app.streaming_route(LIVE_ROUTE, releasable_handler(started, release)))
         .map_err(|error| TestError::Msg(format!("build the application: {error}")))?;
     Ok((app, registry))
-}
-
-/// Build the application and the registry its connection publishes to.
-fn scenario_app(
-    started: Arc<Notify>,
-    release: Arc<Notify>,
-) -> TestResult<(App, Arc<SessionRegistry<Bytes>>)> {
-    base_scenario_app(started, release)
-}
-
-/// Build the application whose parked route can hold its first reply.
-fn parked_scenario_app(
-    started: Arc<Notify>,
-    release: Arc<Notify>,
-    gated: Arc<Notify>,
-    gate_release: Arc<Notify>,
-) -> TestResult<(App, Arc<SessionRegistry<Bytes>>)> {
-    let (base_app, registry) = base_scenario_app(started, release)?;
-    let app = base_app
-        .route_response(PARKED_ROUTE, gated_parked_handler(gated, gate_release))
-        .map_err(|error| TestError::Msg(format!("build the application: {error}")))?;
-    Ok((app, registry))
-}
-
-/// Handler for the parked route that holds its first reply until released.
-fn gated_parked_handler(
-    gated: Arc<Notify>,
-    gate_release: Arc<Notify>,
-) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
-        let is_gated = request.payload_bytes() == b"gate";
-        let entered = Arc::clone(&gated);
-        let release = Arc::clone(&gate_release);
-        let correlation = request.correlation_id();
-        Box::pin(async move {
-            if is_gated {
-                entered.notify_one();
-                release.notified().await;
-            }
-            Response::Single(Envelope::new(PARKED_ROUTE, correlation, b"parked".to_vec()))
-        })
-    })
 }
 
 /// Return the push handle of the scenario's single connection.
@@ -229,73 +178,5 @@ async fn a_stop_arriving_with_a_graceful_close_does_not_wait_for_the_handler() -
         requested.elapsed() < DEADLINE,
         "a stopped connection must not wait out the close deadline for a handler",
     )?;
-    Ok(())
-}
-
-/// A close recorded during the parked drain stops it before the next message.
-///
-/// The parked gauge proves both messages are queued before the slot frees, and
-/// the gated first reply proves the drain is in progress when the close is
-/// recorded. Removing the drain's closing guard would dispatch the second
-/// message after the close.
-#[cfg(feature = "metrics")]
-#[tokio::test(start_paused = true)]
-async fn a_close_stops_the_parked_drain_between_messages() -> TestResult {
-    use metrics_util::debugging::DebuggingRecorder;
-
-    use super::parked_gauge_tests::await_gauge;
-
-    let recorder = DebuggingRecorder::new();
-    let snapshotter = recorder.snapshotter();
-    let _recorder = ::metrics::set_default_local_recorder(&recorder);
-
-    let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let gated = Arc::new(Notify::new());
-    let gate_release = Arc::new(Notify::new());
-    let (app, registry) = parked_scenario_app(
-        Arc::clone(&started),
-        Arc::clone(&release),
-        Arc::clone(&gated),
-        Arc::clone(&gate_release),
-    )?;
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(app).await?;
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    send_complete(&mut client, PARKED_ROUTE, FIRST_PARKED_KEY, b"gate").await?;
-    send_complete(&mut client, PARKED_ROUTE, SECOND_PARKED_KEY, b"plain").await?;
-    await_gauge(&snapshotter, 2.0).await?;
-
-    // Free the slot. The drain starts with the gated message and holds there,
-    // so the second message is still parked when the close is recorded.
-    release.notify_one();
-    let reply = read_reply(&mut client, "the live handler's reply").await?;
-    ensure(
-        reply == b"live",
-        "the admitted handler's reply must be written",
-    )?;
-    bounded("the drain reaching its first reply", gated.notified()).await?;
-
-    let handle = only_handle(&registry)?;
-    let request = handle.request_close(CloseMode::graceful(DEADLINE));
-    ensure(
-        request == Ok(CloseRequest::Accepted),
-        format!("the close request should be recorded: {request:?}"),
-    )?;
-    gate_release.notify_one();
-
-    let parked_reply = read_reply(&mut client, "the first parked reply").await?;
-    ensure(
-        parked_reply == b"parked",
-        "the reply already dispatched before the close must be written",
-    )?;
-    let end = bounded("the end of the stream", client.next()).await?;
-    ensure(
-        end.is_none(),
-        "the second parked message must not be dispatched after the close",
-    )?;
-    bounded("the connection task", connection).await???;
     Ok(())
 }

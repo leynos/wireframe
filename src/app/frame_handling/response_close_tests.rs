@@ -19,12 +19,7 @@ use futures::Sink;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    ResponseContext,
-    forward_response,
-    response::effective_reply_close,
-    response_close::ReplyClose,
-};
+use super::{ResponseContext, forward_response, response::effective_reply_close};
 use crate::{
     app::{Envelope, Packet, ResponseHandler, Route, codec_driver::FramePipeline},
     close::{CloseControl, CloseMode},
@@ -78,12 +73,6 @@ fn no_close_uses_the_completion_instant() {
     let close = effective_reply_close(None, None, None, finished);
     assert_eq!(close.mode(), None);
     assert_eq!(close.started(), finished);
-}
-
-#[test]
-fn the_helper_is_constructible_from_a_delivered_mode() {
-    let close = ReplyClose::new(None, Instant::now());
-    assert_eq!(close.mode(), None);
 }
 
 /// Sink that records every frame the prepared path writes.

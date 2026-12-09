@@ -95,6 +95,8 @@ async fn an_idle_grace_abandoned_drain_write_is_counted_and_warned(
     let connection_id = ConnectionId::new(4_301);
     let peer = SocketAddr::from(([127, 0, 0, 1], 9_044));
     let shutdown = CancellationToken::new();
+    // No close is requested during this write.
+    let control = crate::close::CloseControl::new();
     let peer_eof = CancellationToken::new();
     let mut inbound = empty_inbound();
     let mut reader = stream::pending::<io::Result<Bytes>>();
@@ -112,6 +114,7 @@ async fn an_idle_grace_abandoned_drain_write_is_counted_and_warned(
         ),
         peer_eof: &peer_eof,
         shutdown: &shutdown,
+        close: &control,
     };
     let mut log = logger();
     log.clear();

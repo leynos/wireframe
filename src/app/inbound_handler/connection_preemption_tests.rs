@@ -91,6 +91,58 @@ impl Drop for ReleaseOnDrop {
     fn drop(&mut self) { self.release(); }
 }
 
+/// Run the preemption on its own thread and wait for it under a bound.
+///
+/// A stuck gate must not also pin the producer, so the wait is bounded and a
+/// timeout releases the producer before the caller joins the scope. The thread
+/// owns its control, drain, and gate clones and finishes even if the caller
+/// stops waiting.
+/// The inputs one bounded preemption needs.
+struct PreemptInputs<'a> {
+    /// Close control the loop observes.
+    control: &'a Arc<CloseControl>,
+    /// Server drain signal for this connection.
+    drain: &'a DrainSignal,
+    /// Gate the preemption snapshot takes.
+    gate: Arc<crate::push::queues::seal::SealGate>,
+    /// Which close preempts the loop.
+    kind: PreemptionKind,
+}
+
+fn preempt_bounded(
+    inputs: PreemptInputs<'_>,
+    release: &mut ReleaseOnDrop,
+) -> Result<(), TestError> {
+    let PreemptInputs {
+        control,
+        drain,
+        gate,
+        kind,
+    } = inputs;
+    kind.arm(control, drain)
+        .map_err(|error| TestError::Msg(format!("the control is attached: {error}")))?;
+    let owned_control = Arc::clone(control);
+    let owned_drain = drain.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| TestError::Msg(format!("the test runtime builds: {error}")))
+            .and_then(|runtime| {
+                runtime.block_on(preempt_pending(&owned_control, &owned_drain, gate))
+            });
+        done_tx.send(outcome).ok();
+    });
+    let preempted = done_rx.recv_timeout(Duration::from_secs(5));
+    release.release();
+    preempted.unwrap_or_else(|_| {
+        Err(TestError::Msg(
+            "the preemption did not complete within its bound".into(),
+        ))
+    })
+}
+
 /// A preempting close reports queued frames under its actual cause.
 ///
 /// The writer is never polled here: the loop future stays pending, so only the
@@ -209,13 +261,15 @@ fn a_producer_parked_before_the_gate_is_refused_after_preemption(
         reserved_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the producer reserves before the gate");
-        kind.arm(&control, &drain).expect("the control is attached");
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("the test runtime builds")
-            .block_on(preempt_pending(&control, &drain, Arc::clone(&gate)))?;
-        release.release();
+        preempt_bounded(
+            PreemptInputs {
+                control: &control,
+                drain: &drain,
+                gate: Arc::clone(&gate),
+                kind,
+            },
+            &mut release,
+        )?;
         let pushed = result_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the producer resumes");

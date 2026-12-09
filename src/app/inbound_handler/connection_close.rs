@@ -41,7 +41,7 @@ use super::{
 use crate::{
     close::{CloseControl, DrainSignal},
     codec::FrameCodec,
-    connection::{ConnectionActor, write_before_bound},
+    connection::{ConnectionActor, WriteBound, write_before_bound},
     frame::FrameMetadata,
     hooks::ErasedProtocolError,
     message::{DecodeWith, EncodeWith},
@@ -70,7 +70,7 @@ where
     R: Future<Output = io::Result<()>>,
 {
     tokio::pin!(run);
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut drain_forwarded = false;
     let preemption = loop {
         tokio::select! {
@@ -79,8 +79,11 @@ where
             // immediate close is accepted or a deadline has passed, the loop
             // must not get another poll in which a blocked write could resume
             // or a new request could start.
-            () = close.preempted() => break Preemption::CloseRequest,
+            // The server drain is checked first so its deadline wins a tie
+            // with the forwarded close deadline; attribution follows the
+            // deadline that expired.
             () = drain.expired(), if drain_forwarded => break Preemption::ServerDrain,
+            () = close.preempted() => break close_preemption(close),
             // Forwarded before the loop is polled too, so the step that would
             // have started the next request finds the close already recorded.
             deadline = drain.requested(), if !drain_forwarded => {
@@ -95,7 +98,7 @@ where
     // deadline than the connection's own close, so the phase alone would still
     // admit a producer that enters the gate after this point.
     close.refuse_pushes();
-    report_discarded(discards, close, started);
+    report_discarded(discards, close, preemption, started);
     debug!(
         stage = "connection_close",
         cause = preemption.as_str(),
@@ -129,11 +132,24 @@ where
     .await
 }
 
+/// Classify a close-control preemption for attribution.
+fn close_preemption(close: &CloseControl) -> Preemption {
+    if close.is_aborting() {
+        Preemption::ImmediateClose
+    } else {
+        Preemption::GracefulClose
+    }
+}
+
 /// Turn a server drain into a graceful close of this connection.
 fn forward_drain(close: &CloseControl, deadline: Instant) {
     // An attached control cannot refuse the request, and a connection that is
     // already closing keeps the close it has.
     let request = close.request_drain_by(deadline);
+    crate::metrics::close::record_request_result(
+        crate::metrics::close::CloseRequestKind::Graceful,
+        request,
+    );
     debug!(
         stage = "connection_close",
         ?request,
@@ -277,20 +293,73 @@ where
     let mut remaining = pending.frames.len();
     for frame in pending.frames {
         let started = Instant::now();
+        // The deadline is checked before each write: once it has passed, no
+        // further frame may go on the wire, even if the transport would take
+        // it immediately. A shutdown that fires together with the deadline
+        // keeps its own attribution.
+        match stop_before_write(deadline, shutdown, started) {
+            Some(WriteStop::Shutdown) => {
+                diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
+                return Ok(false);
+            }
+            Some(WriteStop::Deadline) => {
+                record_deadline_discards::<F>(diagnostics, actor, started, remaining);
+                return Ok(false);
+            }
+            None => {}
+        }
         let write = transport.write(frame);
         let bound = write_before_bound(write, shutdown, until_close(deadline, started)).await?;
-        if !bound.is_finished() {
-            if bound.is_grace_expired() {
-                record_deadline_discards::<F>(diagnostics, actor, started, remaining);
-            } else {
+        match stopped_by(bound) {
+            Some(WriteStop::Shutdown) => {
                 diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
+                return Ok(false);
             }
-            return Ok(false);
+            Some(WriteStop::Deadline) => {
+                record_deadline_discards::<F>(diagnostics, actor, started, remaining);
+                return Ok(false);
+            }
+            None => {}
         }
-        actor.accepted_frame_written();
+        actor.record_frame_written();
         remaining = remaining.saturating_sub(1);
     }
     Ok(true)
+}
+
+/// Why a write may not start before the drain reaches it.
+#[derive(Clone, Copy)]
+enum WriteStop {
+    /// The close deadline has passed.
+    Deadline,
+    /// The server stopped at the same time.
+    Shutdown,
+}
+
+/// The bound that stops the drain before `now`, if any.
+fn stop_before_write(
+    deadline: Option<Instant>,
+    shutdown: &CancellationToken,
+    now: Instant,
+) -> Option<WriteStop> {
+    if deadline.is_none_or(|at| at > now) {
+        return None;
+    }
+    if shutdown.is_cancelled() {
+        return Some(WriteStop::Shutdown);
+    }
+    Some(WriteStop::Deadline)
+}
+
+/// Which bound stopped a frame write that did not finish.
+const fn stopped_by(bound: WriteBound) -> Option<WriteStop> {
+    if bound.is_finished() {
+        return None;
+    }
+    if bound.is_grace_expired() {
+        return Some(WriteStop::Deadline);
+    }
+    Some(WriteStop::Shutdown)
 }
 
 /// Report the frames a close deadline discarded and count them once.
@@ -302,7 +371,7 @@ fn record_deadline_discards<F>(
 ) where
     F: FrameCodec,
 {
-    let discarded = actor.take_undelivered_frames().max(remaining);
+    let discarded = actor.take_undelivered_count().max(remaining);
     if discarded > 0 {
         diagnostics.record_close_deadline(started.elapsed(), discarded);
     }
