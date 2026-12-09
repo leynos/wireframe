@@ -175,7 +175,7 @@ async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
         "recovering the transport must run teardown once"
     );
 
-    let _ = handover_tx.send(());
+    let _sent = handover_tx.send(());
     let mut tail = vec![0_u8; RAW_AFTER_HANDOVER.len()];
     timeout(STEP_TIMEOUT, stream.read_exact(&mut tail)).await??;
     assert_eq!(

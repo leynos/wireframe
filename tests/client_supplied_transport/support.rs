@@ -39,7 +39,7 @@ pub(super) async fn verify_preamble_and_write(
         "the peer must receive the client's bincode preamble"
     );
     peer.write_all(&first_write).await?;
-    let _ = handover.await;
+    let _handover = handover.await;
     peer.write_all(RAW_AFTER_HANDOVER).await
 }
 
