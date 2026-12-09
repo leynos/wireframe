@@ -2,11 +2,16 @@
 
 use std::sync::{
     Arc,
+    Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use rstest::rstest;
-use tokio::{io::duplex, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, duplex},
+    sync::oneshot,
+    time::timeout,
+};
 use wireframe::client::{ClientError, WireframeClient};
 use wireframe_testing::TestResult;
 
@@ -59,6 +64,63 @@ async fn into_transport_flush_failure_runs_hooks_once() -> TestResult {
         error_hook_runs.load(Ordering::SeqCst),
         1,
         "a failed hand-over must run the error hook exactly once"
+    );
+    Ok(())
+}
+
+/// A flush failure closes the transport before teardown can observe it.
+#[rstest]
+#[tokio::test]
+async fn into_transport_flush_failure_releases_the_transport_before_teardown() -> TestResult {
+    let (client_stream, mut peer) = duplex(4096);
+    let fail_flush = Arc::new(AtomicBool::new(false));
+    let (teardown_started_tx, teardown_started_rx) = oneshot::channel::<()>();
+    let (peer_closed_tx, peer_closed_rx) = oneshot::channel::<()>();
+    let started_slot = Arc::new(Mutex::new(Some(teardown_started_tx)));
+    let closed_slot = Arc::new(Mutex::new(Some(peer_closed_rx)));
+    let stream = FailingFlushStream {
+        inner: client_stream,
+        fail_flush: Arc::clone(&fail_flush),
+    };
+
+    let builder = WireframeClient::builder()
+        .for_stream::<FailingFlushStream>()
+        .on_connection_setup(|| async {})
+        .on_connection_teardown(move |()| {
+            let started = Arc::clone(&started_slot);
+            let closed = Arc::clone(&closed_slot);
+            async move {
+                if let Ok(mut guard) = started.lock()
+                    && let Some(tx) = guard.take()
+                {
+                    let _sent = tx.send(());
+                }
+                if let Ok(mut guard) = closed.lock()
+                    && let Some(rx) = guard.take()
+                {
+                    let _peer_closed = rx.await;
+                }
+            }
+        });
+    let client = timeout(STEP_TIMEOUT, builder.connect_with(stream)).await??;
+    fail_flush.store(true, Ordering::SeqCst);
+
+    let (result, ()) = timeout(STEP_TIMEOUT, async move {
+        let handover = client.into_transport();
+        let observe = async move {
+            teardown_started_rx.await.expect("teardown must start");
+            let mut probe = [0_u8; 1];
+            let read = peer.read(&mut probe).await.expect("read the peer");
+            assert_eq!(read, 0, "the transport must close before teardown waits");
+            let _sent = peer_closed_tx.send(());
+        };
+        tokio::join!(handover, observe)
+    })
+    .await?;
+
+    assert!(
+        result.is_err(),
+        "a flush failure must not hand over the stream"
     );
     Ok(())
 }

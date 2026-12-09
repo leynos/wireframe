@@ -143,27 +143,39 @@ where
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn into_transport(mut self) -> Result<(T, Vec<u8>), ClientError> {
-        let span = into_transport_span(&self.tracing_config);
-        let timing_start = self
-            .tracing_config
+    pub async fn into_transport(self) -> Result<(T, Vec<u8>), ClientError> {
+        let WireframeClient {
+            mut framed,
+            mut connection_state,
+            on_disconnect,
+            on_error,
+            tracing_config,
+            ..
+        } = self;
+        let span = into_transport_span(&tracing_config);
+        let timing_start = tracing_config
             .timing_enabled(ClientOperation::IntoTransport)
             .then(Instant::now);
 
         async move {
-            if let Err(error) = SinkExt::<F::Frame>::flush(&mut self.framed).await {
+            if let Err(error) = SinkExt::<F::Frame>::flush(&mut framed).await {
                 let client_error = ClientError::from(error);
-                self.invoke_error_hook(&client_error).await;
-                run_teardown(self.connection_state.take(), self.on_disconnect.as_ref()).await;
+                // Release the transport before hooks or teardown can observe
+                // it, so they may wait for the peer to see the close.
+                drop(framed.into_parts());
+                if let Some(handler) = on_error.as_ref() {
+                    handler(&client_error).await;
+                }
+                run_teardown(connection_state.take(), on_disconnect.as_ref()).await;
                 emit_timing_event(timing_start);
                 return Err(client_error);
             }
 
-            let parts = self.framed.into_parts();
+            let parts = framed.into_parts();
             let (stream, rewind_leftover) = parts.io.into_parts();
             let unread = unread_bytes(&parts.read_buf, rewind_leftover);
 
-            run_teardown(self.connection_state.take(), self.on_disconnect.as_ref()).await;
+            run_teardown(connection_state.take(), on_disconnect.as_ref()).await;
             emit_timing_event(timing_start);
             Ok((stream, unread))
         }
