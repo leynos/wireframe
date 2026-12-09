@@ -14,6 +14,7 @@ use rstest::rstest;
 
 use super::{
     BodyClose,
+    FailureDelivery,
     FinalDelivery,
     HandlerWait,
     body_close,
@@ -61,8 +62,10 @@ fn a_delivered_failure_is_counted_as_terminal() {
         paused_block_on(deliver_then_await(
             wait(),
             &close,
-            truncated_failure(),
-            sender,
+            FailureDelivery {
+                failure: truncated_failure(),
+                sender,
+            },
             &mut handler,
         ))
     });
@@ -139,7 +142,11 @@ fn a_failure_competing_with_its_handler_is_counted_by_which_won(
             if end == BodyEnd::Queued {
                 queue_one_chunk(&sender).await;
             }
-            deliver_then_await(wait(), &close, truncated_failure(), sender, &mut handler).await
+            let delivery = FailureDelivery {
+                failure: truncated_failure(),
+                sender,
+            };
+            deliver_then_await(wait(), &close, delivery, &mut handler).await
         })
     });
     drop(held_body);

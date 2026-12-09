@@ -96,8 +96,7 @@ impl ReplyClose {
 /// recorded then: the error ends the connection by itself.
 pub(super) async fn deliver_then_close<S, K, F>(
     ctx: &mut ResponseContext<'_, S, K, F>,
-    delivery: DeliverySpan,
-    response: Response<Envelope, ErasedProtocolError>,
+    reply: ReplyDelivery,
     close: ReplyClose,
     now: Instant,
 ) -> io::Result<Dispatch>
@@ -107,21 +106,66 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
-    let mode = close.mode;
-    let Some(expires) = close.expires_at() else {
-        let outcome = deliver(ctx, delivery, response).await?;
-        if let Err(error) = ctx.actor.close_after_reply_at(mode, now) {
-            warn!("the delivered reply's close could not be recorded: {error}");
-            return Ok(Dispatch::Stop);
-        }
-        // An immediate close cancels the remaining work, so nothing may be
-        // dispatched after the reply it delivers. Only a graceful close
-        // returns to the loop and lets its drain run.
-        if matches!(mode, Some(CloseMode::Immediate)) {
-            return Ok(Dispatch::Stop);
-        }
-        return Ok(dispatch_after(outcome));
-    };
+    match close.expires_at() {
+        Some(expires) => deliver_bounded(ctx, reply, expires, now).await,
+        None => deliver_plain(ctx, reply, close.mode, now).await,
+    }
+}
+
+/// One reply and the identifiers its delivery span records.
+///
+/// Grouped because they travel together and only split again at the delivery
+/// call, which keeps the close boundary's argument list within the repository's
+/// limit.
+pub(super) struct ReplyDelivery {
+    /// Identifiers the delivery span records.
+    pub(super) span: DeliverySpan,
+    /// Reply to write.
+    pub(super) response: Response<Envelope, ErasedProtocolError>,
+}
+
+/// Deliver a reply with no deadline, applying `mode` once it is written.
+async fn deliver_plain<S, K, F>(
+    ctx: &mut ResponseContext<'_, S, K, F>,
+    reply: ReplyDelivery,
+    mode: Option<CloseMode>,
+    now: Instant,
+) -> io::Result<Dispatch>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+    Envelope: EncodeWith<S>,
+{
+    let ReplyDelivery { span, response } = reply;
+    let outcome = deliver(ctx, span, response).await?;
+    if let Err(error) = ctx.actor.close_after_reply_at(mode, now) {
+        warn!("the delivered reply's close could not be recorded: {error}");
+        return Ok(Dispatch::Stop);
+    }
+    // An immediate close cancels the remaining work, so nothing may be
+    // dispatched after the reply it delivers. Only a graceful close returns
+    // to the loop and lets its drain run.
+    if matches!(mode, Some(CloseMode::Immediate)) {
+        return Ok(Dispatch::Stop);
+    }
+    Ok(dispatch_after(outcome))
+}
+
+/// Deliver a reply bounded by a graceful deadline, escalating on expiry.
+async fn deliver_bounded<S, K, F>(
+    ctx: &mut ResponseContext<'_, S, K, F>,
+    reply: ReplyDelivery,
+    expires: Instant,
+    now: Instant,
+) -> io::Result<Dispatch>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+    Envelope: EncodeWith<S>,
+{
+    let ReplyDelivery { span, response } = reply;
     // Recorded before delivery, with the handler's own start instant, so the
     // close is visible from the reply's first poll: the peer watch stops
     // reading inbound input and the deadline bounds the delivery itself.
@@ -146,7 +190,7 @@ where
     }
     let delivered = tokio::time::timeout(
         expires.saturating_duration_since(now),
-        deliver(ctx, delivery, response),
+        deliver(ctx, span, response),
     )
     .await;
     let Ok(outcome) = delivered else {

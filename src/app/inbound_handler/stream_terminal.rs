@@ -73,8 +73,21 @@ pub(super) async fn await_handler(
     tokio::select! {
         biased;
         outcome = handler.as_mut() => HandlerWait::Replied(outcome),
-        () = wait_until(deadline, close) => HandlerWait::Deadline,
+        () = wait_until(WaitWindow { deadline, close }) => HandlerWait::Deadline,
     }
+}
+
+/// One terminal wait's bound: the ordinary deadline and the close that may
+/// replace it.
+///
+/// Grouped because the two are only meaningful together, and because the
+/// delivery race then takes one bound rather than two positional arguments.
+#[derive(Clone, Copy)]
+pub(super) struct WaitWindow<'a> {
+    /// Deadline used while no graceful close is requested.
+    pub(super) deadline: Instant,
+    /// Close control whose graceful deadline takes over once recorded.
+    pub(super) close: &'a CloseControl,
 }
 
 /// Complete when a teardown wait ends.
@@ -84,7 +97,11 @@ pub(super) async fn await_handler(
 /// before the close, so it may use what remains of the close window, which can
 /// be longer than the timeout the wait started with. A close recorded before
 /// the wait begins governs it from the first poll.
-async fn wait_until(read_deadline: Instant, close: &CloseControl) {
+async fn wait_until(window: WaitWindow<'_>) {
+    let WaitWindow {
+        deadline: read_deadline,
+        close,
+    } = window;
     if close.drain_deadline().is_none() {
         tokio::select! {
             biased;
@@ -113,19 +130,30 @@ async fn wait_until(read_deadline: Instant, close: &CloseControl) {
 pub(super) async fn deliver_then_await(
     wait: Duration,
     close: &CloseControl,
-    failure: TerminalFailure,
-    sender: AccountedBodySender,
+    delivery: FailureDelivery,
     handler: &mut HandlerFuture,
 ) -> HandlerWait {
+    let FailureDelivery { failure, sender } = delivery;
     let deadline = Instant::now() + wait;
     race_delivery(
-        deadline,
-        close,
+        WaitWindow { deadline, close },
         deliver_terminal(deadline, failure, sender),
         handler,
         UnsettledDelivery::counted(StreamingBodyOutcome::DeliveryTimeout),
     )
     .await
+}
+
+/// A body failure and the sender it must travel through.
+///
+/// Grouped because a failure is only meaningful together with the open body it
+/// is delivered on, which keeps the terminal helper's argument list within the
+/// repository's limit.
+pub(super) struct FailureDelivery {
+    /// Failure the handler should observe.
+    pub(super) failure: TerminalFailure,
+    /// Open body sender the failure is delivered through.
+    pub(super) sender: AccountedBodySender,
 }
 
 /// Deliver a body's completed final chunk, then await the handler.
@@ -155,8 +183,7 @@ pub(super) async fn deliver_final_chunk_then_await(
     let identity = delivery.identity;
     let sending = send_final_chunk(deadline, delivery);
     race_delivery(
-        deadline,
-        close,
+        WaitWindow { deadline, close },
         sending,
         handler,
         UnsettledDelivery::final_chunk(identity),
@@ -233,8 +260,7 @@ impl UnsettledDelivery {
 /// was is named in the diagnostic, because the dropped future never reaches its
 /// own timeout arm.
 pub(super) async fn race_delivery<D>(
-    deadline: Instant,
-    close: &CloseControl,
+    window: WaitWindow<'_>,
     delivery: D,
     handler: &mut HandlerFuture,
     unsettled: UnsettledDelivery,
@@ -243,7 +269,7 @@ where
     D: Future<Output = Delivery>,
 {
     tokio::pin!(delivery);
-    let timer = wait_until(deadline, close);
+    let timer = wait_until(window);
     tokio::pin!(timer);
     let mut delivered: Option<Delivery> = None;
     loop {

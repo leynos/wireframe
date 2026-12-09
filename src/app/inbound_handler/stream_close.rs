@@ -24,6 +24,7 @@ use super::{
     stream_slot::{BodyFailure, ConnectionStreams},
     stream_terminal::{
         BodyClose,
+        FailureDelivery,
         FinalDelivery,
         HandlerWait,
         await_handler,
@@ -104,14 +105,8 @@ impl ConnectionStreams {
                 .await
             }
             BodyClose::Fail { failure, sender } => {
-                deliver_then_await(
-                    handles.wait,
-                    handles.close,
-                    failure,
-                    sender,
-                    &mut active.handler,
-                )
-                .await
+                let delivery = FailureDelivery { failure, sender };
+                deliver_then_await(handles.wait, handles.close, delivery, &mut active.handler).await
             }
             BodyClose::AwaitReply => {
                 await_handler(handles.wait, handles.close, &mut active.handler).await

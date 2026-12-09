@@ -35,15 +35,35 @@ type ByteReader = mpsc::UnboundedReceiver<io::Result<Bytes>>;
 /// One push batch over that reader.
 type CloseBatch<'a> = PushBatch<'a, LengthDelimitedFrameCodec, ByteReader, Bytes>;
 
-/// Build the batch one stalled write borrows.
-fn stalled_batch<'a>(
+/// The borrows one stalled push batch is built from.
+///
+/// Grouped so the batch helper takes one value rather than six positional
+/// borrows that are easy to pass in the wrong order.
+struct BatchBorrows<'a> {
+    /// Reader polled while the write is pending.
     reader: &'a mut ByteReader,
+    /// Inbound state whose expiry the write keeps running.
     inbound: &'a mut InboundFrames<Bytes, Bytes>,
+    /// Streaming bodies an expiry-purge would evict.
     evicted: &'a mut Vec<StreamingAssemblyId>,
+    /// Cancelled once the peer's write half ends.
     peer_eof: &'a CancellationToken,
+    /// Cancelled when the server stops the connection.
     shutdown: &'a CancellationToken,
+    /// Close control observed by the write.
     close: &'a CloseControl,
-) -> CloseBatch<'a> {
+}
+
+/// Build the batch one stalled write borrows.
+fn stalled_batch(parts: BatchBorrows<'_>) -> CloseBatch<'_> {
+    let BatchBorrows {
+        reader,
+        inbound,
+        evicted,
+        peer_eof,
+        shutdown,
+        close,
+    } = parts;
     PushBatch {
         frames: Vec::new(),
         priority: None,
@@ -78,14 +98,14 @@ async fn a_graceful_close_stops_a_stalled_write_reading(
     let mut inbound = empty_inbound();
     let (reader_tx, mut reader) = mpsc::unbounded::<io::Result<Bytes>>();
     let mut evicted = Vec::new();
-    let mut batch = stalled_batch(
-        &mut reader,
-        &mut inbound,
-        &mut evicted,
-        &peer_eof,
-        &shutdown,
-        &control,
-    );
+    let mut batch = stalled_batch(BatchBorrows {
+        reader: &mut reader,
+        inbound: &mut inbound,
+        evicted: &mut evicted,
+        peer_eof: &peer_eof,
+        shutdown: &shutdown,
+        close: &control,
+    });
 
     let mut transport = harness.transport();
     let write = write_frame(
@@ -147,14 +167,14 @@ async fn an_immediate_close_stops_reading_at_the_write_boundary(
         .unbounded_send(Ok(Bytes::from_static(b"inbound")))
         .expect("the reader stays open");
     let mut evicted = Vec::new();
-    let mut batch = stalled_batch(
-        &mut reader,
-        &mut inbound,
-        &mut evicted,
-        &peer_eof,
-        &shutdown,
-        &control,
-    );
+    let mut batch = stalled_batch(BatchBorrows {
+        reader: &mut reader,
+        inbound: &mut inbound,
+        evicted: &mut evicted,
+        peer_eof: &peer_eof,
+        shutdown: &shutdown,
+        close: &control,
+    });
 
     let mut transport = harness.transport();
     let written = tokio::time::timeout(

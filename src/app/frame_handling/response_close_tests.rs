@@ -24,7 +24,7 @@ use super::{
     ResponseContext,
     forward_response,
     response::{DeliverySpan, effective_reply_close},
-    response_close::{ReplyClose, deliver_then_close},
+    response_close::{ReplyClose, ReplyDelivery, deliver_then_close},
 };
 use crate::{
     app::{Envelope, Packet, ResponseHandler, Route, codec_driver::FramePipeline},
@@ -129,15 +129,13 @@ async fn an_expired_deadline_is_abandoned_before_delivery() {
         is_streaming: false,
     };
 
-    let dispatch = deliver_then_close(
-        &mut ctx,
-        delivery,
-        Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
-        close,
-        now,
-    )
-    .await
-    .expect("the expiry is not a transport error");
+    let reply = ReplyDelivery {
+        span: delivery,
+        response: Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
+    };
+    let dispatch = deliver_then_close(&mut ctx, reply, close, now)
+        .await
+        .expect("the expiry is not a transport error");
 
     assert_eq!(
         dispatch,

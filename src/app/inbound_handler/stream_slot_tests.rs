@@ -24,7 +24,13 @@ use tokio::time::Instant;
 use super::{
     super::{
         stream_active::{ActiveStream, BodyIdentity, HandlerFuture, PendingEvent, PendingSend},
-        stream_terminal::{HandlerWait, TerminalFailure, await_handler, deliver_then_await},
+        stream_terminal::{
+            FailureDelivery,
+            HandlerWait,
+            TerminalFailure,
+            await_handler,
+            deliver_then_await,
+        },
     },
     ConnectionStreams,
 };
@@ -244,14 +250,11 @@ async fn a_terminal_error_reaches_a_handler_whose_channel_is_full(
     let mut handler: HandlerFuture = Box::pin(read_until_terminal(body));
     let close = CloseControl::new();
 
-    let outcome = deliver_then_await(
-        Duration::from_secs(1),
-        &close,
-        failure(),
+    let delivery = FailureDelivery {
+        failure: failure(),
         sender,
-        &mut handler,
-    )
-    .await;
+    };
+    let outcome = deliver_then_await(Duration::from_secs(1), &close, delivery, &mut handler).await;
 
     assert_eq!(
         outcome,
@@ -271,7 +274,11 @@ async fn terminal_delivery_is_bounded_when_the_handler_never_reads(
     let mut handler: HandlerFuture = Box::pin(future::pending());
     let close = CloseControl::new();
 
-    let outcome = deliver_then_await(short_wait, &close, failure(), sender, &mut handler).await;
+    let delivery = FailureDelivery {
+        failure: failure(),
+        sender,
+    };
+    let outcome = deliver_then_await(short_wait, &close, delivery, &mut handler).await;
 
     // Keep the receiver alive until the wait expires, so the delivery really is
     // stalled on channel capacity rather than on a closed channel.
@@ -308,7 +315,11 @@ async fn a_delivery_timeout_stops_polling_the_handler(
     }));
 
     let close = CloseControl::new();
-    let outcome = deliver_then_await(short_wait, &close, failure(), sender, &mut handler).await;
+    let delivery = FailureDelivery {
+        failure: failure(),
+        sender,
+    };
+    let outcome = deliver_then_await(short_wait, &close, delivery, &mut handler).await;
 
     // The receiver outlives the exchange, so the delivery was blocked on
     // channel capacity rather than on a closed channel.

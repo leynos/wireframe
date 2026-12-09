@@ -25,7 +25,7 @@ use crate::{
         inbound_handler::{
             stream_active::HandlerFuture,
             stream_handles::ChunkBudget,
-            stream_terminal::{HandlerWait, UnsettledDelivery},
+            stream_terminal::{HandlerWait, UnsettledDelivery, WaitWindow},
         },
     },
     close::{CloseControl, CloseMode},
@@ -212,8 +212,10 @@ async fn a_parked_handler_frees_the_capacity_its_body_waits_for() {
     let deadline = deadline();
     let close = CloseControl::new();
     let settled = race_delivery(
-        deadline,
-        &close,
+        WaitWindow {
+            deadline,
+            close: &close,
+        },
         deliver_prefilled(sender, offer, tight_budget(), deadline),
         &mut response,
         UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
@@ -256,8 +258,10 @@ async fn a_graceful_close_extends_a_prefilled_handler_wait() {
         limit: usize::MAX,
     };
     let settled = race_delivery(
-        deadline,
-        &close,
+        WaitWindow {
+            deadline,
+            close: &close,
+        },
         deliver_prefilled(sender, offer, budget, deadline),
         &mut response,
         UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),

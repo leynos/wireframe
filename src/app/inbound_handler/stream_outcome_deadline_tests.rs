@@ -11,7 +11,7 @@ use std::future;
 use rstest::rstest;
 use tokio::time::Instant;
 
-use super::{Delivery, HandlerWait, UnsettledDelivery, race_delivery};
+use super::{Delivery, HandlerWait, UnsettledDelivery, WaitWindow, race_delivery};
 use crate::{
     app::inbound_handler::{
         stream_active::{BodyIdentity, HandlerFuture},
@@ -43,8 +43,10 @@ fn a_delivery_still_pending_at_the_deadline_is_counted_once() {
             let mut handler: HandlerFuture = Box::pin(future::pending());
             let deadline = Instant::now() + wait();
             race_delivery(
-                deadline,
-                &close,
+                WaitWindow {
+                    deadline,
+                    close: &close,
+                },
                 future::pending::<Delivery>(),
                 &mut handler,
                 UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
@@ -88,8 +90,10 @@ fn a_final_chunk_dropped_at_the_deadline_is_warned_about() {
 
     let (settled, counts) = recorded(|| {
         paused_block_on(race_delivery(
-            deadline,
-            &close,
+            WaitWindow {
+                deadline,
+                close: &close,
+            },
             future::pending::<Delivery>(),
             &mut handler,
             UnsettledDelivery::final_chunk(identity),

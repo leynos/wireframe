@@ -115,24 +115,8 @@ where
         // The reader is owed the next pass, so a continuously ready push lane
         // cannot win every biased select and starve the client's frames.
         state.serve_read_first = true;
-        match written {
-            PushBatchEnd::Continue => {}
-            PushBatchEnd::Stopped => {
-                // A push abandoned mid-frame leaves a partial frame on the
-                // wire, so the exchange cannot be resumed: abort the live body
-                // and close instead of writing an expiry reply after it.
-                state.streams.abort();
-                return Ok(Step::Closed);
-            }
-            PushBatchEnd::Drained => {
-                // A drain is flush evidence only once the live exchange has
-                // settled; an aborted body leaves the connection abandoned.
-                if !state.streams.is_live() {
-                    self.actor.record_flushed();
-                }
-                state.streams.abort();
-                return Ok(Step::Closed);
-            }
+        if let Some(step) = self.batch_end_step(state, written) {
+            return Ok(step);
         }
         if evicted.is_empty() {
             return Ok(Step::Continue);
@@ -141,6 +125,29 @@ where
             .dispatch_observed(state, queued, ObservedAction::Expire(evicted))
             .await?;
         Ok(finish_step(dispatch))
+    }
+
+    /// The step a completed push batch leaves the loop with.
+    ///
+    /// A stopped or drained batch ends the connection. A stopped batch may
+    /// have left a partial frame on the wire, so the exchange cannot be
+    /// resumed, and a drain is flush evidence only once the live exchange has
+    /// settled: an aborted body leaves the connection abandoned.
+    fn batch_end_step(&self, state: &mut LoopState, ended: PushBatchEnd) -> Option<Step> {
+        match ended {
+            PushBatchEnd::Continue => None,
+            PushBatchEnd::Stopped => {
+                state.streams.abort();
+                Some(Step::Closed)
+            }
+            PushBatchEnd::Drained => {
+                if !state.streams.is_live() {
+                    self.actor.record_flushed();
+                }
+                state.streams.abort();
+                Some(Step::Closed)
+            }
+        }
     }
 
     /// Deliver frames still queued when the peer stopped writing.
