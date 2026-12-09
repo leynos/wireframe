@@ -13,8 +13,8 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
-use tokio::{sync::Notify, time::Instant};
+use futures::StreamExt;
+use tokio::{io::AsyncWriteExt, sync::Notify, time::Instant};
 use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{

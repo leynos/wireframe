@@ -115,7 +115,7 @@ where
         // The reader is owed the next pass, so a continuously ready push lane
         // cannot win every biased select and starve the client's frames.
         state.serve_read_first = true;
-        if let Some(step) = self.batch_end_step(state, written) {
+        if let Some(step) = self.batch_end_step(state, &written) {
             return Ok(step);
         }
         if evicted.is_empty() {
@@ -133,7 +133,7 @@ where
     /// have left a partial frame on the wire, so the exchange cannot be
     /// resumed, and a drain is flush evidence only once the live exchange has
     /// settled: an aborted body leaves the connection abandoned.
-    fn batch_end_step(&self, state: &mut LoopState, ended: PushBatchEnd) -> Option<Step> {
+    fn batch_end_step(&self, state: &mut LoopState, ended: &PushBatchEnd) -> Option<Step> {
         match ended {
             PushBatchEnd::Continue => None,
             PushBatchEnd::Stopped => {

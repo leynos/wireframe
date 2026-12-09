@@ -107,30 +107,34 @@ async fn a_graceful_close_stops_a_stalled_write_reading(
         close: &control,
     });
 
-    let mut transport = harness.transport();
-    let write = write_frame(
-        &mut transport,
-        Bytes::from_static(b"queued"),
-        &mut batch,
-        false,
-    );
-    tokio::pin!(write);
-    assert!(
-        futures::poll!(write.as_mut()).is_pending(),
-        "the blocked transport must keep the write pending"
-    );
+    // The pinned write borrows the batch until this block ends, so the batch
+    // is only released afterwards.
+    let written = {
+        let mut transport = harness.transport();
+        let write = write_frame(
+            &mut transport,
+            Bytes::from_static(b"queued"),
+            &mut batch,
+            false,
+        );
+        tokio::pin!(write);
+        assert!(
+            futures::poll!(write.as_mut()).is_pending(),
+            "the blocked transport must keep the write pending"
+        );
 
-    // The peer frame and the close are both ready before the next poll.
-    reader_tx
-        .unbounded_send(Ok(Bytes::from_static(b"inbound")))
-        .expect("the reader stays open");
-    control
-        .request(CloseMode::graceful(Duration::from_secs(30)))
-        .expect("the control is attached");
-    let written = tokio::time::timeout(PEER_CLOSED_RESPONSE_GRACE * 2, write.as_mut())
-        .await
-        .expect("the idle grace must bound the stalled write")
-        .expect("an abandoned write is not an error");
+        // The peer frame and the close are both ready before the next poll.
+        reader_tx
+            .unbounded_send(Ok(Bytes::from_static(b"inbound")))
+            .expect("the reader stays open");
+        control
+            .request(CloseMode::graceful(Duration::from_secs(30)))
+            .expect("the control is attached");
+        tokio::time::timeout(PEER_CLOSED_RESPONSE_GRACE * 2, write.as_mut())
+            .await
+            .expect("the idle grace must bound the stalled write")
+            .expect("an abandoned write is not an error")
+    };
     drop(batch);
 
     assert!(
