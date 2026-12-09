@@ -111,6 +111,8 @@ where
         // `ConnectionStreams::stall_expired`, which the loop checks before it
         // drives the admission.
         if self.inbound.pending.is_some() {
+            #[cfg(test)]
+            record_buffered_drive();
             let shutdown = self.shutdown;
             let settled = tokio::select! {
                 biased;
@@ -167,6 +169,24 @@ fn settle_admission<T>(settled: AdmissionStep) -> AdmissionWait<T> {
         AdmissionStep::Continue => AdmissionWait::Continue,
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Admission drives that waited with a frame already buffered.
+    ///
+    /// The read half is not polled again in that branch, so a test can use
+    /// this count to prove it exercised the drive's own bounds rather than the
+    /// reader's independently bounded wait.
+    static BUFFERED_DRIVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Record one admission drive that waited with a buffered frame.
+#[cfg(test)]
+fn record_buffered_drive() { BUFFERED_DRIVES.with(|count| count.set(count.get() + 1)); }
+
+/// Number of admission drives this thread has run with a buffered frame.
+#[cfg(test)]
+pub(super) fn buffered_drives() -> usize { BUFFERED_DRIVES.with(std::cell::Cell::get) }
 
 /// Remaining wait until the next assembly expiry, measured on `now`'s clock.
 ///

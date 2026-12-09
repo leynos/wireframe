@@ -105,6 +105,8 @@ const ASSEMBLY_EXPIRY: Duration = Duration::from_millis(300);
 const LONG_READ_TIMEOUT_MS: u64 = 60_000;
 /// Bound for observing the expiry counter after the refused chunk.
 const EXPIRY_WAIT: Duration = Duration::from_secs(2);
+/// Bound for proving the drive waits with a buffered frame, inside the expiry.
+const BUFFERED_WAIT: Duration = Duration::from_millis(200);
 
 /// Build the stalled-body app with a long read wake-up and a short expiry.
 #[cfg(feature = "metrics")]
@@ -153,8 +155,12 @@ fn a_stalled_chunk_admission_ends_at_the_assembly_expiry() -> TestResult {
     let outcome = ::metrics::with_local_recorder(&recorder, || {
         runtime.block_on(admission_expiry_scenario(&snapshotter))
     });
-    let (elapsed, expired, reply) = outcome?;
+    let (elapsed, expired, reply, buffered) = outcome?;
 
+    ensure(
+        buffered,
+        "the drive must wait with a frame buffered, so the reader is not polled",
+    )?;
     ensure(
         expired >= 1,
         "the stalled streaming assembly must be evicted at its expiry",
@@ -243,7 +249,7 @@ async fn await_streaming_expiry(snapshotter: &Snapshotter, deadline: std::time::
 #[cfg(feature = "metrics")]
 async fn admission_expiry_scenario(
     snapshotter: &Snapshotter,
-) -> TestResult<(Duration, u64, Vec<u8>)> {
+) -> TestResult<(Duration, u64, Vec<u8>, bool)> {
     let (
         Scenario {
             mut client,
@@ -252,7 +258,17 @@ async fn admission_expiry_scenario(
         started,
         release,
     ) = spawn_stalled_body().await?;
+    let before = buffered_drives();
     let sent_at = stall_admission(&mut client, &started).await?;
+
+    // Prove the buffered branch is entered before the assembly expires, so the
+    // drive's own expiry bound, not the reader's, ends the wait.
+    let buffered_deadline = sent_at + BUFFERED_WAIT;
+    while buffered_drives() == before && std::time::Instant::now() < buffered_deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let buffered = buffered_drives() > before;
+
     let expired = await_streaming_expiry(snapshotter, sent_at + EXPIRY_WAIT).await;
     let elapsed = sent_at.elapsed();
 
@@ -264,5 +280,5 @@ async fn admission_expiry_scenario(
     drop(client);
     connection.abort();
     let _joined = connection.await;
-    Ok((elapsed, expired, reply))
+    Ok((elapsed, expired, reply, buffered))
 }
