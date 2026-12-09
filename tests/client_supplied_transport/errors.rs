@@ -17,6 +17,23 @@ use wireframe_testing::TestResult;
 
 use super::{FailingFlushStream, STEP_TIMEOUT};
 
+/// Fire a oneshot sender held in a mutex, if it is still present.
+fn send_signal(slot: &Mutex<Option<oneshot::Sender<()>>>) {
+    if let Ok(mut guard) = slot.lock()
+        && let Some(tx) = guard.take()
+    {
+        let _sent = tx.send(());
+    }
+}
+
+/// Await a oneshot receiver held in a mutex, releasing the lock first.
+async fn await_signal(slot: &Mutex<Option<oneshot::Receiver<()>>>) {
+    let receiver = slot.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(rx) = receiver {
+        let _released = rx.await;
+    }
+}
+
 /// A flush failure runs the error hook and teardown, and withholds the stream.
 #[rstest]
 #[tokio::test]
@@ -90,16 +107,8 @@ async fn into_transport_flush_failure_releases_the_transport_before_teardown() -
             let started = Arc::clone(&started_slot);
             let closed = Arc::clone(&closed_slot);
             async move {
-                if let Ok(mut guard) = started.lock()
-                    && let Some(tx) = guard.take()
-                {
-                    let _sent = tx.send(());
-                }
-                if let Ok(mut guard) = closed.lock()
-                    && let Some(rx) = guard.take()
-                {
-                    let _peer_closed = rx.await;
-                }
+                send_signal(&started);
+                await_signal(&closed).await;
             }
         });
     let client = timeout(STEP_TIMEOUT, builder.connect_with(stream)).await??;
