@@ -23,12 +23,10 @@ mod internal;
 
 use bytes::Bytes;
 use internal::{
-    FIXED_HEADER_LEN,
     FixedHeaderWireFixture,
     FrameLengthPolicy,
-    append_fixed_header,
     build_fixed_header_wire,
-    u32_from_usize,
+    build_truncated_fixed_header,
 };
 use wireframe::codec::{
     FrameCodec,
@@ -195,11 +193,7 @@ pub fn mismatched_total_size_wire(payload: &[u8]) -> Vec<u8> {
 /// assert!(err.to_string().contains("premature EOF during header"));
 /// ```
 #[must_use]
-pub fn truncated_fixed_header() -> Vec<u8> {
-    // 10 bytes — enough to look like the start of a header but too short
-    // for the decoder to extract the full 20-byte header.
-    vec![0; 10]
-}
+pub fn truncated_fixed_header() -> Vec<u8> { build_truncated_fixed_header() }
 
 /// Return a valid fixed header claiming `payload_len` bytes of payload, but
 /// provide only half the payload bytes.
@@ -230,17 +224,14 @@ pub fn truncated_fixed_header_payload(payload_len: impl Into<PayloadLength>) -> 
     // Clamp to at least 1 so the header always claims more payload than
     // the buffer provides, guaranteeing a genuinely truncated frame.
     let declared_len = payload_len.into().0.max(1);
-    let header = internal::FixedHeaderFields {
-        payload_len: u32_from_usize(declared_len),
-        frame_len: u32_from_usize(declared_len.saturating_add(FIXED_HEADER_LEN)),
-        transaction_id: TransactionId(0),
-    };
-
     let half_payload = declared_len >> 1;
-    let mut buf = Vec::with_capacity(FIXED_HEADER_LEN + half_payload);
-    append_fixed_header(&mut buf, header);
-    buf.extend_from_slice(&vec![0xcc; half_payload]);
-    buf
+    let payload = vec![0xcc; half_payload];
+    build_fixed_header_wire(FixedHeaderWireFixture {
+        payload: &payload,
+        transaction_id: TransactionId(0),
+        payload_len: declared_len,
+        frame_length_policy: FrameLengthPolicy::Matching,
+    })
 }
 
 /// Encode multiple fixed-header frames sharing the same `transaction_id`.

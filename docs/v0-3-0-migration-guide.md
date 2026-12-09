@@ -763,7 +763,9 @@ manual framing.
 
 > **Rename note (2026-12-07):** These fixtures and `HotlineFrameCodec` were
 > renamed to the `*_fixed_header_*` names in v0.4.0; the old names remain
-> deprecated aliases. This section records the v0.3.0 names. See the
+> deprecated aliases. The fixtures use a custom 20-byte fixed-header format
+> that is not interoperable with Hotline, so the rename is not name-only. This
+> section records the v0.3.0 names. See the
 > [v0.4.0 migration guide](v0-4-0-migration-guide.md#hotline-named-codec-and-fixtures-are-now-fixed-header-names).
 
 Hotline protocol fixtures are available for codec regression tests:

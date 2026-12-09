@@ -80,6 +80,17 @@ pub(super) fn build_fixed_header_wire(fixture: FixedHeaderWireFixture<'_>) -> Ve
     buf
 }
 
+/// Bytes retained by the truncated-header fixture: enough to resemble the
+/// start of a header, too few for the decoder to read one.
+const TRUNCATED_HEADER_LEN: usize = 10;
+
+/// Construct a deliberately incomplete header for the truncation fixture.
+///
+/// The bytes have no readable fields, so this is the one fixture that cannot
+/// go through [`build_fixed_header_wire`]; it stays here so every wire sequence
+/// a public fixture emits is still constructed in this module.
+pub(super) fn build_truncated_fixed_header() -> Vec<u8> { vec![0; TRUNCATED_HEADER_LEN] }
+
 /// Convert a `usize` to `u32`, saturating at `u32::MAX`.
 ///
 /// Fixture payloads are always small enough to fit in `u32`, but we avoid a

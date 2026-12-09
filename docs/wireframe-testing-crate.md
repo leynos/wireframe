@@ -29,7 +29,8 @@ Paths below are relative to the `wireframe_testing/` package.
 
 - `src/lib.rs` re-exports the public API.
 - `src/helpers/` provides in-memory drivers and codec-aware encode/decode
-  helpers, with reusable frame fixtures in `src/helpers/codec_fixtures.rs`.
+  helpers, with reusable frame fixtures in `src/helpers/codec_fixtures/`
+  (`mod.rs` for the public API and `internal.rs` for wire construction).
 - `src/integration_helpers.rs` exposes shared helpers for integration tests.
 - `src/reassembly/` contains deterministic assertion helpers for fragment and
   message-assembly outcomes.
