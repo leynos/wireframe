@@ -21,8 +21,6 @@ use std::{
 
 use bytes::Bytes;
 use futures::SinkExt;
-#[cfg(feature = "metrics")]
-use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::sync::Notify;
 use wireframe_testing::{TestError, TestResult};
 
@@ -44,10 +42,7 @@ use super::{
     },
 };
 #[cfg(feature = "metrics")]
-use crate::{
-    app::MessageAssemblyConfig,
-    metrics::{MESSAGE_ASSEMBLIES_EXPIRED, StreamingBodyOutcome},
-};
+use crate::metrics::StreamingBodyOutcome;
 use crate::{
     app::{BudgetBytes, Envelope, MemoryBudgets, ResponseHandler, StreamingHandler, WireframeApp},
     request::{RequestBodyStream, RequestParts},

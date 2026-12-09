@@ -5,10 +5,7 @@
 //! evicted at its configured deadline rather than at the read timeout.
 
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
 
@@ -18,21 +15,24 @@ use tokio::sync::Notify;
 use wireframe_testing::TestResult;
 
 use super::{
+    App,
     CHUNK_BYTES,
     STALLED_KEY,
     STALLED_ROUTE,
     Scenario,
-    admission_wait,
     bounded,
     ensure,
-    expiry_wait,
     send_request,
     spawn_connection,
     stalled_app,
     stalled_handler,
 };
 use crate::{
-    app::{MessageAssemblyConfig, StreamingHandler},
+    app::{
+        MessageAssemblyConfig,
+        StreamingHandler,
+        inbound_handler::stream_admission_watch::{admission_wait, expiry_wait},
+    },
     metrics::MESSAGE_ASSEMBLIES_EXPIRED,
     test_helpers::{continuation_frame_payload, first_frame_payload},
 };

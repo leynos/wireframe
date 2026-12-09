@@ -278,6 +278,7 @@ fn assert_invariants(state: &MessageAssemblyState, timeout: Duration) -> Result<
     let snapshot = state.snapshot();
     let earliest = snapshot
         .buffered
+        .buffered
         .iter()
         .map(|partial| partial.started_at)
         .chain(snapshot.streaming.iter().map(|partial| partial.started_at))
