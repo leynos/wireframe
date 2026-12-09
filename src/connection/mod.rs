@@ -5,6 +5,7 @@
 //! `biased` keyword ensures high-priority messages are processed before
 //! low-priority ones, with streamed responses handled last.
 
+mod bounds;
 mod channels;
 mod close_state;
 mod counter;
@@ -38,6 +39,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+// The close drain names `WriteBound` to decide which bound stopped a frame,
+// so it is re-exported with the other write types.
+pub(crate) use bounds::{BoundedWrite, WriteBound, write_before_bound, write_before_bound_with};
 pub use channels::ConnectionChannels;
 pub(crate) use counter::ActiveConnection;
 #[cfg(loom)]
@@ -57,15 +61,7 @@ pub(crate) use terminator::TerminatorCorrelation;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-// The close drain names `WriteBound` to decide which bound stopped a frame,
-// so it is re-exported with the other write types.
-pub(crate) use writes::{
-    BoundedWrite,
-    WriteBound,
-    WriteOutcome,
-    write_before_bound,
-    write_before_bound_with,
-};
+pub(crate) use writes::WriteOutcome;
 
 pub use crate::fairness::FairnessConfig;
 use crate::{

@@ -894,7 +894,8 @@ are:
   check and send, and `handle/lane.rs` does the same for the awaited path; the
   gate is released before either logs. `handle/test_hook.rs` is compiled only
   for unit tests and parks a producer at those boundaries.
-- **Write bounds** — `src/connection/writes.rs` bounds every write.
+- **Write bounds** — `src/connection/bounds.rs` holds the bound shared by the
+  actor and the app layer, and `src/connection/writes.rs` applies it.
   `write_before_bound` races one write against the stop token and a
   caller-supplied grace deadline and reports a `WriteBound` of `Finished`,
   `Stopped`, or `GraceExpired`; a ready write is always preferred, so a stop
