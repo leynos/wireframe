@@ -152,11 +152,11 @@ where
 
         async move {
             if let Err(error) = SinkExt::<F::Frame>::flush(&mut self.framed).await {
-                let error = ClientError::from(error);
-                self.invoke_error_hook(&error).await;
+                let client_error = ClientError::from(error);
+                self.invoke_error_hook(&client_error).await;
                 run_teardown(self.connection_state.take(), self.on_disconnect.as_ref()).await;
                 emit_timing_event(timing_start);
-                return Err(error);
+                return Err(client_error);
             }
 
             let parts = self.framed.into_parts();
