@@ -194,8 +194,8 @@ fn unread_bytes(read_buf: &[u8], rewind_leftover: Vec<u8>) -> Vec<u8> {
 }
 
 /// Invoke a registered client error hook, if any.
-async fn invoke_error_handler(handler: Option<&ClientErrorHandler>, error: &ClientError) {
-    if let Some(handler) = handler {
+async fn invoke_error_handler(registered: Option<&ClientErrorHandler>, error: &ClientError) {
+    if let Some(handler) = registered {
         handler(error).await;
     }
 }
