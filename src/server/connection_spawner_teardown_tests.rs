@@ -106,6 +106,23 @@ async fn wait_for_drain(tracker: &TaskTracker, context: &str) {
         .unwrap_or_else(|_| panic!("{context}"));
 }
 
+/// Fire a oneshot sender held in a mutex, if it is still present.
+fn send_signal(slot: &Mutex<Option<oneshot::Sender<()>>>) {
+    if let Ok(mut guard) = slot.lock()
+        && let Some(tx) = guard.take()
+    {
+        let _sent = tx.send(());
+    }
+}
+
+/// Await a oneshot receiver held in a mutex, releasing the lock first.
+async fn await_signal(slot: &Mutex<Option<oneshot::Receiver<()>>>) {
+    let receiver = slot.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(rx) = receiver {
+        let _released = rx.await;
+    }
+}
+
 /// A completion teardown is awaited; the connection stays counted meanwhile.
 #[test]
 fn teardown_is_awaited_after_completion() {
@@ -125,16 +142,8 @@ fn teardown_is_awaited_after_completion() {
                 let started = Arc::clone(&started_slot);
                 let release = Arc::clone(&release_slot);
                 Box::pin(async move {
-                    if let Ok(mut guard) = started.lock()
-                        && let Some(tx) = guard.take()
-                    {
-                        let _sent = tx.send(());
-                    }
-                    if let Ok(mut guard) = release.lock()
-                        && let Some(rx) = guard.take()
-                    {
-                        let _released = rx.await;
-                    }
+                    send_signal(&started);
+                    await_signal(&release).await;
                 })
             },
         );
@@ -194,11 +203,7 @@ fn teardown_is_awaited_after_cancellation() {
                 let counter = Arc::clone(&teardown_counter);
                 Box::pin(async move {
                     counter.fetch_add(1, Ordering::SeqCst);
-                    if let Ok(mut guard) = started.lock()
-                        && let Some(tx) = guard.take()
-                    {
-                        let _sent = tx.send(());
-                    }
+                    send_signal(&started);
                 })
             },
         );
