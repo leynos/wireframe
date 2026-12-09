@@ -30,9 +30,9 @@ proptest! {
         payload in proptest::collection::vec(any::<u8>(), 0..32),
     ) {
         let declared_len = usize::try_from(declared).expect("the declaration fits usize");
-        let sent = sent.min(declared_len - 1);
+        let kept_payload_len = sent.min(declared_len - 1);
         let mut partial = crate::byte_order::write_network_u32(declared).to_vec();
-        partial.extend(payload.into_iter().take(sent));
+        partial.extend(payload.into_iter().take(kept_payload_len));
         let expected = partial.clone();
 
         let runtime = Builder::new_current_thread()

@@ -267,11 +267,11 @@ async fn outcome_registration_replaces_a_legacy_callback(
             let started = Arc::clone(&started_for_handler);
             async move {
                 Ok(PreambleOutcome::handover(move |_stream, _unread| {
-                    let counter = Arc::clone(&counter);
-                    let started = Arc::clone(&started);
+                    let counter_for_future = Arc::clone(&counter);
+                    let started_for_future = Arc::clone(&started);
                     Box::pin(async move {
-                        counter.fetch_add(1, Ordering::SeqCst);
-                        started.notify_one();
+                        counter_for_future.fetch_add(1, Ordering::SeqCst);
+                        started_for_future.notify_one();
                         std::future::pending::<()>().await;
                     })
                 }))
@@ -322,9 +322,9 @@ async fn legacy_registration_replaces_an_outcome_callback(
             let counter = Arc::clone(&outcome_counter);
             async move {
                 Ok(PreambleOutcome::handover(move |_stream, _unread| {
-                    let counter = Arc::clone(&counter);
+                    let counter_for_future = Arc::clone(&counter);
                     Box::pin(async move {
-                        counter.fetch_add(1, Ordering::SeqCst);
+                        counter_for_future.fetch_add(1, Ordering::SeqCst);
                     })
                 }))
             }
