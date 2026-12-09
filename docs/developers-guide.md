@@ -1468,8 +1468,9 @@ cancelled only after the drain completes, the deadline passes, or `stop()` is
 called, which is what lets admitted connections finish.
 `ServerShutdown::stop_with_drain(deadline)` is the entry point: it records the
 drain deadline, and every connection treats it as a graceful close bounded by
-that instant. Every call increments `wireframe_close_requests_total` with
-`mode="drain"` even when an earlier call already fixed the deadline; a
+that instant. Only the first accepted `stop_with_drain` call increments
+`wireframe_close_requests_total` with `mode="drain"`; a repeat against an
+already-draining server keeps the first deadline and does not count again. A
 connection that is already closing does not record another `graceful` request
 when the drain is forwarded to it.
 

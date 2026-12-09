@@ -17,6 +17,7 @@ use transport::{TransportRig, immediate_transport, paced_transport};
 use super::{
     super::frames::{InboundExpiry, InboundFrames},
     PushBatch,
+    PushBatchEnd,
     deliver_pushes,
     drain_queued,
 };
@@ -227,7 +228,7 @@ async fn a_closed_batch_renews_the_grace_for_every_frame(
     let mut evicted = Vec::new();
 
     let started = tokio::time::Instant::now();
-    let may_continue = deliver_pushes(
+    let ended = deliver_pushes(
         &mut harness.transport(),
         &mut actor,
         PushBatch {
@@ -250,7 +251,10 @@ async fn a_closed_batch_renews_the_grace_for_every_frame(
     .expect("the write must not fail");
     let elapsed = started.elapsed();
 
-    assert!(!may_continue, "a closed peer must not keep serving");
+    assert!(
+        matches!(ended, PushBatchEnd::Drained),
+        "a closed peer must end the batch once every frame is written"
+    );
     assert!(
         elapsed > PEER_CLOSED_RESPONSE_GRACE,
         "the batch must outlast one idle grace: {elapsed:?}"

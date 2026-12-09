@@ -105,7 +105,7 @@ impl<F: FrameLike> PushHandle<F> {
             CloseRequest::AlreadyClosed => return Ok(CloseOutcome::AlreadyClosed),
             CloseRequest::Accepted | CloseRequest::AlreadyClosing => {}
         }
-        self.0.close.close(mode).await
+        Ok(self.0.close.wait_closed().await)
     }
 
     /// Share the close control with the connection task that will observe it.

@@ -44,12 +44,15 @@ impl DrainSignal {
     /// excluded from a `--cfg loom` build, where nothing drives the signal
     /// directly, so the method is gated to match.
     #[cfg(not(loom))]
-    pub(crate) fn request(&self, deadline: Duration) {
+    pub(crate) fn request(&self, deadline: Duration) -> bool {
         // A deadline that is already set belongs to the first request.
-        self.inner.deadline.get_or_init(|| deadline_after(deadline));
+        let first = self.inner.deadline.set(deadline_after(deadline)).is_ok();
         // Cancelled after the deadline is stored, so a connection woken by the
-        // token always finds the deadline that goes with it.
+        // token always finds the deadline that goes with it. A repeat still
+        // cancels, so waiters that arrived later proceed under the first
+        // deadline.
         self.inner.requested.cancel();
+        first
     }
 
     /// Complete once a drain is requested, yielding its deadline.

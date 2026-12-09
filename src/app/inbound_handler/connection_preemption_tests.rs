@@ -17,7 +17,7 @@ use bytes::Bytes;
 use wireframe_testing::{TestError, TestResult};
 
 #[cfg(feature = "metrics")]
-use super::connection_close_stalled_tests::counted_with_reason;
+use crate::metrics::{PUSH_WRITES_ABANDONED, close::CLOSE_PREEMPTIONS};
 use crate::{
     app::PushWriteDiagnostics,
     close::{CloseControl, CloseError, CloseMode, CloseRequest, DrainSignal},
@@ -225,8 +225,6 @@ async fn a_preemption_reports_queued_frames_with_its_cause(
                 ("close_deadline", "close_immediate", "server_drain")
             }
         };
-        use crate::metrics::{PUSH_WRITES_ABANDONED, close::CLOSE_PREEMPTIONS};
-
         assert!(
             counter_with_label(&rows, PUSH_WRITES_ABANDONED, "reason", expected),
             "the preemption must be counted as {expected}"

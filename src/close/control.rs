@@ -182,8 +182,17 @@ impl CloseControl {
         if self.request(mode)? == CloseRequest::AlreadyClosed {
             return Ok(CloseOutcome::AlreadyClosed);
         }
+        Ok(self.wait_closed().await)
+    }
+
+    /// Wait for the connection to end and report its outcome.
+    ///
+    /// A caller that already recorded its request uses this rather than
+    /// [`close`](Self::close), so a connection that ends between the request
+    /// and the wait still reports its ending instead of `AlreadyClosed`.
+    pub(crate) async fn wait_closed(&self) -> CloseOutcome {
         self.closed.cancelled().await;
-        Ok(self.ending())
+        self.ending()
     }
 
     /// Report how the connection ended.
@@ -303,10 +312,11 @@ impl CloseControl {
     /// Returns the outcome a requested close should be counted under; the
     /// guard records it, so this transition performs no metric write itself.
     fn finish(&self) -> Option<CloseOutcomeKind> {
+        let mut phase = self.phase();
         let flushed = self.flushed.load(Ordering::Acquire);
-        let requested = matches!(*self.phase(), Phase::Draining(_) | Phase::Aborting);
+        let requested = matches!(*phase, Phase::Draining(_) | Phase::Aborting);
         self.queued.store(0, Ordering::Release);
-        *self.phase() = Phase::Closed { flushed };
+        *phase = Phase::Closed { flushed };
         self.closed.cancel();
         requested.then_some(if flushed {
             CloseOutcomeKind::Flushed

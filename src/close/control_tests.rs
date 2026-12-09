@@ -381,3 +381,24 @@ fn request_at_uses_the_given_instant() {
         "the graceful deadline must start from the supplied instant"
     );
 }
+
+/// A close that ends between the request and the wait still reports its ending.
+///
+/// The caller recorded its request first; the guard dropping in between must
+/// not turn the outcome into `AlreadyClosed`.
+#[tokio::test]
+async fn a_close_that_ends_between_request_and_wait_reports_its_outcome() {
+    let (control, guard) = attached();
+    assert_eq!(
+        control.request(CloseMode::graceful(LONG)),
+        Ok(CloseRequest::Accepted)
+    );
+    control.record_flushed();
+    drop(guard);
+
+    assert_eq!(
+        control.wait_closed().await,
+        CloseOutcome::Flushed,
+        "the recorded request must observe the connection's ending"
+    );
+}

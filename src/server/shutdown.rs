@@ -143,8 +143,11 @@ impl ServerShutdown {
     /// }
     /// ```
     pub fn stop_with_drain(&self, deadline: Duration) {
-        inc_close_request(CloseRequestKind::Drain);
-        self.inner.drain.request(deadline);
+        // Only the call that stores the deadline counts; a repeat against an
+        // already-draining server is the same close.
+        if self.inner.drain.request(deadline) {
+            inc_close_request(CloseRequestKind::Drain);
+        }
     }
 
     /// Wait for the server supervisor's terminal outcome.

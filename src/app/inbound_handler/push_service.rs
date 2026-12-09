@@ -121,6 +121,16 @@ where
     pub(super) close: &'a crate::close::CloseControl,
 }
 
+/// How one push batch ended.
+pub(super) enum PushBatchEnd {
+    /// Every frame was written and the connection may keep serving.
+    Continue,
+    /// A write was abandoned mid-frame or a peer-EOF drain could not finish.
+    Stopped,
+    /// The peer half-closed and every frame left in the lanes was written.
+    Drained,
+}
+
 /// Write one batch of queued pushes, observing the peer while it is pending.
 ///
 /// A write to a peer that stopped reading can stay pending indefinitely, so it
@@ -146,7 +156,7 @@ pub(super) async fn deliver_pushes<S, K, F, R, I>(
     transport: &mut PushTransport<'_, S, K, F>,
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     mut batch: PushBatch<'_, F, R, I>,
-) -> io::Result<bool>
+) -> io::Result<PushBatchEnd>
 where
     S: Serializer + Send + Sync,
     K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
@@ -164,21 +174,21 @@ where
         let written = write_frame(transport, frame, &mut batch, peer_closed).await?;
         peer_closed = written.peer_closed();
         if !written.may_continue() {
-            return Ok(false);
+            return Ok(PushBatchEnd::Stopped);
         }
         actor.record_frame_written();
     }
     if !peer_closed {
-        return Ok(true);
+        return Ok(PushBatchEnd::Continue);
     }
+    // The caller owns the live exchange, so it decides whether a completed
+    // drain is flush evidence for the whole connection.
     let flushed = drain_queued(transport, actor, batch.shutdown).await?;
-    if flushed {
-        // The drain completed after the peer half-closed, so every accepted
-        // frame reached the transport even though this batch ends the
-        // connection. A close waiting at that moment must see `Flushed`.
-        actor.record_flushed();
-    }
-    Ok(false)
+    Ok(if flushed {
+        PushBatchEnd::Drained
+    } else {
+        PushBatchEnd::Stopped
+    })
 }
 
 /// Deliver frames still queued when the peer closed its write half.
