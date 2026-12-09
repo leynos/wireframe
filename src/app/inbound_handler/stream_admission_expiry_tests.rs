@@ -32,6 +32,7 @@ use super::{
     stalled_app,
     stalled_handler,
 };
+use super::super::watch_support::Client;
 use crate::{
     app::{
         MessageAssemblyConfig,
