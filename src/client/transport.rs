@@ -13,7 +13,7 @@ use super::{
     ClientError,
     ClientStream,
     WireframeClient,
-    hooks::ClientConnectionTeardownHandler,
+    hooks::{ClientConnectionTeardownHandler, ClientErrorHandler},
     tracing_helpers::{close_span, emit_timing_event, into_transport_span},
     tracing_timing::ClientOperation,
 };
@@ -144,7 +144,7 @@ where
     /// # }
     /// ```
     pub async fn into_transport(self) -> Result<(T, Vec<u8>), ClientError> {
-        let WireframeClient {
+        let Self {
             mut framed,
             mut connection_state,
             on_disconnect,
@@ -163,9 +163,7 @@ where
                 // Release the transport before hooks or teardown can observe
                 // it, so they may wait for the peer to see the close.
                 drop(framed.into_parts());
-                if let Some(handler) = on_error.as_ref() {
-                    handler(&client_error).await;
-                }
+                invoke_error_handler(on_error.as_ref(), &client_error).await;
                 run_teardown(connection_state.take(), on_disconnect.as_ref()).await;
                 emit_timing_event(timing_start);
                 return Err(client_error);
@@ -193,6 +191,13 @@ fn unread_bytes(read_buf: &[u8], rewind_leftover: Vec<u8>) -> Vec<u8> {
     let mut unread = read_buf.to_vec();
     unread.extend(rewind_leftover);
     unread
+}
+
+/// Invoke a registered client error hook, if any.
+async fn invoke_error_handler(handler: Option<&ClientErrorHandler>, error: &ClientError) {
+    if let Some(handler) = handler {
+        handler(error).await;
+    }
 }
 
 /// Run a registered client teardown hook at most once.

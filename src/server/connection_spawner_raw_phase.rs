@@ -26,8 +26,8 @@ pub(super) async fn run_raw_phase(
     shutdown: &CancellationToken,
 ) {
     let (runner, teardown) = handoff.into_parts();
-    let runner = async move { runner(stream, leftover).await };
-    let completed = unless_stopping(shutdown, AssertUnwindSafe(runner).catch_unwind()).await;
+    let runner_future = async move { runner(stream, leftover).await };
+    let completed = unless_stopping(shutdown, AssertUnwindSafe(runner_future).catch_unwind()).await;
     // The runner and its stream are dropped before teardown observes the
     // connection, so teardown may wait for the peer to see the close.
     teardown().await;
