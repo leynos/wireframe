@@ -70,15 +70,14 @@ calls, and call `WireframeClient::close().await` for a graceful shutdown.
 ### Client preamble callbacks and construction
 
 - `ClientPreambleSuccessHandler` and `ClientPreambleFailureHandler` gained a
-  stream type parameter. Its `TcpStream` default keeps existing callbacks
-  working, and the success callback's first argument is now `&P` rather than a
-  value. Name the stream type in annotations that cannot infer it.
+  stream type parameter. Its `TcpStream` default keeps existing callbacks and
+  annotations working. Name the stream type when a callback runs over a
+  supplied stream.
 - `connect_pool` is now available only on builders whose codec is
   `ClientCodecConfig` and whose stream is `TcpStream`. A custom codec or a
   caller-supplied stream uses `connect` or `connect_with` instead.
-- `ClientBuildParts` and `WireframeConnectionManager::new` gained stream type
-  parameters. Callers that name those types must add the type argument or rely
-  on the defaulted `TcpStream`.
+- `ClientBuildParts` gained codec and stream type parameters, both defaulted.
+  Callers that name it must add the arguments they rely on or keep the defaults.
 
 ### Removed: extractors and `app_data`
 
@@ -1133,9 +1132,8 @@ tracks the staged plan.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
 - [ ] Review client request hooks for streamed frames and new rejections.
-- [ ] Audit code that names client preamble handler aliases,
-      `ClientBuildParts`, or `WireframeConnectionManager`, and add the new type
-      arguments where needed.
+- [ ] Audit code that names client preamble handler aliases or
+      `ClientBuildParts`, and add the new type arguments where needed.
 - [ ] Check stream terminators omit or match the request's correlation.
 - [ ] Update dashboards, alerts, and log scraping.
 - [ ] Declare exporter and subscriber dependencies used indirectly.

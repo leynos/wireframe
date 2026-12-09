@@ -1650,12 +1650,14 @@ that transfer. Dropping a live connection schedules `close()` on the current
 Tokio runtime; without a current runtime, it builds a current-thread runtime
 and runs `close()` synchronously so teardown hooks can complete.
 
-Client timing selection has six independent categories: connect, send, receive,
-call, streaming, and close. Each `TracingConfig::with_*_timing` setter changes
-only its category; `with_all_timing` changes all six. Keep these selectors
-independent when adding or changing client operations. Internally,
-`ClientOperation` identifies a category, and `ClientTimingFlags` stores one bit
-per operation.
+Client timing selection has seven independent categories: connect, send,
+receive, call, streaming, close, and into_transport. Each
+`TracingConfig::with_*_timing` setter changes only its category;
+`with_into_transport_timing` selects the hand-over category, whose
+`client.into_transport` span shares the close span level. `with_all_timing`
+changes all seven. Keep these selectors independent when adding or changing
+client operations. Internally, `ClientOperation` identifies a category, and
+`ClientTimingFlags` stores one bit per operation.
 
 ## Error surface conventions
 
