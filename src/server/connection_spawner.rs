@@ -1,6 +1,6 @@
 //! Connection task spawning for [`WireframeServer`].
 
-use std::{io, net::SocketAddr, panic::AssertUnwindSafe, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use futures::FutureExt;
 use log::{error, warn};
