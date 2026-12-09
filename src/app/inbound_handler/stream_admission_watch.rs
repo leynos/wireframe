@@ -114,10 +114,16 @@ where
         }
         let settled = {
             let read_timeout_ms = self.ctx.read_timeout_ms;
+            let close = self.close;
             tokio::select! {
                 biased;
                 settled = drive_pending_admission(state, wait, budget) => {
                     Watch::Admission(settled)
+                }
+                // A graceful close stops inbound reading mid-admission; the
+                // chunk settles under the close deadline on a later step.
+                () = close.drain_requested() => {
+                    Watch::Admission(AdmissionStep::Continue)
                 }
                 event = self.read_frame(read_timeout_ms) => Watch::Read(event),
             }

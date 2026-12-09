@@ -33,6 +33,10 @@ enum PreemptionKind {
     Immediate,
     /// A server drain whose deadline is earlier than the connection's close.
     ServerDrain,
+    /// A server drain tying the connection's own graceful deadline.
+    ServerDrainTie,
+    /// An immediate close accepted before the server drain deadline.
+    ImmediateBeforeDrain,
 }
 
 impl PreemptionKind {
@@ -47,6 +51,20 @@ impl PreemptionKind {
                 control.request(CloseMode::graceful(Duration::from_secs(60)))?;
                 drain.request(Duration::ZERO);
                 Ok(CloseRequest::Accepted)
+            }
+            Self::ServerDrainTie => {
+                // Both deadlines expire together; the server drain must win
+                // the tie and carry its own attribution.
+                let window = Duration::from_millis(50);
+                control.request(CloseMode::graceful(window))?;
+                drain.request(window);
+                Ok(CloseRequest::Accepted)
+            }
+            Self::ImmediateBeforeDrain => {
+                // The abort is accepted before the server deadline; both
+                // futures are ready at the next poll.
+                drain.request(Duration::ZERO);
+                control.request(CloseMode::Immediate)
             }
         }
     }
@@ -155,6 +173,8 @@ fn preempt_bounded(
 #[case::deadline(PreemptionKind::Deadline)]
 #[case::immediate(PreemptionKind::Immediate)]
 #[case::server_drain(PreemptionKind::ServerDrain)]
+#[case::server_drain_tie(PreemptionKind::ServerDrainTie)]
+#[case::immediate_before_drain(PreemptionKind::ImmediateBeforeDrain)]
 #[tokio::test]
 async fn a_preemption_reports_queued_frames_with_its_cause(
     #[case] kind: PreemptionKind,
@@ -188,22 +208,62 @@ async fn a_preemption_reports_queued_frames_with_its_cause(
 
     #[cfg(feature = "metrics")]
     {
-        let (expected, unexpected) = match kind {
-            PreemptionKind::Immediate => ("close_immediate", "close_deadline"),
-            PreemptionKind::Deadline | PreemptionKind::ServerDrain => {
-                ("close_deadline", "close_immediate")
+        // One snapshot feeds every assertion: `snapshot()` drains the recorder,
+        // so a second reading would be empty.
+        let rows: Vec<_> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(key, _, _, value)| (key, value))
+            .collect();
+        let (expected, unexpected, cause) = match kind {
+            PreemptionKind::Immediate | PreemptionKind::ImmediateBeforeDrain => {
+                ("close_immediate", "close_deadline", "close_request")
+            }
+            PreemptionKind::Deadline => ("close_deadline", "close_immediate", "close_request"),
+            PreemptionKind::ServerDrain | PreemptionKind::ServerDrainTie => {
+                ("close_deadline", "close_immediate", "server_drain")
             }
         };
+        use crate::metrics::{PUSH_WRITES_ABANDONED, close::CLOSE_PREEMPTIONS};
+
         assert!(
-            counted_with_reason(&snapshotter, expected),
+            counter_with_label(&rows, PUSH_WRITES_ABANDONED, "reason", expected),
             "the preemption must be counted as {expected}"
         );
         assert!(
-            !counted_with_reason(&snapshotter, unexpected),
+            !counter_with_label(&rows, PUSH_WRITES_ABANDONED, "reason", unexpected),
             "a preemption must not be counted as {unexpected}"
+        );
+        assert!(
+            counter_with_label(&rows, CLOSE_PREEMPTIONS, "cause", cause),
+            "the preemption must be counted with cause {cause}"
         );
     }
     Ok(())
+}
+
+/// Whether the snapshot rows hold a counter for one labelled metric.
+#[cfg(feature = "metrics")]
+fn counter_with_label(
+    rows: &[(
+        metrics_util::CompositeKey,
+        metrics_util::debugging::DebugValue,
+    )],
+    metric: &str,
+    label_key: &str,
+    label_value: &str,
+) -> bool {
+    use metrics_util::debugging::DebugValue;
+
+    rows.iter().any(|(key, value)| {
+        key.key().name() == metric
+            && key
+                .key()
+                .labels()
+                .any(|label| label.key() == label_key && label.value() == label_value)
+            && matches!(value, DebugValue::Counter(n) if *n >= 1)
+    })
 }
 
 /// A producer parked before the gate is refused after a preempting close.

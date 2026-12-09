@@ -8,12 +8,13 @@
 use std::sync::Arc;
 
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{Envelope, PushWriteDiagnostics},
     close::CloseControl,
     codec::FrameCodec,
-    connection::ConnectionActor,
+    connection::{ConnectionActor, WriteBound},
     hooks::ErasedProtocolError,
     metrics::close::ClosePreemptionCause,
     push::queues::seal,
@@ -106,4 +107,48 @@ pub(super) fn report_discarded(
     } else {
         diagnostics.record_close_deadline(started.elapsed(), discarded);
     }
+}
+
+/// Classify a close-control preemption for attribution.
+pub(super) fn close_preemption(close: &CloseControl) -> Preemption {
+    if close.is_aborting() {
+        Preemption::ImmediateClose
+    } else {
+        Preemption::GracefulClose
+    }
+}
+
+/// Why a write may not start before the drain reaches it.
+#[derive(Clone, Copy)]
+pub(super) enum WriteStop {
+    /// The close deadline has passed.
+    Deadline,
+    /// The server stopped at the same time.
+    Shutdown,
+}
+
+/// The bound that stops the drain before `now`, if any.
+pub(super) fn stop_before_write(
+    deadline: Option<Instant>,
+    shutdown: &CancellationToken,
+    now: Instant,
+) -> Option<WriteStop> {
+    if deadline.is_none_or(|at| at > now) {
+        return None;
+    }
+    if shutdown.is_cancelled() {
+        return Some(WriteStop::Shutdown);
+    }
+    Some(WriteStop::Deadline)
+}
+
+/// Which bound stopped a frame write that did not finish.
+pub(super) const fn stopped_by(bound: WriteBound) -> Option<WriteStop> {
+    if bound.is_finished() {
+        return None;
+    }
+    if bound.is_grace_expired() {
+        return Some(WriteStop::Deadline);
+    }
+    Some(WriteStop::Shutdown)
 }

@@ -30,7 +30,15 @@ use super::{
         frame_handling::Dispatch,
         recovery_codec::DecodedItem,
     },
-    preemption::{DiscardReporting, Preemption, report_discarded},
+    preemption::{
+        DiscardReporting,
+        Preemption,
+        WriteStop,
+        close_preemption,
+        report_discarded,
+        stop_before_write,
+        stopped_by,
+    },
     push_service::PushTransport,
     stream_dispatch::Connection,
     stream_handles::LoopState,
@@ -41,7 +49,7 @@ use super::{
 use crate::{
     close::{CloseControl, DrainSignal},
     codec::FrameCodec,
-    connection::{ConnectionActor, WriteBound, write_before_bound},
+    connection::{ConnectionActor, write_before_bound},
     frame::FrameMetadata,
     hooks::ErasedProtocolError,
     message::{DecodeWith, EncodeWith},
@@ -82,7 +90,11 @@ where
             // The server drain is checked first so its deadline wins a tie
             // with the forwarded close deadline; attribution follows the
             // deadline that expired.
-            () = drain.expired(), if drain_forwarded => break Preemption::ServerDrain,
+            // An immediate close keeps its own attribution even when the
+            // server deadline is also ready: the abort was accepted first.
+            () = drain.expired(), if drain_forwarded && !close.is_aborting() => {
+                break Preemption::ServerDrain;
+            }
             () = close.preempted() => break close_preemption(close),
             // Forwarded before the loop is polled too, so the step that would
             // have started the next request finds the close already recorded.
@@ -130,15 +142,6 @@ where
         },
     )
     .await
-}
-
-/// Classify a close-control preemption for attribution.
-fn close_preemption(close: &CloseControl) -> Preemption {
-    if close.is_aborting() {
-        Preemption::ImmediateClose
-    } else {
-        Preemption::GracefulClose
-    }
 }
 
 /// Turn a server drain into a graceful close of this connection.
@@ -325,41 +328,6 @@ where
         remaining = remaining.saturating_sub(1);
     }
     Ok(true)
-}
-
-/// Why a write may not start before the drain reaches it.
-#[derive(Clone, Copy)]
-enum WriteStop {
-    /// The close deadline has passed.
-    Deadline,
-    /// The server stopped at the same time.
-    Shutdown,
-}
-
-/// The bound that stops the drain before `now`, if any.
-fn stop_before_write(
-    deadline: Option<Instant>,
-    shutdown: &CancellationToken,
-    now: Instant,
-) -> Option<WriteStop> {
-    if deadline.is_none_or(|at| at > now) {
-        return None;
-    }
-    if shutdown.is_cancelled() {
-        return Some(WriteStop::Shutdown);
-    }
-    Some(WriteStop::Deadline)
-}
-
-/// Which bound stopped a frame write that did not finish.
-const fn stopped_by(bound: WriteBound) -> Option<WriteStop> {
-    if bound.is_finished() {
-        return None;
-    }
-    if bound.is_grace_expired() {
-        return Some(WriteStop::Deadline);
-    }
-    Some(WriteStop::Shutdown)
 }
 
 /// Report the frames a close deadline discarded and count them once.
