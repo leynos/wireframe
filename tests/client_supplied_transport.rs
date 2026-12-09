@@ -360,5 +360,5 @@ async fn preamble_failure_handler_receives_the_supplied_stream() -> TestResult {
     Ok(())
 }
 
-#[path = "client_supplied_transport_errors.rs"]
+#[path = "client_supplied_transport/errors.rs"]
 mod errors;
