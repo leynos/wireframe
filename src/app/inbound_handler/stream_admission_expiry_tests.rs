@@ -37,7 +37,7 @@ use crate::{
     app::{
         MessageAssemblyConfig,
         StreamingHandler,
-        inbound_handler::stream_admission_watch::{admission_wait, expiry_wait},
+        inbound_handler::stream_admission_watch::{admission_wait, buffered_drives, expiry_wait},
     },
     metrics::MESSAGE_ASSEMBLIES_EXPIRED,
     test_helpers::{continuation_frame_payload, first_frame_payload},
