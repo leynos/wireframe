@@ -80,8 +80,9 @@ impl ReplyClose {
 /// Deliver `response`, then apply the close its handler asked for, if any.
 ///
 /// With no close this is plain delivery. An immediate close has no deadline,
-/// so the reply is delivered in full and the connection closes behind it. A
-/// graceful close bounds the delivery by its deadline:
+/// so the reply is delivered in full and the connection closes behind it; the
+/// returned [`Dispatch::Stop`] keeps the loop from serving another request
+/// after it. A graceful close bounds the delivery by its deadline:
 ///
 /// - a reply delivered in time is followed by a graceful close that keeps only what remains of the
 ///   deadline, so the whole exchange honours one limit;
@@ -111,6 +112,12 @@ where
         let outcome = deliver(ctx, delivery, response).await?;
         if let Err(error) = ctx.actor.close_after_reply_at(mode, now) {
             warn!("the delivered reply's close could not be recorded: {error}");
+            return Ok(Dispatch::Stop);
+        }
+        // An immediate close cancels the remaining work, so nothing may be
+        // dispatched after the reply it delivers. Only a graceful close
+        // returns to the loop and lets its drain run.
+        if matches!(mode, Some(CloseMode::Immediate)) {
             return Ok(Dispatch::Stop);
         }
         return Ok(dispatch_after(outcome));

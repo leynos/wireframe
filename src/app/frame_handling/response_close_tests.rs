@@ -227,6 +227,8 @@ struct ReplacementClose {
     deadline: Option<Instant>,
     /// Whether any close was requested.
     is_closing: bool,
+    /// Whether the loop may dispatch another request.
+    dispatch: Dispatch,
 }
 
 /// Drive one response through a replacing middleware and report what closed.
@@ -270,13 +272,14 @@ async fn replacement_close(delay: bool, mode: CloseMode) -> ReplacementClose {
         codec: &codec,
         actor: &mut actor,
     };
-    forward_response(Envelope::new(7, Some(3), vec![1]), &service, ctx)
+    let dispatch = forward_response(Envelope::new(7, Some(3), vec![1]), &service, ctx)
         .await
         .expect("the replacement is delivered");
     ReplacementClose {
         frames: sink.frames,
         deadline: close_control.drain_deadline(),
         is_closing: close_control.is_closing(),
+        dispatch,
     }
 }
 
@@ -305,13 +308,27 @@ async fn a_replacement_delivers_and_keeps_the_handlers_close(
         "the handler's close still applies to the replacement"
     );
     match mode {
-        CloseMode::Graceful { .. } => assert!(
-            observed.deadline.is_some(),
-            "a graceful close keeps the handler's deadline"
-        ),
-        CloseMode::Immediate => assert!(
-            observed.deadline.is_none(),
-            "an immediate close records no deadline"
-        ),
+        CloseMode::Graceful { .. } => {
+            assert!(
+                observed.deadline.is_some(),
+                "a graceful close keeps the handler's deadline"
+            );
+            assert_eq!(
+                observed.dispatch,
+                Dispatch::Continue,
+                "a graceful close returns to the loop so its drain can run"
+            );
+        }
+        CloseMode::Immediate => {
+            assert!(
+                observed.deadline.is_none(),
+                "an immediate close records no deadline"
+            );
+            assert_eq!(
+                observed.dispatch,
+                Dispatch::Stop,
+                "an immediate reply-close must not dispatch another request"
+            );
+        }
     }
 }

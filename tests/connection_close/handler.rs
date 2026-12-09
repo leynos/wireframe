@@ -69,6 +69,30 @@ async fn a_handler_closes_its_own_connection_after_its_reply(
     assert_farewell_closes(&fixture, routed).await
 }
 
+/// An immediate reply-close stops the request buffered behind it.
+///
+/// Both requests are sent before the first reply is read, so the second is
+/// already buffered when the handler's immediate close is recorded. The peer
+/// must read the first reply and then the end of the stream: serving the
+/// buffered request would answer a connection the close has already ended.
+#[tokio::test]
+async fn an_immediate_reply_close_stops_the_buffered_request() -> TestResult {
+    let (fixture, app) = CloseFixture::new()?;
+    let routed = app.route_response(FAREWELL_ROUTE, farewell_handler(CloseMode::Immediate))?;
+    let (addr, shutdown) = spawn_server(routed).await?;
+    let mut client = TcpStream::connect(addr).await?;
+
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+    send_request(&mut client, FAREWELL_ROUTE, b"").await?;
+
+    if read_reply(&mut client).await? != FAREWELL {
+        return Err("the peer should read the first reply before the close".into());
+    }
+    expect_end_of_stream(&mut client).await?;
+    stop(&shutdown).await?;
+    fixture.expect_teardowns(1).await
+}
+
 /// A fallback handler closes the connection after its reply.
 ///
 /// No route is registered, so the buffered dispatch reaches the application's
