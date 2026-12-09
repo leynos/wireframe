@@ -202,6 +202,6 @@ async fn admission_expiry_scenario(snapshotter: &Snapshotter) -> TestResult<(Dur
     let elapsed = sent_at.elapsed();
     drop(client);
     connection.abort();
-    let _ = connection.await;
+    let _joined = connection.await;
     Ok((elapsed, expired))
 }
