@@ -3330,10 +3330,13 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 
 The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
 the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
-header, while the RESP example sits under `examples/resp_codec_impl/`. Their
-wire-format tests live in `tests/example_codecs/` and are included by path from
-`tests/example_codecs.rs`, so each codec family keeps its literal byte vectors
-beside its peers without a second `[[test]]` target.
+header, while the RESP example sits under `examples/resp_codec_impl/`. The
+fixed-header and MySQL wire-format tests live in `tests/example_codecs/` and
+are included by path from `tests/example_codecs.rs`; the RESP wire vectors live
+with the example in `examples/resp_codec_impl/wire_vectors_tests.rs`. All three
+keep literal byte vectors independent of the encoder, and the RESP module is
+compiled by its `#[cfg(test)]` registration rather than a second `[[test]]`
+target.
 
 ### Nested-payload validation in `packet_enum`
 
@@ -3911,12 +3914,13 @@ crate-private construction layer: `FixedHeaderWireFixture` carries a payload,
 the payload length the header declares, a transaction identifier and a
 `FrameLengthPolicy` (`Matching` or `OffByOne`), `FixedHeaderFields` is the
 header it materializes, and `build_fixed_header_wire` turns that contract into
-bytes. Every public fixture delegates to this layer — complete frames through
-`build_fixed_header_wire` and the header-truncation fixture through
-`build_truncated_fixed_header` — so a fixture cannot combine length metadata
-from one frame with payload or correlation metadata from another. Add a new
-fixture by extending this internal contract rather than formatting header bytes
-in `mod.rs`.
+bytes. Every public fixture that produces wire bytes delegates to this layer —
+complete frames through `build_fixed_header_wire` and the header-truncation
+fixture through `build_truncated_fixed_header` — so such a fixture cannot
+combine length metadata from one frame with payload or correlation metadata
+from another. `valid_fixed_header_frame` returns a typed frame and constructs
+no wire bytes. Add a new fixture by extending this internal contract rather
+than formatting header bytes in `mod.rs`.
 
 ### Recursion limit for test crate roots
 
