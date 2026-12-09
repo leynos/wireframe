@@ -94,10 +94,11 @@ impl<P, T> PreambleConfig<P, T> {
     ///
     /// [`for_stream`](super::WireframeClientBuilder::for_stream) must be called
     /// before a preamble callback is registered, because a callback's type
-    /// cannot be moved to another stream type. The assertion documents that
-    /// invariant if it is ever broken internally.
+    /// cannot be moved to another stream type. Misordering is a programming
+    /// error, so it is rejected in every build profile rather than silently
+    /// discarding the callbacks in release builds.
     pub(crate) fn retype_stream<W>(self) -> PreambleConfig<P, W> {
-        debug_assert!(
+        assert!(
             self.on_success.is_none() && self.on_failure.is_none(),
             "for_stream must be called before registering preamble callbacks",
         );

@@ -275,8 +275,10 @@ mod tests {
         ];
         assert_eq!(
             actual, expected,
-            "timing flags are ordered connect, send, receive, call, streaming, close, into \
-             transport"
+            concat!(
+                "timing flags are ordered connect, send, receive, call, streaming, close, ",
+                "into transport"
+            )
         );
     }
 

@@ -360,40 +360,5 @@ async fn preamble_failure_handler_receives_the_supplied_stream() -> TestResult {
     Ok(())
 }
 
-/// A flush failure returns an error, runs teardown once, and withholds the stream.
-#[rstest]
-#[tokio::test]
-async fn into_transport_flush_failure_runs_teardown_once() -> TestResult {
-    let (client_stream, _peer) = duplex(4096);
-    let fail_flush = Arc::new(AtomicBool::new(false));
-    let teardown_runs = Arc::new(AtomicUsize::new(0));
-    let teardown_counter = Arc::clone(&teardown_runs);
-    let stream = FailingFlushStream {
-        inner: client_stream,
-        fail_flush: Arc::clone(&fail_flush),
-    };
-
-    let builder = WireframeClient::builder()
-        .for_stream::<FailingFlushStream>()
-        .on_connection_setup(|| async {})
-        .on_connection_teardown(move |()| {
-            let counter = Arc::clone(&teardown_counter);
-            async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-    let client = timeout(STEP_TIMEOUT, builder.connect_with(stream)).await??;
-
-    fail_flush.store(true, Ordering::SeqCst);
-    let result = timeout(STEP_TIMEOUT, client.into_transport()).await?;
-    assert!(
-        result.is_err(),
-        "a flush failure must not hand over the stream"
-    );
-    assert_eq!(
-        teardown_runs.load(Ordering::SeqCst),
-        1,
-        "a failed hand-over must run teardown exactly once"
-    );
-    Ok(())
-}
+#[path = "client_supplied_transport_errors.rs"]
+mod errors;

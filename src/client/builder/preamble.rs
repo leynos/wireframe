@@ -60,9 +60,9 @@ where
     /// Call this before [`with_preamble`](Self::with_preamble) and before
     /// registering preamble callbacks. A callback is typed for the stream it
     /// reads from, so it cannot be moved to another stream type. Registering a
-    /// callback before this method is a programming error: debug builds panic,
-    /// and release builds discard the callback. The preamble value, its
-    /// timeout, and every other builder setting are kept.
+    /// callback before this method is a programming error and panics in every
+    /// build profile. The preamble value, its timeout, and every other builder
+    /// setting are kept.
     ///
     /// Use [`connect_with`](Self::connect_with) to connect over the selected
     /// stream.
@@ -90,5 +90,25 @@ where
             request_hooks: self.request_hooks,
             tracing_config: self.tracing_config,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Ordering tests for the stream selector.
+
+    use futures::FutureExt;
+    use tokio::io::DuplexStream;
+
+    use super::WireframeClientBuilder;
+
+    /// A callback registered before `for_stream` must not be discarded.
+    #[test]
+    #[should_panic(expected = "for_stream must be called before registering preamble callbacks")]
+    fn for_stream_rejects_a_callback_registered_first() {
+        let _builder = WireframeClientBuilder::new()
+            .with_preamble(7_u8)
+            .on_preamble_success(|_preamble, _stream| async { Ok(Vec::new()) }.boxed())
+            .for_stream::<DuplexStream>();
     }
 }
