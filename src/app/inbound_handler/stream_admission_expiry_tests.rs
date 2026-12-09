@@ -168,67 +168,83 @@ fn a_stalled_chunk_admission_ends_at_the_assembly_expiry() -> TestResult {
     )
 }
 
-/// Drive the refused-admission scenario and report the elapsed time and count.
+/// Spawn a connection whose streaming handler parks without reading.
 #[cfg(feature = "metrics")]
-async fn admission_expiry_scenario(
-    snapshotter: &Snapshotter,
-) -> TestResult<(Duration, u64, Vec<u8>)> {
+async fn spawn_stalled_body() -> TestResult<Scenario> {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let read = Arc::new(AtomicUsize::new(0));
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(expiring_app(stalled_handler(
+    let scenario = spawn_connection(expiring_app(stalled_handler(
         Arc::clone(&started),
         Arc::clone(&release),
         Arc::clone(&read),
     ))?)
     .await?;
+    bounded("the live handler starting", started.notified()).await?;
+    Ok(scenario)
+}
 
+/// Stall one chunk admission and buffer the frames behind it.
+///
+/// Returns the instant the refused chunk was sent, which is when the drive
+/// wait starts. The continuation and the probe behind it leave the drive with
+/// a buffered frame, where the read half is not polled again.
+#[cfg(feature = "metrics")]
+async fn stall_admission(client: &mut Client) -> TestResult<std::time::Instant> {
     let chunk = vec![7_u8; CHUNK_BYTES];
     send_request(
-        &mut client,
+        client,
         STALLED_ROUTE,
         &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
     )
     .await?;
-    bounded("the live handler starting", started.notified()).await?;
 
     let sent_at = std::time::Instant::now();
     // The second chunk cannot be admitted while the first is charged, so the
     // connection is left holding one pending admission when the expiry falls.
     send_request(
-        &mut client,
+        client,
         STALLED_ROUTE,
         &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, false)?,
     )
     .await?;
-
-    // A continuation read while the refused chunk waits is buffered behind it,
-    // and the probe behind that frame is read into the dispatch hold. The
-    // next drive therefore waits with a buffered frame, where only the
-    // admission, the stall bound, the connection wait and the expiry can end
-    // it; the read half is not polled again there.
     send_request(
-        &mut client,
+        client,
         STALLED_ROUTE,
         &continuation_frame_payload(STALLED_KEY.into(), 2_u32.into(), &chunk, false)?,
     )
     .await?;
     send_request(
-        &mut client,
+        client,
         PROBE_ROUTE,
         &first_frame_payload(PROBE_KEY.into(), b"probe", true, None)?,
     )
     .await?;
+    Ok(sent_at)
+}
 
-    let deadline = sent_at + EXPIRY_WAIT;
+/// Count streaming expiries until one is seen or the deadline passes.
+#[cfg(feature = "metrics")]
+async fn await_streaming_expiry(snapshotter: &Snapshotter, deadline: std::time::Instant) -> u64 {
     let mut expired = 0;
     while expired == 0 && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
         expired += drain_streaming_expiries(snapshotter);
     }
+    expired
+}
+
+/// Drive the refused-admission scenario and report the elapsed time and count.
+#[cfg(feature = "metrics")]
+async fn admission_expiry_scenario(
+    snapshotter: &Snapshotter,
+) -> TestResult<(Duration, u64, Vec<u8>)> {
+    let Scenario {
+        mut client,
+        connection,
+    } = spawn_stalled_body().await?;
+    let sent_at = stall_admission(&mut client).await?;
+    let expired = await_streaming_expiry(snapshotter, sent_at + EXPIRY_WAIT).await;
     let elapsed = sent_at.elapsed();
 
     // The buffered probe is served only after the expired body frees the slot,
