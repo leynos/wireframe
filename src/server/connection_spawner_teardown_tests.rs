@@ -36,12 +36,15 @@ use super::{
 use crate::server::{PreambleOutcome, PreambleSuccessSlot};
 
 /// Build preamble hooks with a raw runner and a separate teardown.
-fn handover_hooks_with_teardown<H, T>(runner: H, teardown: T) -> PreambleHooks<TestPreamble>
+fn handover_hooks_with_teardown<H, T>(
+    initial_runner: H,
+    initial_teardown: T,
+) -> PreambleHooks<TestPreamble>
 where
     H: FnOnce(TcpStream, Vec<u8>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
     T: FnOnce() -> futures::future::BoxFuture<'static, ()> + Send + 'static,
 {
-    let handoff_slot = Arc::new(Mutex::new(Some((runner, teardown))));
+    let handoff_slot = Arc::new(Mutex::new(Some((initial_runner, initial_teardown))));
     PreambleHooks {
         on_success: Some(PreambleSuccessSlot::Outcome(Arc::new(
             move |_preamble: &TestPreamble, _stream| {
@@ -63,15 +66,15 @@ where
 
 /// Write the hand-over preamble through the test peer.
 async fn start_handover(client: &mut TcpStream) {
-    write_preamble(
+    let written = write_preamble(
         client,
         &TestPreamble {
             id: 11,
             message: String::from("handover"),
         },
     )
-    .await
-    .expect("write preamble");
+    .await;
+    assert!(written.is_ok(), "writing the preamble must succeed");
 }
 
 /// Wait for a teardown start signal, failing the test on timeout.
