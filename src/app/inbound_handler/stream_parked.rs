@@ -31,7 +31,7 @@ use super::{
     buffered_route::select_buffered_route,
     stream_diagnostics,
     stream_handles::{ChunkBudget, DispatchHandles},
-    stream_terminal::{Delivery, HandlerWait, UnsettledDelivery, race_delivery},
+    stream_terminal::{Delivery, HandlerWait, UnsettledDelivery, WaitWindow, race_delivery},
 };
 use crate::{
     codec::FrameCodec,
@@ -279,8 +279,10 @@ where
     // a body the handler was about to make room for.
     let deadline = Instant::now() + handles.wait;
     let settled = race_delivery(
-        deadline,
-        handles.close,
+        WaitWindow {
+            deadline,
+            close: handles.close,
+        },
         deliver_prefilled(sender, offer, budget, deadline),
         &mut response,
         UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
