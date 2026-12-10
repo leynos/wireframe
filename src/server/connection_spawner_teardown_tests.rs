@@ -126,7 +126,7 @@ async fn await_signal(slot: &Mutex<Option<oneshot::Receiver<()>>>) {
 }
 
 /// Record one teardown run when a counter is supplied.
-fn bump(counter: &Option<Arc<AtomicUsize>>) {
+fn bump(counter: Option<&Arc<AtomicUsize>>) {
     if let Some(runs) = counter {
         runs.fetch_add(1, Ordering::SeqCst);
     }
@@ -140,7 +140,7 @@ fn gated_teardown(
 ) -> RawPhaseTeardown {
     Box::new(move || {
         Box::pin(async move {
-            bump(&counter);
+            bump(counter.as_ref());
             send_signal(&started);
             await_signal(&release).await;
         })
