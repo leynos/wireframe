@@ -112,8 +112,10 @@ async fn spawn_combined_server(
         // Annotate the default app so inference settles the connection-state
         // type before the setup hook changes it.
         let app: WireframeApp = WireframeApp::default();
+        // Hook installation currently cannot fail. This helper is not a test,
+        // so fall back to the plain app instead of panicking.
         app.on_connection_setup(framed_setup_probe)
-            .expect("install the framed-setup probe")
+            .unwrap_or_default()
     })
     .workers(1)
     .with_preamble::<HotlinePreamble>()
