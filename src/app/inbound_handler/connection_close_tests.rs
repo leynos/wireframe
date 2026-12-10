@@ -24,9 +24,18 @@ use wireframe_testing::{TestError, TestResult};
 use super::{super::close_drain::earlier_deadline, run_until_preempted};
 use crate::close::{CloseControl, CloseMode, CloseRequest, ClosedGuard, DrainSignal};
 #[cfg(feature = "metrics")]
+use crate::metrics::{PUSH_WRITES_ABANDONED, close::CLOSE_PREEMPTIONS};
+#[cfg(feature = "metrics")]
 use crate::{app::PushWriteDiagnostics, push::PushQueues};
 
-/// An abort accepted before the server deadline wins after a late wake-up.
+/// One metrics sample as the debugging recorder reports it.
+#[cfg(feature = "metrics")]
+type MetricRows = Vec<(
+    metrics_util::CompositeKey,
+    metrics_util::debugging::DebugValue,
+)>;
+
+/// Drive the late-wake preemption and return the recorder's single snapshot.
 ///
 /// The preemption is polled once to forward the drain, then left unpolled
 /// until after the server deadline. An immediate close is accepted in
@@ -34,8 +43,7 @@ use crate::{app::PushWriteDiagnostics, push::PushQueues};
 /// classify against the phase rather than the one-shot precondition it was
 /// created with.
 #[cfg(feature = "metrics")]
-#[tokio::test(start_paused = true)]
-async fn a_late_wake_up_keeps_immediate_close_attribution() -> TestResult {
+async fn late_wake_rows() -> TestResult<MetricRows> {
     let (queues, handle) = PushQueues::<Bytes>::builder()
         .high_capacity(1)
         .low_capacity(1)
@@ -80,16 +88,20 @@ async fn a_late_wake_up_keeps_immediate_close_attribution() -> TestResult {
             TestError::Msg(format!("a close preemption is not an error: {error}"))
         })?;
     }
-
-    let rows: Vec<_> = snapshotter
+    Ok(snapshotter
         .snapshot()
         .into_vec()
         .into_iter()
         .map(|(key, _, _, value)| (key, value))
-        .collect();
+        .collect())
+}
+
+/// Assert that the late wake-up kept the immediate-close attribution.
+#[cfg(feature = "metrics")]
+fn assert_late_wake_rows(rows: &MetricRows) {
     assert!(
         super::super::connection_preemption_tests::counter_with_label(
-            &rows,
+            rows,
             PUSH_WRITES_ABANDONED,
             "reason",
             "close_immediate"
@@ -98,7 +110,7 @@ async fn a_late_wake_up_keeps_immediate_close_attribution() -> TestResult {
     );
     assert!(
         !super::super::connection_preemption_tests::counter_with_label(
-            &rows,
+            rows,
             PUSH_WRITES_ABANDONED,
             "reason",
             "close_deadline"
@@ -107,13 +119,21 @@ async fn a_late_wake_up_keeps_immediate_close_attribution() -> TestResult {
     );
     assert!(
         super::super::connection_preemption_tests::counter_with_label(
-            &rows,
+            rows,
             CLOSE_PREEMPTIONS,
             "cause",
             "close_request"
         ),
         "the preemption must be counted as a close request"
     );
+}
+
+/// An abort accepted before the server deadline wins after a late wake-up.
+#[cfg(feature = "metrics")]
+#[tokio::test(start_paused = true)]
+async fn a_late_wake_up_keeps_immediate_close_attribution() -> TestResult {
+    let rows = late_wake_rows().await?;
+    assert_late_wake_rows(&rows);
     Ok(())
 }
 
