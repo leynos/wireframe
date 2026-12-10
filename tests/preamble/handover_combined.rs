@@ -34,15 +34,26 @@ impl Drop for RunnerDrop {
     fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
 }
 
-/// Combine the handed-over bytes with the rest still in the socket.
+/// Bytes the peer appends after the raw payload as an end marker.
+const RAW_TERMINATOR: &[u8] = b"END";
+
+/// Read the handed-over prefix and the rest of the socket up to the marker.
+///
+/// Reading stops only at the marker, so a duplicate copy of the payload
+/// between the expected bytes and the marker shows up in the returned
+/// sequence and fails the assertion.
 async fn collect_raw(stream: &mut TcpStream, unread: Vec<u8>) -> Option<Vec<u8>> {
+    let expected = RAW_BYTES.len() + RAW_TERMINATOR.len();
     let mut all = unread;
-    if all.len() < RAW_BYTES.len() {
-        let mut rest = vec![0_u8; RAW_BYTES.len() - all.len()];
-        if stream.read_exact(&mut rest).await.is_err() {
-            return None;
+    while !all.ends_with(RAW_TERMINATOR) {
+        if all.len() >= expected {
+            return Some(all);
         }
-        all.extend(rest);
+        let mut next = [0_u8; 1];
+        match stream.read(&mut next).await {
+            Ok(0) | Err(_) => return None,
+            Ok(read) => all.extend(next.into_iter().take(read)),
+        }
     }
     Some(all)
 }
@@ -187,6 +198,7 @@ fn combined_handover_delivers_bytes_and_cancels_with_teardown() {
         let mut stream = TcpStream::connect(addr).await.expect("connect the peer");
         let mut bytes = b"TRTPHOTL\x00\x01\x00\x02".to_vec();
         bytes.extend_from_slice(RAW_BYTES);
+        bytes.extend_from_slice(RAW_TERMINATOR);
         stream
             .write_all(&bytes)
             .await
@@ -198,9 +210,12 @@ fn combined_handover_delivers_bytes_and_cancels_with_teardown() {
             .await
             .expect("the raw phase must receive the bytes")
             .expect("raw byte signal");
+        let mut expected = RAW_BYTES.to_vec();
+        expected.extend_from_slice(RAW_TERMINATOR);
         assert_eq!(
-            observed, RAW_BYTES,
-            "the raw phase must receive the post-preamble bytes exactly once"
+            observed, expected,
+            "the raw phase must receive the post-preamble bytes exactly once, with no duplicate \
+             copy left on the socket"
         );
         assert_eq!(
             gauge_value(&snapshotter),
