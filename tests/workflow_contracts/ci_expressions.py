@@ -130,16 +130,29 @@ class _Parser:
     def _primary(self) -> object:
         """Evaluate a literal, a context path or a parenthesized expression."""
         if self._accept("("):
-            value = self._disjunction()
-            if not self._accept(")"):
-                message = "unbalanced parenthesis"
-                raise ExpressionError(message)
-            return value
+            return self._parenthesized()
+        kind, text = self._next_token()
+        return self._operand(kind, text)
+
+    def _parenthesized(self) -> object:
+        """Evaluate the expression inside an already-opened parenthesis."""
+        value = self._disjunction()
+        if not self._accept(")"):
+            message = "unbalanced parenthesis"
+            raise ExpressionError(message)
+        return value
+
+    def _next_token(self) -> tuple[str, str]:
+        """Consume and return the next token, which must exist."""
         if self._index >= len(self._tokens):
             message = "expression ends where an operand was expected"
             raise ExpressionError(message)
-        kind, text = self._tokens[self._index]
+        token = self._tokens[self._index]
         self._index += 1
+        return token
+
+    def _operand(self, kind: str, text: str) -> object:
+        """Return the value of a string or path token, refusing any other."""
         if kind == "string":
             return text[1:-1].replace("''", "'")
         if kind == "path":
