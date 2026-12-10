@@ -243,7 +243,7 @@ async fn a_preemption_reports_queued_frames_with_its_cause(
 
 /// Whether the snapshot rows hold a counter for one labelled metric.
 #[cfg(feature = "metrics")]
-fn counter_with_label(
+pub(super) fn counter_with_label(
     rows: &[(
         metrics_util::CompositeKey,
         metrics_util::debugging::DebugValue,

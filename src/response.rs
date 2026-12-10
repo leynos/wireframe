@@ -148,6 +148,17 @@ impl<F, E> Response<F, E> {
     /// reply still being written when the deadline passes is abandoned, and
     /// the connection closes at once.
     ///
+    /// The close is applied only when the request carries the connection's
+    /// deferred close slot. The connection attaches that slot to every route
+    /// call, and middleware that forwards the original request keeps it.
+    /// Middleware that rebuilds a request with
+    /// [`ServiceRequest::new`](crate::middleware::ServiceRequest::new) must
+    /// copy the slot with
+    /// [`ServiceRequest::carry_close_from`](crate::middleware::ServiceRequest::carry_close_from);
+    /// otherwise the handler's close cannot reach the connection and is not
+    /// applied, and the route service logs a warning. A close on a response
+    /// the middleware builds itself is unaffected.
+    ///
     /// # Examples
     ///
     /// ```

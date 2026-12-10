@@ -135,8 +135,9 @@ impl<E: Packet> Service for ResponseRouteService<E> {
         let response = (self.handler.as_ref())(&env).await;
         if deferred.is_none() && response.close_mode().is_some() {
             warn!(concat!(
-                "route call carries no connection close slot; ",
-                "the handler's close will not take effect (#1014)"
+                "route call carries no connection close slot; the handler's ",
+                "close_after cannot be recorded, so only a close on a response ",
+                "the middleware builds itself can still take effect (#1014)"
             ));
         }
         let slot = deferred.unwrap_or_default();

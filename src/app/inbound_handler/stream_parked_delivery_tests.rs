@@ -231,6 +231,65 @@ async fn a_graceful_close_extends_a_prefilled_handler_wait() {
     );
 }
 
+/// A recorded graceful close extends a blocked admission past the read wait.
+///
+/// The shared byte account is held by an earlier body until the handler frees
+/// it after the ordinary read wait. Without the close-aware window the
+/// delivery times out first and the body is abandoned.
+#[tokio::test(start_paused = true)]
+async fn a_close_window_extends_a_blocked_admission() {
+    let queued = QueuedBytes::new();
+    let (holder, mut held) = accounted_body_channel(1, queued.clone());
+    holder
+        .send_chunk(Bytes::from_static(b"held"), 0, usize::MAX)
+        .await
+        .expect("an empty queue admits one chunk");
+    let (sender, mut body) = accounted_body_channel(1, queued);
+
+    let mut response: HandlerFuture = Box::pin(async move {
+        // Free the account after the ordinary read wait has passed.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let released = held.next().await;
+        drop(released);
+        let mut received = Vec::new();
+        while let Some(chunk) = body.next().await {
+            received.extend_from_slice(&chunk.ok()?);
+        }
+        Some(Bytes::from(received))
+    });
+
+    let close = CloseControl::new();
+    close.attach();
+    close
+        .request(CloseMode::graceful(Duration::from_secs(5)))
+        .expect("the attached control accepts a close");
+    let window = WaitWindow {
+        deadline: Instant::now() + Duration::from_millis(50),
+        close: &close,
+    };
+    let offer = PrefilledOffer {
+        body: Bytes::from_static(b"abcd"),
+        message_id: PARKED_MESSAGE_ID,
+    };
+    let budget = ChunkBudget {
+        other_retained: 0,
+        limit: 6,
+    };
+    let settled = race_delivery(
+        window,
+        deliver_prefilled(sender, offer, budget, window),
+        &mut response,
+        UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
+    )
+    .await;
+
+    assert_eq!(
+        settled,
+        HandlerWait::Replied(Some(Bytes::from_static(b"abcd"))),
+        "the close window must let a blocked admission finish"
+    );
+}
+
 /// The deadline one delivery and its handler share.
 fn deadline() -> Instant { Instant::now() + wait() }
 

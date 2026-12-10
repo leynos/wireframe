@@ -29,7 +29,7 @@ use super::{
         frame_handling::Dispatch,
         recovery_codec::DecodedItem,
     },
-    close_drain::write_accepted_pushes,
+    close_drain::{CloseDeadline, write_accepted_pushes},
     preemption::{DiscardReporting, Preemption, close_preemption, record_preemption},
     push_service::PushTransport,
     stream_dispatch::Connection,
@@ -176,15 +176,6 @@ where
     /// handle and still return an ordinary response in the same poll.
     pub(super) fn is_closing(&self) -> bool { self.close.is_closing() }
 
-    /// The earliest deadline a close drain must honour.
-    ///
-    /// A server drain forwarded to a connection that was already draining
-    /// keeps its own deadline in the signal rather than replacing the
-    /// control's, so the earlier of the two bounds the accepted writes.
-    fn close_deadline(&self) -> Option<Instant> {
-        earlier_deadline(self.close.drain_deadline(), self.drain.deadline())
-    }
-
     /// Stop reading, write the frames already accepted, and end the loop.
     ///
     /// Called at a step boundary or from the idle wait, so a buffered handler
@@ -263,10 +254,9 @@ where
         let serializer = self.ctx.serializer;
         let codec = self.ctx.codec;
         let shutdown = self.shutdown;
-        // Read the deadline before the disjoint field borrows below: the
-        // helper borrows all of `self`, which the destructuring would conflict
-        // with.
-        let deadline = self.close_deadline();
+        // The deadline sources are borrowed before the disjoint field borrows
+        // below and re-read at the transport boundary.
+        let deadline = CloseDeadline::new(self.close, self.drain);
         let flushed = {
             let Connection {
                 sink,
@@ -302,19 +292,6 @@ where
         let queued = state.streams.queued();
         self.dispatch_terminal(state, queued, ObservedAction::FailBody(reason))
             .await
-    }
-}
-
-/// Choose the earlier of the connection's and the server's close deadlines.
-///
-/// A service drain can be earlier than the deadline a connection already
-/// holds; the earlier one bounds the accepted output.
-fn earlier_deadline(connection: Option<Instant>, server: Option<Instant>) -> Option<Instant> {
-    match (connection, server) {
-        (Some(conn), Some(drain)) => Some(conn.min(drain)),
-        (Some(conn), None) => Some(conn),
-        (None, Some(drain)) => Some(drain),
-        (None, None) => None,
     }
 }
 

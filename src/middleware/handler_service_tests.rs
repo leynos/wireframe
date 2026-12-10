@@ -7,11 +7,12 @@
 //! silently replaced by an unobservable fallback. A public connection scope for
 //! middleware is tracked by issue #1014.
 
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 
+use async_trait::async_trait;
 use wireframe_testing::logger;
 
-use super::{DeferredSlot, HandlerService, Service, ServiceRequest};
+use super::{DeferredSlot, HandlerService, Service, ServiceRequest, ServiceResponse};
 use crate::{
     app::{Envelope, Packet, ResponseHandler, Route},
     close::CloseMode,
@@ -42,19 +43,76 @@ async fn a_rebuilt_request_without_a_slot_is_reported() {
     // `ServiceRequest::new` models a middleware rebuilding the request.
     let request = ServiceRequest::new(Vec::new(), None);
 
-    let _response = service
+    let response = service
         .call(request)
         .await
         .expect("the handler service is infallible");
 
-    let reports: Vec<String> = std::iter::from_fn(|| log.pop())
-        .map(|record| record.args().to_owned())
-        .filter(|message| message.contains("no connection close slot"))
+    let reports: Vec<(log::Level, String)> = std::iter::from_fn(|| log.pop())
+        .map(|record| (record.level(), record.args().to_owned()))
+        .filter(|(_, message)| message.contains("no connection close slot"))
         .collect();
     assert!(
-        !reports.is_empty(),
-        "the missing slot must be reported, not silently replaced; captured: {reports:#?}"
+        reports.iter().any(|(level, _)| *level == log::Level::Warn),
+        "the missing slot must be reported at warn level; captured: {reports:#?}"
     );
+    assert!(
+        response.deferred_close_mode().is_none(),
+        "the handler's close cannot reach the connection without the slot"
+    );
+}
+
+/// A close the replacement middleware builds itself still applies.
+///
+/// The rebuilt request loses the connection's slot, so the handler's close is
+/// dropped, but the replacement response is published through a slot of its
+/// own and its close reaches the connection.
+#[tokio::test]
+async fn a_replacement_close_applies_without_the_slot() {
+    struct Replacing(HandlerService<Envelope>);
+
+    #[async_trait]
+    impl Service for Replacing {
+        type Error = Infallible;
+
+        async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+            let _lost = self.0.call(request).await?;
+            let slot = DeferredSlot::new();
+            let ticket = slot.publish(
+                Response::Single(Envelope::new(ROUTE, None, vec![2]))
+                    .close_after(CloseMode::Immediate),
+            );
+            let published = slot.take_published(ticket);
+            Ok(ServiceResponse::from_published(None, published))
+        }
+    }
+
+    let inner =
+        HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
+    let service = HandlerService::<Envelope>::from_service(ROUTE, Replacing(inner));
+    let response = service
+        .call(ServiceRequest::new(Vec::new(), None))
+        .await
+        .expect("the replacing service is infallible");
+
+    assert_eq!(
+        response.deferred_close_mode(),
+        Some(CloseMode::Immediate),
+        "the replacement response's own close must reach the connection"
+    );
+}
+
+/// Build the closing route and a request carrying `slot`.
+fn closing_call(slot: &DeferredSlot) -> (HandlerService<Envelope>, ServiceRequest) {
+    let service =
+        HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
+    let request = ServiceRequest::new(Vec::new(), None).with_deferred_slot(slot.clone());
+    (service, request)
+}
+
+/// Report the close a route call published into `slot`.
+fn published_close(slot: &DeferredSlot) -> Option<CloseMode> {
+    slot.close().map(|(mode, _started)| mode)
 }
 
 /// A spawned rebuild that carries the slot still publishes the close.
@@ -66,22 +124,16 @@ async fn a_rebuilt_request_without_a_slot_is_reported() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_spawned_rebuild_with_the_slot_publishes_the_close() {
     let slot = DeferredSlot::new();
-    let service =
-        HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
-
-    let rebuilt = ServiceRequest::new(Vec::new(), None).with_deferred_slot(slot.clone());
+    let (service, rebuilt) = closing_call(&slot);
     let child = tokio::spawn(async move { service.call(rebuilt).await });
     let _response = child
         .await
         .expect("the spawned call completes")
         .expect("the handler service is infallible");
 
-    let (mode, _started) = slot
-        .close()
-        .expect("the spawned rebuild still publishes the close");
     assert!(
-        matches!(mode, CloseMode::Graceful { .. }),
-        "the handler asked for a graceful close"
+        matches!(published_close(&slot), Some(CloseMode::Graceful { .. })),
+        "the spawned rebuild must still publish the handler's close"
     );
 }
 
@@ -142,9 +194,7 @@ async fn repeated_calls_keep_their_own_response() {
 #[tokio::test]
 async fn a_rebuilt_request_that_carries_the_slot_publishes_the_close() {
     let slot = DeferredSlot::new();
-    let service =
-        HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
-    let original = ServiceRequest::new(Vec::new(), None).with_deferred_slot(slot.clone());
+    let (service, original) = closing_call(&slot);
     let mut rebuilt = ServiceRequest::new(Vec::new(), None);
     rebuilt.carry_close_from(&original);
 
@@ -153,11 +203,8 @@ async fn a_rebuilt_request_that_carries_the_slot_publishes_the_close() {
         .await
         .expect("the handler service is infallible");
 
-    let (mode, _started) = slot
-        .close()
-        .expect("the carried slot publishes the handler's close");
     assert!(
-        matches!(mode, CloseMode::Graceful { .. }),
-        "the handler asked for a graceful close"
+        matches!(published_close(&slot), Some(CloseMode::Graceful { .. })),
+        "the carried slot must publish the handler's close"
     );
 }

@@ -1,36 +1,46 @@
 //! The close deadline is checked after the protocol hook, before the send.
 //!
 //! A push batch checks the deadline before it starts a write. The write's
-//! first poll then runs the synchronous `before_send` hook, which can consume
-//! the rest of the window; the deadline must therefore be checked again
-//! immediately after the hook and before the transport send. A frame the hook
-//! prepared past the deadline is close output, not an I/O error: it is
-//! discarded and never reaches the sink.
+//! first poll then runs the synchronous `before_send` hook, while a server
+//! drain can be requested from another task. The deadline and the clock are
+//! therefore re-read immediately after the hook and before the transport send:
+//! a frame prepared past a deadline that did not exist when the batch started
+//! is close output, not an I/O error, and never reaches the sink.
 
 use std::{
     io,
     pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
 
 use bytes::Bytes;
 use futures::Sink;
+use tokio_util::sync::CancellationToken;
 
-use super::super::PushTransport;
+use super::{super::PushTransport, build_actor};
 use crate::{
-    app::{PushWriteDiagnostics, codec_driver::FramePipeline},
+    app::{
+        PushWriteDiagnostics,
+        codec_driver::FramePipeline,
+        inbound_handler::close_drain::{CloseDeadline, write_accepted_pushes},
+    },
+    close::{CloseControl, CloseMode, DrainSignal},
     codec::LengthDelimitedFrameCodec,
-    hooks::{ConnectionContext, CustomProtocolHooks, ErasedProtocolError},
+    hooks::{CustomProtocolHooks, ErasedProtocolError},
     serializer::BincodeSerializer,
 };
 
-/// How long the hook takes, well past the deadline the discard case uses.
+/// Connection deadline used by cases that are not testing expiry.
+const CONNECTION_DEADLINE: Duration = Duration::from_secs(30);
+/// How long the hook takes, well past the short deadline used by one case.
 const SLOW_HOOK: Duration = Duration::from_millis(50);
-/// Deadline used by the discard case, far shorter than the hook.
+/// Deadline that the slow hook crosses.
 const SHORT_DEADLINE: Duration = Duration::from_millis(5);
-/// Deadline used by the accepted case, far longer than the hook.
-const LONG_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Sink that records every frame the transport accepts.
 #[derive(Default)]
@@ -60,19 +70,30 @@ impl Sink<Bytes> for RecordingSink {
     }
 }
 
-/// Write one frame through a hook that sleeps for [`SLOW_HOOK`].
+/// What the boundary wrote for one close-deadline case.
+struct BoundaryResult {
+    /// Whether every frame reached the sink.
+    sent: bool,
+    /// Frames the sink accepted.
+    frames: Vec<Bytes>,
+}
+
+/// Run the close drain over one queued frame.
 ///
-/// Returns whether the frame reached the sink.
-async fn write_with_slow_hook(deadline: Duration) -> (bool, Vec<Bytes>) {
+/// The connection control is already draining under `deadline`, and `drain`
+/// is requested by the case or by its hook.
+async fn drain_one_frame(
+    close: &CloseControl,
+    drain: &DrainSignal,
+    hooks: CustomProtocolHooks<Bytes, ErasedProtocolError>,
+) -> BoundaryResult {
+    let shutdown = CancellationToken::new();
+    let (mut actor, handle) = build_actor(&shutdown).expect("the actor builds");
+    handle
+        .push_high_priority(Bytes::from_static(b"farewell"))
+        .await
+        .expect("the lane accepts one frame");
     let mut sink = RecordingSink::default();
-    let hooks: CustomProtocolHooks<Bytes, ErasedProtocolError> = CustomProtocolHooks {
-        before_send: Some(Box::new(
-            |_frame: &mut Bytes, _ctx: &mut ConnectionContext| {
-                std::thread::sleep(SLOW_HOOK);
-            },
-        )),
-        ..CustomProtocolHooks::default()
-    };
     let mut pipeline: FramePipeline<Bytes> = FramePipeline::with_hooks(None, hooks.into());
     let serializer = BincodeSerializer;
     let codec = LengthDelimitedFrameCodec::new(1024);
@@ -83,38 +104,121 @@ async fn write_with_slow_hook(deadline: Duration) -> (bool, Vec<Bytes>) {
         pipeline: &mut pipeline,
         diagnostics: PushWriteDiagnostics::new(None, None),
     };
-    let at = tokio::time::Instant::now() + deadline;
-    let sent = transport
-        .write_before_close(Bytes::from_static(b"farewell"), Some(at))
-        .await
-        .expect("a discarded frame is not a transport error");
-    (sent, sink.frames)
+    let sent = write_accepted_pushes(
+        &mut transport,
+        &mut actor,
+        &shutdown,
+        CloseDeadline::new(close, drain),
+    )
+    .await
+    .expect("a close discard is not a transport error");
+    BoundaryResult {
+        sent,
+        frames: sink.frames,
+    }
 }
 
-/// A frame whose hook returns after the deadline is discarded, not written.
+/// A connection draining under `deadline`, attached to its task.
+fn draining_connection(deadline: Duration) -> CloseControl {
+    let close = CloseControl::new();
+    close.attach();
+    close
+        .request(CloseMode::graceful(deadline))
+        .expect("the attached control accepts a close");
+    close
+}
+
+/// A drain requested by the hook shortens the write's own boundary.
+///
+/// The connection's deadline is far away when the batch starts; the hook
+/// requests a zero server drain. Without the post-hook re-read the stale
+/// snapshot would let the ready sink take the frame.
 #[tokio::test]
-async fn a_frame_prepared_past_the_close_deadline_is_discarded() {
-    let (sent, frames) = write_with_slow_hook(SHORT_DEADLINE).await;
+async fn a_drain_requested_during_the_hook_discards_the_frame() {
+    let close = draining_connection(CONNECTION_DEADLINE);
+    let drain = DrainSignal::default();
+    let hook_drain = drain.clone();
+    let hooks: CustomProtocolHooks<Bytes, ErasedProtocolError> = CustomProtocolHooks {
+        before_send: Some(Box::new(move |_frame, _ctx| {
+            hook_drain.request(Duration::ZERO);
+        })),
+        ..CustomProtocolHooks::default()
+    };
+
+    let result = drain_one_frame(&close, &drain, hooks).await;
 
     assert!(
-        !sent,
-        "the boundary check must report the frame as close output"
+        !result.sent,
+        "the frame prepared past the new drain deadline must be discarded"
     );
     assert!(
-        frames.is_empty(),
+        result.frames.is_empty(),
+        "a discarded frame must not reach the transport"
+    );
+}
+
+/// A server drain that was already earlier than the connection bounds the write.
+#[tokio::test]
+async fn an_earlier_server_deadline_discards_the_frame() {
+    let close = draining_connection(CONNECTION_DEADLINE);
+    let drain = DrainSignal::default();
+    let _ = drain.request(Duration::ZERO);
+    let hooks = CustomProtocolHooks::<Bytes, ErasedProtocolError>::default();
+
+    let result = drain_one_frame(&close, &drain, hooks).await;
+
+    assert!(
+        !result.sent,
+        "the earlier server deadline must stop the write"
+    );
+    assert!(
+        result.frames.is_empty(),
+        "a frame past the server deadline must not reach the transport"
+    );
+}
+
+/// A frame prepared past the connection's own deadline is discarded.
+#[tokio::test]
+async fn a_frame_prepared_past_the_connection_deadline_is_discarded() {
+    let close = draining_connection(SHORT_DEADLINE);
+    let drain = DrainSignal::default();
+    let hooks: CustomProtocolHooks<Bytes, ErasedProtocolError> = CustomProtocolHooks {
+        before_send: Some(Box::new(|_frame, _ctx| {
+            std::thread::sleep(SLOW_HOOK);
+        })),
+        ..CustomProtocolHooks::default()
+    };
+
+    let result = drain_one_frame(&close, &drain, hooks).await;
+
+    assert!(!result.sent, "the post-hook check must discard the frame");
+    assert!(
+        result.frames.is_empty(),
         "a frame prepared past the deadline must not reach the transport"
     );
 }
 
-/// A frame whose hook returns before the deadline is still written.
+/// A frame prepared before every deadline is still written.
 #[tokio::test]
-async fn a_frame_prepared_before_the_close_deadline_is_written() {
-    let (sent, frames) = write_with_slow_hook(LONG_DEADLINE).await;
+async fn a_frame_prepared_before_the_deadline_is_written() {
+    let close = draining_connection(CONNECTION_DEADLINE);
+    let drain = DrainSignal::default();
+    let ran = Arc::new(AtomicBool::new(false));
+    let marker = Arc::clone(&ran);
+    let hooks: CustomProtocolHooks<Bytes, ErasedProtocolError> = CustomProtocolHooks {
+        before_send: Some(Box::new(move |_frame, _ctx| {
+            marker.store(true, Ordering::SeqCst);
+        })),
+        ..CustomProtocolHooks::default()
+    };
 
-    assert!(sent, "a frame prepared in time must be written");
+    let result = drain_one_frame(&close, &drain, hooks).await;
+
+    assert!(result.sent, "a frame prepared in time must be written");
     assert_eq!(
-        frames,
+        result.frames,
         vec![Bytes::from_static(b"farewell")],
         "the prepared frame must reach the transport unchanged"
     );
+    assert!(ran.load(Ordering::SeqCst), "the hook must have run");
 }

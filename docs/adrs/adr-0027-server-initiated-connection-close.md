@@ -2,9 +2,10 @@
 
 ## Status
 
-Accepted on 2026-12-07. A server may close one connection gracefully, with its
-accepted output flushed under a deadline, or immediately, from a handler
-response, a push handle, a session registry entry, or a server drain.
+Accepted on 2026-12-07, proposed on 2026-12-04. A server may close one
+connection gracefully, with its accepted output flushed under a deadline, or
+immediately, from a handler response, a push handle, a session registry entry,
+or a server drain.
 
 An application can close one server connection, gracefully or immediately, from
 a handler, from another task, or through a server stop with a drain deadline.

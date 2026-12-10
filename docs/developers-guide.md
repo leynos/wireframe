@@ -967,7 +967,25 @@ are:
   read timeout it was dispatched under, so the close window it was granted is
   usable. `DrainSignal` carries a server-wide drain to every connection, and
   `ConnectionStop` bundles it with the worker stop token on the way from the
-  accept loop. See
+  accept loop. `src/app/inbound_handler/stream_wait.rs` defines `WaitWindow` and
+  `wait_until`: a wait starts under the ordinary read timeout, and a recorded
+  graceful close replaces it with the close deadline, so admitted handlers,
+  terminal waits, and pre-filled body admission may use the close window.
+  `stream_prefilled.rs` owns `PrefilledOffer` and `deliver_prefilled`; the
+  delivery races its admission and the handler under that window and reports
+  its own outcome. `close_drain.rs` owns `write_accepted_pushes` and
+  `CloseDeadline`: the drain re-reads the earlier of the connection's and the
+  server's deadline after the `before_send` hook, writes the accepted frames
+  under the stop token, and reports whether all of them reached the transport.
+  `FailureDelivery` in `stream_terminal.rs` groups a terminal body failure with
+  the sender it travels through. `src/connection/close_state.rs` holds the
+  actor-side close record: a reply's close is recorded with the handler's
+  completion instant, and the actor's push counts are updated at the same
+  boundary. `src/session_close.rs` maps `SessionRegistry` identifiers to
+  `request_close` and `close`, reporting `Unattached` for queues no connection
+  observes and `AlreadyClosed` for an ended connection. `service_response.rs`
+  provides `DeferredSlot` and `PublishedEntry`, the per-request
+  deferred-response log a handler publishes into. See
   [ADR 027](adrs/adr-0027-server-initiated-connection-close.md).
 
 [adr-014-addenda]: adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md
