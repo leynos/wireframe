@@ -17,8 +17,10 @@ All notable changes to this project will be documented in this file.
   that either enters the framed application or hands the owned `TcpStream` and
   its unread bytes to an application-owned raw phase, which runs under the same
   connection accounting, shutdown cancellation, and drain supervision. The
-  hand-over carries a separate one-shot teardown awaited after completion,
-  failure, cancellation, or a caught panic, and `drained()` includes it. See
+  callback writes its handshake reply through a write-only view, so it cannot
+  consume bytes that belong to the raw phase. The hand-over carries a separate
+  one-shot teardown awaited after completion, failure, cancellation, or a
+  caught panic, and `drained()` includes it. See
   [ADR 0027](docs/adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md)
   and the
   [users' guide](docs/users-guide.md#running-the-client-over-a-supplied-transport).

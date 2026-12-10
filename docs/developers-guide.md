@@ -1310,7 +1310,9 @@ A connection task completes the preamble handshake before dispatch to
 2. `run_preamble_success` invokes the success callback, if one is registered,
    while the stream is still exclusively borrowed. The single
    `PreambleSuccessSlot` holds either the legacy `io::Result<()>` callback or
-   the outcome-returning form.
+   the outcome-returning form. The outcome callback receives a
+   `PreambleWriteView`, which exposes only `AsyncWrite`: it can send the
+   handshake reply but cannot consume bytes meant for the raw phase.
 3. A framed outcome rewinds any leftover bytes into a `RewindStream` and
    `PreparedApp::handle_connection_with_shutdown` runs the application.
 4. A hand-over outcome moves the stream and leftover bytes into the
