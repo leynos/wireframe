@@ -57,9 +57,53 @@ async fn a_rebuilt_request_without_a_slot_is_reported() {
         "the missing slot must be reported at warn level; captured: {reports:#?}"
     );
     assert!(
-        response.deferred_close_mode().is_none(),
-        "the handler's close cannot reach the connection without the slot"
+        matches!(
+            response.deferred_close_mode(),
+            Some(CloseMode::Graceful { .. })
+        ),
+        "the close still travels with the delivered response"
     );
+}
+
+/// A replacement without the slot drops the handler's close.
+///
+/// The rebuilt request loses the connection's slot, and the middleware then
+/// replaces the response, so neither the body nor its close survives.
+#[tokio::test]
+async fn a_replacement_without_the_slot_drops_the_handler_close() {
+    struct Dropping(HandlerService<Envelope>);
+
+    #[async_trait]
+    impl Service for Dropping {
+        type Error = Infallible;
+
+        async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+            let _lost = self.0.call(request).await?;
+            Ok(ServiceResponse::new(vec![2], None))
+        }
+    }
+
+    let mut log = logger();
+    log.clear();
+    let inner =
+        HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
+    let service = HandlerService::<Envelope>::from_service(ROUTE, Dropping(inner));
+    let response = service
+        .call(ServiceRequest::new(Vec::new(), None))
+        .await
+        .expect("the replacing service is infallible");
+
+    assert!(
+        response.deferred_close_mode().is_none(),
+        "the replaced response carries no close"
+    );
+    let reported = std::iter::from_fn(|| log.pop()).any(|record| {
+        record
+            .args()
+            .to_string()
+            .contains("no connection close slot")
+    });
+    assert!(reported, "the lost close must be reported");
 }
 
 /// A close the replacement middleware builds itself still applies.
