@@ -80,8 +80,9 @@ fn assert_fragment_metadata(fragments: &[TestPacket], packet: &TestPacket) {
 
 /// Dispatch `purge_expired` through the trait rather than the inherent method.
 ///
-/// The concrete type also exposes an inherent `purge_expired`, so only a
-/// generic bound on `FragmentAdapter` exercises the trait implementation.
+/// The concrete type also exposes an inherent `purge_expired`, so a generic
+/// `FragmentAdapter` bound (or UFCS) is needed to select the trait
+/// implementation.
 fn purge_expired_through_trait<A: FragmentAdapter>(adapter: &mut A) -> Vec<MessageId> {
     adapter.purge_expired()
 }
