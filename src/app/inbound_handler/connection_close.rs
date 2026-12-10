@@ -21,7 +21,6 @@ use std::{future::Future, io};
 
 use futures::{Sink, Stream};
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use super::{
@@ -30,7 +29,8 @@ use super::{
         frame_handling::Dispatch,
         recovery_codec::DecodedItem,
     },
-    preemption::{DiscardReporting, Preemption, report_discarded},
+    close_drain::{CloseDeadline, write_accepted_pushes},
+    preemption::{DiscardReporting, Preemption, close_preemption, record_preemption},
     push_service::PushTransport,
     stream_dispatch::Connection,
     stream_handles::LoopState,
@@ -41,11 +41,8 @@ use super::{
 use crate::{
     close::{CloseControl, DrainSignal},
     codec::FrameCodec,
-    connection::{ConnectionActor, write_before_bound},
     frame::FrameMetadata,
-    hooks::ErasedProtocolError,
     message::{DecodeWith, EncodeWith},
-    metrics::{PushWriteAbandonReason, close::inc_close_preemption},
     serializer::Serializer,
 };
 
@@ -69,8 +66,26 @@ pub(super) async fn run_until_preempted_with<R>(
 where
     R: Future<Output = io::Result<()>>,
 {
+    let started = Instant::now();
+    if let Some(preemption) = preempting_run(run, close, drain).await? {
+        record_preemption(discards, close, preemption, started);
+    }
+    Ok(())
+}
+
+/// Drive the loop until it returns or a close preempts it.
+///
+/// Control flow only: the cause of a preemption is returned to the caller,
+/// which records it. `None` means the loop finished on its own.
+async fn preempting_run<R>(
+    run: R,
+    close: &CloseControl,
+    drain: &DrainSignal,
+) -> io::Result<Option<Preemption>>
+where
+    R: Future<Output = io::Result<()>>,
+{
     tokio::pin!(run);
-    let started = std::time::Instant::now();
     let mut drain_forwarded = false;
     let preemption = loop {
         tokio::select! {
@@ -79,29 +94,29 @@ where
             // immediate close is accepted or a deadline has passed, the loop
             // must not get another poll in which a blocked write could resume
             // or a new request could start.
-            () = close.preempted() => break Preemption::CloseRequest,
-            () = drain.expired(), if drain_forwarded => break Preemption::ServerDrain,
+            // The server drain is checked first so its deadline wins a tie
+            // with the forwarded close deadline; attribution follows the
+            // deadline that expired. The branch precondition is evaluated
+            // once, so an abort accepted while the task was suspended cannot
+            // disable this arm; classify at the break instead.
+            () = drain.expired(), if drain_forwarded => {
+                break if close.is_aborting() {
+                    Preemption::ImmediateClose
+                } else {
+                    Preemption::ServerDrain
+                };
+            }
+            () = close.preempted() => break close_preemption(close),
             // Forwarded before the loop is polled too, so the step that would
             // have started the next request finds the close already recorded.
             deadline = drain.requested(), if !drain_forwarded => {
                 drain_forwarded = true;
                 forward_drain(close, deadline);
             }
-            outcome = &mut run => return outcome,
+            outcome = &mut run => return outcome.map(|()| None),
         }
     };
-    inc_close_preemption(preemption.cause());
-    // Marked before the snapshot: a server drain can preempt on an earlier
-    // deadline than the connection's own close, so the phase alone would still
-    // admit a producer that enters the gate after this point.
-    close.refuse_pushes();
-    report_discarded(discards, close, started);
-    debug!(
-        stage = "connection_close",
-        cause = preemption.as_str(),
-        "connection work cancelled by a close request"
-    );
-    Ok(())
+    Ok(Some(preemption))
 }
 
 /// Drive the loop with no discard diagnostics.
@@ -134,6 +149,10 @@ fn forward_drain(close: &CloseControl, deadline: Instant) {
     // An attached control cannot refuse the request, and a connection that is
     // already closing keeps the close it has.
     let request = close.request_drain_by(deadline);
+    crate::metrics::close::record_request_result(
+        crate::metrics::close::CloseRequestKind::Graceful,
+        request,
+    );
     debug!(
         stage = "connection_close",
         ?request,
@@ -150,8 +169,12 @@ where
     F: FrameCodec,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    /// Whether a graceful close has been requested for this connection.
-    pub(super) fn is_closing(&self) -> bool { self.close.drain_deadline().is_some() }
+    /// Whether a close of either kind has been requested for this connection.
+    ///
+    /// An immediate close must stop the next step and dispatch boundary too,
+    /// not only preempt the loop: a handler can request it through its push
+    /// handle and still return an ordinary response in the same poll.
+    pub(super) fn is_closing(&self) -> bool { self.close.is_closing() }
 
     /// Stop reading, write the frames already accepted, and end the loop.
     ///
@@ -169,30 +192,71 @@ where
     ///
     /// The close's own deadline is the bound throughout: the handler may use
     /// what remains of it, and the caller's [`run_until_preempted`] drops this
-    /// future when it passes. The server stop token still abandons a write
-    /// that would block.
+    /// future when it passes. A server stop interrupts both the terminal
+    /// handler wait and a write that would block.
     ///
     /// # Errors
     ///
     /// Returns the transport error raised while writing a queued frame.
     pub(super) async fn close_gracefully(&mut self, state: &mut LoopState) -> io::Result<Step> {
+        // The control-flow unit reports whether a drain ran and whether it
+        // reached the transport; this boundary records that evidence.
+        if let Some(flushed) = self.drain_admitted(state).await? {
+            if flushed {
+                self.close.record_flushed();
+            }
+            debug!(
+                stage = "connection_close",
+                flushed, "graceful close finished draining accepted output"
+            );
+        }
+        Ok(Step::Closed)
+    }
+
+    /// Carry out a graceful close for the output already admitted.
+    ///
+    /// Returns whether a completed drain reached the transport, or `None` when
+    /// a stop, an immediate close, or an abandoned reply ended the exchange
+    /// before the drain.
+    async fn drain_admitted(&mut self, state: &mut LoopState) -> io::Result<Option<bool>> {
         // A stop that arrives together with the close request takes
         // precedence, exactly as it does at the top of every step: a stopped
         // connection does not wait for a handler.
         if self.shutdown.is_cancelled() {
             state.streams.abort();
-            return Ok(Step::Closed);
+            return Ok(None);
         }
-        // One reading of the clock decides the remaining exchange window and
-        // the drain bound below.
-        let now = Instant::now();
-        if self.finish_live_exchange(state, now).await? == Dispatch::Stop {
-            // The reply was abandoned mid-frame, so nothing may follow it.
-            return Ok(Step::Closed);
+        // An immediate close cancels the remaining work; only a graceful close
+        // drains output the connection had already accepted.
+        if self.close.is_aborting() {
+            state.streams.abort();
+            return Ok(None);
+        }
+        // A stop that lands during the terminal wait must end it at once: the
+        // wait can otherwise hold the connection for the whole close window.
+        let stopped = {
+            let shutdown = self.shutdown;
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => true,
+                exchange = self.finish_live_exchange(state) => {
+                    if exchange? == Dispatch::Stop {
+                        return Ok(None);
+                    }
+                    false
+                }
+            }
+        };
+        if stopped {
+            state.streams.abort();
+            return Ok(None);
         }
         let serializer = self.ctx.serializer;
         let codec = self.ctx.codec;
         let shutdown = self.shutdown;
+        // The deadline sources are borrowed before the disjoint field borrows
+        // below and re-read at the transport boundary.
+        let deadline = CloseDeadline::new(self.close, self.drain);
         let flushed = {
             let Connection {
                 sink,
@@ -207,22 +271,9 @@ where
                 pipeline: &mut inbound.pipeline,
                 diagnostics: push_diagnostics::<F>(&**actor),
             };
-            write_accepted_pushes(
-                &mut transport,
-                &mut **actor,
-                shutdown,
-                self.close.drain_deadline(),
-            )
-            .await?
+            write_accepted_pushes(&mut transport, &mut **actor, shutdown, deadline).await?
         };
-        if flushed {
-            self.close.record_flushed();
-        }
-        debug!(
-            stage = "connection_close",
-            flushed, "graceful close finished draining accepted output"
-        );
-        Ok(Step::Closed)
+        Ok(Some(flushed))
     }
 
     /// Let a streaming handler admitted before the close finish and reply.
@@ -230,16 +281,9 @@ where
     /// The handler normally waits only one read timeout for a body that has
     /// ended; here it may use what remains of the close's deadline, the same
     /// bound a buffered handler has.
-    async fn finish_live_exchange(
-        &mut self,
-        state: &mut LoopState,
-        now: Instant,
-    ) -> io::Result<Dispatch> {
+    async fn finish_live_exchange(&mut self, state: &mut LoopState) -> io::Result<Dispatch> {
         if !state.streams.is_live() {
             return Ok(Dispatch::Continue);
-        }
-        if let Some(deadline) = self.close.drain_deadline() {
-            self.wait = deadline.saturating_duration_since(now);
         }
         let reason = io::Error::new(
             io::ErrorKind::ConnectionAborted,
@@ -248,79 +292,6 @@ where
         let queued = state.streams.queued();
         self.dispatch_terminal(state, queued, ObservedAction::FailBody(reason))
             .await
-    }
-}
-
-/// Seal the push lanes and write the frames they already hold.
-///
-/// Returns whether every frame reached the transport. A server stop abandons a
-/// write that would block, exactly as it does for any other push, and the
-/// frames behind it are dropped.
-///
-/// Unlike the drain that follows a peer's half-close, no idle grace applies:
-/// the caller asked for this close and gave it a deadline, so that deadline —
-/// enforced by [`run_until_preempted`] — is the bound, and a slow but reading
-/// peer keeps the whole of it.
-pub(super) async fn write_accepted_pushes<S, K, F>(
-    transport: &mut PushTransport<'_, S, K, F>,
-    actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
-    shutdown: &CancellationToken,
-    deadline: Option<Instant>,
-) -> io::Result<bool>
-where
-    S: Serializer + Send + Sync,
-    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
-    F: FrameCodec,
-{
-    let pending = actor.take_pending_pushes();
-    let diagnostics = transport.diagnostics.with_priority(pending.priority);
-    let mut remaining = pending.frames.len();
-    for frame in pending.frames {
-        let started = Instant::now();
-        let write = transport.write(frame);
-        let bound = write_before_bound(write, shutdown, until_close(deadline, started)).await?;
-        if !bound.is_finished() {
-            if bound.is_grace_expired() {
-                record_deadline_discards::<F>(diagnostics, actor, started, remaining);
-            } else {
-                diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
-            }
-            return Ok(false);
-        }
-        actor.accepted_frame_written();
-        remaining = remaining.saturating_sub(1);
-    }
-    Ok(true)
-}
-
-/// Report the frames a close deadline discarded and count them once.
-fn record_deadline_discards<F>(
-    diagnostics: crate::app::PushWriteDiagnostics,
-    actor: &ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
-    started: Instant,
-    remaining: usize,
-) where
-    F: FrameCodec,
-{
-    let discarded = actor.take_undelivered_frames().max(remaining);
-    if discarded > 0 {
-        diagnostics.record_close_deadline(started.elapsed(), discarded);
-    }
-}
-
-/// Complete when the close deadline passes, or never when there is none.
-async fn until_close(deadline: Option<Instant>, now: Instant) {
-    match deadline {
-        Some(at) => {
-            // A deadline that had already passed at `now` must abandon the
-            // write on this poll rather than after a timer tick, so a
-            // preempting close cannot drop the loop before the frames are
-            // reported.
-            if at > now {
-                tokio::time::sleep_until(at).await;
-            }
-        }
-        None => std::future::pending().await,
     }
 }
 

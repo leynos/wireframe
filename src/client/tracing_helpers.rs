@@ -37,6 +37,18 @@ pub(crate) fn connect_span(config: &TracingConfig, peer_addr: &str) -> Span {
     )
 }
 
+/// Create a span for a connection over a caller-supplied transport.
+///
+/// The transport has no address to report, so the span labels the connection
+/// as supplied rather than inventing peer metadata.
+pub(crate) fn connect_with_span(config: &TracingConfig) -> Span {
+    dynamic_span!(
+        config.connect_level,
+        "client.connect",
+        transport = "supplied"
+    )
+}
+
 /// Create a span for the `send` operation.
 pub(crate) fn send_span(config: &TracingConfig, frame_bytes: usize) -> Span {
     dynamic_span!(config.send_level, "client.send", frame.bytes = frame_bytes)
@@ -107,6 +119,13 @@ pub(crate) fn streaming_span(config: &TracingConfig, correlation_id: u64) -> Spa
 /// Create a span for the `close` operation.
 pub(crate) fn close_span(config: &TracingConfig) -> Span {
     dynamic_span!(config.close_level, "client.close")
+}
+
+/// Create a span for the `into_transport` operation.
+///
+/// Like `close`, this ends framed ownership, so it shares the close level.
+pub(crate) fn into_transport_span(config: &TracingConfig) -> Span {
+    dynamic_span!(config.close_level, "client.into_transport")
 }
 
 /// Record elapsed time if timing was enabled for this operation.

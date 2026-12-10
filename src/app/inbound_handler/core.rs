@@ -15,7 +15,7 @@
 //! [`SessionRegistry`](crate::session::SessionRegistry), and the
 //! [`ConnectionOrigin`] the accept side resolved.
 
-use std::{collections::HashMap, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -28,6 +28,7 @@ use super::{
         envelope::{Envelope, Packet},
         frame_handling::{self, FrameOutcome},
         memory_budgets::MemoryBudgets,
+        message_assembly_config::MessageAssemblyConfig,
     },
     MAX_DESER_FAILURES,
     actor::{
@@ -41,6 +42,7 @@ use super::{
     framing::{prepare_connection_framing, report_truncation},
     inbound_frames::{BoundState, build_inbound_frames},
     preemption::DiscardReporting,
+    process_support,
     recovery,
     stream_dispatch::{self, DispatchContext},
 };
@@ -85,8 +87,8 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(crate) message_assembly: MessageAssemblyConfig,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.
@@ -195,8 +197,10 @@ where
     let (mut sink, mut reader, connection_codec) =
         prepare_connection_framing(stream, connection.codec).split();
     let requested_frame_length = connection_codec.max_frame_length();
-    let effective_budgets = frame_handling::resolve_effective_budgets(
+    let effective_budgets = process_support::resolve_budgets(
         connection.memory_budgets,
+        connection.message_assembler,
+        connection.message_assembly,
         requested_frame_length,
     );
     let mut inbound = build_inbound_frames::<F>(BoundState {
@@ -205,7 +209,7 @@ where
         message_assembler: connection.message_assembler,
         requested_frame_length,
         effective_budgets,
-        max_concurrent_assemblies: connection.max_concurrent_assemblies,
+        message_assembly: connection.message_assembly,
     });
     // Installing the value setup observed — rather than rebuilding an equal
     // one — means state setup leaves in the context carries into every later
@@ -227,6 +231,7 @@ where
         shutdown: connection.shutdown,
         peer_eof: &peer_eof,
         close: &close,
+        drain: connection.drain,
         recovery,
         wait: Duration::from_millis(connection.read_timeout_ms),
     });

@@ -311,6 +311,28 @@ where
     }
 }
 
+impl<S, K, F> ActorFrameSink<'_, S, K, F>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+{
+    /// Run the protocol `before_send` hook for one push frame.
+    ///
+    /// Split from the write so a caller with a send boundary can inspect the
+    /// prepared frame, or decide not to write it, between the two steps.
+    pub(crate) fn prepare_push(&mut self, frame: &mut F::Frame) {
+        self.pipeline.before_send_frame(frame);
+    }
+
+    /// Write a push frame the protocol hook has already prepared.
+    pub(crate) async fn write_prepared(&mut self, frame: F::Frame) -> io::Result<()> {
+        self.sink.send(frame).await?;
+        inc_frames(Direction::Outbound);
+        Ok(())
+    }
+}
+
 impl<S, K, F> PushSink<F::Frame> for ActorFrameSink<'_, S, K, F>
 where
     S: Serializer + Send + Sync,
@@ -325,9 +347,7 @@ where
     /// same path as handler responses, which is where the hook sees them in
     /// their wire form.
     async fn send_push(&mut self, mut frame: F::Frame) -> io::Result<()> {
-        self.pipeline.before_send_frame(&mut frame);
-        self.sink.send(frame).await?;
-        inc_frames(Direction::Outbound);
-        Ok(())
+        self.prepare_push(&mut frame);
+        self.write_prepared(frame).await
     }
 }

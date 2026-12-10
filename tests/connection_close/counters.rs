@@ -40,6 +40,40 @@ async fn requested_closes_are_counted_by_mode_outcome_and_cause() -> TestResult 
     assert_counts(&snapshotter)
 }
 
+/// A repeated server drain is counted once.
+///
+/// `DrainSignal::request` keeps only the first deadline, so a second
+/// `stop_with_drain` changes no drain state and must not move the counter.
+#[tokio::test]
+async fn a_repeated_drain_request_is_counted_once() -> TestResult {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _recorder = ::metrics::set_default_local_recorder(&recorder);
+
+    let (_fixture, app) = CloseFixture::new()?;
+    let (_addr, shutdown) = spawn_server(app).await?;
+    shutdown.stop_with_drain(Duration::from_secs(5));
+    // The repeat stores no new deadline, so it is the same close.
+    shutdown.stop_with_drain(Duration::from_secs(5));
+    timeout(EVENT_TIMEOUT, shutdown.drained())
+        .await
+        .map_err(|_| "the drain should finish once requested")??;
+
+    let rows: Vec<_> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .map(|(key, _, _, value)| (key, value))
+        .collect();
+    let observed = count(&rows, CLOSE_REQUESTS, "mode", "drain");
+    if observed != Some(1) {
+        return Err(
+            format!("a repeated drain request should be counted once, got {observed:?}").into(),
+        );
+    }
+    Ok(())
+}
+
 /// Close one idle connection gracefully and require a flush.
 async fn graceful_idle_connection(
     addr: std::net::SocketAddr,
@@ -123,21 +157,25 @@ fn assert_counts(snapshotter: &Snapshotter) -> TestResult {
     Ok(())
 }
 
-/// The recorded total for one labelled series, if it was recorded at all.
+/// Whether `key` carries the requested label pair.
+fn has_label(key: &metrics_util::CompositeKey, label_key: &str, label_value: &str) -> bool {
+    key.key()
+        .labels()
+        .any(|label| label.key() == label_key && label.value() == label_value)
+}
+
+/// The recorded total over every matching series, or `None` if none exists.
 fn count(
     rows: &[(metrics_util::CompositeKey, DebugValue)],
     metric: &str,
     label_key: &str,
     label_value: &str,
 ) -> Option<u64> {
-    rows.iter().find_map(|(key, value)| {
-        let labelled = key
-            .key()
-            .labels()
-            .any(|label| label.key() == label_key && label.value() == label_value);
-        match value {
-            DebugValue::Counter(total) if labelled && key.key().name() == metric => Some(*total),
+    rows.iter()
+        .filter(|(key, _)| key.key().name() == metric && has_label(key, label_key, label_value))
+        .filter_map(|(_, value)| match value {
+            DebugValue::Counter(total) => Some(*total),
             _ => None,
-        }
-    })
+        })
+        .reduce(u64::saturating_add)
 }

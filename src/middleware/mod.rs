@@ -79,6 +79,26 @@ impl ServiceRequest {
         self.deferred.take()
     }
 
+    /// Carry the connection's close slot from the request this one replaces.
+    ///
+    /// Middleware that rebuilds a [`ServiceRequest`] should call this so the
+    /// handler's close and its graceful deadline still reach the connection.
+    /// Without it, the rebuilt request carries no slot and the route service
+    /// reports the absence.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::middleware::ServiceRequest;
+    ///
+    /// let original = ServiceRequest::new(vec![1], Some(7));
+    /// let mut rebuilt = ServiceRequest::new(vec![2], Some(7));
+    /// rebuilt.carry_close_from(&original);
+    /// ```
+    pub fn carry_close_from(&mut self, original: &Self) {
+        self.deferred.clone_from(&original.deferred);
+    }
+
     /// Borrow the underlying frame bytes.
     #[must_use]
     pub const fn frame(&self) -> &[u8] { self.inner.frame().as_slice() }

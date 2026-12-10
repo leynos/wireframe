@@ -144,13 +144,17 @@ async fn a_stalled_drain_write_reports_its_bound(#[case] bound: DrainBound) {
         ),
     };
 
-    let deadline = matches!(bound, DrainBound::Deadline).then(tokio::time::Instant::now);
-    let write = super::connection_close::write_accepted_pushes(
-        &mut transport,
-        &mut actor,
-        &shutdown,
-        deadline,
-    );
+    let close = crate::close::CloseControl::new();
+    close.attach();
+    if matches!(bound, DrainBound::Deadline) {
+        close
+            .request(crate::close::CloseMode::graceful(std::time::Duration::ZERO))
+            .expect("the attached control accepts a close");
+    }
+    let drain = crate::close::DrainSignal::default();
+    let deadline = super::close_drain::CloseDeadline::new(&close, &drain);
+    let write =
+        super::close_drain::write_accepted_pushes(&mut transport, &mut actor, &shutdown, deadline);
     tokio::pin!(write);
 
     #[cfg(feature = "metrics")]

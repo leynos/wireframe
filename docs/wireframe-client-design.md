@@ -68,7 +68,7 @@ messages are encoded consistently while framing is handled by the selected
 | Frame codec      | `with_codec(F)`                              | `ClientCodecConfig`                                         | The server frames with its own `FrameCodec`.                               |
 | Socket tuning    | `socket_options(SocketOptions)`              | OS defaults                                                 | Enable `TCP_NODELAY`, keepalive, or buffer sizing policies.                |
 | Preamble payload | `with_preamble(T)`                           | Disabled                                                    | Protocol requires version or capability negotiation before framed traffic. |
-| Preamble timeout | `preamble_timeout(Duration)`                 | No timeout unless configured                                | Fail fast when servers stall during preamble exchange.                     |
+| Preamble timeout | `preamble_timeout(Duration)`                 | 10 seconds; `disable_preamble_timeout()` removes it         | Bound a stalled server during the preamble exchange.                       |
 | Setup hook       | `on_connection_setup(...)`                   | Disabled                                                    | Store per-connection state for metrics, auth context, or counters.         |
 | Teardown hook    | `on_connection_teardown(...)`                | Disabled                                                    | Flush metrics and release per-connection resources on `close()`.           |
 | Error hook       | `on_error(...)`                              | Disabled                                                    | Centralize client transport/decode/correlation error reporting.            |
@@ -387,6 +387,7 @@ high-frequency data operations (send, receive, call, streaming). When no
 | `call_correlated()` | `client.call_correlated` | `correlation_id` (deferred), `result`      |
 | `call_streaming()`  | `client.call_streaming`  | `correlation_id`, `frame.bytes` (deferred) |
 | `close()`           | `client.close`           | (none)                                     |
+| `into_transport()`  | `client.into_transport`  | (none)                                     |
 
 **Per-frame streaming events**: `ResponseStream` emits `tracing::debug!` events
 (not spans) on each received data frame and on stream termination:
@@ -398,13 +399,16 @@ high-frequency data operations (send, receive, call, streaming). When no
 **Per-command timing**: When enabled via `TracingConfig::with_*_timing(true)`,
 an additional `tracing::debug!` event recording `elapsed_us` is emitted when
 the operation completes. Timing events fire on both success and error paths.
-Timing is disabled by default for all operations. The six independent timing
+Timing is disabled by default for all operations. The seven independent timing
 categories are connect, send (`send`, `send_envelope`), receive (`receive`,
 `receive_envelope`), call (`call`, `call_correlated`), streaming
-(`call_streaming`), and close. Each per-operation setter changes only its own
-category, leaving the other five unchanged. `with_all_timing` sets all six
-categories together. Internally, `ClientOperation` identifies a category and
-`ClientTimingFlags` stores one bit per operation.
+(`call_streaming`), close, and into_transport. Each per-operation setter
+changes only its own category, leaving the other six unchanged.
+`with_all_timing` sets all seven categories together, and
+`with_into_transport_timing` selects the hand-over category, whose
+`client.into_transport` span shares the close span level. Internally,
+`ClientOperation` identifies a category and `ClientTimingFlags` stores one bit
+per operation.
 
 **Design rationale — async-safe span instrumentation**: `Span::enter()` guards
 must not be held across `.await` points because a multi-threaded runtime may
@@ -463,15 +467,53 @@ let client = WireframeClient::builder()
     .await?;
 ```
 
-The success callback runs after the preamble is written successfully and can
-read the server's response (using `read_preamble` from the preamble module).
-Any bytes read beyond the server's response must be returned as "leftover"
-bytes for the framing layer to replay. The failure callback runs when the
-preamble exchange fails due to timeout, I/O error, or encoding error. Invalid
-acknowledgement bytes from the success callback currently surface as
-`PreambleRead`, timeout expiry surfaces as `PreambleTimeout`, and write-side
-transport failures inside `write_preamble(...)` are wrapped by `PreambleEncode`
-because the helper returns `bincode::EncodeError`.
+The exchange has a builder-level deadline, `preamble_timeout`, initialized to
+`DEFAULT_PREAMBLE_TIMEOUT` (10 seconds). Because the value lives on the builder
+rather than on `PreambleConfig`, it applies regardless of whether it is set
+before or after `with_preamble`; `disable_preamble_timeout` removes it and the
+last setter wins. `with_preamble` still creates a fresh configuration, so it
+clears handlers registered for a previous preamble type while keeping the
+deadline. The deadline covers the write and reply handler only: TCP connect and
+the failure handler run outside it, so callers that need a whole-operation
+bound wrap `connect` in an outer timeout.
+
+`on_preamble_reply` is the typed reply-handler form. It reads the server's
+response (using `read_preamble` from the preamble module) and returns any bytes
+read beyond that response as "leftover" bytes for the framing layer to replay.
+An `io::Error` becomes `PreambleExchangeError::Io` and surfaces as
+`ClientError::PreambleRead`; a protocol refusal built with
+`PreambleExchangeError::rejected` surfaces as `ClientError::PreambleRejected`
+with the original error as its source. `on_preamble_success` keeps its
+`io::Result` contract and is adapted into the same internal slot, so the two
+setters are mutually exclusive and the last one called wins.
+
+Encoding and transport failures are staged separately. A crate-private
+`encode_and_write_preamble` helper encodes first, then writes and flushes; the
+client maps an encoding failure to `ClientError::PreambleEncode` and a write or
+flush failure to `ClientError::PreambleWrite`. The public `write_preamble`
+keeps its `EncodeError` signature and its historical indices: zero for a write
+failure and the encoded length for a flush failure.
+
+A protocol whose greeting is text, or whose server speaks first, uses
+`with_preamble(())` with a reply handler that performs the greeting I/O. The
+unit preamble encodes to no bytes, so framing begins immediately after the
+handler returns, and the handler's leftover bytes carry any frame that arrived
+with the greeting. This is the supported route until RFC 0005's negotiated
+transport entry point lands.
+
+### Supplied transports and transport recovery
+
+`for_stream` selects a caller-supplied `AsyncRead + AsyncWrite + Unpin` stream
+type, and `connect_with` runs the same client runtime over it. It must be
+called before preamble callbacks are registered, because a callback is typed
+for the stream it reads from; the builder's stream type otherwise defaults to
+`TcpStream`. `into_transport` flushes accepted frames, runs teardown, and
+returns the stream with the framing layer's buffered bytes followed by any
+unreplayed preamble leftover. The caller then owns the protocol boundary. See
+[ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md).
+
+The server-side mirror is documented in the
+[users' guide](users-guide.md#handing-a-connection-to-a-raw-phase).
 
 ## Runnable echo-login example
 
@@ -524,11 +566,11 @@ cargo run --example client_echo_login --features examples
 - Frame length mismatches: if the server rejects frames or the client reports
   transport I/O errors on larger payloads, ensure
   `ClientCodecConfig::max_frame_length` matches server `buffer_capacity`.
-- Preamble failures: `PreambleTimeout` indicates a stalled handshake, and
+- Preamble failures: `PreambleTimeout` indicates a stalled handshake,
   `PreambleRead` indicates invalid or misread acknowledgement bytes in the
-  success callback. Current write-side transport failures are wrapped by
-  `PreambleEncode`, so the docs should not direct users to rely on
-  `PreambleWrite` yet.
+  reply handler, `PreambleRejected` indicates a protocol-defined refusal,
+  `PreambleEncode` indicates an encoding failure, and `PreambleWrite` indicates
+  a socket write or flush failure.
 - TLS or wrong-protocol mismatches: connecting a plain client to a Transport
   Layer Security (TLS) or other non-Wireframe port usually surfaces as
   `ClientError::Wireframe(WireframeError::Io(_))` after the first request.
@@ -903,6 +945,135 @@ _Figure 3: Rotated slot-permit probing and the borrowed blocked-slot race._
   middleware, so roadmap item `17.4.2` should help users diagnose a TLS port
   mismatch without implying native TLS transport support already exists.
 
+### Addendum, 2026-12-07
+
+The first decision above is superseded. The client preamble exchange now stages
+encoding separately from socket I/O: a write or flush failure is reported as
+`ClientError::PreambleWrite` and only an encoding failure remains
+`ClientError::PreambleEncode`. The troubleshooting guidance may rely on
+`PreambleWrite` again.
+
+## Native correlation and multiplexed sessions
+
+`WireframeClient` remains a sequential, envelope-correlated client. Its
+correlated helpers read `Packet::correlation_id` from the serialized message
+and borrow the client mutably for the whole exchange. The pool multiplies
+sockets rather than requests per socket, and it does not demultiplex replies
+across shared handles.
+
+Protocols such as Hotline, Modbus TCP, Kafka, DNS, SMB2, and 9P instead carry
+the correlation key in the frame header and may answer several requests on one
+connection. Some bind a session to that connection, so additional sockets
+cannot substitute for concurrent requests. `client::multiplex` is the interim
+initiating-role API for those protocols. It is additive: the sequential client,
+its builder, `ResponseStream`, `call_correlated`, and the pool are unchanged.
+
+### Adapter boundary
+
+`FrameCorrelation` owns the protocol-specific decisions. It names the codec's
+frame type and an associated key type, stamps a key into an outbound frame's
+native metadata, and returns the key of an inbound reply (or `None` when the
+frame is not a reply candidate). The payload is never rewritten, and the key is
+never cast or hashed into `u64`, which keeps the adapter consistent with RFC
+0003's native-identifier rule. The trait is independent of `Packet`, `Envelope`
+and the bincode serializers. One adapter instance is shared by the driver and
+every handle, so state it keeps is seen by both directions.
+
+### Driver, handles and the pending table
+
+`multiplex(stream, codec, adapter, config)` returns a cloneable
+`MultiplexHandle` and a `MultiplexDriver`. The host runs the driver, normally
+in its own task. The driver is the session's sole reader, writer and
+correlation owner. It frames through the supplied `FrameCodec` only and runs
+none of `WireframeClient`'s byte, lifecycle or error hooks, so the host must
+complete any preamble before handing over the stream.
+
+Each call registers its key before submission, and the pending table enforces
+three rules in a fixed order: a closed session is rejected first, a duplicate
+key second, and the `max_pending` bound third. Registering before submitting
+lets the driver distinguish a request whose waiter is still present from one
+that was dropped while queued.
+
+Entries move through three states:
+
+- **Queued** until the driver is about to write the request.
+- **Published** once the driver marks it under the table lock, immediately
+  before the write. The mark is what makes the request potentially visible to
+  the peer.
+- **Abandoned** when the waiter goes away after publication. The key is
+  retained until its reply arrives or the session closes, so a late reply
+  cannot reach a new request that reused the key. A waiter dropped while still
+  queued removes its entry instead, and the driver skips the write.
+
+The publication race therefore resolves in one direction: a waiter can vanish
+between registration and the write, and the driver's mark either observes the
+entry and writes, or finds it gone and skips. An entry cannot be abandoned
+before it is published.
+
+Each registration also carries an identity, because a queued command can
+outlive the registration that created it: the waiter is dropped, its key is
+released, and a new request claims the same key. The driver publishes only the
+registration named by the command, and a waiter abandons only the registration
+it owns. A stale command is therefore skipped even when its key is live again,
+and a late waiter drop cannot touch the replacement.
+
+Occupancy includes abandoned keys, so `pending_count` is an admission figure and
+`max_pending` bounds memory as well as concurrency. A reply removes its entry,
+including an abandoned one. Frames that carry no reply key, or a key with no
+deliverable waiter, are discarded and counted by `unmatched_frames`. The driver
+does not guess whether such a frame is a notification or a reply with a missing
+key; classification belongs to issue #1028.
+
+### Settlement
+
+The driver settles every retained waiter exactly once. It ends on peer EOF, a
+decode or write failure, an explicit `close()`, or the loss of every handle
+once no retained entry remains. Handle loss is signalled independently of
+command consumption, so a blocked write cannot hide it, and the driver keeps
+reading until the last abandoned key retires or another termination event
+arrives. In each case it settles the table, shuts down the write half, and
+returns an error only for a transport or codec failure. A drop guard settles
+the table if the host drops or aborts the driver future, so neither
+cancellation nor task shutdown can strand a waiter.
+
+Settlement reports `ClientError::SessionClosed { published }`. The flag is
+state-derived: a queued entry was never written, while a published or abandoned
+entry may have reached the peer. A caller can retry an unpublished request
+without protocol-level duplicate risk and must treat a published one as
+possibly executed. `close()` also fences admission immediately, so a call that
+starts after the close fails with `published: false` rather than waiting for
+the driver. The fence wins over racing work: it prevents a queued request from
+being published and a ready reply from being delivered, so those entries settle
+through `settle_all` instead.
+
+The caller owns key allocation and reuse. The session validates neither width
+nor wrap-around, and it does not skip reserved values; those policies belong to
+the protocol adapter.
+
+### Instrumentation
+
+Each call runs under a fixed `debug`-level `multiplex_call` span carrying the
+correlation key and the `ok` or `err` result. The driver runs under a
+`multiplex_session` span and records its result. Read, decode and write
+failures are logged at `warn`, and the bounded-label counter
+`wireframe_multiplex_session_terminations_total{reason}` distinguishes peer
+EOF, explicit close, handle loss, read failure, write failure and a dropped
+driver. Multiplex sessions do not take a `TracingConfig`; that configuration
+remains specific to the sequential `WireframeClient`.
+
+### Relationship to the RFC 0004 driver
+
+This is an interim initiating-role API, not a second general driver. RFC 0004
+proposes a role-neutral duplex session driver with bounded submission handles
+for both initiating and accepting peers; roadmap items 21.2.2 and 21.8.5 track
+it. That driver could absorb this model or supersede it, in which case
+`MultiplexHandle` would become a compatibility facade or be removed.
+
+Issue #1027 (framing `WireframeClient` with any `FrameCodec`) is a separate
+prerequisite for the envelope path and does not block this API. Issue #1028
+(delivering unsolicited inbound frames) shares the reader and pending-table
+mechanism but is out of scope here.
+
 ## Future work
 
 This initial design focuses on a basic request/response workflow. Future
@@ -910,6 +1081,9 @@ extensions might include:
 
 - Middleware support for outgoing and incoming frames.
 - Extended per-socket multiplex control beyond the initial hybrid pool layer.
+  The interim `client::multiplex` session now covers several outstanding
+  requests on one connection, and a role-neutral RFC 0004 driver may supersede
+  it.
 - Helper traits for streaming or multiplexed protocols.
 
 By leveraging the existing abstractions for framing and serialization, client

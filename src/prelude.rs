@@ -23,6 +23,6 @@ pub use crate::{
 };
 #[cfg(not(loom))]
 pub use crate::{
-    client::{ClientError, WireframeClient},
+    client::{ClientError, PreambleExchangeError, WireframeClient},
     server::{ServerError, WireframeServer},
 };

@@ -1,7 +1,8 @@
 //! A preamble is retained only for a connection that reaches the application.
 //!
-//! Each test decodes a preamble type that counts its own live instances, so a
-//! value left behind by a failed or rejected handshake shows up as a census
+//! A connection handed to a raw phase never reaches it, so its preamble is
+//! released before that phase runs. Each test decodes a preamble type that counts its own live
+//! instances, so a value left behind by a failed or rejected handshake shows up as a census
 //! that never returns to zero. Every test owns a distinct preamble type and
 //! census, which keeps the counts independent when tests share a process.
 
@@ -19,13 +20,14 @@ use bytes::Bytes;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
+    sync::Notify,
     time::{Duration, sleep, timeout},
 };
 use wireframe::{
     app::WireframeApp,
     hooks::{ConnectionContext, WireframeProtocol},
     push::PushHandle,
-    server::WireframeServer,
+    server::{PreambleOutcome, WireframeServer},
 };
 use wireframe_testing::{TestResult, factory};
 
@@ -132,6 +134,7 @@ tracked_preamble!(ServedPreamble, SERVED);
 tracked_preamble!(RejectedPreamble, REJECTED);
 tracked_preamble!(UndecodablePreamble, UNDECODABLE);
 tracked_preamble!(AbandonedPreamble, ABANDONED);
+tracked_preamble!(HandedOverPreamble, HANDED_OVER);
 
 /// Open a connection and send a one-byte preamble.
 async fn connect_with_version(addr: SocketAddr, version: u8) -> TestResult<TcpStream> {
@@ -257,4 +260,49 @@ async fn preamble_of_a_handshake_abandoned_by_shutdown_is_not_retained() -> Test
     // was dropped; the value it was lending must have gone with it.
     ABANDONED.wait_for_live(0).await?;
     ABANDONED.check_decoded(1)
+}
+
+/// Hand the connection to a raw phase that reports its start through
+/// `entered` and then keeps the stream until `release` fires.
+fn held_raw_phase(entered: Arc<Notify>, release: Arc<Notify>) -> PreambleOutcome {
+    PreambleOutcome::handover(move |stream, _unread| {
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            drop(stream);
+        })
+    })
+}
+
+/// A connection handed to a raw phase never enters the application, so its
+/// preamble is released before that phase runs instead of living as long as
+/// the connection does.
+#[tokio::test]
+async fn handed_over_preamble_is_not_carried_into_the_raw_phase() -> TestResult {
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (raw_entered, raw_release) = (Arc::clone(&entered), Arc::clone(&release));
+    let server = WireframeServer::new(factory())
+        .workers(1)
+        .with_preamble::<HandedOverPreamble>()
+        .on_preamble_decode_outcome(move |_: &HandedOverPreamble, _| {
+            let entered_signal = Arc::clone(&raw_entered);
+            let release_signal = Arc::clone(&raw_release);
+            Box::pin(async move { Ok(held_raw_phase(entered_signal, release_signal)) })
+        });
+
+    with_running_server(server, |addr| async move {
+        let mut stream = connect_with_version(addr, 1).await?;
+        timeout(WAIT_LIMIT, entered.notified())
+            .await
+            .map_err(|_| "the raw phase never started")?;
+        // The raw phase still owns the stream here, so only the hand-over
+        // itself can have released the value.
+        HANDED_OVER.wait_for_live(0).await?;
+        release.notify_one();
+        wait_for_close(&mut stream).await
+    })
+    .await?;
+
+    HANDED_OVER.check_decoded(1)
 }

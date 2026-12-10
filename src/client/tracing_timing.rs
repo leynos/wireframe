@@ -1,10 +1,11 @@
-//! Compact timing switches for the six client operation categories.
+//! Compact timing switches for the seven client operation categories.
 //!
-//! [`ClientOperation`] names one of six timed categories: `connect`, `send`,
-//! `receive`, `call`, `streaming`, and `close`. [`ClientTimingFlags`] stores
-//! the six selections as independent bits in one copyable `u8` instead of six
-//! parallel booleans, and [`TracingConfig`](super::TracingConfig) drives them
-//! through its per-operation setters and reads them back via `timing_enabled`.
+//! [`ClientOperation`] names one of seven timed categories: `connect`, `send`,
+//! `receive`, `call`, `streaming`, `close`, and `into_transport`.
+//! [`ClientTimingFlags`] stores the seven selections as independent bits in one
+//! copyable `u8` instead of seven parallel booleans, and
+//! [`TracingConfig`](super::TracingConfig) drives them through its
+//! per-operation setters and reads them back via `timing_enabled`.
 
 /// Client operation whose elapsed time can be recorded.
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +22,8 @@ pub(crate) enum ClientOperation {
     Streaming,
     /// Orderly connection close.
     Close,
+    /// Hand-over of the transport to the caller.
+    IntoTransport,
 }
 
 impl ClientOperation {
@@ -33,11 +36,12 @@ impl ClientOperation {
             Self::Call => 0b00_1000,
             Self::Streaming => 0b01_0000,
             Self::Close => 0b10_0000,
+            Self::IntoTransport => 0b100_0000,
         }
     }
 }
 
-/// Timing selection stored as one value rather than six independent booleans.
+/// Timing selection stored as one value rather than seven independent booleans.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ClientTimingFlags(u8);
 
@@ -77,7 +81,7 @@ impl ClientTimingFlags {
     /// assert!(verbose.is_enabled(ClientOperation::Connect));
     /// assert!(verbose.is_enabled(ClientOperation::Close));
     /// ```
-    pub(crate) const fn all(enabled: bool) -> Self { Self(if enabled { 0b11_1111 } else { 0 }) }
+    pub(crate) const fn all(enabled: bool) -> Self { Self(if enabled { 0b111_1111 } else { 0 }) }
 
     /// Report whether timing is enabled for one operation.
     ///
@@ -96,20 +100,21 @@ impl ClientTimingFlags {
 
 #[cfg(test)]
 mod tests {
-    //! Checks timing updates against a six-operation reference model.
+    //! Checks timing updates against a seven-operation reference model.
 
     use proptest::{collection::vec, prelude::*};
 
     use super::{ClientOperation, ClientTimingFlags};
     use crate::client::TracingConfig;
 
-    const OPERATIONS: [ClientOperation; 6] = [
+    const OPERATIONS: [ClientOperation; 7] = [
         ClientOperation::Connect,
         ClientOperation::Send,
         ClientOperation::Receive,
         ClientOperation::Call,
         ClientOperation::Streaming,
         ClientOperation::Close,
+        ClientOperation::IntoTransport,
     ];
 
     #[derive(Clone, Copy, Debug)]
@@ -126,6 +131,7 @@ mod tests {
             Just(ClientOperation::Call),
             Just(ClientOperation::Streaming),
             Just(ClientOperation::Close),
+            Just(ClientOperation::IntoTransport),
         ];
 
         prop_oneof![
@@ -135,8 +141,16 @@ mod tests {
         ]
     }
 
-    fn set_expected_timing(expected: &mut [bool; 6], operation: ClientOperation, enabled: bool) {
-        let [connect, send, receive, call, streaming, close] = expected;
+    fn set_expected_timing(expected: &mut [bool; 7], operation: ClientOperation, enabled: bool) {
+        let [
+            connect,
+            send,
+            receive,
+            call,
+            streaming,
+            close,
+            into_transport,
+        ] = expected;
         let selected = match operation {
             ClientOperation::Connect => connect,
             ClientOperation::Send => send,
@@ -144,6 +158,7 @@ mod tests {
             ClientOperation::Call => call,
             ClientOperation::Streaming => streaming,
             ClientOperation::Close => close,
+            ClientOperation::IntoTransport => into_transport,
         };
         *selected = enabled;
     }
@@ -160,14 +175,15 @@ mod tests {
             ClientOperation::Call => config.with_call_timing(enabled),
             ClientOperation::Streaming => config.with_streaming_timing(enabled),
             ClientOperation::Close => config.with_close_timing(enabled),
+            ClientOperation::IntoTransport => config.with_into_transport_timing(enabled),
         }
     }
 
-    fn flags_snapshot(flags: ClientTimingFlags) -> [bool; 6] {
+    fn flags_snapshot(flags: ClientTimingFlags) -> [bool; 7] {
         OPERATIONS.map(|operation| flags.is_enabled(operation))
     }
 
-    fn config_snapshot(config: &TracingConfig) -> [bool; 6] {
+    fn config_snapshot(config: &TracingConfig) -> [bool; 7] {
         OPERATIONS.map(|operation| config.timing_enabled(operation))
     }
 
@@ -178,7 +194,7 @@ mod tests {
         ) {
             let mut flags = ClientTimingFlags::default();
             let mut config = TracingConfig::default();
-            let mut expected = [false; 6];
+            let mut expected = [false; 7];
 
             for (step, update) in updates.into_iter().enumerate() {
                 match update {
@@ -190,7 +206,7 @@ mod tests {
                     TimingUpdate::SetAll(enabled) => {
                         flags = ClientTimingFlags::all(enabled);
                         config = config.with_all_timing(enabled);
-                        expected = [enabled; 6];
+                        expected = [enabled; 7];
                     }
                 }
 

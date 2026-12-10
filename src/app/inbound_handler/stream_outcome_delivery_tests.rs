@@ -14,6 +14,7 @@ use rstest::rstest;
 
 use super::{
     BodyClose,
+    FailureDelivery,
     FinalDelivery,
     HandlerWait,
     body_close,
@@ -36,6 +37,7 @@ use crate::{
             wait,
         },
     },
+    close::CloseControl,
     metrics::StreamingBodyOutcome,
     request::{QueuedBytes, accounted_body_channel},
 };
@@ -54,12 +56,16 @@ fn unbounded_budget() -> ChunkBudget {
 fn a_delivered_failure_is_counted_as_terminal() {
     let (sender, body) = accounted_body_channel(1, QueuedBytes::new());
     let mut handler = reading_handler(body);
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(deliver_then_await(
             wait(),
-            truncated_failure(),
-            sender,
+            &close,
+            FailureDelivery {
+                failure: truncated_failure(),
+                sender,
+            },
             &mut handler,
         ))
     });
@@ -129,13 +135,18 @@ fn a_failure_competing_with_its_handler_is_counted_by_which_won(
 ) {
     let (sender, body) = accounted_body_channel(1, QueuedBytes::new());
     let held_body = (end == BodyEnd::Queued).then_some(body);
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(async {
             if end == BodyEnd::Queued {
                 queue_one_chunk(&sender).await;
             }
-            deliver_then_await(wait(), truncated_failure(), sender, &mut handler).await
+            let delivery = FailureDelivery {
+                failure: truncated_failure(),
+                sender,
+            };
+            deliver_then_await(wait(), &close, delivery, &mut handler).await
         })
     });
     drop(held_body);
@@ -191,9 +202,11 @@ fn a_completed_final_chunk_is_delivered_whole_or_abandoned(
         pending,
         budget: unbounded_budget(),
     };
+    let close = CloseControl::new();
     let (settled, counts) = recorded(|| {
         paused_block_on(deliver_final_chunk_then_await(
             wait(),
+            &close,
             delivery,
             &mut handler,
         ))
@@ -211,6 +224,7 @@ fn a_completed_final_chunk_is_delivered_whole_or_abandoned(
 fn assert_final_chunk_abandoned(capacity: usize, budget: ChunkBudget, why: &'static str) {
     let (sender, body) = accounted_body_channel(capacity, QueuedBytes::new());
     let mut handler: HandlerFuture = Box::pin(future::pending());
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(async {
@@ -224,7 +238,7 @@ fn assert_final_chunk_abandoned(capacity: usize, budget: ChunkBudget, why: &'sta
                 },
                 budget,
             };
-            deliver_final_chunk_then_await(wait(), delivery, &mut handler).await
+            deliver_final_chunk_then_await(wait(), &close, delivery, &mut handler).await
         })
     });
     drop(body);

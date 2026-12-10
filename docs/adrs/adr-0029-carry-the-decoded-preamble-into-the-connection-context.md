@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 027: carry the decoded preamble into the connection context
+# Architectural decision record (ADR) 029: carry the decoded preamble into the connection context
 
 ## Status
 
@@ -198,3 +198,15 @@ together keeps one hand-off path instead of two, and placing the preamble on
 the home for connection-local state. Type erasure is confined to one private
 carrier with one typed accessor, which keeps the preamble type out of the
 application graph that ADR 012 prepares once and shares across connections.
+
+## Addendum 2026-12-10: connections handed to a raw phase
+
+This addendum extends "Decision outcome"; it supersedes nothing.
+[ADR 0027](adr-0027-supplied-client-transports-and-post-preamble-handover.md)
+added `on_preamble_decode_outcome`, whose `PreambleOutcome::Handover` gives the
+accepted stream to a raw-phase runner instead of the application. Such a
+connection never builds a `ConnectionContext`, so there is no origin to carry
+the preamble. `complete_handshake` returns the preamble only in its framed
+outcome and drops it on hand-over, before the raw phase runs. The outcome
+callback borrows the preamble, so an application moves whatever its raw phase
+needs into the hand-over closure.

@@ -45,7 +45,7 @@ use super::{
     stream_observed::ObservedAction,
 };
 use crate::{
-    close::CloseControl,
+    close::{CloseControl, DrainSignal},
     codec::FrameCodec,
     connection::ConnectionActor,
     frame::FrameMetadata,
@@ -107,6 +107,8 @@ where
     pub(super) peer_eof: &'a CancellationToken,
     /// Close requests recorded for this connection.
     pub(super) close: &'a CloseControl,
+    /// Server-wide drain signal; its deadline can precede this connection's.
+    pub(super) drain: &'a DrainSignal,
     /// Recovery policy this connection applies to decoder failures.
     pub(super) recovery: RecoveryCoordinator<'a>,
     /// Maximum wait for a handler or a body send while teardown runs.
@@ -227,6 +229,7 @@ where
             queued,
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         }
     }
 

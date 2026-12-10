@@ -3,9 +3,9 @@
 //! `basic` covers parsing, and `callbacks` covers the success and failure
 //! callback contract. `carried` and `isolation` prove that an accepted
 //! preamble reaches only its own connection's context, while `retention`
-//! proves that failed, rejected and abandoned handshakes keep nothing.
-//! `responses` and `timeouts` cover the handler replies and the timing
-//! boundaries. `support` holds the preamble types, frame builders, callback
+//! proves that failed, rejected, abandoned and handed-over handshakes keep
+//! nothing. `responses` and `timeouts` cover the handler replies and the
+//! timing boundaries. `support` holds the preamble types, frame builders, callback
 //! holders and setup counters shared by those modules.
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
@@ -16,6 +16,8 @@ mod basic;
 mod callbacks;
 #[path = "carried.rs"]
 mod carried;
+#[path = "handover.rs"]
+mod handover;
 #[path = "isolation.rs"]
 mod isolation;
 #[path = "responses.rs"]

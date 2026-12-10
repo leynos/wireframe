@@ -5,7 +5,9 @@
 //! `biased` keyword ensures high-priority messages are processed before
 //! low-priority ones, with streamed responses handled last.
 
+mod bounds;
 mod channels;
+mod close_state;
 mod counter;
 mod dispatch;
 mod drain;
@@ -37,6 +39,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+pub(crate) use bounds::{BoundedWrite, write_before_bound, write_before_bound_with};
 pub use channels::ConnectionChannels;
 pub(crate) use counter::ActiveConnection;
 #[cfg(loom)]
@@ -56,12 +59,7 @@ pub(crate) use terminator::TerminatorCorrelation;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-// `WriteBound` is only named outside `writes` by its own unit tests: production
-// callers ask the outcome's predicates instead, so the re-export follows the
-// test module's gate rather than warning as unused in a library build.
-#[cfg(all(test, not(loom)))]
-pub(crate) use writes::WriteBound;
-pub(crate) use writes::{WriteOutcome, write_before_bound};
+pub(crate) use writes::WriteOutcome;
 
 pub use crate::fairness::FairnessConfig;
 use crate::{

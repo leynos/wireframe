@@ -8,6 +8,7 @@
 use super::{ConnectionId, SessionRegistry};
 use crate::{
     close::{CloseError, CloseMode, CloseOutcome, CloseRequest},
+    metrics::close::{CloseOutcomeKind, inc_close_outcome},
     push::FrameLike,
 };
 
@@ -42,10 +43,13 @@ impl<F: FrameLike> SessionRegistry<F> {
         id: &ConnectionId,
         mode: CloseMode,
     ) -> Result<CloseRequest, CloseError> {
-        self.get(id)
-            .map_or(Ok(CloseRequest::AlreadyClosed), |handle| {
-                handle.request_close(mode)
-            })
+        self.get(id).map_or_else(
+            || {
+                inc_close_outcome(CloseOutcomeKind::AlreadyClosed);
+                Ok(CloseRequest::AlreadyClosed)
+            },
+            |handle| handle.request_close(mode),
+        )
     }
 
     /// Ask the connection named by `id` to close and wait until it has
@@ -87,6 +91,7 @@ impl<F: FrameLike> SessionRegistry<F> {
         // The handle is resolved before the wait so no registry guard is held
         // across it; the strong handle keeps the close control alive.
         let Some(handle) = self.get(id) else {
+            inc_close_outcome(CloseOutcomeKind::AlreadyClosed);
             return Ok(CloseOutcome::AlreadyClosed);
         };
         handle.close(mode).await

@@ -21,7 +21,7 @@ use tracing::Instrument;
 
 use super::{
     CompletionSequence,
-    response_close::{ReplyClose, deliver_then_close},
+    response_close::{ReplyClose, ReplyDelivery, deliver_then_close},
     response_correlation::inherit_stream_correlation,
     response_drive::{drive_through_actor, write_terminator},
     response_pushes::run_handler_with_pushes,
@@ -157,7 +157,14 @@ where
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
     let close = effective_reply_close(delivered_close, handler_close, handler_started, finished_at);
-    deliver_then_close(&mut ctx, delivery, response, close).await
+    // One reading of the clock at the boundary: the delivery unit is driven
+    // deterministically by this instant rather than reading its own.
+    let now = Instant::now();
+    let reply = ReplyDelivery {
+        span: delivery,
+        response,
+    };
+    deliver_then_close(&mut ctx, reply, close, now).await
 }
 
 /// Choose the close a delivered reply applies.

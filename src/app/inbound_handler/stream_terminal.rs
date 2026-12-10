@@ -9,14 +9,14 @@
 use std::{future::Future, io, time::Duration};
 
 use bytes::Bytes;
-use tokio::time::{Instant, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, timeout_at};
 
 use super::{
     stream_active::{BodyIdentity, HandlerFuture, PendingSend},
     stream_diagnostics,
     stream_handles::ChunkBudget,
 };
-use crate::{metrics::StreamingBodyOutcome, request::AccountedBodySender};
+use crate::{close::CloseControl, metrics::StreamingBodyOutcome, request::AccountedBodySender};
 
 #[cfg(test)]
 #[cfg(feature = "metrics")]
@@ -64,11 +64,20 @@ pub(super) enum Delivery {
 }
 
 /// Await the handler under the connection's teardown bound.
-pub(super) async fn await_handler(wait: Duration, handler: &mut HandlerFuture) -> HandlerWait {
-    timeout(wait, handler.as_mut())
-        .await
-        .map_or_else(|_elapsed| HandlerWait::Deadline, HandlerWait::Replied)
+pub(super) async fn await_handler(
+    wait: Duration,
+    close: &CloseControl,
+    handler: &mut HandlerFuture,
+) -> HandlerWait {
+    let deadline = Instant::now() + wait;
+    tokio::select! {
+        biased;
+        outcome = handler.as_mut() => HandlerWait::Replied(outcome),
+        () = wait_until(WaitWindow { deadline, close }) => HandlerWait::Deadline,
+    }
 }
+
+pub(super) use super::stream_wait::{WaitWindow, wait_until};
 
 /// Deliver a terminal body error while the handler drains, then await it.
 ///
@@ -83,18 +92,31 @@ pub(super) async fn await_handler(wait: Duration, handler: &mut HandlerFuture) -
 /// never reads still cannot hold the connection open.
 pub(super) async fn deliver_then_await(
     wait: Duration,
-    failure: TerminalFailure,
-    sender: AccountedBodySender,
+    close: &CloseControl,
+    delivery: FailureDelivery,
     handler: &mut HandlerFuture,
 ) -> HandlerWait {
+    let FailureDelivery { failure, sender } = delivery;
     let deadline = Instant::now() + wait;
     race_delivery(
-        deadline,
+        WaitWindow { deadline, close },
         deliver_terminal(deadline, failure, sender),
         handler,
         UnsettledDelivery::counted(StreamingBodyOutcome::DeliveryTimeout),
     )
     .await
+}
+
+/// A body failure and the sender it must travel through.
+///
+/// Grouped because a failure is only meaningful together with the open body it
+/// is delivered on, which keeps the terminal helper's argument list within the
+/// repository's limit.
+pub(super) struct FailureDelivery {
+    /// Failure the handler should observe.
+    pub(super) failure: TerminalFailure,
+    /// Open body sender the failure is delivered through.
+    pub(super) sender: AccountedBodySender,
 }
 
 /// Deliver a body's completed final chunk, then await the handler.
@@ -114,6 +136,7 @@ pub(super) async fn deliver_then_await(
 /// a body as delivered that the bounded wait then dropped.
 pub(super) async fn deliver_final_chunk_then_await(
     wait: Duration,
+    close: &CloseControl,
     delivery: FinalDelivery,
     handler: &mut HandlerFuture,
 ) -> HandlerWait {
@@ -123,7 +146,7 @@ pub(super) async fn deliver_final_chunk_then_await(
     let identity = delivery.identity;
     let sending = send_final_chunk(deadline, delivery);
     race_delivery(
-        deadline,
+        WaitWindow { deadline, close },
         sending,
         handler,
         UnsettledDelivery::final_chunk(identity),
@@ -200,7 +223,7 @@ impl UnsettledDelivery {
 /// was is named in the diagnostic, because the dropped future never reaches its
 /// own timeout arm.
 pub(super) async fn race_delivery<D>(
-    deadline: Instant,
+    window: WaitWindow<'_>,
     delivery: D,
     handler: &mut HandlerFuture,
     unsettled: UnsettledDelivery,
@@ -209,7 +232,7 @@ where
     D: Future<Output = Delivery>,
 {
     tokio::pin!(delivery);
-    let timer = sleep_until(deadline);
+    let timer = wait_until(window);
     tokio::pin!(timer);
     let mut delivered: Option<Delivery> = None;
     loop {

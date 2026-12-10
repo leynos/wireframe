@@ -160,10 +160,11 @@ where
     P: FrameLike,
     Fut: Future,
 {
-    handler.finished_at = Some(Instant::now());
+    let finished_at = Instant::now();
+    handler.finished_at = Some(finished_at);
     let mode = (handler.close_mode)(&pending);
     if matches!(mode, Some(CloseMode::Graceful { .. })) && !handler.record_route_close(actor) {
-        actor.close_after_reply(mode)?;
+        actor.close_after_reply_at(mode, finished_at)?;
     }
     handler.finished = Some(pending);
     Ok(())

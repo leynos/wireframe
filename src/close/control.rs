@@ -28,13 +28,8 @@ use std::sync::{
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{CloseError, CloseMode, CloseOutcome, CloseRequest, deadline_after};
-use crate::metrics::close::{
-    CloseOutcomeKind,
-    CloseRequestKind,
-    inc_close_outcome,
-    inc_close_request,
-};
+use super::{CloseError, CloseMode, CloseOutcome, CloseRequest, deadline_from};
+use crate::metrics::close::{CloseOutcomeKind, inc_close_outcome};
 
 /// Where a connection is in its close lifecycle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,12 +116,23 @@ impl CloseControl {
     /// Returns [`CloseError::Unattached`] when no connection task observes
     /// this control.
     pub(crate) fn request(&self, mode: CloseMode) -> Result<CloseRequest, CloseError> {
-        let result = match mode {
-            CloseMode::Graceful { deadline } => self.request_drain_by(deadline_after(deadline)),
+        self.request_at(mode, Instant::now())
+    }
+
+    /// Record a close request decided against `now`.
+    ///
+    /// A caller that already holds the instant the handler or caller decided
+    /// the close passes it here, so the graceful deadline starts from that
+    /// instant rather than from whenever the request was recorded.
+    pub(crate) fn request_at(
+        &self,
+        mode: CloseMode,
+        now: Instant,
+    ) -> Result<CloseRequest, CloseError> {
+        match mode {
+            CloseMode::Graceful { deadline } => self.request_drain_by(deadline_from(now, deadline)),
             CloseMode::Immediate => self.request_abort(),
-        };
-        Self::record_request_failure(result);
-        result
+        }
     }
 
     /// Record a graceful close that must finish by `deadline`.
@@ -144,9 +150,6 @@ impl CloseControl {
                 // Cancelled under the lock, so a waiter woken by the token
                 // always reads the deadline that woke it.
                 self.draining.cancel();
-                // A later request for a close already under way is a no-op,
-                // so only the request that changes the phase is counted.
-                inc_close_request(CloseRequestKind::Graceful);
                 Ok(CloseRequest::Accepted)
             }
             Phase::Draining(_) | Phase::Aborting => Ok(CloseRequest::AlreadyClosing),
@@ -162,9 +165,6 @@ impl CloseControl {
             Phase::Open | Phase::Draining(_) => {
                 *phase = Phase::Aborting;
                 self.aborting.cancel();
-                // Escalating a drain to an immediate close is a new request;
-                // a repeat against an already aborting connection is not.
-                inc_close_request(CloseRequestKind::Immediate);
                 Ok(CloseRequest::Accepted)
             }
             Phase::Aborting => Ok(CloseRequest::AlreadyClosing),
@@ -172,18 +172,14 @@ impl CloseControl {
         }
     }
 
-    /// Request a close and wait for the connection task to end.
+    /// Wait for the connection to end and report its outcome.
     ///
-    /// # Errors
-    ///
-    /// Returns [`CloseError::Unattached`] when no connection task observes
-    /// this control.
-    pub(crate) async fn close(&self, mode: CloseMode) -> Result<CloseOutcome, CloseError> {
-        if self.request(mode)? == CloseRequest::AlreadyClosed {
-            return Ok(CloseOutcome::AlreadyClosed);
-        }
+    /// A caller records its request first and then waits here, so a connection
+    /// that ends between the request and the wait still reports its ending
+    /// instead of `AlreadyClosed`.
+    pub(crate) async fn wait_closed(&self) -> CloseOutcome {
         self.closed.cancelled().await;
-        Ok(self.ending())
+        self.ending()
     }
 
     /// Report how the connection ended.
@@ -244,15 +240,6 @@ impl CloseControl {
         matches!(*self.phase(), Phase::Draining(_) | Phase::Aborting)
     }
 
-    /// Record a request that never reached a connection.
-    fn record_request_failure(result: Result<CloseRequest, CloseError>) {
-        match result {
-            Err(CloseError::Unattached) => inc_close_outcome(CloseOutcomeKind::Unattached),
-            Ok(CloseRequest::AlreadyClosed) => inc_close_outcome(CloseOutcomeKind::AlreadyClosed),
-            _ => {}
-        }
-    }
-
     /// Complete once a graceful close has been requested.
     pub(crate) async fn drain_requested(&self) { self.draining.cancelled().await; }
 
@@ -308,20 +295,21 @@ impl CloseControl {
     pub(crate) fn record_flushed(&self) { self.flushed.store(true, Ordering::Release); }
 
     /// Publish that the connection task has ended.
-    fn finish(&self) {
+    ///
+    /// Returns the outcome a requested close should be counted under; the
+    /// guard records it, so this transition performs no metric write itself.
+    fn finish(&self) -> Option<CloseOutcomeKind> {
+        let mut phase = self.phase();
         let flushed = self.flushed.load(Ordering::Acquire);
-        let requested = matches!(*self.phase(), Phase::Draining(_) | Phase::Aborting);
+        let requested = matches!(*phase, Phase::Draining(_) | Phase::Aborting);
         self.queued.store(0, Ordering::Release);
-        *self.phase() = Phase::Closed { flushed };
-        if requested {
-            let outcome = if flushed {
-                CloseOutcomeKind::Flushed
-            } else {
-                CloseOutcomeKind::Abandoned
-            };
-            inc_close_outcome(outcome);
-        }
+        *phase = Phase::Closed { flushed };
         self.closed.cancel();
+        requested.then_some(if flushed {
+            CloseOutcomeKind::Flushed
+        } else {
+            CloseOutcomeKind::Abandoned
+        })
     }
 }
 
@@ -343,7 +331,11 @@ impl ClosedGuard {
 }
 
 impl Drop for ClosedGuard {
-    fn drop(&mut self) { self.0.finish(); }
+    fn drop(&mut self) {
+        if let Some(outcome) = self.0.finish() {
+            inc_close_outcome(outcome);
+        }
+    }
 }
 
 #[cfg(test)]

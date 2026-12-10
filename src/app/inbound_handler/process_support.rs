@@ -10,9 +10,17 @@ use tokio::io;
 
 use super::ConnectionProcessingContext;
 use crate::{
-    app::{connection_runtime::InboundConfig, envelope::Packet, lifecycle::ConnectionSetup},
+    app::{
+        connection_runtime::InboundConfig,
+        envelope::Packet,
+        frame_handling,
+        lifecycle::ConnectionSetup,
+        memory_budgets::MemoryBudgets,
+        message_assembly_config::MessageAssemblyConfig,
+    },
     close::DrainSignal,
     codec::FrameCodec,
+    message_assembler::MessageAssembler,
     serializer::Serializer,
 };
 
@@ -46,7 +54,7 @@ where
             fragmentation: self.fragmentation,
             protocol_hooks: self.protocol_hooks,
             memory_budgets: self.memory_budgets,
-            max_concurrent_assemblies: self.max_concurrent_assemblies,
+            message_assembly: self.message_assembly,
             read_timeout_ms: self.read_timeout_ms,
             shutdown: self.shutdown,
             drain: self.drain,
@@ -57,6 +65,29 @@ where
             recovery_config: self.recovery_config,
         }
     }
+}
+
+/// Resolve the byte budgets this connection enforces.
+///
+/// An explicit [`MemoryBudgets`] value is used as written. Otherwise the
+/// budgets are derived from the codec's frame length, raised when an explicit
+/// assembly cap would otherwise be contradicted by them.
+///
+/// The assembly cap only reaches the derivation when an assembler will use it:
+/// without one the assembly configuration has no effect on the connection, so
+/// it must not inflate budgets sized for a feature that is not installed.
+pub(super) fn resolve_budgets(
+    memory_budgets: Option<MemoryBudgets>,
+    message_assembler: Option<&dyn MessageAssembler>,
+    message_assembly: MessageAssemblyConfig,
+    requested_frame_length: usize,
+) -> MemoryBudgets {
+    let assembly_size_cap = message_assembler.and_then(|_| message_assembly.max_message_size());
+    frame_handling::resolve_effective_budgets(
+        memory_budgets,
+        requested_frame_length,
+        assembly_size_cap,
+    )
 }
 
 /// Await the optional setup hook, unless the drain deadline passes first.

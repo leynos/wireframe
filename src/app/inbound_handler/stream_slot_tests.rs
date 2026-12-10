@@ -21,15 +21,20 @@ use futures::StreamExt;
 use rstest::{fixture, rstest};
 use tokio::time::Instant;
 
+#[cfg(test)]
+#[path = "stream_slot_wait_tests.rs"]
+mod wait_tests;
+
 use super::{
     super::{
         stream_active::{ActiveStream, BodyIdentity, HandlerFuture, PendingEvent, PendingSend},
-        stream_terminal::{HandlerWait, TerminalFailure, await_handler, deliver_then_await},
+        stream_terminal::{FailureDelivery, HandlerWait, TerminalFailure, deliver_then_await},
     },
     ConnectionStreams,
 };
 use crate::{
     app::inbound_handler::stream_handles::ChunkBudget,
+    close::CloseControl,
     request::{AccountedBodySender, QueuedBytes, RequestBodyStream, accounted_body_channel},
 };
 
@@ -241,8 +246,13 @@ async fn a_terminal_error_reaches_a_handler_whose_channel_is_full(
     let (sender, body) = body_channel;
     queue_one_chunk(&sender).await;
     let mut handler: HandlerFuture = Box::pin(read_until_terminal(body));
+    let close = CloseControl::new();
 
-    let outcome = deliver_then_await(Duration::from_secs(1), failure(), sender, &mut handler).await;
+    let delivery = FailureDelivery {
+        failure: failure(),
+        sender,
+    };
+    let outcome = deliver_then_await(Duration::from_secs(1), &close, delivery, &mut handler).await;
 
     assert_eq!(
         outcome,
@@ -260,8 +270,13 @@ async fn terminal_delivery_is_bounded_when_the_handler_never_reads(
     let (sender, body) = body_channel;
     queue_one_chunk(&sender).await;
     let mut handler: HandlerFuture = Box::pin(future::pending());
+    let close = CloseControl::new();
 
-    let outcome = deliver_then_await(short_wait, failure(), sender, &mut handler).await;
+    let delivery = FailureDelivery {
+        failure: failure(),
+        sender,
+    };
+    let outcome = deliver_then_await(short_wait, &close, delivery, &mut handler).await;
 
     // Keep the receiver alive until the wait expires, so the delivery really is
     // stalled on channel capacity rather than on a closed channel.
@@ -297,7 +312,12 @@ async fn a_delivery_timeout_stops_polling_the_handler(
         }
     }));
 
-    let outcome = deliver_then_await(short_wait, failure(), sender, &mut handler).await;
+    let close = CloseControl::new();
+    let delivery = FailureDelivery {
+        failure: failure(),
+        sender,
+    };
+    let outcome = deliver_then_await(short_wait, &close, delivery, &mut handler).await;
 
     // The receiver outlives the exchange, so the delivery was blocked on
     // channel capacity rather than on a closed channel.
@@ -311,51 +331,6 @@ async fn a_delivery_timeout_stops_polling_the_handler(
         polls.load(Ordering::SeqCst),
         1,
         "the abandoned handler must not be polled again"
-    );
-}
-
-/// A handler that finishes normally reports its own outcome, not a deadline.
-#[rstest]
-#[tokio::test(start_paused = true)]
-async fn a_handler_reply_is_reported_as_replied() {
-    let mut handler: HandlerFuture = Box::pin(async { Some(Bytes::from_static(b"reply")) });
-
-    let outcome = await_handler(Duration::from_secs(1), &mut handler).await;
-
-    assert_eq!(
-        outcome,
-        HandlerWait::Replied(Some(Bytes::from_static(b"reply"))),
-        "a completed handler must not be reported as a deadline"
-    );
-}
-
-/// A deliberate silence is distinct from the handler outliving the wait.
-#[rstest]
-#[tokio::test(start_paused = true)]
-async fn a_handler_without_a_reply_is_reported_as_replied() {
-    let mut handler: HandlerFuture = Box::pin(async { None });
-
-    let outcome = await_handler(Duration::from_secs(1), &mut handler).await;
-
-    assert_eq!(
-        outcome,
-        HandlerWait::Replied(None),
-        "choosing not to reply must not look like a deadline"
-    );
-}
-
-/// A handler that never finishes must be reported as a deadline.
-#[rstest]
-#[tokio::test(start_paused = true)]
-async fn a_handler_outliving_the_wait_is_reported_as_a_deadline(short_wait: Duration) {
-    let mut handler: HandlerFuture = Box::pin(future::pending());
-
-    let outcome = await_handler(short_wait, &mut handler).await;
-
-    assert_eq!(
-        outcome,
-        HandlerWait::Deadline,
-        "a hung handler must be observable as a deadline"
     );
 }
 

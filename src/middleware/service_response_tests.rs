@@ -7,7 +7,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::service_response::{DeferredBody, ServiceResponse};
+use tokio::time::Instant;
+
+use super::service_response::{DeferredBody, DeferredSlot, ServiceResponse};
 use crate::{app::Envelope, response::Response};
 
 /// Build a deferred slot holding one multi-frame response.
@@ -107,4 +109,18 @@ fn a_fresh_response_has_no_deferred_body() {
         response.take_deferred().is_none(),
         "only a response route installs a deferred body"
     );
+}
+
+/// Publication records the instant the caller supplies.
+#[test]
+fn publish_at_records_the_given_instant() {
+    let slot = DeferredSlot::new();
+    let now = Instant::now();
+    let response = Response::Single(Envelope::new(1, None, vec![9]));
+
+    let ticket = slot.publish_at(response, now);
+    let entry = slot.take_published(ticket);
+
+    assert_eq!(entry.started, Some(now));
+    assert!(entry.body.is_some(), "the published body is taken once");
 }

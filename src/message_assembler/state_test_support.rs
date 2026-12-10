@@ -5,6 +5,8 @@
 //! full recomputations and capture the state a refused admission must leave
 //! untouched.
 
+use std::time::Instant;
+
 use super::MessageAssemblyState;
 use crate::message_assembler::{MessageKey, StreamingAssemblyId, accounting::AssemblySnapshot};
 
@@ -15,6 +17,8 @@ pub(crate) struct StreamingSnapshot {
     pub(crate) key: MessageKey,
     /// Identity that distinguishes it from a reuse of the key.
     pub(crate) id: StreamingAssemblyId,
+    /// Instant the first frame arrived at, which fixes its expiry.
+    pub(crate) started_at: Instant,
 }
 
 /// Snapshot of the buffered and streaming state for refusal assertions.
@@ -40,6 +44,7 @@ impl MessageAssemblyState {
             .map(|(key, partial)| StreamingSnapshot {
                 key: *key,
                 id: partial.id(),
+                started_at: partial.started_at,
             })
             .collect();
         streaming.sort_by_key(|entry| entry.key);

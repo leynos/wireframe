@@ -8,9 +8,9 @@
 use std::convert::Infallible;
 
 use async_trait::async_trait;
-use log::debug;
+use log::warn;
 
-use super::{DeferredSlot, Service, ServiceRequest, ServiceResponse};
+use super::{Service, ServiceRequest, ServiceResponse};
 use crate::{
     app::{Handler, Packet, PacketParts, ResponseHandler, Route},
     hooks::ErasedProtocolError,
@@ -129,22 +129,22 @@ impl<E: Packet> Service for ResponseRouteService<E> {
         // the close cannot reach the connection, and the absence is reported
         // here rather than silently replaced by an unobservable fallback. A
         // public connection scope for middleware is tracked by #1014.
-        let deferred = req.take_deferred_slot().unwrap_or_else(|| {
-            debug!(concat!(
-                "route call carries no connection close slot; ",
-                "a rebuilt request loses the close hand-off (#1014)"
-            ));
-            DeferredSlot::default()
-        });
+        let deferred = req.take_deferred_slot();
         let correlation_id = req.correlation_id();
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
         let response = (self.handler.as_ref())(&env).await;
-        let ticket = deferred.publish(response);
-        Ok(ServiceResponse::with_published(
-            correlation_id,
-            &deferred,
-            ticket,
-        ))
+        if deferred.is_none() && response.close_mode().is_some() {
+            warn!(concat!(
+                "route call carries no connection close slot; the handler's ",
+                "close_after is not visible to the connection until the ",
+                "response is delivered, and a middleware replacement will ",
+                "drop it (#1014)"
+            ));
+        }
+        let slot = deferred.unwrap_or_default();
+        let ticket = slot.publish(response);
+        let published = slot.take_published(ticket);
+        Ok(ServiceResponse::from_published(correlation_id, published))
     }
 }
 

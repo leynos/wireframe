@@ -12,6 +12,9 @@
 #[path = "documentation_examples_tests/example_validation.rs"]
 mod example_validation;
 
+#[path = "documentation_examples_tests/hostile_login_server.rs"]
+mod hostile_login_server;
+
 #[path = "documentation_examples_tests/links.rs"]
 mod links;
 
@@ -51,9 +54,12 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-client-frame-codec",
     "guide-client-hooks",
     "guide-client-lifecycle",
+    "guide-client-multiplex",
     "guide-client-pool",
     "guide-client-preamble",
+    "guide-client-preamble-greeting",
     "guide-client-send-streaming",
+    "guide-client-supplied-transport",
     "guide-client-tracing",
     "guide-client-typed-with",
     "guide-close-after-reply",
@@ -74,6 +80,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-max-concurrent-assemblies",
     "guide-memory-budgets",
     "guide-message-assembler",
+    "guide-message-assembly-config",
     "guide-message-assembly-state",
     "guide-message-series",
     "guide-middleware-from-fn",
@@ -98,6 +105,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-server-preamble",
     "guide-server-preamble-context",
     "guide-server-push",
+    "guide-server-raw-handover",
     "guide-session-registry",
     "guide-shared-state",
     "guide-state-max-concurrent-assemblies",
@@ -118,6 +126,9 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "migration-client-error-match",
     "migration-client-hooks-after",
     "migration-client-hooks-before",
+    "migration-client-preamble-opt-out",
+    "migration-client-preamble-rejection",
+    "migration-client-preamble-write",
     "migration-copied-bytes-after",
     "migration-copied-bytes-before",
     "migration-dependencies",
@@ -128,6 +139,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "migration-max-concurrent-assemblies",
     "migration-message-assembler-after",
     "migration-message-assembler-before",
+    "migration-message-assembly-config",
     "migration-observability-dependencies",
     "migration-pool-closed",
     "migration-preamble-timeout",

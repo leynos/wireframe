@@ -6,13 +6,14 @@ use bytes::Bytes;
 #[cfg(feature = "metrics")]
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::{
+    io::AsyncWriteExt,
     net::TcpStream,
     sync::Notify,
     time::{Instant, timeout},
 };
 use wireframe::{
     app::WireframeApp,
-    close::{CloseMode, CloseRequest},
+    close::{CloseMode, CloseOutcome, CloseRequest},
 };
 use wireframe_testing::TestResult;
 
@@ -249,4 +250,74 @@ fn close_abandonment_counts(snapshotter: &Snapshotter) -> (Option<u64>, Option<u
         })
     };
     (count("close_deadline"), count("close_immediate"))
+}
+
+/// A peer half-close during a graceful close still flushes queued output.
+///
+/// The read half reports EOF while the close is pending, so the peer-EOF drain
+/// writes the accepted frame before the connection ends. Removing the flush
+/// record from that path makes this outcome `Abandoned`.
+#[tokio::test]
+async fn a_peer_half_close_during_a_graceful_close_still_flushes() -> TestResult {
+    let (fixture, app) = CloseFixture::new()?;
+    let (addr, _shutdown) = spawn_server(app).await?;
+    let mut client = TcpStream::connect(addr).await?;
+    let (_, handle) = only_connection(&fixture.protocol).await?;
+    handle
+        .push_low_priority(Bytes::from_static(b"bye"))
+        .await
+        .map_err(|error| format!("the farewell should be accepted: {error:?}"))?;
+
+    let close = handle.close(CloseMode::graceful(Duration::from_secs(5)));
+    tokio::pin!(close);
+    // Poll once so the request is recorded before the peer half-closes.
+    if futures::poll!(close.as_mut()).is_ready() {
+        return Err("the close must wait for the connection to end".into());
+    }
+    client.shutdown().await?;
+
+    expect_frame(&mut client, b"bye").await?;
+    expect_end_of_stream(&mut client).await?;
+    let outcome = close
+        .await
+        .map_err(|error| format!("the close should be recorded: {error}"))?;
+    if outcome != CloseOutcome::Flushed {
+        return Err(format!("the drained close should flush, got {outcome:?}").into());
+    }
+    Ok(())
+}
+
+/// A peer that half-closes and stops reading is not reported as flushed.
+///
+/// The drain cannot write the large queued frame, so the deadline abandons it.
+/// Inverting the peer-EOF flush condition would report this close as
+/// `Flushed`.
+#[tokio::test]
+async fn a_peer_that_half_closes_and_stops_reading_is_not_flushed() -> TestResult {
+    /// Deadline the close is given.
+    const DEADLINE: Duration = Duration::from_millis(300);
+    /// Slack allowed for the server to observe the deadline and finish.
+    const SLACK: Duration = Duration::from_secs(3);
+
+    let (fixture, app) = CloseFixture::with_max_frame_length(MAX_FRAME_LENGTH)?;
+    let (addr, _shutdown) = spawn_server(app).await?;
+    let mut client = connect_stalled_peer(&fixture, addr).await?;
+    let (_, handle) = only_connection(&fixture.protocol).await?;
+
+    let close = handle.close(CloseMode::graceful(DEADLINE));
+    tokio::pin!(close);
+    if futures::poll!(close.as_mut()).is_ready() {
+        return Err("the close must wait for the connection to end".into());
+    }
+    client.shutdown().await?;
+
+    let outcome = timeout(DEADLINE + SLACK, close)
+        .await
+        .map_err(|_| "the stalled close should finish within its deadline")?
+        .map_err(|error| format!("the close should be recorded: {error}"))?;
+    if outcome == CloseOutcome::Flushed {
+        return Err("a stalled peer must not report a flush".into());
+    }
+    drop(client);
+    Ok(())
 }

@@ -13,7 +13,7 @@
 //! carried without middleware transformation, so a streaming route never
 //! enters a prepared service chain.
 
-use std::{collections::HashMap, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use monotony::{MonotonicClock, StdMonotonicClock};
 use tokio::{
@@ -33,6 +33,7 @@ use super::{
     inbound_handler::{ConnectionProcessingContext, build_route_chains_owned, process_connection},
     lifecycle::{ConnectionSetup, ConnectionTeardown},
     memory_budgets::MemoryBudgets,
+    message_assembly_config::MessageAssemblyConfig,
     middleware_types::ResponseHandler,
 };
 use crate::{
@@ -120,8 +121,8 @@ pub struct PreparedApp<
     pub(in crate::app) read_timeout_ms: u64,
     /// Optional byte caps protecting message and connection memory usage.
     pub(in crate::app) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(in crate::app) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(in crate::app) message_assembly: MessageAssemblyConfig,
     /// Optional hook consulted when a decoder fails on a live connection.
     pub(in crate::app) recovery_hook: Option<Arc<dyn RecoveryPolicyHook>>,
     /// Global recovery settings copied into each connection.
@@ -214,7 +215,7 @@ where
             message_assembler,
             read_timeout_ms,
             memory_budgets,
-            max_concurrent_assemblies,
+            message_assembly,
             recovery_hook,
             recovery_config,
         } = self;
@@ -239,7 +240,7 @@ where
             fragmentation,
             read_timeout_ms,
             memory_budgets,
-            max_concurrent_assemblies,
+            message_assembly,
             recovery_hook,
             recovery_config,
         })
@@ -366,7 +367,7 @@ where
                 fragmentation: self.fragmentation,
                 protocol_hooks: self.protocol_hooks(),
                 memory_budgets: self.memory_budgets,
-                max_concurrent_assemblies: self.max_concurrent_assemblies,
+                message_assembly: self.message_assembly,
                 read_timeout_ms: self.read_timeout_ms,
                 push_queues: self.push_queues(),
                 session_registry: Arc::clone(&self.session_registry),

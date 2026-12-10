@@ -3,6 +3,8 @@
 //! The optional preamble is exchanged before processing a connection. This
 //! module provides helpers to encode and decode preambles using `bincode`.
 
+use std::time::Duration;
+
 use bincode::{
     BorrowDecode,
     Encode,
@@ -17,6 +19,29 @@ use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 mod arithmetic_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_tests;
+
+/// Default deadline for a connection preamble exchange.
+///
+/// The client bounds its preamble write and reply handler with this deadline
+/// unless [`WireframeClientBuilder::preamble_timeout`] or
+/// [`WireframeClientBuilder::disable_preamble_timeout`] changes it. The server
+/// uses the same default for its preamble read.
+///
+/// [`WireframeClientBuilder::preamble_timeout`]: crate::client::WireframeClientBuilder::preamble_timeout
+/// [`WireframeClientBuilder::disable_preamble_timeout`]: crate::client::WireframeClientBuilder::disable_preamble_timeout
+///
+/// # Examples
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use wireframe::preamble::DEFAULT_PREAMBLE_TIMEOUT;
+///
+/// assert_eq!(DEFAULT_PREAMBLE_TIMEOUT, Duration::from_secs(10));
+/// ```
+pub const DEFAULT_PREAMBLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Bound preamble reads so a peer cannot grow the initial buffer indefinitely.
 const MAX_PREAMBLE_LEN: usize = 1024;
@@ -191,6 +216,58 @@ where
     }
 }
 
+/// Failure from the staged preamble write.
+///
+/// The stage is explicit so a caller can distinguish an encoding failure from
+/// a socket write or flush failure. The `index` reports the bytes the writer
+/// had committed when the failure occurred, matching the indices
+/// [`write_preamble`] reports through [`EncodeError::Io`].
+#[derive(Debug)]
+pub(crate) enum PreambleWriteError {
+    /// The preamble could not be encoded.
+    Encode(EncodeError),
+    /// The encoded bytes could not be written or flushed.
+    Io {
+        /// The underlying socket failure.
+        inner: io::Error,
+        /// Bytes committed before the failure: zero for the write stage and
+        /// the encoded length for the flush stage.
+        index: usize,
+    },
+}
+
+/// Encode a preamble and write every byte, reporting the failing stage.
+///
+/// [`write_preamble`] and the client preamble exchange share this helper so an
+/// encoding failure is never mistaken for a transport failure. `write_all`
+/// retries partial writes internally, so only a genuine writer error reaches
+/// the `Io` arm.
+pub(crate) async fn encode_and_write_preamble<W, T>(
+    writer: &mut W,
+    preamble: &T,
+) -> Result<(), PreambleWriteError>
+where
+    W: AsyncWrite + Unpin,
+    T: Encode,
+{
+    let config = config::standard()
+        .with_big_endian()
+        .with_fixed_int_encoding();
+    let bytes = encode_to_vec(preamble, config).map_err(PreambleWriteError::Encode)?;
+    writer
+        .write_all(&bytes)
+        .await
+        .map_err(|inner| PreambleWriteError::Io { inner, index: 0 })?;
+    writer
+        .flush()
+        .await
+        .map_err(|inner| PreambleWriteError::Io {
+            inner,
+            index: bytes.len(),
+        })?;
+    Ok(())
+}
+
 /// Asynchronously encode and write a connection preamble using bincode.
 ///
 /// This helper encodes the preamble using the same configuration as
@@ -200,7 +277,9 @@ where
 /// # Errors
 ///
 /// Returns an [`EncodeError`] if encoding fails, or wraps an I/O error
-/// if writing to `writer` fails.
+/// if writing to `writer` fails. A write failure reports index zero and a
+/// flush failure reports the encoded length, as [`EncodeError::Io`] has always
+/// done.
 ///
 /// # Examples
 ///
@@ -231,17 +310,10 @@ where
     W: AsyncWrite + Unpin,
     T: Encode,
 {
-    let config = config::standard()
-        .with_big_endian()
-        .with_fixed_int_encoding();
-    let bytes = encode_to_vec(preamble, config)?;
-    writer
-        .write_all(&bytes)
+    encode_and_write_preamble(writer, preamble)
         .await
-        .map_err(|inner| EncodeError::Io { inner, index: 0 })?;
-    writer.flush().await.map_err(|inner| EncodeError::Io {
-        inner,
-        index: bytes.len(),
-    })?;
-    Ok(())
+        .map_err(|error| match error {
+            PreambleWriteError::Encode(source) => source,
+            PreambleWriteError::Io { inner, index } => EncodeError::Io { inner, index },
+        })
 }

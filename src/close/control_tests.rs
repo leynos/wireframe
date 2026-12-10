@@ -3,7 +3,6 @@
 use std::{sync::Arc, time::Duration};
 
 use futures::FutureExt;
-use proptest::prelude::*;
 use rstest::rstest;
 use tokio::time::{Instant, timeout};
 
@@ -22,6 +21,25 @@ fn attached() -> (Arc<CloseControl>, ClosedGuard) {
     let guard = ClosedGuard::attach(Arc::clone(&control));
     (control, guard)
 }
+
+/// Record a close, then wait for the connection to end.
+///
+/// Production requesters record once through `PushHandle` or
+/// `SessionRegistry`; the control itself only offers the two steps, which these
+/// cases compose here.
+async fn close_and_wait(
+    control: &CloseControl,
+    mode: CloseMode,
+) -> Result<CloseOutcome, CloseError> {
+    if control.request(mode)? == CloseRequest::AlreadyClosed {
+        return Ok(CloseOutcome::AlreadyClosed);
+    }
+    Ok(control.wait_closed().await)
+}
+
+#[cfg(test)]
+#[path = "control_property_tests.rs"]
+mod property_tests;
 
 #[rstest]
 #[case::graceful(CloseMode::graceful(LONG))]
@@ -110,7 +128,7 @@ async fn closing_an_ended_connection_is_a_reported_no_op(#[case] mode: CloseMode
         "a request against an ended connection is reported"
     );
     assert_eq!(
-        control.close(mode).await,
+        close_and_wait(&control, mode).await,
         Ok(CloseOutcome::AlreadyClosed),
         "waiting on an ended connection returns at once"
     );
@@ -128,7 +146,7 @@ async fn a_waiting_caller_learns_how_the_connection_ended(
     let (control, guard) = attached();
     let waiter = tokio::spawn({
         let waiting = Arc::clone(&control);
-        async move { waiting.close(CloseMode::graceful(LONG)).await }
+        async move { close_and_wait(&waiting, CloseMode::graceful(LONG)).await }
     });
     // The waiter records its request before the connection task ends.
     timeout(STEP_WAIT, control.drain_requested())
@@ -227,102 +245,78 @@ async fn an_excessive_deadline_is_clamped_instead_of_panicking(#[case] deadline:
     );
 }
 
-/// One operation applied to a control in a generated sequence.
-#[derive(Clone, Copy, Debug)]
-enum Op {
-    /// The connection task starts observing the control.
-    Attach,
-    /// A graceful close is requested.
-    Graceful,
-    /// An immediate close is requested.
-    Immediate,
-    /// The connection task ends.
-    Finish,
+/// The read-only close queries leave the phase unchanged.
+///
+/// A query is used from producer checks and diagnostics; none may start a
+/// close, move a deadline, or alter what a later producer observes.
+#[test]
+fn close_queries_do_not_change_the_phase() {
+    let control = CloseControl::new();
+    control.attach();
+    let far_future = Instant::now() + std::time::Duration::from_secs(60);
+
+    assert!(!control.is_closing());
+    assert_eq!(control.drain_deadline(), None);
+    assert!(!control.refuses_new_pushes_at(far_future));
+
+    assert_eq!(
+        control.request(CloseMode::graceful(std::time::Duration::from_secs(5))),
+        Ok(CloseRequest::Accepted)
+    );
+    let deadline = control.drain_deadline();
+    assert!(control.is_closing());
+    assert_eq!(
+        control.drain_deadline(),
+        deadline,
+        "reading the deadline must not move it"
+    );
+    assert!(
+        !control.refuses_new_pushes_at(Instant::now()),
+        "a draining connection still admits pushes before its deadline"
+    );
+    assert_eq!(
+        control.drain_deadline(),
+        deadline,
+        "a producer check must not alter the deadline"
+    );
 }
 
-/// Mirror of the control's phase, used as the model.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Model {
-    /// No connection task observes the control.
-    Unattached,
-    /// The connection is serving its peer.
-    Open,
-    /// A graceful close is draining.
-    Draining,
-    /// An immediate close was requested.
-    Aborting,
-    /// The connection task has ended.
-    Closed,
+/// A request decided at an explicit instant starts its deadline there.
+#[test]
+fn request_at_uses_the_given_instant() {
+    let control = CloseControl::new();
+    control.attach();
+    let now = Instant::now();
+    let window = std::time::Duration::from_secs(5);
+
+    assert_eq!(
+        control.request_at(CloseMode::graceful(window), now),
+        Ok(CloseRequest::Accepted)
+    );
+    assert_eq!(
+        control.drain_deadline(),
+        Some(now + window),
+        "the graceful deadline must start from the supplied instant"
+    );
 }
 
-impl Model {
-    /// Apply a request, returning what the control must report.
-    fn request(&mut self, is_immediate: bool) -> Result<CloseRequest, CloseError> {
-        match (*self, is_immediate) {
-            (Self::Unattached, _) => Err(CloseError::Unattached),
-            (Self::Closed, _) => Ok(CloseRequest::AlreadyClosed),
-            (Self::Open, false) => {
-                *self = Self::Draining;
-                Ok(CloseRequest::Accepted)
-            }
-            (Self::Open | Self::Draining, true) => {
-                *self = Self::Aborting;
-                Ok(CloseRequest::Accepted)
-            }
-            (Self::Draining, false) | (Self::Aborting, _) => Ok(CloseRequest::AlreadyClosing),
-        }
-    }
+/// A close that ends between the request and the wait still reports its ending.
+///
+/// The caller recorded its request first; the guard dropping in between must
+/// not turn the outcome into `AlreadyClosed`.
+#[tokio::test]
+async fn a_close_that_ends_between_request_and_wait_reports_its_outcome() {
+    let (control, guard) = attached();
+    assert_eq!(
+        control.request(CloseMode::graceful(LONG)),
+        Ok(CloseRequest::Accepted)
+    );
+    control.record_flushed();
+    drop(guard);
 
-    /// Record that a connection task attached.
-    fn attach(&mut self) {
-        if *self == Self::Unattached {
-            *self = Self::Open;
-        }
-    }
-}
-
-/// Generate close-control operations in arbitrary order.
-fn op() -> impl Strategy<Value = Op> {
-    prop_oneof![
-        Just(Op::Attach),
-        Just(Op::Graceful),
-        Just(Op::Immediate),
-        Just(Op::Finish),
-    ]
-}
-
-proptest! {
-    /// Every request is answered as the phase model predicts, whatever order
-    /// attachment, requests, and the connection's ending arrive in, and the
-    /// control never leaves `Closed` once it has entered it.
-    #[test]
-    fn requests_follow_the_phase_model(ops in proptest::collection::vec(op(), 0..24)) {
-        let control = CloseControl::new();
-        let mut model = Model::Unattached;
-        for step in ops {
-            match step {
-                Op::Attach => {
-                    control.attach();
-                    model.attach();
-                }
-                Op::Graceful => prop_assert_eq!(
-                    control.request(CloseMode::graceful(LONG)),
-                    model.request(false)
-                ),
-                Op::Immediate => prop_assert_eq!(
-                    control.request(CloseMode::Immediate),
-                    model.request(true)
-                ),
-                Op::Finish => {
-                    control.finish();
-                    model = Model::Closed;
-                }
-            }
-            prop_assert_eq!(
-                control.is_closing(),
-                matches!(model, Model::Draining | Model::Aborting)
-            );
-            prop_assert_eq!(control.drain_deadline().is_some(), model == Model::Draining);
-        }
-    }
+    assert_eq!(
+        control.wait_closed().await,
+        CloseOutcome::Flushed,
+        "the recorded request must observe the connection's ending"
+    );
 }

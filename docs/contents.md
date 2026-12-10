@@ -97,11 +97,18 @@ reference when navigating the project's design and architecture material.
 - [ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md):
   Defers a public extension until RFC 0007 and records the shipped payload-only
   classifier limit.
-- [ADR 026: server-initiated connection close][adr-026]
+- [ADR 028: server-initiated connection close][adr-028]
   Accepted graceful and immediate close by push handle, connection identifier,
   handler response, and server stop with a drain deadline.
-- [ADR 027: carry the decoded preamble into the connection context][adr-027]
+- [ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md):
+  Accepted supplied client transports, transport recovery with unread bytes,
+  and server-defined post-preamble raw hand-over.
+- [ADR 029: carry the decoded preamble into the connection context][adr-029]
   Accepted interim hand-off of the accepted preamble to protocol hooks.
+
+- [ADR 026: configure message assembly independently of fragmentation][adr-026]
+  Accepted assembly size cap and expiry settings, their precedence over derived
+  values, and the expiry counter.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
@@ -110,8 +117,9 @@ reference when navigating the project's design and architecture material.
 [adr-022-client-codec]: adrs/adr-0022-client-frames-with-the-servers-codec-contract.md
 [adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
 [adr-024]: adrs/adr-0024-unknown-route-fallback-handler.md
-[adr-026]: adrs/adr-0026-server-initiated-connection-close.md
-[adr-027]: adrs/adr-0027-carry-the-decoded-preamble-into-the-connection-context.md
+[adr-026]: adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md
+[adr-028]: adrs/adr-0028-server-initiated-connection-close.md
+[adr-029]: adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md
 
 ## Execution plans
 

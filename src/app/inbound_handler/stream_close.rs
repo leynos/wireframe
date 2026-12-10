@@ -24,6 +24,7 @@ use super::{
     stream_slot::{BodyFailure, ConnectionStreams},
     stream_terminal::{
         BodyClose,
+        FailureDelivery,
         FinalDelivery,
         HandlerWait,
         await_handler,
@@ -95,12 +96,21 @@ impl ConnectionStreams {
                     pending: final_chunk,
                     budget,
                 };
-                deliver_final_chunk_then_await(handles.wait, delivery, &mut active.handler).await
+                deliver_final_chunk_then_await(
+                    handles.wait,
+                    handles.close,
+                    delivery,
+                    &mut active.handler,
+                )
+                .await
             }
             BodyClose::Fail { failure, sender } => {
-                deliver_then_await(handles.wait, failure, sender, &mut active.handler).await
+                let delivery = FailureDelivery { failure, sender };
+                deliver_then_await(handles.wait, handles.close, delivery, &mut active.handler).await
             }
-            BodyClose::AwaitReply => await_handler(handles.wait, &mut active.handler).await,
+            BodyClose::AwaitReply => {
+                await_handler(handles.wait, handles.close, &mut active.handler).await
+            }
         };
         let reply = match wait {
             HandlerWait::Replied(reply) => reply,
