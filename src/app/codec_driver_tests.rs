@@ -181,7 +181,7 @@ async fn before_send_mutates_every_flushed_frame() {
         codec: &codec,
         sink: &mut server,
     };
-    flush_pipeline_output(&mut transport, &mut pipeline)
+    flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect("flush should succeed");
     drop(server);
@@ -228,7 +228,7 @@ async fn before_send_runs_for_each_fragment() {
         codec: &codec,
         sink: &mut server,
     };
-    flush_pipeline_output(&mut transport, &mut pipeline)
+    flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect("flush should succeed");
     drop(server);
@@ -270,7 +270,7 @@ async fn default_hooks_leave_frames_unchanged() {
         codec: &codec,
         sink: &mut server,
     };
-    flush_pipeline_output(&mut transport, &mut pipeline)
+    flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect("flush should succeed");
     drop(server);
@@ -307,7 +307,7 @@ async fn before_send_output_over_the_frame_limit_fails_the_send() {
         sink: &mut server_framed,
     };
 
-    let error = flush_pipeline_output(&mut transport, &mut pipeline)
+    let error = flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect_err("a frame grown past the codec limit must not be sent");
     assert!(

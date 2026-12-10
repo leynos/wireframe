@@ -21,7 +21,7 @@ use tracing::Instrument;
 
 use super::{
     CompletionSequence,
-    response_close::{ReplyClose, ReplyDelivery, deliver_then_close},
+    response_close::{ReplyClose, ReplyDelivery, deliver_then_close, graceful_expires},
     response_correlation::inherit_stream_correlation,
     response_drive::{drive_through_actor, write_terminator},
     response_pushes::run_handler_with_pushes,
@@ -167,28 +167,31 @@ where
     deliver_then_close(&mut ctx, reply, close, now).await
 }
 
-/// Choose the close a delivered reply applies.
+/// Choose the close a delivered reply applies and the bound it must finish by.
 ///
-/// A close on the delivered response wins, because middleware may add one.
-/// When the delivered response carries none, a close the handler asked for
-/// still applies even if middleware replaced the body; its deadline keeps the
-/// instant the handler built its response. `finished_at` is the fallback start
-/// when neither carries a close.
+/// A close on the delivered response wins as the mode applied after delivery,
+/// because middleware may add one. When the delivered response carries none, a
+/// close the handler asked for still applies even if middleware replaced the
+/// body; its deadline keeps the instant the handler built its response. The
+/// bound is the earliest graceful deadline among the two, so a delivered
+/// immediate close cannot outlive a first route call's graceful limit.
+/// `finished_at` is the completion instant when neither carries a close.
 pub(super) fn effective_reply_close(
     delivered: Option<CloseMode>,
     handler: Option<(CloseMode, Instant)>,
     handler_started: Option<Instant>,
     finished_at: Instant,
 ) -> ReplyClose {
-    delivered.map_or_else(
-        || {
-            handler.map_or_else(
-                || ReplyClose::new(None, finished_at),
-                |(mode, started)| ReplyClose::new(Some(mode), started),
-            )
-        },
-        |mode| ReplyClose::new(Some(mode), handler_started.unwrap_or(finished_at)),
-    )
+    let delivered_started = handler_started.unwrap_or(finished_at);
+    let delivered_expires = delivered.and_then(|mode| graceful_expires(mode, delivered_started));
+    let handler_expires = handler.and_then(|(mode, started)| graceful_expires(mode, started));
+    let mode = delivered.or_else(|| handler.map(|(mode, _started)| mode));
+    let expires = match (handler_expires, delivered_expires) {
+        (Some(first), Some(delivered_at)) => Some(first.min(delivered_at)),
+        (first, None) => first,
+        (None, delivered_at) => delivered_at,
+    };
+    ReplyClose::bounded(mode, expires)
 }
 
 /// The close a deferred handler response asks for, if any.
@@ -210,6 +213,7 @@ pub(super) async fn deliver<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: DeliverySpan,
     response: Response<Envelope, ErasedProtocolError>,
+    deadline: Option<Instant>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -224,7 +228,7 @@ where
         streaming = delivery.is_streaming,
         outcome = tracing::field::Empty,
     );
-    let result = write_response(ctx, &delivery, response)
+    let result = write_response(ctx, &delivery, response, deadline)
         .instrument(span.clone())
         .await;
     result.as_ref().map_or_else(
@@ -277,7 +281,7 @@ where
         correlation_id,
         is_streaming: false,
     };
-    let outcome = deliver(&mut ctx, delivery, Response::Single(envelope)).await?;
+    let outcome = deliver(&mut ctx, delivery, Response::Single(envelope), None).await?;
     Ok(dispatch_after(outcome))
 }
 
@@ -286,6 +290,7 @@ async fn write_response<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: &DeliverySpan,
     response: Response<Envelope, ErasedProtocolError>,
+    deadline: Option<Instant>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -293,7 +298,7 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
-    let outcome = drive_through_actor(ctx, delivery, response).await?;
+    let outcome = drive_through_actor(ctx, delivery, response, deadline).await?;
     complete_response(ctx, delivery, outcome).await
 }
 

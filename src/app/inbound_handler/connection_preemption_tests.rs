@@ -175,7 +175,7 @@ fn preempt_bounded(
 #[case::server_drain(PreemptionKind::ServerDrain)]
 #[case::server_drain_tie(PreemptionKind::ServerDrainTie)]
 #[case::immediate_before_drain(PreemptionKind::ImmediateBeforeDrain)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_preemption_reports_queued_frames_with_its_cause(
     #[case] kind: PreemptionKind,
 ) -> TestResult {

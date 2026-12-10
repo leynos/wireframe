@@ -12,6 +12,10 @@
 //! returned. The deadline therefore runs from that moment and covers the
 //! reply as well as the drain behind it: a streamed reply that stops yielding
 //! must not keep the connection open past the limit its handler asked for.
+//! The bound is kept even when a replacement delivers an immediate close:
+//! that close is applied behind the reply, but only within the earlier
+//! graceful deadline, so a replaced reply cannot outlive the first route
+//! call's limit.
 //!
 //! This lives apart from [`super::response`] so that module stays within the
 //! repository's module limit.
@@ -28,7 +32,7 @@ use super::{
     response::{DeliverySpan, deliver, dispatch_after},
 };
 use crate::{
-    app::Envelope,
+    app::{Envelope, codec_driver::is_reply_deadline_passed},
     close::CloseMode,
     codec::FrameCodec,
     hooks::ErasedProtocolError,
@@ -37,23 +41,39 @@ use crate::{
     serializer::Serializer,
 };
 
-/// The close a delivered reply asks for, and when its deadline started.
+/// The close a delivered reply applies, and the bound it must finish by.
 ///
-/// Grouped because the two travel together: the instant is the handler's
-/// return, and it means nothing without the mode that started a deadline.
+/// The applied mode and the bound are separate because a replacement can
+/// deliver an immediate close while an earlier route call already asked for a
+/// graceful one. The reply must still be delivered inside that first deadline,
+/// and the immediate close then applies behind it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ReplyClose {
-    /// Close the handler asked for, if any.
+    /// Close to record once the reply has been delivered, if any.
     mode: Option<CloseMode>,
-    /// When the handler returned; a graceful deadline runs from here.
-    started: Instant,
+    /// The instant a graceful bound must finish by, if one applies.
+    expires: Option<Instant>,
 }
 
 impl ReplyClose {
-    /// Pair a requested close with the instant the handler returned.
+    /// A close whose graceful mode supplies its own deadline from `started`.
+    ///
+    /// Production builds select the mode and bound together in
+    /// [`effective_reply_close`](super::response::effective_reply_close); the
+    /// tests use this constructor for the single-close cases.
+    #[cfg(test)]
     #[must_use]
-    pub(super) const fn new(mode: Option<CloseMode>, started: Instant) -> Self {
-        Self { mode, started }
+    pub(super) fn new(mode: Option<CloseMode>, started: Instant) -> Self {
+        Self {
+            mode,
+            expires: mode.and_then(|mode| graceful_expires(mode, started)),
+        }
+    }
+
+    /// A close applied after delivery, bounded by an earlier graceful deadline.
+    #[must_use]
+    pub(super) const fn bounded(mode: Option<CloseMode>, expires: Option<Instant>) -> Self {
+        Self { mode, expires }
     }
 
     /// The close the reply asks for, if any.
@@ -61,28 +81,28 @@ impl ReplyClose {
     #[must_use]
     pub(super) const fn mode(&self) -> Option<CloseMode> { self.mode }
 
-    /// The instant any graceful deadline runs from.
-    #[cfg(test)]
-    #[must_use]
-    pub(super) const fn started(&self) -> Instant { self.started }
-
     /// The instant a graceful close must finish by, if one applies.
-    pub(super) fn expires_at(&self) -> Option<Instant> {
-        match self.mode {
-            Some(CloseMode::Graceful { deadline }) => {
-                Some(crate::close::deadline_from(self.started, deadline))
-            }
-            Some(CloseMode::Immediate) | None => None,
-        }
+    #[must_use]
+    pub(super) const fn expires_at(&self) -> Option<Instant> { self.expires }
+}
+
+/// The instant `mode` must finish by, when it is graceful.
+pub(super) fn graceful_expires(mode: CloseMode, started: Instant) -> Option<Instant> {
+    match mode {
+        CloseMode::Graceful { deadline } => Some(crate::close::deadline_from(started, deadline)),
+        CloseMode::Immediate => None,
     }
 }
 
 /// Deliver `response`, then apply the close its handler asked for, if any.
 ///
-/// With no close this is plain delivery. An immediate close has no deadline,
-/// so the reply is delivered in full and the connection closes behind it; the
-/// returned [`Dispatch::Stop`] keeps the loop from serving another request
-/// after it. A graceful close bounds the delivery by its deadline:
+/// With no close this is plain delivery. An immediate close has no deadline
+/// of its own, so the reply is delivered and the connection closes behind it;
+/// the returned [`Dispatch::Stop`] keeps the loop from serving another request
+/// after it. When an earlier route call already asked for a graceful close,
+/// even a delivered immediate close is bounded by that first deadline, so a
+/// replacement cannot outlive the limit the connection was given. A graceful
+/// close bounds the delivery by its deadline:
 ///
 /// - a reply delivered in time is followed by a graceful close that keeps only what remains of the
 ///   deadline, so the whole exchange honours one limit;
@@ -107,7 +127,7 @@ where
     Envelope: EncodeWith<S>,
 {
     match close.expires_at() {
-        Some(expires) => deliver_bounded(ctx, reply, expires, now).await,
+        Some(_) => deliver_bounded(ctx, reply, close, now).await,
         None => deliver_plain(ctx, reply, close.mode, now).await,
     }
 }
@@ -138,7 +158,7 @@ where
     Envelope: EncodeWith<S>,
 {
     let ReplyDelivery { span, response } = reply;
-    let outcome = deliver(ctx, span, response).await?;
+    let outcome = deliver(ctx, span, response, None).await?;
     if let Err(error) = ctx.actor.close_after_reply_at(mode, now) {
         warn!("the delivered reply's close could not be recorded: {error}");
         return Ok(Dispatch::Stop);
@@ -153,10 +173,15 @@ where
 }
 
 /// Deliver a reply bounded by a graceful deadline, escalating on expiry.
+///
+/// `close.mode` is applied once the reply is delivered. It may be an
+/// immediate close delivered by a replacement while an earlier route call
+/// asked for a graceful one; the bound is the earlier deadline, so the reply
+/// still finishes within it and the immediate close applies behind it.
 async fn deliver_bounded<S, K, F>(
     ctx: &mut ResponseContext<'_, S, K, F>,
     reply: ReplyDelivery,
-    expires: Instant,
+    close: ReplyClose,
     now: Instant,
 ) -> io::Result<Dispatch>
 where
@@ -165,6 +190,9 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
+    let Some(expires) = close.expires_at() else {
+        return deliver_plain(ctx, reply, close.mode, now).await;
+    };
     let ReplyDelivery { span, response } = reply;
     // Recorded before delivery, with the handler's own start instant, so the
     // close is visible from the reply's first poll: the peer watch stops
@@ -180,27 +208,50 @@ where
     if expires <= now {
         // The deadline passed before delivery began: nothing more may be
         // written. Escalate so the loop preempts rather than draining.
-        if let Err(error) = ctx
-            .actor
-            .close_after_reply_at(Some(CloseMode::Immediate), now)
-        {
-            warn!("the expired reply's close could not be recorded: {error}");
-        }
+        escalate_to_immediate(ctx, now);
         return Ok(Dispatch::Stop);
     }
     let delivered = tokio::time::timeout(
         expires.saturating_duration_since(now),
-        deliver(ctx, span, response),
+        deliver(ctx, span, response, Some(expires)),
     )
     .await;
-    let Ok(outcome) = delivered else {
-        if let Err(error) = ctx
-            .actor
-            .close_after_reply_at(Some(CloseMode::Immediate), now)
-        {
-            warn!("the abandoned reply's close could not be recorded: {error}");
+    let outcome = match delivered {
+        Ok(Ok(outcome)) => outcome,
+        // The synchronous `before_send` hook ran past the deadline before the
+        // frame reached the transport. The frame was not written, so this is
+        // the same expiry path as a delivery that timed out.
+        Ok(Err(error)) if is_reply_deadline_passed(&error) => {
+            escalate_to_immediate(ctx, now);
+            return Ok(Dispatch::Stop);
         }
-        return Ok(Dispatch::Stop);
+        Ok(Err(error)) => return Err(error),
+        Err(_elapsed) => {
+            escalate_to_immediate(ctx, now);
+            return Ok(Dispatch::Stop);
+        }
     };
-    Ok(dispatch_after(outcome?))
+    if matches!(close.mode, Some(CloseMode::Immediate)) {
+        // The reply finished inside the earlier graceful bound; the delivered
+        // immediate close now applies behind it.
+        escalate_to_immediate(ctx, now);
+        return Ok(Dispatch::Stop);
+    }
+    Ok(dispatch_after(outcome))
+}
+
+/// Record an immediate close for a reply that will not be delivered.
+fn escalate_to_immediate<S, K, F>(ctx: &mut ResponseContext<'_, S, K, F>, now: Instant)
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+    Envelope: EncodeWith<S>,
+{
+    if let Err(error) = ctx
+        .actor
+        .close_after_reply_at(Some(CloseMode::Immediate), now)
+    {
+        warn!("the immediate close could not be recorded: {error}");
+    }
 }
