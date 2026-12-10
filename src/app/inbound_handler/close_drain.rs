@@ -51,10 +51,11 @@ impl<'a> CloseDeadline<'a> {
     }
 }
 
-/// Choose the earlier of the connection's and the server's close deadlines.
+/// Choose the earliest of two deadlines, ignoring an absent one.
 ///
 /// A server drain can be earlier than the deadline a connection already
-/// holds; the earlier one bounds the accepted output.
+/// holds, and the boundary samples the effective deadline either side of its
+/// clock read, so the earlier of any pair bounds the accepted output.
 pub(super) fn earlier_deadline(
     connection: Option<Instant>,
     server: Option<Instant>,
@@ -114,10 +115,20 @@ where
         // that did not exist when the batch started is still discarded.
         let mut prepared = frame;
         transport.prepare_push(&mut prepared);
+        // A drain requested between the deadline read and the clock read
+        // would make the deadline appear later than the captured clock, so
+        // both sides of the clock are sampled and the earlier deadline wins.
+        let at_before = deadline.instant();
         let boundary = Instant::now();
-        let at = deadline.instant();
+        let at = earlier_deadline(at_before, deadline.instant());
         if at.is_some_and(|deadline_at| boundary >= deadline_at) {
-            record_deadline_discards::<F>(diagnostics, actor, started, remaining);
+            discard_at_boundary(BoundaryDiscard::<F> {
+                diagnostics,
+                actor,
+                shutdown,
+                started,
+                remaining,
+            });
             return Ok(false);
         }
         let write = transport.write_prepared(prepared);
@@ -137,6 +148,42 @@ where
         remaining = remaining.saturating_sub(1);
     }
     Ok(true)
+}
+
+/// One frame the post-hook boundary discarded.
+struct BoundaryDiscard<'a, F: FrameCodec> {
+    /// Identity attached to the abandonment report.
+    diagnostics: PushWriteDiagnostics,
+    /// Actor whose accepted frames are counted.
+    actor: &'a ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    /// Server stop token, which takes precedence over the deadline.
+    shutdown: &'a CancellationToken,
+    /// When the frame's write began.
+    started: Instant,
+    /// Frames the batch still owed, including this one.
+    remaining: usize,
+}
+
+/// Report the frame the post-hook boundary discarded, with its cause.
+///
+/// A stop that fires together with the deadline keeps its own attribution,
+/// exactly as it does before the write starts.
+fn discard_at_boundary<F>(discard: BoundaryDiscard<'_, F>)
+where
+    F: FrameCodec,
+{
+    let BoundaryDiscard {
+        diagnostics,
+        actor,
+        shutdown,
+        started,
+        remaining,
+    } = discard;
+    if shutdown.is_cancelled() {
+        diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
+    } else {
+        record_deadline_discards::<F>(diagnostics, actor, started, remaining);
+    }
 }
 
 /// Report the frames a close deadline discarded and count them once.
@@ -169,3 +216,7 @@ async fn until_close(deadline: Option<Instant>, now: Instant) {
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+#[path = "close_drain_tests.rs"]
+mod tests;

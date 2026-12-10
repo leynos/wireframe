@@ -940,11 +940,13 @@ are:
   slot so a handler's graceful deadline bounds post-handler middleware.
   `src/middleware/service_response.rs` provides `DeferredSlot`, the shared
   per-request log the route publishes into. A request rebuilt by middleware
-  must carry that slot explicitly; without one the handler's close cannot reach
-  the connection, and the route service logs the absence rather than hiding it
-  behind a task-local fallback. A public connection scope for middleware is
-  tracked by issue #1014. `Response::into_stream` yields a `CloseAfter` reply's
-  frames but drops the close, because a frame stream has no connection.
+  must carry that slot explicitly; without one the connection cannot observe
+  the handler's close while post-handler middleware runs, and a middleware that
+  replaces the response drops it, so the route service logs the absence rather
+  than hiding it behind a task-local fallback. A public connection scope for
+  middleware is tracked by issue #1014. `Response::into_stream` yields a
+  `CloseAfter` reply's frames but drops the close, because a frame stream has
+  no connection.
 - **Reply driving and correlation** —
   `src/app/frame_handling/response_drive.rs` installs a reply on the actor's
   output and writes the protocol terminator under the actor's write bounds;
