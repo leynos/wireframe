@@ -145,12 +145,8 @@ async fn a_stalled_drain_write_reports_its_bound(#[case] bound: DrainBound) {
     };
 
     let deadline = matches!(bound, DrainBound::Deadline).then(tokio::time::Instant::now);
-    let write = super::super::close_drain::write_accepted_pushes(
-        &mut transport,
-        &mut actor,
-        &shutdown,
-        deadline,
-    );
+    let write =
+        super::close_drain::write_accepted_pushes(&mut transport, &mut actor, &shutdown, deadline);
     tokio::pin!(write);
 
     #[cfg(feature = "metrics")]
