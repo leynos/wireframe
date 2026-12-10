@@ -329,16 +329,16 @@ async fn a_drain_during_a_push_write_does_not_flush_a_live_exchange() -> TestRes
         tokio::join!(close, client.next())
     })
     .await?;
-    let frame = frame.ok_or_else(|| TestError::Msg("the connection ended early".into()))??;
+    let payload = frame.ok_or_else(|| TestError::Msg("the connection ended early".into()))??;
     ensure(
-        frame.len() == BLOCKING_PUSH,
+        payload.len() == BLOCKING_PUSH,
         "the queued push must be written in full",
     )?;
-    let ending =
+    let outcome =
         ending.map_err(|error| TestError::Msg(format!("the close was refused: {error}")))?;
     ensure(
-        ending == CloseOutcome::Abandoned,
-        format!("an aborted live exchange must report an abandonment: {ending:?}"),
+        outcome == CloseOutcome::Abandoned,
+        format!("an aborted live exchange must report an abandonment: {outcome:?}"),
     )?;
     bounded("the connection task", connection).await???;
     Ok(())
