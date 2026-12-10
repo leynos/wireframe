@@ -106,11 +106,15 @@ where
             // or a new request could start.
             // The server drain is checked first so its deadline wins a tie
             // with the forwarded close deadline; attribution follows the
-            // deadline that expired.
-            // An immediate close keeps its own attribution even when the
-            // server deadline is also ready: the abort was accepted first.
-            () = drain.expired(), if drain_forwarded && !close.is_aborting() => {
-                break Preemption::ServerDrain;
+            // deadline that expired. The branch precondition is evaluated
+            // once, so an abort accepted while the task was suspended cannot
+            // disable this arm; classify at the break instead.
+            () = drain.expired(), if drain_forwarded => {
+                break if close.is_aborting() {
+                    Preemption::ImmediateClose
+                } else {
+                    Preemption::ServerDrain
+                };
             }
             () = close.preempted() => break close_preemption(close),
             // Forwarded before the loop is polled too, so the step that would
@@ -175,8 +179,21 @@ where
     F: FrameCodec,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    /// Whether a graceful close has been requested for this connection.
-    pub(super) fn is_closing(&self) -> bool { self.close.drain_deadline().is_some() }
+    /// Whether a close of either kind has been requested for this connection.
+    ///
+    /// An immediate close must stop the next step and dispatch boundary too,
+    /// not only preempt the loop: a handler can request it through its push
+    /// handle and still return an ordinary response in the same poll.
+    pub(super) fn is_closing(&self) -> bool { self.close.is_closing() }
+
+    /// The earliest deadline a close drain must honour.
+    ///
+    /// A server drain forwarded to a connection that was already draining
+    /// keeps its own deadline in the signal rather than replacing the
+    /// control's, so the earlier of the two bounds the accepted writes.
+    fn close_deadline(&self) -> Option<Instant> {
+        earlier_deadline(self.close.drain_deadline(), self.drain.deadline())
+    }
 
     /// Stop reading, write the frames already accepted, and end the loop.
     ///
@@ -274,7 +291,7 @@ where
                 &mut transport,
                 &mut **actor,
                 shutdown,
-                self.close.drain_deadline(),
+                self.close_deadline(),
             )
             .await?
         };
@@ -297,6 +314,19 @@ where
         let queued = state.streams.queued();
         self.dispatch_terminal(state, queued, ObservedAction::FailBody(reason))
             .await
+    }
+}
+
+/// Choose the earlier of the connection's and the server's close deadlines.
+///
+/// A service drain can be earlier than the deadline a connection already
+/// holds; the earlier one bounds the accepted output.
+fn earlier_deadline(own: Option<Instant>, server: Option<Instant>) -> Option<Instant> {
+    match (own, server) {
+        (Some(own), Some(server)) => Some(own.min(server)),
+        (Some(own), None) => Some(own),
+        (None, Some(server)) => Some(server),
+        (None, None) => None,
     }
 }
 

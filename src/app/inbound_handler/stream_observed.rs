@@ -143,6 +143,13 @@ where
         queued: QueuedBytes,
         action: ObservedAction<'_, F::Frame>,
     ) -> io::Result<Dispatch> {
+        // An immediate close cancels the remaining work instead of running a
+        // terminal exchange: the handler may have requested it through its
+        // push handle while returning an ordinary response.
+        if self.close.is_aborting() {
+            state.streams.abort();
+            return Ok(Dispatch::Stop);
+        }
         let handles = DispatchHandles {
             assembly: &mut self.inbound.message_assembly,
             pipeline: &mut self.inbound.pipeline,

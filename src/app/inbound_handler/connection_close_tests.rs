@@ -16,8 +16,24 @@ use std::{
 use rstest::rstest;
 use tokio::time::Instant;
 
-use super::run_until_preempted;
+use super::{earlier_deadline, run_until_preempted};
 use crate::close::{CloseControl, CloseMode, CloseRequest, ClosedGuard, DrainSignal};
+
+/// A server drain earlier than the connection's own close bounds the drain.
+///
+/// The connection control keeps its later deadline when an earlier server
+/// drain is forwarded, so the write boundary must take the earlier of the two.
+#[test]
+fn the_earlier_close_deadline_bounds_the_drain() {
+    let now = Instant::now();
+    let own = now + Duration::from_secs(30);
+    let server = now + Duration::from_secs(5);
+
+    assert_eq!(earlier_deadline(Some(own), Some(server)), Some(server));
+    assert_eq!(earlier_deadline(Some(own), None), Some(own));
+    assert_eq!(earlier_deadline(None, Some(server)), Some(server));
+    assert_eq!(earlier_deadline(None, None), None);
+}
 
 /// Sets its flag when dropped, proving the loop future was released.
 struct DropFlag(Arc<AtomicBool>);

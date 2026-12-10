@@ -97,7 +97,7 @@ pub(super) struct WaitWindow<'a> {
 /// before the close, so it may use what remains of the close window, which can
 /// be longer than the timeout the wait started with. A close recorded before
 /// the wait begins governs it from the first poll.
-async fn wait_until(window: WaitWindow<'_>) {
+pub(super) async fn wait_until(window: WaitWindow<'_>) {
     let WaitWindow {
         deadline: read_deadline,
         close,

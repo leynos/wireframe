@@ -55,6 +55,13 @@ impl DrainSignal {
         first
     }
 
+    /// The deadline the first request stored, if one has been made.
+    ///
+    /// A connection that was already draining keeps its own deadline when the
+    /// server request is forwarded to it, so a caller that must honour both
+    /// reads this value rather than the control's.
+    pub(crate) fn deadline(&self) -> Option<Instant> { self.inner.deadline.get().copied() }
+
     /// Complete once a drain is requested, yielding its deadline.
     pub(crate) async fn requested(&self) -> Instant {
         self.inner.requested.cancelled().await;

@@ -250,6 +250,7 @@ where
         shutdown: connection.shutdown,
         peer_eof: &peer_eof,
         close: &close,
+        drain: connection.drain,
         recovery,
         wait: Duration::from_millis(connection.read_timeout_ms),
     });

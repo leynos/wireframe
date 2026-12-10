@@ -102,7 +102,12 @@ async fn an_unaffordable_prefilled_body_becomes_a_terminal_error() {
         body: Bytes::from_static(b"abcd"),
         message_id: PARKED_MESSAGE_ID,
     };
-    deliver_prefilled(sender, offer, tight_budget(), deadline()).await;
+    let close = CloseControl::new();
+    let window = WaitWindow {
+        deadline: deadline(),
+        close: &close,
+    };
+    deliver_prefilled(sender, offer, tight_budget(), window).await;
 
     let item = body
         .next()
@@ -132,7 +137,12 @@ async fn an_affordable_prefilled_body_arrives_whole() {
         body: Bytes::from_static(b"abcd"),
         message_id: PARKED_MESSAGE_ID,
     };
-    deliver_prefilled(sender, offer, tight_budget(), deadline()).await;
+    let close = CloseControl::new();
+    let window = WaitWindow {
+        deadline: deadline(),
+        close: &close,
+    };
+    deliver_prefilled(sender, offer, tight_budget(), window).await;
 
     let item = body
         .next()
@@ -211,12 +221,13 @@ async fn a_parked_handler_frees_the_capacity_its_body_waits_for() {
     };
     let deadline = deadline();
     let close = CloseControl::new();
+    let window = WaitWindow {
+        deadline,
+        close: &close,
+    };
     let settled = race_delivery(
-        WaitWindow {
-            deadline,
-            close: &close,
-        },
-        deliver_prefilled(sender, offer, tight_budget(), deadline),
+        window,
+        deliver_prefilled(sender, offer, tight_budget(), window),
         &mut response,
         UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
     )
@@ -257,12 +268,13 @@ async fn a_graceful_close_extends_a_prefilled_handler_wait() {
         other_retained: 0,
         limit: usize::MAX,
     };
+    let window = WaitWindow {
+        deadline,
+        close: &close,
+    };
     let settled = race_delivery(
-        WaitWindow {
-            deadline,
-            close: &close,
-        },
-        deliver_prefilled(sender, offer, budget, deadline),
+        window,
+        deliver_prefilled(sender, offer, budget, window),
         &mut response,
         UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
     )

@@ -19,7 +19,7 @@ use std::{
 
 use bytes::Bytes;
 use futures::Sink;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 use tracing::warn;
 
 use super::{
@@ -31,7 +31,14 @@ use super::{
     buffered_route::select_buffered_route,
     stream_diagnostics,
     stream_handles::{ChunkBudget, DispatchHandles},
-    stream_terminal::{Delivery, HandlerWait, UnsettledDelivery, WaitWindow, race_delivery},
+    stream_terminal::{
+        Delivery,
+        HandlerWait,
+        UnsettledDelivery,
+        WaitWindow,
+        race_delivery,
+        wait_until,
+    },
 };
 use crate::{
     codec::FrameCodec,
@@ -277,13 +284,13 @@ where
     // while the delivery waits: only the handler can release capacity that the
     // shared account is missing, so awaiting the delivery alone would time out
     // a body the handler was about to make room for.
-    let deadline = Instant::now() + handles.wait;
+    let window = WaitWindow {
+        deadline: Instant::now() + handles.wait,
+        close: handles.close,
+    };
     let settled = race_delivery(
-        WaitWindow {
-            deadline,
-            close: handles.close,
-        },
-        deliver_prefilled(sender, offer, budget, deadline),
+        window,
+        deliver_prefilled(sender, offer, budget, window),
         &mut response,
         UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
     )
@@ -324,27 +331,28 @@ async fn deliver_prefilled(
     sender: AccountedBodySender,
     offer: PrefilledOffer,
     budget: ChunkBudget,
-    deadline: Instant,
+    window: WaitWindow<'_>,
 ) -> Delivery {
     let PrefilledOffer { body, message_id } = offer;
-    let sent = timeout_at(
-        deadline,
-        sender
-            .clone()
-            .send_chunk(body, budget.other_retained, budget.limit),
-    )
-    .await;
-    match sent {
-        Ok(Ok(())) => {
-            StreamingBodyOutcome::Delivered.record();
-            Delivery::Accepted
+    // The admission is bounded by the same window as the handler race: once a
+    // graceful close is requested its deadline governs, so an admitted body
+    // is not abandoned early by the read timeout.
+    tokio::select! {
+        biased;
+        sent = sender.clone().send_chunk(body, budget.other_retained, budget.limit) => {
+            match sent {
+                Ok(()) => {
+                    StreamingBodyOutcome::Delivered.record();
+                    Delivery::Accepted
+                }
+                Err(error) => {
+                    stream_diagnostics::prefilled_not_delivered(message_id, error);
+                    StreamingBodyOutcome::Abandoned.record();
+                    Delivery::ReceiverGone
+                }
+            }
         }
-        Ok(Err(error)) => {
-            stream_diagnostics::prefilled_not_delivered(message_id, error);
-            StreamingBodyOutcome::Abandoned.record();
-            Delivery::ReceiverGone
-        }
-        Err(_) => {
+        () = wait_until(window) => {
             refuse_prefilled(&sender, message_id).await;
             Delivery::TimedOut
         }
