@@ -288,7 +288,7 @@ where
         remaining,
     } = input;
     let started = Instant::now();
-    let check = BoundaryCheck::<F> {
+    let mut check = BoundaryCheck::<F> {
         deadline,
         shutdown,
         diagnostics,
