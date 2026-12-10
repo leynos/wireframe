@@ -33,6 +33,7 @@ mod operation_helpers;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;
+mod preamble_error;
 mod preamble_exchange;
 mod response_stream;
 mod routed_messaging;
@@ -47,6 +48,7 @@ mod tcp_transport;
 mod tracing_config;
 mod tracing_helpers;
 mod tracing_timing;
+mod transport;
 mod unsolicited;
 mod unsolicited_sink;
 
@@ -91,9 +93,10 @@ pub use pool::{
     PooledClientLease,
     WireframeClientPool,
 };
+pub use preamble_error::PreambleExchangeError;
 pub use response_stream::ResponseStream;
 pub use routed_response_stream::RoutedResponseStream;
-pub use runtime::WireframeClient;
+pub use runtime::{ClientStream, WireframeClient};
 pub use send_streaming::{SendStreamingConfig, SendStreamingOutcome};
 pub use streaming_helpers::{StreamingResponseExt, TypedResponseStream};
 pub use tracing_config::TracingConfig;
@@ -102,15 +105,25 @@ pub use unsolicited_sink::UnsolicitedSinkError;
 
 /// Handler invoked after the client successfully writes its preamble.
 ///
-/// The handler receives the sent preamble and a mutable reference to the TCP
-/// stream. It may read the server's response preamble from the stream. Any
-/// leftover bytes (read beyond the server's response) must be returned so they
-/// can be replayed before framed communication begins.
+/// The handler receives the sent preamble and a mutable reference to the
+/// client stream. It may read the server's response preamble from the stream.
+/// Any leftover bytes (read beyond the server's response) must be returned so
+/// they can be replayed before framed communication begins.
+///
+/// `P` is the preamble type and `T` is the stream the handler reads from. The
+/// builder's stream type defaults to `TcpStream`; call
+/// [`for_stream`](WireframeClientBuilder::for_stream) before registering the
+/// handler to run it over a caller-supplied transport.
+///
+/// An [`io::Error`] is reported as [`ClientError::PreambleRead`]. Use
+/// [`ClientPreambleReplyHandler`] to report a protocol-defined rejection
+/// without constructing an I/O error.
 ///
 /// # Example
 ///
 /// ```ignore
 /// use futures::FutureExt;
+/// use tokio::net::TcpStream;
 /// use wireframe::preamble::read_preamble;
 ///
 /// let handler = |_preamble: &MyPreamble, stream: &mut TcpStream| {
@@ -122,8 +135,24 @@ pub use unsolicited_sink::UnsolicitedSinkError;
 ///     .boxed()
 /// };
 /// ```
-pub type ClientPreambleSuccessHandler<T> = Arc<
-    dyn for<'a> Fn(&'a T, &'a mut TcpStream) -> BoxFuture<'a, io::Result<Vec<u8>>>
+pub type ClientPreambleSuccessHandler<P, T = TcpStream> = Arc<
+    dyn for<'a> Fn(&'a P, &'a mut T) -> BoxFuture<'a, io::Result<Vec<u8>>> + Send + Sync + 'static,
+>;
+
+/// Handler invoked after the client writes its preamble, with typed rejection.
+///
+/// This is the reply-handler form behind
+/// [`WireframeClientBuilder::on_preamble_reply`]. It has the same contract as
+/// [`ClientPreambleSuccessHandler`]: it receives the sent preamble and the
+/// stream, and returns any bytes read beyond the server's reply for replay.
+///
+/// Returning [`PreambleExchangeError::Io`] surfaces
+/// [`ClientError::PreambleRead`]. Returning
+/// [`PreambleExchangeError::Rejected`] surfaces
+/// [`ClientError::PreambleRejected`], retaining the protocol-defined error as
+/// its source.
+pub type ClientPreambleReplyHandler<P, T = TcpStream> = Arc<
+    dyn for<'a> Fn(&'a P, &'a mut T) -> BoxFuture<'a, Result<Vec<u8>, PreambleExchangeError>>
         + Send
         + Sync
         + 'static,
@@ -131,10 +160,11 @@ pub type ClientPreambleSuccessHandler<T> = Arc<
 
 /// Handler invoked when the client preamble exchange fails.
 ///
-/// The handler receives the error and a mutable reference to the TCP stream,
-/// allowing it to log or send an error response before the connection closes.
-pub type ClientPreambleFailureHandler = Arc<
-    dyn for<'a> Fn(&'a ClientError, &'a mut TcpStream) -> BoxFuture<'a, io::Result<()>>
+/// The handler receives the error and a mutable reference to the client
+/// stream, allowing it to log or send an error response before the connection
+/// closes.
+pub type ClientPreambleFailureHandler<T = TcpStream> = Arc<
+    dyn for<'a> Fn(&'a ClientError, &'a mut T) -> BoxFuture<'a, io::Result<()>>
         + Send
         + Sync
         + 'static,

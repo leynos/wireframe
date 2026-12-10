@@ -23,7 +23,7 @@ use crate::{
     serializer::{BincodeSerializer, Serializer},
     server::{
         PreambleFailure,
-        PreambleHandler,
+        PreambleSuccessSlot,
         connection_spawner::{ConnectionTask, spawn_connection_task},
     },
 };
@@ -99,7 +99,7 @@ where
 /// Preamble callbacks copied into each connection task.
 pub(in crate::server) struct PreambleHooks<T> {
     /// Callback invoked after a valid preamble has been read.
-    pub on_success: Option<PreambleHandler<T>>,
+    pub on_success: Option<PreambleSuccessSlot<T>>,
     /// Callback invoked when the preamble is invalid or times out.
     pub on_failure: Option<PreambleFailure>,
     /// Optional upper bound for the handshake read.

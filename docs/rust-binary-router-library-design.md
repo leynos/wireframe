@@ -211,7 +211,11 @@ query as a model for API aesthetics. Its design offers valuable lessons for
   Middleware is registered using `App::wrap()` and typically implements
   `Transform` and `Service` traits.26 Common use cases include logging 27,
   authentication, and request/response modification. Middleware functions can
-  be simple `async fn`s when using `middleware::from_fn()`.
+  be simple `async fn`s when using `middleware::from_fn()`. The "wireframe"
+  implementation takes a different path: its own `middleware::from_fn` produces
+  a transform whose output is `FnService`, which `WireframeApp::wrap` does not
+  accept, because routed middleware must output a `HandlerService` (see
+  [What `from_fn` is for](users-guide.md#what-from_fn-is-for)).
 
 - **Application Structure and State**: Applications are built around an `App`
   instance, which is then used to configure an `HttpServer`.4 Shared
@@ -1012,104 +1016,138 @@ classDiagram
 
 ### 5.4. Middleware and extensibility
 
-"wireframe" will incorporate a middleware system conceptually similar to Actix
+> **Status: original design intent.** This section records why the middleware
+> system exists and how it is shaped. The current reference is the users'
+> guide's [Writing a `Transform`](users-guide.md#writing-a-transform) and [What
+> `from_fn` is for](users-guide.md#what-from_fn-is-for) sections; the text and
+> diagram below have been corrected to match the implemented API.
+
+"wireframe" incorporates a middleware system conceptually similar to Actix
 Web's 5, allowing developers to inject custom logic into the message processing
 pipeline.
 
-- `WireframeMiddleware` **Concept**: Middleware in "wireframe" will be defined
-  by implementing a pair of traits, analogous to Actix Web's `Transform` and
+- `WireframeMiddleware` **Concept**: Middleware in "wireframe" is defined by
+  implementing a pair of traits, analogous to Actix Web's `Transform` and
   `Service` traits.
 
-- The `Transform` trait would act as a factory for the middleware service. Its
-  `transform` method is annotated with `#[must_use]` (to encourage using the
-  returned service) and `#[inline]` for potential performance gains.
+- The `Transform` trait acts as a factory for the middleware service. Its
+  `transform` method takes the inner service and returns the wrapper, and is
+  annotated with `#[must_use = "use the returned middleware service"]` so a
+  caller cannot silently discard it.
 
-- The `Service` trait would define the actual request/response processing logic.
-  Middleware would operate on "wireframe's" internal request and
-
-  response types, which could be raw frames at one level or deserialized
-  messages at another, depending on the middleware's purpose.
+- The `Service` trait defines the actual request/response processing logic. A
+  `ServiceRequest` carries the frame's payload bytes and an optional
+  correlation identifier; it does not carry deserialized messages or connection
+  setup state. Middleware may inspect or rewrite both. On a response route,
+  middleware must preserve the `ServiceResponse` it received rather than
+  replace it when the handler's deferred reply is still needed: clones share
+  the take-once body slot, and changing `frame_mut()` does not change the
+  deferred reply.
 
 The relationships among these components are illustrated in the following
 diagram:
 
-// Class diagram of middleware traits and their interaction.
+For screen readers: The following class diagram shows the `Service`,
+`Transform`, and `Middleware` traits; the `FromFn` transform and the
+`FnService` and `HandlerService` implementations of `Service`; the `Next`
+continuation that borrows a service; and `WireframeApp::wrap`, which accepts any
+`Middleware`.
 
 ```mermaid
 classDiagram
-    class ServiceRequest {
-    }
-    class ServiceResponse {
-    }
-    class Next {
-        +call(request: ServiceRequest): ServiceResponse
-    }
-    class Middleware {
-        <<interface>>
-        +call(request: ServiceRequest, next: Next): ServiceResponse
+    class Service {
+        <<trait>>
+        +call(request: ServiceRequest) ServiceResponse
     }
     class Transform {
         <<trait>>
-        +new_service(): Service
+        +transform(service) Output
     }
-    class Service {
+    class Middleware {
         <<trait>>
-        +call(request: ServiceRequest): ServiceResponse
     }
     class FromFn {
-        +from_fn(fn): Middleware
+        +transform(service) FnService
     }
-    ServiceRequest <.. Next
-    ServiceResponse <.. Next
-    Middleware <|.. FromFn
-    Transform <|.. Middleware
-    Middleware <|.. Service
-    Next --> Middleware
+    class FnService {
+        +call(request: ServiceRequest) ServiceResponse
+    }
+    class HandlerService {
+        +from_service(id, service) HandlerService
+        +call(request: ServiceRequest) ServiceResponse
+    }
+    class Next {
+        +call(request: ServiceRequest) ServiceResponse
+    }
+    class WireframeApp {
+        +wrap(middleware: Middleware) WireframeApp
+    }
+    Service <|.. FnService
+    Service <|.. HandlerService
+    Transform ..> Service : Output
+    Transform <|.. FromFn : Output = FnService
+    Middleware ..> Transform : requires HandlerService output
+    WireframeApp ..> Middleware : requires
+    Next ..> Service : borrows
+    note for Middleware "Marker for Transform from HandlerService to HandlerService"
 ```
 
-A simplified functional middleware approach uses `from_fn` so middleware can be
-written as an async function or closure:
+*Figure 1: Middleware traits, service implementations, and the `wrap` bound.
+Signatures are simplified: `Service::call` returns
+`Result<ServiceResponse, Self::Error>` and `WireframeApp::wrap` returns
+`Result<Self>`.*
 
-```rust
-use wireframe::middleware::from_fn;
+`middleware::from_fn` turns an async function or closure into a `Transform`.
+`FromFn` implements `Transform<S>` for compatible service and callback types,
+with `Output = FnService<S, F>`, which makes it useful for composing services
+of your own and for testing. The `FnService` it produces is not a
+`HandlerService`, however, and `WireframeApp::wrap` accepts only a
+`Middleware`: the marker for
+`Transform<HandlerService<E>, Output = HandlerService<E>>`. A `from_fn`-derived
+transform therefore **cannot be passed to `wrap`**; the users' guide explains
+this under [What `from_fn` is for](users-guide.md#what-from_fn-is-for).
 
-let logging = from_fn(|req, next| async move {
-    tracing::info!("--> received: {:?}", req.frame());
-    let mut res = next.call(req).await?;
-    tracing::info!("<-- sending: {:?}", res.frame());
-    Ok(res)
-});
-```
+Routed middleware implements `Transform<HandlerService<E>>` with
+`Output = HandlerService<E>`. Its `transform` method wraps the inner service in
+a `Service` implementation of its own, recovers the route identifier with
+`HandlerService::id()`, and re-erases the wrapper with
+`HandlerService::from_service(id, wrapper)`. The users' guide's
+[Writing a `Transform`](users-guide.md#writing-a-transform) section works
+through a complete `Tally` example, and
+[`examples/ping_pong.rs`](../examples/ping_pong.rs) provides a runnable
+`PongMiddleware` and `Logging` pair.
 
-- **Registration**: Middleware would be registered with the `WireframeApp`
-  builder:
+- **Registration**: Middleware is registered with the `WireframeApp` builder.
+  Each `wrap` call adds one layer, and the first layer registered is outermost:
 
-  ```rust
-  WireframeApp::new()
-     .wrap(from_fn(|req, next| async move { /* auth */ next.call(req).await }))
-     .wrap(logging)
+  ```rust,ignore
+  let app = WireframeApp::new()?
+      .route(PING, handler)?
+      .wrap(Auth)?     // request first, response last
+      .wrap(Logging)?; // request second, response first
   ```
 
-  The last middleware registered (`logging` above) runs first on incoming
-  messages and last on outgoing responses.
+  For `.wrap(A)?.wrap(B)?`, a request passes through A, then B, then the
+  handler, and the response returns through B, then A. This assumes normal
+  delegation; a layer may return early without calling the inner service.
+
+- **Scope**: `wrap` applies to buffered `route`, `route_response`, and
+  `route_fallible_response` routes. Streaming routes registered with
+  `streaming_route` bypass the chain because they own the request body
+  incrementally, and a fallback handler also runs outside it.
 
 - **Use Cases**:
 
-  - **Logging**: Recording details of incoming and outgoing messages, connection
-    events (e.g., Actix Web's `Logger` middleware 27).
+  - **Logging**: Recording details of incoming and outgoing messages.
   - **Authentication/Authorization**: Validating credentials present in messages
-    or authorizing operations based on connection state or message content.
-  - **Metrics**: Collecting data such as message counts per type, processing
-    times for handlers, or active connection counts.
+    or authorizing operations based on message content.
+  - **Metrics**: Collecting data such as message counts per type and processing
+    times for handlers.
   - **Frame/Message Transformation**: On-the-fly modification of frames or
     messages, such as encryption/decryption or compression/decompression.
     (Though complex transformations might be better suited to the codec layer).
   - **Request/Response Manipulation**: Modifying message content before it
     reaches a handler or before a response is sent.
-  - **Connection Lifecycle Hooks**: Performing actions when connections are
-    established or terminated. `WireframeApp` exposes `on_connection_setup` and
-    `on_connection_teardown` for initializing and cleaning up per-connection
-    session state.
 
 The middleware system promotes a clean separation of concerns. Cross-cutting
 functionalities like logging, authentication, or metrics collection can be
@@ -1118,8 +1156,8 @@ handler logic from being cluttered with these auxiliary tasks, leading to more
 maintainable and focused handlers. This modularity is a key factor in reducing
 overall application complexity, particularly in larger systems, mirroring the
 advantages provided by Actix Web's middleware architecture.26 For instance, a
-middleware could transparently handle session management for stateful binary
-protocols, abstracting this complexity away from individual message handlers.
+middleware could transparently translate between protocol versions, abstracting
+that adaptation away from individual message handlers.
 
 ### 5.5. Error handling strategy
 

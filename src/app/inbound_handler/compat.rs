@@ -64,7 +64,7 @@ where
                 fragmentation: self.fragmentation,
                 protocol_hooks: self.protocol_hooks(),
                 memory_budgets: self.memory_budgets,
-                max_concurrent_assemblies: self.max_concurrent_assemblies,
+                message_assembly: self.message_assembly,
                 recovery_hook: self.recovery_hook.as_deref(),
                 recovery_config: self.recovery_config.clone(),
                 read_timeout_ms: self.read_timeout_ms,

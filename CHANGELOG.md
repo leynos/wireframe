@@ -4,6 +4,78 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Add supplied client transports and post-preamble raw hand-over.
+  `WireframeClientBuilder::for_stream` selects a caller-supplied
+  `AsyncRead + AsyncWrite + Unpin` transport, and `connect_with` runs the
+  framed client over it. The builder's stream type defaults to `TcpStream`, so
+  existing preamble callbacks, `connect`, and pooled clients are unchanged.
+  `WireframeClient::into_transport` flushes accepted frames, runs teardown, and
+  returns the stream with its unread bytes in wire order. The default client
+  codec leaves every incomplete frame in the buffer for that hand-over; a
+  custom codec whose decoder consumes part of a frame cannot return it.
+  `WireframeServer::on_preamble_decode_outcome` returns a `PreambleOutcome`
+  that either enters the framed application or hands the owned `TcpStream` and
+  its unread bytes to an application-owned raw phase, which runs under the same
+  connection accounting, shutdown cancellation, and drain supervision. The
+  callback writes its handshake reply through a write-only view, so it cannot
+  consume bytes that belong to the raw phase. The hand-over carries a separate
+  one-shot teardown awaited after completion, failure, cancellation, or a
+  caught panic, and `drained()` includes it. See
+  [ADR 0027](docs/adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md)
+  and the
+  [users' guide](docs/users-guide.md#running-the-client-over-a-supplied-transport).
+  ([#1031](https://github.com/leynos/wireframe/issues/1031))
+
+- **Breaking:** Bound the client preamble exchange with a default deadline.
+  `WireframeClientBuilder` now starts with `DEFAULT_PREAMBLE_TIMEOUT` (10
+  seconds), matching the server, so a peer that accepts the connection and
+  never answers fails with `ClientError::PreambleTimeout` instead of waiting
+  indefinitely. `preamble_timeout` stores the value on the builder, so it
+  applies in either order relative to `with_preamble`; it previously had no
+  effect when called first. `disable_preamble_timeout` restores an unbounded
+  wait, and the last of the two setters wins. The deadline covers the write and
+  reply handler only; TCP connect and the failure handler run outside it. See
+  the [users' guide](docs/users-guide.md#client-preamble-exchange) and the
+  [migration guide](docs/v0-4-0-migration-guide.md#client-preambles-have-a-deadline-and-typed-rejections).
+  ([#1033](https://github.com/leynos/wireframe/issues/1033))
+
+- **Breaking:** Report a socket write or flush failure during the client
+  preamble as `ClientError::PreambleWrite`. Encoding failures remain
+  `ClientError::PreambleEncode`, and the public `write_preamble` keeps its
+  `bincode::EncodeError` signature and indices. The new
+  `WireframeClientBuilder::on_preamble_reply` and `PreambleExchangeError` let a
+  reply handler return `PreambleExchangeError::rejected` with protocol-defined
+  data, which surfaces as `ClientError::PreambleRejected` with the original
+  error as its source. Legacy `on_preamble_success` handlers still map to
+  `ClientError::PreambleRead`. A text or server-first greeting can use
+  `with_preamble(())` with a reply handler until RFC 0005 lands. See the
+  [users' guide](docs/users-guide.md#text-and-server-first-greetings) and the
+  [migration guide](docs/v0-4-0-migration-guide.md#client-preambles-have-a-deadline-and-typed-rejections).
+  ([#1033](https://github.com/leynos/wireframe/issues/1033))
+
+- Configure message assembly independently of transport fragmentation.
+  `WireframeApp::message_assembly` takes a `MessageAssemblyConfig` that sets
+  the largest assembled message (`with_max_message_size`) and the expiry of an
+  incomplete one (`with_expiry`) for an installed `MessageAssembler`, whether
+  or not fragmentation is enabled. An unset field keeps the value derived from
+  fragmentation, or, when fragmentation is off, from thirty seconds and sixteen
+  times the codec's frame length after it is clamped to the 16 MiB maximum;
+  existing applications are unaffected. The codec's `max_frame_length` now only
+  needs to describe the largest wire frame, and raising the assembly cap does
+  not grow the read buffer. Derived memory budgets grow to admit an explicit
+  cap; explicit `MemoryBudgets` apply as written. An expiry set with
+  `with_expiry` is clamped between 1 ms and 24 hours and cannot be disabled; an
+  expiry inherited from fragmentation is used as written, as before. The
+  connection wakes at the earliest live assembly deadline, so a stalled
+  assembly is evicted at its expiry even when `read_timeout_ms` is longer; an
+  in-flight reply-producing action — a buffered handler or a reply being
+  written to a peer that is not reading — defers the sweep until it settles.
+  Every expired assembly increments the new
+  `wireframe_message_assemblies_expired_total` counter, labelled by `kind`
+  (`buffered` or `streaming`). See
+  [ADR 026](docs/adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md).
+  ([#1019](https://github.com/leynos/wireframe/issues/1019))
+
 - Add an additive multiplexed client session. `wireframe::client::multiplex`
   keeps several requests outstanding on one connection and routes replies by a
   protocol-supplied frame-header key through `FrameCorrelation`, without

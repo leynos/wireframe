@@ -42,6 +42,13 @@ pub enum ClientError {
     /// I/O error reading the server's preamble response.
     #[error("failed to read preamble response: {0}")]
     PreambleRead(#[source] io::Error),
+    /// The server rejected the preamble with protocol-defined data.
+    ///
+    /// A reply handler reports this through
+    /// [`PreambleExchangeError::rejected`](crate::client::PreambleExchangeError::rejected)
+    /// instead of wrapping the refusal in an I/O error.
+    #[error("preamble rejected: {0}")]
+    PreambleRejected(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Preamble exchange timed out.
     #[error("preamble exchange timed out")]
     PreambleTimeout,
@@ -210,6 +217,7 @@ impl ClientError {
             Self::Wireframe(_)
             | Self::PreambleWrite(_)
             | Self::PreambleRead(_)
+            | Self::PreambleRejected(_)
             | Self::PreambleTimeout
             | Self::CorrelationMismatch { .. }
             | Self::StreamCorrelationMismatch { .. }

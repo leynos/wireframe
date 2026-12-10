@@ -1,0 +1,19 @@
+error[E0599]: no method named `connect_pool` found for struct `WireframeClientBuilder<BincodeSerializer, (), (), ClientCodecConfig, DuplexStream>` in the current scope
+  --> tests/ui/client_for_stream_connect_pool_rejected.rs:12:10
+   |
+10 |     let _ = WireframeClientBuilder::new()
+   |             ----------------------------- method `connect_pool` is available on `WireframeClientBuilder`
+11 |         .for_stream::<DuplexStream>()
+12 |         .connect_pool(addr, ClientPoolConfig::default())
+   |          ^^^^^^^^^^^^
+   |
+help: there is a method `connect_with` with a similar name, but with different arguments
+  --> src/client/builder/connect.rs
+   |
+   |   impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
+...
+   | /     pub async fn connect_with(
+   | |         self,
+   | |         stream: T,
+   | |     ) -> Result<WireframeClient<S, RewindStream<T>, C, F>, ClientError> {
+   | |_______________________________________________________________________^
