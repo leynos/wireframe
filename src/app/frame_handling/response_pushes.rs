@@ -339,7 +339,7 @@ where
                 result?;
                 // The frame left its lane through this write, so it is no
                 // longer a candidate for a close-deadline discard report.
-                actor.accepted_frame_written();
+                actor.record_frame_written();
                 return Ok(PushWrite::Written);
             }
             response = handler.poll_while_running() => Some(response),

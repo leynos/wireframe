@@ -5,6 +5,7 @@
 //! the scheduler stays small enough to review.
 
 use super::*;
+use crate::session::SessionRegistry;
 
 /// What a streaming handler does once its body is released.
 #[derive(Clone, Copy)]
@@ -98,7 +99,9 @@ pub(super) struct Paired {
     /// Signalled when the drain reaches the gated parked reply.
     pub(super) gated: Arc<Notify>,
     /// Frees the gated parked reply when notified.
-    gate_release: Arc<Notify>,
+    pub(super) gate_release: Arc<Notify>,
+    /// Registry the connection publishes its handle to.
+    pub(super) registry: Arc<SessionRegistry<Bytes>>,
 }
 
 /// Spawn the connection under test and park two messages behind its body.
@@ -110,11 +113,13 @@ pub(super) async fn parked_pair(finish: AfterRelease) -> TestResult<Paired> {
     let release = Arc::new(Notify::new());
     let gated = Arc::new(Notify::new());
     let gate_release = Arc::new(Notify::new());
+    let registry = Arc::new(SessionRegistry::<Bytes>::new());
     let app = scenario_app(
         holding_handler(Arc::clone(&started), Arc::clone(&release), finish),
         Arc::clone(&gated),
         Arc::clone(&gate_release),
-    )?;
+    )?
+    .with_session_registry(Arc::clone(&registry));
     let Scenario {
         mut client,
         connection,
@@ -128,6 +133,7 @@ pub(super) async fn parked_pair(finish: AfterRelease) -> TestResult<Paired> {
         release,
         gated,
         gate_release,
+        registry,
     })
 }
 

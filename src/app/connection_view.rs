@@ -13,7 +13,7 @@
 //! handler can still hold the state when teardown receives it. The preamble is
 //! different: it is immutable and shared behind a reference count, which is
 //! what lets the `'static` view passed to setup carry it too. See
-//! [ADR 028](https://github.com/leynos/wireframe/blob/main/docs/adrs/adr-0028-lend-connection-identity-and-state-to-handlers.md).
+//! [ADR 030](https://github.com/leynos/wireframe/blob/main/docs/adrs/adr-0030-lend-connection-identity-and-state-to-handlers.md).
 //!
 //! [`WireframeApp::on_connection_setup`]: crate::app::WireframeApp::on_connection_setup
 

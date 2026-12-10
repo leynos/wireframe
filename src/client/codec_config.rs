@@ -8,10 +8,10 @@
 use std::io;
 
 use bytes::{Bytes, BytesMut};
-use tokio_util::codec::{Encoder, LengthDelimitedCodec};
+use tokio_util::codec::{Decoder, Encoder, LengthDelimitedCodec};
 
 use crate::{
-    codec::FrameCodec,
+    codec::{BufferState, FrameCodec},
     frame::{Endianness, LengthFormat},
 };
 
@@ -142,6 +142,15 @@ impl ClientCodecConfig {
         builder.max_frame_length(self.max_frame_length);
         builder.new_codec()
     }
+
+    /// Build the peek-based decoder with the configured wire limits.
+    pub(crate) fn build_decoder(&self) -> ClientLengthDelimitedDecoder {
+        ClientLengthDelimitedDecoder {
+            inner: self.build_codec(),
+            length_format: self.length_format,
+            max_frame_length: self.max_frame_length,
+        }
+    }
 }
 
 /// Encoder half of the default client codec.
@@ -160,6 +169,48 @@ impl Encoder<BytesMut> for ClientLengthDelimitedEncoder {
     }
 }
 
+/// Decoder half of the default client codec.
+///
+/// The decoder classifies the buffered prefix before delegating to the
+/// stateful [`LengthDelimitedCodec`]. An incomplete frame therefore stays in
+/// the framed reader's buffer rather than being consumed into decoder state,
+/// which is what lets
+/// [`WireframeClient::into_transport`](super::WireframeClient::into_transport)
+/// return every byte the reader had already taken from the stream.
+#[doc(hidden)]
+pub struct ClientLengthDelimitedDecoder {
+    /// Stateful decoder used once a whole frame is buffered.
+    inner: LengthDelimitedCodec,
+    /// Width and byte order of the wire length prefix.
+    length_format: LengthFormat,
+    /// Maximum payload accepted before a frame is reported as oversized.
+    max_frame_length: usize,
+}
+
+impl Decoder for ClientLengthDelimitedDecoder {
+    type Item = BytesMut;
+    type Error = io::Error;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        match BufferState::classify_with(src, self.length_format, self.max_frame_length) {
+            BufferState::HeaderIncomplete { bytes_received } => {
+                src.reserve(self.length_format.bytes() - bytes_received);
+                Ok(None)
+            }
+            BufferState::PayloadIncomplete {
+                bytes_received,
+                expected,
+            } => {
+                src.reserve(expected - bytes_received);
+                Ok(None)
+            }
+            // A complete frame is safe to consume. An oversized one is handed
+            // to the inner decoder so its framing error survives to the caller.
+            BufferState::Complete | BufferState::Oversized => self.inner.decode(src),
+        }
+    }
+}
+
 /// Default client framing: a configurable length prefix.
 ///
 /// The frame type is [`BytesMut`] because that is what `LengthDelimitedCodec`
@@ -167,10 +218,10 @@ impl Encoder<BytesMut> for ClientLengthDelimitedEncoder {
 /// hooks, which mutate it in place, without being copied.
 impl FrameCodec for ClientCodecConfig {
     type Frame = BytesMut;
-    type Decoder = LengthDelimitedCodec;
+    type Decoder = ClientLengthDelimitedDecoder;
     type Encoder = ClientLengthDelimitedEncoder;
 
-    fn decoder(&self) -> Self::Decoder { self.build_codec() }
+    fn decoder(&self) -> Self::Decoder { self.build_decoder() }
 
     fn encoder(&self) -> Self::Encoder { ClientLengthDelimitedEncoder(self.build_codec()) }
 

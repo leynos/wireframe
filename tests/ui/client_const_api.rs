@@ -6,6 +6,7 @@ use tracing::Level;
 use wireframe::{
     client::{
         ClientCodecConfig,
+        MultiplexConfig,
         SendStreamingConfig,
         SendStreamingOutcome,
         SocketOptions,
@@ -74,6 +75,11 @@ const fn configure_tracing(config: TracingConfig, level: Level) -> TracingConfig
         .with_all_timing(true)
 }
 
+const fn configure_multiplex(config: MultiplexConfig) -> (MultiplexConfig, usize) {
+    let configured = config.max_pending(16);
+    (configured, configured.max_pending_value())
+}
+
 const fn configure_streaming(
     config: SendStreamingConfig,
     timeout: Duration,
@@ -107,6 +113,7 @@ fn main() {
         STREAMING_FRAMES_SENT,
         configure_socket_options,
         configure_codec,
+        configure_multiplex,
         configure_tracing,
         configure_streaming,
         configure_builder_socket,

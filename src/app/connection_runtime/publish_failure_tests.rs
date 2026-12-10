@@ -50,7 +50,8 @@ async fn an_unbuildable_push_template_ends_the_connection_before_setup() {
         .await
         .expect("prepare application");
     let shutdown = CancellationToken::new();
-    let mut processing = context(&prepared, &shutdown);
+    let drain = crate::close::DrainSignal::never();
+    let mut processing = context(&prepared, &shutdown, &drain);
     // Preparation rejects this capacity, so it is only reachable from a test
     // that bypasses the prepared template on purpose.
     processing.push_queues = PushQueues::<Bytes>::builder().high_capacity(0);

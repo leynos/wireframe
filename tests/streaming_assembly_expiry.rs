@@ -1,11 +1,11 @@
 //! Deterministic expiry of a streaming assembly during a connection read wait.
 //!
-//! The connection loop purges at the start of a step and then waits for the
-//! next frame, so a deadline can pass during that wait. This test drives a
-//! real prepared connection over an in-memory transport that signals every
-//! read poll, proving the loop is waiting on the transport when the deadline
-//! passes, then sends the continuation. The body must observe exactly one
-//! `TimedOut` and the later deferred report must not cause a second attempt.
+//! The connection loop purges at the start of a step and waits for the next
+//! frame only until the earliest assembly deadline. This test drives a real
+//! prepared connection over an in-memory transport that signals every read
+//! poll, proving the loop is waiting on the transport when the deadline
+//! passes. The read wait must wake, fail the body exactly once, and a
+//! continuation that arrives afterwards must not produce a second attempt.
 
 #![forbid(unsafe_code)]
 
@@ -148,25 +148,36 @@ async fn send_assembly(
     Ok(())
 }
 
-/// Require the reporting purge to have reported exactly one deferred identity.
+/// Require the deadline wake to have reported exactly one fresh eviction.
 ///
 /// The event is emitted only where a reporting purge hands evicted streaming
-/// identities to the connection loop and records how many of them were
-/// deferred by an admission sweep. A reader poll or a fresh eviction cannot
-/// produce `deferred=1`.
-fn assert_reporting_purge_reported(log: &mut LoggerHandle) -> TestResult {
+/// identities to the connection loop, with the counts it observed. A read-wait
+/// deadline wake evicts the body itself, so the record carries one fresh
+/// eviction and no deferred identity from an admission sweep.
+fn assert_deadline_purge_reported(log: &mut LoggerHandle) -> TestResult {
     let mut reported = false;
     while let Some(record) = log.pop() {
-        let args = record.args();
-        if args.contains("streaming message assemblies expired") && args.contains("deferred=1") {
-            reported = true;
-        }
+        reported |= is_deadline_purge(record.args());
     }
     if reported {
         Ok(())
     } else {
-        Err("the reporting purge never reported one deferred identity".into())
+        Err("the deadline wake never reported the evicted streaming body".into())
     }
+}
+
+/// Whether a captured record is the deadline purge's one-eviction report.
+///
+/// The record must name the eviction count and the absence of a deferred
+/// identity, so a later admission sweep's report cannot satisfy it.
+fn is_deadline_purge(args: &str) -> bool {
+    [
+        "streaming message assemblies expired",
+        "newly_evicted=1",
+        "deferred=0",
+    ]
+    .iter()
+    .all(|needle| args.contains(needle))
 }
 
 /// Wait until the loop has parked on the reader more than `after` times.
@@ -241,6 +252,8 @@ async fn a_continuation_after_the_read_wait_times_out_once() -> TestResult {
     let mut client = Framed::new(client_stream, codec);
 
     let first = test_helpers::first_frame_payload(MessageKey(1), b"alpha", false, None)?;
+    // Clear before the frame so the deadline purge's own record is captured.
+    log.clear();
     send_assembly(&mut client, &first).await?;
     timeout(WAIT, first_chunk_seen.notified())
         .await
@@ -249,25 +262,23 @@ async fn a_continuation_after_the_read_wait_times_out_once() -> TestResult {
     // The loop has delivered the first chunk; wait until it parks on the
     // reader, which is the read wait the deadline must pass during.
     wait_for_read_wait(&idle, &idle_polls, 0).await?;
-    // With a 60-second read timeout no other event can start a step, so no
-    // reporting purge can run between this parking and the continuation.
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // The wait is bounded by the assembly deadline, so the loop wakes without
+    // any further frame and fails the body itself.
+    wait_for_a_recorded_error(&observed).await?;
+    assert_deadline_purge_reported(&mut log)?;
 
     let idle_before_continuation = idle_polls.load(Ordering::SeqCst);
-    log.clear();
+    // The continuation arrives after the body was evicted. It must be read
+    // without producing a second body error.
     let last = test_helpers::continuation_frame_payload(MessageKey(1), 1.into(), b"beta", true)?;
     send_assembly(&mut client, &last).await?;
-    wait_for_a_recorded_error(&observed).await?;
 
-    // The step that handled the continuation ends after failing the body, and
-    // the next step purges before it parks on the reader. A parking beyond the
-    // pre-continuation count therefore proves the deferred identity report has
-    // been processed. A duplicate notification would surface as a second
-    // recorded error.
+    // The step that handled the continuation ends by parking on the reader
+    // again. A parking beyond the pre-continuation count therefore proves the
+    // late frame was processed, and any duplicate notification would surface
+    // as a second recorded error.
     wait_for_read_wait(&idle, &idle_polls, idle_before_continuation).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
-
-    assert_reporting_purge_reported(&mut log)?;
     let kinds = observed
         .lock()
         .map_err(|_| "observed kinds poisoned")?

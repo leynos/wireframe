@@ -154,6 +154,7 @@ fn measure_with(assembly: &mut Option<MessageAssemblyState>, parked: &ParkedQueu
         ),
         read_timeout_ms: 0,
     };
+    let close = crate::close::CloseControl::new();
     let handles = DispatchHandles {
         assembly,
         pipeline: &mut pipeline,
@@ -162,6 +163,7 @@ fn measure_with(assembly: &mut Option<MessageAssemblyState>, parked: &ParkedQueu
         queued: QueuedBytes::new(),
         ctx: &ctx,
         wait: Duration::ZERO,
+        close: &close,
     };
     ChunkBudget::measure(&handles, parked)
 }

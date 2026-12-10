@@ -78,6 +78,12 @@ where
         // action. Once it is, no inbound frame may be dispatched, so the
         // terminal exchange takes over and the reader is not polled at all.
         if self.is_closing() {
+            // A frame read before the close is discarded: no request may be
+            // served after it, and the loop carries the close out at its next
+            // step. The live reply still takes the terminal exchange.
+            if let ObservedAction::Frame(_) = action {
+                return Ok(Dispatch::Continue);
+            }
             return self.dispatch_terminal(state, queued, action).await;
         }
         // Built from field borrows rather than through `handles`, because the
@@ -90,6 +96,7 @@ where
             queued,
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         };
         let (unobserved, cause) = observe_peer(handles.actor, self.peer_eof);
         let observation = PeerObservation::new(self.peer_eof, &unobserved, &cause);
@@ -136,6 +143,13 @@ where
         queued: QueuedBytes,
         action: ObservedAction<'_, F::Frame>,
     ) -> io::Result<Dispatch> {
+        // An immediate close cancels the remaining work instead of running a
+        // terminal exchange: the handler may have requested it through its
+        // push handle while returning an ordinary response.
+        if self.close.is_aborting() {
+            state.streams.abort();
+            return Ok(Dispatch::Stop);
+        }
         let handles = DispatchHandles {
             assembly: &mut self.inbound.message_assembly,
             pipeline: &mut self.inbound.pipeline,
@@ -144,6 +158,7 @@ where
             queued,
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         };
         let dispatch = run_action(action, state, handles).await;
         settle_dispatch(dispatch, self.inbound, &self.recovery)

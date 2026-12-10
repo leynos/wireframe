@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 028: lend connection identity and state to handlers
+# Architectural decision record (ADR) 030: lend connection identity and state to handlers
 
 ## Status
 
@@ -134,14 +134,14 @@ accessors:
 - `peer_addr()` returns the accepted socket's peer address, when one exists;
 - `preamble::<P>()` returns the preamble the server accepted for the
   connection, as
-  [ADR 027](adr-0027-carry-the-decoded-preamble-into-the-connection-context.md)
+  [ADR 029](adr-0029-carry-the-decoded-preamble-into-the-connection-context.md)
   carries it; and
 - `state::<T>()` returns `Option<&'conn T>`, borrowing the setup value.
 
 The preamble and the state are held differently, because setup needs one and
 cannot have the other. The state is borrowed for `'conn`, which is what lets
 teardown take it by value. The preamble is immutable and shared behind the
-reference count ADR 027 already gave it, so the `'static` view passed to setup
+reference count ADR 029 already gave it, so the `'static` view passed to setup
 can carry it and setup can build its value from the opening exchange. The view
 is therefore `Clone` and not `Copy`: cloning copies the identity and the
 borrow, and shares the preamble. Borrowing the preamble instead would have kept

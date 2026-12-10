@@ -18,6 +18,7 @@ fn compile_tests() {
     t.pass("tests/ui/client_const_api.rs");
     t.pass("tests/ui/client_request_hook_forms.rs");
     t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
+    t.pass("tests/ui/client_multiplex_api.rs");
     t.pass("tests/ui/codec_shared_const_api.rs");
     t.pass("tests/ui/const_config_docs_example.rs");
     t.pass("tests/ui/fragment_const_api.rs");
@@ -54,7 +55,15 @@ fn compile_tests() {
     t.pass("tests/ui/client_error_wildcard_match.rs");
     t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
     t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
+    t.pass("tests/ui/client_preamble_legacy_handler.rs");
+    t.pass("tests/ui/client_preamble_reply_handler.rs");
     t.pass("tests/ui/client_with_codec.rs");
+    t.pass("tests/ui/client_for_stream_connect_with_pass.rs");
+    t.compile_fail("tests/ui/client_for_stream_connect_rejected.rs");
+    // Pooling needs a TCP stream the pool can dial, so `connect_pool` is
+    // absent once a supplied stream is selected.
+    #[cfg(feature = "pool")]
+    t.compile_fail("tests/ui/client_for_stream_connect_pool_rejected.rs");
     t.compile_fail("tests/ui/client_codec_setter_after_with_codec.rs");
     t.compile_fail("tests/ui/client_codec_config_on_custom_codec.rs");
     t.compile_fail("tests/ui/message_assembly_error_exhaustive_match.rs");

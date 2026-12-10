@@ -109,7 +109,7 @@ mod lending_tests;
 #[path = "publish_failure_tests.rs"]
 mod publish_failure_tests;
 
-use std::{collections::HashMap, io, num::NonZeroUsize, panic::AssertUnwindSafe};
+use std::{collections::HashMap, io, panic::AssertUnwindSafe};
 
 use finalizer::{ConnectionFinalizer, FinalizationOutcome};
 use futures::FutureExt;
@@ -128,6 +128,7 @@ use super::{
     },
     lifecycle::{ConnectionTeardown, lend_state},
     memory_budgets::MemoryBudgets,
+    message_assembly_config::MessageAssemblyConfig,
 };
 use crate::{
     close::DrainSignal,
@@ -168,8 +169,8 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(crate) message_assembly: MessageAssemblyConfig,
     /// Maximum interval to wait for the next inbound frame.
     pub(crate) read_timeout_ms: u64,
     /// Per-connection shutdown signal; cancelling it stops this connection.
@@ -260,7 +261,7 @@ where
     /// panic. The setup value is different: handlers borrow `C` through the
     /// view, so a handler that panics part-way through an update can leave
     /// `C` logically inconsistent, and teardown still receives it. That is
-    /// the contract ADR 028 records: `AssertUnwindSafe` is memory-safe here
+    /// the contract ADR 030 records: `AssertUnwindSafe` is memory-safe here
     /// because `C` is only ever shared (`&C`), and an application whose
     /// teardown depends on an invariant must protect it with a poisoning
     /// lock or re-check it. Setup and teardown panics are intentionally *not*
@@ -317,7 +318,7 @@ where
             fragmentation,
             protocol_hooks,
             memory_budgets,
-            max_concurrent_assemblies,
+            message_assembly,
             read_timeout_ms,
             shutdown,
             drain,
@@ -339,7 +340,7 @@ where
                 fragmentation,
                 protocol_hooks,
                 memory_budgets,
-                max_concurrent_assemblies,
+                message_assembly,
                 recovery_hook,
                 recovery_config,
                 read_timeout_ms,

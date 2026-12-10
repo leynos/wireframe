@@ -42,6 +42,13 @@ pub enum ClientError {
     /// I/O error reading the server's preamble response.
     #[error("failed to read preamble response: {0}")]
     PreambleRead(#[source] io::Error),
+    /// The server rejected the preamble with protocol-defined data.
+    ///
+    /// A reply handler reports this through
+    /// [`PreambleExchangeError::rejected`](crate::client::PreambleExchangeError::rejected)
+    /// instead of wrapping the refusal in an I/O error.
+    #[error("preamble rejected: {0}")]
+    PreambleRejected(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// Preamble exchange timed out.
     #[error("preamble exchange timed out")]
     PreambleTimeout,
@@ -108,6 +115,32 @@ pub enum ClientError {
         #[source]
         source: ClientHookError,
     },
+    /// A multiplexed session refused a request at its pending limit.
+    ///
+    /// The limit counts retained keys, including requests whose waiter has
+    /// gone away but whose reply may still arrive. A later call can succeed
+    /// once a reply releases one of them.
+    #[error("multiplex pending limit reached ({limit})")]
+    PendingLimitReached {
+        /// Maximum number of outstanding requests the session admits.
+        limit: usize,
+    },
+    /// The correlation key is already outstanding on this session.
+    ///
+    /// The caller owns key allocation and reuse. A published key stays
+    /// reserved until its reply arrives or the session closes. Dropping a
+    /// waiter before its request is published releases the key at once.
+    #[error("correlation key is already pending")]
+    DuplicateCorrelationKey,
+    /// The multiplexed session ended before the request was answered.
+    #[error("multiplexed session closed (published: {published})")]
+    SessionClosed {
+        /// Whether the request may already have reached the peer.
+        ///
+        /// A published request can be retried only if the protocol tolerates a
+        /// duplicate; an unpublished one was never written.
+        published: bool,
+    },
 }
 
 impl ClientError {
@@ -138,6 +171,19 @@ impl ClientError {
     #[cfg(feature = "pool")]
     pub(crate) const fn scheduler_failed() -> Self { Self::SchedulerFailed }
 
+    /// Build the error returned when a multiplexed session is full.
+    pub(crate) const fn pending_limit_reached(limit: usize) -> Self {
+        Self::PendingLimitReached { limit }
+    }
+
+    /// Build the error returned when a correlation key is already outstanding.
+    pub(crate) const fn duplicate_correlation_key() -> Self { Self::DuplicateCorrelationKey }
+
+    /// Build the error returned when a multiplexed session ends.
+    pub(crate) const fn session_closed(published: bool) -> Self {
+        Self::SessionClosed { published }
+    }
+
     /// Return `true` when this error leaves the underlying connection unsafe
     /// to reuse in the pool.
     ///
@@ -157,15 +203,19 @@ impl ClientError {
             Self::Wireframe(_)
             | Self::PreambleWrite(_)
             | Self::PreambleRead(_)
+            | Self::PreambleRejected(_)
             | Self::PreambleTimeout
             | Self::CorrelationMismatch { .. }
             | Self::StreamCorrelationMismatch { .. }
-            | Self::HookRejected { .. } => true,
+            | Self::HookRejected { .. }
+            | Self::SessionClosed { .. } => true,
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
             | Self::PoolClosed
-            | Self::SchedulerFailed => false,
+            | Self::SchedulerFailed
+            | Self::PendingLimitReached { .. }
+            | Self::DuplicateCorrelationKey => false,
         }
     }
 }
@@ -265,6 +315,22 @@ mod tests {
         assert!(
             !error.should_recycle_connection(),
             "assertion failed: !error.should_recycle_connection()"
+        );
+    }
+
+    #[rstest]
+    #[case(ClientError::SessionClosed { published: true }, true)]
+    #[case(ClientError::SessionClosed { published: false }, true)]
+    #[case(ClientError::PendingLimitReached { limit: 1 }, false)]
+    #[case(ClientError::DuplicateCorrelationKey, false)]
+    fn multiplex_errors_have_the_expected_recycle_rule(
+        #[case] error: ClientError,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            error.should_recycle_connection(),
+            expected,
+            "should_recycle_connection() should equal expected"
         );
     }
 

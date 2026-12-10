@@ -34,6 +34,10 @@ mod length_delimited;
 pub mod recovery;
 
 pub use error::{CodecError, EofError, FramingError, ProtocolError};
+// Only the client runtime classifies buffers with a configurable prefix, and
+// that runtime is compiled out under `cfg(loom)`.
+#[cfg(not(loom))]
+pub(crate) use length_delimited::BufferState;
 pub(crate) use length_delimited::eof_condition;
 pub use length_delimited::{
     LENGTH_HEADER_SIZE,

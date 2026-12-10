@@ -112,6 +112,12 @@ fn a_handler_requested_close_is_neither_logged_nor_counted_as_an_error() -> Test
     metrics::with_local_recorder(&recorder, || runtime.block_on(reply_then_close()))?;
 
     check_counters(&snapshotter)?;
+    // Emitted through the same subscriber the scenario uses, so an empty
+    // warning scan is meaningful only after this record is captured.
+    tracing::debug!(
+        target: "connection_close_observability",
+        "logger positive control"
+    );
     check_logs(&mut logs)
 }
 
@@ -157,8 +163,16 @@ fn check_counters(snapshotter: &Snapshotter) -> TestResult {
 }
 
 /// Assert a requested close logged nothing at warning level or above.
+///
+/// The positive control proves the capture was installed: without it, an
+/// empty buffer would make the warning assertion vacuous.
 fn check_logs(logs: &mut LoggerHandle) -> TestResult {
+    let mut saw_control = false;
     while let Some(record) = logs.pop() {
+        if record.args().contains("logger positive control") {
+            saw_control = true;
+            continue;
+        }
         if record.level() <= log::Level::Warn {
             return Err(format!(
                 "a requested close logged [{}] {}",
@@ -167,6 +181,9 @@ fn check_logs(logs: &mut LoggerHandle) -> TestResult {
             )
             .into());
         }
+    }
+    if !saw_control {
+        return Err("the log capture was not installed for this scenario".into());
     }
     Ok(())
 }

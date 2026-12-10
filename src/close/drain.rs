@@ -15,8 +15,6 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(not(loom))]
 use super::deadline_after;
-#[cfg(not(loom))]
-use crate::metrics::close::{CloseRequestKind, inc_close_request};
 
 /// Cloneable, one-shot request to drain every connection by a deadline.
 ///
@@ -46,14 +44,23 @@ impl DrainSignal {
     /// excluded from a `--cfg loom` build, where nothing drives the signal
     /// directly, so the method is gated to match.
     #[cfg(not(loom))]
-    pub(crate) fn request(&self, deadline: Duration) {
-        inc_close_request(CloseRequestKind::Drain);
+    pub(crate) fn request(&self, deadline: Duration) -> bool {
         // A deadline that is already set belongs to the first request.
-        self.inner.deadline.get_or_init(|| deadline_after(deadline));
+        let first = self.inner.deadline.set(deadline_after(deadline)).is_ok();
         // Cancelled after the deadline is stored, so a connection woken by the
-        // token always finds the deadline that goes with it.
+        // token always finds the deadline that goes with it. A repeat still
+        // cancels, so waiters that arrived later proceed under the first
+        // deadline.
         self.inner.requested.cancel();
+        first
     }
+
+    /// The deadline the first request stored, if one has been made.
+    ///
+    /// A connection that was already draining keeps its own deadline when the
+    /// server request is forwarded to it, so a caller that must honour both
+    /// reads this value rather than the control's.
+    pub(crate) fn deadline(&self) -> Option<Instant> { self.inner.deadline.get().copied() }
 
     /// Complete once a drain is requested, yielding its deadline.
     pub(crate) async fn requested(&self) -> Instant {
@@ -92,11 +99,7 @@ impl DrainSignal {
     /// A shared signal that is never requested, for fixtures that only
     /// borrow one.
     #[cfg(test)]
-    pub(crate) fn never() -> &'static Self {
-        static NEVER: std::sync::LazyLock<DrainSignal> =
-            std::sync::LazyLock::new(DrainSignal::default);
-        &NEVER
-    }
+    pub(crate) fn never() -> Self { Self::default() }
 }
 
 impl ConnectionStop {

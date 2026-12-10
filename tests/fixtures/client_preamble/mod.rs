@@ -6,7 +6,12 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use futures::FutureExt;
 use rstest::fixture;
-use tokio::{io::AsyncWriteExt, net::TcpListener, sync::oneshot, task::JoinHandle};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::oneshot,
+    task::JoinHandle,
+};
 use wireframe::{
     client::{ClientError, WireframeClient},
     preamble::{read_preamble, write_preamble},
@@ -20,6 +25,9 @@ mod support;
 
 /// Invalid acknowledgement bytes used to exercise preamble-read error-handling.
 pub const INVALID_ACK_BYTES: [u8; 3] = [0xff, 0x00, 0x01];
+
+/// Text reply that refuses the client preamble with protocol status 3.
+pub const REJECTION_BYTES: [u8; 6] = *b"ERR 3\n";
 
 /// Preamble used for testing.
 #[derive(Debug, Clone, PartialEq, Eq, Default, bincode::Encode, bincode::BorrowDecode)]
@@ -265,6 +273,12 @@ impl ClientPreambleWorld {
     #[must_use]
     pub fn was_preamble_read_error(&self) -> bool {
         matches!(self.last_error, Some(ClientError::PreambleRead(_)))
+    }
+
+    /// Check if last error was a typed protocol rejection.
+    #[must_use]
+    pub fn was_preamble_rejected(&self) -> bool {
+        matches!(self.last_error, Some(ClientError::PreambleRejected(_)))
     }
 
     /// Check if client is connected.

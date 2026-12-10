@@ -286,7 +286,7 @@ through a forwarding page.
 
 ## Addendum: 2026-12-04 — handlers receive a connection view
 
-[ADR 028](adr-0028-lend-connection-identity-and-state-to-handlers.md) gives
+[ADR 030](adr-0030-lend-connection-identity-and-state-to-handlers.md) gives
 handlers the connection information this ADR left unreachable. The removal of
 the extractor module, `AppDataStore`, and `WireframeApp::app_data` stands. The
 statements below are superseded to the extent described.
@@ -309,6 +309,6 @@ replacement for the removed `ConnectionInfo` extractor is that accessor.
 
 ### Unchanged: _Outstanding decisions_
 
-ADR 028 is not the typed-handler or extractor layer this section anticipates.
+ADR 030 is not the typed-handler or extractor layer this section anticipates.
 It adds one explicit argument and no extraction machinery, so that future layer
 still needs its own ADR once the RFC 0003 boundary is settled.

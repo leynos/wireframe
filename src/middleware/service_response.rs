@@ -71,15 +71,18 @@ pub(crate) struct DeferredSlot {
 #[derive(Clone, Copy)]
 pub(crate) struct SlotTicket(usize);
 
-/// What one published entry hands to its [`ServiceResponse`].
+/// The body, close, and build instant one published entry hands over.
 ///
-/// Grouped rather than written inline because the body, the close, and the
-/// instant always travel together.
-type TakenEntry = (
-    Option<Response<Envelope, ErasedProtocolError>>,
-    Option<CloseMode>,
-    Instant,
-);
+/// Grouped because the three travel together; a stale ticket yields an empty
+/// entry with no body, close, or instant.
+pub(crate) struct PublishedEntry {
+    /// The response body, moved out of the log.
+    pub(crate) body: Option<Response<Envelope, ErasedProtocolError>>,
+    /// The close the published response asked for.
+    pub(crate) close: Option<CloseMode>,
+    /// When the handler built the response.
+    pub(crate) started: Option<Instant>,
+}
 
 impl std::fmt::Debug for DeferredSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -103,9 +106,22 @@ impl DeferredSlot {
     /// Each call appends its own entry, so a middleware that calls the route
     /// twice keeps both responses.
     pub(crate) fn publish(&self, response: Response<Envelope, ErasedProtocolError>) -> SlotTicket {
+        self.publish_at(response, Instant::now())
+    }
+
+    /// Publish one invocation's response with an explicit build instant.
+    ///
+    /// A caller that already holds the instant the handler returned passes it
+    /// here, so the close deadline starts from that instant rather than from
+    /// whenever the publication ran.
+    pub(crate) fn publish_at(
+        &self,
+        response: Response<Envelope, ErasedProtocolError>,
+        now: Instant,
+    ) -> SlotTicket {
         let published = PublishedClose {
             close: response.close_mode(),
-            started: Instant::now(),
+            started: now,
             body: Some(response),
         };
         let ticket = {
@@ -120,14 +136,25 @@ impl DeferredSlot {
         ticket
     }
 
-    /// The body one published entry holds, and the close it asked for.
+    /// Take the entry published under `ticket`.
     ///
-    /// The body is moved out, while the entry keeps its close and instant so a
-    /// replacement response can still apply the handler's close.
-    pub(super) fn take_entry(&self, ticket: SlotTicket) -> Option<TakenEntry> {
+    /// The body is moved out of the log, while the entry keeps its close and
+    /// instant so a replacement response can still apply the handler's close.
+    /// A stale ticket yields an empty entry.
+    pub(crate) fn take_published(&self, ticket: SlotTicket) -> PublishedEntry {
         let mut bodies = self.lock();
-        let entry = bodies.get_mut(ticket.0)?;
-        Some((entry.body.take(), entry.close, entry.started))
+        match bodies.get_mut(ticket.0) {
+            Some(entry) => PublishedEntry {
+                body: entry.body.take(),
+                close: entry.close,
+                started: Some(entry.started),
+            },
+            None => PublishedEntry {
+                body: None,
+                close: None,
+                started: None,
+            },
+        }
     }
 
     /// Whether any handler has published its response yet.
@@ -252,7 +279,7 @@ impl ServiceResponse {
     ///
     /// The frame bytes remain available to middleware, but the deferred body
     /// is what the connection streams; byte mutations do not apply to it. The
-    /// route service builds its replies with [`with_published`](Self::with_published);
+    /// route service builds its replies with [`from_published`](Self::from_published);
     /// this constructor exists for test services that hand over a prebuilt
     /// body.
     #[cfg(test)]
@@ -271,28 +298,19 @@ impl ServiceResponse {
         }
     }
 
-    /// Create a response that carries the body one published entry holds.
+    /// Create a response from an entry already taken from its slot.
     ///
-    /// The entry's body moves into the response, while its close and instant
-    /// stay behind in the request's log so a replacement response still
-    /// applies the close the handler asked for.
+    /// The constructor only packs the owned value; the slot write happened in
+    /// [`DeferredSlot::take_published`], so building a response has no shared
+    /// side effect.
     #[must_use]
-    pub(crate) fn with_published(
-        correlation_id: Option<u64>,
-        slot: &DeferredSlot,
-        ticket: SlotTicket,
-    ) -> Self {
-        let (body, close, started) = slot
-            .take_entry(ticket)
-            .map_or((None, None, None), |(body, close, started)| {
-                (body, close, Some(started))
-            });
+    pub(crate) fn from_published(correlation_id: Option<u64>, entry: PublishedEntry) -> Self {
         Self {
             inner: FrameContainer::new(Vec::new()),
             correlation_id,
-            deferred: Some(Arc::new(Mutex::new(body))),
-            deferred_close: close,
-            deferred_started: started,
+            deferred: Some(Arc::new(Mutex::new(entry.body))),
+            deferred_close: entry.close,
+            deferred_started: entry.started,
         }
     }
 

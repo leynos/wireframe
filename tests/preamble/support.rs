@@ -26,8 +26,9 @@ use tokio::{
 };
 use wireframe::{
     app::{Envelope, WireframeApp},
+    codec::LengthDelimitedFrameCodec,
     serializer::{BincodeSerializer, Serializer},
-    server::WireframeServer,
+    server::{AppFactory, WireframeServer},
 };
 use wireframe_testing::{TestResult, encode_frame, unused_listener};
 
@@ -117,12 +118,7 @@ pub(crate) async fn with_running_server<F, T, Fut, B>(
     block: B,
 ) -> TestResult
 where
-    F: wireframe::server::AppFactory<
-            wireframe::serializer::BincodeSerializer,
-            (),
-            wireframe::app::Envelope,
-            wireframe::codec::LengthDelimitedFrameCodec,
-        >,
+    F: AppFactory<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>,
     T: wireframe::preamble::Preamble,
     Fut: std::future::Future<Output = TestResult>,
     B: FnOnce(std::net::SocketAddr) -> Fut,

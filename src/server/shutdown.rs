@@ -7,7 +7,10 @@ use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::ServerError;
-use crate::close::DrainSignal;
+use crate::{
+    close::DrainSignal,
+    metrics::close::{CloseRequestKind, inc_close_request},
+};
 
 /// Terminal state published after the server supervisor exits.
 #[derive(Clone, Debug)]
@@ -139,7 +142,13 @@ impl ServerShutdown {
     ///     Ok(())
     /// }
     /// ```
-    pub fn stop_with_drain(&self, deadline: Duration) { self.inner.drain.request(deadline); }
+    pub fn stop_with_drain(&self, deadline: Duration) {
+        // Only the call that stores the deadline counts; a repeat against an
+        // already-draining server is the same close.
+        if self.inner.drain.request(deadline) {
+            inc_close_request(CloseRequestKind::Drain);
+        }
+    }
 
     /// Wait for the server supervisor's terminal outcome.
     ///

@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 027: carry the decoded preamble into the connection context
+# Architectural decision record (ADR) 029: carry the decoded preamble into the connection context
 
 ## Status
 
@@ -201,7 +201,7 @@ application graph that ADR 012 prepares once and shares across connections.
 
 ## Addendum: 2026-12-07 — handlers and setup read the preamble
 
-[ADR 028](adr-0028-lend-connection-identity-and-state-to-handlers.md) gives
+[ADR 030](adr-0030-lend-connection-identity-and-state-to-handlers.md) gives
 route handlers, streaming handlers, middleware, and connection setup a
 `ConnectionView`, and that view exposes the accepted preamble through
 `ConnectionView::preamble::<P>()`. The decision above stands; the statements
@@ -224,7 +224,7 @@ view hold it.
 ### Superseded: the handler surface in _Goals and non-goals_
 
 "Changing what route handlers, streaming handlers, and middleware receive" was
-out of scope here and is delivered by ADR 028.
+out of scope here and is delivered by ADR 030.
 
 ### Extended: the preamble's lifetime
 
@@ -232,3 +232,15 @@ A handler's view borrows for the handler call and cannot outlive it. The
 `'static` view passed to setup can be cloned and kept, exactly as a hook can
 keep a clone of its `ConnectionContext`: the preamble is dropped with the
 connection, or with the last such clone if setup kept one beyond it.
+
+## Addendum 2026-12-10: connections handed to a raw phase
+
+This addendum extends "Decision outcome"; it supersedes nothing.
+[ADR 0027](adr-0027-supplied-client-transports-and-post-preamble-handover.md)
+added `on_preamble_decode_outcome`, whose `PreambleOutcome::Handover` gives the
+accepted stream to a raw-phase runner instead of the application. Such a
+connection never builds a `ConnectionContext`, so there is no origin to carry
+the preamble. `complete_handshake` returns the preamble only in its framed
+outcome and drops it on hand-over, before the raw phase runs. The outcome
+callback borrows the preamble, so an application moves whatever its raw phase
+needs into the hand-over closure.

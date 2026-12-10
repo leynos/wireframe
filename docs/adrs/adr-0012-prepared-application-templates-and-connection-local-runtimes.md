@@ -1199,7 +1199,7 @@ accessor. The before-and-after evidence is recorded on the issue.
 
 ## Addendum: 2026-12-04 — handlers borrow the setup value
 
-[ADR 028](adr-0028-lend-connection-identity-and-state-to-handlers.md) lends the
+[ADR 030](adr-0030-lend-connection-identity-and-state-to-handlers.md) lends the
 connection's setup value to handlers. The decision text above is retained
 unchanged; the statements below are superseded to the extent described, and the
 rest of each section stands.

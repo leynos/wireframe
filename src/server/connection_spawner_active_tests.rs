@@ -272,3 +272,6 @@ fn gauge_released_when_connection_task_panics() {
     })
     .expect("run the panicking-connection scenario");
 }
+
+#[path = "connection_spawner_handover_tests.rs"]
+mod handover_tests;

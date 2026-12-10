@@ -49,6 +49,14 @@ impl AssemblyTracker {
     /// Number of live partial assemblies.
     pub(super) fn len(&self) -> usize { self.assemblies.len() }
 
+    /// Start time of the oldest live partial assembly.
+    ///
+    /// The deadline index is ordered by start time, so the first entry is the
+    /// one that reaches its expiry soonest. `None` when no partial is live.
+    pub(super) fn earliest_start(&self) -> Option<Instant> {
+        self.expiry_index.first().map(|(started_at, _)| *started_at)
+    }
+
     /// Whether `key` already has a live partial assembly.
     pub(super) fn contains_key(&self, key: MessageKey) -> bool {
         self.assemblies.contains_key(&key)

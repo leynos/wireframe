@@ -12,6 +12,8 @@
 #[cfg(feature = "metrics")]
 use metrics::counter;
 
+use crate::close::{CloseError, CloseRequest};
+
 /// Name of the counter tracking close requests.
 ///
 /// The `mode` label is `"graceful"`, `"immediate"`, or `"drain"` for a server
@@ -168,3 +170,31 @@ pub(crate) fn inc_close_preemption(cause: ClosePreemptionCause) {
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
 pub(crate) const fn inc_close_preemption(_cause: ClosePreemptionCause) {}
+
+/// Record the counter effect of one close-request attempt.
+///
+/// The control records the transition; the boundary that asked for it records
+/// the counters, so a query or a wait never moves a metric.
+pub(crate) fn record_request_result(
+    kind: CloseRequestKind,
+    result: Result<CloseRequest, CloseError>,
+) {
+    match result {
+        Ok(CloseRequest::Accepted) => inc_close_request(kind),
+        Ok(CloseRequest::AlreadyClosed) => inc_close_outcome(CloseOutcomeKind::AlreadyClosed),
+        Ok(CloseRequest::AlreadyClosing) => {}
+        Err(CloseError::Unattached) => inc_close_outcome(CloseOutcomeKind::Unattached),
+    }
+}
+
+/// Record an optional request result, as the reply-close path produces.
+pub(crate) fn record_optional_request_result(
+    kind: CloseRequestKind,
+    result: Result<Option<CloseRequest>, CloseError>,
+) {
+    match result {
+        Ok(Some(request)) => record_request_result(kind, Ok(request)),
+        Err(error) => record_request_result(kind, Err(error)),
+        Ok(None) => {}
+    }
+}

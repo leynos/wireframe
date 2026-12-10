@@ -1,8 +1,11 @@
-# Architectural decision record (ADR) 026: server-initiated connection close
+# Architectural decision record (ADR) 028: server-initiated connection close
 
 ## Status
 
-Accepted.
+Accepted on 2026-12-07, proposed on 2026-12-04. A server may close one
+connection gracefully, with its accepted output flushed under a deadline, or
+immediately, from a handler response, a push handle, a session registry entry,
+or a server drain.
 
 An application can close one server connection, gracefully or immediately, from
 a handler, from another task, or through a server stop with a drain deadline.
@@ -49,7 +52,9 @@ interim capability and answers the open question for it.
 - A graceful close must write output the connection had already accepted, and
   must still be bounded when a peer stops reading or a handler never returns.
 - An immediate close must stop the connection's work and release its
-  transport within a bound, whatever the connection is doing. A teardown
+  transport within a bound for the work the preemption loop drives. Protocol
+  work that runs synchronously before that loop starts, such as
+  `on_connection_setup` execution, is not covered by that bound. A teardown
   callback runs afterwards and is never cut short.
 - A requested close is a normal completion, not an error, and connection
   teardown must still run exactly once.
@@ -183,25 +188,25 @@ the deadline passes is abandoned, and the connection closes immediately. The
 publication instant precedes any post-handler middleware, so the loop can
 enforce the deadline while that middleware is pending. The connection hands the
 route a shared slot, and middleware that rebuilds the request must carry that
-slot onto the rebuilt request; without it the handler's close cannot reach the
-connection, and the route service logs the absence instead of substituting a
-hidden fallback. Forwarding the original request keeps the slot it carries. A
-spawned task does not inherit any connection state, so a request rebuilt in
-that child without the carried slot cannot publish; such a reply still carries
-its own close, so forwarding it preserves the close, but the deadline cannot
-bound middleware that waits outside the connection's task. A public connection
-scope for middleware is tracked by issue #1014. A middleware that calls the
-route more than once keeps every response: each call publishes its own entry
-and the reply takes the entry its own call published, so a second body or close
-cannot overwrite the first. Middleware that replaces the response discards its
-body but does not cancel the close: a graceful close keeps the handler's
-deadline and bounds the replacement, and an immediate close is applied after
-the replacement is written. A graceful close is recorded before the reply is
-delivered, so its deadline bounds that delivery; an immediate handler close is
-applied after the reply has been written, because an immediate close still
-delivers its reply in full. A handler must not await `PushHandle::close` on its
-own connection, because the connection cannot finish closing until the handler
-returns.
+slot onto the rebuilt request with `ServiceRequest::carry_close_from`; without
+it the handler's close cannot reach the connection, and the route service logs
+the absence instead of substituting a hidden fallback. Forwarding the original
+request keeps the slot it carries. A spawned task does not inherit any
+connection state, so a request rebuilt in that child without the carried slot
+cannot publish; such a reply still carries its own close, so forwarding it
+preserves the close, but the deadline cannot bound middleware that waits
+outside the connection's task. A public connection scope for middleware is
+tracked by issue #1014. A middleware that calls the route more than once keeps
+every response: each call publishes its own entry and the reply takes the entry
+its own call published, so a second body or close cannot overwrite the first.
+Middleware that replaces the response discards its body but does not cancel the
+close: a graceful close keeps the handler's deadline and bounds the
+replacement, and an immediate close is applied after the replacement is
+written. A graceful close is recorded before the reply is delivered, so its
+deadline bounds that delivery; an immediate handler close is applied after the
+reply has been written, because an immediate close still delivers its reply in
+full. A handler must not await `PushHandle::close` on its own connection,
+because the connection cannot finish closing until the handler returns.
 
 Only routes registered with `route_response` or `route_fallible_response`, and
 the application's fallback handler, return a `Response`. Giving every handler
@@ -247,7 +252,7 @@ amendment in a dated addendum.
 
 ## Addendum: 2026-12-07 — handlers and middleware have a connection scope
 
-[ADR 028](adr-0028-lend-connection-identity-and-state-to-handlers.md) gives
+[ADR 030](adr-0030-lend-connection-identity-and-state-to-handlers.md) gives
 route and streaming handlers, middleware, and connection setup a
 `ConnectionView` naming the connection and lending its setup value. The
 decision above stands; the statements below are superseded to the extent
