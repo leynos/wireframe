@@ -555,6 +555,47 @@ attempted count, and the limit, and is reported through the inbound
 deserialization-failure policy. See
 [ADR 021](adrs/adr-0021-bound-concurrent-message-assemblies.md).
 
+### Message assembly limits no longer need an inflated frame length
+
+The largest assembled message and the assembly expiry used to follow the
+fragmentation configuration or, with fragmentation off, the codec's
+`max_frame_length`: sixteen frames and thirty seconds. Those derived values are
+unchanged, so no application has to act. An application that reported its
+logical message size as `max_frame_length`, or enabled fragmentation only to
+reach these limits, can now state them directly and restore the true frame
+length:
+
+<!-- tested-example: migration-message-assembly-config -->
+```rust
+use std::{num::NonZeroUsize, time::Duration};
+
+use wireframe::{
+    app::{MessageAssemblyConfig, WireframeApp},
+    serializer::BincodeSerializer,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cap = NonZeroUsize::new(1024 * 1024).ok_or("the size cap must be non-zero")?;
+    let config = MessageAssemblyConfig::new()
+        .with_max_message_size(cap)
+        .with_expiry(Duration::from_secs(5));
+    let _app = WireframeApp::<BincodeSerializer>::new()?
+        .buffer_capacity(32 * 1024)
+        .message_assembly(config);
+    Ok(())
+}
+```
+
+Without a `memory_budgets` call, the derived budgets grow to admit the cap.
+Explicit budgets apply as written, and the smaller of the cap and
+`bytes_per_message` is the per-message limit. An expiry set with `with_expiry`
+is clamped between 1 ms and 24 hours and cannot be disabled; one inherited from
+a fragmentation `reassembly_timeout` is used as written, as before. The limits
+apply once a `MessageAssembler` is installed. Expired assemblies are counted by
+the new `wireframe_message_assemblies_expired_total` metric, which a directly
+constructed `MessageAssemblyState` also records. See
+[ADR 026](adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md).
+
 ### Fragments count towards budgets
 
 Bytes retained by fragment reassembly now count towards memory-budget read

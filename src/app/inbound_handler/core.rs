@@ -14,7 +14,7 @@
 //! the queue template, the connection's child shutdown token, the
 //! [`SessionRegistry`](crate::session::SessionRegistry), and the peer address.
 
-use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -27,6 +27,7 @@ use super::{
         envelope::{Envelope, Packet},
         frame_handling::{self, FrameOutcome},
         memory_budgets::MemoryBudgets,
+        message_assembly_config::MessageAssemblyConfig,
     },
     MAX_DESER_FAILURES,
     actor::{
@@ -81,8 +82,8 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(crate) message_assembly: MessageAssemblyConfig,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.
@@ -147,6 +148,34 @@ where
     })
 }
 
+/// Resolve the byte budgets this connection enforces.
+///
+/// An explicit [`MemoryBudgets`] value is used as written. Otherwise the
+/// budgets are derived from the codec's frame length, raised when an explicit
+/// assembly cap would otherwise be contradicted by them.
+///
+/// The assembly cap only reaches the derivation when an assembler will use it:
+/// without one the assembly configuration has no effect on the connection, so
+/// it must not inflate budgets sized for a feature that is not installed.
+fn resolve_budgets<S, E, F>(
+    connection: &StreamProcessingContext<'_, S, E, F>,
+    requested_frame_length: usize,
+) -> MemoryBudgets
+where
+    S: Serializer + Send + Sync,
+    E: Packet,
+    F: FrameCodec,
+{
+    let assembly_size_cap = connection
+        .message_assembler
+        .and_then(|_| connection.message_assembly.max_message_size());
+    frame_handling::resolve_effective_budgets(
+        connection.memory_budgets,
+        requested_frame_length,
+        assembly_size_cap,
+    )
+}
+
 /// Read and process frames until the stream closes or an I/O error occurs.
 pub(crate) async fn process_stream<S, E, F, W>(
     stream: W,
@@ -163,10 +192,7 @@ where
     let (mut sink, mut reader, connection_codec) =
         prepare_connection_framing(stream, connection.codec).split();
     let requested_frame_length = connection_codec.max_frame_length();
-    let effective_budgets = frame_handling::resolve_effective_budgets(
-        connection.memory_budgets,
-        requested_frame_length,
-    );
+    let effective_budgets = resolve_budgets(&connection, requested_frame_length);
     // A child token so the guard below cancels only this connection, while a
     // server shutdown still reaches it through the parent.
     let connection_shutdown = connection.shutdown.child_token();
@@ -192,7 +218,7 @@ where
         message_assembler: connection.message_assembler,
         requested_frame_length,
         effective_budgets,
-        max_concurrent_assemblies: connection.max_concurrent_assemblies,
+        message_assembly: connection.message_assembly,
     });
     // Installing the value setup observed — rather than rebuilding an equal
     // one — means state setup leaves in the context carries into every later

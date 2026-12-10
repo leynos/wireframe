@@ -6,6 +6,7 @@ use super::WireframeApp;
 use crate::{
     app::{
         MemoryBudgets,
+        MessageAssemblyConfig,
         Packet,
         builder_defaults::{MAX_READ_TIMEOUT_MS, MIN_READ_TIMEOUT_MS, default_fragmentation},
     },
@@ -65,7 +66,47 @@ where
     /// values remain uncapped unless configured explicitly.
     #[must_use]
     pub const fn max_concurrent_assemblies(mut self, limit: NonZeroUsize) -> Self {
-        self.max_concurrent_assemblies = Some(limit);
+        self.message_assembly = self.message_assembly.with_max_concurrent_assemblies(limit);
+        self
+    }
+
+    /// Configure message assembly independently of transport fragmentation.
+    ///
+    /// The configuration sets the largest assembled message and the expiry of
+    /// an incomplete one for an installed
+    /// [`MessageAssembler`](crate::message_assembler::MessageAssembler),
+    /// whether or not fragmentation is enabled. A setting left unset keeps the
+    /// value derived from the fragmentation configuration or, when
+    /// fragmentation is disabled, from the codec's `max_frame_length`. The
+    /// codec's `max_frame_length` and the read buffer it sizes are unaffected.
+    ///
+    /// When [`memory_budgets`](Self::memory_budgets) is not called, the derived
+    /// budgets grow with an explicit size cap so they never contradict it. An
+    /// explicit budget is honoured as written, and the stricter of it and the
+    /// size cap applies.
+    ///
+    /// This replaces the whole assembly configuration, including a cap set
+    /// earlier through
+    /// [`max_concurrent_assemblies`](Self::max_concurrent_assemblies).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, time::Duration};
+    ///
+    /// use wireframe::app::{MessageAssemblyConfig, WireframeApp};
+    ///
+    /// let config = MessageAssemblyConfig::new()
+    ///     .with_max_message_size(NonZeroUsize::new(1024 * 1024).expect("non-zero"))
+    ///     .with_expiry(Duration::from_secs(5));
+    /// let app: WireframeApp = WireframeApp::new()
+    ///     .expect("builder")
+    ///     .message_assembly(config);
+    /// let _ = app;
+    /// ```
+    #[must_use]
+    pub const fn message_assembly(mut self, config: MessageAssemblyConfig) -> Self {
+        self.message_assembly = config;
         self
     }
 

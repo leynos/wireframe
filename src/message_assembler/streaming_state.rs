@@ -19,6 +19,7 @@ use super::{
     streaming::{StreamingAssembly, StreamingAssemblyId},
     validation,
 };
+use crate::metrics::assembly_expiries::{ExpiredAssemblyKind, add_expired_assemblies};
 
 /// Keys evicted by
 /// [`MessageAssemblyState::purge_expired_detailed`](crate::message_assembler::MessageAssemblyState::purge_expired_detailed).
@@ -307,6 +308,9 @@ impl super::MessageAssemblyState {
     }
 
     /// Sweep both deadline indexes and return the newly evicted records.
+    ///
+    /// Every expiry passes through here, on the admission path as well as the
+    /// reporting one, so this is where each eviction is counted exactly once.
     pub(super) fn purge_expired_internal(
         &mut self,
         now: Instant,
@@ -331,6 +335,8 @@ impl super::MessageAssemblyState {
                 streaming.push(id);
             }
         }
+        add_expired_assemblies(ExpiredAssemblyKind::Buffered, buffered.len());
+        add_expired_assemblies(ExpiredAssemblyKind::Streaming, streaming.len());
         (buffered, streaming)
     }
 
