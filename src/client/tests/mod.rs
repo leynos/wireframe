@@ -23,6 +23,9 @@ mod pool_concurrency;
 mod pool_handle;
 #[cfg(feature = "pool")]
 mod pool_lifecycle;
+mod preamble_builder;
+mod preamble_error;
+mod preamble_exchange;
 mod request_hooks;
 mod request_hooks_support;
 mod send_streaming;

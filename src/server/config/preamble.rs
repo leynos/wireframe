@@ -7,20 +7,13 @@ use bincode::error::DecodeError;
 use futures::future::BoxFuture;
 
 use super::WireframeServer;
-use crate::{
-    app::Packet,
-    codec::FrameCodec,
-    preamble::Preamble,
-    serializer::Serializer,
-    server::{AppFactory, PreambleSuccessHandler, ServerState},
-};
-
-/// Default deadline for reading a connection preamble.
+/// Default deadline for a connection preamble exchange.
 ///
 /// [`WireframeServer::new`] and [`WireframeServer::from_app`] install this
-/// bound so unauthenticated connection setup cannot wait forever. Choose a
+/// bound so an unauthenticated preamble read cannot wait forever. Choose a
 /// different deadline with [`WireframeServer::preamble_timeout`], or opt out
-/// entirely with [`WireframeServer::disable_preamble_timeout`].
+/// entirely with [`WireframeServer::disable_preamble_timeout`]. The client
+/// starts with the same default.
 ///
 /// # Examples
 ///
@@ -31,7 +24,14 @@ use crate::{
 ///
 /// assert_eq!(DEFAULT_PREAMBLE_TIMEOUT, Duration::from_secs(10));
 /// ```
-pub const DEFAULT_PREAMBLE_TIMEOUT: Duration = Duration::from_secs(10);
+pub use crate::preamble::DEFAULT_PREAMBLE_TIMEOUT;
+use crate::{
+    app::Packet,
+    codec::FrameCodec,
+    preamble::Preamble,
+    serializer::Serializer,
+    server::{AppFactory, PreambleSuccessHandler, ServerState},
+};
 
 impl<F, T, S, Ser, Ctx, E, Codec> WireframeServer<F, T, S, Ser, Ctx, E, Codec>
 where

@@ -40,6 +40,7 @@ where
             codec,
             socket_options: self.socket_options,
             preamble_config: self.preamble_config,
+            preamble_timeout: self.preamble_timeout,
             lifecycle_hooks: self.lifecycle_hooks,
             request_hooks: self.request_hooks,
             tracing_config: self.tracing_config,
