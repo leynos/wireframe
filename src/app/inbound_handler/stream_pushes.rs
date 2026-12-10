@@ -115,7 +115,7 @@ where
         // The reader is owed the next pass, so a continuously ready push lane
         // cannot win every biased select and starve the client's frames.
         state.serve_read_first = true;
-        if let Some(step) = self.batch_end_step(state, &written) {
+        if let Some(step) = self.batch_end_step(state, written) {
             return Ok(step);
         }
         if evicted.is_empty() {
