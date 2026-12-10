@@ -5,7 +5,7 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (design review applied; awaiting user approval)
+Status: APPROVED (user approval 2026-12-10; decisions D1 to D12 accepted)
 
 Branch: `10-2-2-record-benchmark-acceptance-thresholds`
 
@@ -84,10 +84,11 @@ valid.
 
 - Implementation begins only after the user approves this plan. The acceptance
   milestone (`EP-M4`) also requires a named performance reviewer to accept ADR
-  0018. No agent, including the design-review panel, may supply that acceptance.
+  0028. No agent, including the design-review panel, may supply that acceptance.
 - No production source changes. Files under `src/` are out of scope, and so is
-  `wireframe_testing/src/`, because `wireframe_testing` 0.3.0 is a published
-  crate (`lading.toml` orders it for release). The witness is test-private.
+  `wireframe_testing/src/`, because `wireframe_testing` 0.4.0-alpha1 is a
+  published crate (`lading.toml` orders it for release). The witness is
+  test-private.
 - Do not modify the benchmark harnesses: `benches/*.rs` and
   `wireframe_testing/src/codec_benchmarks/**`. A changed harness invalidates
   its capture.
@@ -109,19 +110,20 @@ valid.
   (`docs/execplans/10-2-1-capture-baselines.md`,
   `docs/execplans/issue-538-plan-zero-copy-serializer-output-migration.md`).
   Obligations for `11.1.2` go into `docs/roadmap.md`, item `11.1.2.1`, and into
-  ADR 0018.
+  ADR 0028.
 - `docs/roadmap.md` is `mapsplice`-shaped: inline links only, no footnotes.
 - Documentation uses en-GB-oxendict spelling, wraps prose at 80 columns, and
   passes `make fmt`, `make markdownlint`, and `make nixie`.
 
 ## Tolerances (exception triggers)
 
-The comparison base is `origin/main` at `fa8ef421`. This ExecPlan file is
-excluded from every count, including when it changes in the same commit. Count
-with:
+The comparison base is `origin/main` at `234b4767`. The plan was drafted at
+`fa8ef421` and rebased onto `234b4767` before implementation; its observations
+were re-checked against that revision. This ExecPlan file is excluded from
+every count, including when it changes in the same commit. Count with:
 
 ```sh
-git diff --numstat fa8ef421...HEAD -- . ':(exclude)docs/execplans/**'
+git diff --numstat 234b4767...HEAD -- . ':(exclude)docs/execplans/**'
 ```
 
 Classification is by whole file, by purpose:
@@ -142,7 +144,7 @@ Spare capacity in one category never offsets another.
   `wireframe_testing/src/` must change.
 - Dependencies: stop and escalate if anything beyond the two authorized
   dev-dependencies is needed.
-- Architecture: stop and escalate if ADR 0018 would need to change ADR 008, 009,
+- Architecture: stop and escalate if ADR 0028 would need to change ADR 008, 009,
   or 010's decisions rather than correct a measurement claim, or if the user or
   reviewer rejects `D1`.
 - Iterations: stop and escalate if a gate still fails after three fix attempts
@@ -222,13 +224,14 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   methodology, contracts and structure, verification rigour, and alternatives
   and process. Verdict: revise. Revisions applied in this version; see the
   revision note.
-- [ ] Plan approved by the user, together with `D1` and the reviewer's
-  identity (one decision packet).
+- [x] (2026-12-10) Plan approved by the user, together with `D1` to `D12`.
+  The performance reviewer is not yet named; `EP-M1` to `EP-M3` proceed as pull
+  request A without that role, per `D9`'s mitigation.
 - [ ] `EP-M1` test-private shared-payload witness with its switch.
 - [ ] `EP-M2` registers, switch–roadmap coupling, and Bincode guard.
-- [ ] `EP-M3` ADR 0018 (proposed), threshold rewrite, A–A probe, and dependent
+- [ ] `EP-M3` ADR 0028 (proposed), threshold rewrite, A–A probe, and dependent
   documents (pull request A).
-- [ ] `EP-M4` acceptance: ADR 0018 accepted, review record, and roadmap ticks
+- [ ] `EP-M4` acceptance: ADR 0028 accepted, review record, and roadmap ticks
   (pull request B).
 
 ## Surprises & discoveries
@@ -238,7 +241,7 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   - Evidence: ADR 010 lines 299–301 at `fa8ef421`, against the #538 plan's
     "Purpose" ("does not promise allocation-free serialization") and its
     `BytesMut` writer design.
-  - Impact: `D1` and ADR 0018.
+  - Impact: `D1` and ADR 0028.
 - Observation: the serializer-seam counter cannot show a removal.
   - Evidence: `encode_message_frame` calls `record_serialized(bytes.len())`
     for every serializer output (`src/app/outbound_encoding.rs`, lines 32–36),
@@ -305,9 +308,21 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   - `wireframe_testing` is published (version 0.3.0), which the first draft
     wrongly called unreleased.
   - Impact: `EP-M3` and `D2`.
-- Observation: `10-2-1-capture-baselines.md` records overruns awaiting owner
-  decisions while `docs/roadmap.md` ticks `10.2.1`.
-  - Impact: budgeting evidence only. It is not this plan's to resolve.
+- Observation: ADR 0018 was allocated before implementation began. Main now
+  publishes ADRs up to 0027, so the decision is recorded as ADR 0028.
+  - Evidence: `docs/adrs/adr-0018-streaming-request-body-dispatch.md` exists at
+    `234b4767`, and `docs/contents.md` lists ADRs 0018 to 0027.
+  - Impact: every reference in this plan and in the dependent documents uses
+    0028.
+- Observation: the module versions and commit history moved while the plan
+  waited.
+  - `wireframe_testing` is 0.4.0-alpha1, not 0.3.0. It is still a published
+    crate, so `D2`'s test-private witness decision stands.
+  - `origin/main` advanced 58 commits from `fa8ef421` to `234b4767`. The
+    serializer seam, counters, and test layout are unchanged, so the plan's
+    source observations still hold; line numbers were re-checked during
+    implementation.
+  - Impact: the tolerance base is `234b4767`.
 
 ## Decision log
 
@@ -325,7 +340,7 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
     copied bytes.
   - Who benefits: forwarding, proxying, and pre-encoded payloads. Default
     Bincode users get no copy or allocation reduction from `11.1.2`, and ADR
-    0018 says so plainly.
+    0028 says so plainly.
   - Anchor: accepted ADR 008, which requires output "without materializing a
     fresh `Vec<u8>`" (lines 85–86 and 160–162). The draft #538 plan is not the
     anchor.
@@ -334,7 +349,7 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
     either by fusing serializer and encoder or by vectored writes that bypass
     `Framed`. It crosses ADR 010's accepted frame boundary and is outside
     `11.1.2`'s scope. A future item could pursue it under its own ADR.
-  - Acceptance: the user at plan approval, and the reviewer through ADR 0018
+  - Acceptance: the user at plan approval, and the reviewer through ADR 0028
     in `EP-M4`.
   - Date/Author: 2026-11-28, planning agent; revised after design review.
 - D2. Decision: the witness is test-private, in
@@ -357,7 +372,7 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
     assertions, not captures, so C4 and C5 timings remain valid.
   - Moving the counter also covers `send_response_framed`'s serializer seam.
   - The obligation is written into `docs/roadmap.md` item `11.1.2.1` and into
-    ADR 0018, because the #538 plan may not be edited.
+    ADR 0028, because the #538 plan may not be edited.
   - Rejected alternatives:
     - Counting `send_response_framed` now. That is a production edit
       superseded by the move.
@@ -412,20 +427,23 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
     counts, addresses, and parse results, which named assertions state more
     precisely.
   - Date/Author: 2026-11-28, planning agent.
-- D8. Decision: record `D1` in a new ADR 0018 ("Removal criteria for the
+- D8. Decision: record `D1` in a new ADR 0028 ("Removal criteria for the
   serializer materialization"), status `Proposed` until `EP-M4`. ADR 010 gains
-  an `Amended by ADR-0018` banner and an `## Amendments` section naming the
+  an `Amended by ADR-0028` banner and an `## Amendments` section naming the
   superseded sentence.
   - Rationale: `D1` changes what Epic #284 delivers on the default path, which
     is a substantive decision (`AGENTS.md`). The style guide prescribes this
     form for targeted corrections. The decision concerns the serializer
     contract (ADR 008's scope), not the frame boundary.
   - Date/Author: 2026-11-28, planning agent; revised after design review.
+  - Approved: 2026-12-10 by the user, together with the rest of this decision
+    log. The ADR number moved from the draft's 0018 to 0028 because main now
+    publishes 0018 to 0027.
 - D9. Decision: acceptance follows the 10.1.x precedent of an ADR status flip.
   - Before `EP-M4`: the user takes the performance-reviewer role or names a
     reviewer, recorded in the release plan's "Owners" table.
   - Acceptance means three things:
-    - ADR 0018 moves to `Accepted` with the reviewer's name and date.
+    - ADR 0028 moves to `Accepted` with the reviewer's name and date.
     - The baselines document's Status table reads "accepted (date)".
     - A "Threshold review record" lists each threshold's disposition, with
       the reviewed document's blob identifier.
@@ -613,7 +631,7 @@ Documentation (about 500 net lines):
 
 | Component                                                     | Net lines |
 | ------------------------------------------------------------- | --------- |
-| ADR 0018                                                      | 160       |
+| ADR 0028                                                      | 160       |
 | Baselines document rewrite and A–A evidence                   | 200       |
 | ADR 010 banner and amendments                                 | 20        |
 | Benchmark plan, dedicated roadmap, `roadmap.md`, release plan | 50        |
@@ -667,7 +685,7 @@ For context:
 Skills: `rust-router`, then `rust-unit-testing` (rstest, googletest, and
 pretty_assertions), `proptest`, `rust-performance-and-layout` (benchmark
 discipline), `rust-verification`, `kani`, and `verus` (for `13.2.1`), and
-`arch-decision-records` (ADR 0018). Also `execplans`, `en-gb-oxendict-style`,
+`arch-decision-records` (ADR 0028). Also `execplans`, `en-gb-oxendict-style`,
 `commit-message`, and `pr-creation`.
 
 ## Conformance basis
@@ -704,7 +722,7 @@ Requirements:
   gate fails on drift.
 - `REQ-sound`: threshold rules are arithmetically correct, and the protocol
   can return a verdict on this host.
-- `REQ-accept`: a named reviewer accepts ADR 0018 before `10.2.2` is ticked.
+- `REQ-accept`: a named reviewer accepts ADR 0028 before `10.2.2` is ticked.
 
 Gaps:
 
@@ -722,14 +740,14 @@ Gaps:
 Trace links:
 
 ```plaintext
-roadmap-10.2.2 -> REQ-define   -> D1, D8 -> EP-M3 -> docs/adrs/adr-0018-... + baselines "What the migration must remove"
+roadmap-10.2.2 -> REQ-define   -> D1, D8 -> EP-M3 -> docs/adrs/adr-0028-... + baselines "What the migration must remove"
 roadmap-10.2.2 -> REQ-witness  -> D2, D4 -> EP-M1, EP-M2 -> shared_payload::shared_payload_output_matches_the_switch
                                                        -> inversion_register::switch_tracks_roadmap_item_11_1_2
 roadmap-10.2.2 -> REQ-guard    -> D1 -> EP-M2 -> checks::guards::bincode_outbound_allocation_ops_are_class_independent
 roadmap-10.2.2 -> REQ-coverage -> D3 -> EP-M3 -> roadmap 11.1.2.1 obligation + baselines T7 exceptions
 roadmap-10.2.2 -> REQ-trace    -> D4 -> EP-M2 -> threshold_register::threshold_register_matches_the_prose
 roadmap-10.2.2 -> REQ-sound    -> D5, D12 -> EP-M3 -> baselines "Comparison protocol" + A–A probe evidence
-roadmap-10.2.2 -> REQ-accept   -> D9 -> EP-M4 -> ADR 0018 Accepted + "Threshold review record"
+roadmap-10.2.2 -> REQ-accept   -> D9 -> EP-M4 -> ADR 0028 Accepted + "Threshold review record"
 roadmap-11.1.2 <- D3 obligations (counter move, switch flip, raw and no-hook client witnesses)
 roadmap-13.2.1 <- D5 protocol, D6 verdict-kernel sketch
 ```
@@ -1075,7 +1093,7 @@ Requirements: `REQ-trace`, `REQ-guard`, `GAP-register`. Decisions: `D1`, `D4`.
    ```markdown
    - `T4` `test` `wireframe_testing/tests/copied_bytes/shared_payload.rs`
      `shared_payload_output_matches_the_switch` `direct_wrap_keeps_the_address`
-     — removal of the contract-forced copy (ADR 0018).
+     — removal of the contract-forced copy (ADR 0028).
    - `T1` `procedure` `Comparison protocol` — interleaved median time change.
    ```
 
@@ -1091,7 +1109,7 @@ Requirements: `REQ-trace`, `REQ-guard`, `GAP-register`. Decisions: `D1`, `D4`.
    - Run the growth mutant and record its failure.
 6. Validation: `make check-fmt`, `make lint`, `make test`.
 
-### `EP-M3` ADR 0018, threshold rewrite, A–A probe, and documents (pull request A)
+### `EP-M3` ADR 0028, threshold rewrite, A–A probe, and documents (pull request A)
 
 Requirements: `REQ-define`, `REQ-sound`, `REQ-coverage`. Gaps:
 `GAP-adr010-overclaim`, `GAP-counter`, `GAP-uncounted`, `GAP-t1`, `GAP-t2`,
@@ -1099,7 +1117,7 @@ Requirements: `REQ-define`, `REQ-sound`, `REQ-coverage`. Gaps:
 Thresholds stay "proposed" in this milestone.
 
 1. Write
-   `docs/adrs/adr-0018-removal-criteria-for-the-serializer-materialization.md`
+   `docs/adrs/adr-0028-removal-criteria-for-the-serializer-materialization.md`
    with status `Proposed`, following the style guide's template:
    - Context: the ADR 010 overclaim and the counter problem.
    - Decision drivers.
@@ -1117,10 +1135,10 @@ Thresholds stay "proposed" in this milestone.
    - Known risks.
    - Outstanding decisions: the reviewer's acceptance and the
      instruction-count tier (`D11`).
-2. ADR 010: add `Amended by ADR-0018 (2026-11-28)` to its Status section, and
+2. ADR 010: add `Amended by ADR-0028 (2026-11-28)` to its Status section, and
    an `## Amendments` section that names the superseded sentence ("Item
    `11.1.2` therefore removes one allocation and one copy on the outbound
-   default path") and points to ADR 0018.
+   default path") and points to ADR 0028.
 3. Run the A–A probe (`D12`), described in `Concrete steps`, and record its
    per-workload drift summary and host-load samples.
 4. Rewrite `docs/zero-copy-benchmark-baselines.md`:
@@ -1156,29 +1174,29 @@ Thresholds stay "proposed" in this milestone.
    - Update the "Status" table, and keep "proposed" wording.
    - Add an empty "Threshold review record" section.
 5. `docs/zero-copy-benchmark-plan.md`: replace the "between serialization and
-   `wrap_payload`" rule with ADR 0018's wording, and point the sign-off gap row
+   `wrap_payload`" rule with ADR 0028's wording, and point the sign-off gap row
    at the review record instead of the phantom blocker.
 6. `docs/zero-copy-frame-and-payload-migration-roadmap.md`: replace the same
    superseded wording in the success criteria and in `1.2.2`'s sub-bullet. Tick
    nothing.
 7. `docs/roadmap.md`, item `11.1.2.1`: extend its "Success:" sentence with the
-   ADR 0018 obligations (counter move, switch flip with roadmap coupling, raw
+   ADR 0028 obligations (counter move, switch flip with roadmap coupling, raw
    and no-hook client witnesses, Bincode guard green), with an inline link to
-   ADR 0018.
+   ADR 0028.
 8. `docs/zero-copy-release-plan.md`: the sign-off blocker row now points to
-   ADR 0018 acceptance.
+   ADR 0028 acceptance.
 9. `docs/developers-guide.md`, "Example and benchmark support": document the
    witness and its switch, the reuse policy, the two registers, and how to
    change a threshold:
    - The witness is the only sanctioned shared-payload witness. It is
      test-private, so harnesses must not grow their own.
-   - A threshold changes only through an ADR 0018 amendment accepted by the
+   - A threshold changes only through an ADR 0028 amendment accepted by the
      reviewer.
    - Document the interleaved comparison procedure.
 10. `docs/users-guide.md`, `CopiedBytes` section: state which outbound copies
     the counters do not see (`T7`). No behaviour changes, so no `CHANGELOG.md`
     entry is needed.
-11. `docs/contents.md`: add ADR 0018 and this ExecPlan.
+11. `docs/contents.md`: add ADR 0028 and this ExecPlan.
 12. Validation, in order: `make fmt`, `make check-fmt`, `make markdownlint`,
     `make nixie`, `make lint`, `make test`. The register tests re-run because
     both documents are compiled in.
@@ -1201,7 +1219,7 @@ reviewer.
    commit to pull request A or B, re-run the gates, and record it in
    `Decision log`. If the reviewer rejects `D1`, set `BLOCKED` and escalate.
 3. On acceptance, on a branch from `main` after pull request A merges:
-   - ADR 0018 becomes `Accepted` with the reviewer's name, the date, and a
+   - ADR 0028 becomes `Accepted` with the reviewer's name, the date, and a
      summary.
    - Fill in the "Threshold review record" with the reviewer, the date, the
      blob identifier from
@@ -1240,14 +1258,14 @@ reviewer.
   - Compatibility: none.
 - `EP-M3`: the proposed thresholds are coherent and documented.
   - Requirements: `REQ-define`, `REQ-sound`, `REQ-coverage`.
-  - Evidence: green gates, A–A probe results, and ADR 0018 (proposed).
+  - Evidence: green gates, A–A probe results, and ADR 0028 (proposed).
   - Conformance: ADR 010 changes only through the amendment form.
   - Recovery: revert the documentation commits together with any
     register-marker edit that depends on them.
   - Compatibility: none.
 - `EP-M4`: the thresholds are accepted.
   - Requirements: `REQ-accept`.
-  - Evidence: ADR 0018 `Accepted` and the review record.
+  - Evidence: ADR 0028 `Accepted` and the review record.
   - Conformance: roadmap ticks match the record.
   - Recovery: revert pull request B.
   - Compatibility: none.
@@ -1323,7 +1341,7 @@ Examples:
 - "Share one parser between the benchmark registers"
 - "Couple the witness switch to roadmap item 11.1.2"
 - "Guard Bincode outbound allocation operations"
-- "Propose ADR 0018 for serializer materialization removal"
+- "Propose ADR 0028 for serializer materialization removal"
 - "Restate the zero-copy acceptance thresholds"
 
 ## Validation and acceptance
@@ -1343,7 +1361,7 @@ Quality criteria:
   `make nixie` pass.
 - Performance: the A–A probe has been run and its results recorded. No
   candidate comparison is made; that is `13.2.1`'s job.
-- Review: ADR 0018 is accepted by a named reviewer, and the review record is
+- Review: ADR 0028 is accepted by a named reviewer, and the review record is
   complete.
 
 Acceptance, phrased as behaviour:
@@ -1356,7 +1374,7 @@ Acceptance, phrased as behaviour:
   `Shared` makes `make test` fail.
 - Ticking `11.1.2` in `docs/roadmap.md` while the switch says `Materialized`
   makes `make test` fail.
-- `10.2.2` is ticked only after ADR 0018 is accepted by a named reviewer.
+- `10.2.2` is ticked only after ADR 0028 is accepted by a named reviewer.
 
 ## Idempotence and recovery
 
@@ -1445,7 +1463,7 @@ No production dependency changes.
 - 2026-11-28: initial draft from Wyvern reconnaissance and Firecrawl checks.
 - 2026-11-28: revised after the four-member design review (verdict: revise).
   - Counting: added `D3`. The counter cannot show a removal, so moving it is
-    an `11.1.2` obligation written into the roadmap and ADR 0018.
+    an `11.1.2` obligation written into the roadmap and ADR 0028.
   - Witness: made test-private, because `wireframe_testing` is published.
     Added the `SERIALIZER_OUTPUT` switch coupled to the `11.1.2` checkbox,
     because a register that only checks names forces nothing.
@@ -1453,7 +1471,7 @@ No production dependency changes.
   - Scope: dropped the production edit to `send_response_framed`, which
     `D3`'s counter move supersedes, and the BDD scenarios, which would be
     flaky on process-global counters.
-  - Decision record: moved `D1` into a proposed ADR 0018, per the style
+  - Decision record: moved `D1` into a proposed ADR 0028, per the style
     guide's amendment rule.
   - Timing protocol: rebuilt around interleaved median comparison, a
     per-workload noise term, a `T2` tripwire, and frozen identifiers, with an
