@@ -60,6 +60,8 @@ mod actor;
 
 mod buffered_route;
 
+mod close_drain;
+
 mod compat;
 
 mod connection_close;
@@ -117,6 +119,8 @@ mod stream_observed;
 
 mod stream_parked;
 
+mod stream_prefilled;
+
 mod stream_pushes;
 
 mod stream_reads;
@@ -132,6 +136,8 @@ mod stream_outcome_support;
 
 mod stream_types;
 mod stream_upkeep;
+
+mod stream_wait;
 
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 

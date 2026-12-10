@@ -31,25 +31,13 @@ use super::{
     buffered_route::select_buffered_route,
     stream_diagnostics,
     stream_handles::{ChunkBudget, DispatchHandles},
-    stream_terminal::{
-        Delivery,
-        HandlerWait,
-        UnsettledDelivery,
-        WaitWindow,
-        race_delivery,
-        wait_until,
-    },
+    stream_terminal::{HandlerWait, UnsettledDelivery, WaitWindow, race_delivery},
 };
 use crate::{
     codec::FrameCodec,
     message::EncodeWith,
     metrics::StreamingBodyOutcome,
-    request::{
-        AccountedBodySender,
-        DEFAULT_BODY_CHANNEL_CAPACITY,
-        RequestParts,
-        accounted_body_channel,
-    },
+    request::{DEFAULT_BODY_CHANNEL_CAPACITY, RequestParts, accounted_body_channel},
     serializer::Serializer,
 };
 
@@ -241,13 +229,7 @@ pub(super) fn refuse_unrouted(route_id: u32) {
     StreamingBodyOutcome::NoHandler.record();
 }
 
-/// One assembled body waiting to reach a parked streaming handler.
-pub(super) struct PrefilledOffer {
-    /// The whole assembled request body.
-    pub(super) body: Bytes,
-    /// Route identifier of the message, carried into diagnostics.
-    pub(super) message_id: u32,
-}
+pub(super) use super::stream_prefilled::{PrefilledOffer, deliver_prefilled, refuse_prefilled};
 
 /// Run a streaming handler with an already assembled body.
 async fn dispatch_prefilled<S, E, K, F>(
@@ -310,66 +292,6 @@ fn parked_reply(settled: HandlerWait, route_id: u32) -> Option<Bytes> {
             stream_diagnostics::handler_deadline_exceeded(route_id);
             None
         }
-    }
-}
-
-/// Queue a fully assembled body as the only chunk of its stream.
-///
-/// The sender is owned rather than borrowed: finishing this future drops it,
-/// which is what closes the body, so a handler polled alongside the delivery
-/// observes the end of its stream and can reply.
-///
-/// The queue starts empty, so the empty-queue exception admits the whole body
-/// even when it exceeds the remaining aggregate budget; assembly already
-/// enforced the per-message cap. The wait is still bounded, because the shared
-/// byte account can hold bytes an earlier body never released, and those bytes
-/// cannot be reclaimed while this call blocks the loop that would answer the
-/// messages behind this one. A body that cannot be admitted becomes a terminal
-/// error, so the handler learns the upload was incomplete instead of waiting
-/// for a chunk that will never arrive.
-async fn deliver_prefilled(
-    sender: AccountedBodySender,
-    offer: PrefilledOffer,
-    budget: ChunkBudget,
-    window: WaitWindow<'_>,
-) -> Delivery {
-    let PrefilledOffer { body, message_id } = offer;
-    // The admission is bounded by the same window as the handler race: once a
-    // graceful close is requested its deadline governs, so an admitted body
-    // is not abandoned early by the read timeout.
-    tokio::select! {
-        biased;
-        sent = sender.clone().send_chunk(body, budget.other_retained, budget.limit) => {
-            match sent {
-                Ok(()) => {
-                    StreamingBodyOutcome::Delivered.record();
-                    Delivery::Accepted
-                }
-                Err(error) => {
-                    stream_diagnostics::prefilled_not_delivered(message_id, error);
-                    StreamingBodyOutcome::Abandoned.record();
-                    Delivery::ReceiverGone
-                }
-            }
-        }
-        () = wait_until(window) => {
-            refuse_prefilled(&sender, message_id).await;
-            Delivery::TimedOut
-        }
-    }
-}
-
-/// Report a body the connection could not retain, and fail it terminally.
-///
-/// Without the terminal error the handler would wait for a chunk that will
-/// never arrive, because the whole body was refused rather than split.
-async fn refuse_prefilled(sender: &AccountedBodySender, message_id: u32) {
-    stream_diagnostics::prefilled_not_admitted(message_id);
-    StreamingBodyOutcome::AdmissionTimeout.record();
-    let error = io::Error::other("request body could not be retained within the connection budget");
-    if let Err(closed) = sender.clone().send_terminal(error).await {
-        stream_diagnostics::prefilled_failure_not_delivered(message_id, closed);
-        StreamingBodyOutcome::Abandoned.record();
     }
 }
 
