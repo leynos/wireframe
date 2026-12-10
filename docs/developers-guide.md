@@ -968,7 +968,7 @@ are:
   usable. `DrainSignal` carries a server-wide drain to every connection, and
   `ConnectionStop` bundles it with the worker stop token on the way from the
   accept loop. See
-  [ADR 026](adrs/adr-0026-server-initiated-connection-close.md).
+  [ADR 027](adrs/adr-0027-server-initiated-connection-close.md).
 
 [adr-014-addenda]: adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md
 
@@ -1788,6 +1788,15 @@ is split across these modules in `src/message_assembler/`:
 - `state_accessors.rs` holds the configuration and accounting accessors,
   including `with_max_concurrent_assemblies`, `total_charged_bytes`, and
   `buffered_count`.
+- `src/app/message_assembly_config.rs` owns `MessageAssemblyConfig`, the
+  application's explicit size cap, expiry, and concurrent cap. The single place
+  where it meets the fragmentation- and frame-derived values is
+  `new_message_assembly_state` in `src/app/frame_handling/assembly.rs`; derived
+  memory budgets are widened for an explicit cap in `default_memory_budgets`.
+  The precedence order and the budget-widening rule are stated in
+  [section 9](generic-message-fragmentation-and-re-assembly-design.md#9-composition-with-streaming-requests-and-messageassembler),
+  and the decision itself, including the finite-expiry rationale, is
+  [ADR 026](adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md).
 - `state_test_support.rs` is the `cfg(test)` view used to compare the running
   totals and indexes against full recomputations.
 - `streaming_state.rs` owns the streaming entry points and the streaming
@@ -1821,9 +1830,14 @@ unrecoverable continuity error removes it. The inbound adapter in
 `MessageAssemblyError` into `io::ErrorKind::InvalidData` through
 `DeserFailureTracker`; the domain never sees `io::Error`.
 `new_message_assembly_state` in that module builds one connection's state from
-the fragmentation settings, frame budget, and optional memory budgets. It takes
-the optional concurrent-assembly cap and resolves
-`DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when the cap is absent.
+the explicit `MessageAssemblyConfig`, the fragmentation settings, and the frame
+budget. Precedence is the explicit setting, then the fragmentation setting,
+then the frame-derived default, as described in
+[ADR 026](adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md)
+and
+[section 9](generic-message-fragmentation-and-re-assembly-design.md#9-composition-with-streaming-requests-and-messageassembler).
+`DEFAULT_MAX_CONCURRENT_ASSEMBLIES` applies when the configuration leaves the
+concurrent cap unset.
 
 #### Per-message admission accounting
 
@@ -1962,6 +1976,32 @@ partial. A rejection produces
 `MessageAssemblyError::TooManyConcurrentAssemblies`. The server path resolves
 the configured cap or `DEFAULT_MAX_CONCURRENT_ASSEMBLIES` when it builds a
 connection's state; the direct constructors stay uncapped.
+
+`MessageAssemblyState::next_expiry` reports the earliest instant at which a
+live assembly reaches its expiry: the minimum of the oldest buffered start time
+and the oldest streaming start time, plus the state's timeout. It is `None`
+when nothing is live or the sum is unrepresentable. The connection layer uses
+it to bound every wait that would otherwise hold an expired assembly, so an
+expiry is enforced at its deadline rather than on the next idle wake-up, except
+for a reply-producing action described below:
+
+- `InboundFrames::next_frame` waits for the earlier of the idle read deadline
+  and the next assembly expiry, and restarts the idle interval only when the
+  idle deadline itself passed;
+- `InboundExpiry` (the push-write and admission purge path) uses the same
+  earlier deadline; and
+- the quarantine pause in `recovery_pause.rs` and a pending streaming-chunk
+  admission in `stream_admission_watch.rs` include the assembly deadline in
+  their waits; `admission_wait` returns the shortest of the connection wait,
+  the remaining stall bound and the optional assembly expiry.
+
+A reply-producing action — a buffered handler still running, or a reply being
+written to a peer that is not reading — defers the sweep until it settles,
+because the action owns the assembly state. A reply write cannot be interrupted
+without abandoning a partially written frame. Streaming assemblies evicted by
+any purge are reported to the loop as identities, never dropped; the loop
+attempts to fail each matching live body, and delivery can fail, for example
+when the handler has already finished.
 
 Test-only oracles keep the running state honest. `recompute_buffered_bytes`
 scans the map for the payload total, and `indexed_deadlines` reports the index
@@ -2256,6 +2296,26 @@ order and leave the gauge above the real total for good, because `Gauge::set`
 assigns rather than advances. A build without the feature compiles the tallies
 out entirely: every entry point has a `#[cfg(not(feature = "metrics"))]` no-op,
 so a disabled build spends nothing per chunk.
+
+### Assembly expiry metrics
+
+`src/metrics/assembly_expiries.rs` defines one series for assemblies dropped
+because they outlived their expiry:
+
+- `wireframe_message_assemblies_expired_total` — a counter whose single `kind`
+  label takes a value from `ExpiredAssemblyKind` (`buffered` or `streaming`),
+  so peer input cannot create new series. A zero count records nothing, so an
+  idle purge creates no series.
+
+`add_expired_assemblies` is the only write path, and it is recorded where
+`MessageAssemblyState` removes the assembly rather than at the reporting
+boundary. Admission-path sweeps evict assemblies the connection never sees, and
+a streaming identity an admission sweep evicted is reported by a later purge,
+so counting at the report would miss the first case and count the second twice.
+The state calls the recorder under the same `metrics` feature gate as the rest
+of the module, and a build without the feature compiles the call out. The
+counter names are the same series an operator scrapes; the users' guide gives
+their meaning.
 
 ### Streaming body diagnostics
 

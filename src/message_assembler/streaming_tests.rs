@@ -38,6 +38,10 @@ mod streaming_eviction_tests;
 #[path = "streaming_cap_tests.rs"]
 mod streaming_cap_tests;
 
+#[cfg(all(test, feature = "metrics", not(loom)))]
+#[path = "streaming_expiry_metric_tests.rs"]
+mod streaming_expiry_metric_tests;
+
 /// Project reported assembly identities onto their keys.
 fn reported_keys(ids: &[StreamingAssemblyId]) -> Vec<MessageKey> {
     ids.iter().map(StreamingAssemblyId::key).collect()

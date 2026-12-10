@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 026: server-initiated connection close
+# Architectural decision record (ADR) 027: server-initiated connection close
 
 ## Status
 
