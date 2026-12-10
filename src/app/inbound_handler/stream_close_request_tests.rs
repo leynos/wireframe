@@ -283,9 +283,11 @@ async fn a_stop_ends_a_hung_terminal_handler_wait() -> TestResult {
 }
 
 /// Transport capacity small enough that a push write must block.
-const DRAIN_CAPACITY: usize = 1024;
-/// Push frame larger than the transport capacity, so its write stalls.
-const BLOCKING_PUSH: usize = 4 * 1024;
+const DRAIN_CAPACITY: usize = 256;
+/// Push frame larger than the transport capacity, so its write stalls. The
+/// default codec accepts frames up to 1024 bytes, which the push template
+/// inherits, so the frame is exactly that limit rather than larger.
+const BLOCKING_PUSH: usize = 1024;
 
 /// A completed peer-EOF drain does not flush a live exchange.
 ///
