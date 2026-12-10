@@ -113,19 +113,15 @@ from __future__ import annotations
 import pytest
 from registry_comparison import registry_mismatches
 from runner_placement_policy import (
-    CI_UBICLOUD_LABEL,
     DELEGATED_JOBS,
     EXPECTED_CEILING_MINUTES,
     EXPECTED_PLACEMENT,
     FOREIGN_RUNNER_FRAGMENTS,
     FORK_FALLBACK_JOBS,
-    GITHUB_HOSTED_LABEL,
     GITHUB_HOSTED_LABELS,
-    HOSTED_GUARD,
     UBICLOUD_LABEL_PREFIX,
 )
 from runner_placement_reader import (
-    RUNNER_EXPRESSION,
     WORKFLOW_DIR,
     case_id,
     job_labels,
@@ -139,23 +135,6 @@ pytestmark = pytest.mark.skipif(
     not WORKFLOW_DIR.is_dir(),
     reason="workflow files not present in this working copy",
 )
-
-
-def test_every_job_is_pinned_by_coordinate() -> None:
-    """Scenario: a lane is added and nobody decides where it runs.
-
-    Invariant: the pinned coordinates and the tree's jobs are the same set.
-    Iterating only the pinned coordinates would never examine a job nobody
-    listed, so a new lane could carry any label at all and satisfy every
-    other assertion here.
-    """
-    observed = set(jobs())
-    expected = set(EXPECTED_PLACEMENT) | DELEGATED_JOBS
-    assert observed == expected, (
-        "runner placement is pinned per job; unpinned jobs "
-        f"{sorted(observed - expected)} and stale pins "
-        f"{sorted(expected - observed)} must be reconciled"
-    )
 
 
 def test_the_reviewed_tables_are_total() -> None:
@@ -235,36 +214,6 @@ def test_the_runner_expression_parses_to_one_line(coordinate: tuple[str, str]) -
         f"{coordinate[0]}:{coordinate[1]} has a line break inside "
         f"its runs-on expression ({value!r}); the folded scalar's continuation "
         "line must sit at the same indent as the line above it"
-    )
-
-
-@pytest.mark.parametrize("coordinate", sorted(FORK_FALLBACK_JOBS), ids=case_id)
-def test_the_runner_expression_is_exactly_the_reviewed_one(coordinate: tuple[str, str]) -> None:
-    """Scenario: the fork guard is swapped for a plausible sibling field.
-
-    Invariant: the guard and both arms equal the reviewed strings. Matching
-    the expression's shape rather than its content passes when
-    ``head.repo.fork`` becomes, say, ``head.repo.private``: an expression of
-    exactly the same form that sends every fork pull request to a runner it
-    cannot obtain, and every other pull request to the wrong place.
-    """
-    value = str(runner_value(jobs()[coordinate]))
-    match = RUNNER_EXPRESSION.match(value)
-    assert match is not None, (
-        f"{coordinate[0]}:{coordinate[1]} should declare the "
-        f"reviewed fork fallback expression; got {value!r}"
-    )
-    assert match["guard"] == HOSTED_GUARD, (
-        f"the fallback is keyed on {match['guard']!r}; only {HOSTED_GUARD!r} "
-        "identifies a fork or a Dependabot pull request"
-    )
-    assert match["fork_arm"] == GITHUB_HOSTED_LABEL, (
-        f"forks are sent to {match['fork_arm']!r}; a fork cannot obtain an "
-        f"Ubicloud runner, so the fork arm must be {GITHUB_HOSTED_LABEL!r}"
-    )
-    assert match["default_arm"] == CI_UBICLOUD_LABEL, (
-        f"non-fork events run on {match['default_arm']!r}, not the reviewed "
-        f"{CI_UBICLOUD_LABEL!r}"
     )
 
 

@@ -35,6 +35,7 @@ use crate::{
     app::{Envelope, codec_driver::is_reply_deadline_passed},
     close::CloseMode,
     codec::FrameCodec,
+    connection::ResponseOutcome,
     hooks::ErasedProtocolError,
     message::EncodeWith,
     response::Response,
@@ -216,20 +217,9 @@ where
         deliver(ctx, span, response, Some(expires)),
     )
     .await;
-    let outcome = match delivered {
-        Ok(Ok(outcome)) => outcome,
-        // The synchronous `before_send` hook ran past the deadline before the
-        // frame reached the transport. The frame was not written, so this is
-        // the same expiry path as a delivery that timed out.
-        Ok(Err(error)) if is_reply_deadline_passed(&error) => {
-            escalate_to_immediate(ctx, now);
-            return Ok(Dispatch::Stop);
-        }
-        Ok(Err(error)) => return Err(error),
-        Err(_elapsed) => {
-            escalate_to_immediate(ctx, now);
-            return Ok(Dispatch::Stop);
-        }
+    let Some(outcome) = bounded_delivery(delivered)? else {
+        escalate_to_immediate(ctx, now);
+        return Ok(Dispatch::Stop);
     };
     if matches!(close.mode, Some(CloseMode::Immediate)) {
         // The reply finished inside the earlier graceful bound; the delivered
@@ -238,6 +228,23 @@ where
         return Ok(Dispatch::Stop);
     }
     Ok(dispatch_after(outcome))
+}
+
+/// Classify a bounded delivery: an outcome, an abandonment, or a failure.
+///
+/// The synchronous `before_send` hook can run past the deadline before a
+/// frame reaches the transport. `send_envelope` reports that as its private
+/// marker, which is the same abandonment as a delivery that timed out: the
+/// frame was not written, so the close takes its expiry path.
+fn bounded_delivery(
+    delivered: Result<io::Result<ResponseOutcome>, tokio::time::error::Elapsed>,
+) -> io::Result<Option<ResponseOutcome>> {
+    match delivered {
+        Ok(Ok(outcome)) => Ok(Some(outcome)),
+        Ok(Err(error)) if is_reply_deadline_passed(&error) => Ok(None),
+        Ok(Err(error)) => Err(error),
+        Err(_elapsed) => Ok(None),
+    }
 }
 
 /// Record an immediate close for a reply that will not be delivered.

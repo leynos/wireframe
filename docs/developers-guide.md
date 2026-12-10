@@ -31,17 +31,21 @@ record the consumer evidence, validation profiles, and delivery order.
 Namespace is retired. Each lane now sits where the kind of work decides, rather
 than all four repository-owned lanes sharing one profile.
 
-| Workflow                 | Job                 | Trigger            | Runner                  | Ceiling |
-| ------------------------ | ------------------- | ------------------ | ----------------------- | ------- |
-| `ci.yml`                 | `build-test`        | pull request, push | `ubicloud-standard-2`   | 60 min  |
-| `coverage-main.yml`      | `coverage-upload`   | push               | `ubicloud-standard-4`   | 20 min  |
-| `advanced-tests.yml`     | `advanced`          | schedule           | `ubuntu-latest`         | 60 min  |
-| `delayed-pr-comment.yml` | `delayed-comment`   | dispatch           | callee: `ubuntu-latest` | callee  |
-| `release-package.yml`    | `package`           | pull request, tag  | `ubuntu-latest`         | 30 min  |
-| `release.yml`            | `require-main`      | tag                | `ubuntu-latest`         | 5 min   |
-| `release.yml`            | `publish-crates-io` | tag                | `ubuntu-latest`         | 30 min  |
-| `release.yml`            | `verify-crates-io`  | tag                | `ubuntu-latest`         | 30 min  |
-| `release.yml`            | `github-release`    | tag                | `ubuntu-latest`         | 10 min  |
+| Workflow                 | Job                 | Trigger           | Runner                  | Ceiling |
+| ------------------------ | ------------------- | ----------------- | ----------------------- | ------- |
+| `ci.yml`                 | `build-test`        | pull request      | `ubicloud-standard-2`   | 60 min  |
+| `ci.yml`                 | `build-test`        | push              | `ubuntu-latest`         | 60 min  |
+| `ci.yml`                 | `cache-warmup`      | push              | `ubicloud-standard-2`   | 60 min  |
+| `coverage-main.yml`      | `coverage-upload`   | push              | `ubuntu-24.04`          | 30 min  |
+| `coverage-main.yml`      | `coverage-baseline` | push              | `ubicloud-standard-2`   | 15 min  |
+| `coverage-main.yml`      | `coverage-warmup`   | push              | `ubicloud-standard-2`   | 30 min  |
+| `advanced-tests.yml`     | `advanced`          | schedule          | `ubuntu-latest`         | 60 min  |
+| `delayed-pr-comment.yml` | `delayed-comment`   | dispatch          | callee: `ubuntu-latest` | callee  |
+| `release-package.yml`    | `package`           | pull request, tag | `ubuntu-latest`         | 30 min  |
+| `release.yml`            | `require-main`      | tag               | `ubuntu-latest`         | 5 min   |
+| `release.yml`            | `publish-crates-io` | tag               | `ubuntu-latest`         | 30 min  |
+| `release.yml`            | `verify-crates-io`  | tag               | `ubuntu-latest`         | 30 min  |
+| `release.yml`            | `github-release`    | tag               | `ubuntu-latest`         | 10 min  |
 
 *Table 1: Where each repository-owned lane runs, and its ceiling.*
 
@@ -51,11 +55,14 @@ This keeps compile-time API validation within the existing required status,
 without a job-level condition that could leave branch protection without a
 failure result.
 
-Pull-request, push and tag lanes move to Ubicloud, because those are the ones a
-developer waits on: `build-test` waited 461 seconds for a GitHub-hosted runner
-on 2026-09-16 to do 556 seconds of work. Scheduled and delayed-comment lanes
-stay GitHub-hosted, where public-repository minutes are free and nobody is
-blocked by the wait.
+Pull-request lanes move to Ubicloud, because those are the ones a developer
+waits on: `build-test` waited 461 seconds for a GitHub-hosted runner on
+2026-09-16 to do 556 seconds of work. Scheduled and delayed-comment lanes stay
+GitHub-hosted, where public-repository minutes are free and nobody is blocked
+by the wait. So does a push to `main`, apart from the `cache-warmup` job in
+`ci.yml`, which stays on Ubicloud to write the cache pull requests restore;
+`coverage-main.yml` keeps `coverage-warmup` and `coverage-baseline` on Ubicloud
+for the same reason.
 
 `build-test` also serves forks, which cannot obtain an Ubicloud runner, so it
 carries the fork fallback. A pull request Dependabot opened takes the same
@@ -68,15 +75,91 @@ flip the runner:
 <!-- tested-example: developers-guide-001 -->
 ```yaml
 runs-on: >-
-  ${{ (github.event.pull_request.head.repo.fork
+  ${{ (github.event_name == 'push'
+  || github.event.pull_request.head.repo.fork
   || github.event.pull_request.user.login == 'dependabot[bot]')
   && 'ubuntu-latest' || 'ubicloud-standard-2' }}
 ```
 
-The continuation line sits at the same indent as the line above it. A
+The continuation lines sit at the same indent as the line above them. A
 more-indented continuation in a folded scalar keeps its line break, putting a
 newline inside the expression; GitHub evaluates the broken value and the job
 runs, so a green run is not evidence that the scalar is well formed.
+
+The first term sends a push to `main` to the hosted pool as well, for the
+reason the next section gives.
+
+### A push to `main` pays only for the cache warm-up
+
+A push to `main` used to rerun the whole pull-request lane on Ubicloud: the UI,
+doctest, lint, Markdown, spelling, Mermaid and contract checks the pull request
+had already passed. Eight `main` builds used 148 paid runner-minutes, about 19
+minutes each (#1076).
+
+Only one part of that run is used later: the cache it writes, which the next
+pull request restores. That part cannot move to a hosted runner. Ubicloud
+runners keep their own cache store, so an entry written on a GitHub-hosted
+runner never reaches the Ubicloud pull-request lane. The push is therefore
+split in two:
+
+- `cache-warmup` runs on pushes only, on `ubicloud-standard-2`, and writes
+  the cache. It repeats every compiling step of `build-test` verbatim and in
+  order, with the same environment and the `setup-rust` inputs the pull-request
+  lane resolves, and leaves out only steps that compile no Rust: formatting,
+  Markdown, spelling, Mermaid, the Python suites and the pull-request-only
+  coverage, whose instrumented build `coverage-warmup` in `coverage-main.yml`
+  already warms.
+- `build-test` runs the full post-merge validation on `ubuntu-latest`, where
+  public-repository minutes are free, and writes no Rust cache.
+
+The warm-up writes the same keys the old post-merge run wrote, because none of
+them names the job: the cargo archive
+(`Linux-cargo-<hash of rust-toolchain.toml and Cargo.lock>`), sccache's
+per-compilation entries in the runner's cache service (namespace
+`sccache-v0.17.0`, keyed by a hash of each compiler invocation and its `CARGO_`
+environment), and Whitaker's installer and bootstrap entries. The same keys
+follow only from the same compilation, which is why the steps are copied rather
+than approximated.
+
+The saving is smaller than the 148 minutes suggest. In the sampled run
+(47467188465, 18m47s) the excluded steps took about two minutes; the rest was
+compilation, at a 99.06% sccache hit rate with 47 misses. The tests themselves
+run in seconds, and the trybuild suites compile as they run, so a build-only
+warm-up would save little and would need its own proof that it compiles the
+same units.
+
+On the hosted push, `build-test` passes two inputs to `setup-rust` that resolve
+to the action's defaults on a pull request, so that lane is unchanged:
+
+- `save-cache` is `false`, so the cargo archive is read but not written. Its
+  hosted key already has a writer in `coverage-upload`, and a key with two
+  writers can end up written but unreadable.
+- `use-sccache` is `false`. `setup-rust` saves its sccache directory on every
+  hosted push to the default branch, up to 2 GiB of the repository's cache
+  quota each time, and has no input that keeps sccache but skips the save.
+  Nobody waits on this run, and hosted Dependabot runs, which start with an
+  empty sccache, have finished in about 20 minutes against the 60-minute
+  ceiling.
+
+`Install Whitaker` is unchanged and may still save its installer entries to
+GitHub's store when they are missing. Those are a tool installation rather than
+compiler output, one small entry per installer release, and they are what
+hosted pull-request runs read.
+
+`tests/workflow_contracts/cache_warmup_test.py` holds this split by effect. It
+evaluates the workflow's expressions and asserts that the hosted push writes no
+Rust cache, that the warm-up resolves the same `setup-rust` inputs, environment
+and permissions as the pull-request lane, and that its steps are `build-test`'s
+less a reviewed list of non-compiling ones, each of which must run only
+non-compiling Make targets or actions. A compiling step added to `build-test`
+is therefore mirrored by default. It pins no runner label. `ci_expressions.py`
+evaluates the subset of the expression language those lanes use and refuses
+anything else.
+
+`coverage-main.yml` was already split this way. `coverage-baseline` stays on
+Ubicloud because it saves the ratchet baseline pull requests restore, and
+`coverage-warmup` is already minimal: checkout, `setup-rust` and a build-only
+coverage compile.
 
 ### Why CI can leave GitHub-hosted Linux now
 
@@ -273,11 +356,11 @@ shape; the smaller runner has not been sampled for coverage generation.
 
 Free disk is the margin to watch: 3,998 MiB at its lowest on two vCPU.
 
-`coverage-upload` stays on `ubicloud-standard-4`. It runs the same
-`generate-coverage` over the same workspace, but its 240-second sample was
-taken on Namespace's four-vCPU profile and it has not been sampled on two. It
-runs on merge pushes with nobody watching, so moving it needs its own
-measurement.
+`coverage-upload` runs on GitHub-hosted `ubuntu-24.04`, as the placement table
+records. It runs the same `generate-coverage` over the same workspace, but its
+240-second sample was taken on a four-vCPU runner and it has not been sampled
+on two. It runs on merge pushes with nobody watching, so changing its shape
+needs its own measurement.
 
 ### Ceilings, and the one lane that has none
 
@@ -314,19 +397,20 @@ machinery that derives facts from the workflow tree. A reviewer who wants to
 know what was decided reads the policy module alone.
 
 The contract reads every job's `runs-on` from the parsed document and fails on
-an embedded line break; compares the guard (the fork test or the Dependabot
-author test) and both arms against exact strings, so a sibling field cannot
-stand in for `head.repo.fork` and `github.actor` cannot stand in for the
-author; pins placement by `(workflow, job id)` coordinate and compares that set
-against the tree's jobs in both directions; pins each ceiling by value and
-requires one on every job that can select any `ubicloud-` label; asserts the
-three reusable callers declare no runner; and compares
-`.github/actionlint.yaml` against the labels in use in both directions: a label
-no entry covers fails, and so does an entry that covers no label in use. An
-entry is an exact label or ends in `*`, as the estate's `ubicloud-*` does, and
-a wildcard stays in use while any label matches it. That last comparison is
-what retires `namespace-profile-default` from the registry rather than leaving
-it behind to authorize a runner family nobody uses.
+an embedded line break; pins each ceiling by value and requires one on every
+job that can select any `ubicloud-` label; asserts the three reusable callers
+declare no runner; and compares `.github/actionlint.yaml` against the labels in
+use in both directions: a label no entry covers fails, and so does an entry
+that covers no label in use. An entry is an exact label or ends in `*`, as the
+estate's `ubicloud-*` does, and a wildcard stays in use while any label matches
+it. That last comparison is what retires `namespace-profile-default` from the
+registry rather than leaving it behind to authorize a runner family nobody uses.
+
+The push split in `ci.yml` (#1076) adds no placement assertion. Two checks that
+would have broken on its push arm, one comparing the pinned job set with the
+tree's jobs and one comparing the guard and arms with exact strings, were
+deleted under the waiver on tests that pin runner labels or placement;
+`cache_warmup_test.py` checks the split's behaviour instead.
 
 It also checks that the reviewed tables are total against each other, which is
 what stops a lane escaping review by being left out of one of them. Every other
