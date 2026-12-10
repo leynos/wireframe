@@ -59,8 +59,10 @@ Pull-request lanes move to Ubicloud, because those are the ones a developer
 waits on: `build-test` waited 461 seconds for a GitHub-hosted runner on
 2026-09-16 to do 556 seconds of work. Scheduled and delayed-comment lanes stay
 GitHub-hosted, where public-repository minutes are free and nobody is blocked
-by the wait. So does a push to `main`, apart from the `cache-warmup` job, which
-stays on Ubicloud to write the cache pull requests restore.
+by the wait. So does a push to `main`, apart from the `cache-warmup` job in
+`ci.yml`, which stays on Ubicloud to write the cache pull requests restore;
+`coverage-main.yml` keeps `coverage-warmup` and `coverage-baseline` on Ubicloud
+for the same reason.
 
 `build-test` also serves forks, which cannot obtain an Ubicloud runner, so it
 carries the fork fallback. A pull request Dependabot opened takes the same
@@ -354,11 +356,11 @@ shape; the smaller runner has not been sampled for coverage generation.
 
 Free disk is the margin to watch: 3,998 MiB at its lowest on two vCPU.
 
-`coverage-upload` stays on `ubicloud-standard-4`. It runs the same
-`generate-coverage` over the same workspace, but its 240-second sample was
-taken on Namespace's four-vCPU profile and it has not been sampled on two. It
-runs on merge pushes with nobody watching, so moving it needs its own
-measurement.
+`coverage-upload` runs on GitHub-hosted `ubuntu-24.04`, as the placement table
+records. It runs the same `generate-coverage` over the same workspace, but its
+240-second sample was taken on a four-vCPU runner and it has not been sampled
+on two. It runs on merge pushes with nobody watching, so changing its shape
+needs its own measurement.
 
 ### Ceilings, and the one lane that has none
 
