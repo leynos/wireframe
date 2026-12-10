@@ -176,7 +176,7 @@ pub struct PreambleWriteView<'a> {
 
 impl<'a> PreambleWriteView<'a> {
     /// Borrow `stream` as a write-only view.
-    pub(crate) fn new(stream: &'a mut TcpStream) -> Self { Self { stream } }
+    pub(crate) const fn new(stream: &'a mut TcpStream) -> Self { Self { stream } }
 }
 
 impl AsyncWrite for PreambleWriteView<'_> {
