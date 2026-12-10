@@ -229,7 +229,7 @@ pub(super) fn refuse_unrouted(route_id: u32) {
     StreamingBodyOutcome::NoHandler.record();
 }
 
-pub(super) use super::stream_prefilled::{PrefilledOffer, deliver_prefilled, refuse_prefilled};
+pub(super) use super::stream_prefilled::{PrefilledOffer, deliver_prefilled};
 
 /// Run a streaming handler with an already assembled body.
 async fn dispatch_prefilled<S, E, K, F>(

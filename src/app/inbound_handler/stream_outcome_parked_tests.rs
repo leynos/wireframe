@@ -14,10 +14,10 @@ use futures::StreamExt;
 use tokio::time::Instant;
 
 use super::{
+    super::stream_prefilled::refuse_prefilled,
     PrefilledOffer,
     deliver_prefilled,
     lookup_streaming_handler,
-    refuse_prefilled,
     refuse_unrouted,
 };
 use crate::{
