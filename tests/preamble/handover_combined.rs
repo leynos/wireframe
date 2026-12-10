@@ -175,8 +175,8 @@ async fn read_selector(stream: &mut TcpStream) {
     let mut selector = [0_u8; 2];
     let read = timeout(STEP_TIMEOUT, stream.read_exact(&mut selector)).await;
     assert!(read.is_ok(), "the selector reply must arrive");
-    let read = read.ok().and_then(Result::ok);
-    assert!(read.is_some(), "read the selector reply");
+    let arrived = read.ok().and_then(Result::ok);
+    assert!(arrived.is_some(), "read the selector reply");
     assert_eq!(
         selector, *b"GO",
         "the outcome callback must write its selector reply"
