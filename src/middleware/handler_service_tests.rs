@@ -97,12 +97,8 @@ async fn a_replacement_without_the_slot_drops_the_handler_close() {
         response.deferred_close_mode().is_none(),
         "the replaced response carries no close"
     );
-    let reported = std::iter::from_fn(|| log.pop()).any(|record| {
-        record
-            .args()
-            .to_string()
-            .contains("no connection close slot")
-    });
+    let reported = std::iter::from_fn(|| log.pop())
+        .any(|record| record.args().contains("no connection close slot"));
     assert!(reported, "the lost close must be reported");
 }
 
