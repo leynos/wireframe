@@ -13,7 +13,12 @@ use tokio::{
     sync::oneshot,
     time::{Duration, timeout},
 };
-use wireframe::{app::WireframeApp, server::WireframeServer};
+use wireframe::{
+    app::{Envelope, WireframeApp},
+    codec::LengthDelimitedFrameCodec,
+    serializer::BincodeSerializer,
+    server::{AppFactory, WireframeServer},
+};
 use wireframe_testing::{TestResult, unused_listener};
 
 #[derive(Debug, Clone, PartialEq, Eq, bincode::Encode, bincode::Decode)]
@@ -67,7 +72,7 @@ pub(crate) async fn with_running_server<F, T, Fut, B>(
     block: B,
 ) -> TestResult
 where
-    F: Fn() -> WireframeApp + Send + Sync + Clone + 'static,
+    F: AppFactory<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>,
     T: wireframe::preamble::Preamble,
     Fut: std::future::Future<Output = TestResult>,
     B: FnOnce(std::net::SocketAddr) -> Fut,

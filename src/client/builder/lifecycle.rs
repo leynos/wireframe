@@ -8,7 +8,7 @@ use crate::{
     serializer::Serializer,
 };
 
-impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
 where
     S: Serializer + Send + Sync,
 {
@@ -42,7 +42,7 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn on_connection_setup<H, Fut, C2>(self, f: H) -> WireframeClientBuilder<S, P, C2, F>
+    pub fn on_connection_setup<H, Fut, C2>(self, f: H) -> WireframeClientBuilder<S, P, C2, F, T>
     where
         H: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = C2> + Send + 'static,
@@ -58,6 +58,7 @@ where
             codec: self.codec,
             socket_options: self.socket_options,
             preamble_config: self.preamble_config,
+            preamble_timeout: self.preamble_timeout,
             lifecycle_hooks: LifecycleHooks {
                 connect: Some(Arc::new(move || Box::pin(f()))),
                 disconnect: None,
@@ -69,7 +70,7 @@ where
     }
 }
 
-impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
 where
     S: Serializer + Send + Sync,
     C: Send + 'static,

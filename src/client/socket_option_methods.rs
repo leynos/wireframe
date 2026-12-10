@@ -2,14 +2,16 @@
 //!
 //! This module contains convenience methods that configure socket options
 //! without changing the generic type parameters. These methods delegate
-//! to `SocketOptions` methods internally.
+//! to `SocketOptions` methods internally. They apply only to the TCP
+//! connection that [`connect`](WireframeClientBuilder::connect) opens; a
+//! supplied stream ignores them.
 
 use std::time::Duration;
 
 use super::{SocketOptions, WireframeClientBuilder};
 use crate::serializer::Serializer;
 
-impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
 where
     S: Serializer + Send + Sync,
 {

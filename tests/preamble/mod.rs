@@ -6,6 +6,8 @@
 mod basic;
 #[path = "callbacks.rs"]
 mod callbacks;
+#[path = "handover.rs"]
+mod handover;
 #[path = "responses.rs"]
 mod responses;
 #[path = "support.rs"]

@@ -154,3 +154,7 @@ where
         stream: Box::pin(framed_read),
     }
 }
+
+#[cfg(test)]
+#[path = "framing_tests.rs"]
+mod tests;

@@ -25,6 +25,7 @@ use super::{
 use crate::{
     app::{
         Envelope,
+        MessageAssemblyConfig,
         StreamingHandler,
         builder_defaults::{DEFAULT_MAX_CONCURRENT_ASSEMBLIES, default_fragmentation},
         memory_budgets::MemoryBudgets,
@@ -42,7 +43,8 @@ use crate::{
     request::RequestParts,
 };
 
-/// Default timeout used when no fragmentation-derived timeout is available.
+/// Default expiry used when neither an explicit nor a fragmentation-derived
+/// expiry is available.
 const DEFAULT_MESSAGE_ASSEMBLY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Borrowed inbound runtime state used for message assembly.
@@ -129,8 +131,13 @@ pub(crate) enum FrameOutcome {
 
 /// Build a connection-scoped message assembly state from known budgets.
 ///
+/// An explicit size cap or expiry in `config` replaces the value derived from
+/// `fragmentation` or, when that is `None`, from `frame_budget`. This is what
+/// lets a protocol assemble messages larger than sixteen wire frames without
+/// misreporting its frame length or enabling transport fragmentation.
+///
 /// When `memory_budgets` is `Some`, the effective per-message limit is
-/// `min(fragmentation_max, bytes_per_message)` and the connection/in-flight
+/// `min(size_cap, bytes_per_message)` and the connection/in-flight
 /// budgets are forwarded to [`MessageAssemblyState::with_budgets`]. The
 /// concurrent-assembly cap is the application's configured value, or
 /// [`DEFAULT_MAX_CONCURRENT_ASSEMBLIES`] when it has no override.
@@ -139,28 +146,32 @@ pub(crate) fn new_message_assembly_state(
     fragmentation: Option<FragmentationConfig>,
     frame_budget: usize,
     memory_budgets: Option<MemoryBudgets>,
-    max_concurrent_assemblies: Option<NonZeroUsize>,
+    config: MessageAssemblyConfig,
 ) -> MessageAssemblyState {
-    let config = fragmentation.or_else(|| default_fragmentation(frame_budget));
-    let frag_max = config.map_or_else(
-        || NonZeroUsize::new(clamp_frame_length(frame_budget)).unwrap_or(NonZeroUsize::MIN),
-        |cfg| cfg.max_message_size,
-    );
-    let timeout = config.map_or(DEFAULT_MESSAGE_ASSEMBLY_TIMEOUT, |cfg| {
-        cfg.reassembly_timeout
+    let derived = fragmentation.or_else(|| default_fragmentation(frame_budget));
+    let size_cap = config.max_message_size().unwrap_or_else(|| {
+        derived.map_or_else(
+            || NonZeroUsize::new(clamp_frame_length(frame_budget)).unwrap_or(NonZeroUsize::MIN),
+            |cfg| cfg.max_message_size,
+        )
     });
-    let cap = max_concurrent_assemblies.unwrap_or_else(|| {
+    let expiry = config.expiry().unwrap_or_else(|| {
+        derived.map_or(DEFAULT_MESSAGE_ASSEMBLY_TIMEOUT, |cfg| {
+            cfg.reassembly_timeout
+        })
+    });
+    let cap = config.max_concurrent_assemblies().unwrap_or_else(|| {
         NonZeroUsize::new(DEFAULT_MAX_CONCURRENT_ASSEMBLIES).unwrap_or(NonZeroUsize::MIN)
     });
 
     let state = memory_budgets.map_or_else(
-        || MessageAssemblyState::new(frag_max, timeout),
+        || MessageAssemblyState::new(size_cap, expiry),
         |budgets| {
             let per_message = budgets.bytes_per_message().get();
-            let max_message_size = frag_max.min(per_message);
+            let max_message_size = size_cap.min(per_message);
             MessageAssemblyState::with_budgets(
                 max_message_size,
-                timeout,
+                expiry,
                 Some(budgets.bytes_per_connection().get()),
                 Some(budgets.bytes_in_flight().get()),
             )

@@ -1,4 +1,9 @@
 //! Preamble configuration tests for `WireframeServer`.
+//!
+//! The tests drive the timeout and success-registration methods in
+//! `src/server/config/preamble.rs`. They check that `with_preamble` keeps the
+//! configured deadline, that the timeout can be disabled, and that the last
+//! success registration replaces the earlier callback form.
 
 use std::{
     io,
@@ -188,10 +193,13 @@ async fn test_preamble_handler_registration(
     let mut stream = accept_stream(bound_listener?).await?;
     match handler {
         PreambleHandlerKind::Success => {
-            let success_handler = configured_server
+            let success_slot = configured_server
                 .on_preamble_success
                 .as_ref()
                 .expect("success handler missing");
+            let crate::server::PreambleSuccessSlot::Legacy(success_handler) = success_slot else {
+                return Err(io::Error::other("expected a legacy success handler"));
+            };
             let preamble = TestPreamble {
                 id: 0,
                 message: String::new(),

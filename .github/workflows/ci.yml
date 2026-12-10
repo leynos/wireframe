@@ -12,7 +12,7 @@ on:
 # pull request shares a group: every other event falls back to its own run id,
 # so a push to main is neither cancelled nor replaced while it waits. A ref
 # fallback would let a third push to main replace a pending second run, and
-# those runs write the warm cache.
+# those runs write the warm cache (`cache-warmup`, below).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -54,8 +54,19 @@ jobs:
     # Dependabot pull requests run on the hosted pool too (free on a public
     # repository). The author is tested, not the actor, which changes when
     # someone else pushes to the branch.
+    #
+    # A push to main takes the hosted arm as well (#1076). It reran every
+    # check the pull request had already passed, on paid minutes: 148 of them
+    # across eight main builds, about 19 minutes each. The only part of that
+    # run a later pull request uses is the cache it writes, and that part
+    # cannot move, because Ubicloud runners keep their own cache store and an
+    # entry written on a hosted runner never reaches them. `cache-warmup`
+    # below does that part on this lane's Ubicloud shape; this job keeps the
+    # post-merge validation, now free, and writes no Rust cache (see Setup
+    # Rust).
     runs-on: >-
-      ${{ (github.event.pull_request.head.repo.fork
+      ${{ (github.event_name == 'push'
+      || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 60
@@ -70,6 +81,20 @@ jobs:
           persist-credentials: false
       - name: Setup Rust
         uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        # Both inputs resolve to `true`, the action's defaults, on a pull
+        # request, so that lane is unchanged. On a push this job is on the
+        # hosted pool and must write no Rust cache. `save-cache` keeps the
+        # cargo archive read-only, because its hosted key already has an
+        # owner in `coverage-upload` and a key with two writers can end up
+        # written but unreadable. sccache is off because setup-rust saves its
+        # sccache directory on every hosted push to the default branch, up to
+        # 2 GiB of the repository's cache quota per push, and has no input
+        # that keeps sccache but skips that save. Nobody waits on this run,
+        # and hosted Dependabot runs, which start with an empty sccache, have
+        # taken about 20 minutes against the 60-minute ceiling.
+        with:
+          use-sccache: ${{ github.event_name != 'push' }}
+          save-cache: ${{ github.event_name != 'push' }}
       - name: Install development backend and linker
         # Both runner choices are Ubuntu. Confirm the manifest's Cranelift
         # component and install the Linux linker before debug Make targets.
@@ -212,3 +237,94 @@ jobs:
           # The ratchet reads this report; nothing else does, so it is not
           # published as an artefact.
           publish-artefact: 'false'
+
+  # The paid half of a push to main: the compilation whose cache entries pull
+  # requests restore, and nothing else (#1076). It must run where those pull
+  # requests run. Ubicloud's cache store is not GitHub's, so an entry written
+  # on a hosted runner is invisible to the Ubicloud lane.
+  #
+  # What it writes, read from setup-rust and the actions at the pinned
+  # revision: the cargo archive (`Linux-cargo-<hash of rust-toolchain.toml
+  # and Cargo.lock>`), sccache's per-compilation entries in the runner's
+  # cache service (`sccache-v0.17.0`, keyed by a hash of each compiler
+  # invocation), and Whitaker's installer and bootstrap entries. None of
+  # those keys names the job, so this job writes exactly the keys the old
+  # post-merge `build-test` wrote, provided it compiles exactly what that job
+  # compiled. It therefore repeats every compiling step of `build-test`
+  # verbatim and in order, with the same environment, and leaves out only
+  # steps that compile no Rust: formatting, Markdown, spelling, Mermaid, the
+  # Python suites and the pull-request-only coverage, whose instrumented build
+  # `coverage-main.yml`'s `coverage-warmup` warms.
+  # `tests/workflow_contracts/cache_warmup_test.py` holds the two jobs to that.
+  #
+  # That is most of the old run. Sampled on 2026-12-05 (run 47467188465), the
+  # job took 18m47s, of which the excluded steps were about two minutes; the
+  # rest is compilation, at a 99.06% sccache hit rate with 47 misses. Running
+  # the tests costs seconds next to compiling them, and the trybuild suites
+  # compile as they run, so a build-only variant would save little and would
+  # need its own proof that it compiles the same units.
+  #
+  # Pushes only, so a pull request sees a skipped job and nothing else.
+  cache-warmup:
+    if: github.event_name == 'push'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      BUILD_PROFILE: debug
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Setup Rust
+        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        # The inputs `build-test` resolves on a pull request, stated: this
+        # job owns the save.
+        with:
+          use-sccache: 'true'
+          save-cache: 'true'
+      - name: Install development backend and linker
+        run: |
+          # Dependabot moves the pinned nightly in rust-toolchain.toml, so the
+          # channel is read from there rather than restated.
+          toolchain="$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)"
+          test -n "$toolchain"
+          rustup component add rustc-codegen-cranelift-preview --toolchain "$toolchain"
+          sudo apt-get update
+          sudo apt-get install -y mold
+          mold --version
+      - name: Validate compile-time APIs
+        timeout-minutes: 30
+        run: make test-ui
+      - name: Doctests
+        timeout-minutes: 30
+        run: make test-doc
+      - name: Companion crate tests
+        timeout-minutes: 30
+        run: make test-wireframe-testing
+      - name: Documentation contracts
+        timeout-minutes: 30
+        run: make test-documentation-contracts
+      - name: Install Whitaker
+        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+      # `make lint` also runs yamllint and actionlint, which need these, and
+      # stays whole so the compile matches the lane's.
+      - name: Set up uv for the YAML lint tools
+        uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
+        with:
+          enable-cache: false
+      - name: Install the YAML lint tools
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+      - name: Lint
+        run: make lint
+      - name: Feature-gate compile checks
+        run: make test-feature-gate
+      - name: Pool without metrics compile check
+        run: make test-pool-no-metrics
+      - name: Loom library warnings
+        timeout-minutes: 20
+        run: make check-loom-warnings
+      - name: Unsafe-code prohibition probes
+        run: make unsafe-boundary
