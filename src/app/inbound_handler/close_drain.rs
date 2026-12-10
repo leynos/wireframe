@@ -158,8 +158,10 @@ struct BoundaryCheck<'a, F: FrameCodec> {
     shutdown: &'a CancellationToken,
     /// Identity attached to the discard report.
     diagnostics: PushWriteDiagnostics,
-    /// Actor whose accepted frames are reported.
-    actor: &'a ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    /// Actor whose accepted frames are reported. Held mutably so the
+    /// connection future stays `Send`: a shared reference would require the
+    /// actor to be `Sync`.
+    actor: &'a mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     /// When the frame's write began.
     started: Instant,
     /// Frames the batch still owed, including this one.
@@ -168,10 +170,10 @@ struct BoundaryCheck<'a, F: FrameCodec> {
 
 impl<F: FrameCodec> BoundaryCheck<'_, F> {
     /// Report this frame's write discarded for `cause`.
-    fn record(&self, cause: CloseDiscard) {
+    fn record(&mut self, cause: CloseDiscard) {
         record_close_discards(&DiscardReport::<F> {
             diagnostics: self.diagnostics,
-            actor: self.actor,
+            actor: &*self.actor,
             started: self.started,
             remaining: self.remaining,
             cause,
@@ -182,7 +184,7 @@ impl<F: FrameCodec> BoundaryCheck<'_, F> {
     ///
     /// A stop that fires together with the deadline keeps its own
     /// attribution, exactly as it does before the write starts.
-    fn record_boundary_discard(&self) {
+    fn record_boundary_discard(&mut self) {
         if self.shutdown.is_cancelled() {
             self.diagnostics
                 .record_abandonment(PushWriteAbandonReason::Shutdown, self.started.elapsed());
@@ -209,7 +211,7 @@ enum BoundaryDecision {
 ///
 /// Returns false when the frame, and every frame behind it, must be reported
 /// and abandoned.
-fn check_before_write<F>(check: &BoundaryCheck<'_, F>) -> bool
+fn check_before_write<F>(check: &mut BoundaryCheck<'_, F>) -> bool
 where
     F: FrameCodec,
 {
@@ -244,7 +246,7 @@ where
 /// The hook may request a server drain or an immediate close, so an abort and
 /// the deadline are both checked here; the clock is sampled either side of the
 /// deadline read so a request between them is still seen.
-fn check_post_hook<F>(check: &BoundaryCheck<'_, F>) -> BoundaryDecision
+fn check_post_hook<F>(check: &mut BoundaryCheck<'_, F>) -> BoundaryDecision
 where
     F: FrameCodec,
 {
@@ -290,16 +292,16 @@ where
         deadline,
         shutdown,
         diagnostics,
-        actor,
+        actor: &mut *actor,
         started,
         remaining,
     };
-    if !check_before_write(&check) {
+    if !check_before_write(&mut check) {
         return Ok(DrainStep::Stopped);
     }
     let mut prepared = frame;
     transport.prepare_push(&mut prepared);
-    let (at, boundary) = match check_post_hook(&check) {
+    let (at, boundary) = match check_post_hook(&mut check) {
         BoundaryDecision::Send { deadline, now } => (deadline, now),
         BoundaryDecision::Discard => return Ok(DrainStep::Stopped),
     };
