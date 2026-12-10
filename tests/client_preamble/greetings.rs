@@ -3,6 +3,7 @@
 use std::io;
 
 use futures::FutureExt;
+use rstest::rstest;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -24,6 +25,20 @@ fn expect_greeting(greeting: &[u8], expected: &[u8]) -> Result<(), PreambleExcha
     Err(PreambleExchangeError::rejected(format!(
         "unexpected greeting {greeting:?}"
     )))
+}
+
+/// A greeting that exactly fills the example's size limit.
+fn at_limit_greeting() -> Vec<u8> {
+    let mut greeting = vec![b'A'; 64];
+    greeting.push(b'\n');
+    greeting
+}
+
+/// A greeting one byte over the limit, with its delimiter appended.
+fn over_limit_greeting() -> Vec<u8> {
+    let mut greeting = vec![b'A'; 65];
+    greeting.push(b'\n');
+    greeting
 }
 
 /// A server-first text greeting split across writes needs only the unit
@@ -60,12 +75,16 @@ async fn unit_preamble_reads_a_split_server_greeting() -> TestResult {
 }
 
 /// A greeting coalesced with a frame must leave the frame for the framing
-/// layer to replay.
+/// layer to replay. The greeting may fill the size limit exactly.
+#[rstest]
+#[case::short(b"+OK\n".to_vec())]
+#[case::at_limit(at_limit_greeting())]
 #[tokio::test]
-async fn unit_preamble_returns_a_frame_coalesced_with_the_greeting() -> TestResult {
+async fn greeting_carries_a_coalesced_frame(#[case] greeting: Vec<u8>) -> TestResult {
     let envelope = Envelope::new(7, Some(3), vec![1, 2, 3]);
     let frame = frame_envelope(&envelope)?;
-    let mut greeting_and_frame = b"+OK\n".to_vec();
+    let expected_line = greeting.clone();
+    let mut greeting_and_frame = greeting;
     greeting_and_frame.extend_from_slice(&frame);
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -79,10 +98,11 @@ async fn unit_preamble_returns_a_frame_coalesced_with_the_greeting() -> TestResu
 
     let mut client = WireframeClient::builder()
         .with_preamble(())
-        .on_preamble_reply(|_preamble, stream| {
+        .on_preamble_reply(move |_preamble, stream| {
+            let expected = expected_line.clone();
             async move {
-                let (greeting, leftover) = read_greeting_line(stream, 64).await?;
-                expect_greeting(&greeting, b"+OK\n")?;
+                let (received_greeting, leftover) = read_greeting_line(stream, 64).await?;
+                expect_greeting(&received_greeting, &expected)?;
                 Ok(leftover)
             }
             .boxed()
@@ -108,23 +128,32 @@ async fn unit_preamble_returns_a_frame_coalesced_with_the_greeting() -> TestResu
     Ok(())
 }
 
-/// A peer that closes before the greeting delimiter is a read failure.
+/// A greeting that ends early or overruns its limit is a read failure, even
+/// when the over-limit delimiter arrives in the read that crosses the limit.
+#[rstest]
+#[case::premature_eof(64, b"PART".to_vec(), io::ErrorKind::UnexpectedEof)]
+#[case::oversized_without_delimiter(8, b"0123456789".to_vec(), io::ErrorKind::InvalidData)]
+#[case::oversized_delimiter_crosses_limit(64, over_limit_greeting(), io::ErrorKind::InvalidData)]
 #[tokio::test]
-async fn premature_end_of_greeting_surfaces_as_preamble_read() -> TestResult {
+async fn greeting_read_failures_surface_as_preamble_read(
+    #[case] limit: usize,
+    #[case] greeting: Vec<u8>,
+    #[case] expected_kind: io::ErrorKind,
+) -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await?;
-        stream.write_all(b"PART").await?;
+        stream.write_all(&greeting).await?;
         drop(stream);
         Ok::<(), io::Error>(())
     });
 
     let result = WireframeClient::builder()
         .with_preamble(())
-        .on_preamble_reply(|_preamble, stream| {
+        .on_preamble_reply(move |_preamble, stream| {
             async move {
-                let (_greeting, leftover) = read_greeting_line(stream, 64).await?;
+                let (_greeting, leftover) = read_greeting_line(stream, limit).await?;
                 Ok(leftover)
             }
             .boxed()
@@ -136,53 +165,14 @@ async fn premature_end_of_greeting_surfaces_as_preamble_read() -> TestResult {
         Err(ClientError::PreambleRead(source)) => {
             check_eq(
                 &source.kind(),
-                &io::ErrorKind::UnexpectedEof,
-                "a greeting cut short must report end-of-stream",
+                &expected_kind,
+                "the greeting read must report the expected failure",
             )?;
         }
         other => return Err(format!("expected PreambleRead, got {other:?}").into()),
     }
 
     server.await??;
-    Ok(())
-}
-
-/// A greeting without a delimiter beyond the size limit is a read failure.
-#[tokio::test]
-async fn oversized_greeting_surfaces_as_preamble_read() -> TestResult {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await?;
-        stream.write_all(b"0123456789").await?;
-        std::future::pending::<()>().await;
-        Ok::<(), io::Error>(())
-    });
-
-    let result = WireframeClient::builder()
-        .with_preamble(())
-        .on_preamble_reply(|_preamble, stream| {
-            async move {
-                let (_greeting, leftover) = read_greeting_line(stream, 8).await?;
-                Ok(leftover)
-            }
-            .boxed()
-        })
-        .connect(addr)
-        .await;
-
-    match result {
-        Err(ClientError::PreambleRead(source)) => {
-            check_eq(
-                &source.kind(),
-                &io::ErrorKind::InvalidData,
-                "an oversized greeting must be rejected as invalid data",
-            )?;
-        }
-        other => return Err(format!("expected PreambleRead, got {other:?}").into()),
-    }
-
-    server.abort();
     Ok(())
 }
 

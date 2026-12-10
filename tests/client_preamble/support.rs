@@ -7,7 +7,7 @@ use std::{
 
 use futures::{FutureExt, future::BoxFuture};
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncRead, AsyncReadExt},
     net::{TcpListener, TcpStream},
     sync::oneshot,
     task::JoinHandle,
@@ -107,15 +107,39 @@ impl std::fmt::Display for RejectedGreeting {
 
 impl std::error::Error for RejectedGreeting {}
 
+/// Build the oversized-greeting read error.
+fn greeting_too_long() -> PreambleExchangeError {
+    PreambleExchangeError::Io(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "greeting too long",
+    ))
+}
+
+/// Accept a complete greeting line, returning it with its leftovers.
+fn finish_greeting(
+    mut buffer: Vec<u8>,
+    delimiter: usize,
+    limit: usize,
+) -> Result<(Vec<u8>, Vec<u8>), PreambleExchangeError> {
+    if delimiter > limit {
+        return Err(greeting_too_long());
+    }
+    let leftover = buffer.split_off(delimiter + 1);
+    Ok((buffer, leftover))
+}
+
 /// Read a newline-terminated greeting, returning it with the bytes after it.
 ///
 /// A peer that closes before the delimiter fails with `UnexpectedEof`, and a
 /// greeting longer than `limit` bytes fails with `InvalidData`. This is the
 /// shape a text protocol uses in place of a bincode preamble.
-pub(crate) async fn read_greeting_line(
-    stream: &mut TcpStream,
+pub(crate) async fn read_greeting_line<R>(
+    stream: &mut R,
     limit: usize,
-) -> Result<(Vec<u8>, Vec<u8>), PreambleExchangeError> {
+) -> Result<(Vec<u8>, Vec<u8>), PreambleExchangeError>
+where
+    R: AsyncRead + Unpin,
+{
     let mut buffer = Vec::new();
     loop {
         let mut chunk = [0_u8; 16];
@@ -137,14 +161,13 @@ pub(crate) async fn read_greeting_line(
         };
         buffer.extend_from_slice(bytes);
         if let Some(delimiter) = buffer.iter().position(|byte| *byte == b'\n') {
-            let leftover = buffer.split_off(delimiter + 1);
-            return Ok((buffer, leftover));
+            // The delimiter can arrive in the same read that crosses the
+            // limit, so `finish_greeting` checks its position first. Bytes
+            // after the delimiter are leftovers for the framing layer.
+            return finish_greeting(buffer, delimiter, limit);
         }
         if buffer.len() > limit {
-            return Err(PreambleExchangeError::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "greeting too long",
-            )));
+            return Err(greeting_too_long());
         }
     }
 }
@@ -233,5 +256,52 @@ pub(crate) fn signalling_failure_handler(
             Ok(())
         }
         .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Deterministic read-boundary coverage for the greeting helper.
+
+    use std::io::Cursor;
+
+    use wireframe::client::PreambleExchangeError;
+
+    use super::read_greeting_line;
+
+    #[tokio::test]
+    async fn delimiter_crossing_the_limit_is_rejected() {
+        let mut data = vec![b'A'; 65];
+        data.push(b'\n');
+        let mut cursor = Cursor::new(data);
+        let error = read_greeting_line(&mut cursor, 64)
+            .await
+            .expect_err("the delimiter beyond the limit must be rejected");
+        match error {
+            PreambleExchangeError::Io(source) => {
+                assert_eq!(
+                    source.kind(),
+                    std::io::ErrorKind::InvalidData,
+                    "an over-limit delimiter must be invalid data"
+                );
+            }
+            other => panic!("expected an I/O rejection, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn greeting_at_the_limit_returns_its_leftover() {
+        let mut data = vec![b'A'; 64];
+        data.push(b'\n');
+        data.extend_from_slice(&[9, 8, 7]);
+        let mut cursor = Cursor::new(data);
+        let (greeting, leftover) = read_greeting_line(&mut cursor, 64)
+            .await
+            .expect("a greeting at the limit must be accepted");
+
+        let mut expected = vec![b'A'; 64];
+        expected.push(b'\n');
+        assert_eq!(greeting, expected, "the greeting must be returned intact");
+        assert_eq!(leftover, [9, 8, 7], "the frame bytes must be leftover");
     }
 }

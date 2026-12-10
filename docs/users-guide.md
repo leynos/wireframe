@@ -2882,6 +2882,15 @@ async fn read_greeting(
         }
         buffer.extend_from_slice(&chunk[..read]);
         if let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            // The delimiter can arrive in the same read that crosses the
+            // limit, so check its position before accepting the line. Bytes
+            // after the delimiter belong to the framing layer.
+            if end > MAX_GREETING {
+                return Err(PreambleExchangeError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "greeting too long",
+                )));
+            }
             let leftover = buffer.split_off(end + 1);
             return Ok((buffer, leftover));
         }
