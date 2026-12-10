@@ -76,8 +76,6 @@ calls, and call `WireframeClient::close().await` for a graceful shutdown.
 - `connect_pool` is now available only on builders whose codec is
   `ClientCodecConfig` and whose stream is `TcpStream`. A custom codec or a
   caller-supplied stream uses `connect` or `connect_with` instead.
-- `ClientBuildParts` gained codec and stream type parameters, both defaulted.
-  Callers that name it must add the arguments they rely on or keep the defaults.
 
 ### Removed: extractors and `app_data`
 
@@ -1132,8 +1130,8 @@ tracks the staged plan.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
 - [ ] Review client request hooks for streamed frames and new rejections.
-- [ ] Audit code that names client preamble handler aliases or
-      `ClientBuildParts`, and add the new type arguments where needed.
+- [ ] Audit code that names client preamble handler aliases, and add the new
+      stream type argument where needed.
 - [ ] Check stream terminators omit or match the request's correlation.
 - [ ] Update dashboards, alerts, and log scraping.
 - [ ] Declare exporter and subscriber dependencies used indirectly.
