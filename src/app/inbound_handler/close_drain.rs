@@ -112,15 +112,15 @@ where
         // can be requested while it runs. Re-read the effective deadline and
         // the clock immediately after it, so a frame prepared past a deadline
         // that did not exist when the batch started is still discarded.
-        let mut frame = frame;
-        transport.prepare_push(&mut frame);
+        let mut prepared = frame;
+        transport.prepare_push(&mut prepared);
         let boundary = Instant::now();
         let at = deadline.instant();
         if at.is_some_and(|deadline_at| boundary >= deadline_at) {
             record_deadline_discards::<F>(diagnostics, actor, started, remaining);
             return Ok(false);
         }
-        let write = transport.write_prepared(frame);
+        let write = transport.write_prepared(prepared);
         let bound = write_before_bound_with(write, shutdown, until_close(at, boundary)).await?;
         match bound {
             BoundedWrite::Finished(()) => {}

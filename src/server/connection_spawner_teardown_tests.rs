@@ -38,7 +38,10 @@ use super::{
     with_current_thread_recorder,
     write_preamble,
 };
-use crate::server::{PreambleOutcome, PreambleSuccessSlot, RawPhaseTeardown};
+use crate::{
+    close::ConnectionStop,
+    server::{PreambleOutcome, PreambleSuccessSlot, RawPhaseTeardown},
+};
 
 /// Build preamble hooks with a raw runner and a separate teardown.
 fn handover_hooks_with_teardown<H, T>(
@@ -175,7 +178,7 @@ fn teardown_is_awaited_after_completion() {
                 app,
                 hooks,
                 connection: ActiveConnection::new(),
-                shutdown: CancellationToken::new(),
+                stop: ConnectionStop::stopped_by(CancellationToken::new()),
             },
             &tracker,
         );
@@ -230,7 +233,7 @@ fn teardown_is_awaited_after_cancellation() {
                 app,
                 hooks,
                 connection: ActiveConnection::new(),
-                shutdown: shutdown.clone(),
+                stop: ConnectionStop::stopped_by(shutdown.clone()),
             },
             &tracker,
         );
@@ -286,7 +289,7 @@ fn teardown_runs_before_a_runner_panic_is_counted() {
                 app,
                 hooks,
                 connection: ActiveConnection::new(),
-                shutdown: CancellationToken::new(),
+                stop: ConnectionStop::stopped_by(CancellationToken::new()),
             },
             &tracker,
         );
