@@ -1300,6 +1300,34 @@ failure-callback path (`run_preamble_failure`) instead, records
 `wireframe_decode_rejections_total{path="preamble"}` with a bounded reason, and
 also closes the connection.
 
+#### Client preamble boundary
+
+`WireframeClient` performs the client half in `perform_preamble_exchange`
+before framing starts:
+
+1. `encode_and_write_preamble` encodes the preamble and writes every byte,
+   reporting encoding, write and flush failures separately.
+2. The reply handler, if one is registered, runs under the builder's
+   `preamble_timeout` and may read the server's response.
+3. `connect_parts` passes any returned leftover bytes to `RewindStream`, which
+   replays them before the socket.
+
+The deadline lives on `WireframeClientBuilder` and `ClientBuildParts`, not on
+`PreambleConfig`, so `with_preamble` resets the reply and failure handlers
+without discarding it. Clients start with `DEFAULT_PREAMBLE_TIMEOUT`; the last
+of `preamble_timeout` and `disable_preamble_timeout` wins. The timeout wraps
+the write and reply handler only; TCP connect and the failure handler run
+outside it.
+
+Encoding failures become `ClientError::PreambleEncode`, write and flush failures
+`ClientError::PreambleWrite`, reply-handler I/O failures
+`ClientError::PreambleRead`, and a protocol refusal
+`ClientError::PreambleRejected`. `on_preamble_success` retains its `io::Result`
+contract and is adapted to `PreambleExchangeError::Io`, so a legacy error is
+never interpreted as a rejection. A unit preamble with a reply handler is the
+supported route for text and server-first greetings until the negotiated
+transport entry point in RFC 0005 lands.
+
 ### Issue #640: local ownership hot paths
 
 The first ownership refactor borrows the connection actor's cancellation token
