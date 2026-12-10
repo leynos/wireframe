@@ -148,6 +148,7 @@ where
 }
 
 /// How one push batch ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PushBatchEnd {
     /// Every frame was written and the connection may keep serving.
     Continue,

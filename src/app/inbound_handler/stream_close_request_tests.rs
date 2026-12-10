@@ -312,7 +312,9 @@ async fn a_drain_during_a_push_write_does_not_flush_a_live_exchange() -> TestRes
     // Let the loop enter the push write and stall on the small transport.
     tokio::time::sleep(Duration::from_millis(10)).await;
     // The peer half-closes its write side, which the stalled write observes.
-    SinkExt::close(&mut client)
+    client
+        .get_mut()
+        .shutdown()
         .await
         .map_err(|error| TestError::Msg(format!("the peer should half-close: {error}")))?;
     tokio::time::sleep(Duration::from_millis(10)).await;
