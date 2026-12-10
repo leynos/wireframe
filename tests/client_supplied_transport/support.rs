@@ -49,10 +49,11 @@ pub(super) fn validate_ack<'a>(
     stream: &'a mut DuplexStream,
 ) -> BoxFuture<'a, io::Result<Vec<u8>>> {
     async move {
-        let mut ack = [0_u8; 4];
-        stream.read_exact(&mut ack).await?;
+        let mut combined = [0_u8; 4 + RAW_TAIL.len()];
+        stream.read_exact(&mut combined).await?;
+        let (ack_bytes, raw) = combined.split_at(4);
         let (decoded, _) = bincode::borrow_decode_from_slice::<ServerAck, _>(
-            &ack,
+            ack_bytes,
             bincode::config::standard()
                 .with_big_endian()
                 .with_fixed_int_encoding(),
@@ -61,7 +62,7 @@ pub(super) fn validate_ack<'a>(
         if decoded != ServerAck(1) {
             return Err(io::Error::other("peer rejected the handshake"));
         }
-        Ok(RAW_TAIL.to_vec())
+        Ok(raw.to_vec())
     }
     .boxed()
 }
