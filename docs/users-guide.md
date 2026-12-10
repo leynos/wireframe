@@ -4110,7 +4110,7 @@ An accepted push is therefore not a delivery receipt. Acceptance says only that
 the frame entered a lane, where it may still be waiting. A close that reports
 `CloseOutcome::Flushed` is the later evidence that every accepted frame was
 handed to the transport, and that is still not receipt by the peer. If a
-message must arrive, have your protocol acknowledge it.
+message must arrive, the protocol must acknowledge it.
 
 ### Push queues
 
@@ -4302,8 +4302,10 @@ task carries out:
 
 - **From a handler, for its own connection.** Return the reply wrapped with
   `Response::close_after`. The server writes the reply and then closes, so a
-  peer that is reading sees the reply followed by the end of the stream. This
-  is a normal completion: nothing is logged or counted as an error.
+  peer that is reading sees the reply followed by the end of the stream, unless
+  the graceful deadline expires first or bytes the server never read make the
+  socket reset. This is a normal completion: nothing is logged or counted as an
+  error.
 - **From any task holding the connection's `PushHandle`.** Call `close` or
   `request_close` on the handle.
 - **From any task holding only its `ConnectionId`.** Call `close` or
@@ -4350,13 +4352,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let registry = Arc::new(SessionRegistry::<Bytes>::new());
     let app: WireframeApp = WireframeApp::new()?.with_session_registry(Arc::clone(&registry));
     let server = WireframeServer::from_app(app).bind("127.0.0.1:0".parse()?)?;
-    let address = server.local_addr().expect("a bound server has an address");
+    let address = server.local_addr()?;
     let shutdown = server.spawn().await?;
 
     let client = WireframeClient::builder().connect(address).await?;
-    while registry.active_ids().is_empty() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while registry.active_ids().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
 
     for (id, handle) in registry.active_handles() {
         // What to send before the close is the application's decision.
@@ -4383,7 +4388,7 @@ reports how it ended. A registered teardown callback may still be running.
 
 - `CloseOutcome::Flushed` means every frame the connection had accepted was
   handed to the transport before it closed. That is local evidence only: **it
-  is not a delivery receipt**. If a message must arrive, have your protocol
+  is not a delivery receipt**. If a message must arrive, the protocol must
   acknowledge it.
 - `CloseOutcome::Abandoned` means the connection closed without that evidence:
   the close was immediate, the deadline passed, the transport failed, or the
@@ -4394,9 +4399,8 @@ reports how it ended. A registered teardown callback may still be running.
 
 Requests are idempotent. A second graceful request neither extends nor shortens
 the first deadline, and an immediate request escalates a graceful close that is
-still draining. A handle for queues you built yourself with
-`PushQueues::builder`, which no server connection drives, refuses the request
-with `CloseError::Unattached`.
+still draining. A handle for queues built with `PushQueues::builder`, which no
+server connection drives, refuses the request with `CloseError::Unattached`.
 
 A handler closes its own connection by returning the close with its reply:
 
@@ -4437,7 +4441,9 @@ behind them. A streamed reply still being written when the deadline passes is
 abandoned, and the connection closes at once. If middleware replaces the
 response, the close still applies: a graceful close bounds the replacement by
 the handler's deadline, and an immediate close is applied after the replacement
-is written.
+is written. A replacement that delivers an immediate close is still bounded by
+an earlier route call's graceful deadline, so it cannot outlive the first
+request's limit.
 
 Middleware that rebuilds a `ServiceRequest` must carry the connection's close
 slot with `ServiceRequest::carry_close_from` before calling the next service.
@@ -4448,13 +4454,16 @@ scope that reaches middleware in a spawned task is tracked by issue
 [#1014](https://github.com/leynos/wireframe/issues/1014).
 
 **A handler must not await `close` on its own connection**: the connection
-cannot finish closing until the handler returns. Use `Response::close_after`, or
-`request_close`, there. A route registered with `route`, and a streaming
-route, cannot return a `Response`. Register the route with `route_response`
-when its handler must close the connection.
+cannot finish closing while the handler is still running. An immediate request
+pre-empts the handler at once, and a graceful request pre-empts it when the
+deadline passes, so the await never returns an outcome to the handler; the
+connection closes without it. Use `Response::close_after`, or `request_close`,
+there. A route registered with `route`, and a streaming route, cannot return a
+`Response`. Register the route with `route_response` when its handler must
+close the connection.
 
 Wireframe decides nothing about which connection to close, what to send first,
-or why. Kicking, banning, idle limits, and farewell messages remain your
+or why. Kicking, banning, idle limits, and farewell messages remain the
 protocol's policy; a close is the tool they act with. There is no control over
 `SO_LINGER`, and none over whether the socket ends with FIN or a reset. A peer
 that has sent bytes the server never read may see a reset in place of a clean

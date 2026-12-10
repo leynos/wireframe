@@ -202,11 +202,14 @@ its own call published, so a second body or close cannot overwrite the first.
 Middleware that replaces the response discards its body but does not cancel the
 close: a graceful close keeps the handler's deadline and bounds the
 replacement, and an immediate close is applied after the replacement is
-written. A graceful close is recorded before the reply is delivered, so its
+written, though an earlier route call's graceful deadline still bounds that
+delivery. A graceful close is recorded before the reply is delivered, so its
 deadline bounds that delivery; an immediate handler close is applied after the
 reply has been written, because an immediate close still delivers its reply in
-full. A handler must not await `PushHandle::close` on its own connection,
-because the connection cannot finish closing until the handler returns.
+full. A handler must not await `PushHandle::close` on its own connection: an
+immediate request pre-empts the handler at once, and a graceful request
+pre-empts it when the deadline passes, so the await never returns an outcome to
+the handler and the connection closes without it.
 
 Only routes registered with `route_response` or `route_fallible_response`, and
 the application's fallback handler, return a `Response`. Giving every handler
