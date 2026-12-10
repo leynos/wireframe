@@ -1015,22 +1015,29 @@ are:
   never abandoned because one frame outlasted a grace. `WriteBounds` groups the
   tokens, timer, and grace.
 - **Response close path** — `src/app/frame_handling/response_close.rs` owns
-  `ReplyClose` and `deliver_then_close`: a graceful close records its deadline
-  before delivery and bounds both the reply and the drain with what remains of
-  it, while an immediate close is applied after the reply is written. The
-  delivery unit takes the instant it decides against from its caller, so the
-  expired-deadline branch can be driven deterministically.
-  `response_pushes_watch.rs` holds `HandlerRun`, which watches the publication
-  slot so a handler's graceful deadline bounds post-handler middleware.
-  `src/middleware/service_response.rs` provides `DeferredSlot`, the shared
-  per-request log the route publishes into. A request rebuilt by middleware
-  must carry that slot explicitly; without one the connection cannot observe
-  the handler's close while post-handler middleware runs, and a middleware that
-  replaces the response drops it, so the route service logs the absence rather
-  than hiding it behind a task-local fallback. A public connection scope for
-  middleware is tracked by issue #1014. `Response::into_stream` yields a
-  `CloseAfter` reply's frames but drops the close, because a frame stream has
-  no connection.
+  `ReplyClose` and `deliver_then_close`: a `ReplyClose` carries the close
+  applied after delivery and, separately, the earliest graceful bound, so a
+  replacement that delivers an immediate close still finishes inside an earlier
+  route call's deadline. A graceful close records its deadline before delivery
+  and bounds both the reply and the drain with what remains of it, while an
+  immediate close is applied after the reply is written. The delivery unit
+  takes the instant it decides against from its caller, so the expired-deadline
+  branch can be driven deterministically.
+  `src/app/codec_driver/reply_deadline.rs` carries the `ReplyDeadlinePassed`
+  marker: `send_envelope` checks the reply's effective deadline after the
+  synchronous `before_send` hook and before the write, so a hook that overruns
+  the deadline abandons the frame unwritten instead of letting a ready sink
+  accept it. `response_pushes_watch.rs` holds `HandlerRun`, which watches the
+  publication slot so a handler's graceful deadline bounds post-handler
+  middleware. `src/middleware/service_response.rs` provides `DeferredSlot`, the
+  shared per-request log the route publishes into. A request rebuilt by
+  middleware must carry that slot explicitly; without one the connection cannot
+  observe the handler's close while post-handler middleware runs, and a
+  middleware that replaces the response drops it, so the route service logs the
+  absence rather than hiding it behind a task-local fallback. A public
+  connection scope for middleware is tracked by issue #1014.
+  `Response::into_stream` yields a `CloseAfter` reply's frames but drops the
+  close, because a frame stream has no connection.
 - **Reply driving and correlation** —
   `src/app/frame_handling/response_drive.rs` installs a reply on the actor's
   output and writes the protocol terminator under the actor's write bounds;
@@ -1079,23 +1086,24 @@ are:
   accept loop. `src/app/inbound_handler/stream_wait.rs` defines `WaitWindow` and
   `wait_until`: a wait starts under the ordinary read timeout, and a recorded
   graceful close replaces it with the close deadline, so admitted handlers,
-  terminal waits, and pre-filled body admission may use the close window.
-  `stream_prefilled.rs` owns `PrefilledOffer` and `deliver_prefilled`; the
-  delivery races its admission and the handler under that window and reports
-  its own outcome. `close_drain.rs` owns `write_accepted_pushes` and
-  `CloseDeadline`: the drain re-reads the earlier of the connection's and the
-  server's deadline after the `before_send` hook, writes the accepted frames
-  under the stop token, and reports whether all of them reached the transport.
-  `FailureDelivery` in `stream_terminal.rs` groups a terminal body failure with
-  the sender it travels through. `src/connection/close_state.rs` holds the
-  actor-side close record: a reply's close is recorded with the handler's
-  completion instant, and the actor's push counts are updated at the same
-  boundary. `src/session_close.rs` maps `SessionRegistry` identifiers to
-  `request_close` and `close`, reporting `Unattached` for queues no connection
-  observes and `AlreadyClosed` for an ended connection. `service_response.rs`
-  provides `DeferredSlot` and `PublishedEntry`, the per-request
-  deferred-response log a handler publishes into. See
-  [ADR 028](adrs/adr-0028-server-initiated-connection-close.md).
+  terminal waits and deliveries, and pre-filled body admission may use the
+  close window. `stream_prefilled.rs` owns `PrefilledOffer` and
+  `deliver_prefilled`; the delivery races its admission and the handler under
+  that window and reports its own outcome. `close_drain.rs` owns
+  `write_accepted_pushes` and `CloseDeadline`: the drain re-reads the earlier
+  of the connection's and the server's deadline after the `before_send` hook
+  and judges each frame against a boundary sampled after the final read, writes
+  the accepted frames under the stop token, and reports whether all of them
+  reached the transport. `FailureDelivery` in `stream_terminal.rs` groups a
+  terminal body failure with the sender it travels through.
+  `src/connection/close_state.rs` holds the actor-side close record: a reply's
+  close is recorded with the handler's completion instant, and the actor's push
+  counts are updated at the same boundary. `src/session_close.rs` maps
+  `SessionRegistry` identifiers to `request_close` and `close`, reporting
+  `Unattached` for queues no connection observes and `AlreadyClosed` for an
+  ended connection. `service_response.rs` provides `DeferredSlot` and
+  `PublishedEntry`, the per-request deferred-response log a handler publishes
+  into. See [ADR 028](adrs/adr-0028-server-initiated-connection-close.md).
 
 [adr-014-addenda]: adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md
 
