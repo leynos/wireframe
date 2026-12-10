@@ -92,8 +92,10 @@ async fn spawn_combined_server(
     teardowns: Arc<AtomicUsize>,
 ) -> TestResult<(std::net::SocketAddr, ServerShutdown)> {
     let server = WireframeServer::new(|| -> WireframeApp {
-        WireframeApp::default()
-            .on_connection_setup(framed_setup_probe)
+        // Annotate the default app so inference settles the connection-state
+        // type before the setup hook changes it.
+        let app: WireframeApp = WireframeApp::default();
+        app.on_connection_setup(framed_setup_probe)
             .expect("install the framed-setup probe")
     })
     .workers(1)

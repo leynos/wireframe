@@ -20,7 +20,7 @@ use tokio::{
 };
 use wireframe::{
     app::WireframeApp,
-    server::{PreambleOutcome, PreambleSuccessHandler, WireframeServer},
+    server::{PreambleOutcome, PreambleSuccessHandler, RawPhaseHandler, WireframeServer},
 };
 use wireframe_testing::{TestResult, factory};
 
