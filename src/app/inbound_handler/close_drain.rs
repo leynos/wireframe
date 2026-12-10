@@ -302,7 +302,10 @@ where
     let mut prepared = frame;
     transport.prepare_push(&mut prepared);
     let (at, boundary) = match check_post_hook(&mut check) {
-        BoundaryDecision::Send { deadline, now } => (deadline, now),
+        BoundaryDecision::Send {
+            deadline: at,
+            now: boundary,
+        } => (at, boundary),
         BoundaryDecision::Discard => return Ok(DrainStep::Stopped),
     };
     let write = transport.write_prepared(prepared);
