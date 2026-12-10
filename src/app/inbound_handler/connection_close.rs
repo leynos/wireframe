@@ -319,11 +319,11 @@ where
 ///
 /// A service drain can be earlier than the deadline a connection already
 /// holds; the earlier one bounds the accepted output.
-fn earlier_deadline(own: Option<Instant>, server: Option<Instant>) -> Option<Instant> {
-    match (own, server) {
-        (Some(own), Some(server)) => Some(own.min(server)),
-        (Some(own), None) => Some(own),
-        (None, Some(server)) => Some(server),
+fn earlier_deadline(connection: Option<Instant>, server: Option<Instant>) -> Option<Instant> {
+    match (connection, server) {
+        (Some(conn), Some(drain)) => Some(conn.min(drain)),
+        (Some(conn), None) => Some(conn),
+        (None, Some(drain)) => Some(drain),
         (None, None) => None,
     }
 }
