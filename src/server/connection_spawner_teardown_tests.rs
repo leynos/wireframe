@@ -305,7 +305,7 @@ fn teardown_runs_before_a_runner_panic_is_counted() {
                     return None;
                 }
                 match value {
-                    DebugValue::Gauge(reading) => Some(*reading),
+                    DebugValue::Gauge(reading) => Some(**reading),
                     _ => None,
                 }
             })
