@@ -122,7 +122,7 @@ where
         let boundary = Instant::now();
         let at = earlier_deadline(at_before, deadline.instant());
         if at.is_some_and(|deadline_at| boundary >= deadline_at) {
-            discard_at_boundary(BoundaryDiscard::<F> {
+            discard_at_boundary(&BoundaryDiscard::<F> {
                 diagnostics,
                 actor,
                 shutdown,
@@ -168,7 +168,7 @@ struct BoundaryDiscard<'a, F: FrameCodec> {
 ///
 /// A stop that fires together with the deadline keeps its own attribution,
 /// exactly as it does before the write starts.
-fn discard_at_boundary<F>(discard: BoundaryDiscard<'_, F>)
+fn discard_at_boundary<F>(discard: &BoundaryDiscard<'_, F>)
 where
     F: FrameCodec,
 {
@@ -178,7 +178,7 @@ where
         shutdown,
         started,
         remaining,
-    } = discard;
+    } = *discard;
     if shutdown.is_cancelled() {
         diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
     } else {
