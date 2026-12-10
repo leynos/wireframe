@@ -38,7 +38,7 @@ pub(super) struct PrefilledOffer {
 /// messages behind this one. A body that cannot be admitted becomes a terminal
 /// error, so the handler learns the upload was incomplete instead of waiting
 /// for a chunk that will never arrive.
-async fn deliver_prefilled(
+pub(super) async fn deliver_prefilled(
     sender: AccountedBodySender,
     offer: PrefilledOffer,
     budget: ChunkBudget,
@@ -74,7 +74,7 @@ async fn deliver_prefilled(
 ///
 /// Without the terminal error the handler would wait for a chunk that will
 /// never arrive, because the whole body was refused rather than split.
-async fn refuse_prefilled(sender: &AccountedBodySender, message_id: u32) {
+pub(super) async fn refuse_prefilled(sender: &AccountedBodySender, message_id: u32) {
     stream_diagnostics::prefilled_not_admitted(message_id);
     StreamingBodyOutcome::AdmissionTimeout.record();
     let error = io::Error::other("request body could not be retained within the connection budget");
