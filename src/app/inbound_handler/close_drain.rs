@@ -169,7 +169,7 @@ struct BoundaryCheck<'a, F: FrameCodec> {
 impl<F: FrameCodec> BoundaryCheck<'_, F> {
     /// Report this frame's write discarded for `cause`.
     fn record(&self, cause: CloseDiscard) {
-        record_close_discards(&DiscardReport {
+        record_close_discards(&DiscardReport::<F> {
             diagnostics: self.diagnostics,
             actor: self.actor,
             started: self.started,
