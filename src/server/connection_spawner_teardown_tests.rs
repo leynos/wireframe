@@ -33,7 +33,7 @@ use super::{
     with_current_thread_recorder,
     write_preamble,
 };
-use crate::server::{PreambleOutcome, PreambleSuccessSlot};
+use crate::server::{PreambleOutcome, PreambleSuccessSlot, RawPhaseTeardown};
 
 /// Build preamble hooks with a raw runner and a separate teardown.
 fn handover_hooks_with_teardown<H, T>(
@@ -125,6 +125,28 @@ async fn await_signal(slot: &Mutex<Option<oneshot::Receiver<()>>>) {
     }
 }
 
+/// Record one teardown run when a counter is supplied.
+fn bump(counter: &Option<Arc<AtomicUsize>>) {
+    if let Some(runs) = counter {
+        runs.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Teardown that records a run, signals its start, and waits for release.
+fn gated_teardown(
+    started: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    release: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    counter: Option<Arc<AtomicUsize>>,
+) -> RawPhaseTeardown {
+    Box::new(move || {
+        Box::pin(async move {
+            bump(&counter);
+            send_signal(&started);
+            await_signal(&release).await;
+        })
+    })
+}
+
 /// A completion teardown is awaited; the connection stays counted meanwhile.
 #[test]
 fn teardown_is_awaited_after_completion() {
@@ -140,14 +162,7 @@ fn teardown_is_awaited_after_completion() {
         let release_slot = Arc::new(Mutex::new(Some(release_rx)));
         let hooks = handover_hooks_with_teardown(
             |_stream, _unread| Box::pin(async {}),
-            move || {
-                let started = Arc::clone(&started_slot);
-                let release = Arc::clone(&release_slot);
-                Box::pin(async move {
-                    send_signal(&started);
-                    await_signal(&release).await;
-                })
-            },
+            gated_teardown(started_slot, release_slot, None),
         );
         spawn_connection_task(
             ConnectionTask {
@@ -189,7 +204,9 @@ fn teardown_is_awaited_after_cancellation() {
         let runner_started = Arc::new(Notify::new());
         let teardowns = Arc::new(AtomicUsize::new(0));
         let (started_tx, started_rx) = oneshot::channel::<()>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
         let started_slot = Arc::new(Mutex::new(Some(started_tx)));
+        let release_slot = Arc::new(Mutex::new(Some(release_rx)));
         let runner_notify = Arc::clone(&runner_started);
         let teardown_counter = Arc::clone(&teardowns);
         let hooks = handover_hooks_with_teardown(
@@ -200,14 +217,7 @@ fn teardown_is_awaited_after_cancellation() {
                     std::future::pending::<()>().await;
                 })
             },
-            move || {
-                let started = Arc::clone(&started_slot);
-                let counter = Arc::clone(&teardown_counter);
-                Box::pin(async move {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    send_signal(&started);
-                })
-            },
+            gated_teardown(started_slot, release_slot, Some(teardown_counter)),
         );
         spawn_connection_task(
             ConnectionTask {
@@ -229,6 +239,7 @@ fn teardown_is_awaited_after_cancellation() {
 
         assert_drain_waits(&tracker, &snapshotter).await;
 
+        let _released = release_tx.send(());
         wait_for_drain(&tracker, "the cancellation teardown must drain").await;
         assert_eq!(
             teardowns.load(Ordering::SeqCst),
