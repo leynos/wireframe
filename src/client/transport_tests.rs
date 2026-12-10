@@ -1,4 +1,9 @@
 //! Property tests for the client transport hand-over.
+//!
+//! The tests drive `WireframeClient::into_transport` in
+//! `src/client/transport.rs` over an in-memory duplex stream. They check that
+//! an incomplete frame stays in the framing buffer and is returned with the
+//! transport in wire order.
 
 use std::time::Duration;
 

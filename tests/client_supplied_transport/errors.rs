@@ -1,4 +1,10 @@
 //! Error-path tests for the supplied-transport hand-over.
+//!
+//! The tests exercise the flush-failure path of
+//! `WireframeClient::into_transport` in `src/client/transport.rs`. They check
+//! that the error hook and teardown run once and that a failed flush releases
+//! the transport before teardown, so a teardown waiting for the peer to
+//! observe closure cannot block the error return.
 
 use std::sync::{
     Arc,

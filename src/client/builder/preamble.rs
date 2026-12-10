@@ -1,4 +1,10 @@
 //! Preamble configuration methods for `WireframeClientBuilder`.
+//!
+//! [`for_stream`](WireframeClientBuilder::for_stream) selects the stream type
+//! the preamble callbacks read from and must be called before any callback is
+//! registered; registering a callback first panics in every profile. The
+//! callback setters live in `preamble_builder.rs`, and the exchange that runs
+//! them against the stream lives in `preamble_exchange.rs`.
 
 use bincode::Encode;
 

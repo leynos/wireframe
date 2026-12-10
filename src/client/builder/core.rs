@@ -1,4 +1,11 @@
 //! Core wireframe client builder type.
+//!
+//! [`WireframeClientBuilder`] carries five type parameters: the serializer,
+//! the preamble, the connection state, the frame codec, and the stream type.
+//! Only the stream type `T` is new in this design; it defaults to
+//! [`TcpStream`] so existing `connect(addr)` builders and callback annotations
+//! keep their meaning, and `for_stream` retypes it for a caller-supplied
+//! transport.
 
 use tokio::net::TcpStream;
 

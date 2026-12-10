@@ -1,4 +1,12 @@
 //! Connection establishment for `WireframeClientBuilder`.
+//!
+//! [`connect`](WireframeClientBuilder::connect) opens a TCP connection and is
+//! available only while the builder's stream type is `TcpStream`; it returns a
+//! client over [`RewindStream<TcpStream>`](crate::rewind_stream::RewindStream).
+//! [`connect_with`](WireframeClientBuilder::connect_with) runs over any
+//! caller-supplied [`ClientStream`]. Both reduce the builder to the shared
+//! connection parts in `connect_parts.rs` and delegate socket or stream setup
+//! to them.
 
 use std::{net::SocketAddr, time::Instant};
 
