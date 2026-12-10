@@ -3,8 +3,8 @@
 //! The optional preamble is exchanged before processing a connection. This
 //! module provides helpers to encode and decode preambles using `bincode`.
 
-use std::convert::Infallible;
-use std::time::Duration;
+use std::{convert::Infallible, time::Duration};
+
 use bincode::{
     BorrowDecode,
     Encode,

@@ -112,7 +112,6 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-server-preamble",
     "guide-server-preamble-context",
     "guide-server-push",
-// refused_by: statement_fold · collision: none (1 contested hunk(s), neither side deleted the other's lines)
     "guide-server-raw-handover",
     "guide-server-typed-preamble",
     "guide-session-registry",

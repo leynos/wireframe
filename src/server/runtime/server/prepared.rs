@@ -30,7 +30,12 @@ use crate::{
     metrics::{ServerStartupOutcome, record_server_startup_duration},
     preamble::Preamble,
     serializer::Serializer,
-    server::{PreambleFailure, PreambleSuccessSlot, ServerError, preamble_strategy::PreambleStrategy},
+    server::{
+        PreambleFailure,
+        PreambleSuccessSlot,
+        ServerError,
+        preamble_strategy::PreambleStrategy,
+    },
 };
 
 /// State retained exclusively by the supervisor task after preparation.
