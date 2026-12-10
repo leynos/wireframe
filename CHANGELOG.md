@@ -19,10 +19,32 @@ All notable changes to this project will be documented in this file.
   `stop()` is unchanged. Closing a connection that has already ended is a
   reported no-op. The new `Response::CloseAfter` variant is a compile-time
   break for exhaustive downstream matches. See
-  [ADR 027](docs/adrs/adr-0027-server-initiated-connection-close.md), the
+  [ADR 028](docs/adrs/adr-0028-server-initiated-connection-close.md), the
   [users' guide](docs/users-guide.md#closing-a-connection), and the
   [migration guide](docs/v0-4-0-migration-guide.md#response-gained-a-variant).
   ([#1017](https://github.com/leynos/wireframe/issues/1017))
+- Add supplied client transports and post-preamble raw hand-over.
+  `WireframeClientBuilder::for_stream` selects a caller-supplied
+  `AsyncRead + AsyncWrite + Unpin` transport, and `connect_with` runs the
+  framed client over it. The builder's stream type defaults to `TcpStream`, so
+  existing preamble callbacks, `connect`, and pooled clients are unchanged.
+  `WireframeClient::into_transport` flushes accepted frames, runs teardown, and
+  returns the stream with its unread bytes in wire order. The default client
+  codec leaves every incomplete frame in the buffer for that hand-over; a
+  custom codec whose decoder consumes part of a frame cannot return it.
+  `WireframeServer::on_preamble_decode_outcome` returns a `PreambleOutcome`
+  that either enters the framed application or hands the owned `TcpStream` and
+  its unread bytes to an application-owned raw phase, which runs under the same
+  connection accounting, shutdown cancellation, and drain supervision. The
+  callback writes its handshake reply through a write-only view, so it cannot
+  consume bytes that belong to the raw phase. The hand-over carries a separate
+  one-shot teardown awaited after completion, failure, cancellation, or a
+  caught panic, and `drained()` includes it. See
+  [ADR 0027](docs/adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md)
+  and the
+  [users' guide](docs/users-guide.md#running-the-client-over-a-supplied-transport).
+  ([#1031](https://github.com/leynos/wireframe/issues/1031))
+
 - **Breaking:** Bound the client preamble exchange with a default deadline.
   `WireframeClientBuilder` now starts with `DEFAULT_PREAMBLE_TIMEOUT` (10
   seconds), matching the server, so a peer that accepts the connection and

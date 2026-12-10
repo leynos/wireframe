@@ -8,7 +8,7 @@ use crate::{
     serializer::Serializer,
 };
 
-impl<S, P, C, F> WireframeClientBuilder<S, P, C, F>
+impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T>
 where
     S: Serializer + Send + Sync,
 {
@@ -34,7 +34,7 @@ where
     /// let _ = builder;
     /// ```
     #[must_use]
-    pub fn with_codec<F2: FrameCodec>(self, codec: F2) -> WireframeClientBuilder<S, P, C, F2> {
+    pub fn with_codec<F2: FrameCodec>(self, codec: F2) -> WireframeClientBuilder<S, P, C, F2, T> {
         WireframeClientBuilder {
             serializer: self.serializer,
             codec,
@@ -48,7 +48,7 @@ where
     }
 }
 
-impl<S, P, C> WireframeClientBuilder<S, P, C, ClientCodecConfig>
+impl<S, P, C, T> WireframeClientBuilder<S, P, C, ClientCodecConfig, T>
 where
     S: Serializer + Send + Sync,
 {

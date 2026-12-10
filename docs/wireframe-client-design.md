@@ -387,6 +387,7 @@ high-frequency data operations (send, receive, call, streaming). When no
 | `call_correlated()` | `client.call_correlated` | `correlation_id` (deferred), `result`      |
 | `call_streaming()`  | `client.call_streaming`  | `correlation_id`, `frame.bytes` (deferred) |
 | `close()`           | `client.close`           | (none)                                     |
+| `into_transport()`  | `client.into_transport`  | (none)                                     |
 
 **Per-frame streaming events**: `ResponseStream` emits `tracing::debug!` events
 (not spans) on each received data frame and on stream termination:
@@ -398,13 +399,16 @@ high-frequency data operations (send, receive, call, streaming). When no
 **Per-command timing**: When enabled via `TracingConfig::with_*_timing(true)`,
 an additional `tracing::debug!` event recording `elapsed_us` is emitted when
 the operation completes. Timing events fire on both success and error paths.
-Timing is disabled by default for all operations. The six independent timing
+Timing is disabled by default for all operations. The seven independent timing
 categories are connect, send (`send`, `send_envelope`), receive (`receive`,
 `receive_envelope`), call (`call`, `call_correlated`), streaming
-(`call_streaming`), and close. Each per-operation setter changes only its own
-category, leaving the other five unchanged. `with_all_timing` sets all six
-categories together. Internally, `ClientOperation` identifies a category and
-`ClientTimingFlags` stores one bit per operation.
+(`call_streaming`), close, and into_transport. Each per-operation setter
+changes only its own category, leaving the other six unchanged.
+`with_all_timing` sets all seven categories together, and
+`with_into_transport_timing` selects the hand-over category, whose
+`client.into_transport` span shares the close span level. Internally,
+`ClientOperation` identifies a category and `ClientTimingFlags` stores one bit
+per operation.
 
 **Design rationale — async-safe span instrumentation**: `Span::enter()` guards
 must not be held across `.await` points because a multi-threaded runtime may
@@ -496,6 +500,20 @@ unit preamble encodes to no bytes, so framing begins immediately after the
 handler returns, and the handler's leftover bytes carry any frame that arrived
 with the greeting. This is the supported route until RFC 0005's negotiated
 transport entry point lands.
+
+### Supplied transports and transport recovery
+
+`for_stream` selects a caller-supplied `AsyncRead + AsyncWrite + Unpin` stream
+type, and `connect_with` runs the same client runtime over it. It must be
+called before preamble callbacks are registered, because a callback is typed
+for the stream it reads from; the builder's stream type otherwise defaults to
+`TcpStream`. `into_transport` flushes accepted frames, runs teardown, and
+returns the stream with the framing layer's buffered bytes followed by any
+unreplayed preamble leftover. The caller then owns the protocol boundary. See
+[ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md).
+
+The server-side mirror is documented in the
+[users' guide](users-guide.md#handing-a-connection-to-a-raw-phase).
 
 ## Runnable echo-login example
 

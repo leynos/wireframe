@@ -69,6 +69,16 @@ wireframe_testing = "=0.4.0-alpha1"
 duration-based `SO_LINGER` is not safe on Tokio-managed sockets. Delete the
 calls, and call `WireframeClient::close().await` for a graceful shutdown.
 
+### Client preamble callbacks and construction
+
+- `ClientPreambleSuccessHandler` and `ClientPreambleFailureHandler` gained a
+  stream type parameter. Its `TcpStream` default keeps existing callbacks and
+  annotations working. Name the stream type when a callback runs over a
+  supplied stream.
+- `connect_pool` is now available only on builders whose codec is
+  `ClientCodecConfig` and whose stream is `TcpStream`. A custom codec or a
+  caller-supplied stream uses `connect` or `connect_with` instead.
+
 ### Removed: extractors and `app_data`
 
 `wireframe::extractor`, `AppDataStore`, and `WireframeApp::app_data` are gone.
@@ -961,6 +971,10 @@ See [Observability](users-guide.md#observability) for how to install them.
   Annotations that omit it keep their meaning. The `Debug` output of
   `WireframeClient` now reports `max_frame_length` instead of the whole
   `ClientCodecConfig`.
+- A length prefix wider than `usize` now saturates at `usize::MAX` and is
+  reported as an oversized frame, rather than being rejected as a decode error.
+  The classification affects only platforms whose `usize` is narrower than the
+  configured prefix.
 
 ## 4. Move off deprecated methods
 
@@ -1044,6 +1058,16 @@ These features are opt-in:
   `FrameCodec` the server installs, so a protocol with its own framing no
   longer needs a handwritten client. See
   [Framing with the server's codec](users-guide.md#framing-with-the-servers-codec).
+- **`WireframeClientBuilder::for_stream` and `connect_with`** run the framed
+  client over a caller-supplied transport. See
+  [Running the client over a supplied transport](users-guide.md#running-the-client-over-a-supplied-transport).
+- **`WireframeClient::into_transport`** returns the stream together with the
+  bytes the framing layer read but did not consume, so another protocol phase
+  can continue at the exact boundary.
+- **`WireframeServer::on_preamble_decode_outcome` and
+  `PreambleOutcome::Handover`** let a setup outcome hand the owned connection
+  and its unread bytes to application code that never enters `WireframeApp`. See
+  [Handing a connection to a raw phase](users-guide.md#handing-a-connection-to-a-raw-phase).
 - **`FrameCodec::into_payload_buffer`** hands a received payload to the client
   as a mutable buffer. The default copies, so existing codecs need no change.
   See [Zero-copy payloads](users-guide.md#zero-copy-payloads).
@@ -1216,6 +1240,8 @@ tracks the staged plan.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
 - [ ] Review client request hooks for streamed frames and new rejections.
+- [ ] Audit code that names client preamble handler aliases, and add the new
+      stream type argument where needed.
 - [ ] Check stream terminators omit or match the request's correlation.
 - [ ] Update dashboards, alerts, and log scraping.
 - [ ] Declare exporter and subscriber dependencies used indirectly.

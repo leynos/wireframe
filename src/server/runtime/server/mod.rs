@@ -40,7 +40,7 @@ use crate::{
         AppFactory,
         Bound,
         PreambleFailure,
-        PreambleHandler,
+        PreambleSuccessSlot,
         ServerError,
         ServerShutdown,
         WireframeServer,
@@ -63,7 +63,7 @@ struct PreparedServerRuntime<
     /// Number of accept loops owned by this supervisor.
     workers: usize,
     /// Handler run after a successfully decoded connection preamble.
-    on_preamble_success: Option<PreambleHandler<T>>,
+    on_preamble_success: Option<PreambleSuccessSlot<T>>,
     /// Handler run when a connection preamble cannot be decoded.
     on_preamble_failure: Option<PreambleFailure>,
     /// Optional readiness notification sent after accept loops are spawned.

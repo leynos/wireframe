@@ -216,7 +216,7 @@ Extend that connection-local runtime rather than introduce a parallel actor.
 Resolved question: how should session-level graceful close requested by any
 task, including server stop routed through the session, reconcile with ADR
 0014?[^7] Its `stop()` contract permits queued pushes to be discarded and
-pending writes to be abandoned. ADR 027 decides it for the shipped API:[^1]
+pending writes to be abandoned. ADR 028 decides it for the shipped API:[^1]
 `stop()` keeps that contract, and a separate stop with a drain deadline routes
 a graceful close to every connection, so the server attempts to write accepted
 output, up to that deadline, before the worker stop token is cancelled. The
@@ -225,7 +225,7 @@ existing limits on unread bytes and partially written frames are preserved. The
 driver adopts that decision as its starting point; refining it for independent
 lanes and per-operation settlement remains this RFC's work.
 
-[^1]: [ADR 027](../adrs/adr-0027-server-initiated-connection-close.md) and
+[^1]: [ADR 028](../adrs/adr-0028-server-initiated-connection-close.md) and
       [issue #1017](https://github.com/leynos/wireframe/issues/1017), which
       delivers close on the shipped `route` and push API: by `PushHandle`, by
       `ConnectionId` through `SessionRegistry`, from a handler through

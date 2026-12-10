@@ -424,7 +424,7 @@ The rest of this ADR is unchanged.
 
 Issue [#1017](https://github.com/leynos/wireframe/issues/1017) adds
 `ServerShutdown::stop_with_drain(deadline)`, decided in
-[ADR 027](adr-0027-server-initiated-connection-close.md). It answers a need
+[ADR 028](adr-0028-server-initiated-connection-close.md). It answers a need
 this ADR's addenda left open: an application could broadcast a farewell and call
 `stop()`, but `stop()` may discard a queued push, so the application could not
 arrange for the frame to be written first.
@@ -470,5 +470,5 @@ The rest of this ADR is unchanged.
 - [ADR 011: runtime ownership and task-lifetime boundaries](adr-0011-runtime-ownership-and-task-lifetime-boundaries.md)
 - [ADR 012: prepared application templates and connection-local runtimes](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
 - [ADR 013: single-owner client-pool scheduler and slot graph](adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md)
-- [ADR 027: server-initiated connection close](adr-0027-server-initiated-connection-close.md)
+- [ADR 028: server-initiated connection close](adr-0028-server-initiated-connection-close.md)
 - [Issue #657](https://github.com/leynos/wireframe/issues/657)

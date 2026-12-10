@@ -717,14 +717,25 @@ The pieces are:
   `RecoveryDecoder`: a client decode failure ends the call with a
   `ClientError`. The `combined` module is absent from `cfg(loom)` builds, where
   this client runtime is compiled out.
-- `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F>` carries the
-  codec from the builder to the connection and sizes the initial read buffer
-  from `max_frame_length`.
-- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`
-  over `tokio_util`'s `LengthDelimitedCodec`. Its frame type is `BytesMut`, the
-  type that codec decodes to, so the default receive path gains no copy.
-- `src/client/tcp_transport.rs` — the accessors and `close` that apply only to
-  a client over `RewindStream<TcpStream>`, for any codec.
+- `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F, T>` carries the
+  codec and the stream-typed preamble callbacks from the builder to the
+  connection, sizes the initial read buffer from `max_frame_length`, and owns
+  the single construction path: `connect(addr)` is implemented for the default
+  `TcpStream` recipe, and `connect_with(stream)` for the recipe's selected
+  stream type. `WireframeClientBuilder::for_stream` re-types the recipe before
+  callbacks are registered.
+- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`.
+  Its `ClientLengthDelimitedDecoder` classifies buffered input with the
+  crate-visible `BufferState::classify_with` and passes only complete or
+  oversized frames to `tokio_util`'s `LengthDelimitedCodec`. An incomplete
+  frame therefore stays in `Framed`'s read buffer. Its frame type is
+  `BytesMut`, the type the inner decoder yields, so the default receive path
+  gains no copy.
+- `src/client/transport.rs` — the consuming operations for any transport:
+  `close` sends EOF, and `into_transport` flushes, runs teardown, and returns
+  the stream with the framing buffer followed by any unreplayed rewind leftover.
+- `src/client/tcp_transport.rs` — the `tcp_stream` accessor that applies only
+  to a client over `RewindStream<TcpStream>`, for any codec.
 
 The client relies on two provided `FrameCodec` methods. Keep both contracts in
 mind when writing or wrapping a codec:
@@ -741,6 +752,16 @@ mind when writing or wrapping a codec:
   limit. `src/codec/tests/payload_budget.rs` pins each bundled codec's budget
   to its encoder's actual boundary; add a case there for a new codec.
 
+`BufferState::classify_with` in `src/codec/length_delimited.rs` parses a prefix
+of any configured `LengthFormat` width and `Endianness`. A prefix wider than
+`usize` saturates at `usize::MAX` and classifies as oversized; the server's
+`LengthDelimitedDecoder` uses the four-byte big-endian default. The default
+client decoder keeps every incomplete frame in `Framed`'s read buffer instead
+of consuming its prefix into decoder state, which is what lets `into_transport`
+return a partially read frame. A custom codec whose decoder consumes part of an
+incomplete frame cannot have those bytes recovered, so a codec used with
+hand-over must preserve them in the source buffer.
+
 A wrapper that delegates to an inner codec must forward every provided method
 the inner codec may override, as `CloneCountingCodec` in
 `src/test_helpers/frame_codec.rs` does. Inheriting the trait default silently
@@ -748,8 +769,10 @@ discards the inner codec's override.
 
 Two parts of the client do not follow the codec parameter yet:
 
-- The pooled client is built from `ClientBuildParts<S, P, C>` with the default
-  codec, so `connect_pool` exists only while `F` is `ClientCodecConfig`.
+- The pooled client is built from
+  `ClientBuildParts<S, P, C, ClientCodecConfig, TcpStream>` with the default
+  codec, so `connect_pool` exists only while `F` is `ClientCodecConfig` and the
+  preamble callbacks, if any, are typed for `TcpStream`.
 - The length-prefix setters `codec_config`, `max_frame_length`, and
   `length_format`, and `WireframeClient::codec_config`, are implemented for
   `ClientCodecConfig` alone.
@@ -986,7 +1009,7 @@ are:
   observes and `AlreadyClosed` for an ended connection. `service_response.rs`
   provides `DeferredSlot` and `PublishedEntry`, the per-request
   deferred-response log a handler publishes into. See
-  [ADR 027](adrs/adr-0027-server-initiated-connection-close.md).
+  [ADR 028](adrs/adr-0028-server-initiated-connection-close.md).
 
 [adr-014-addenda]: adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md
 
@@ -1402,20 +1425,39 @@ A connection task completes the preamble handshake before dispatch to
    `disable_preamble_timeout` removes it, so the field is `None` and the read
    carries no timer.
 2. `run_preamble_success` invokes the success callback, if one is registered,
-   while the stream is still exclusively borrowed.
-3. `process_stream` rewinds any leftover bytes into a `RewindStream`.
-4. `PreparedApp::handle_connection_with_shutdown` runs the application.
+   while the stream is still exclusively borrowed. The single
+   `PreambleSuccessSlot` holds either the legacy `io::Result<()>` callback or
+   the outcome-returning form. The outcome callback receives a
+   `PreambleWriteView`, which exposes only `AsyncWrite`: it can send the
+   handshake reply but cannot consume bytes meant for the raw phase.
+3. A framed outcome rewinds any leftover bytes into a `RewindStream` and
+   `PreparedApp::handle_connection_with_shutdown` runs the application.
+4. A hand-over outcome moves the stream and leftover bytes into the
+   application's `RawPhaseHandler`, raced against the worker stop token while
+   the accept-time `ActiveConnection` guard stays in `process_stream`.
 
 `PreambleSuccessHandler` returns `io::Result<()>` because it is the authority
-for pre-application access control. `run_preamble_success` logs a callback
-error, increments
-`wireframe_preamble_rejections_total{reason="success_handler_error"}`, and
-returns the error. `process_stream` then returns before step 3, so the stream
-is dropped and `WireframeApp` never receives it. Any change to this order must
-preserve that fail-closed early return. A decode failure or timeout enters the
-failure-callback path (`run_preamble_failure`) instead, records
-`wireframe_decode_rejections_total{path="preamble"}` with a bounded reason, and
-also closes the connection.
+for pre-application access control. The outcome-returning form registered by
+`on_preamble_decode_outcome` rejects through the same path: an `Err` is logged,
+increments
+`wireframe_preamble_rejections_total{reason="success_handler_error"}`, and is
+returned. `process_stream` then returns before the framed or raw dispatch, so
+the stream is dropped and neither `WireframeApp` nor a raw handler receives it.
+Any change to this order must preserve that fail-closed early return. A decode
+failure or timeout enters the failure-callback path (`run_preamble_failure`)
+instead, records `wireframe_decode_rejections_total{path="preamble"}` with a
+bounded reason, and also closes the connection.
+
+The raw-phase boundary preserves ADR 012 and ADR 014 for framed connections. A
+handed-over connection never enters `PreparedApp`, so its setup and teardown
+lifecycle hooks do not run. It still holds the accept-time `ActiveConnection`
+guard and the tracker entry, so the active gauge stays raised while the handler
+future runs, `stop()` cancels the future by dropping it, `drained()` waits for
+the task, and the guard is released exactly once. The handler future, not a
+shutdown-sensitive inner future, owns any teardown the application owes. If
+setup never produces a hand-over — a decode failure, a cancelled stop, or a
+rejection error — no raw-phase teardown is owed; the rejection path closes the
+stream and releases the guard exactly once.
 
 #### Client preamble boundary
 
@@ -1768,12 +1810,14 @@ that transfer. Dropping a live connection schedules `close()` on the current
 Tokio runtime; without a current runtime, it builds a current-thread runtime
 and runs `close()` synchronously so teardown hooks can complete.
 
-Client timing selection has six independent categories: connect, send, receive,
-call, streaming, and close. Each `TracingConfig::with_*_timing` setter changes
-only its category; `with_all_timing` changes all six. Keep these selectors
-independent when adding or changing client operations. Internally,
-`ClientOperation` identifies a category, and `ClientTimingFlags` stores one bit
-per operation.
+Client timing selection has seven independent categories: connect, send,
+receive, call, streaming, close, and into_transport. Each
+`TracingConfig::with_*_timing` setter changes only its category;
+`with_into_transport_timing` selects the hand-over category, whose
+`client.into_transport` span shares the close span level. `with_all_timing`
+changes all seven. Keep these selectors independent when adding or changing
+client operations. Internally, `ClientOperation` identifies a category, and
+`ClientTimingFlags` stores one bit per operation.
 
 ## Error surface conventions
 
