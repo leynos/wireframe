@@ -55,11 +55,12 @@ This keeps compile-time API validation within the existing required status,
 without a job-level condition that could leave branch protection without a
 failure result.
 
-Pull-request, push and tag lanes move to Ubicloud, because those are the ones a
-developer waits on: `build-test` waited 461 seconds for a GitHub-hosted runner
-on 2026-09-16 to do 556 seconds of work. Scheduled and delayed-comment lanes
-stay GitHub-hosted, where public-repository minutes are free and nobody is
-blocked by the wait.
+Pull-request lanes move to Ubicloud, because those are the ones a developer
+waits on: `build-test` waited 461 seconds for a GitHub-hosted runner on
+2026-09-16 to do 556 seconds of work. Scheduled and delayed-comment lanes stay
+GitHub-hosted, where public-repository minutes are free and nobody is blocked
+by the wait. So does a push to `main`, apart from the `cache-warmup` job, which
+stays on Ubicloud to write the cache pull requests restore.
 
 `build-test` also serves forks, which cannot obtain an Ubicloud runner, so it
 carries the fork fallback. A pull request Dependabot opened takes the same
