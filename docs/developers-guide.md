@@ -394,19 +394,20 @@ machinery that derives facts from the workflow tree. A reviewer who wants to
 know what was decided reads the policy module alone.
 
 The contract reads every job's `runs-on` from the parsed document and fails on
-an embedded line break; compares the guard (the fork test or the Dependabot
-author test) and both arms against exact strings, so a sibling field cannot
-stand in for `head.repo.fork` and `github.actor` cannot stand in for the
-author; pins placement by `(workflow, job id)` coordinate and compares that set
-against the tree's jobs in both directions; pins each ceiling by value and
-requires one on every job that can select any `ubicloud-` label; asserts the
-three reusable callers declare no runner; and compares
-`.github/actionlint.yaml` against the labels in use in both directions: a label
-no entry covers fails, and so does an entry that covers no label in use. An
-entry is an exact label or ends in `*`, as the estate's `ubicloud-*` does, and
-a wildcard stays in use while any label matches it. That last comparison is
-what retires `namespace-profile-default` from the registry rather than leaving
-it behind to authorize a runner family nobody uses.
+an embedded line break; pins each ceiling by value and requires one on every
+job that can select any `ubicloud-` label; asserts the three reusable callers
+declare no runner; and compares `.github/actionlint.yaml` against the labels in
+use in both directions: a label no entry covers fails, and so does an entry
+that covers no label in use. An entry is an exact label or ends in `*`, as the
+estate's `ubicloud-*` does, and a wildcard stays in use while any label matches
+it. That last comparison is what retires `namespace-profile-default` from the
+registry rather than leaving it behind to authorize a runner family nobody uses.
+
+The push split in `ci.yml` (#1076) adds no placement assertion. Two checks that
+would have broken on its push arm, one comparing the pinned job set with the
+tree's jobs and one comparing the guard and arms with exact strings, were
+deleted under the waiver on tests that pin runner labels or placement;
+`cache_warmup_test.py` checks the split's behaviour instead.
 
 It also checks that the reviewed tables are total against each other, which is
 what stops a lane escaping review by being left out of one of them. Every other
