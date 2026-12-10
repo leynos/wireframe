@@ -294,13 +294,26 @@ fn teardown_runs_before_a_runner_panic_is_counted() {
             1,
             "the panic path must run the teardown exactly once"
         );
+        // Read the gauge and the panic counter from one snapshot: a snapshot
+        // drains the recorder's accumulated readings, so a second snapshot
+        // would not see the panic that already happened.
+        let samples = snapshotter.snapshot().into_vec();
+        let gauge = samples
+            .iter()
+            .find_map(|(key, _, _, value)| {
+                if key.key().name() != crate::metrics::CONNECTIONS_ACTIVE {
+                    return None;
+                }
+                match value {
+                    DebugValue::Gauge(reading) => Some(*reading),
+                    _ => None,
+                }
+            })
+            .unwrap_or(0.0);
         assert_eq!(
-            read_active_gauge(&snapshotter),
-            0.0,
+            gauge, 0.0,
             "the panic path must net the gauge change to zero"
         );
-
-        let samples = snapshotter.snapshot().into_vec();
         assert!(
             samples.iter().any(|(key, _, _, value)| {
                 key.key().name() == crate::metrics::CONNECTION_PANICS
