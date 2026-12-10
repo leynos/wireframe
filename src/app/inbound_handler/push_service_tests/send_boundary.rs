@@ -157,6 +157,66 @@ async fn a_drain_requested_during_the_hook_discards_the_frame() {
     );
 }
 
+/// An immediate escalation during the hook discards the remaining frames.
+///
+/// An abort has no deadline, so the deadline checks alone would let a ready
+/// sink take the frame; the post-hook abort check must stop the drain.
+#[tokio::test]
+async fn an_immediate_escalation_during_the_hook_discards_the_frame() {
+    let close = Arc::new(CloseControl::new());
+    close.attach();
+    close
+        .request(CloseMode::graceful(CONNECTION_DEADLINE))
+        .expect("the attached control accepts a close");
+    let drain = DrainSignal::default();
+    let hook_close = Arc::clone(&close);
+    let hooks: CustomProtocolHooks<Bytes, ErasedProtocolError> = CustomProtocolHooks {
+        before_send: Some(Box::new(move |_frame, _ctx| {
+            hook_close
+                .request(CloseMode::Immediate)
+                .expect("the attached control accepts an abort");
+        })),
+        ..CustomProtocolHooks::default()
+    };
+
+    #[cfg(feature = "metrics")]
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    #[cfg(feature = "metrics")]
+    let snapshotter = recorder.snapshotter();
+    let result = {
+        #[cfg(feature = "metrics")]
+        let _recorder = ::metrics::set_default_local_recorder(&recorder);
+        drain_one_frame(&close, &drain, hooks).await
+    };
+
+    assert!(
+        !result.sent,
+        "an abort accepted during the hook must discard the frame"
+    );
+    assert!(
+        result.frames.is_empty(),
+        "an aborted drain must not reach the transport"
+    );
+    #[cfg(feature = "metrics")]
+    {
+        let rows: Vec<_> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(key, _, _, value)| (key, value))
+            .collect();
+        assert!(
+            crate::app::inbound_handler::connection_preemption_tests::counter_with_label(
+                &rows,
+                crate::metrics::PUSH_WRITES_ABANDONED,
+                "reason",
+                "close_immediate"
+            ),
+            "the aborted frames must be counted as an immediate close"
+        );
+    }
+}
+
 /// A server drain that was already earlier than the connection bounds the write.
 #[tokio::test]
 async fn an_earlier_server_deadline_discards_the_frame() {

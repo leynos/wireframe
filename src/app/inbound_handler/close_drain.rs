@@ -12,6 +12,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    close_discards::{CloseDiscard, DiscardReport, record_close_discards},
     preemption::{WriteStop, stop_before_write},
     push_service::PushTransport,
 };
@@ -49,6 +50,12 @@ impl<'a> CloseDeadline<'a> {
     pub(super) fn instant(&self) -> Option<Instant> {
         earlier_deadline(self.close.drain_deadline(), self.drain.deadline())
     }
+
+    /// Whether an immediate close has been requested since the batch began.
+    ///
+    /// An abort has no deadline, so the deadline checks would let a ready
+    /// sink take the remaining frames; it must stop the drain explicitly.
+    pub(super) fn aborting(&self) -> bool { self.close.is_aborting() }
 }
 
 /// Choose the earliest of two deadlines, ignoring an absent one.
@@ -93,112 +100,224 @@ where
     let diagnostics = transport.diagnostics.with_priority(pending.priority);
     let mut remaining = pending.frames.len();
     for frame in pending.frames {
-        let started = Instant::now();
-        // The deadline is checked before each write: once it has passed, no
-        // further frame may go on the wire, even if the transport would take
-        // it immediately. A shutdown that fires together with the deadline
-        // keeps its own attribution.
-        match stop_before_write(deadline.instant(), shutdown, started) {
-            Some(WriteStop::Shutdown) => {
-                diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
-                return Ok(false);
-            }
-            Some(WriteStop::Deadline) => {
-                record_deadline_discards::<F>(diagnostics, actor, started, remaining);
-                return Ok(false);
-            }
-            None => {}
-        }
-        // The protocol hook runs before the transport send, and a server drain
-        // can be requested while it runs. Re-read the effective deadline and
-        // the clock immediately after it, so a frame prepared past a deadline
-        // that did not exist when the batch started is still discarded.
-        let mut prepared = frame;
-        transport.prepare_push(&mut prepared);
-        // A drain requested between the deadline read and the clock read
-        // would make the deadline appear later than the captured clock, so
-        // both sides of the clock are sampled and the earlier deadline wins.
-        let at_before = deadline.instant();
-        let boundary = Instant::now();
-        let at = earlier_deadline(at_before, deadline.instant());
-        if at.is_some_and(|deadline_at| boundary >= deadline_at) {
-            discard_at_boundary(&BoundaryDiscard::<F> {
-                diagnostics,
-                actor,
-                shutdown,
-                started,
-                remaining,
-            });
+        let written = write_drain_frame::<S, K, F>(DrainFrame {
+            transport,
+            actor,
+            shutdown,
+            deadline,
+            diagnostics,
+            frame,
+            remaining,
+        })
+        .await?;
+        if written == DrainStep::Stopped {
             return Ok(false);
         }
-        let write = transport.write_prepared(prepared);
-        let bound = write_before_bound_with(write, shutdown, until_close(at, boundary)).await?;
-        match bound {
-            BoundedWrite::Finished(()) => {}
-            BoundedWrite::GraceExpired => {
-                record_deadline_discards::<F>(diagnostics, actor, started, remaining);
-                return Ok(false);
-            }
-            BoundedWrite::Stopped => {
-                diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
-                return Ok(false);
-            }
-        }
-        actor.record_frame_written();
         remaining = remaining.saturating_sub(1);
     }
     Ok(true)
 }
 
-/// One frame the post-hook boundary discarded.
-struct BoundaryDiscard<'a, F: FrameCodec> {
-    /// Identity attached to the abandonment report.
+/// Whether the close drain may write another frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DrainStep {
+    /// The frame reached the transport.
+    Written,
+    /// A bound discarded this and the remaining frames.
+    Stopped,
+}
+
+/// One accepted frame the close drain is writing.
+struct DrainFrame<'a, 'b, 'c, S, K, F>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+{
+    /// Transport the frame is written through.
+    transport: &'a mut PushTransport<'b, S, K, F>,
+    /// Actor whose accepted frames are counted and reported.
+    actor: &'a mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    /// Server stop token, which abandons a blocked write.
+    shutdown: &'a CancellationToken,
+    /// The close's effective deadline.
+    deadline: CloseDeadline<'c>,
+    /// Identity attached to abandonment reports.
     diagnostics: PushWriteDiagnostics,
-    /// Actor whose accepted frames are counted.
-    actor: &'a ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
+    /// Frame to write.
+    frame: F::Frame,
+    /// Frames the batch still owed, including this one.
+    remaining: usize,
+}
+
+/// The inputs one frame's boundary checks need.
+struct BoundaryCheck<'a, F: FrameCodec> {
+    /// The close's effective deadline and abort state.
+    deadline: CloseDeadline<'a>,
     /// Server stop token, which takes precedence over the deadline.
     shutdown: &'a CancellationToken,
+    /// Identity attached to the discard report.
+    diagnostics: PushWriteDiagnostics,
+    /// Actor whose accepted frames are reported.
+    actor: &'a ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     /// When the frame's write began.
     started: Instant,
     /// Frames the batch still owed, including this one.
     remaining: usize,
 }
 
-/// Report the frame the post-hook boundary discarded, with its cause.
-///
-/// A stop that fires together with the deadline keeps its own attribution,
-/// exactly as it does before the write starts.
-fn discard_at_boundary<F>(discard: &BoundaryDiscard<'_, F>)
-where
-    F: FrameCodec,
-{
-    let BoundaryDiscard {
-        diagnostics,
-        actor,
-        shutdown,
-        started,
-        remaining,
-    } = *discard;
-    if shutdown.is_cancelled() {
-        diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
-    } else {
-        record_deadline_discards::<F>(diagnostics, actor, started, remaining);
+impl<F: FrameCodec> BoundaryCheck<'_, F> {
+    /// Report this frame's write discarded for `cause`.
+    fn record(&self, cause: CloseDiscard) {
+        record_close_discards(&DiscardReport {
+            diagnostics: self.diagnostics,
+            actor: self.actor,
+            started: self.started,
+            remaining: self.remaining,
+            cause,
+        });
+    }
+
+    /// Report the frames dropped at the post-hook boundary.
+    ///
+    /// A stop that fires together with the deadline keeps its own
+    /// attribution, exactly as it does before the write starts.
+    fn record_boundary_discard(&self) {
+        if self.shutdown.is_cancelled() {
+            self.diagnostics
+                .record_abandonment(PushWriteAbandonReason::Shutdown, self.started.elapsed());
+        } else {
+            self.record(CloseDiscard::Deadline);
+        }
     }
 }
 
-/// Report the frames a close deadline discarded and count them once.
-fn record_deadline_discards<F>(
-    diagnostics: PushWriteDiagnostics,
-    actor: &ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
-    started: Instant,
-    remaining: usize,
-) where
+/// What the post-hook boundary decided for one prepared frame.
+enum BoundaryDecision {
+    /// The frame may be written under these bounds.
+    Send {
+        /// The effective deadline after the hook.
+        deadline: Option<Instant>,
+        /// The boundary instant the decision used.
+        now: Instant,
+    },
+    /// The frame was discarded and reported.
+    Discard,
+}
+
+/// Check the abort and pre-write bounds before a frame is prepared.
+///
+/// Returns false when the frame, and every frame behind it, must be reported
+/// and abandoned.
+fn check_before_write<F>(check: &BoundaryCheck<'_, F>) -> bool
+where
     F: FrameCodec,
 {
-    let discarded = actor.take_undelivered_count().max(remaining);
-    if discarded > 0 {
-        diagnostics.record_close_deadline(started.elapsed(), discarded);
+    // An abort accepted before this frame ends the drain at once: it has no
+    // deadline, so the deadline checks alone would let a ready sink take the
+    // remaining frames.
+    if check.deadline.aborting() {
+        check.record(CloseDiscard::Immediate);
+        return false;
     }
+    // The deadline is checked before each write: once it has passed, no
+    // further frame may go on the wire, even if the transport would take it
+    // immediately. A shutdown that fires together with the deadline keeps its
+    // own attribution.
+    match stop_before_write(check.deadline.instant(), check.shutdown, check.started) {
+        Some(WriteStop::Shutdown) => {
+            check
+                .diagnostics
+                .record_abandonment(PushWriteAbandonReason::Shutdown, check.started.elapsed());
+            false
+        }
+        Some(WriteStop::Deadline) => {
+            check.record(CloseDiscard::Deadline);
+            false
+        }
+        None => true,
+    }
+}
+
+/// Re-read the close bounds after the protocol hook.
+///
+/// The hook may request a server drain or an immediate close, so an abort and
+/// the deadline are both checked here; the clock is sampled either side of the
+/// deadline read so a request between them is still seen.
+fn check_post_hook<F>(check: &BoundaryCheck<'_, F>) -> BoundaryDecision
+where
+    F: FrameCodec,
+{
+    if check.deadline.aborting() {
+        check.record(CloseDiscard::Immediate);
+        return BoundaryDecision::Discard;
+    }
+    let at_before = check.deadline.instant();
+    let boundary = Instant::now();
+    let at = earlier_deadline(at_before, check.deadline.instant());
+    if check.deadline.aborting() {
+        check.record(CloseDiscard::Immediate);
+        return BoundaryDecision::Discard;
+    }
+    if at.is_some_and(|deadline_at| boundary >= deadline_at) {
+        check.record_boundary_discard();
+        return BoundaryDecision::Discard;
+    }
+    BoundaryDecision::Send {
+        deadline: at,
+        now: boundary,
+    }
+}
+
+/// Write one accepted frame under the close's bounds.
+async fn write_drain_frame<S, K, F>(input: DrainFrame<'_, '_, '_, S, K, F>) -> io::Result<DrainStep>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+{
+    let DrainFrame {
+        transport,
+        actor,
+        shutdown,
+        deadline,
+        diagnostics,
+        frame,
+        remaining,
+    } = input;
+    let started = Instant::now();
+    let check = BoundaryCheck::<F> {
+        deadline,
+        shutdown,
+        diagnostics,
+        actor,
+        started,
+        remaining,
+    };
+    if !check_before_write(&check) {
+        return Ok(DrainStep::Stopped);
+    }
+    let mut prepared = frame;
+    transport.prepare_push(&mut prepared);
+    let (at, boundary) = match check_post_hook(&check) {
+        BoundaryDecision::Send { deadline, now } => (deadline, now),
+        BoundaryDecision::Discard => return Ok(DrainStep::Stopped),
+    };
+    let write = transport.write_prepared(prepared);
+    let bound = write_before_bound_with(write, shutdown, until_close(at, boundary)).await?;
+    match bound {
+        BoundedWrite::Finished(()) => {}
+        BoundedWrite::GraceExpired => {
+            check.record(CloseDiscard::Deadline);
+            return Ok(DrainStep::Stopped);
+        }
+        BoundedWrite::Stopped => {
+            diagnostics.record_abandonment(PushWriteAbandonReason::Shutdown, started.elapsed());
+            return Ok(DrainStep::Stopped);
+        }
+    }
+    actor.record_frame_written();
+    Ok(DrainStep::Written)
 }
 
 /// Complete when the close deadline passes, or never when there is none.

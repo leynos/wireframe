@@ -8,10 +8,11 @@ All notable changes to this project will be documented in this file.
   flush-before-close. `PushHandle::close` and `SessionRegistry::close` end one
   connection from any task, by handle or by `ConnectionId`, and report a
   `CloseOutcome`; `request_close` records the same request without waiting.
-  `CloseMode::Graceful { deadline }` stops reading, finishes the reply in
-  flight, writes the frames already queued on the push lanes, and closes, and
-  `CloseMode::Immediate` cancels the connection's work, including a handler
-  that never returns. A handler ends its own connection by returning
+  `CloseMode::Graceful { deadline }` stops reading and attempts to finish the
+  reply in flight and write the frames already queued on the push lanes; when
+  the deadline passes, those writes are abandoned and the connection closes at
+  once. `CloseMode::Immediate` cancels the connection's work, including a
+  handler that never returns. A handler ends its own connection by returning
   `Response::close_after`, which is a normal completion and is neither logged
   nor counted as an error. `ServerShutdown::stop_with_drain` stops accepting
   and closes every connection gracefully under one deadline, so the server
