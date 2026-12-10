@@ -296,8 +296,8 @@ fn teardown_runs_before_a_runner_panic_is_counted() {
         );
         assert_eq!(
             read_active_gauge(&snapshotter),
-            -1.0,
-            "the panic path must release the gauge"
+            0.0,
+            "the panic path must net the gauge change to zero"
         );
 
         let samples = snapshotter.snapshot().into_vec();
