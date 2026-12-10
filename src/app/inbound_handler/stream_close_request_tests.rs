@@ -61,29 +61,33 @@ impl BodyEnd {
     }
 }
 
-/// Handler that reads its body to its end, then waits to be released.
+/// Read a body to its end, recording the error kind that ended it.
 ///
 /// A close ends the admitted body with an error, so reading to the end proves
 /// the handler sees `ConnectionAborted` rather than a clean end of stream.
+async fn observe_body_end(mut body: RequestBodyStream, observed: &BodyEnd) {
+    while let Some(item) = body.next().await {
+        if let Err(error) = item {
+            *observed.kind.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.kind());
+            observed.observed.notify_one();
+            return;
+        }
+    }
+}
+
+/// Handler that reads its body to its end, then waits to be released.
 fn releasable_handler(
     started: Arc<Notify>,
     release: Arc<Notify>,
     body_end: BodyEnd,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
         let start_signal = Arc::clone(&started);
         let release_signal = Arc::clone(&release);
         let observed = body_end.clone();
         Box::pin(async move {
             start_signal.notify_one();
-            while let Some(item) = body.next().await {
-                if let Err(error) = item {
-                    *observed.kind.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some(error.kind());
-                    observed.observed.notify_one();
-                    break;
-                }
-            }
+            observe_body_end(body, &observed).await;
             release_signal.notified().await;
             Some(Bytes::from_static(b"live"))
         })
@@ -321,20 +325,20 @@ async fn a_drain_during_a_push_write_does_not_flush_a_live_exchange() -> TestRes
     // The close is recorded while the stalled write still owes the peer its
     // frame, so the drain cannot have completed yet.
     let close = handle.close(CloseMode::graceful(DEADLINE));
-    let (outcome, pushed) = bounded("the close and the pushed frame", async {
+    let (ending, frame) = bounded("the close and the pushed frame", async {
         tokio::join!(close, client.next())
     })
     .await?;
-    let pushed = pushed.ok_or_else(|| TestError::Msg("the connection ended early".into()))??;
+    let frame = frame.ok_or_else(|| TestError::Msg("the connection ended early".into()))??;
     ensure(
-        pushed.len() == BLOCKING_PUSH,
+        frame.len() == BLOCKING_PUSH,
         "the queued push must be written in full",
     )?;
-    let outcome =
-        outcome.map_err(|error| TestError::Msg(format!("the close was refused: {error}")))?;
+    let ending =
+        ending.map_err(|error| TestError::Msg(format!("the close was refused: {error}")))?;
     ensure(
-        outcome == CloseOutcome::Abandoned,
-        format!("an aborted live exchange must report an abandonment: {outcome:?}"),
+        ending == CloseOutcome::Abandoned,
+        format!("an aborted live exchange must report an abandonment: {ending:?}"),
     )?;
     bounded("the connection task", connection).await???;
     Ok(())
