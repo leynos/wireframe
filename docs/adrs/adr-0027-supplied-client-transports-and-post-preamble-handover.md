@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 026: supplied client transports and post-preamble stream hand-over
+# Architectural decision record (ADR) 0027: supplied client transports and post-preamble stream hand-over
 
 ## Status
 
@@ -186,6 +186,31 @@ same accept-time guard and tracker but outside the framed runtime. If setup
 never produces a hand-over — a decode failure, a cancelled stop, or a rejection
 error — no raw-phase teardown is owed: the rejection path closes the stream and
 releases the accept-time guard exactly once.
+
+### 3. Deviations from the incorporated plan
+
+The incorporated plan proposed names and shapes that the implementation
+adjusted; the behaviour it specifies is preserved:
+
+- The builder selector is `for_stream`, not `for_transport`, matching the
+  builder's existing stream type parameter and its `AsyncRead + AsyncWrite`
+  contract. `connect_with`, `into_transport`, and the TCP defaults keep the
+  plan's construction and ownership model.
+- `into_transport` returns `Vec<u8>` for the unread bytes rather than
+  `bytes::Bytes`. The bytes are copied out of `Framed`'s read buffer and the
+  rewind suffix, so an owned `Vec` makes that copy explicit and keeps the
+  public return type independent of an internal buffer type.
+- The outcome callback is `on_preamble_decode_outcome`, returning
+  `PreambleOutcome`, rather than `on_preamble_setup` and
+  `PreambleSetupOutcome`. It shares the existing success slot and the
+  decode-callback naming family, and selects the outcome after the preamble
+  decode.
+- The callback receives `&mut TcpStream`, not a write-only view. The broader
+  stream reference preserves the legacy callback shape and lets a callback
+  inspect bytes coalesced with the preamble; a write-only view would hide them.
+
+The separate awaited teardown, the runner hand-off, accounting, cancellation,
+and drain supervision are implemented as the plan describes.
 
 ## Consequences
 
