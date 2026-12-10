@@ -80,6 +80,11 @@ fn combined_teardown(teardowns: Arc<AtomicUsize>) -> RawPhaseTeardown {
     })
 }
 
+/// Framed setup probe: reaching it means routing ran for a hand-over.
+async fn framed_setup_probe() {
+    panic!("framed setup must not run");
+}
+
 /// Spawn a server whose hand-over reports bytes, runner drops, and teardown.
 async fn spawn_combined_server(
     observed_slot: Arc<Mutex<Option<oneshot::Sender<Vec<u8>>>>>,
@@ -88,13 +93,8 @@ async fn spawn_combined_server(
 ) -> TestResult<(std::net::SocketAddr, ServerShutdown)> {
     let server = WireframeServer::new(|| -> WireframeApp {
         WireframeApp::default()
-            .on_connection_setup(|| async { panic!("framed setup must not run") })
+            .on_connection_setup(framed_setup_probe)
             .expect("install the framed-setup probe")
-            .route(
-                1,
-                std::sync::Arc::new(|_: &wireframe::app::Envelope| Box::pin(async {})),
-            )
-            .expect("register the framed route")
     })
     .workers(1)
     .with_preamble::<HotlinePreamble>()
