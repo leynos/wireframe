@@ -888,12 +888,11 @@ Observability is part of the routed contract. `UnsolicitedRouter` emits a
 when a retained packet blocks a routed operation.
 `src/metrics/client_unsolicited.rs` defines
 `wireframe_client_unsolicited_outcomes_total` (labelled by `outcome`: `reply`,
-`unsolicited`, `ignore`) and
-`wireframe_client_unsolicited_sink_failures_total` (labelled by `reason`:
-`full`, `closed`, `rejected_pending`). Labels are fixed; its tests use
-`metrics::with_local_recorder`. Alert on any increase in sink failures: every
-`full` or `closed` frame must be recovered with `take_rejected()` and the
-connection recycled.
+`unsolicited`, `ignore`) and `wireframe_client_unsolicited_sink_failures_total`
+(labelled by `reason`: `full`, `closed`, `rejected_pending`). Labels are fixed;
+its tests use `metrics::with_local_recorder`. Alert on any increase in sink
+failures: every `full` or `closed` frame must be recovered with
+`take_rejected()` and the connection recycled.
 
 ## Server push path
 
