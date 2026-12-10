@@ -82,6 +82,7 @@ pub(crate) use handover::PreambleSuccessSlot;
 pub use handover::{
     PreambleOutcome,
     PreambleOutcomeHandler,
+    PreambleWriteView,
     RawConnectionHandoff,
     RawPhaseFuture,
     RawPhaseHandler,

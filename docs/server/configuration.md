@@ -154,14 +154,16 @@ closed: the error is logged and the connection is closed without invoking
 Submit any rejection response before returning the error.
 
 A protocol that may leave framing after the handshake registers
-`on_preamble_decode_outcome` instead. It returns `PreambleOutcome::Framed` to
-enter the application, or `PreambleOutcome::Handover` with a handler that takes
-the owned `TcpStream` and its unread bytes, plus an optional separate teardown.
-The handler future and its teardown run inside the tracked connection task, so
-the connection stays counted and server stop cancels the handler; `drained()`
-waits for both to finish. The application's setup and teardown hooks do not run
-for a handed-over connection. The two success registration methods share one
-slot, and the last one called wins.
+`on_preamble_decode_outcome` instead. The callback writes its handshake reply
+through a borrowed write-only view and cannot read, so bytes coalesced with the
+preamble stay for the hand-over handler. It returns `PreambleOutcome::Framed`
+to enter the application, or `PreambleOutcome::Handover` with a handler that
+takes the owned `TcpStream` and its unread bytes, plus an optional separate
+teardown. The handler future and its teardown run inside the tracked connection
+task, so the connection stays counted and server stop cancels the handler;
+`drained()` waits for both to finish. The application's setup and teardown
+hooks do not run for a handed-over connection. The two success registration
+methods share one slot, and the last one called wins.
 
 <!-- tested-example: configuration-005 -->
 ```rust,no_run

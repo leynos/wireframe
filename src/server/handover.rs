@@ -8,10 +8,16 @@
 //! owned stream, with the exact bytes already read past the preamble, to
 //! application code.
 
-use std::{fmt, io, sync::Arc};
+use std::{
+    fmt,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 use futures::future::BoxFuture;
-use tokio::net::TcpStream;
+use tokio::{io::AsyncWrite, net::TcpStream};
 
 use super::PreambleHandler;
 
@@ -155,15 +161,57 @@ impl fmt::Debug for PreambleOutcome {
     }
 }
 
+/// Write-only view of the connection offered to an outcome callback.
+///
+/// The callback may finish the handshake by writing a reply, but it cannot
+/// read from the socket. Bytes coalesced with the preamble therefore stay
+/// available to the raw-phase runner: the unread prefix is replayed first and
+/// the rest follows in the socket. The view borrows the stream only for the
+/// callback's future, and ownership passes to the runner or back to framing
+/// once the outcome returns.
+pub struct PreambleWriteView<'a> {
+    /// The connection the callback may write its reply to.
+    stream: &'a mut TcpStream,
+}
+
+impl<'a> PreambleWriteView<'a> {
+    /// Borrow `stream` as a write-only view.
+    pub(crate) fn new(stream: &'a mut TcpStream) -> Self { Self { stream } }
+}
+
+impl AsyncWrite for PreambleWriteView<'_> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        Pin::new(&mut *this.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut *this.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut *this.stream).poll_shutdown(cx)
+    }
+}
+
 /// Handler that decides what follows a successfully decoded preamble.
 ///
-/// The handler receives the decoded preamble and a mutable reference to the
-/// stream, so it can finish the negotiation before choosing an outcome. It
+/// The handler receives the decoded preamble and a write-only view of the
+/// connection, so it can finish the negotiation before choosing an outcome. It
 /// returns [`PreambleOutcome::Framed`] to enter the framed application or
 /// [`PreambleOutcome::Handover`] to transfer ownership. An error rejects the
 /// connection exactly like a failing legacy success handler.
 pub type PreambleOutcomeHandler<T> = Arc<
-    dyn for<'a> Fn(&'a T, &'a mut TcpStream) -> BoxFuture<'a, io::Result<PreambleOutcome>>
+    dyn for<'a> Fn(
+            &'a T,
+            &'a mut PreambleWriteView<'a>,
+        ) -> BoxFuture<'a, io::Result<PreambleOutcome>>
         + Send
         + Sync
         + 'static,

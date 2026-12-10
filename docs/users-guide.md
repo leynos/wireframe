@@ -1024,7 +1024,9 @@ Hotline sub-version 3 handshake becomes an HTXF data stream, a PostgreSQL
 connection into an opaque relay. `on_preamble_decode_outcome` lets the success
 callback choose that path. It returns a `PreambleOutcome`: `Framed` continues
 into the application, while `Handover` carries a handler that takes the owned
-`TcpStream` and the exact unread bytes.
+`TcpStream` and the exact unread bytes. The callback writes its handshake reply
+through a borrowed write-only view, so it cannot consume bytes that belong to
+the hand-over handler.
 
 The runner future runs inside the tracked connection task. The connection stays
 counted while it owns the stream, server shutdown cancels the future, and

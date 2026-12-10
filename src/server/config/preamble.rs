@@ -1,4 +1,11 @@
 //! Preamble configuration for [`WireframeServer`].
+//!
+//! [`WireframeServer::on_preamble_decode_success`] installs the legacy success
+//! callback, and [`WireframeServer::on_preamble_decode_outcome`] installs an
+//! outcome callback that can continue with a framed application or hand the
+//! stream to a raw phase. Both fill the same success slot, so the last
+//! registration takes effect. [`PreambleOutcome`] and the hand-over types are
+//! defined in `src/server/handover.rs`.
 
 use core::marker::PhantomData;
 use std::{io, sync::Arc, time::Duration};
@@ -17,6 +24,7 @@ use crate::{
         PreambleOutcome,
         PreambleSuccessHandler,
         PreambleSuccessSlot,
+        PreambleWriteView,
         ServerState,
     },
 };
@@ -200,11 +208,12 @@ where
     ///
     /// Unlike [`on_preamble_decode_success`](Self::on_preamble_decode_success),
     /// whose only successful outcome is entering the framed application, this
-    /// handler returns a [`PreambleOutcome`]. It can finish the negotiation on
-    /// the borrowed stream and then either continue into the framed
-    /// application ([`PreambleOutcome::Framed`]) or hand the owned stream and
-    /// the exact unread bytes to application code
-    /// ([`PreambleOutcome::Handover`]).
+    /// handler returns a [`PreambleOutcome`]. It can finish the negotiation by
+    /// writing through the borrowed [`PreambleWriteView`] and then either
+    /// continue into the framed application ([`PreambleOutcome::Framed`]) or
+    /// hand the owned stream and the exact unread bytes to application code
+    /// ([`PreambleOutcome::Handover`]). The view cannot read, so the callback
+    /// cannot consume bytes that belong to the raw phase.
     ///
     /// A hand-over connection never enters `WireframeApp`. It remains counted
     /// as an active connection while the handler future owns it, server
@@ -246,7 +255,7 @@ where
     where
         H: for<'a> Fn(
                 &'a T,
-                &'a mut tokio::net::TcpStream,
+                &'a mut PreambleWriteView<'a>,
             ) -> BoxFuture<'a, io::Result<PreambleOutcome>>
             + Send
             + Sync

@@ -205,12 +205,11 @@ adjusted; the behaviour it specifies is preserved:
   `PreambleSetupOutcome`. It shares the existing success slot and the
   decode-callback naming family, and selects the outcome after the preamble
   decode.
-- The callback receives `&mut TcpStream`, not a write-only view. The broader
-  stream reference preserves the legacy callback shape and lets a callback
-  inspect bytes coalesced with the preamble; a write-only view would hide them.
 
-The separate awaited teardown, the runner hand-off, accounting, cancellation,
-and drain supervision are implemented as the plan describes.
+The callback receives the plan's write-only view, `PreambleWriteView<'_>`, so
+it can write the handshake reply but cannot read bytes that belong to the raw
+phase. The separate awaited teardown, the runner hand-off, accounting,
+cancellation, and drain supervision are implemented as the plan describes.
 
 ## Consequences
 

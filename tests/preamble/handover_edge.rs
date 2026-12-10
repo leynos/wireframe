@@ -20,7 +20,13 @@ use tokio::{
 };
 use wireframe::{
     app::WireframeApp,
-    server::{PreambleOutcome, PreambleSuccessHandler, RawPhaseHandler, WireframeServer},
+    server::{
+        PreambleOutcome,
+        PreambleSuccessHandler,
+        PreambleWriteView,
+        RawPhaseHandler,
+        WireframeServer,
+    },
 };
 use wireframe_testing::{TestResult, factory};
 
@@ -94,7 +100,7 @@ fn counting_outcome(
     started: Arc<Notify>,
 ) -> impl for<'a> Fn(
     &'a HotlinePreamble,
-    &'a mut TcpStream,
+    &'a mut PreambleWriteView<'a>,
 ) -> BoxFuture<'a, io::Result<PreambleOutcome>>
 + Send
 + Sync

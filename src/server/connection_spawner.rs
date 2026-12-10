@@ -25,6 +25,7 @@ use crate::{
         PreambleFailure,
         PreambleOutcome,
         PreambleSuccessSlot,
+        PreambleWriteView,
         RawConnectionHandoff,
         runtime::PreambleHooks,
     },
@@ -295,7 +296,8 @@ async fn run_preamble_success<T: Preamble>(
             }
         }
         Some(PreambleSuccessSlot::Outcome(outcome_handler)) => {
-            match outcome_handler(preamble, stream).await {
+            let mut write_view = PreambleWriteView::new(stream);
+            match outcome_handler(preamble, &mut write_view).await {
                 Ok(PreambleOutcome::Framed) => Ok(PreambleSuccessOutcome::Framed),
                 Ok(PreambleOutcome::Handover(handoff)) => {
                     Ok(PreambleSuccessOutcome::Handover(handoff))
