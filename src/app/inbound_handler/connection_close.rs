@@ -273,6 +273,10 @@ where
         let serializer = self.ctx.serializer;
         let codec = self.ctx.codec;
         let shutdown = self.shutdown;
+        // Read the deadline before the disjoint field borrows below: the
+        // helper borrows all of `self`, which the destructuring would conflict
+        // with.
+        let deadline = self.close_deadline();
         let flushed = {
             let Connection {
                 sink,
@@ -287,13 +291,7 @@ where
                 pipeline: &mut inbound.pipeline,
                 diagnostics: push_diagnostics::<F>(&**actor),
             };
-            write_accepted_pushes(
-                &mut transport,
-                &mut **actor,
-                shutdown,
-                self.close_deadline(),
-            )
-            .await?
+            write_accepted_pushes(&mut transport, &mut **actor, shutdown, deadline).await?
         };
         Ok(Some(flushed))
     }
