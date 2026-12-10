@@ -884,11 +884,16 @@ covered by `tests/ui/client_const_api.rs`.
 
 Observability is part of the routed contract. `UnsolicitedRouter` emits a
 `tracing::warn!` event with `outcome`, `correlation_id`, and `frame.bytes` when
-`try_send` refuses a frame, and a `tracing::debug!` event when a retained
-packet blocks a routed operation. `src/metrics/client_unsolicited.rs` counts
-routed outcomes (`reply`, `unsolicited`, `ignore`) and sink failures (`full`,
-`closed`, `rejected_pending`) with fixed labels; its tests use
-`metrics::with_local_recorder`.
+`try_send` refuses a frame, and a `tracing::debug!` event with the same fields
+when a retained packet blocks a routed operation.
+`src/metrics/client_unsolicited.rs` defines
+`wireframe_client_unsolicited_outcomes_total` (labelled by `outcome`: `reply`,
+`unsolicited`, `ignore`) and
+`wireframe_client_unsolicited_sink_failures_total` (labelled by `reason`:
+`full`, `closed`, `rejected_pending`). Labels are fixed; its tests use
+`metrics::with_local_recorder`. Alert on any increase in sink failures: every
+`full` or `closed` frame must be recovered with `take_rejected()` and the
+connection recycled.
 
 ## Server push path
 

@@ -178,6 +178,8 @@ pub struct UnsolicitedRouter<P, K = CorrelationClassifier> {
     sender: mpsc::Sender<P>,
     /// Packet a failed delivery retained rather than silently dropping.
     rejected: Option<P>,
+    /// Encoded size of the retained packet, when one is held.
+    rejected_bytes: usize,
 }
 
 impl<P> UnsolicitedRouter<P, CorrelationClassifier> {
@@ -202,6 +204,7 @@ impl<P, K> UnsolicitedRouter<P, K> {
             classifier,
             sender,
             rejected: None,
+            rejected_bytes: 0,
         }
     }
 
@@ -230,7 +233,11 @@ impl<P, K> UnsolicitedRouter<P, K> {
     /// the failed operation's reply may still be unread on the connection.
     /// Close and reconnect before another exchange; a pooled connection that
     /// lost a frame is also unsafe to reuse.
-    pub const fn take_rejected(&mut self) -> Option<P> { self.rejected.take() }
+    pub const fn take_rejected(&mut self) -> Option<P> {
+        let taken = self.rejected.take();
+        self.rejected_bytes = 0;
+        taken
+    }
 
     /// Refuse a new routed operation while a packet is retained.
     pub(crate) fn ensure_ready(&self, correlation_id: u64) -> Result<(), ClientError> {
@@ -238,6 +245,7 @@ impl<P, K> UnsolicitedRouter<P, K> {
             tracing::debug!(
                 outcome = "rejected_pending",
                 correlation_id,
+                frame.bytes = self.rejected_bytes,
                 "routed operation blocked by a retained unsolicited frame"
             );
             inc_sink_failure("rejected_pending");
@@ -288,6 +296,7 @@ impl<P, K> UnsolicitedRouter<P, K> {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(refused)) => {
                 self.rejected = Some(refused);
+                self.rejected_bytes = frame_bytes;
                 tracing::warn!(
                     outcome = "full",
                     correlation_id = expected,
@@ -299,6 +308,7 @@ impl<P, K> UnsolicitedRouter<P, K> {
             }
             Err(TrySendError::Closed(refused)) => {
                 self.rejected = Some(refused);
+                self.rejected_bytes = frame_bytes;
                 tracing::warn!(
                     outcome = "closed",
                     correlation_id = expected,
