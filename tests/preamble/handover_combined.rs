@@ -90,6 +90,11 @@ async fn spawn_combined_server(
         WireframeApp::default()
             .on_connection_setup(|| async { panic!("framed setup must not run") })
             .expect("install the framed-setup probe")
+            .route(
+                1,
+                std::sync::Arc::new(|_: &wireframe::app::Envelope| Box::pin(async {})),
+            )
+            .expect("register the framed route")
     })
     .workers(1)
     .with_preamble::<HotlinePreamble>()
