@@ -261,4 +261,25 @@ proptest! {
 
         prop_assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
+
+    /// A non-empty suffix beyond the declared prefix width never changes the
+    /// decoded value, for every supported width and byte order.
+    #[test]
+    fn bytes_to_u64_ignores_trailing_bytes(
+        (size, value, endianness) in representable_prefix_cases(),
+        suffix in prop::collection::vec(any::<u8>(), 1..=8),
+    ) {
+        let mut encoded = [0u8; 8];
+        let written = u64_to_bytes(value, size, endianness, &mut encoded)
+            .expect("generated value fits its prefix width");
+        let mut with_suffix = encoded
+            .get(..written)
+            .expect("prefix encoder reports an in-bounds byte count")
+            .to_vec();
+        with_suffix.extend_from_slice(&suffix);
+
+        let decoded = bytes_to_u64(&with_suffix, size, endianness)
+            .expect("trailing bytes must not affect decoding");
+        prop_assert_eq!(decoded, u64::try_from(value).expect("generated value fits in u64"));
+    }
 }

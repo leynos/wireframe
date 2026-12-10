@@ -9,6 +9,7 @@ mod expiry_index_tests;
 mod expiry_model_tests;
 mod expiry_semantics_tests;
 mod expiry_test_support;
+mod fragmenter_property_tests;
 mod fragmenter_tests;
 mod header_series_tests;
 mod reassembler_tests;

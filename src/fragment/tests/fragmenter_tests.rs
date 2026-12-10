@@ -50,7 +50,7 @@ fn check_fragment(
 }
 
 /// Concatenate the payload slices of a fragment sequence.
-fn concatenate_payloads(fragments: &[FragmentFrame]) -> Vec<u8> {
+pub(super) fn concatenate_payloads(fragments: &[FragmentFrame]) -> Vec<u8> {
     fragments
         .iter()
         .flat_map(|fragment| fragment.payload().iter().copied())
