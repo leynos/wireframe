@@ -1,6 +1,6 @@
 //! Unit-preamble coverage for text and server-first greetings.
 
-use std::io;
+use std::io::{self, Cursor};
 
 use futures::FutureExt;
 use rstest::rstest;
@@ -12,6 +12,7 @@ use wireframe::{
     app::{Envelope, Packet},
     client::{ClientError, PreambleExchangeError, WireframeClient},
     correlation::CorrelatableFrame,
+    rewind_stream::RewindStream,
 };
 use wireframe_testing::TestResult;
 
@@ -214,5 +215,33 @@ async fn unit_preamble_supports_a_client_first_raw_line() -> TestResult {
 
     client.close().await;
     server.await??;
+    Ok(())
+}
+
+/// Leftover greeting bytes replay before the source stream in order.
+///
+/// This is the accessor-free equivalent of the client's `RewindStream`
+/// playback: a greeting read leaves `leftover`, which `RewindStream` yields
+/// before whatever the source still holds.
+#[tokio::test]
+async fn greeting_leftover_replays_before_the_source_stream() -> TestResult {
+    let mut source = Cursor::new(b"HELLO\nleftover-bytes".to_vec());
+    let (greeting, leftover) = read_greeting_line(&mut source, 64)
+        .await
+        .map_err(|error| format!("{error}"))?;
+    check_eq(
+        &greeting.as_slice(),
+        &b"HELLO\n".as_slice(),
+        "the greeting must be returned",
+    )?;
+
+    let mut replayed = RewindStream::new(leftover, source);
+    let mut played = Vec::new();
+    replayed.read_to_end(&mut played).await?;
+    check_eq(
+        &played.as_slice(),
+        &b"leftover-bytes".as_slice(),
+        "the leftovers must replay in order",
+    )?;
     Ok(())
 }
