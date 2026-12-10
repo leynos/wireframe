@@ -137,4 +137,25 @@ mod tests {
             "the encoded ceiling must sum the stored payload cap and fragment overhead"
         );
     }
+
+    /// The derived payload cap subtracts both the fragment overhead and the
+    /// envelope guard; the selected budgets keep that sum distinct from its
+    /// product, so the arithmetic mutant cannot satisfy the assertion.
+    #[rstest]
+    #[case(1024)]
+    #[case(4096)]
+    fn for_frame_budget_reserves_overhead_and_envelope_guard(#[case] frame_budget: usize) {
+        let config = FragmentationConfig::for_frame_budget(
+            frame_budget,
+            NonZeroUsize::new(1024).expect("non-zero message size"),
+            Duration::from_secs(30),
+        )
+        .expect("frame budget supports fragmentation");
+
+        assert_eq!(
+            config.fragment_payload_cap.get(),
+            frame_budget - fragment_overhead().get() - ENVELOPE_GUARD_BYTES,
+            "the payload cap must subtract the fragment overhead and envelope guard"
+        );
+    }
 }
