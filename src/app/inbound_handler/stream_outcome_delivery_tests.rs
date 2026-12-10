@@ -29,7 +29,6 @@ use crate::{
             Expectation,
             assert_exchange,
             identity,
-            no_close,
             paused_block_on,
             queue_one_chunk,
             reading_handler,
@@ -38,6 +37,7 @@ use crate::{
             wait,
         },
     },
+    close::CloseControl,
     metrics::StreamingBodyOutcome,
     request::{QueuedBytes, accounted_body_channel},
 };
@@ -56,7 +56,7 @@ fn unbounded_budget() -> ChunkBudget {
 fn a_delivered_failure_is_counted_as_terminal() {
     let (sender, body) = accounted_body_channel(1, QueuedBytes::new());
     let mut handler = reading_handler(body);
-    let close = no_close();
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(deliver_then_await(
@@ -135,7 +135,7 @@ fn a_failure_competing_with_its_handler_is_counted_by_which_won(
 ) {
     let (sender, body) = accounted_body_channel(1, QueuedBytes::new());
     let held_body = (end == BodyEnd::Queued).then_some(body);
-    let close = no_close();
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(async {
@@ -202,7 +202,7 @@ fn a_completed_final_chunk_is_delivered_whole_or_abandoned(
         pending,
         budget: unbounded_budget(),
     };
-    let close = no_close();
+    let close = CloseControl::new();
     let (settled, counts) = recorded(|| {
         paused_block_on(deliver_final_chunk_then_await(
             wait(),
@@ -224,7 +224,7 @@ fn a_completed_final_chunk_is_delivered_whole_or_abandoned(
 fn assert_final_chunk_abandoned(capacity: usize, budget: ChunkBudget, why: &'static str) {
     let (sender, body) = accounted_body_channel(capacity, QueuedBytes::new());
     let mut handler: HandlerFuture = Box::pin(future::pending());
-    let close = no_close();
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(async {

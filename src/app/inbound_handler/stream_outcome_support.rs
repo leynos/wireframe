@@ -27,7 +27,6 @@ use crate::{
             stream_terminal::{HandlerWait, TerminalFailure},
         },
     },
-    close::CloseControl,
     metrics::{STREAMING_BODY_OUTCOMES, StreamingBodyOutcome},
     request::{AccountedBodySender, RequestBodyStream, RequestParts},
 };
@@ -55,10 +54,6 @@ pub(super) fn generous_budget() -> ChunkBudget {
         limit: usize::MAX,
     }
 }
-
-/// A close control no case requests a close on.
-#[fixture]
-pub(super) fn no_close() -> CloseControl { CloseControl::new() }
 
 /// Handler that drops its body before reading anything and never answers.
 ///

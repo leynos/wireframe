@@ -15,15 +15,9 @@ use super::{Delivery, HandlerWait, UnsettledDelivery, WaitWindow, race_delivery}
 use crate::{
     app::inbound_handler::{
         stream_active::{BodyIdentity, HandlerFuture},
-        stream_outcome_support::{
-            Expectation,
-            assert_exchange,
-            no_close,
-            paused_block_on,
-            recorded,
-            wait,
-        },
+        stream_outcome_support::{Expectation, assert_exchange, paused_block_on, recorded, wait},
     },
+    close::CloseControl,
     metrics::StreamingBodyOutcome,
 };
 
@@ -37,7 +31,7 @@ use crate::{
 #[rstest]
 #[test]
 fn a_delivery_still_pending_at_the_deadline_is_counted_once() {
-    let close = no_close();
+    let close = CloseControl::new();
     let (settled, counts) = recorded(|| {
         paused_block_on(async {
             let mut handler: HandlerFuture = Box::pin(future::pending());
@@ -86,7 +80,7 @@ fn a_final_chunk_dropped_at_the_deadline_is_warned_about() {
     let deadline = Instant::now() + wait();
     let mut log = wireframe_testing::logger();
     log.clear();
-    let close = no_close();
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(race_delivery(
