@@ -97,6 +97,9 @@ reference when navigating the project's design and architecture material.
 - [ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md):
   Defers a public extension until RFC 0007 and records the shipped payload-only
   classifier limit.
+- [ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md):
+  Accepted supplied client transports, transport recovery with unread bytes,
+  and server-defined post-preamble raw hand-over.
 
 - [ADR 026: configure message assembly independently of fragmentation][adr-026]
   Accepted assembly size cap and expiry settings, their precedence over derived

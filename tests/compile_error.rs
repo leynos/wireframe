@@ -49,6 +49,12 @@ fn compile_tests() {
     t.pass("tests/ui/client_preamble_legacy_handler.rs");
     t.pass("tests/ui/client_preamble_reply_handler.rs");
     t.pass("tests/ui/client_with_codec.rs");
+    t.pass("tests/ui/client_for_stream_connect_with_pass.rs");
+    t.compile_fail("tests/ui/client_for_stream_connect_rejected.rs");
+    // Pooling needs a TCP stream the pool can dial, so `connect_pool` is
+    // absent once a supplied stream is selected.
+    #[cfg(feature = "pool")]
+    t.compile_fail("tests/ui/client_for_stream_connect_pool_rejected.rs");
     t.compile_fail("tests/ui/client_codec_setter_after_with_codec.rs");
     t.compile_fail("tests/ui/client_codec_config_on_custom_codec.rs");
     t.compile_fail("tests/ui/message_assembly_error_exhaustive_match.rs");
