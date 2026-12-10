@@ -7,3 +7,5 @@
 mod fixed_header;
 #[path = "example_codecs/mysql.rs"]
 mod mysql;
+#[path = "example_codecs/properties.rs"]
+mod properties;
