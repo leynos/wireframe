@@ -1,5 +1,10 @@
 //! Teardown coverage for raw-phase hand-over.
 //!
+//! The tests drive `run_raw_phase` in `connection_spawner_raw_phase.rs`
+//! through the connection spawner. They check that the separate teardown is
+//! awaited exactly once after completion, cancellation, and a caught panic,
+//! and that the active-connection gauge and drain observation follow it.
+//!
 //! The raw runner and its separate teardown are awaited inside the tracked
 //! task. These tests pin completion, cancellation, and panic paths, including
 //! accounting and drain while the teardown is still pending.

@@ -1,4 +1,10 @@
 //! Combined hand-over scenario: bytes, accounting, cancellation, teardown.
+//!
+//! The test drives the hand-over branch of `WireframeServer` in
+//! `src/server/connection_spawner.rs`. It checks the handshake reply, exact
+//! raw-byte delivery with no duplicate left on the socket, the active gauge
+//! while the runner owns the stream, cancellation by server stop, and one
+//! teardown after drain.
 
 use std::{
     io,

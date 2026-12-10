@@ -1,4 +1,8 @@
 //! Scripted peer helpers for the supplied-transport tests.
+//!
+//! The helpers encode the test preamble and acknowledgement on the peer side
+//! of a duplex stream, so the acceptance and error tests exercise the client
+//! transport in `src/client/transport.rs` without a server.
 
 use std::io;
 

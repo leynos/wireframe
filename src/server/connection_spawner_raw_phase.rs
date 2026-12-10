@@ -1,4 +1,10 @@
 //! Raw-phase runner dispatch for handed-over connections.
+//!
+//! `run_raw_phase` races the application's runner against the server stop
+//! token, catches a panic, and awaits the hand-off's separate teardown before
+//! re-raising the panic. It is called from the tracked connection task in
+//! `connection_spawner.rs`, so the connection stays counted until the teardown
+//! ends.
 
 use std::panic::{AssertUnwindSafe, resume_unwind};
 

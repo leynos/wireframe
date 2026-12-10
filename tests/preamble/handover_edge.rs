@@ -1,4 +1,10 @@
 //! Edge cases for the success-callback slot and buffered hand-over prefixes.
+//!
+//! The tests drive the outcome callback and the shared success slot configured
+//! in `src/server/config/preamble.rs`, and the hand-over dispatch in
+//! `src/server/connection_spawner.rs`. They check last-registration-wins in
+//! both directions, and that a decoder which peeks without consuming leaves a
+//! non-empty prefix for the raw-phase runner.
 
 use std::{
     io,

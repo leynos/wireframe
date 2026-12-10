@@ -1,4 +1,9 @@
 //! Metric regressions for rejected server connection preambles.
+//!
+//! The tests exercise the preamble success and failure paths in
+//! `src/server/connection_spawner.rs`. They check that budget rejections and
+//! handler errors increment the preamble rejection counter, whether the
+//! rejecting handler is the legacy callback or the outcome callback.
 
 use std::{io, sync::Arc};
 

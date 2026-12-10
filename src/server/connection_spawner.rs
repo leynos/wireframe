@@ -1,4 +1,11 @@
 //! Connection task spawning for [`WireframeServer`].
+//!
+//! The spawned connection task reads the preamble, runs the success or failure
+//! hooks, and then either hands the stream to the prepared application or to a
+//! raw-phase runner registered by `on_preamble_decode_outcome`. The task owns
+//! the accept-time active-connection guard for its whole lifetime, so
+//! accounting and `drained()` cover framed processing, a hand-over, and its
+//! teardown alike.
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 

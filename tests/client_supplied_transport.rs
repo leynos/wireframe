@@ -1,5 +1,10 @@
 //! Acceptance tests for running the client over a caller-supplied stream.
 //!
+//! The tests drive `WireframeClientBuilder::for_stream`, `connect_with`, and
+//! `WireframeClient::into_transport` in `src/client/transport.rs` over
+//! `tokio::io::duplex` pairs. They check request and reply framing with no TCP
+//! socket, and exact recovery of bytes coalesced with the response.
+//!
 //! The peer is an in-memory duplex stream, so no TCP socket is involved. The
 //! tests cover a normal request/reply, recovering the transport with preamble
 //! leftovers, and recovering bytes the frame reader had already buffered.

@@ -1,4 +1,9 @@
 //! Preamble configuration tests for `WireframeServer`.
+//!
+//! The tests drive the timeout and success-registration methods in
+//! `src/server/config/preamble.rs`. They check that `with_preamble` keeps the
+//! configured deadline, that the timeout can be disabled, and that the last
+//! success registration replaces the earlier callback form.
 
 use std::{
     io,
