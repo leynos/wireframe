@@ -16,11 +16,11 @@ use crate::{
         frame_handling,
         lifecycle::ConnectionSetup,
         memory_budgets::MemoryBudgets,
-        message_assembler::MessageAssembler,
         message_assembly_config::MessageAssemblyConfig,
     },
     close::DrainSignal,
     codec::FrameCodec,
+    message_assembler::MessageAssembler,
     serializer::Serializer,
 };
 
