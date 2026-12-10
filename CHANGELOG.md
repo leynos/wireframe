@@ -26,6 +26,33 @@ All notable changes to this project will be documented in this file.
   [users' guide](docs/users-guide.md#running-the-client-over-a-supplied-transport).
   ([#1031](https://github.com/leynos/wireframe/issues/1031))
 
+- **Breaking:** Bound the client preamble exchange with a default deadline.
+  `WireframeClientBuilder` now starts with `DEFAULT_PREAMBLE_TIMEOUT` (10
+  seconds), matching the server, so a peer that accepts the connection and
+  never answers fails with `ClientError::PreambleTimeout` instead of waiting
+  indefinitely. `preamble_timeout` stores the value on the builder, so it
+  applies in either order relative to `with_preamble`; it previously had no
+  effect when called first. `disable_preamble_timeout` restores an unbounded
+  wait, and the last of the two setters wins. The deadline covers the write and
+  reply handler only; TCP connect and the failure handler run outside it. See
+  the [users' guide](docs/users-guide.md#client-preamble-exchange) and the
+  [migration guide](docs/v0-4-0-migration-guide.md#client-preambles-have-a-deadline-and-typed-rejections).
+  ([#1033](https://github.com/leynos/wireframe/issues/1033))
+
+- **Breaking:** Report a socket write or flush failure during the client
+  preamble as `ClientError::PreambleWrite`. Encoding failures remain
+  `ClientError::PreambleEncode`, and the public `write_preamble` keeps its
+  `bincode::EncodeError` signature and indices. The new
+  `WireframeClientBuilder::on_preamble_reply` and `PreambleExchangeError` let a
+  reply handler return `PreambleExchangeError::rejected` with protocol-defined
+  data, which surfaces as `ClientError::PreambleRejected` with the original
+  error as its source. Legacy `on_preamble_success` handlers still map to
+  `ClientError::PreambleRead`. A text or server-first greeting can use
+  `with_preamble(())` with a reply handler until RFC 0005 lands. See the
+  [users' guide](docs/users-guide.md#text-and-server-first-greetings) and the
+  [migration guide](docs/v0-4-0-migration-guide.md#client-preambles-have-a-deadline-and-typed-rejections).
+  ([#1033](https://github.com/leynos/wireframe/issues/1033))
+
 - Configure message assembly independently of transport fragmentation.
   `WireframeApp::message_assembly` takes a `MessageAssemblyConfig` that sets
   the largest assembled message (`with_max_message_size`) and the expiry of an

@@ -4,7 +4,7 @@
 //! configuration, and lifecycle hook execution so single-connection clients
 //! and pooled connections share the exact same physical-connection semantics.
 
-use std::{net::SocketAddr, sync::atomic::AtomicU64};
+use std::{net::SocketAddr, sync::atomic::AtomicU64, time::Duration};
 
 use bincode::Encode;
 use tokio::net::{TcpSocket, TcpStream};
@@ -40,6 +40,9 @@ pub(crate) struct ClientBuildParts<S, P, C, F = ClientCodecConfig, T = TcpStream
     pub(crate) socket_options: super::SocketOptions,
     /// Optional preamble exchange performed before framing starts.
     pub(crate) preamble_config: Option<PreambleConfig<P, T>>,
+    /// Deadline for the preamble write and reply handler, applied only when a
+    /// preamble is configured.
+    pub(crate) preamble_timeout: Option<Duration>,
     /// Connection setup and teardown callbacks with their state type.
     pub(crate) lifecycle_hooks: LifecycleHooks<C>,
     /// Request-level callbacks copied into the resulting client.
@@ -60,6 +63,7 @@ where
             codec: self.codec.clone(),
             socket_options: self.socket_options,
             preamble_config: self.preamble_config.clone(),
+            preamble_timeout: self.preamble_timeout,
             lifecycle_hooks: self.lifecycle_hooks.clone(),
             request_hooks: self.request_hooks.clone(),
             tracing_config: self.tracing_config.clone(),
@@ -119,7 +123,9 @@ where
         F: FrameCodec,
     {
         let leftover = match self.preamble_config {
-            Some(config) => perform_preamble_exchange(&mut stream, config).await?,
+            Some(config) => {
+                perform_preamble_exchange(&mut stream, config, self.preamble_timeout).await?
+            }
             None => Vec::new(),
         };
 

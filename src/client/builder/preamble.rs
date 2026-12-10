@@ -29,8 +29,15 @@ where
     /// response and [`preamble_timeout`](Self::preamble_timeout) to bound the
     /// exchange.
     ///
-    /// This method clears any previously configured preamble callbacks while
-    /// keeping the selected stream type.
+    /// The exchange has a
+    /// [`DEFAULT_PREAMBLE_TIMEOUT`](crate::preamble::DEFAULT_PREAMBLE_TIMEOUT)
+    /// deadline unless
+    /// [`preamble_timeout`](Self::preamble_timeout) or
+    /// [`disable_preamble_timeout`](Self::disable_preamble_timeout) changes
+    /// it. That setting is independent of this method's position in the
+    /// builder chain, so either order keeps it. Selecting a preamble clears
+    /// any reply or failure handler registered for a previous preamble type,
+    /// while keeping the selected stream type.
     ///
     /// # Examples
     ///
@@ -55,6 +62,7 @@ where
             codec: self.codec,
             socket_options: self.socket_options,
             preamble_config: Some(PreambleConfig::new(preamble)),
+            preamble_timeout: self.preamble_timeout,
             lifecycle_hooks: self.lifecycle_hooks,
             request_hooks: self.request_hooks,
             tracing_config: self.tracing_config,
@@ -92,6 +100,7 @@ where
             codec: self.codec,
             socket_options: self.socket_options,
             preamble_config: self.preamble_config.map(retype_preamble),
+            preamble_timeout: self.preamble_timeout,
             lifecycle_hooks: self.lifecycle_hooks,
             request_hooks: self.request_hooks,
             tracing_config: self.tracing_config,

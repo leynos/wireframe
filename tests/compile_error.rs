@@ -46,6 +46,8 @@ fn compile_tests() {
     t.pass("tests/ui/client_error_wildcard_match.rs");
     t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
     t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
+    t.pass("tests/ui/client_preamble_legacy_handler.rs");
+    t.pass("tests/ui/client_preamble_reply_handler.rs");
     t.pass("tests/ui/client_with_codec.rs");
     t.pass("tests/ui/client_for_stream_connect_with_pass.rs");
     t.compile_fail("tests/ui/client_for_stream_connect_rejected.rs");
@@ -126,5 +128,3 @@ fn trybuild_target_directory(cargo: &str) -> Result<Utf8PathBuf, Box<dyn Error>>
         .ok_or_else(|| io::Error::other("cargo metadata omitted target_directory"))?;
     Ok(Utf8PathBuf::from(target))
 }
-// weave: run 'weave explain tests/compile_error.rs' for per-hunk detail, 'weave check' to verify
-// your resolution

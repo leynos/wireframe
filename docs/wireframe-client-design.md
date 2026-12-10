@@ -68,7 +68,7 @@ messages are encoded consistently while framing is handled by the selected
 | Frame codec      | `with_codec(F)`                              | `ClientCodecConfig`                                         | The server frames with its own `FrameCodec`.                               |
 | Socket tuning    | `socket_options(SocketOptions)`              | OS defaults                                                 | Enable `TCP_NODELAY`, keepalive, or buffer sizing policies.                |
 | Preamble payload | `with_preamble(T)`                           | Disabled                                                    | Protocol requires version or capability negotiation before framed traffic. |
-| Preamble timeout | `preamble_timeout(Duration)`                 | No timeout unless configured                                | Fail fast when servers stall during preamble exchange.                     |
+| Preamble timeout | `preamble_timeout(Duration)`                 | 10 seconds; `disable_preamble_timeout()` removes it         | Bound a stalled server during the preamble exchange.                       |
 | Setup hook       | `on_connection_setup(...)`                   | Disabled                                                    | Store per-connection state for metrics, auth context, or counters.         |
 | Teardown hook    | `on_connection_teardown(...)`                | Disabled                                                    | Flush metrics and release per-connection resources on `close()`.           |
 | Error hook       | `on_error(...)`                              | Disabled                                                    | Centralize client transport/decode/correlation error reporting.            |
@@ -467,15 +467,39 @@ let client = WireframeClient::builder()
     .await?;
 ```
 
-The success callback runs after the preamble is written successfully and can
-read the server's response (using `read_preamble` from the preamble module).
-Any bytes read beyond the server's response must be returned as "leftover"
-bytes for the framing layer to replay. The failure callback runs when the
-preamble exchange fails due to timeout, I/O error, or encoding error. Invalid
-acknowledgement bytes from the success callback currently surface as
-`PreambleRead`, timeout expiry surfaces as `PreambleTimeout`, and write-side
-transport failures inside `write_preamble(...)` are wrapped by `PreambleEncode`
-because the helper returns `bincode::EncodeError`.
+The exchange has a builder-level deadline, `preamble_timeout`, initialized to
+`DEFAULT_PREAMBLE_TIMEOUT` (10 seconds). Because the value lives on the builder
+rather than on `PreambleConfig`, it applies regardless of whether it is set
+before or after `with_preamble`; `disable_preamble_timeout` removes it and the
+last setter wins. `with_preamble` still creates a fresh configuration, so it
+clears handlers registered for a previous preamble type while keeping the
+deadline. The deadline covers the write and reply handler only: TCP connect and
+the failure handler run outside it, so callers that need a whole-operation
+bound wrap `connect` in an outer timeout.
+
+`on_preamble_reply` is the typed reply-handler form. It reads the server's
+response (using `read_preamble` from the preamble module) and returns any bytes
+read beyond that response as "leftover" bytes for the framing layer to replay.
+An `io::Error` becomes `PreambleExchangeError::Io` and surfaces as
+`ClientError::PreambleRead`; a protocol refusal built with
+`PreambleExchangeError::rejected` surfaces as `ClientError::PreambleRejected`
+with the original error as its source. `on_preamble_success` keeps its
+`io::Result` contract and is adapted into the same internal slot, so the two
+setters are mutually exclusive and the last one called wins.
+
+Encoding and transport failures are staged separately. A crate-private
+`encode_and_write_preamble` helper encodes first, then writes and flushes; the
+client maps an encoding failure to `ClientError::PreambleEncode` and a write or
+flush failure to `ClientError::PreambleWrite`. The public `write_preamble`
+keeps its `EncodeError` signature and its historical indices: zero for a write
+failure and the encoded length for a flush failure.
+
+A protocol whose greeting is text, or whose server speaks first, uses
+`with_preamble(())` with a reply handler that performs the greeting I/O. The
+unit preamble encodes to no bytes, so framing begins immediately after the
+handler returns, and the handler's leftover bytes carry any frame that arrived
+with the greeting. This is the supported route until RFC 0005's negotiated
+transport entry point lands.
 
 ### Supplied transports and transport recovery
 
@@ -542,11 +566,11 @@ cargo run --example client_echo_login --features examples
 - Frame length mismatches: if the server rejects frames or the client reports
   transport I/O errors on larger payloads, ensure
   `ClientCodecConfig::max_frame_length` matches server `buffer_capacity`.
-- Preamble failures: `PreambleTimeout` indicates a stalled handshake, and
+- Preamble failures: `PreambleTimeout` indicates a stalled handshake,
   `PreambleRead` indicates invalid or misread acknowledgement bytes in the
-  success callback. Current write-side transport failures are wrapped by
-  `PreambleEncode`, so the docs should not direct users to rely on
-  `PreambleWrite` yet.
+  reply handler, `PreambleRejected` indicates a protocol-defined refusal,
+  `PreambleEncode` indicates an encoding failure, and `PreambleWrite` indicates
+  a socket write or flush failure.
 - TLS or wrong-protocol mismatches: connecting a plain client to a Transport
   Layer Security (TLS) or other non-Wireframe port usually surfaces as
   `ClientError::Wireframe(WireframeError::Io(_))` after the first request.
@@ -920,6 +944,14 @@ _Figure 3: Rotated slot-permit probing and the borrowed blocked-slot race._
 - Rationale: roadmap item `18.3.1` still tracks first-party TLS guidance or
   middleware, so roadmap item `17.4.2` should help users diagnose a TLS port
   mismatch without implying native TLS transport support already exists.
+
+### Addendum, 2026-12-07
+
+The first decision above is superseded. The client preamble exchange now stages
+encoding separately from socket I/O: a write or flush failure is reported as
+`ClientError::PreambleWrite` and only an encoding failure remains
+`ClientError::PreambleEncode`. The troubleshooting guidance may rely on
+`PreambleWrite` again.
 
 ## Native correlation and multiplexed sessions
 

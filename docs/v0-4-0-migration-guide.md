@@ -12,35 +12,36 @@ even when the build is already green.
 
 Table 1 classifies each change, so inapplicable changes can be skipped.
 
-| Priority           | Area                                           | What to do                                                                            |
-| ------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Required           | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                         |
-| Required if called | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                         |
-| Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                      |
-| Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                  |
-| Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                      |
-| Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                             |
-| Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                    |
-| Required if called | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                           |
-| Required if called | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)            |
-| Required if called | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                |
-| Required if called | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                      |
-| Review if enabled  | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                           |
-| Review if enabled  | Preambles, or none                             | [Deadlines and empty preambles](#preambles-have-a-deadline)                           |
-| Review if enabled  | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                       |
-| Review if enabled  | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                    |
-| Review if enabled  | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)            |
-| Review if enabled  | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                   |
-| Review if enabled  | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                            |
-| Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                 |
-| Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                      |
-| Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                        |
-| Review if enabled  | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)      |
-| Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                       |
-| Review if enabled  | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)       |
-| Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare) |
-| Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                         |
-| Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                             |
+| Priority           | Area                                           | What to do                                                                               |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Required           | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                            |
+| Required if called | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                            |
+| Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                         |
+| Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                     |
+| Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                         |
+| Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                                |
+| Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                       |
+| Required if called | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                              |
+| Required if called | `message_assembler()`                          | [Borrow instead of cloning](#application-owned-values-beneath-preparedapp)               |
+| Required if called | `ConnectionContext`, borrowed serializers      | [Adjust construction and bounds](#connection-contexts-and-serializers)                   |
+| Required if called | `wireframe_testing` decode helpers             | [Pass a borrow](#test-decode-helpers-now-borrow)                                         |
+| Review if enabled  | `WireframeServer::new`                         | [The factory runs once](#the-application-factory-runs-once)                              |
+| Review if enabled  | Server preambles, or none                      | [Deadlines and empty preambles](#preambles-have-a-deadline)                              |
+| Review if enabled  | Client preambles                               | [Deadlines and typed rejections](#client-preambles-have-a-deadline-and-typed-rejections) |
+| Review if enabled  | Custom parsers, trailing bytes                 | [Decoding is bounded and exact](#decoding-is-bounded-and-exact)                          |
+| Review if enabled  | `total_body_len`                               | [Declared lengths are binding](#declared-body-lengths-are-binding)                       |
+| Review if enabled  | Per-message limits and metadata                | [Count retained bytes](#the-per-message-size-cap-counts-retained-metadata)               |
+| Review if enabled  | Fragmentation with memory budgets              | [Fragments count](#fragments-count-towards-budgets)                                      |
+| Review if enabled  | `WireframeProtocol`                            | [All hooks now run](#protocol-hooks-see-handler-responses)                               |
+| Review if enabled  | Graceful shutdown, teardown                    | [Connections end differently](#shutdown-and-teardown)                                    |
+| Review if enabled  | Push queues and `SessionRegistry`              | [Pushes and sessions](#push-queues-and-sessions)                                         |
+| Review if enabled  | Multi-packet correlation                       | [Frames keep their own identifiers](#multi-packet-correlation)                           |
+| Review if enabled  | Stream terminators                             | [Omit or match the correlation](#terminators-must-omit-or-match-the-correlation)         |
+| Review if enabled  | Client pools                                   | [Client pool behaviour](#client-pool-behaviour)                                          |
+| Review if enabled  | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)          |
+| Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare)    |
+| Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                            |
+| Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                                |
 
 _Table 1: Obligations when moving from v0.3.0 to v0.4.0._
 
@@ -448,6 +449,79 @@ A preamble success callback that returns an error now **closes the
 connection**. Before, the error was logged and the connection carried on. Write
 any rejection message before returning the error, and do not return `Err` for a
 condition considered non-fatal by the application.
+
+### Client preambles have a deadline and typed rejections
+
+The client preamble exchange now defaults to `DEFAULT_PREAMBLE_TIMEOUT`, which
+is 10 seconds, the same default as the server. Before, a client with a preamble
+and no explicit timeout waited forever for a peer that accepted the connection
+and never answered. The setting is stored on the builder, so it applies in
+either order relative to `with_preamble`; before, setting `preamble_timeout`
+before `with_preamble` silently discarded it. Call `disable_preamble_timeout`
+to wait without a bound:
+
+<!-- tested-example: migration-client-preamble-opt-out -->
+```rust
+use std::time::Duration;
+
+use wireframe::client::WireframeClientBuilder;
+
+// A client that expects a handshake slower than the default deadline.
+let slow = WireframeClientBuilder::new()
+    .preamble_timeout(Duration::from_secs(30))
+    .with_preamble(1_u8);
+
+// A client that must wait without a bound.
+let unbounded = WireframeClientBuilder::new()
+    .with_preamble(1_u8)
+    .disable_preamble_timeout();
+let _ = (slow, unbounded);
+```
+
+A reply handler may now report a protocol-defined refusal with
+`PreambleExchangeError::rejected`. The legacy `on_preamble_success` handler is
+unchanged and still reports `ClientError::PreambleRead`. The new
+`ClientError::PreambleRejected` variant keeps the protocol error as its source;
+`ClientError` is non-exhaustive, so an existing wildcard match compiles
+unchanged:
+
+<!-- tested-example: migration-client-preamble-rejection -->
+```rust
+use futures::FutureExt;
+use wireframe::client::{PreambleExchangeError, WireframeClientBuilder};
+
+let builder = WireframeClientBuilder::new()
+    .with_preamble(1_u8)
+    .on_preamble_reply(|_preamble, _stream| {
+        async move { Err::<Vec<u8>, _>(PreambleExchangeError::rejected("status 3")) }.boxed()
+    });
+let _ = builder;
+```
+
+Socket write and flush failures during the preamble now surface as
+`ClientError::PreambleWrite` rather than `ClientError::PreambleEncode`. Match
+the transport failure separately from an encoding failure:
+
+<!-- tested-example: migration-client-preamble-write -->
+```rust
+use wireframe::client::ClientError;
+
+fn is_write_failure(error: &ClientError) -> bool {
+    matches!(error, ClientError::PreambleWrite(_))
+}
+
+fn is_encode_failure(error: &ClientError) -> bool {
+    matches!(error, ClientError::PreambleEncode(_))
+}
+
+let _ = (is_write_failure, is_encode_failure);
+```
+
+The unit preamble remains the route for text and server-first greetings:
+`with_preamble(())` with an `on_preamble_reply` handler that performs the
+greeting I/O and returns leftover bytes. The
+[users' guide](users-guide.md#text-and-server-first-greetings) shows the
+delimiter buffering and size limit that route needs.
 
 ### Decoding is bounded and exact
 
@@ -1126,7 +1200,10 @@ tracks the staged plan.
 - [ ] Add the fragmentation limits and the new error arms.
 - [ ] Update `ProtocolHooks`, `ConnectionContext`, and assembler code.
 - [ ] Move per-connection state out of the application factory.
-- [ ] Check preambles, trailing bytes, and declared body lengths.
+- [ ] Check server and client preambles, trailing bytes, and declared body
+      lengths.
+- [ ] Match client preamble write failures as `PreambleWrite`, not
+      `PreambleEncode`.
 - [ ] Check protocol hooks for work that now happens twice.
 - [ ] Review shutdown, teardown, pushes, and client pools.
 - [ ] Review client request hooks for streamed frames and new rejections.

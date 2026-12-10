@@ -25,6 +25,7 @@ pub mod multiplex;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;
+mod preamble_error;
 mod preamble_exchange;
 mod response_stream;
 mod runtime;
@@ -80,6 +81,7 @@ pub use pool::{
     PooledClientLease,
     WireframeClientPool,
 };
+pub use preamble_error::PreambleExchangeError;
 pub use response_stream::ResponseStream;
 pub use runtime::{ClientStream, WireframeClient};
 pub use send_streaming::{SendStreamingConfig, SendStreamingOutcome};
@@ -97,6 +99,10 @@ pub use tracing_config::TracingConfig;
 /// builder's stream type defaults to `TcpStream`; call
 /// [`for_stream`](WireframeClientBuilder::for_stream) before registering the
 /// handler to run it over a caller-supplied transport.
+///
+/// An [`io::Error`] is reported as [`ClientError::PreambleRead`]. Use
+/// [`ClientPreambleReplyHandler`] to report a protocol-defined rejection
+/// without constructing an I/O error.
 ///
 /// # Example
 ///
@@ -116,6 +122,25 @@ pub use tracing_config::TracingConfig;
 /// ```
 pub type ClientPreambleSuccessHandler<P, T = TcpStream> = Arc<
     dyn for<'a> Fn(&'a P, &'a mut T) -> BoxFuture<'a, io::Result<Vec<u8>>> + Send + Sync + 'static,
+>;
+
+/// Handler invoked after the client writes its preamble, with typed rejection.
+///
+/// This is the reply-handler form behind
+/// [`WireframeClientBuilder::on_preamble_reply`]. It has the same contract as
+/// [`ClientPreambleSuccessHandler`]: it receives the sent preamble and the
+/// stream, and returns any bytes read beyond the server's reply for replay.
+///
+/// Returning [`PreambleExchangeError::Io`] surfaces
+/// [`ClientError::PreambleRead`]. Returning
+/// [`PreambleExchangeError::Rejected`] surfaces
+/// [`ClientError::PreambleRejected`], retaining the protocol-defined error as
+/// its source.
+pub type ClientPreambleReplyHandler<P, T = TcpStream> = Arc<
+    dyn for<'a> Fn(&'a P, &'a mut T) -> BoxFuture<'a, Result<Vec<u8>, PreambleExchangeError>>
+        + Send
+        + Sync
+        + 'static,
 >;
 
 /// Handler invoked when the client preamble exchange fails.
