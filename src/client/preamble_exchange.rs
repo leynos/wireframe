@@ -10,19 +10,22 @@ use futures::future::BoxFuture;
 use log::error;
 use tokio::{net::TcpStream, time::timeout};
 
-use super::{ClientError, ClientPreambleFailureHandler, ClientPreambleSuccessHandler};
-use crate::preamble::write_preamble;
+use super::{
+    ClientError,
+    ClientPreambleFailureHandler,
+    ClientPreambleReplyHandler,
+    PreambleExchangeError,
+};
+use crate::preamble::{PreambleWriteError, encode_and_write_preamble};
 
 /// Holds optional preamble configuration for the client builder.
 pub(crate) struct PreambleConfig<P> {
     /// Encoded handshake value sent before length-delimited frames.
     pub(crate) preamble: P,
     /// Callback that may read handshake response bytes for the codec.
-    pub(crate) on_success: Option<ClientPreambleSuccessHandler<P>>,
+    pub(crate) on_reply: Option<ClientPreambleReplyHandler<P>>,
     /// Best-effort callback invoked after a failed handshake.
     pub(crate) on_failure: Option<ClientPreambleFailureHandler>,
-    /// Optional bound for the complete write-and-success-callback exchange.
-    pub(crate) timeout: Option<Duration>,
 }
 
 impl<P> Clone for PreambleConfig<P>
@@ -32,9 +35,8 @@ where
     fn clone(&self) -> Self {
         Self {
             preamble: self.preamble.clone(),
-            on_success: self.on_success.clone(),
+            on_reply: self.on_reply.clone(),
             on_failure: self.on_failure.clone(),
-            timeout: self.timeout,
         }
     }
 }
@@ -47,16 +49,15 @@ where
     pub(crate) fn new(preamble: P) -> Self {
         Self {
             preamble,
-            on_success: None,
+            on_reply: None,
             on_failure: None,
-            timeout: None,
         }
     }
 
-    /// Set the timeout for the preamble exchange.
-    pub(crate) const fn set_timeout(&mut self, timeout: Duration) { self.timeout = Some(timeout); }
-
-    /// Set the success handler.
+    /// Set the legacy success handler, adapting its I/O errors.
+    ///
+    /// The adapter never reinterprets an [`io::Error`] as a protocol
+    /// rejection, so a legacy handler cannot silently gain the new meaning.
     pub(crate) fn set_success_handler<H>(&mut self, handler: H)
     where
         H: for<'a> Fn(&'a P, &'a mut TcpStream) -> BoxFuture<'a, io::Result<Vec<u8>>>
@@ -64,7 +65,21 @@ where
             + Sync
             + 'static,
     {
-        self.on_success = Some(Arc::new(handler));
+        self.on_reply = Some(adapt_success_handler(handler));
+    }
+
+    /// Set the reply handler that can report typed protocol rejections.
+    pub(crate) fn set_reply_handler<H>(&mut self, handler: H)
+    where
+        H: for<'a> Fn(
+                &'a P,
+                &'a mut TcpStream,
+            ) -> BoxFuture<'a, Result<Vec<u8>, PreambleExchangeError>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.on_reply = Some(Arc::new(handler));
     }
 
     /// Set the failure handler.
@@ -79,22 +94,53 @@ where
     }
 }
 
-/// Perform the preamble exchange: write preamble, invoke success callback.
+/// Adapt a legacy `io::Result` success handler to the reply-handler form.
+fn adapt_success_handler<P, H>(handler: H) -> ClientPreambleReplyHandler<P>
+where
+    P: Send + Sync + 'static,
+    H: for<'a> Fn(&'a P, &'a mut TcpStream) -> BoxFuture<'a, io::Result<Vec<u8>>>
+        + Send
+        + Sync
+        + 'static,
+{
+    Arc::new(move |preamble, stream| {
+        let response = handler(preamble, stream);
+        Box::pin(async move { response.await.map_err(PreambleExchangeError::Io) })
+    })
+}
+
+/// Map a staged write failure onto the public client error.
+pub(crate) fn client_error_for_write_error(error: PreambleWriteError) -> ClientError {
+    match error {
+        PreambleWriteError::Encode(source) => ClientError::PreambleEncode(source),
+        PreambleWriteError::Io { inner, .. } => ClientError::PreambleWrite(inner),
+    }
+}
+
+/// Map a reply-handler failure onto the public client error.
+pub(crate) fn client_error_for_exchange_error(error: PreambleExchangeError) -> ClientError {
+    match error {
+        PreambleExchangeError::Io(source) => ClientError::PreambleRead(source),
+        PreambleExchangeError::Rejected(source) => ClientError::PreambleRejected(source),
+    }
+}
+
+/// Perform the preamble exchange: write preamble, invoke the reply callback.
 pub(crate) async fn perform_preamble_exchange<P>(
     stream: &mut TcpStream,
     config: PreambleConfig<P>,
+    preamble_timeout: Option<Duration>,
 ) -> Result<Vec<u8>, ClientError>
 where
     P: Encode + Send + Sync + 'static,
 {
     let PreambleConfig {
         preamble,
-        on_success,
+        on_reply,
         on_failure,
-        timeout: preamble_timeout,
     } = config;
 
-    let result = run_preamble_exchange(stream, &preamble, on_success, preamble_timeout).await;
+    let result = run_preamble_exchange(stream, &preamble, on_reply, preamble_timeout).await;
 
     // On failure, invoke the failure callback if registered.
     if let Err(ref err) = result {
@@ -104,27 +150,27 @@ where
     result
 }
 
-/// Execute the preamble write and success callback, with optional timeout.
+/// Execute the preamble write and reply callback, with optional timeout.
 async fn run_preamble_exchange<P>(
     stream: &mut TcpStream,
     preamble: &P,
-    on_success: Option<ClientPreambleSuccessHandler<P>>,
+    on_reply: Option<ClientPreambleReplyHandler<P>>,
     preamble_timeout: Option<Duration>,
 ) -> Result<Vec<u8>, ClientError>
 where
     P: Encode + Send + Sync + 'static,
 {
     let exchange = async {
-        // Write the preamble.
-        write_preamble(stream, preamble)
+        // Write the preamble. Encoding and transport failures are distinct.
+        encode_and_write_preamble(stream, preamble)
             .await
-            .map_err(ClientError::PreambleEncode)?;
+            .map_err(client_error_for_write_error)?;
 
-        // Invoke success callback if registered, collecting leftover bytes.
-        match on_success.as_ref() {
+        // Invoke the reply callback if registered, collecting leftover bytes.
+        match on_reply.as_ref() {
             Some(handler) => handler(preamble, stream)
                 .await
-                .map_err(ClientError::PreambleRead),
+                .map_err(client_error_for_exchange_error),
             None => Ok(Vec::new()),
         }
     };

@@ -930,7 +930,11 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use wireframe::{app::WireframeApp, client::WireframeClient, server::WireframeServer};
+use wireframe::{
+    app::WireframeApp,
+    client::{PreambleExchangeError, WireframeClient},
+    server::WireframeServer,
+};
 
 #[derive(bincode::Encode, bincode::BorrowDecode, Debug, Clone, PartialEq)]
 struct Hello {
@@ -971,15 +975,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             magic: MAGIC,
             version: 3,
         })
-        .on_preamble_success(|_hello, stream| {
+        .on_preamble_reply(|_hello, stream| {
             async move {
                 let mut acknowledgement = [0];
-                stream.read_exact(&mut acknowledgement).await?;
+                stream
+                    .read_exact(&mut acknowledgement)
+                    .await
+                    .map_err(PreambleExchangeError::Io)?;
                 if acknowledgement[0] != 1 {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::ConnectionRefused,
-                        "server rejected preamble",
-                    ));
+                    return Err(PreambleExchangeError::rejected("server rejected preamble"));
                 }
                 Ok(Vec::new())
             }
@@ -2468,25 +2472,27 @@ cargo run --example client_echo_login --features examples
 
 Table 8 lists what you can configure on the builder.
 
-| Surface            | API                                            | Default                                        | Use when                                           |
-| ------------------ | ---------------------------------------------- | ---------------------------------------------- | -------------------------------------------------- |
-| Serializer         | `serializer(...)`                              | `BincodeSerializer`                            | The protocol uses another encoding.                |
-| Frame limits       | `codec_config(ClientCodecConfig)`              | 4-byte big-endian prefix, 1024-byte frames     | The server's limit differs from the default.       |
-| Frame codec        | `with_codec(F)`                                | `ClientCodecConfig`, the length prefix above   | The server frames with its own `FrameCodec`.       |
-| Socket tuning      | `socket_options(SocketOptions)`                | Operating system defaults                      | You need `TCP_NODELAY` or a keepalive policy.      |
-| Preamble           | `with_preamble(T)`                             | Disabled                                       | The protocol negotiates before framed traffic.     |
-| Preamble timeout   | `preamble_timeout(Duration)`                   | Disabled                                       | A stalled handshake should fail fast.              |
-| Setup hook         | `on_connection_setup(...)`                     | Disabled                                       | You keep per-connection state.                     |
-| Teardown hook      | `on_connection_teardown(...)`                  | Disabled                                       | Closing should flush or release something.         |
-| Error hook         | `on_error(...)`                                | Disabled                                       | Failures should reach your observability.          |
-| Before-send hook   | `before_send(...)`, `try_before_send(...)`     | Disabled                                       | You inspect or change bytes, or reject a frame.    |
-| After-receive hook | `after_receive(...)`, `try_after_receive(...)` | Disabled                                       | You inspect, change, or verify a frame.            |
-| Tracing            | `tracing_config(TracingConfig)`                | INFO connect and close, DEBUG data; timing off | You want other span levels, or per-command timing. |
-| Pool               | `connect_pool(addr, ClientPoolConfig)`         | Disabled; needs the `pool` feature             | You want reusable sockets and bounded fan-out.     |
+| Surface            | API                                            | Default                                               | Use when                                              |
+| ------------------ | ---------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------- |
+| Serializer         | `serializer(...)`                              | `BincodeSerializer`                                   | The protocol uses another encoding.                   |
+| Frame limits       | `codec_config(ClientCodecConfig)`              | 4-byte big-endian prefix, 1024-byte frames            | The server's limit differs from the default.          |
+| Frame codec        | `with_codec(F)`                                | `ClientCodecConfig`, the length prefix above          | The server frames with its own `FrameCodec`.          |
+| Socket tuning      | `socket_options(SocketOptions)`                | Operating system defaults                             | You need `TCP_NODELAY` or a keepalive policy.         |
+| Preamble           | `with_preamble(T)`                             | Disabled                                              | The protocol negotiates before framed traffic.        |
+| Preamble timeout   | `preamble_timeout(Duration)`                   | 10 seconds; disable with `disable_preamble_timeout()` | A stalled handshake should fail fast or wait unbound. |
+| Setup hook         | `on_connection_setup(...)`                     | Disabled                                              | You keep per-connection state.                        |
+| Teardown hook      | `on_connection_teardown(...)`                  | Disabled                                              | Closing should flush or release something.            |
+| Error hook         | `on_error(...)`                                | Disabled                                              | Failures should reach your observability.             |
+| Before-send hook   | `before_send(...)`, `try_before_send(...)`     | Disabled                                              | You inspect or change bytes, or reject a frame.       |
+| After-receive hook | `after_receive(...)`, `try_after_receive(...)` | Disabled                                              | You inspect, change, or verify a frame.               |
+| Tracing            | `tracing_config(TracingConfig)`                | INFO connect and close, DEBUG data; timing off        | You want other span levels, or per-command timing.    |
+| Pool               | `connect_pool(addr, ClientPoolConfig)`         | Disabled; needs the `pool` feature                    | You want reusable sockets and bounded fan-out.        |
 
 _Table 8: Client builder configuration._
 
-Call `with_preamble` before `preamble_timeout`, or the timeout is ignored.
+The preamble deadline is independent of builder call order, survives
+`with_preamble`, and yields to the last of `preamble_timeout` and
+`disable_preamble_timeout`.
 
 ### Framing with the server's codec
 
@@ -2562,7 +2568,7 @@ sequenceDiagram
     Builder->>Stream: apply socket options + connect
     alt preamble configured
         Builder->>Stream: write/read preamble
-        Builder->>Builder: preamble success/failure callbacks
+        Builder->>Builder: preamble reply/failure callbacks
     end
     Builder->>Hooks: on_connection_setup
     App->>Stream: send / receive / call / call_correlated
@@ -2816,15 +2822,21 @@ sequential client's configuration remains the only level control.
 ### Client preamble exchange
 
 `with_preamble` sends a preamble immediately after connecting. To read the
-server's answer, use `on_preamble_success`, which must return any bytes it read
-beyond that answer so that they can be replayed to the framing layer:
+server's answer, use `on_preamble_reply`; it must return any bytes it read
+beyond that answer so that they can be replayed to the framing layer. A reply
+handler reports a protocol-defined refusal with
+`PreambleExchangeError::rejected`, which becomes
+`ClientError::PreambleRejected`:
 
 <!-- tested-example: guide-client-preamble -->
 ```rust,no_run
-use std::time::Duration;
+use std::io;
 
 use futures::FutureExt;
-use wireframe::{client::WireframeClient, preamble::read_preamble};
+use wireframe::{
+    client::{PreambleExchangeError, WireframeClient},
+    preamble::read_preamble,
+};
 
 #[derive(bincode::Encode, bincode::BorrowDecode)]
 struct ClientHello {
@@ -2840,17 +2852,13 @@ struct ServerAck {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = WireframeClient::builder()
         .with_preamble(ClientHello { version: 1 })
-        .preamble_timeout(Duration::from_secs(5))
-        .on_preamble_success(|_preamble, stream| {
+        .on_preamble_reply(|_preamble, stream| {
             async move {
                 let (ack, leftover) = read_preamble::<_, ServerAck>(stream)
                     .await
-                    .map_err(std::io::Error::other)?;
+                    .map_err(|error| PreambleExchangeError::Io(io::Error::other(error)))?;
                 if !ack.accepted {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::ConnectionRefused,
-                        "server rejected preamble",
-                    ));
+                    return Err(PreambleExchangeError::rejected("server refused version 1"));
                 }
                 Ok(leftover)
             }
@@ -2870,10 +2878,125 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Failures surface as `ClientError::PreambleTimeout` when the deadline passes,
-`ClientError::PreambleRead` when your callback cannot read or decode the
-answer, and `ClientError::PreambleEncode` when encoding or writing fails.
-`ClientError::PreambleWrite` exists, but the current client never returns it.
+The exchange is bounded by `DEFAULT_PREAMBLE_TIMEOUT`, which is 10 seconds, the
+same default the server uses. Three properties matter:
+
+- **The deadline is order-independent.** `preamble_timeout` stores the value
+  on the builder, so it applies whether it is called before or after
+  `with_preamble`. The last call to `preamble_timeout` or
+  `disable_preamble_timeout` wins. Values below 1 ms clamp to 1 ms.
+- **The deadline covers the exchange only.** It starts before the preamble is
+  written and ends after the reply handler returns. TCP connect and the
+  `on_preamble_failure` callback run outside it. Wrap `connect` in an outer
+  `tokio::time::timeout` to bound the whole operation; cancelling that future
+  also cancels the exchange, but it does not guarantee that the failure handler
+  runs.
+- **Selecting a preamble resets the handlers.** A later `with_preamble` keeps
+  the deadline but clears any reply and failure handlers registered for the
+  previous preamble type.
+
+`on_preamble_success` remains for handlers that report failure as
+`std::io::Error`; its errors surface as `ClientError::PreambleRead`. It and
+`on_preamble_reply` share one slot, so the last one called wins. Prefer
+`on_preamble_reply` when the protocol's refusal is itself data the caller wants
+to match without downcasting an I/O error.
+
+Failures surface as:
+
+- `ClientError::PreambleTimeout` when the deadline passes.
+- `ClientError::PreambleRead` when the reply handler cannot read or decode the
+  answer, including when a legacy handler returns an `io::Error`.
+- `ClientError::PreambleRejected` when the reply handler reports a
+  protocol-defined refusal. The original error remains reachable through
+  `Error::source`.
+- `ClientError::PreambleEncode` when the preamble cannot be encoded.
+- `ClientError::PreambleWrite` when the socket write or flush fails.
+
+#### Text and server-first greetings
+
+A protocol whose first message is text, or whose server speaks first, does not
+fit a bincode preamble. Use the unit preamble, which encodes to no bytes, and
+perform the greeting I/O in a reply handler. The handler must buffer to the
+protocol's delimiter, enforce a size limit, and return everything after the
+greeting as leftover bytes:
+
+<!-- tested-example: guide-client-preamble-greeting -->
+```rust,no_run
+use std::io;
+
+use futures::FutureExt;
+use tokio::io::AsyncReadExt;
+use wireframe::client::{PreambleExchangeError, WireframeClient};
+
+const MAX_GREETING: usize = 64;
+
+async fn read_greeting(
+    stream: &mut tokio::net::TcpStream,
+) -> Result<(Vec<u8>, Vec<u8>), PreambleExchangeError> {
+    let mut buffer = Vec::new();
+    loop {
+        let mut chunk = [0_u8; 16];
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .map_err(PreambleExchangeError::Io)?;
+        if read == 0 {
+            return Err(PreambleExchangeError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "greeting ended before its delimiter",
+            )));
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            // The delimiter can arrive in the same read that crosses the
+            // limit, so check its position before accepting the line. Bytes
+            // after the delimiter belong to the framing layer.
+            if end > MAX_GREETING {
+                return Err(PreambleExchangeError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "greeting too long",
+                )));
+            }
+            let leftover = buffer.split_off(end + 1);
+            return Ok((buffer, leftover));
+        }
+        if buffer.len() > MAX_GREETING {
+            return Err(PreambleExchangeError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "greeting too long",
+            )));
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = WireframeClient::builder()
+        .with_preamble(())
+        .on_preamble_reply(|_preamble, stream| {
+            async move {
+                let (greeting, leftover) = read_greeting(stream).await?;
+                if !greeting.starts_with(b"+OK") {
+                    return Err(PreambleExchangeError::rejected(format!(
+                        "server refused the session: {}",
+                        String::from_utf8_lossy(&greeting)
+                    )));
+                }
+                Ok(leftover)
+            }
+            .boxed()
+        })
+        .connect("127.0.0.1:7878".parse()?)
+        .await?;
+    client.close().await;
+    Ok(())
+}
+```
+
+This unit-preamble pattern is the supported route until the negotiated
+transport entry point in
+[RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md) lands. The
+[client design](wireframe-client-design.md) records the rationale.
 
 ### Lifecycle and request hooks
 

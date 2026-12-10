@@ -1,5 +1,7 @@
 //! Core wireframe client builder type.
 
+use std::time::Duration;
+
 use crate::{
     client::{
         ClientCodecConfig,
@@ -9,6 +11,7 @@ use crate::{
         preamble_exchange::PreambleConfig,
         tracing_config::TracingConfig,
     },
+    preamble::DEFAULT_PREAMBLE_TIMEOUT,
     serializer::BincodeSerializer,
 };
 
@@ -35,8 +38,11 @@ pub struct WireframeClientBuilder<S = BincodeSerializer, P = (), C = (), F = Cli
     pub(crate) codec: F,
     /// OS-level options applied before opening the TCP stream.
     pub(crate) socket_options: SocketOptions,
-    /// Optional handshake recipe, including callbacks and timeout.
+    /// Optional handshake recipe, including its reply and failure callbacks.
     pub(crate) preamble_config: Option<PreambleConfig<P>>,
+    /// Deadline for the preamble write and reply handler, independent of
+    /// whether a preamble is configured yet.
+    pub(crate) preamble_timeout: Option<Duration>,
     /// Setup and teardown callbacks that own per-connection state.
     pub(crate) lifecycle_hooks: LifecycleHooks<C>,
     /// Hooks invoked around request dispatch on each connection.
@@ -63,6 +69,7 @@ impl WireframeClientBuilder<BincodeSerializer, (), ()> {
             codec: ClientCodecConfig::default(),
             socket_options: SocketOptions::default(),
             preamble_config: None,
+            preamble_timeout: Some(DEFAULT_PREAMBLE_TIMEOUT),
             lifecycle_hooks: LifecycleHooks::default(),
             request_hooks: RequestHooks::default(),
             tracing_config: TracingConfig::default(),
@@ -82,6 +89,7 @@ impl<S, P, C, F> WireframeClientBuilder<S, P, C, F> {
             codec: self.codec,
             socket_options: self.socket_options,
             preamble_config: self.preamble_config,
+            preamble_timeout: self.preamble_timeout,
             lifecycle_hooks: self.lifecycle_hooks,
             request_hooks: self.request_hooks,
             tracing_config: self.tracing_config,
