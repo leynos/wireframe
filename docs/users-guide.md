@@ -4352,7 +4352,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let registry = Arc::new(SessionRegistry::<Bytes>::new());
     let app: WireframeApp = WireframeApp::new()?.with_session_registry(Arc::clone(&registry));
     let server = WireframeServer::from_app(app).bind("127.0.0.1:0".parse()?)?;
-    let address = server.local_addr()?;
+    let address = server
+        .local_addr()
+        .ok_or("a bound server has an address")?;
     let shutdown = server.spawn().await?;
 
     let client = WireframeClient::builder().connect(address).await?;

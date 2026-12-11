@@ -67,7 +67,7 @@ impl ReplyClose {
     pub(super) fn new(mode: Option<CloseMode>, started: Instant) -> Self {
         Self {
             mode,
-            expires: mode.and_then(|mode| graceful_expires(mode, started)),
+            expires: mode.and_then(|selected| graceful_expires(selected, started)),
         }
     }
 
