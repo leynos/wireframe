@@ -3546,6 +3546,16 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 `[dependencies]` table, which
 `tests/workflow_contracts/dependency_scoping_test.py` enforces.
 
+The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
+the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
+header, while the RESP example sits under `examples/resp_codec_impl/`. The
+fixed-header and MySQL wire-format tests live in `tests/example_codecs/` and
+are included by path from `tests/example_codecs.rs`; the RESP wire vectors live
+with the example in `examples/resp_codec_impl/wire_vectors_tests.rs`. All three
+keep literal byte vectors independent of the encoder, and the RESP module is
+compiled by its `#[cfg(test)]` registration rather than a second `[[test]]`
+target.
+
 ### Nested-payload validation in `packet_enum`
 
 `examples/packet_enum_impl/preflight.rs` validates the encoded inner `Frame`
@@ -4110,6 +4120,25 @@ auto-discovers `tests/*.rs` and `tests/<name>/main.rs`, but not
 `[[test]]` target in `Cargo.toml` whose `path` names that `mod.rs`. Without the
 declaration the root is not built, so its tests stop running with no compile
 error to flag the loss.
+
+### Codec fixture layer in `wireframe_testing`
+
+The public codec fixtures live in
+`wireframe_testing/src/helpers/codec_fixtures/`. Its `mod.rs` holds the public
+fixture functions — valid frames, oversized and mismatched-size frames,
+truncated headers and payloads, and correlated or sequential frame sequences —
+plus the deprecated Hotline-named forwarders. Its `internal.rs` is the
+crate-private construction layer: `FixedHeaderWireFixture` carries a payload,
+the payload length the header declares, a transaction identifier and a
+`FrameLengthPolicy` (`Matching` or `OffByOne`), `FixedHeaderFields` is the
+header it materializes, and `build_fixed_header_wire` turns that contract into
+bytes. Every public fixture that produces wire bytes delegates to this layer —
+complete frames through `build_fixed_header_wire` and the header-truncation
+fixture through `build_truncated_fixed_header` — so such a fixture cannot
+combine length metadata from one frame with payload or correlation metadata
+from another. `valid_fixed_header_frame` returns a typed frame and constructs
+no wire bytes. Add a new fixture by extending this internal contract rather
+than formatting header bytes in `mod.rs`.
 
 ### Recursion limit for test crate roots
 

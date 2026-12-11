@@ -183,6 +183,12 @@ pub trait FrameCodec: Send + Sync + Clone + 'static {
 - Add an example codec for Hotline.
 - Add an example codec for MySQL if time permits.
 
+> **Rename note (2026-12-07):** The Hotline-named example codec was renamed to
+> `FixedHeaderFrameCodec` and `examples/fixed_header_codec.rs` because its
+> layout is not the Hotline transaction header. The original decision record
+> above is unchanged; see the
+> [v0.4.0 migration guide](../v0-4-0-migration-guide.md#hotline-named-codec-and-fixtures-are-now-fixed-header-names).
+
 ## Implementation Findings
 
 ### Codec ergonomics and stateful metadata

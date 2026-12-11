@@ -1,5 +1,10 @@
 # 9.6.1 Codec performance benchmarks for throughput, latency, and allocations
 
+> **Rename note (2026-12-07):** This point-in-time record uses the old Hotline
+> names for the example codec and fixtures. They are now
+> `FixedHeaderFrameCodec` and the `*_fixed_header_*` fixtures; see the
+> [v0.4.0 migration guide](../v0-4-0-migration-guide.md#hotline-named-codec-and-fixtures-are-now-fixed-header-names).
+
 This execution plan (ExecPlan) is a living document. The sections `Constraints`,
 `Tolerances`, `Risks`, `Progress`, `Surprises and discoveries`,
 `Decision log`, and `Outcomes and retrospective` must be kept up to date as

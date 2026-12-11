@@ -20,6 +20,7 @@ fn compile_tests() {
     t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
     t.pass("tests/ui/client_multiplex_api.rs");
     t.pass("tests/ui/codec_shared_const_api.rs");
+    t.pass("tests/ui/fixed_header_codec_aliases.rs");
     t.pass("tests/ui/const_config_docs_example.rs");
     t.pass("tests/ui/fragment_const_api.rs");
     t.pass("tests/ui/streaming_route_const_api.rs");

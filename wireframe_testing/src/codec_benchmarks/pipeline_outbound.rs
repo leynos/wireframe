@@ -25,7 +25,7 @@ use std::{
 use wireframe::{
     app::benchmark_encode_message_frame,
     benchmark_counters::{self, CopiedBytes},
-    codec::{FrameCodec, LengthDelimitedFrameCodec, examples::HotlineFrameCodec},
+    codec::{FrameCodec, LengthDelimitedFrameCodec, examples::FixedHeaderFrameCodec},
     message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
@@ -188,11 +188,11 @@ pub fn measure_outbound_wrap(
             iterations,
             "length-delimited",
         )?,
-        CodecUnderTest::Hotline => time_encodes(
-            &HotlineFrameCodec::new(LARGE_PAYLOAD_BYTES + 4096),
+        CodecUnderTest::FixedHeader => time_encodes(
+            &FixedHeaderFrameCodec::new(LARGE_PAYLOAD_BYTES + 4096),
             &message,
             iterations,
-            "hotline",
+            "fixed_header",
         )?,
     };
     Ok(Measurement {
