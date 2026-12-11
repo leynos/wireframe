@@ -179,7 +179,7 @@ test-wireframe-testing: ## Run the wireframe_testing companion crate's tests
 
 test-workflow-contracts: ## Validate workflow invocation contracts
 	$(CV005_CONTRACTS) check --repository .
-	$(PYTHON_NO_BYTECODE_ENV) uv run --with 'pytest>=8' --with 'pyyaml>=6' --with 'hypothesis>=6' pytest tests/workflow_contracts -q
+	$(PYTHON_NO_BYTECODE_ENV) uv run --with 'pytest>=8' --with 'pyyaml>=6' --with 'hypothesis>=6' --with 'pytest-xdist>=3' pytest tests/workflow_contracts -q -n auto
 
 test-loom: ## Run Loom models and test-support API checks under --cfg loom
 	LOOM_MAX_PREEMPTIONS=$(LOOM_MAX_PREEMPTIONS) RUSTFLAGS="--cfg loom" $(CARGO) test -p $(LOOM_CRATE) $(BUILD_JOBS)
@@ -238,7 +238,8 @@ publish-crates: ## Publish the workspace to crates.io (release workflow only)
 	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING_INSTALLED) publish --workspace-root . --live --forbid-dirty --skip-preflight --expect-digests "$(EXPECTED_DIGESTS)"
 
 # Python 3.14 matches the release workflow. Doctests run too, so each module's
-# examples stay true.
+# examples stay true. Serial: the suite is 266 quick tests (about 4 s
+# in CI), so xdist's worker start-up would cost more than it saves.
 test-release-scripts: ## Test the scripts that authorize and verify a release
 	$(PYTHON_NO_BYTECODE_ENV) PYTHONPATH=scripts/release:scripts/release/tests \
 		$(UV) run --no-project --python 3.14 --with 'pytest>=8' --with 'hypothesis>=6' \
