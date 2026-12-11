@@ -61,6 +61,8 @@ mod actor;
 
 mod buffered_route;
 
+mod close_discards;
+
 mod close_drain;
 
 mod compat;
