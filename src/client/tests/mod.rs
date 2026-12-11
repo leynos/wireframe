@@ -41,6 +41,8 @@ mod streaming_terminator;
 mod tracing;
 mod tracing_streaming;
 mod unsolicited;
+#[cfg(feature = "metrics")]
+mod unsolicited_metrics;
 mod unsolicited_properties;
 mod unsolicited_stream;
 mod unsolicited_stream_errors;

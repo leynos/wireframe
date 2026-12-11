@@ -316,6 +316,8 @@ impl ClientUnsolicitedWorld {
                 }
                 Some(Err(error)) => {
                     self.last_error = Some(error);
+                    let drained = self.drain_sink();
+                    self.sink_observed.extend(drained);
                     break;
                 }
                 None => {
