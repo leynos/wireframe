@@ -26,5 +26,5 @@ impl std::error::Error for ReplyDeadlinePassed {}
 pub(crate) fn is_reply_deadline_passed(error: &io::Error) -> bool {
     error
         .get_ref()
-        .is_some_and(|inner| inner.is::<ReplyDeadlinePassed>())
+        .is_some_and(<dyn std::error::Error + Send + Sync + 'static>::is::<ReplyDeadlinePassed>)
 }
