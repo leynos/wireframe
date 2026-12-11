@@ -4,6 +4,12 @@
 //! server's framing and serialization layers. The client supports connection
 //! lifecycle hooks that mirror the server's hooks, enabling consistent
 //! instrumentation across both ends of a wireframe connection.
+//!
+//! `framed_frame`, `routed_messaging`, `routed_response_stream` and
+//! `unsolicited` add opt-in routed operations beside the strict
+//! `call_correlated` and `call_streaming` methods. Routed calls and streams
+//! classify each inbound packet and deliver frames no reply claims to a
+//! caller-owned sink instead of failing the operation.
 
 use std::{io, sync::Arc};
 
@@ -18,16 +24,20 @@ mod connection_state;
 mod error;
 mod frame_hooks;
 mod frame_origin;
+mod framed_frame;
 mod hook_error;
 mod hooks;
 mod messaging;
 pub mod multiplex;
+mod operation_helpers;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;
 mod preamble_error;
 mod preamble_exchange;
 mod response_stream;
+mod routed_messaging;
+mod routed_response_stream;
 mod runtime;
 mod send_pipeline;
 mod send_streaming;
@@ -39,6 +49,8 @@ mod tracing_config;
 mod tracing_helpers;
 mod tracing_timing;
 mod transport;
+mod unsolicited;
+mod unsolicited_sink;
 
 pub use builder::WireframeClientBuilder;
 pub use codec_config::ClientCodecConfig;
@@ -83,10 +95,13 @@ pub use pool::{
 };
 pub use preamble_error::PreambleExchangeError;
 pub use response_stream::ResponseStream;
+pub use routed_response_stream::RoutedResponseStream;
 pub use runtime::{ClientStream, WireframeClient};
 pub use send_streaming::{SendStreamingConfig, SendStreamingOutcome};
 pub use streaming_helpers::{StreamingResponseExt, TypedResponseStream};
 pub use tracing_config::TracingConfig;
+pub use unsolicited::{CorrelationClassifier, InboundClass, InboundClassifier, UnsolicitedRouter};
+pub use unsolicited_sink::UnsolicitedSinkError;
 
 /// Handler invoked after the client successfully writes its preamble.
 ///
@@ -157,3 +172,7 @@ pub type ClientPreambleFailureHandler<T = TcpStream> = Arc<
 
 #[cfg(test)]
 mod tests;
+// weave: run 'weave explain src/client/mod.rs' for per-hunk detail, 'weave check' to verify your
+// resolution
+// weave: run 'weave explain src/client/mod.rs' for per-hunk detail, 'weave check' to verify your
+// resolution

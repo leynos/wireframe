@@ -1123,6 +1123,12 @@ These features are opt-in:
   connection with protocol-native frame-header keys. See
   [Native correlation and multiplexed sessions](users-guide.md#native-correlation-and-multiplexed-sessions).
 
+- **`WireframeClient::call_correlated_routed` and `call_streaming_routed`**
+  accept a caller-owned `UnsolicitedRouter` and route frames the classifier
+  does not claim to a bounded sink. They are opt-in; `call`, `call_correlated`,
+  `call_streaming`, and `receive_streaming` keep their behaviour. See
+  [Receiving server pushes on the client](users-guide.md#receiving-server-pushes-on-the-client).
+
 ### Receiving an upload
 
 `StreamingBody` was an extractor and never ran inside a route. Register the

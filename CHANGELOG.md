@@ -170,6 +170,29 @@ All notable changes to this project will be documented in this file.
   no source-breaking API change.
   ([#988](https://github.com/leynos/wireframe/issues/988))
 
+- Add opt-in routed client operations for server-initiated frames.
+  `WireframeClient::call_correlated_routed` and `call_streaming_routed` take a
+  caller-owned `UnsolicitedRouter` and classify every decoded frame before
+  correlation validation. `InboundClass::Reply` frames follow the existing
+  reply rules; `Unsolicited` frames are delivered through a bounded `try_send`
+  sink; `Ignore` frames are consumed. The bundled `CorrelationClassifier`
+  treats terminators and frames carrying the in-flight identifier as replies,
+  while a protocol whose identifiers can coincide supplies its own classifier.
+  Delivery is fail-fast: a full or closed sink retains the rejected packet,
+  returns `ClientError::UnsolicitedSink`, and marks the connection unsafe for
+  pooled reuse. `UnsolicitedRouter::take_rejected` recovers the packet, and a
+  retained packet blocks the next routed operation with
+  `UnsolicitedSinkError::RejectedPending`. `RoutedResponseStream` ends cleanly
+  on a reply terminator carrying the in-flight identifier or no identifier,
+  yields `StreamCorrelationMismatch` for a different identifier, and bounds the
+  frames consumed per poll. A terminal routed-stream error notifies the client
+  error hook before the error is yielded. Routed operations report fixed-label
+  outcome and sink-failure metrics and log sink refusals. The existing `call`,
+  `call_correlated`, `call_streaming`, and `receive_streaming` keep their
+  behaviour. See
+  [receiving server pushes on the client](docs/users-guide.md#receiving-server-pushes-on-the-client).
+  ([#1028](https://github.com/leynos/wireframe/issues/1028))
+
 - Remove the quadratic expiry scan from the inbound fragment reassembler.
   `Reassembler::push_at` now walks a start-time index holding one
   `(started_at, message id)` record per buffered partial, so an unexpired push
@@ -366,29 +389,35 @@ All notable changes to this project will be documented in this file.
   entry. Deregistration removes an entry only while it still holds the ending
   connection's own handle. Pushed frames reach the client over the same
   transport as handler responses, subject to priority, fairness, rate limiting,
-  and the dead-letter queue, and interleave with streamed responses. A clean
-  peer close attempts to drain queued frames, but a write that fails or is
-  abandoned drops the frames still behind it; on shutdown, a handler run that
-  has not yet delivered a push batch keeps its lanes open until it does, after
-  which queued frames are discarded and later pushes fail with
-  `PushError::Closed`. A push whose encoded payload exceeds the connection
-  codec's frame limit is refused with `PushError::FrameTooLarge` before it is
-  queued, so a frame that is already unencodable cannot end the connection
-  after its producer was told the push succeeded. That check runs when the
-  frame is enqueued, before the protocol `before_send` hook; a hook that
-  enlarges a frame past the codec's limit is instead rejected when the frame is
-  written. A template's own `max_frame_len` and the codec's ceiling are both
-  enforced, each with the payload measure it was configured with, so adding the
-  codec limit never relaxes a template's bound. `PushError` gains `RateLimited`:
-  `try_push` draws on the same rate limit as the awaited helpers and refuses
-  rather than waiting when no permit is available. A preamble that encodes to
-  no bytes, including the default `()`, decodes without reading, so a client
-  that sends nothing still reaches connection setup and receives its first push.
-  `PushHandle` and `PushQueuesBuilder` gain `Clone` implementations that do
-  not require `F: Clone`. **Breaking:** `ConnectionContext` is
-  `#[non_exhaustive]` and no longer a unit struct, and
-  `WireframeApp::with_push_dlq` is deprecated since 0.4.0 in favour of a `dlq`
-  sender on the queue template.
+  and the dead-letter queue, and interleave on the wire with streamed
+  responses. The strict correlation-validated methods accept only data frames
+  stamped with the in-flight identifier (an identifier-less terminator still
+  ends a stream cleanly), while `call` still returns the next frame regardless.
+  The routed client operations deliver a non-terminator frame with a different
+  or absent identifier to a caller-owned sink instead of ending the call; a
+  reply terminator without an identifier ends the stream cleanly, and one with
+  a different identifier yields `StreamCorrelationMismatch`. A clean peer close
+  attempts to drain queued frames, but a write that fails or is abandoned drops
+  the frames still behind it; on shutdown, a handler run that has not yet
+  delivered a push batch keeps its lanes open until it does, after which queued
+  frames are discarded and later pushes fail with `PushError::Closed`. A push
+  whose encoded payload exceeds the connection codec's frame limit is refused
+  with `PushError::FrameTooLarge` before it is queued, so a frame that is
+  already unencodable cannot end the connection after its producer was told the
+  push succeeded. That check runs when the frame is enqueued, before the
+  protocol `before_send` hook; a hook that enlarges a frame past the codec's
+  limit is instead rejected when the frame is written. A template's own
+  `max_frame_len` and the codec's ceiling are both enforced, each with the
+  payload measure it was configured with, so adding the codec limit never
+  relaxes a template's bound. `PushError` gains `RateLimited`: `try_push` draws
+  on the same rate limit as the awaited helpers and refuses rather than waiting
+  when no permit is available. A preamble that encodes to no bytes, including
+  the default `()`, decodes without reading, so a client that sends nothing
+  still reaches connection setup and receives its first push. `PushHandle` and
+  `PushQueuesBuilder` gain `Clone` implementations that do not require
+  `F: Clone`. **Breaking:** `ConnectionContext` is `#[non_exhaustive]` and no
+  longer a unit struct, and `WireframeApp::with_push_dlq` is deprecated since
+  0.4.0 in favour of a `dlq` sender on the queue template.
   ([#875](https://github.com/leynos/wireframe/issues/875))
 
 - Add `WireframeApp::route_response` and `ResponseHandler<E>` so a route can

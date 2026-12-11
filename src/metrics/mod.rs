@@ -26,6 +26,8 @@ pub(crate) mod assembly_expiries;
 pub(crate) mod client_multiplex;
 
 mod client_pool;
+#[cfg(not(loom))]
+pub(crate) mod client_unsolicited;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use client_pool::{
     PoolAcquisitionMode,
@@ -36,16 +38,12 @@ pub(crate) use client_pool::{
 mod decode_rejections;
 mod pool_scheduler;
 mod preamble_rejections;
-
 mod push_writes;
-
 mod response_delivery;
-
 #[cfg(not(loom))]
 mod server_cancellation;
 #[cfg(not(loom))]
 pub(crate) use server_cancellation::ServerCancellationReason;
-
 mod server_startup;
 
 mod server_supervisor;
@@ -68,6 +66,8 @@ pub(crate) use client_pool::{
     inc_pool_incomplete_operation_discard,
     inc_pool_pending_response_discard,
 };
+#[cfg(not(loom))]
+pub use client_unsolicited::*;
 pub use decode_rejections::DECODE_REJECTIONS;
 pub(crate) use decode_rejections::{
     DecodeRejectionPath,

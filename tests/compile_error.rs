@@ -47,6 +47,8 @@ fn compile_tests() {
     t.pass("tests/ui/client_error_wildcard_match.rs");
     t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
     t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
+    t.compile_fail("tests/ui/unsolicited_sink_error_exhaustive_match.rs");
+    t.compile_fail("tests/ui/inbound_class_exhaustive_match.rs");
     t.pass("tests/ui/client_preamble_legacy_handler.rs");
     t.pass("tests/ui/client_preamble_reply_handler.rs");
     t.pass("tests/ui/client_with_codec.rs");

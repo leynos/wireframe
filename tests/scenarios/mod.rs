@@ -21,6 +21,7 @@ mod client_runtime_scenarios;
 mod client_send_streaming_scenarios;
 mod client_streaming_scenarios;
 mod client_tracing_scenarios;
+mod client_unsolicited_scenarios;
 mod codec_error_regressions_scenarios;
 mod codec_error_scenarios;
 mod codec_fixtures_scenarios;
