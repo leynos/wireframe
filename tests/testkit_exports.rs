@@ -11,6 +11,7 @@
 use std::{io, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use futures::future::BoxFuture;
+use proptest::{prelude::*, test_runner::TestCaseError};
 use rstest::rstest;
 use wireframe::{
     app::{Envelope, WireframeApp},
@@ -248,6 +249,36 @@ fn assert_slow_io_config_accepts(config: SlowIoConfig, context: &str) -> io::Res
 )]
 fn slow_io_config_validate_accepts_boundary_values(#[case] config: SlowIoConfig) -> io::Result<()> {
     assert_slow_io_config_accepts(config, "expected validate to accept boundary config")
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn slow_io_config_validate_accepts_in_range_capacities_and_chunks(
+        case in (1usize..=MAX_SLOW_IO_CAPACITY).prop_flat_map(|capacity| {
+            (Just(capacity), 1usize..=capacity, any::<bool>())
+        }),
+    ) {
+        let (capacity, chunk_size, writer_paced) = case;
+        let chunk = NonZeroUsize::new(chunk_size)
+            .ok_or_else(|| TestCaseError::fail("a generated chunk size is non-zero"))?;
+        let pacing = SlowIoPacing::new(chunk, Duration::from_millis(1));
+        let config = if writer_paced {
+            SlowIoConfig::new()
+                .with_capacity(capacity)
+                .with_writer_pacing(pacing)
+        } else {
+            SlowIoConfig::new()
+                .with_capacity(capacity)
+                .with_reader_pacing(pacing)
+        };
+
+        let validated = config
+            .validate()
+            .map_err(|error| TestCaseError::fail(format!("in-range config rejected: {error}")))?;
+        prop_assert_eq!(validated, config);
+    }
 }
 
 // ---------------------------------------------------------------------------

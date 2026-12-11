@@ -7,8 +7,12 @@
 
 use std::num::NonZeroUsize;
 
+use proptest::{prelude::*, test_runner::TestCaseError};
 use rstest::rstest;
-use tokio::time::{Duration, Instant};
+use tokio::{
+    runtime::{Builder, Runtime},
+    time::{Duration, Instant},
+};
 
 use super::{SlowIoPacing, pause_between_chunks, write_with_optional_pacing};
 
@@ -82,4 +86,48 @@ async fn write_with_optional_pacing_pauses_between_chunks_only(
         writer, input,
         "paced writes must preserve every input byte in order"
     );
+}
+
+/// Build a current-thread runtime whose clock only advances when nothing is
+/// ready, so generated pacing delays are measured in virtual time.
+fn paused_runtime() -> Result<Runtime, TestCaseError> {
+    Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .map_err(|error| TestCaseError::fail(format!("a paused runtime must build: {error}")))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn paced_writes_preserve_bytes_and_sleep_once_per_chunk_boundary(
+        input in prop::collection::vec(any::<u8>(), 0..=1024),
+        chunk_size in 1usize..=64,
+    ) {
+        let runtime = paused_runtime()?;
+        let chunk = NonZeroUsize::new(chunk_size)
+            .ok_or_else(|| TestCaseError::fail("a generated chunk size is non-zero"))?;
+        let pacing = SlowIoPacing::new(chunk, CHUNK_DELAY);
+        let pause_count = if input.is_empty() {
+            0
+        } else {
+            input.len().div_ceil(chunk_size) - 1
+        };
+        let expected_pauses = u32::try_from(pause_count)
+            .map_err(|error| TestCaseError::fail(format!("pause count fits in u32: {error}")))?;
+
+        let (written, elapsed) = runtime.block_on(async {
+            let mut writer = Vec::new();
+            let started = Instant::now();
+            write_with_optional_pacing(&mut writer, &input, Some(pacing))
+                .await
+                .map_err(|error| TestCaseError::fail(format!("paced write failed: {error}")))?;
+            Ok::<_, TestCaseError>((writer, started.elapsed()))
+        })?;
+
+        prop_assert_eq!(written, input);
+        assert_elapsed_window(elapsed, CHUNK_DELAY * expected_pauses, CHUNK_DELAY);
+    }
 }
