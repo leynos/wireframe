@@ -45,7 +45,6 @@ use super::{
     connection_close::run_until_preempted_with,
     dispatch::parse_envelope,
     framing::{prepare_connection_framing, report_truncation},
-    inbound_frames::{BoundState, build_inbound_frames},
     preemption::DiscardReporting,
     process_support,
     recovery,
@@ -198,21 +197,8 @@ where
     // that close therefore finds the socket already closed.
     let (mut sink, mut reader, connection_codec) =
         prepare_connection_framing(stream, connection.codec).split();
-    let requested_frame_length = connection_codec.max_frame_length();
-    let effective_budgets = process_support::resolve_budgets(
-        connection.memory_budgets,
-        connection.message_assembler,
-        connection.message_assembly,
-        requested_frame_length,
-    );
-    let mut inbound = build_inbound_frames::<F>(BoundState {
-        fragmentation: connection.fragmentation,
-        protocol_hooks,
-        message_assembler: connection.message_assembler,
-        requested_frame_length,
-        effective_budgets,
-        message_assembly: connection.message_assembly,
-    });
+    let (effective_budgets, mut inbound) =
+        process_support::build_inbound(&connection, protocol_hooks, &connection_codec);
     // Installing the value setup observed — rather than rebuilding an equal
     // one — means state setup leaves in the context carries into every later
     // callback. The sink-owned pipeline runs `before_send` too, so it must

@@ -9,7 +9,13 @@ use log::warn;
 use tokio::io;
 use tracing::debug;
 
-use super::{ConnectionProcessingContext, PublishedConnection};
+use super::{
+    ConnectionProcessingContext,
+    PublishedConnection,
+    core::StreamProcessingContext,
+    frames::InboundFrames,
+    inbound_frames::{BoundState, build_inbound_frames},
+};
 use crate::{
     app::{
         ConnectionView,
@@ -19,9 +25,11 @@ use crate::{
         lifecycle::SetupHook,
         memory_budgets::MemoryBudgets,
         message_assembly_config::MessageAssemblyConfig,
+        recovery_codec::DecodedItem,
     },
     close::{CloseControl, DrainSignal},
     codec::FrameCodec,
+    hooks::{ErasedProtocolError, ProtocolHooks},
     message_assembler::MessageAssembler,
     metrics::close::{ClosePreemptionCause, inc_close_preemption},
     serializer::Serializer,
@@ -110,6 +118,42 @@ pub(super) fn resolve_budgets(
         requested_frame_length,
         assembly_size_cap,
     )
+}
+
+/// Resolve a connection's read budgets and build its inbound frame state.
+///
+/// The codec's frame length and the effective budgets feed both the frame
+/// pipeline and the dispatch context, so resolving them together keeps the
+/// two readers of those limits agreeing on one set of values.
+pub(super) fn build_inbound<S, E, F>(
+    connection: &StreamProcessingContext<'_, S, E, F>,
+    protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
+    connection_codec: &F,
+) -> (
+    MemoryBudgets,
+    InboundFrames<DecodedItem<F::Frame>, F::Frame>,
+)
+where
+    S: Serializer + Send + Sync,
+    E: Packet,
+    F: FrameCodec,
+{
+    let requested_frame_length = connection_codec.max_frame_length();
+    let effective_budgets = resolve_budgets(
+        connection.memory_budgets,
+        connection.message_assembler,
+        connection.message_assembly,
+        requested_frame_length,
+    );
+    let inbound = build_inbound_frames::<F>(BoundState {
+        fragmentation: connection.fragmentation,
+        protocol_hooks,
+        message_assembler: connection.message_assembler,
+        requested_frame_length,
+        effective_budgets,
+        message_assembly: connection.message_assembly,
+    });
+    (effective_budgets, inbound)
 }
 
 /// Await the optional setup hook, unless a drain or a close ends it first.
