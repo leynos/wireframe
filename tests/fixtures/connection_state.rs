@@ -8,11 +8,13 @@ use rstest::fixture;
 /// `TestResult` for step definitions.
 pub use wireframe_testing::TestResult;
 
+#[path = "../connection_view/client.rs"]
+mod client;
 #[path = "../connection_view/support.rs"]
 mod support;
 
+use client::Client;
 use support::{
-    Client,
     LOGIN_ROUTE,
     RunningServer,
     Session,
