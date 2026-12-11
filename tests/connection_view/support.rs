@@ -147,12 +147,12 @@ fn login_handler() -> Handler<Envelope> {
 
 /// Reply with what the connection view lends, or a fixed diagnostic.
 fn session_reply(connection: &ConnectionView<'_>) -> Response<Envelope, ()> {
-    let session = connection.state::<Session>();
-    let report = session.map_or_else(
+    let state = connection.state::<Session>();
+    let report = state.map_or_else(
         || String::from("no session"),
         |session| session.report(connection),
     );
-    if let Some(session) = session {
+    if let Some(session) = state {
         session.record_report();
     }
     Response::Single(Envelope::new(WHOAMI_ROUTE, None, report.into_bytes()))
@@ -208,7 +208,7 @@ where
     /// Count the request against the session its connection lends.
     async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         if let Some(session) = request.connection().state::<Session>() {
-            session.record_middleware_identity(&request.connection());
+            session.record_middleware_identity(request.connection());
             session.requests.fetch_add(1, Ordering::SeqCst);
         }
         self.inner.call(request).await
