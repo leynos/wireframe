@@ -782,8 +782,9 @@ The pieces are:
   `codec.encoder()` with `CombinedCodec` from `src/codec/combined.rs`. Unlike
   the server's `ConnectionCodec`, it does not wrap the decoder in
   `RecoveryDecoder`: a client decode failure ends the call with a
-  `ClientError`. The `combined` module is absent from `cfg(loom)` builds, where
-  this client runtime is compiled out.
+  `ClientError`. This client runtime is compiled out under `cfg(loom)`; in that
+  configuration the `combined` module remains only for the server's test-only
+  driver, which is compiled in test builds.
 - `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F, T>` carries the
   codec and the stream-typed preamble callbacks from the builder to the
   connection, sizes the initial read buffer from `max_frame_length`, and owns
@@ -3839,17 +3840,19 @@ their existing feature gates; Loom builds omit APIs and metric implementations
 that depend on runtime facilities outside the model.
 
 Issue #1010 extends the boundary to the diagnostics the warnings-denied Loom
-build found. Under `cfg(loom)`, the combined codec module
-(`src/codec/combined.rs`, `CombinedCodec`) is excluded: the client runtime is
-compiled out under `cfg(loom)`, and the test-only application driver is
-compiled only in test builds. The preamble rejection reason, its label helper
-and both `inc_preamble_rejection` variants are also excluded, while the public
-`wireframe::metrics::PREAMBLE_REJECTIONS` name stays available.
-`DecodeRejectionReason::as_str` is gated where a Loom build without metrics
-would leave it uncalled. `make check-loom-warnings` compiles the library under
-`cfg(loom)` with warnings denied in both feature configurations, so an item
-that loses its only consumer fails in the blocking lane rather than the
-scheduled one.
+build found. The combined codec module (`src/codec/combined.rs`,
+`CombinedCodec`), shared with the client runtime by #1062 for #1027, is gated
+with `cfg(any(test, not(loom)))`. Its users are the client runtime, which is
+compiled out under `cfg(loom)`, and the server's test-only driver, which is
+compiled only in test builds. A Loom dependency build therefore has no user for
+the module and omits it, while a Loom test build keeps it. The preamble
+rejection reason, its label helper and both `inc_preamble_rejection` variants
+are also excluded, while the public `wireframe::metrics::PREAMBLE_REJECTIONS`
+name stays available. `DecodeRejectionReason::as_str` is gated where a Loom
+build without metrics would leave it uncalled. `make check-loom-warnings`
+compiles the library under `cfg(loom)` with warnings denied in both feature
+configurations, so an item that loses its only consumer fails in the blocking
+lane rather than the scheduled one.
 
 What Loom schedules, and what it cannot, decides what the models may assert:
 
