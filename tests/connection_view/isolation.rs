@@ -1,11 +1,17 @@
 //! Proof that concurrent connections observe their own state and identity.
 //!
 //! Every dispatch surface that receives a `ConnectionView` is exercised:
-//! `route`, `route_response`, `streaming_route`, and the fallback handler.
+//! `route`, `route_response`, `streaming_route`, the fallback handler, and the
+//! counting middleware. The login route and the middleware assert their own
+//! identity accessors, and the response and streaming handlers mutate the
+//! session so later surfaces observe the change.
 
 use wireframe_testing::TestResult;
 
-use super::support::{Client, LOGIN_ROUTE, UPLOAD_ROUTE, WHOAMI_ROUTE, field, finish, serve};
+use super::{
+    client::Client,
+    support::{LOGIN_ROUTE, UPLOAD_ROUTE, WHOAMI_ROUTE, field, finish, serve},
+};
 
 /// Identifier no route registers, so the fallback handler answers it.
 const FALLBACK_ROUTE: u32 = 4;
@@ -65,7 +71,14 @@ fn expect_own_session(observed: &Observed, name: &str) -> TestResult {
     for report in [&observed.whoami, &observed.upload, &observed.fallback] {
         expect_field(report, "name", name)?;
         expect_field(report, "peer", &observed.local_addr)?;
+        expect_field(report, "route_id_ok", "1")?;
+        expect_field(report, "mw_id_ok", "1")?;
     }
+    // Each reporting handler mutates the session after it reads it, so the
+    // next surface observes one more report than the one before.
+    expect_field(&observed.whoami, "reports", "0")?;
+    expect_field(&observed.fallback, "reports", "1")?;
+    expect_field(&observed.upload, "reports", "2")?;
     // The middleware counted the login before the handler ran, then the
     // whoami request itself; the streaming route and the fallback bypass the
     // chain, so the count they report is unchanged.

@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+mod client;
 mod isolation;
 mod lifecycle;
 mod setup_close;

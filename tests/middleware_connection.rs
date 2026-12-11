@@ -1,10 +1,11 @@
 //! Tests for how middleware observes the connection a request arrived on.
 //!
-//! A [`Transform`]-built service reads the view straight from its request. A
-//! [`from_fn`] callback cannot: its future type is fixed, so it is handed a
-//! detached request and finds the view on the continuation instead. These
-//! tests pin both halves of that contract, and that forwarding through
-//! [`Next`] restores the view for the wrapped service.
+//! A [`Transform`]-built service reads the view straight from its request. The
+//! `from_fn` adapters hand their callback a detached request and put the view
+//! on the continuation instead: `from_fn` for a callback whose future owns the
+//! request, and `from_fn_boxed` for one that forwards with [`Next::call`] and
+//! so borrows the continuation. These tests pin both contracts, and that
+//! forwarding restores the view for the wrapped service.
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
@@ -13,7 +14,16 @@ use std::convert::Infallible;
 use async_trait::async_trait;
 use wireframe::{
     app::ConnectionView,
-    middleware::{Next, Service, ServiceRequest, ServiceResponse, Transform, from_fn},
+    middleware::{
+        BoxedMiddlewareFuture,
+        Next,
+        Service,
+        ServiceRequest,
+        ServiceResponse,
+        Transform,
+        from_fn,
+        from_fn_boxed,
+    },
     session::ConnectionId,
 };
 
@@ -120,6 +130,36 @@ async fn from_fn_future_may_own_the_request_across_an_await() {
         response.frame(),
         b"X",
         "the callback must answer with the request it kept"
+    );
+}
+
+/// A `from_fn` callback forwards through the continuation.
+///
+/// The reply comes from the wrapped service, so it carries the connection
+/// identifier only if `Next::call` re-attached the view the callback read from
+/// the continuation. The callback's future borrows `Next`, so its type depends
+/// on the continuation's lifetime; the adapter must accept that.
+#[tokio::test]
+async fn from_fn_boxed_callback_forwards_through_the_continuation() {
+    fn forward<'a>(
+        request: ServiceRequest<'static>,
+        next: Next<'a, ReportConnection>,
+    ) -> BoxedMiddlewareFuture<'a, Infallible> {
+        Box::pin(async move { next.call(request).await })
+    }
+
+    let middleware = from_fn_boxed(forward);
+    let service = middleware.transform(ReportConnection).await;
+
+    let response = service
+        .call(request_on(8))
+        .await
+        .expect("the middleware is infallible");
+
+    assert_eq!(
+        reported_id(&response),
+        Some(8),
+        "awaiting the continuation must forward the connection to the service"
     );
 }
 

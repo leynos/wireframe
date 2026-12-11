@@ -14,22 +14,21 @@ use std::{
         Arc,
         Mutex,
         PoisonError,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
-use tokio::{net::TcpStream, sync::oneshot, task::JoinHandle, time::timeout};
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
+use futures::StreamExt;
+use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 use wireframe::{
     app::{ConnectionView, Envelope, Handler, ResponseHandler, StreamingHandler, WireframeApp},
     middleware::{HandlerService, Service, ServiceRequest, ServiceResponse, Transform},
     request::{RequestBodyStream, RequestParts},
     response::Response,
-    serializer::{BincodeSerializer, Serializer},
+    serializer::BincodeSerializer,
     server::{ServerError, WireframeServer},
     session::{ConnectionId, SessionRegistry},
 };
@@ -67,6 +66,12 @@ pub(crate) struct Session {
     name: Mutex<Option<String>>,
     /// Requests the middleware counted on this connection.
     requests: AtomicU32,
+    /// Whether the login route read this connection's own identity.
+    route_identity_matches: AtomicBool,
+    /// Whether the counting middleware read this connection's own identity.
+    middleware_identity_matches: AtomicBool,
+    /// Reporting handlers that ran before the current report, in call order.
+    reports: AtomicU32,
 }
 
 impl Session {
@@ -88,15 +93,29 @@ impl Session {
     /// accessors and not just the lent state.
     fn report(&self, connection: &ConnectionView<'_>) -> String {
         format!(
-            "name={};id={};peer={};requests={}",
+            "name={};id={};peer={};requests={};route_id_ok={};mw_id_ok={};reports={}",
             self.name().unwrap_or_default(),
             connection.connection_id().map_or(0, |id| id.as_u64()),
             connection
                 .peer_addr()
                 .map_or_else(String::new, |peer| peer.to_string()),
             self.requests(),
+            u8::from(self.route_identity_matches.load(Ordering::SeqCst)),
+            u8::from(self.middleware_identity_matches.load(Ordering::SeqCst)),
+            self.reports.load(Ordering::SeqCst),
         )
     }
+
+    /// Record that `connection` reports this session's own identity.
+    fn record_middleware_identity(&self, connection: &ConnectionView<'_>) {
+        self.middleware_identity_matches.store(
+            connection.connection_id() == self.connection_id && connection.peer_addr() == self.peer,
+            Ordering::SeqCst,
+        );
+    }
+
+    /// Record that a reporting handler answered and let later ones see it.
+    fn record_report(&self) { self.reports.fetch_add(1, Ordering::SeqCst); }
 }
 
 /// Sessions handed to teardown, in the order connections ended.
@@ -115,6 +134,11 @@ fn login_handler() -> Handler<Envelope> {
             let Some(session) = connection.state::<Session>() else {
                 return;
             };
+            session.route_identity_matches.store(
+                connection.connection_id() == session.connection_id
+                    && connection.peer_addr() == session.peer,
+                Ordering::SeqCst,
+            );
             let name = String::from_utf8_lossy(request.payload_bytes()).into_owned();
             *session.name.lock().unwrap_or_else(PoisonError::into_inner) = Some(name);
         })
@@ -123,10 +147,14 @@ fn login_handler() -> Handler<Envelope> {
 
 /// Reply with what the connection view lends, or a fixed diagnostic.
 fn session_reply(connection: &ConnectionView<'_>) -> Response<Envelope, ()> {
-    let report = connection.state::<Session>().map_or_else(
+    let session = connection.state::<Session>();
+    let report = session.map_or_else(
         || String::from("no session"),
         |session| session.report(connection),
     );
+    if let Some(session) = session {
+        session.record_report();
+    }
     Response::Single(Envelope::new(WHOAMI_ROUTE, None, report.into_bytes()))
 }
 
@@ -154,6 +182,7 @@ fn upload_handler() -> StreamingHandler {
                 }
                 let session = connection.state::<Session>()?;
                 let report = format!("{};body={received}", session.report(&connection));
+                session.record_report();
                 Some(Bytes::from(report))
             })
         },
@@ -179,6 +208,7 @@ where
     /// Count the request against the session its connection lends.
     async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         if let Some(session) = request.connection().state::<Session>() {
+            session.record_middleware_identity(&request.connection());
             session.requests.fetch_add(1, Ordering::SeqCst);
         }
         self.inner.call(request).await
@@ -221,6 +251,9 @@ fn build_app(
                         .is_some_and(|id| published.get(&id).is_some()),
                     name: Mutex::new(None),
                     requests: AtomicU32::new(0),
+                    route_identity_matches: AtomicBool::new(false),
+                    middleware_identity_matches: AtomicBool::new(false),
+                    reports: AtomicU32::new(0),
                 }
             }
         })?
@@ -295,63 +328,10 @@ pub(crate) async fn finish(server: RunningServer) -> TestResult<Vec<Session>> {
 }
 
 /// Wait for `step` to finish, bounding it by [`NETWORK_WAIT`].
-async fn bounded<T>(step: &str, future: impl Future<Output = T>) -> TestResult<T> {
+pub(crate) async fn bounded<T>(step: &str, future: impl Future<Output = T>) -> TestResult<T> {
     timeout(NETWORK_WAIT, future)
         .await
         .map_err(|_| format!("{step} did not complete within {NETWORK_WAIT:?}").into())
-}
-
-/// Client side of one connection, framed with the runtime's length prefix.
-pub(crate) struct Client {
-    /// Framed socket the requests travel over.
-    framed: Framed<TcpStream, LengthDelimitedCodec>,
-    /// Local address of the socket, which the server sees as the peer.
-    pub(crate) local_addr: SocketAddr,
-}
-
-impl Client {
-    /// Connect a length-delimited client to `address`.
-    pub(crate) async fn connect(address: SocketAddr) -> TestResult<Self> {
-        let stream = bounded("connecting to the server", TcpStream::connect(address)).await??;
-        let local_addr = stream.local_addr()?;
-        Ok(Self {
-            framed: Framed::new(stream, LengthDelimitedCodec::new()),
-            local_addr,
-        })
-    }
-
-    /// Send `payload` to `route` and return the reply payload as text.
-    pub(crate) async fn request(&mut self, route: u32, payload: &[u8]) -> TestResult<String> {
-        let envelope = Envelope::new(route, Some(1), payload.to_vec());
-        let encoded = BincodeSerializer.serialize(&envelope)?;
-        bounded(
-            "sending a request frame",
-            self.framed.send(Bytes::from(encoded)),
-        )
-        .await??;
-        let Some(frame) = bounded("waiting for the reply frame", self.framed.next()).await? else {
-            return Err("the reply frame is missing".into());
-        };
-        let (reply, _): (Envelope, usize) = BincodeSerializer.deserialize(&frame?)?;
-        Ok(String::from_utf8(reply.payload_bytes().to_vec())?)
-    }
-
-    /// Close the connection and wait for the server to finish with it.
-    pub(crate) async fn close(mut self) -> TestResult {
-        bounded(
-            "closing the client's sending half",
-            SinkExt::<Bytes>::close(&mut self.framed),
-        )
-        .await??;
-        // The server closes its half once teardown is underway, so reading to
-        // the end is what orders this call before the caller's assertions.
-        // A frame error ends the stream too, so it is propagated: a
-        // truncated frame after a valid reply must fail the test.
-        while let Some(frame) = bounded("draining the connection", self.framed.next()).await? {
-            frame?;
-        }
-        Ok(())
-    }
 }
 
 /// Read one `key=value` field out of a session report.

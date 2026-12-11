@@ -613,8 +613,8 @@ deferred frames untouched. Returning a fresh `ServiceResponse` — for example
 after a short circuit — discards the slot, and the route then emits one frame
 carrying the new response's bytes. Middleware that wraps a response route
 returns `HandlerService::from_service(id, wrapper)` so the wrapper is
-type-erased back into the route chain, and `from_fn` middleware must forward
-the value returned by `Next::call` for the same reason.
+type-erased back into the route chain, and `from_fn_boxed` middleware must
+forward the value returned by `Next::call` for the same reason.
 
 Delivery runs inside a `response_delivery` debug span that records the request
 id, the correlation id, and whether the body streamed. The span stays open

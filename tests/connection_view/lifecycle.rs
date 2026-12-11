@@ -2,7 +2,10 @@
 
 use wireframe_testing::TestResult;
 
-use super::support::{Client, LOGIN_ROUTE, WHOAMI_ROUTE, field, finish, serve, wait_for_teardowns};
+use super::{
+    client::Client,
+    support::{LOGIN_ROUTE, WHOAMI_ROUTE, field, finish, serve, wait_for_teardowns},
+};
 
 /// Setup sees the identifier and peer address its handlers later report.
 #[tokio::test]

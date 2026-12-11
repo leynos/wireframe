@@ -551,10 +551,13 @@ handler as well.
 `middleware::from_fn` turns an async function into a `Transform`, which is
 handy for composing services of your own and for testing. The function receives
 a request detached from its connection, and reads the `ConnectionView` from
-`next.connection()`; `next.call` puts the view back on the request it forwards.
-However, it produces a different service type from the `HandlerService` that
-`wrap` requires, so **it cannot be passed to `WireframeApp::wrap`**. For routed
-middleware, write a `Transform` as above.
+`next.connection()`. A callback that forwards with `next.call` uses
+`middleware::from_fn_boxed` instead: awaiting the continuation borrows it
+across the await, so the callback's future cannot be one fixed type for every
+call, and the boxed adapter accepts the lifetime-varying future at the cost of
+one box per call. Either adapter produces a different service type from the
+`HandlerService` that `wrap` requires, so **neither can be passed to
+`WireframeApp::wrap`**. For routed middleware, write a `Transform` as above.
 
 <!-- tested-example: guide-middleware-from-fn -->
 ```rust
@@ -563,7 +566,8 @@ use std::convert::Infallible;
 use wireframe::{
     app::Envelope,
     message::Message,
-    middleware::{HandlerService, Next, ServiceRequest, ServiceResponse, from_fn},
+    middleware::{BoxedMiddlewareFuture, HandlerService, Next, ServiceRequest, ServiceResponse,
+        from_fn_boxed},
 };
 
 #[derive(bincode::Encode, bincode::BorrowDecode)]
@@ -572,20 +576,22 @@ struct Ping(u8);
 #[derive(bincode::Encode, bincode::BorrowDecode)]
 struct Pong(u8);
 
-async fn decode_and_respond(
-    request: ServiceRequest<'_>,
-    next: Next<'_, HandlerService<Envelope>>,
-) -> Result<ServiceResponse, Infallible> {
-    let ping = Ping::from_bytes(request.frame()).map(|(message, _)| message).ok();
-    let mut response = next.call(request).await?;
+fn decode_and_respond<'a>(
+    request: ServiceRequest<'static>,
+    next: Next<'a, HandlerService<Envelope>>,
+) -> BoxedMiddlewareFuture<'a, Infallible> {
+    Box::pin(async move {
+        let ping = Ping::from_bytes(request.frame()).map(|(message, _)| message).ok();
+        let mut response = next.call(request).await?;
 
-    if let Some(Ping(value)) = ping {
-        *response.frame_mut() = Pong(value.wrapping_add(1)).to_bytes().expect("encode Pong");
-    }
-    Ok(response)
+        if let Some(Ping(value)) = ping {
+            *response.frame_mut() = Pong(value.wrapping_add(1)).to_bytes().expect("encode Pong");
+        }
+        Ok(response)
+    })
 }
 
-let _middleware = from_fn(decode_and_respond);
+let _middleware = from_fn_boxed(decode_and_respond);
 ```
 
 ### Versioning a message

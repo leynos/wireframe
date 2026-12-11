@@ -4,6 +4,7 @@
 //! the underlying [`Service`]. Implement [`Transform`] to wrap services or use
 //! [`from_fn`] to create middleware from an async function.
 
+mod boxed;
 mod handler_service;
 #[cfg(all(test, not(loom)))]
 #[path = "handler_service_tests.rs"]
@@ -17,6 +18,7 @@ use async_trait::async_trait;
 
 pub(crate) use self::service_response::DeferredSlot;
 pub use self::{
+    boxed::{BoxedFnService, BoxedMiddlewareFuture, FromFnBoxed, from_fn_boxed},
     handler_service::HandlerService,
     service_request::ServiceRequest,
     service_response::ServiceResponse,
@@ -202,9 +204,12 @@ where
 ///
 /// The request is detached from its connection, so the function's future may
 /// own it without borrowing connection state. The connection's
-/// [`ConnectionView`] travels on the continuation: read it with
-/// [`Next::connection`], and [`Next::call`] re-attaches it to the forwarded
-/// request.
+/// [`ConnectionView`] travels on the continuation and is read with
+/// [`Next::connection`].
+///
+/// The callback must name one future type for every call, so it cannot borrow
+/// the continuation across an await. A callback that forwards with
+/// [`Next::call`] borrows it, and uses [`from_fn_boxed`] instead.
 pub struct FromFn<F> {
     /// User callback invoked once for each request.
     f: F,
@@ -220,15 +225,19 @@ impl<F> FromFn<F> {
 /// # Examples
 ///
 /// ```
-/// use wireframe::middleware::{from_fn, ServiceRequest, ServiceResponse, Next};
+/// use wireframe::middleware::{Next, ServiceRequest, ServiceResponse, from_fn};
 ///
-/// async fn logging(req: ServiceRequest<'_>, next: Next<'_, MyService>)
-///     -> Result<ServiceResponse, std::convert::Infallible>
-/// {
-///     println!("request: {:?}", req);
-///     let res = next.call(req).await?;
-///     println!("response: {:?}", res);
-///     Ok(res)
+/// async fn reject_empty(
+///     request: ServiceRequest<'static>,
+///     _next: Next<'_, MyService>,
+/// ) -> Result<ServiceResponse, std::convert::Infallible> {
+///     let frame = request.frame();
+///     if frame.is_empty() {
+///         return Ok(ServiceResponse::new(b"empty".to_vec(), None));
+///     }
+///     // Forwarding needs `from_fn_boxed`: awaiting `next.call` borrows the
+///     // continuation, so one future type cannot serve every call.
+///     Ok(ServiceResponse::new(frame.to_vec(), None))
 /// }
 ///
 /// # struct MyService;
@@ -239,8 +248,17 @@ impl<F> FromFn<F> {
 /// #         Ok(ServiceResponse::default())
 /// #     }
 /// # }
-/// let mw = from_fn(logging);
+/// let mw = from_fn(reject_empty);
+/// # futures::executor::block_on(async {
+/// #     use wireframe::middleware::{Service, Transform};
+/// #     let service = mw.transform(MyService).await;
+/// #     let _ = service
+/// #         .call(ServiceRequest::new(Vec::new(), None))
+/// #         .await;
+/// # });
 /// ```
+///
+/// For a callback that forwards, see [`from_fn_boxed`].
 pub const fn from_fn<F>(f: F) -> FromFn<F> { FromFn::new(f) }
 
 /// Service wrapper that applies a middleware function to requests.
@@ -265,9 +283,11 @@ where
     type Error = S::Error;
 
     async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
-        // The callback's future type cannot vary with the request's lifetime,
-        // so the request is handed over detached and the continuation carries
-        // the view back to the wrapped service.
+        // The request is handed over detached so the callback's future may own
+        // it; the continuation carries the view back to the wrapped service.
+        // A callback that forwards must borrow the continuation, and its
+        // future type would then vary with the request's lifetime. Such a
+        // callback uses `from_fn_boxed` instead.
         let connection = req.connection().clone();
         let next = Next::new(&self.service).with_connection(connection);
         (self.f)(req.with_connection(ConnectionView::detached()), next).await

@@ -313,3 +313,22 @@ example of each step.
 - [ADR 017: remove the unwired route extractors and application data API](adr-0017-remove-route-extractors-and-app-data.md)
 - [RFC 0003: native message adapter boundary](../rfcs/rfc-0003-native-message-adapter-boundary.md)
 - [v0.4.0 migration guide](../v0-4-0-migration-guide.md)
+
+## Addendum: 2026-12-11 — a forwarding `from_fn` adapter
+
+The "Known risks and limitations" item beginning "A `middleware::from_fn`
+callback names one future type for every call" is superseded in part.
+
+`from_fn` keeps that contract: its callback's future cannot borrow the
+continuation, so it cannot await `Next::call`, and the request it receives
+stays detached. A callback that forwards uses the new
+`middleware::from_fn_boxed` adapter. Its callback returns
+`BoxedMiddlewareFuture<'a, E>`, a boxed `Future + Send` bounded by the
+continuation's lifetime, so the future may borrow `Next` across the await. The
+cost is one box per request. The request remains detached, and `Next::call`
+still re-attaches the view to the forwarded request.
+
+The "Verification" entry for `tests/middleware_connection.rs` is extended: the
+suite now transforms a forwarding `from_fn_boxed` callback and dispatches a
+request through it, where it previously only constructed `from_fn` values and
+never exercised their bounds.

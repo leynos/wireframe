@@ -150,7 +150,9 @@ records the decision. Four signatures change:
 
 A `from_fn` callback is the exception: it still receives a request it may own
 in its future. That request is detached from its connection, so read the view
-from `next.connection()`.
+from `next.connection()`. A callback that forwards with `next.call` borrows the
+continuation across the await, so it uses `from_fn_boxed`, whose boxed future
+may vary with the continuation's lifetime.
 
 Before:
 
