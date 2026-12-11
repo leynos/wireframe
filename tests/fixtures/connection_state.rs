@@ -160,7 +160,9 @@ impl ConnectionStateWorld {
     /// Returns an error naming the first reply that reported another peer.
     pub fn check_own_peers(&self) -> TestResult {
         for told in &self.told {
-            require_field(&told.whoami, "peer", &told.local_addr)?;
+            for report in [&told.whoami, &told.upload] {
+                require_field(report, "peer", &told.local_addr)?;
+            }
         }
         Ok(())
     }

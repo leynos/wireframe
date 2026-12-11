@@ -38,6 +38,12 @@ impl Client {
 
     /// Send `payload` to `route` and return the reply payload as text.
     pub(crate) async fn request(&mut self, route: u32, payload: &[u8]) -> TestResult<String> {
+        self.send(route, payload).await?;
+        self.reply().await
+    }
+
+    /// Send `payload` to `route` without waiting for its reply.
+    pub(crate) async fn send(&mut self, route: u32, payload: &[u8]) -> TestResult {
         let envelope = Envelope::new(route, Some(1), payload.to_vec());
         let encoded = BincodeSerializer.serialize(&envelope)?;
         bounded(
@@ -45,6 +51,11 @@ impl Client {
             self.framed.send(Bytes::from(encoded)),
         )
         .await??;
+        Ok(())
+    }
+
+    /// Read one reply payload as text.
+    pub(crate) async fn reply(&mut self) -> TestResult<String> {
         let Some(frame) = bounded("waiting for the reply frame", self.framed.next()).await? else {
             return Err("the reply frame is missing".into());
         };

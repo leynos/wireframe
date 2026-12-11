@@ -21,6 +21,8 @@
 //! - [`setup_close`] proves a close requested while setup is still pending ends the connection.
 //! - [`setup_push`] proves a setup callback that pushes past its own full queue is told so at once,
 //!   and that the connection then starts, delivers what was accepted, and tears down.
+//! - [`parked`] proves a message parked behind a live streaming body still reads the connection it
+//!   arrived on, through both the streaming and buffered parked paths.
 //!
 //! [`WireframeServer`]: wireframe::server::WireframeServer
 //! [`PreparedApp::handle_connection_result`]: wireframe::app::PreparedApp::handle_connection_result
@@ -31,6 +33,7 @@
 mod client;
 mod isolation;
 mod lifecycle;
+mod parked;
 mod setup_close;
 mod setup_push;
 mod support;
