@@ -5,7 +5,10 @@
 //! awaited push does in that window and that the hold changes nothing outside
 //! it: below capacity a frame is accepted, a full lane is refused at once and
 //! the refused frame goes nowhere, and once the hold is released a full lane is
-//! ordinary back-pressure again.
+//! ordinary back-pressure again. A non-blocking `try_push` that selects a drop
+//! policy is the exception the awaited helpers do not share: it still reports
+//! `Ok` after dropping or dead-lettering the frame, which is the distinguish-
+//! ability gap recorded by issue #1071.
 
 use futures::FutureExt;
 #[cfg(feature = "metrics")]
@@ -15,7 +18,7 @@ use rstest::rstest;
 use super::super::{PushHandle, PushQueues};
 #[cfg(feature = "metrics")]
 use crate::metrics::PUSH_REFUSALS;
-use crate::push::{PushError, PushPriority};
+use crate::push::{PushError, PushPolicy, PushPriority};
 
 /// Build single-slot queues whose handle is held as a server holds it.
 fn held_queues() -> (PushQueues<u8>, PushHandle<u8>) {
@@ -120,6 +123,50 @@ async fn held_lane_refuses_a_push_at_capacity_without_waiting(#[case] priority: 
             "a setup-time refusal must be counted once under reason=setup"
         );
     }
+}
+
+/// A full, held lane drops the frame under a drop policy and still reports `Ok`.
+///
+/// The awaited helpers refuse a full, held lane with `QueueFull`; `try_push`
+/// instead applies the caller's drop policy, so the dropped or dead-lettered
+/// frame is indistinguishable from a queued one through the return value.
+/// Issue #1071 records that acceptance gap.
+#[rstest]
+#[case::drop(PushPolicy::DropIfFull)]
+#[case::warn_and_drop(PushPolicy::WarnAndDropIfFull)]
+#[tokio::test]
+async fn held_full_lane_try_push_reports_ok_after_the_drop_policy(#[case] policy: PushPolicy) {
+    let (dlq_tx, mut dlq_rx) = tokio::sync::mpsc::channel(1);
+    let (mut queues, handle) = PushQueues::<u8>::builder()
+        .high_capacity(1)
+        .low_capacity(1)
+        .unlimited()
+        .dlq(Some(dlq_tx))
+        .build()
+        .expect("queue builds");
+    handle.hold_for_setup();
+    handle
+        .push_high_priority(1)
+        .await
+        .expect("the first push fills the lane");
+
+    let accepted = handle.try_push(2, PushPriority::High, policy);
+
+    assert_eq!(
+        accepted,
+        Ok(()),
+        "the drop policy reports acceptance, not a refusal"
+    );
+    assert_eq!(
+        dlq_rx.recv().await,
+        Some(2),
+        "the dropped frame reaches the dead-letter queue"
+    );
+    assert_eq!(
+        queues.recv().await,
+        Some((PushPriority::High, 1)),
+        "only the accepted frame is queued for the connection"
+    );
 }
 
 /// The hold on one lane does not refuse a push the other lane has room for.

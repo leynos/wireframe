@@ -116,6 +116,15 @@ const FIXTURES: &[(&str, Verdict)] = &[
         Verdict::CompileFail,
     ),
     (
+        "tests/ui/connection_view_cannot_escape_handler.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/from_fn_forwarding_rejected.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/from_fn_boxed_forwarding.rs", Verdict::Pass),
+    (
         "tests/ui/prepared_app_rejects_fallback.rs",
         Verdict::CompileFail,
     ),

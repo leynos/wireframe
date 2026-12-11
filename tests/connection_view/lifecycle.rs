@@ -1,4 +1,10 @@
 //! Proof that setup observes identity and teardown receives each value once.
+//!
+//! Two clients run through a real `WireframeServer`. Setup must see the same
+//! identifier and peer its handlers later report and must find its own push
+//! handle in the registry, and teardown must receive each connection's mutated
+//! value by value, exactly once. `isolation.rs` covers the dispatch surfaces;
+//! `setup_push.rs` and `setup_close.rs` cover what happens while setup runs.
 
 use wireframe_testing::TestResult;
 

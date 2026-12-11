@@ -1,0 +1,14 @@
+error[E0271]: type mismatch resolving `<fn(ServiceRequest<'static>, Next<'b, Inner>) -> impl Future<Output = Result<ServiceResponse, !>> {forward} as FnOnce<(ServiceRequest<'static>, Next<'a, Inner>)>>::Output == impl Future<Output = Result<ServiceResponse, !>>`
+  --> tests/ui/from_fn_forwarding_rejected.rs:44:23
+   |
+44 |     require_transform(&middleware);
+   |     ----------------- ^^^^^^^^^^^ types differ
+   |     |
+   |     required by a bound introduced by this call
+   |
+   = note: required for `wireframe::middleware::FromFn<for<'a> fn(ServiceRequest<'static>, Next<'a, Inner>) -> impl Future<Output = Result<ServiceResponse, !>> {forward}>` to implement `Transform<Inner>`
+note: required by a bound in `require_transform`
+  --> tests/ui/from_fn_forwarding_rejected.rs:40:25
+   |
+40 | fn require_transform<T: Transform<Inner>>(_middleware: &T) {}
+   |                         ^^^^^^^^^^^^^^^^ required by this bound in `require_transform`

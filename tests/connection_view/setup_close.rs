@@ -164,6 +164,8 @@ async fn graceful_close_during_setup_waits_for_its_deadline_without_teardown() -
     const DEADLINE: Duration = Duration::from_millis(200);
     /// Portion of the deadline after which setup must still be pending.
     const EARLY_STEP: Duration = Duration::from_millis(50);
+    /// Slack allowed above the deadline once the paused clock auto-advances.
+    const SLACK: Duration = Duration::from_millis(10);
 
     let registry: Arc<SessionRegistry<Bytes>> = Arc::new(SessionRegistry::new());
     let pending = Arc::new(PendingSetup::default());
@@ -190,12 +192,22 @@ async fn graceful_close_during_setup_waits_for_its_deadline_without_teardown() -
     if connection.is_finished() {
         return Err("a graceful close ended setup before its deadline passed".into());
     }
-    tokio::time::advance(DEADLINE).await;
+    // No further manual advance: awaiting the connection lets the paused clock
+    // auto-advance to the deadline it is waiting for, so the elapsed time is
+    // the deadline itself rather than whatever this test chose to jump to.
     timeout(STEP_BOUND, connection)
         .await
         .map_err(|_| "the connection outlived its graceful deadline")???;
-    if started.elapsed() < DEADLINE {
-        return Err("setup should have kept running until the graceful deadline".into());
+    let elapsed = started.elapsed();
+    if elapsed < DEADLINE {
+        return Err(
+            format!("setup ended after {elapsed:?}, before its {DEADLINE:?} deadline").into(),
+        );
+    }
+    if elapsed > DEADLINE + SLACK {
+        return Err(
+            format!("setup outlived its {DEADLINE:?} deadline, ending after {elapsed:?}").into(),
+        );
     }
     drop(client);
 

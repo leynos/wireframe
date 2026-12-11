@@ -1,13 +1,15 @@
 //! The parked dispatch path carries the connection's own view.
 //!
 //! A connection admits one streaming body at a time. A message that completes
-//! while that slot is busy is parked and dispatched once the slot frees, and
-//! the parked path threads the connection view through `DispatchHandles` in
-//! three places: the parked streaming handler, the parked buffered response
-//! context, and the forwarding of a parked streaming reply. A detached or
-//! swapped view on any of them would otherwise pass every test, so this test
-//! holds the first body open, parks one request of each kind behind it, and
-//! asserts that both replies name the connection they arrived on.
+//! while that slot is busy is parked and dispatched once the slot frees. Two
+//! parked consumers read the connection view: the parked streaming handler and
+//! the parked buffered route's middleware. This test holds the first body open,
+//! parks one request of each kind behind it, and asserts that both replies name
+//! the connection they arrived on. `stream_parked_view_tests.rs` pins the same
+//! two consumers deterministically, without relying on the park ordering. The
+//! parked streaming reply also carries a response context, but
+//! `forward_service_response` consumes no view from it, so a detached value
+//! there is not observable.
 
 use std::{
     net::SocketAddr,

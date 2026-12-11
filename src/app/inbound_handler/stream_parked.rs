@@ -46,6 +46,10 @@ use crate::{
 mod tests;
 
 #[cfg(test)]
+#[path = "stream_parked_view_tests.rs"]
+mod view_tests;
+
+#[cfg(test)]
 #[cfg(feature = "metrics")]
 #[path = "stream_outcome_parked_tests.rs"]
 mod outcome_tests;
