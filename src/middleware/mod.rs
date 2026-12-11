@@ -227,18 +227,17 @@ impl<F> FromFn<F> {
 /// ```
 /// use wireframe::middleware::{Next, ServiceRequest, ServiceResponse, from_fn};
 ///
-/// async fn reject_empty(
-///     request: ServiceRequest<'static>,
-///     _next: Next<'_, MyService>,
-/// ) -> Result<ServiceResponse, std::convert::Infallible> {
-///     let frame = request.frame();
-///     if frame.is_empty() {
-///         return Ok(ServiceResponse::new(b"empty".to_vec(), None));
-///     }
-///     // Forwarding needs `from_fn_boxed`: awaiting `next.call` borrows the
-///     // continuation, so one future type cannot serve every call.
-///     Ok(ServiceResponse::new(frame.to_vec(), None))
-/// }
+/// // The closure's future must not capture `_next`: capturing the continuation
+/// // would make the future's type vary with its lifetime, and `from_fn` needs
+/// // one future type for every call. Forwarding needs `from_fn_boxed`.
+/// let mw = from_fn(
+///     |request: ServiceRequest<'static>, _next: Next<'_, MyService>| async move {
+///         Ok::<_, std::convert::Infallible>(ServiceResponse::new(
+///             request.into_inner(),
+///             None,
+///         ))
+///     },
+/// );
 ///
 /// # struct MyService;
 /// # #[async_trait::async_trait]
@@ -248,7 +247,6 @@ impl<F> FromFn<F> {
 /// #         Ok(ServiceResponse::default())
 /// #     }
 /// # }
-/// let mw = from_fn(reject_empty);
 /// # futures::executor::block_on(async {
 /// #     use wireframe::middleware::{Service, Transform};
 /// #     let service = mw.transform(MyService).await;
