@@ -177,9 +177,12 @@ prepare-nested-builds: prepare-compile-error ## Warm the compile_tests build (no
 test-wireframe-testing: ## Run the wireframe_testing companion crate's tests
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test -p wireframe_testing --all-targets --all-features $(BUILD_JOBS)
 
+# Serial: xdist on ubicloud-standard-2 was slower (75 s against 55 to 64 s;
+# https://github.com/leynos/wireframe/pull/1039), because the suite's cost is a
+# few real-Cargo contracts that contend for the runner's two vCPUs.
 test-workflow-contracts: ## Validate workflow invocation contracts
 	$(CV005_CONTRACTS) check --repository .
-	$(PYTHON_NO_BYTECODE_ENV) uv run --with 'pytest>=8' --with 'pyyaml>=6' --with 'hypothesis>=6' --with 'pytest-xdist>=3' pytest tests/workflow_contracts -q -n auto
+	$(PYTHON_NO_BYTECODE_ENV) uv run --with 'pytest>=8' --with 'pyyaml>=6' --with 'hypothesis>=6' pytest tests/workflow_contracts -q
 
 test-loom: ## Run Loom models and test-support API checks under --cfg loom
 	LOOM_MAX_PREEMPTIONS=$(LOOM_MAX_PREEMPTIONS) RUSTFLAGS="--cfg loom" $(CARGO) test -p $(LOOM_CRATE) $(BUILD_JOBS)
