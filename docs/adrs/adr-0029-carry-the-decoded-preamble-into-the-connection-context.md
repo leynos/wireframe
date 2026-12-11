@@ -244,3 +244,12 @@ the preamble. `complete_handshake` returns the preamble only in its framed
 outcome and drops it on hand-over, before the raw phase runs. The outcome
 callback borrows the preamble, so an application moves whatever its raw phase
 needs into the hand-over closure.
+
+## Addendum: 2026-12-11 — preamble accessors agree only while the context keeps it
+
+The 2026-12-07 addendum states that `ConnectionView::preamble` and
+`ConnectionContext::preamble` "report the same value for one connection". That
+holds only while protocol setup preserves the preamble in `ConnectionContext`.
+If protocol setup replaces the context, its accessor can report no preamble
+while the connection view still retains the accepted one, because the view
+holds its own share.

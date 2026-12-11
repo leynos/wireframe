@@ -1,4 +1,10 @@
 //! Unit tests for the connection view lent to handlers.
+//!
+//! The view is what the runtime builds from the published connection and the
+//! setup value. These cases pin its identity accessors, the type-erased state
+//! lookup (including a value of another type), sharing across clones, and the
+//! `Debug` output that must not leak state. End-to-end behaviour through a
+//! server lives in `tests/connection_view`.
 
 use std::net::SocketAddr;
 

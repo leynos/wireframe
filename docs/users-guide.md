@@ -1283,7 +1283,12 @@ return `PushError::QueueFull` instead of waiting for room that only the end of
 setup could make, and the refused frame is not queued. Any other task pushing
 to the connection before its setup returns sees the same result. Once setup has
 returned, a full queue is ordinary back-pressure again and an awaited push
-waits.
+waits. A non-blocking `try_push` keeps its own contract during setup: with a
+drop policy, `DropIfFull` or `WarnAndDropIfFull`, it reports `Ok(())` after
+dropping or dead-lettering the frame, exactly as it does outside setup, so its
+return value cannot distinguish that frame from one that was queued.
+[#1071](https://github.com/leynos/wireframe/issues/1071) records the remaining
+acceptance gap.
 
 ### Reading connection state in a handler
 

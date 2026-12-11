@@ -332,3 +332,12 @@ The "Verification" entry for `tests/middleware_connection.rs` is extended: the
 suite now transforms a forwarding `from_fn_boxed` callback and dispatches a
 request through it, where it previously only constructed `from_fn` values and
 never exercised their bounds.
+
+## Addendum: 2026-12-11 — teardown is not unconditional cleanup
+
+The Status section says teardown "still receives the setup value by value,
+exactly once". That remains the contract for a connection the runtime finishes,
+but it is not an unconditional guarantee: if the connection future is aborted
+after setup completes, the runtime cannot await teardown. Applications must not
+rely on teardown as their only cleanup; the developers' guide records the
+exception.

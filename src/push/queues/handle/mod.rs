@@ -186,11 +186,12 @@ impl<F: FrameLike> PushHandle<F> {
     /// [`PushWaitCounters::since`] to bracket a region of interest.
     ///
     /// This is the observable that distinguishes an awaited push that waited
-    /// for capacity from one that did not, which the non-blocking
-    /// `QueueFull` report cannot: that report is produced only by
-    /// [`PushHandle::try_push`], and an awaited push against a full queue
-    /// returns nothing at all. See [`PushWaitCounters`] for the distinction in
-    /// full.
+    /// for capacity from one that did not, which most awaited pushes cannot
+    /// report: an awaited push against a full queue normally waits rather than
+    /// returning. The setup hold is the exception, and the counters do not
+    /// describe it: while setup runs, an awaited push that finds its lane full
+    /// returns [`PushError::QueueFull`] at once instead of waiting. See
+    /// [`PushWaitCounters`] for the distinction in full.
     ///
     /// # Examples
     ///
