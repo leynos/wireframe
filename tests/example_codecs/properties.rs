@@ -183,6 +183,22 @@ fn sequential_fixture_matches_an_independent_reference_model() {
         .expect("the sequential-id property holds");
 }
 
+/// A short sequence that crosses the transaction-identifier wraparound.
+///
+/// Generated bases land on `u32::MAX - 1` with negligible probability, so this
+/// fixes the boundary and compares every identifier with the reference model:
+/// `u32::MAX - 1`, `u32::MAX`, then `0`.
+#[test]
+fn sequential_fixture_wraps_transaction_ids() {
+    let base = u32::MAX - 1;
+    let payloads = [b"a".to_vec(), b"bb".to_vec(), b"ccc".to_vec()];
+    let views: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
+    assert_eq!(
+        sequential_fixed_header_wire(base, &views),
+        reference_sequential_wire(base, &payloads)
+    );
+}
+
 /// Build a header whose frame length is deliberately too large.
 #[expect(
     clippy::big_endian_bytes,

@@ -261,10 +261,36 @@ fn deprecated_fixture_names_match_their_replacements() {
         sequential_hotline_wire(10, payloads),
         sequential_fixed_header_wire(10, payloads)
     );
+}
 
-    // Wraparound pins the wrapping arithmetic of both implementations.
-    assert_eq!(
-        sequential_hotline_wire(u32::MAX - 1, payloads),
-        sequential_fixed_header_wire(u32::MAX - 1, payloads)
-    );
+/// One frame of the expected sequential wire, built from explicit fields.
+#[expect(
+    clippy::big_endian_bytes,
+    reason = "literal wire vectors must spell the fixed header in network byte order"
+)]
+fn literal_fixed_header_wire(payload_len: u32, transaction_id: u32, payload: &[u8]) -> Vec<u8> {
+    let frame_len = payload_len + 20;
+    let mut wire = Vec::with_capacity(frame_len as usize);
+    wire.extend_from_slice(&payload_len.to_be_bytes());
+    wire.extend_from_slice(&frame_len.to_be_bytes());
+    wire.extend_from_slice(&transaction_id.to_be_bytes());
+    wire.extend_from_slice(&[0_u8; 8]);
+    wire.extend_from_slice(payload);
+    wire
+}
+
+/// The sequential fixture wraps transaction identifiers at `u32::MAX`.
+///
+/// A parity check against the deprecated alias cannot observe the wrap because
+/// the alias calls the same implementation. This vector pins the three
+/// encoded identifiers, so replacing `wrapping_add` with `saturating_add`
+/// fails it.
+#[test]
+fn sequential_fixed_header_wire_wraps_transaction_ids() {
+    let wire = sequential_fixed_header_wire(u32::MAX - 1, &[b"a", b"b", b"c"]);
+    let mut expected = Vec::new();
+    expected.extend(literal_fixed_header_wire(1, u32::MAX - 1, b"a"));
+    expected.extend(literal_fixed_header_wire(1, u32::MAX, b"b"));
+    expected.extend(literal_fixed_header_wire(1, 0, b"c"));
+    assert_eq!(wire, expected);
 }
