@@ -219,7 +219,7 @@ fn routed_call_records_a_rejected_pending_refusal() {
 fn routed_call_notifies_the_error_hook_once_on_a_sink_failure() {
     let count = Arc::new(AtomicUsize::new(0));
     let handler_count = Arc::clone(&count);
-    let (_, (error, handler_runs)) = with_recorder(async move {
+    let (_, (sink_error, handler_runs)) = with_recorder(async move {
         let frames = vec![push(None, &[1]), push(None, &[2]), reply(1, &[9])];
         let server = spawn_test_server(frames, false)
             .await
@@ -237,7 +237,7 @@ fn routed_call_notifies_the_error_hook_once_on_a_sink_failure() {
         (error, count.load(Ordering::SeqCst))
     });
 
-    let error = error.expect_err("the second push overflows a capacity-one sink");
+    let error = sink_error.expect_err("the second push overflows a capacity-one sink");
     assert!(
         matches!(
             error,
