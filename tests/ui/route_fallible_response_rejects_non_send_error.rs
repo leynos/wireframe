@@ -17,7 +17,7 @@ struct ThreadBound(Rc<str>);
 
 fn main() {
     let handler: ResponseHandler<Envelope, ThreadBound> =
-        Arc::new(|_request: &Envelope| Box::pin(async { Response::Empty }));
+        Arc::new(|_request: &Envelope, _| Box::pin(async { Response::Empty }));
     let _app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("the application should build")
         .route_fallible_response(7, handler);

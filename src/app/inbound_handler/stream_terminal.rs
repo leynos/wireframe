@@ -67,7 +67,7 @@ pub(super) enum Delivery {
 pub(super) async fn await_handler(
     wait: Duration,
     close: &CloseControl,
-    handler: &mut HandlerFuture,
+    handler: &mut HandlerFuture<'_>,
 ) -> HandlerWait {
     let deadline = Instant::now() + wait;
     tokio::select! {
@@ -94,7 +94,7 @@ pub(super) async fn deliver_then_await(
     wait: Duration,
     close: &CloseControl,
     delivery: FailureDelivery,
-    handler: &mut HandlerFuture,
+    handler: &mut HandlerFuture<'_>,
 ) -> HandlerWait {
     let FailureDelivery { failure, sender } = delivery;
     let window = WaitWindow {
@@ -141,7 +141,7 @@ pub(super) async fn deliver_final_chunk_then_await(
     wait: Duration,
     close: &CloseControl,
     delivery: FinalDelivery,
-    handler: &mut HandlerFuture,
+    handler: &mut HandlerFuture<'_>,
 ) -> HandlerWait {
     let window = WaitWindow {
         deadline: Instant::now() + wait,
@@ -231,7 +231,7 @@ impl UnsettledDelivery {
 pub(super) async fn race_delivery<D>(
     window: WaitWindow<'_>,
     delivery: D,
-    handler: &mut HandlerFuture,
+    handler: &mut HandlerFuture<'_>,
     unsettled: UnsettledDelivery,
 ) -> HandlerWait
 where

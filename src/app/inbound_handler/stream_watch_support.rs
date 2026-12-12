@@ -129,7 +129,7 @@ where
         fallback: prepared.fallback.as_ref(),
         serializer: prepared.serializer.as_ref(),
         codec: &prepared.codec,
-        on_connect: prepared.on_connect.as_deref(),
+        on_connect: prepared.on_connect.as_ref(),
         on_disconnect: prepared.on_disconnect.as_deref(),
         message_assembler: prepared.message_assembler.as_deref(),
         fragmentation: prepared.fragmentation,

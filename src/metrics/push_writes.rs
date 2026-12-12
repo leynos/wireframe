@@ -51,6 +51,51 @@ pub const PUSH_WRITES_ABANDONED: &str = "wireframe_push_writes_abandoned_total";
 /// ```
 pub const PUSH_RATE_LIMITED: &str = "wireframe_push_rate_limited_total";
 
+/// Name of the counter tracking pushes refused before they reached a lane.
+///
+/// The `reason` label is `"setup"` when the connection's setup callback has
+/// not returned, so nothing drains the lanes and a full lane cannot free a
+/// slot. The producer receives [`crate::push::PushError::QueueFull`]; this
+/// counter records the refusal for an operator who cannot see the caller's
+/// error. The label vocabulary is fixed, so no frame, priority, or connection
+/// data can create new series.
+///
+/// ```plaintext
+/// # HELP wireframe_push_refusals_total Pushes refused before reaching a lane.
+/// # TYPE wireframe_push_refusals_total counter
+/// wireframe_push_refusals_total{reason="setup"} 2
+/// ```
+pub const PUSH_REFUSALS: &str = "wireframe_push_refusals_total";
+
+/// Why a push was refused before it reached a lane.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PushRefusalReason {
+    /// Setup still holds the queues, so a full lane cannot drain.
+    Setup,
+}
+
+impl PushRefusalReason {
+    /// Return the stable `reason` label.
+    #[cfg(feature = "metrics")]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+        }
+    }
+}
+
+/// Record one push refused before it reached a lane.
+#[cfg(feature = "metrics")]
+pub(crate) fn inc_push_refusal(reason: PushRefusalReason) {
+    counter!(PUSH_REFUSALS, "reason" => reason.as_str()).increment(1);
+}
+
+/// Record one push refused before it reached a lane.
+///
+/// This function is a no-op when the `metrics` feature is disabled.
+#[cfg(not(feature = "metrics"))]
+pub(crate) const fn inc_push_refusal(_reason: PushRefusalReason) {}
+
 /// Name of the counter tracking pushes discarded for good by their queue policy.
 ///
 /// A non-blocking policy discards a frame when its lane is full. The frame is

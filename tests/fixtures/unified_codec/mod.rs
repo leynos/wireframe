@@ -164,7 +164,7 @@ impl UnifiedCodecWorld {
 
     fn make_handler(sender: &mpsc::UnboundedSender<Vec<u8>>) -> Handler<Envelope> {
         let tx = sender.clone();
-        std::sync::Arc::new(move |env: &Envelope| {
+        std::sync::Arc::new(move |env: &Envelope, _| {
             let handle = tx.clone();
             let payload = env.clone().into_parts().into_payload();
             Box::pin(async move {

@@ -251,7 +251,7 @@ where
     /// # Errors
     ///
     /// Returns the transport error raised while writing a queued frame.
-    pub(super) async fn close_gracefully(&mut self, state: &mut LoopState) -> io::Result<Step> {
+    pub(super) async fn close_gracefully(&mut self, state: &mut LoopState<'_>) -> io::Result<Step> {
         // The control-flow unit reports whether a drain ran and whether it
         // reached the transport; this boundary records that evidence.
         if let Some(flushed) = self.drain_admitted(state).await? {
@@ -271,7 +271,7 @@ where
     /// Returns whether a completed drain reached the transport, or `None` when
     /// a stop, an immediate close, or an abandoned reply ended the exchange
     /// before the drain.
-    async fn drain_admitted(&mut self, state: &mut LoopState) -> io::Result<Option<bool>> {
+    async fn drain_admitted(&mut self, state: &mut LoopState<'_>) -> io::Result<Option<bool>> {
         // A stop that arrives together with the close request takes
         // precedence, exactly as it does at the top of every step: a stopped
         // connection does not wait for a handler.
@@ -334,7 +334,7 @@ where
     /// The handler normally waits only one read timeout for a body that has
     /// ended; here it may use what remains of the close's deadline, the same
     /// bound a buffered handler has.
-    async fn finish_live_exchange(&mut self, state: &mut LoopState) -> io::Result<Dispatch> {
+    async fn finish_live_exchange(&mut self, state: &mut LoopState<'_>) -> io::Result<Dispatch> {
         if !state.streams.is_live() {
             return Ok(Dispatch::Continue);
         }

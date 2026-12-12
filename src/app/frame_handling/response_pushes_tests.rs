@@ -129,9 +129,13 @@ where
             pipeline: &mut self.pipeline,
             codec: &self.codec,
             actor: &mut self.actor,
+            connection: &DETACHED,
         }
     }
 }
+
+/// View handed to handler runs that belong to no connection.
+static DETACHED: crate::app::ConnectionView<'static> = crate::app::ConnectionView::detached();
 
 /// The blocked rig and the sender that releases its pending write.
 type BlockedRig = (HandlerRig<BlockingSink>, oneshot::Sender<()>);

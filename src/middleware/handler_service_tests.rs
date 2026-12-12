@@ -4,8 +4,8 @@
 //! a fresh one to the next service, dropping the slot the connection attached.
 //! A rebuilt request must carry the slot explicitly; without one the handler's
 //! close cannot reach the connection, and the absence is logged rather than
-//! silently replaced by an unobservable fallback. A public connection scope for
-//! middleware is tracked by issue #1014.
+//! silently replaced by an unobservable fallback. The connection view travels
+//! separately and must be copied with `ServiceRequest::with_connection`.
 
 use std::{convert::Infallible, sync::Arc};
 
@@ -25,7 +25,7 @@ const ROUTE: u32 = 7;
 
 /// A handler that replies and asks for a graceful close.
 fn closing_handler() -> ResponseHandler<Envelope, ErasedProtocolError> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             Response::Single(Envelope::new(ROUTE, None, vec![1]))
                 .close_after(CloseMode::graceful(std::time::Duration::from_secs(5)))
@@ -77,7 +77,7 @@ async fn a_replacement_without_the_slot_drops_the_handler_close() {
     impl Service for Dropping {
         type Error = Infallible;
 
-        async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+        async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Infallible> {
             let _lost = self.0.call(request).await?;
             Ok(ServiceResponse::new(vec![2], None))
         }
@@ -115,7 +115,7 @@ async fn a_replacement_close_applies_without_the_slot() {
     impl Service for Replacing {
         type Error = Infallible;
 
-        async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+        async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Infallible> {
             let _lost = self.0.call(request).await?;
             let slot = DeferredSlot::new();
             let ticket = slot.publish(
@@ -143,7 +143,7 @@ async fn a_replacement_close_applies_without_the_slot() {
 }
 
 /// Build the closing route and a request carrying `slot`.
-fn closing_call(slot: &DeferredSlot) -> (HandlerService<Envelope>, ServiceRequest) {
+fn closing_call(slot: &DeferredSlot) -> (HandlerService<Envelope>, ServiceRequest<'static>) {
     let service =
         HandlerService::<Envelope>::from_owned_route(ROUTE, Route::Response(closing_handler()));
     let request = ServiceRequest::new(Vec::new(), None).with_deferred_slot(slot.clone());
@@ -200,7 +200,7 @@ async fn repeated_calls_keep_their_own_response() {
     let slot = DeferredSlot::new();
     let service = HandlerService::<Envelope>::from_owned_route(
         ROUTE,
-        Route::Response(Arc::new(|request: &Envelope| {
+        Route::Response(Arc::new(|request: &Envelope, _| {
             let marker = request.payload_bytes().first().copied().unwrap_or_default();
             let id = request.id();
             Box::pin(async move { marked_reply(id, marker) })

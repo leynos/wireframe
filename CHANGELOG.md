@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- **Breaking:** Give handlers and middleware access to connection identity and
+  state. Every `route`, `route_response`, and `streaming_route` handler now
+  receives a `ConnectionView`, and routed middleware reads the same view from
+  `ServiceRequest::connection`. The view carries the connection's
+  `ConnectionId`, its peer address, `preamble::<P>()`, the preamble the server
+  accepted, and `state::<T>()`, a shared borrow of the value
+  `on_connection_setup` produced for that connection. Setup receives the view
+  too, and the connection is published before it runs, so setup can find its
+  own push handle in the `SessionRegistry`. Teardown still receives the setup
+  value by value, exactly once. `Handler`, `ResponseHandler`, and
+  `StreamingHandler` gain the view parameter and let the returned future borrow
+  its arguments; `ServiceRequest` gains a lifetime; the `on_connection_setup`
+  callback takes the view and its value must be `Sync`. A `from_fn` callback
+  receives a detached request and reads the view from `Next::connection`; a
+  callback that forwards with `Next::call` uses the new `from_fn_boxed`
+  adapter, whose future may borrow the continuation. While a connection's setup
+  runs, nothing drains its push queues, so an awaited push that finds one full
+  returns `PushError::QueueFull` at once instead of waiting
+  ([#1071](https://github.com/leynos/wireframe/issues/1071)). A push-queue
+  template that cannot be built now fails the connection before setup runs. See
+  [ADR 030](docs/adrs/adr-0030-lend-connection-identity-and-state-to-handlers.md)
+  and the
+  [migration guide](docs/v0-4-0-migration-guide.md#handlers-take-a-connection-view).
+  ([#1014](https://github.com/leynos/wireframe/issues/1014))
+
 - Carry the decoded preamble into the connection that follows it.
   `WireframeServer` no longer drops the preamble once the success callback has
   accepted it: the value moves into the connection and protocol hooks read it
@@ -14,9 +39,8 @@ All notable changes to this project will be documented in this file.
   a connection handed to a raw phase by `on_preamble_decode_outcome` is dropped
   before the connection closes, and an accepted one is dropped with its
   connection, or with the last clone of its context if a hook kept one.
-  Callback signatures are unchanged. Route handlers and middleware do not
-  receive the context yet; issue
-  [#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. See
+  Callback signatures are unchanged. Route handlers, middleware, and connection
+  setup read the same value from `ConnectionView::preamble`. See
   [ADR 029](docs/adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md).
   ([#1015](https://github.com/leynos/wireframe/issues/1015))
 

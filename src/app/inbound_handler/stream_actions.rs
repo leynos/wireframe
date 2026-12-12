@@ -60,7 +60,7 @@ pub(super) enum AdmissionStep {
 /// this scope because only the caller owns the reader, and is therefore the
 /// only place that can forward the reply while still observing the peer.
 pub(super) async fn drive_pending_admission(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     wait: Duration,
     budget: ChunkBudget,
 ) -> AdmissionStep {
@@ -82,7 +82,7 @@ pub(super) async fn drive_pending_admission(
 /// Only a socket-level scenario needs the total, and only test builds compile
 /// the observation, so the production path stays free of it.
 #[cfg(feature = "test-support")]
-fn observe_retained(state: &LoopState, budget: ChunkBudget) {
+fn observe_retained(state: &LoopState<'_>, budget: ChunkBudget) {
     let streams = &state.streams;
     let retained = streams
         .retained_bytes()
@@ -112,7 +112,7 @@ where
 
 /// Abort the connection when retained bytes exceed the hard cap.
 pub(super) async fn apply_memory_pressure<S, E, K, F>(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     handles: &mut DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<()>
 where
@@ -142,7 +142,7 @@ where
 
 /// Dispatch every parked message while the slot is free.
 pub(super) async fn drain_parked<S, E, K, F>(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     handles: &mut DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<Dispatch>
 where
@@ -174,7 +174,7 @@ where
 /// partial frame on the wire, and [`Dispatch::Stop`] says no later write may
 /// follow it; the caller must not serve anything else on that connection.
 pub(super) async fn fail_body_ending_with<S, E, K, F>(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     handles: &mut DispatchHandles<'_, S, E, K, F>,
     reason: io::Error,
 ) -> io::Result<Dispatch>

@@ -37,7 +37,7 @@ pub type HeldClient = Framed<TcpStream, <LengthDelimitedFrameCodec as FrameCodec
 
 /// Handle a request with a stream that stalls after its first frame.
 fn held_handler(release: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let handler_release = Arc::clone(&release);
         Box::pin(async move {
             let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {

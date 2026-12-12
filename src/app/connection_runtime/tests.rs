@@ -49,7 +49,7 @@ type TestPrepared = PreparedApp<BincodeSerializer, (), Envelope>;
 fn app_with_teardown(calls: Arc<AtomicUsize>) -> WireframeApp {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build application")
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook")
         .on_connection_teardown(counting_teardown(calls))
         .expect("register teardown hook")
@@ -64,7 +64,7 @@ async fn prepared_with_teardown(calls: Arc<AtomicUsize>) -> TestPrepared {
 }
 
 /// Borrow the prepared application as the runtime's processing context.
-fn context<'a, C, F>(
+pub(super) fn context<'a, C, F>(
     prepared: &'a PreparedApp<BincodeSerializer, C, Envelope, F>,
     shutdown: &'a CancellationToken,
     drain: &'a crate::close::DrainSignal,
@@ -79,7 +79,7 @@ where
         fallback: prepared.fallback.as_ref(),
         serializer: prepared.serializer.as_ref(),
         codec: &prepared.codec,
-        on_connect: prepared.on_connect.as_deref(),
+        on_connect: prepared.on_connect.as_ref(),
         on_disconnect: prepared.on_disconnect.as_deref(),
         message_assembler: prepared.message_assembler.as_deref(),
         fragmentation: prepared.fragmentation,
@@ -231,7 +231,7 @@ async fn decode_rejection_runs_teardown_once() {
     let prepared = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build application")
         .with_codec(BadCodec)
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook")
         .on_connection_teardown(counting_teardown(Arc::clone(&calls)))
         .expect("register teardown hook")

@@ -232,9 +232,9 @@ impl ParkedAccounting {
 }
 
 /// Mutable state the connection loop owns across frames.
-pub(super) struct LoopState {
+pub(super) struct LoopState<'conn> {
     /// The one live streaming exchange, if any.
-    pub(super) streams: ConnectionStreams,
+    pub(super) streams: ConnectionStreams<'conn>,
     /// Complete messages waiting for the dispatch slot.
     pub(super) parked: ParkedQueue,
     /// Sink the parked count is reported to.
@@ -248,7 +248,7 @@ pub(super) struct LoopState {
     pub(super) serve_read_first: bool,
 }
 
-impl LoopState {
+impl LoopState<'_> {
     /// Create loop state for a fresh connection.
     pub(super) const fn new(queued: QueuedBytes) -> Self {
         Self::with_parked_accounting(queued, ParkedAccounting::process_wide())
@@ -288,7 +288,7 @@ impl LoopState {
     }
 }
 
-impl Drop for LoopState {
+impl Drop for LoopState<'_> {
     /// Release the messages this connection still holds when it ends.
     ///
     /// The parked-bodies gauge is a process-wide total, so a connection that

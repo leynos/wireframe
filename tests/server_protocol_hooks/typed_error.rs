@@ -86,7 +86,7 @@ fn failing_after_one_frame<PE>(error: PE) -> ResponseHandler<Envelope, PE>
 where
     PE: Clone + Send + Sync + 'static,
 {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let raised = error.clone();
         Box::pin(async move {
             let stream: FrameStream<Envelope, PE> = Box::pin(futures::stream::iter(vec![
@@ -116,7 +116,7 @@ where
         .with_protocol(QueryProtocol {
             log: Arc::clone(&log),
         })
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(ended_notifier(ended_tx))?;
     let server = start_server(app).await?;
 

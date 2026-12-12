@@ -22,12 +22,12 @@ const ID_BOUND: u32 = 8;
 
 /// A response handler that replies with an empty response.
 fn empty_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_| Box::pin(async { Response::Empty }))
+    Arc::new(|_, _| Box::pin(async { Response::Empty }))
 }
 
 /// Build one registered service for `id`.
 fn registered(id: u32) -> HandlerService<Envelope> {
-    let handler: Handler<Envelope> = Arc::new(|_| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_, _| Box::pin(async {}));
     HandlerService::new(id, handler)
 }
 

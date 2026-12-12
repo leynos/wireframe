@@ -48,7 +48,7 @@ const FAREWELL: &[u8] = b"farewell";
 
 /// Build a handler that replies with [`FAREWELL`] and closes with `mode`.
 fn farewell_handler(mode: CloseMode) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let correlation = request.correlation_id();
         Box::pin(async move {
             Response::Single(Envelope::new(
@@ -63,7 +63,7 @@ fn farewell_handler(mode: CloseMode) -> ResponseHandler<Envelope> {
 
 /// Build a handler that signals `entered` and then never returns.
 fn stalled_handler(entered: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let started = Arc::clone(&entered);
         Box::pin(async move {
             started.notify_one();

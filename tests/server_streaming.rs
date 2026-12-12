@@ -133,7 +133,7 @@ impl WireframeProtocol for TerminatingProtocol {
 
 /// Build the response handler that lazily yields three data frames.
 fn streaming_handler() -> ResponseHandler<StreamTestEnvelope> {
-    Arc::new(|_request: &StreamTestEnvelope| {
+    Arc::new(|_request: &StreamTestEnvelope, _| {
         Box::pin(async {
             let stream: FrameStream<Envelope, ()> = Box::pin(async_stream::try_stream! {
                 for payload in [1_u8, 2, 3] {
@@ -161,7 +161,7 @@ async fn send_payloads(sender: mpsc::Sender<Envelope>, payloads: impl IntoIterat
 
 /// Build the response handler that streams frames from a spawned producer.
 fn spawned_handler() -> ResponseHandler<StreamTestEnvelope> {
-    Arc::new(|_request: &StreamTestEnvelope| {
+    Arc::new(|_request: &StreamTestEnvelope, _| {
         Box::pin(async {
             let (sender, response) = Response::with_channel(4);
             tokio::spawn(send_payloads(sender, [7_u8, 8]));
@@ -172,7 +172,7 @@ fn spawned_handler() -> ResponseHandler<StreamTestEnvelope> {
 
 /// Build the unit handler that leaves the request payload unchanged.
 fn echo_handler() -> Handler<StreamTestEnvelope> {
-    Arc::new(|_request: &StreamTestEnvelope| Box::pin(async {}))
+    Arc::new(|_request: &StreamTestEnvelope, _| Box::pin(async {}))
 }
 
 /// Build the application shared by the streaming scenarios.
@@ -189,7 +189,7 @@ fn build_app(
             Arc::clone(observations),
             terminator_correlation,
         ))
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(move |()| {
             let teardown_state = Arc::clone(&teardown_observations);
             async move {

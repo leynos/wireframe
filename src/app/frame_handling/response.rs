@@ -104,11 +104,12 @@ where
     // builds it, so a close deadline can start before post-handler middleware
     // returns.
     let close_slot = DeferredSlot::new();
-    let request =
-        ServiceRequest::new(env.payload, correlation_id).with_deferred_slot(close_slot.clone());
+    let request = ServiceRequest::new(env.payload, correlation_id)
+        .with_connection(ctx.connection.clone())
+        .with_deferred_slot(close_slot.clone());
     // Middleware that rebuilds the request must carry the slot itself; there is
     // no implicit task-local fallback, and a rebuild that drops the slot loses
-    // the close hand-off (#1014).
+    // the close hand-off.
     let call = service.call(request);
     let Some((handled, finished_at)) = run_handler_with_pushes(
         &mut ctx,

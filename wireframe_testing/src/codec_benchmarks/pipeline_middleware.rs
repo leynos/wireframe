@@ -9,14 +9,14 @@
 //! chain traversal alone. That holds for the read-only and mutating policies;
 //! the [`AccessMode::Copying`] seeded fault allocates on purpose.
 //!
-//! The chain is not built with [`wireframe::middleware::from_fn`] because that
-//! adapter requires a single future type for every continuation lifetime
-//! (`F: for<'a> Fn(ServiceRequest, Next<'a, S>) -> Fut`). A middleware that
-//! forwards to `next.call` produces a future borrowing `Next`, so its type
-//! varies with the lifetime and cannot satisfy that bound. This module therefore
-//! mirrors the shape of the library's `FnService` instead: the same trait
-//! objects, the same `Send + Sync` bounds, and the same `Next::new(&self.inner)`
-//! dispatch, with only the callback erased behind `Policy`.
+//! The chain is not built with the library's `from_fn` adapters. The plain
+//! adapter requires a single future type for every continuation lifetime, so it
+//! cannot accept a middleware that forwards to `next.call`; the forwarding
+//! adapter boxes the future, and a box per call would enter the timed region.
+//! This module therefore mirrors the shape of the library's `FnService`
+//! instead: the same trait objects, the same `Send + Sync` bounds, and the same
+//! `Next::new(&self.inner)` dispatch, with only the callback erased behind
+//! `Policy`.
 
 use std::{convert::Infallible, hint::black_box, time::Instant};
 
@@ -35,7 +35,7 @@ struct EchoService;
 impl Service for EchoService {
     type Error = Infallible;
 
-    async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let _ = black_box(request.frame().len());
         let correlation_id = request.correlation_id();
         Ok(ServiceResponse::new(request.into_inner(), correlation_id))
@@ -120,7 +120,7 @@ where
 {
     type Error = S::Error;
 
-    async fn call(&self, mut request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         self.policy.apply(&mut request);
         Next::new(&self.inner).call(request).await
     }

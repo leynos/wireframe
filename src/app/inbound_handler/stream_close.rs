@@ -40,7 +40,7 @@ use crate::{
     serializer::Serializer,
 };
 
-impl ConnectionStreams {
+impl ConnectionStreams<'_> {
     /// Finish the exchange after the handler resolved on its own.
     pub(super) async fn finish_active<S, E, K, F>(
         &mut self,

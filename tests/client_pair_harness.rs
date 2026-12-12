@@ -148,7 +148,7 @@ fn gated_handler(
     release: std::sync::Arc<tokio::sync::Notify>,
     completed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> wireframe::app::ResponseHandler<wireframe::app::Envelope> {
-    std::sync::Arc::new(move |_request: &wireframe::app::Envelope| {
+    std::sync::Arc::new(move |_request: &wireframe::app::Envelope, _| {
         let handler_started = std::sync::Arc::clone(&started);
         let handler_release = std::sync::Arc::clone(&release);
         let handler_completed = std::sync::Arc::clone(&completed);

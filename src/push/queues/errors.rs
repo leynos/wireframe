@@ -8,7 +8,14 @@ use super::MAX_PUSH_RATE;
 #[non_exhaustive]
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum PushError {
-    /// The queue was at capacity and the policy was `ReturnErrorIfFull`.
+    /// The queue was at capacity and the push could not wait for room.
+    ///
+    /// Returned by
+    /// [`PushHandle::try_push`](crate::push::PushHandle::try_push) under
+    /// `ReturnErrorIfFull`, and by the awaited push helpers when the queue is
+    /// full while a server connection's setup callback is still running: the
+    /// connection drains nothing until setup returns, so the wait could not
+    /// end. The refused frame is neither queued nor dead-lettered.
     #[error("push queue full")]
     QueueFull,
     /// The receiving end of the queue has been dropped.

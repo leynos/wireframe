@@ -76,6 +76,17 @@ impl<C> ConnectionFinalizer<C> {
         }
     }
 
+    /// Borrow the armed setup value so it can be lent to handlers.
+    ///
+    /// The borrow must end before [`Self::take_for_teardown`] can run, which
+    /// is what makes teardown the value's only remaining owner.
+    pub(super) const fn armed_state(&self) -> Option<&C> {
+        match self {
+            Self::Armed(state) => Some(state),
+            Self::NotSetUp | Self::Finalized => None,
+        }
+    }
+
     /// Take the setup value so teardown can receive it by value.
     ///
     /// The finalizer is replaced with `Finalized` before the value is

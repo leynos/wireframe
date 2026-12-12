@@ -91,7 +91,7 @@ fn channel_handler(
     producers: ProducerHandles,
     frame_count: u8,
 ) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let results = Arc::clone(&send_results);
         let handles = Arc::clone(&producers);
         Box::pin(async move {
@@ -131,7 +131,7 @@ fn build_teardown_app(
 ) -> wireframe::Result<WireframeApp<BincodeSerializer, (), Envelope>> {
     let teardown_counter = Arc::clone(teardowns);
     build_app(DROP_ROUTE, send_results, producers, 3)?
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(move |()| {
             let counter = Arc::clone(&teardown_counter);
             async move {

@@ -44,7 +44,7 @@ async fn handler_receives_message_and_echoes_response() -> TestResult<()> {
     let called_clone = called.clone();
     let app = TestApp::new()?.route(
         1,
-        std::sync::Arc::new(move |_: &CommonTestEnvelope| {
+        std::sync::Arc::new(move |_: &CommonTestEnvelope, _| {
             let called_inner = called_clone.clone();
             Box::pin(async move {
                 called_inner.fetch_add(1, Ordering::SeqCst);
@@ -88,7 +88,7 @@ async fn handler_receives_message_and_echoes_response() -> TestResult<()> {
 async fn handler_echoes_with_none_correlation_id() -> TestResult<()> {
     let app = TestApp::new()?.route(
         1,
-        std::sync::Arc::new(|_: &CommonTestEnvelope| Box::pin(async {})),
+        std::sync::Arc::new(|_: &CommonTestEnvelope, _| Box::pin(async {})),
     )?;
 
     let msg_bytes = Echo(7).to_bytes()?;
@@ -124,7 +124,7 @@ async fn handler_echoes_with_none_correlation_id() -> TestResult<()> {
 async fn multiple_frames_processed_in_sequence() -> TestResult<()> {
     let app = TestApp::new()?.route(
         1,
-        std::sync::Arc::new(|_: &CommonTestEnvelope| Box::pin(async {})),
+        std::sync::Arc::new(|_: &CommonTestEnvelope, _| Box::pin(async {})),
     )?;
 
     let mut codec = new_test_codec(TEST_MAX_FRAME);
@@ -186,7 +186,7 @@ async fn multiple_frames_processed_in_sequence() -> TestResult<()> {
 async fn single_frame_propagates_correlation_id(#[case] cid: Option<u64>) -> TestResult<()> {
     let app = TestApp::new()?.route(
         1,
-        std::sync::Arc::new(|_: &CommonTestEnvelope| Box::pin(async {})),
+        std::sync::Arc::new(|_: &CommonTestEnvelope, _| Box::pin(async {})),
     )?;
 
     let msg_bytes = Echo(5).to_bytes()?;

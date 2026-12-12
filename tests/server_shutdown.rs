@@ -330,7 +330,7 @@ async fn spawn_ready_server_with_connection() -> TestResult<(SocketAddr, ServerS
 
 fn setup_notifying_app(setup: Arc<Notify>) -> TestResult<TestApp> {
     TestApp::default()
-        .on_connection_setup(move || {
+        .on_connection_setup(move |_| {
             let notify = Arc::clone(&setup);
             async move { notify.notify_one() }
         })

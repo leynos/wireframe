@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::ResponseContext;
 use crate::{
-    app::{Envelope, codec_driver::FramePipeline},
+    app::{ConnectionView, Envelope, codec_driver::FramePipeline},
     close::CloseControl,
     codec::LengthDelimitedFrameCodec,
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
@@ -42,6 +42,9 @@ pub(super) struct CloseHarness {
     pub(super) codec: LengthDelimitedFrameCodec,
     /// Serializer converting envelopes into payloads.
     pub(super) serializer: BincodeSerializer,
+    /// View the reply path carries; a detached view is enough for these
+    /// delivery-span assertions.
+    pub(super) connection: ConnectionView<'static>,
 }
 
 impl CloseHarness {
@@ -74,6 +77,7 @@ impl CloseHarness {
             pipeline,
             codec: LengthDelimitedFrameCodec::new(1024),
             serializer: BincodeSerializer,
+            connection: ConnectionView::detached(),
         }
     }
 
@@ -87,6 +91,7 @@ impl CloseHarness {
             pipeline: &mut self.pipeline,
             codec: &self.codec,
             actor: &mut self.actor,
+            connection: &self.connection,
         }
     }
 }

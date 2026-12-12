@@ -10,12 +10,15 @@
 //! [`stream_frame::dispatch_frame`](super::stream_frame::dispatch_frame), which
 //! calls [`decode_and_assemble`] for every inbound frame.
 //!
-//! Push queues and the stop token arrive through [`StreamProcessingContext`]:
-//! the queue template, the connection's child shutdown token, the
-//! [`SessionRegistry`](crate::session::SessionRegistry), and the
-//! [`ConnectionOrigin`] the accept side resolved.
+//! The connection arrives already published: [`process_stream`] is handed the
+//! [`PublishedConnection`] that owns its push queues and registry entry, and
+//! [`StreamProcessingContext`] carries the stop token, the
+//! [`ConnectionOrigin`] the accept side resolved, and the setup state lent for
+//! the connection's lifetime. The published
+//! identifier, the origin, and that state become the [`ConnectionView`] every
+//! handler and middleware call on this connection receives.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -25,6 +28,7 @@ use super::{
         ResponseHandler,
         StreamingHandler,
         codec_driver::FramePipeline,
+        connection_view::{ConnectionView, LentState},
         envelope::{Envelope, Packet},
         frame_handling::{self, FrameOutcome},
         memory_budgets::MemoryBudgets,
@@ -35,12 +39,12 @@ use super::{
         CancellationGuard,
         ConnectionActorInit,
         ConnectionResponseActor,
+        PublishedConnection,
         build_connection_actor,
     },
     connection_close::run_until_preempted_with,
     dispatch::parse_envelope,
     framing::{prepare_connection_framing, report_truncation},
-    inbound_frames::{BoundState, build_inbound_frames},
     preemption::DiscardReporting,
     process_support,
     recovery,
@@ -54,9 +58,7 @@ use crate::{
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
-    push::PushQueuesBuilder,
     serializer::Serializer,
-    session::SessionRegistry,
 };
 #[cfg(test)]
 #[path = "core_tests.rs"]
@@ -99,25 +101,21 @@ where
     pub(crate) shutdown: &'a CancellationToken,
     /// Server drain signal; requesting it closes this connection gracefully.
     pub(crate) drain: &'a DrainSignal,
-    /// Template cloned to build this connection's push queues.
-    pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
-    /// Registry this connection publishes its push handle to.
-    pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
     /// Accept-side facts the server resolved before handing over the stream.
     pub(crate) origin: ConnectionOrigin,
+    /// Setup state lent to handlers for as long as processing runs.
+    pub(crate) state: Option<LentState<'a>>,
 }
 
 /// Inputs the response actor is built from, other than its protocol hooks.
-struct ActorSetup<'a, F>
+struct ActorSetup<F>
 where
     F: FrameCodec,
 {
     /// Connection-local stop token the actor observes.
     shutdown: CancellationToken,
-    /// Registry the connection publishes its push handle to.
-    registry: &'a Arc<SessionRegistry<F::Frame>>,
-    /// Template cloned to build this connection's push queues.
-    push_queues: &'a PushQueuesBuilder<F::Frame>,
+    /// Push queues and registry entry claimed before setup ran.
+    published: PublishedConnection<F::Frame>,
     /// Accept-side facts the connection's context is built from.
     origin: ConnectionOrigin,
 }
@@ -131,26 +129,24 @@ where
 /// live for as long as the connection does.
 fn build_actor<F>(
     protocol_hooks: &mut ProtocolHooks<F::Frame, ErasedProtocolError>,
-    setup: ActorSetup<'_, F>,
-) -> io::Result<(
+    setup: ActorSetup<F>,
+) -> (
     ConnectionResponseActor<F>,
     CancellationGuard,
     ConnectionContext,
-)>
+)
 where
     F: FrameCodec,
 {
     let ActorSetup {
         shutdown,
-        registry,
-        push_queues,
+        published,
         origin,
     } = setup;
     build_connection_actor::<F>(ConnectionActorInit {
         protocol_hooks,
         shutdown,
-        registry,
-        push_queues,
+        published,
         context: ConnectionContext::from_origin(origin),
     })
 }
@@ -158,6 +154,7 @@ where
 /// Read and process frames until the stream closes or an I/O error occurs.
 pub(crate) async fn process_stream<S, E, F, W>(
     stream: W,
+    published: PublishedConnection<F::Frame>,
     context: StreamProcessingContext<'_, S, E, F>,
 ) -> io::Result<()>
 where
@@ -179,44 +176,35 @@ where
     // strong reference while setup is pending, so the value is taken out of
     // the context and a default left in its place.
     let mut protocol_hooks = std::mem::take(&mut connection.protocol_hooks);
+    // Handlers see the same identity and preamble the protocol hooks do, plus
+    // the setup state, which the hooks' own context never carries.
+    let view = ConnectionView::from_origin(&connection.origin)
+        .with_connection_id(published.connection_id())
+        .with_lent_state(connection.state);
     let (mut response_actor, _cancel_on_exit, connection_context) = build_actor::<F>(
         &mut protocol_hooks,
         ActorSetup {
             shutdown: connection_shutdown,
-            registry: &connection.session_registry,
-            push_queues: &connection.push_queues,
+            published,
             // Cloned rather than moved: the dispatch context below borrows the
             // connection, and the clone shares the same preamble behind its arc.
             origin: connection.origin.clone(),
         },
-    )?;
+    );
     // The transport is declared after the actor bundle, so every exit path —
     // a return, an unwind, and a dropped connection future alike — releases
     // it before the bundle's guard publishes the close. A caller woken by
     // that close therefore finds the socket already closed.
     let (mut sink, mut reader, connection_codec) =
         prepare_connection_framing(stream, connection.codec).split();
-    let requested_frame_length = connection_codec.max_frame_length();
-    let effective_budgets = process_support::resolve_budgets(
-        connection.memory_budgets,
-        connection.message_assembler,
-        connection.message_assembly,
-        requested_frame_length,
-    );
-    let mut inbound = build_inbound_frames::<F>(BoundState {
-        fragmentation: connection.fragmentation,
-        protocol_hooks,
-        message_assembler: connection.message_assembler,
-        requested_frame_length,
-        effective_budgets,
-        message_assembly: connection.message_assembly,
-    });
+    let (effective_budgets, mut inbound) =
+        process_support::build_inbound(&connection, protocol_hooks, &connection_codec);
     // Installing the value setup observed — rather than rebuilding an equal
     // one — means state setup leaves in the context carries into every later
     // callback. The sink-owned pipeline runs `before_send` too, so it must
     // know which connection the callback is running for.
     inbound.pipeline.set_context(connection_context);
-    let dispatch = dispatch_context(&connection, &connection_codec, effective_budgets);
+    let dispatch = dispatch_context(&connection, &connection_codec, effective_budgets, view);
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
             .with_peer_address(connection.origin.peer_addr);
@@ -252,6 +240,7 @@ fn dispatch_context<'a, S, E, F>(
     connection: &StreamProcessingContext<'a, S, E, F>,
     codec: &'a F,
     effective_budgets: MemoryBudgets,
+    view: ConnectionView<'a>,
 ) -> DispatchContext<'a, S, E, F>
 where
     S: Serializer + Send + Sync,
@@ -267,6 +256,7 @@ where
         message_assembler: connection.message_assembler,
         effective_budgets,
         read_timeout_ms: connection.read_timeout_ms,
+        connection: view,
     }
 }
 

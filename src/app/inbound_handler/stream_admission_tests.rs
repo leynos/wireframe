@@ -78,7 +78,7 @@ fn the_stall_policy_decides_against_the_instant_it_is_given() {
 /// Handler that holds its body open without ever consuming a chunk.
 #[fixture]
 fn stalled_handler() -> StreamingHandler {
-    Arc::new(|_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(|_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(async move {
             let _body = body;
             future::pending::<Option<Bytes>>().await
@@ -349,7 +349,7 @@ fn retaining_assembly(start: Instant) -> MessageAssemblyState {
 ///
 /// This stands in for a handler that moved its body stream into a task the
 /// connection no longer drives.
-async fn retain_bytes_outside_the_slot(streams: &ConnectionStreams) -> RequestBodyStream {
+async fn retain_bytes_outside_the_slot(streams: &ConnectionStreams<'_>) -> RequestBodyStream {
     let (sender, body) = accounted_body_channel(1, streams.queued());
     sender
         .send_chunk(Bytes::from_static(b"held"), 0, usize::MAX)

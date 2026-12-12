@@ -115,7 +115,7 @@ where
 {
     type Error = Infallible;
 
-    async fn call(&self, mut request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         request.frame_mut().push(b'!');
         *self
             .forwarded
@@ -146,7 +146,7 @@ where
 
 /// Handler that answers with two frames and records the request it saw.
 fn two_frame_handler(seen: Arc<Mutex<Vec<u8>>>) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let seen_for_handler = Arc::clone(&seen);
         Box::pin(async move {
             *seen_for_handler
@@ -282,7 +282,7 @@ async fn observe_route(
 
 /// Handler that answers with the first payload byte it receives.
 fn echo_marker_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|request: &Envelope| {
+    Arc::new(|request: &Envelope, _| {
         let marker = request.payload_bytes().first().copied().unwrap_or_default();
         let id = request.id();
         Box::pin(async move { Response::Single(Envelope::new(id, None, vec![marker])) })

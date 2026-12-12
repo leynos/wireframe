@@ -123,6 +123,36 @@ where
     Fut: std::future::Future<Output = TestResult>,
     B: FnOnce(std::net::SocketAddr) -> Fut,
 {
+    with_running_stateful_server(server, block).await
+}
+
+/// Run a server whose application keeps connection state `C`.
+///
+/// [`with_running_server`] fixes `C` to `()` so its many callers need no
+/// annotation; a test whose setup callback builds state names it through this
+/// function instead.
+pub(crate) async fn with_running_stateful_server<F, C, T, Fut, B>(
+    server: WireframeServer<
+        F,
+        T,
+        wireframe::server::Unbound,
+        wireframe::serializer::BincodeSerializer,
+        C,
+    >,
+    block: B,
+) -> TestResult
+where
+    F: wireframe::server::AppFactory<
+            wireframe::serializer::BincodeSerializer,
+            C,
+            wireframe::app::Envelope,
+            wireframe::codec::LengthDelimitedFrameCodec,
+        >,
+    C: Send + 'static,
+    T: wireframe::preamble::Preamble,
+    Fut: std::future::Future<Output = TestResult>,
+    B: FnOnce(std::net::SocketAddr) -> Fut,
+{
     let listener = unused_listener()?;
     let bound_server = server.bind_existing_listener(listener)?;
     let addr = bound_server

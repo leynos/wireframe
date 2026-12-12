@@ -105,6 +105,9 @@ reference when navigating the project's design and architecture material.
   and server-defined post-preamble raw hand-over.
 - [ADR 029: carry the decoded preamble into the connection context][adr-029]
   Accepted interim hand-off of the accepted preamble to protocol hooks.
+- [ADR 030: lend connection identity and state to handlers][adr-030]
+  Accepted borrowed `ConnectionView` for route handlers, streaming handlers,
+  middleware, and connection setup, with by-value teardown preserved.
 
 - [ADR 026: configure message assembly independently of fragmentation][adr-026]
   Accepted assembly size cap and expiry settings, their precedence over derived
@@ -120,6 +123,7 @@ reference when navigating the project's design and architecture material.
 [adr-026]: adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md
 [adr-028]: adrs/adr-0028-server-initiated-connection-close.md
 [adr-029]: adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md
+[adr-030]: adrs/adr-0030-lend-connection-identity-and-state-to-handlers.md
 
 ## Execution plans
 

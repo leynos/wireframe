@@ -319,6 +319,7 @@ where
         sink,
         pipeline,
         actor,
+        ..
     } = ctx;
     let mut frame_sink = ActorFrameSink::new(*serializer, *codec, &mut **sink, &mut **pipeline);
     let writing = frame_sink.send_push(frame);

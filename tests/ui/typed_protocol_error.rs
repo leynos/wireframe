@@ -27,7 +27,7 @@ impl WireframeProtocol for IoProtocol {
 
 /// Handler whose stream fails with the protocol's own error type.
 fn failing() -> ResponseHandler<Envelope, io::Error> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let frames: FrameStream<Envelope, io::Error> = Box::pin(futures::stream::iter(vec![
                 Err(WireframeError::Protocol(io::Error::other("query cancelled"))),
@@ -44,7 +44,7 @@ fn main() {
         .expect("the typed route should register")
         .route_response(
             2,
-            Arc::new(|request: &Envelope| {
+            Arc::new(|request: &Envelope, _| {
                 Box::pin(async move { Response::Single(Envelope::new(request.id(), None, vec![1])) })
             }),
         )

@@ -21,7 +21,7 @@ const APP_DUPLEX_BUFFER_SIZE: usize = 8_192;
 #[must_use]
 pub fn make_handler(sender: &mpsc::UnboundedSender<Vec<u8>>) -> Handler<Envelope> {
     let tx = sender.clone();
-    std::sync::Arc::new(move |env: &Envelope| {
+    std::sync::Arc::new(move |env: &Envelope, _| {
         let channel = tx.clone();
         let payload = env.clone().into_parts().into_payload();
         Box::pin(async move {

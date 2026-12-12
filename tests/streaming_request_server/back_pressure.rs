@@ -139,23 +139,25 @@ fn stalling_handler(
     started: Arc<Notify>,
     release: Arc<Notify>,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream| {
-        let counted = Arc::clone(&chunks);
-        let disordered = Arc::clone(&out_of_order);
-        let start_signal = Arc::clone(&started);
-        let release_signal = Arc::clone(&release);
-        Box::pin(async move {
-            start_signal.notify_one();
-            release_signal.notified().await;
-            let mut expected = 0_u32;
-            while let Some(chunk) = body.next().await {
-                let received = chunk.ok()?;
-                record_chunk(&received, &mut expected, &disordered);
-                counted.fetch_add(1, Ordering::SeqCst);
-            }
-            Some(Bytes::from_static(b"done"))
-        })
-    })
+    Arc::new(
+        move |_parts: RequestParts, mut body: RequestBodyStream, _| {
+            let counted = Arc::clone(&chunks);
+            let disordered = Arc::clone(&out_of_order);
+            let start_signal = Arc::clone(&started);
+            let release_signal = Arc::clone(&release);
+            Box::pin(async move {
+                start_signal.notify_one();
+                release_signal.notified().await;
+                let mut expected = 0_u32;
+                while let Some(chunk) = body.next().await {
+                    let received = chunk.ok()?;
+                    record_chunk(&received, &mut expected, &disordered);
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+                Some(Bytes::from_static(b"done"))
+            })
+        },
+    )
 }
 
 /// Send the bulk body, report when the peer stops blocking, then read the reply.

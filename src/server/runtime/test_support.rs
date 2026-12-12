@@ -27,7 +27,7 @@ pub(super) fn preparation_factory() -> (
 ) {
     let entered = Arc::new(Notify::new());
     let barrier = Arc::new(Barrier::new(2));
-    let handler: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     let factory = {
         let shared_entered = Arc::clone(&entered);
         let shared_barrier = Arc::clone(&barrier);

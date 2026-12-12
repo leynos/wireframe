@@ -54,7 +54,7 @@ async fn drive_with_payloads_wraps_frames() -> io::Result<()> {
     let routed_app = app
         .route(
             1,
-            Arc::new(|_: &Envelope| -> BoxFuture<'static, ()> { Box::pin(async {}) }),
+            Arc::new(|_: &Envelope, _| -> BoxFuture<'_, ()> { Box::pin(async {}) }),
         )
         .map_err(|error| {
             io::Error::new(

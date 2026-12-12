@@ -8,83 +8,215 @@ use std::{error::Error, io, process::Command};
 use camino::Utf8PathBuf;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 
+/// The verdict a compile-time fixture must produce.
+#[derive(Clone, Copy)]
+enum Verdict {
+    /// The fixture must compile.
+    Pass,
+    /// The fixture must fail, with the diagnostics in its snapshot.
+    CompileFail,
+}
+
+/// Fixtures every build checks, in the order trybuild runs them.
+///
+/// Feature-gated fixtures are registered by the test itself, because a
+/// `const` cannot observe this build's features.
+const FIXTURES: &[(&str, Verdict)] = &[
+    ("tests/ui/server_from_app.rs", Verdict::Pass),
+    ("tests/ui/server_factory_forms.rs", Verdict::Pass),
+    (
+        "tests/ui/wireframe_result_default_no_protocol.rs",
+        Verdict::Pass,
+    ),
+    ("tests/ui/client_const_api.rs", Verdict::Pass),
+    ("tests/ui/client_request_hook_forms.rs", Verdict::Pass),
+    (
+        "tests/ui/client_request_hook_state_type_mismatch.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/client_multiplex_api.rs", Verdict::Pass),
+    ("tests/ui/codec_shared_const_api.rs", Verdict::Pass),
+    ("tests/ui/fixed_header_codec_aliases.rs", Verdict::Pass),
+    ("tests/ui/const_config_docs_example.rs", Verdict::Pass),
+    ("tests/ui/fragment_const_api.rs", Verdict::Pass),
+    ("tests/ui/streaming_route_const_api.rs", Verdict::Pass),
+    (
+        "tests/ui/streaming_route_rejects_non_send_handler.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/app_const_api.rs", Verdict::Pass),
+    ("tests/ui/close_const_api.rs", Verdict::Pass),
+    (
+        "tests/ui/response_exhaustive_match.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/close_outcome_exhaustive_match.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/close_request_exhaustive_match.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/close_error_exhaustive_match.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/app_recovery_hook.rs", Verdict::Pass),
+    ("tests/ui/app_response_sends_const_api.rs", Verdict::Pass),
+    ("tests/ui/server_const_api.rs", Verdict::Pass),
+    (
+        "tests/ui/server_rejects_non_send_factory.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/wireframe_result_default_rejects_unit_protocol.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/prepared_app_rejects_route.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/removed_extractor_and_app_data.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/prepared_app_rejects_route_response.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/codec_without_default_serializer.rs",
+        Verdict::Pass,
+    ),
+    (
+        "tests/ui/prepared_app_owns_non_clone_serializer.rs",
+        Verdict::Pass,
+    ),
+    (
+        "tests/ui/prepared_app_borrows_message_assembler.rs",
+        Verdict::Pass,
+    ),
+    (
+        "tests/ui/prepared_app_rejects_borrowed_serializer.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/response_handler_borrows_request.rs",
+        Verdict::Pass,
+    ),
+    ("tests/ui/fallback_borrows_request.rs", Verdict::Pass),
+    ("tests/ui/connection_view_route.rs", Verdict::Pass),
+    ("tests/ui/service_request_lifetime.rs", Verdict::Pass),
+    (
+        "tests/ui/connection_setup_return_requires_sync.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/connection_view_state_requires_send_sync.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/connection_view_cannot_escape_handler.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/from_fn_forwarding_rejected.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/from_fn_boxed_forwarding.rs", Verdict::Pass),
+    (
+        "tests/ui/prepared_app_rejects_fallback.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/typed_protocol_error.rs", Verdict::Pass),
+    (
+        "tests/ui/route_fallible_response_rejects_non_send_error.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/zero_test_budget.rs", Verdict::CompileFail),
+    ("tests/ui/client_error_wildcard_match.rs", Verdict::Pass),
+    (
+        "tests/ui/client_error_pool_lifecycle_variants.rs",
+        Verdict::Pass,
+    ),
+    (
+        "tests/ui/client_error_exhaustive_match.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/client_preamble_legacy_handler.rs", Verdict::Pass),
+    ("tests/ui/client_preamble_reply_handler.rs", Verdict::Pass),
+    ("tests/ui/client_with_codec.rs", Verdict::Pass),
+    (
+        "tests/ui/client_for_stream_connect_with_pass.rs",
+        Verdict::Pass,
+    ),
+    (
+        "tests/ui/client_for_stream_connect_rejected.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/client_codec_setter_after_with_codec.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/client_codec_config_on_custom_codec.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/message_assembly_error_exhaustive_match.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/wireframe_testing_exports.rs", Verdict::Pass),
+    (
+        "tests/ui/connection_context_default_construction.rs",
+        Verdict::Pass,
+    ),
+    (
+        "tests/ui/connection_context_is_non_exhaustive.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/protocol_hooks_construction.rs", Verdict::Pass),
+    ("tests/ui/server_shutdown_auto_traits.rs", Verdict::Pass),
+    ("tests/ui/server_task_guard_join.rs", Verdict::Pass),
+    (
+        "tests/ui/server_task_guard_is_must_use.rs",
+        Verdict::CompileFail,
+    ),
+    ("tests/ui/server_harness_exports.rs", Verdict::Pass),
+    (
+        "tests/ui/running_server_handle_is_must_use.rs",
+        Verdict::CompileFail,
+    ),
+    (
+        "tests/ui/shutdown_outcome_is_non_exhaustive.rs",
+        Verdict::CompileFail,
+    ),
+];
+
 /// Check public type contracts and reject a zero fixture budget at compile time.
 #[test]
 fn compile_tests() {
-    let t = trybuild::TestCases::new();
-    t.pass("tests/ui/server_from_app.rs");
-    t.pass("tests/ui/server_factory_forms.rs");
-    t.pass("tests/ui/wireframe_result_default_no_protocol.rs");
-    t.pass("tests/ui/client_const_api.rs");
-    t.pass("tests/ui/client_request_hook_forms.rs");
-    t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
-    t.pass("tests/ui/client_multiplex_api.rs");
-    t.pass("tests/ui/codec_shared_const_api.rs");
-    t.pass("tests/ui/fixed_header_codec_aliases.rs");
-    t.pass("tests/ui/const_config_docs_example.rs");
-    t.pass("tests/ui/fragment_const_api.rs");
-    t.pass("tests/ui/streaming_route_const_api.rs");
-    t.compile_fail("tests/ui/streaming_route_rejects_non_send_handler.rs");
-    t.pass("tests/ui/app_const_api.rs");
-    t.pass("tests/ui/close_const_api.rs");
-    t.compile_fail("tests/ui/response_exhaustive_match.rs");
-    t.compile_fail("tests/ui/close_outcome_exhaustive_match.rs");
-    t.compile_fail("tests/ui/close_request_exhaustive_match.rs");
-    t.compile_fail("tests/ui/close_error_exhaustive_match.rs");
-    t.pass("tests/ui/app_recovery_hook.rs");
-    t.pass("tests/ui/app_response_sends_const_api.rs");
-    t.pass("tests/ui/server_const_api.rs");
-    t.compile_fail("tests/ui/server_rejects_non_send_factory.rs");
-    t.compile_fail("tests/ui/wireframe_result_default_rejects_unit_protocol.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_route.rs");
-    t.compile_fail("tests/ui/removed_extractor_and_app_data.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_route_response.rs");
-    t.pass("tests/ui/codec_without_default_serializer.rs");
-    t.pass("tests/ui/prepared_app_owns_non_clone_serializer.rs");
-    t.pass("tests/ui/prepared_app_borrows_message_assembler.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_borrowed_serializer.rs");
-    t.pass("tests/ui/response_handler_borrows_request.rs");
-    t.pass("tests/ui/fallback_borrows_request.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
-    t.pass("tests/ui/typed_protocol_error.rs");
-    t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");
-    t.compile_fail("tests/ui/zero_test_budget.rs");
-    t.pass("tests/ui/client_error_wildcard_match.rs");
-    t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
-    t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
-    t.pass("tests/ui/client_preamble_legacy_handler.rs");
-    t.pass("tests/ui/client_preamble_reply_handler.rs");
-    t.pass("tests/ui/client_with_codec.rs");
-    t.pass("tests/ui/client_for_stream_connect_with_pass.rs");
-    t.compile_fail("tests/ui/client_for_stream_connect_rejected.rs");
+    let cases = trybuild::TestCases::new();
+    for &(path, verdict) in FIXTURES {
+        match verdict {
+            Verdict::Pass => cases.pass(path),
+            Verdict::CompileFail => cases.compile_fail(path),
+        }
+    }
     // Pooling needs a TCP stream the pool can dial, so `connect_pool` is
-    // absent once a supplied stream is selected.
-    #[cfg(feature = "pool")]
-    t.compile_fail("tests/ui/client_for_stream_connect_pool_rejected.rs");
-    t.compile_fail("tests/ui/client_codec_setter_after_with_codec.rs");
-    t.compile_fail("tests/ui/client_codec_config_on_custom_codec.rs");
-    t.compile_fail("tests/ui/message_assembly_error_exhaustive_match.rs");
-    t.pass("tests/ui/wireframe_testing_exports.rs");
-    t.pass("tests/ui/connection_context_default_construction.rs");
-    t.compile_fail("tests/ui/connection_context_is_non_exhaustive.rs");
-    t.compile_fail("tests/ui/connection_context_preamble_requires_static.rs");
-    t.pass("tests/ui/protocol_hooks_construction.rs");
-    t.pass("tests/ui/server_shutdown_auto_traits.rs");
-    t.pass("tests/ui/server_task_guard_join.rs");
-    t.compile_fail("tests/ui/server_task_guard_is_must_use.rs");
-    t.pass("tests/ui/server_harness_exports.rs");
-    t.compile_fail("tests/ui/running_server_handle_is_must_use.rs");
-    t.compile_fail("tests/ui/shutdown_outcome_is_non_exhaustive.rs");
+    // absent once a supplied stream is selected. Both fixtures only fail for
+    // the intended reason when the feature is present.
+    if cfg!(feature = "pool") {
+        cases.compile_fail("tests/ui/client_for_stream_connect_pool_rejected.rs");
+        cases.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
+    }
     // Trybuild forwards this build's features to the fixture, so the pool
     // accessors only exist here when `test-support` is enabled. `make test`
     // runs with `--all-features`, which is where this case gets its coverage.
-    #[cfg(feature = "test-support")]
-    t.pass("tests/ui/client_pool_test_support_api.rs");
-    // The pooled client only exists with the `pool` feature. Without it the
-    // fixture would fail for the wrong reason, so it runs where the method is
-    // present and the codec bound is what rejects the call.
-    #[cfg(feature = "pool")]
-    t.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
+    if cfg!(feature = "test-support") {
+        cases.pass("tests/ui/client_pool_test_support_api.rs");
+    }
 }
 
 /// Pin the v0.6 fallible scenario signature and strict missing-step validation.

@@ -813,7 +813,7 @@ use wireframe_testing::{decode_frames, drive_with_bincode, obs_handle};
 #[tokio::test]
 async fn round_trips_with_codec() -> std::io::Result<()> {
     let app = WireframeApp::new()?
-        .route(1, Arc::new(|_: &Envelope| Box::pin(async {})))?;
+        .route(1, Arc::new(|_: &Envelope, _| Box::pin(async {})))?;
     let env = Envelope::new(1, Some(5), vec![1, 2, 3]);
     let out = drive_with_bincode(app, env).await?;
     let frames = decode_frames(&out);

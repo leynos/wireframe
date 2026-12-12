@@ -253,6 +253,28 @@ amendment in a dated addendum.
   remains free to refine them, in particular for independent lanes and for
   per-operation settlement, which the shipped loop does not have.
 
+## Addendum: 2026-12-07 — handlers and middleware have a connection scope
+
+[ADR 030](adr-0030-lend-connection-identity-and-state-to-handlers.md) gives
+route and streaming handlers, middleware, and connection setup a
+`ConnectionView` naming the connection and lending its setup value. The
+decision above stands; the statements below are superseded to the extent
+described.
+
+### Superseded: "A public connection scope for middleware is tracked by issue #1014"
+
+That scope exists. Middleware reads the view from `ServiceRequest::connection`,
+and a `from_fn` callback reads it from `Next::connection`. The close slot this
+ADR introduces is separate, and a middleware that rebuilds a request must still
+carry it.
+
+### Superseded: "Giving every handler and middleware a connection scope is the subject of issue #1014"
+
+Every dispatch surface now receives the view. It does not expose the close
+control: that remains reachable through the connection's published
+`PushHandle`, as this ADR specifies. A handler still must not await
+`PushHandle::close` on its own connection.
+
 ## References
 
 - [ADR 012: prepared application templates and connection-local runtimes](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)

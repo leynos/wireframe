@@ -98,7 +98,10 @@ fn combined_teardown(teardowns: Arc<AtomicUsize>) -> RawPhaseTeardown {
 }
 
 /// Framed setup probe: reaching it means routing ran for a hand-over.
-async fn framed_setup_probe() {
+///
+/// Setup is expected never to run, so the probe panics when called. It returns
+/// a ready future because the setup hook takes a future-returning callback.
+fn framed_setup_probe() -> std::future::Ready<()> {
     panic!("framed setup must not run");
 }
 
@@ -114,7 +117,7 @@ async fn spawn_combined_server(
         let app: WireframeApp = WireframeApp::default();
         // Hook installation currently cannot fail. This helper is not a test,
         // so fall back to the plain app instead of panicking.
-        app.on_connection_setup(framed_setup_probe)
+        app.on_connection_setup(|_| framed_setup_probe())
             .unwrap_or_default()
     })
     .workers(1)

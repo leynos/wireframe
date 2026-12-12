@@ -140,6 +140,7 @@ fn measure_with(assembly: &mut Option<MessageAssemblyState>, parked: &ParkedQueu
     let serializer = BincodeSerializer;
     let codec = TestCodec::new(1024);
     let ctx = DispatchContext {
+        connection: crate::app::ConnectionView::detached(),
         routes: &routes,
         streaming_routes: &streaming_routes,
         fallback: None,

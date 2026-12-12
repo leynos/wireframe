@@ -16,6 +16,7 @@ mod codec_driver;
 #[cfg(test)]
 mod combined_codec;
 pub(crate) mod connection_runtime;
+mod connection_view;
 mod envelope;
 pub mod error;
 pub mod fragment_utils;
@@ -34,6 +35,7 @@ mod push_diagnostics;
 mod recovery_codec;
 
 pub use builder::WireframeApp;
+pub use connection_view::ConnectionView;
 pub use envelope::{Envelope, Packet, PacketParts};
 pub use error::{PrepareError, Result, SendError};
 #[cfg(feature = "test-support")]
