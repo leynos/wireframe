@@ -119,6 +119,19 @@ def test_a_mapping_placed_lane_is_seen_as_ubicloud() -> None:
             "${{ vars.UBICLOUD_RUNNERS || 'ubuntu-latest' }}",
             id="toggle-variable-without-a-comparison",
         ),
+        pytest.param(
+            "${{ vars.UBICLOUD_RUNNERS == 'on' && 'ubuntu-latest' || 'ubicloud-standard-2' }}",
+            id="toggle-compared-with-on",
+        ),
+        pytest.param(
+            "${{ vars.UBICLOUD_RUNNERS != 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}",
+            id="toggle-negated",
+        ),
+        pytest.param(
+            "${{ vars.UBICLOUD_RUNNERS == 'off'\n&& 'ubuntu-latest' || 'ubicloud-standard-2' }}",
+            id="toggle-with-an-embedded-line-break",
+        ),
+
     ],
 )
 def test_an_unreadable_runs_on_is_refused(runs_on: object) -> None:
