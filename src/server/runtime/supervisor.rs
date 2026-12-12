@@ -195,10 +195,10 @@ where
             lifecycle.record_graceful_cancellation();
             accept_shutdown_token.cancel();
             match deadline {
-                Some(deadline) => {
+                Some(at) => {
                     select! {
                         () = &mut shutdown => {}
-                        () = tokio::time::sleep_until(deadline) => {}
+                        () = tokio::time::sleep_until(at) => {}
                         () = tracker.wait() => {}
                     }
                 }

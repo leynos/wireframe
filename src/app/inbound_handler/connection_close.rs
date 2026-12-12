@@ -153,7 +153,7 @@ where
             deadline = drain.requested(), if !drain_forwarded => {
                 drain_forwarded = true;
                 match deadline {
-                    Some(deadline) => forward_drain(close, deadline),
+                    Some(at) => forward_drain(close, at),
                     // The token is cancelled only after the deadline is
                     // stored; a request without one is treated as already
                     // expired so the connection cannot outlive the stop.
