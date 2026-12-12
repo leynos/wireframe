@@ -170,6 +170,29 @@ fn channel_clamps_capacity_to_tokio_limit() {
 }
 
 #[tokio::test]
+async fn call_reuses_the_router_across_successive_operations() {
+    let frames = vec![reply(1, &[9]), reply(2, &[8])];
+    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut router, _sink) = router(8);
+
+    let first = client
+        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+        .await
+        .expect("first routed call");
+    assert_eq!(first.payload, vec![9], "the first reply is returned");
+
+    let second = client
+        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+        .await
+        .expect("second routed call");
+    assert_eq!(
+        second.payload,
+        vec![8],
+        "the same router serves the next operation"
+    );
+}
+
+#[tokio::test]
 async fn call_overflow_retains_the_rejected_packet_and_recycles() {
     let frames = vec![push(None, &[1]), push(None, &[2]), reply(1, &[9])];
     let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");

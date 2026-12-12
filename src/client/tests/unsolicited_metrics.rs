@@ -17,6 +17,7 @@ use std::{
 
 use futures::StreamExt;
 use tokio::sync::mpsc;
+use tracing_test::traced_test;
 use wireframe_testing::ObservabilityHandle;
 
 use super::{
@@ -34,6 +35,7 @@ use crate::{
         WireframeClient,
     },
     correlation::CorrelatableFrame,
+    serializer::{BincodeSerializer, Serializer},
 };
 
 /// Run `scenario` to completion on a current-thread runtime under a fresh
@@ -192,6 +194,40 @@ fn routed_call_records_a_closed_sink_failure() {
         "unexpected error: {error:?}"
     );
     assert_sink_failure(&observability, "closed", 1);
+}
+
+#[test]
+#[traced_test]
+fn closed_sink_warning_records_the_frame_size() {
+    let expected_bytes = BincodeSerializer
+        .serialize(&push(None, &[1]))
+        .expect("serialize the refused frame")
+        .len();
+    let (_, result) = with_recorder(async {
+        let frames = vec![push(None, &[1]), reply(1, &[9])];
+        let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+        let (sender, receiver) = mpsc::channel(2);
+        drop(receiver);
+        let mut router = UnsolicitedRouter::new(CorrelationClassifier, sender);
+
+        client
+            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+            .await
+    });
+
+    result.expect_err("a dropped receiver closes the sink");
+    assert!(
+        logs_contain("outcome=\"closed\""),
+        "the refusal warning must name its outcome"
+    );
+    assert!(
+        logs_contain(&format!("frame.bytes={expected_bytes}")),
+        "the refusal warning must include the encoded frame size"
+    );
+    assert!(
+        logs_contain("correlation_id=1"),
+        "the refusal warning must include the in-flight identifier"
+    );
 }
 
 #[test]
