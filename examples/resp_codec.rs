@@ -1,14 +1,23 @@
 #![cfg(feature = "examples")]
-//! Example `RESP` framing codec wired into a `WireframeApp`.
+//! Example RESP2 subset codec wired into a `WireframeApp`.
 //!
-//! This is a minimal RESP parser/encoder that supports a subset of types:
-//! - Simple strings (`+OK`)
-//! - Integers (`:1`)
-//! - Bulk strings (`$3\r\nfoo`)
-//! - Arrays (`*2\r\n$3\r\nfoo\r\n:1`)
+//! The codec implements a restricted RESP2 subset:
+//! - Simple strings (`+OK\r\n`)
+//! - Errors (`-ERR unknown\r\n`)
+//! - Integers (`:1\r\n`)
+//! - Bulk strings (`$3\r\nfoo\r\n`, including `$-1\r\n`)
+//! - Arrays (`*2\r\n$3\r\nfoo\r\n:1\r\n`, including `*-1\r\n`)
 //!
-//! Wireframe payloads are carried in bulk strings. Other frame types are
-//! decoded for completeness but do not expose a payload for routing.
+//! It does not support RESP3 types, restricts simple strings and errors to
+//! UTF-8, and applies local limits. Decoding caps frame size, line length,
+//! array elements and nesting depth; encoding enforces frame size and nesting
+//! depth but not element count. The encoder does not reject CR or LF inside
+//! simple strings or errors, and the line parser treats a lone CR or LF as
+//! content; a value containing CRLF can therefore produce more than one wire
+//! frame, so callers must keep those values free of CR and LF. It is not a
+//! conformant Redis codec, client or server. Wireframe payloads are carried
+//! in bulk strings. Other frame types are decoded for completeness but do not
+//! expose a payload for routing.
 
 #![forbid(unsafe_code)]
 

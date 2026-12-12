@@ -7,7 +7,7 @@ use std::{
 };
 
 use wireframe::codec::{
-    examples::HotlineFrameCodec,
+    examples::FixedHeaderFrameCodec,
     CodecError,
     CodecErrorContext,
     EofError,
@@ -41,11 +41,11 @@ const ERROR_CONTEXT: CodecErrorContext = CodecErrorContext {
 )))
 .with_correlation_id(9);
 
-const HOTLINE_CODEC: HotlineFrameCodec = HotlineFrameCodec::new(1024);
+const FIXED_HEADER_CODEC: FixedHeaderFrameCodec = FixedHeaderFrameCodec::new(1024);
 
 const _: () = assert!(matches!(RECOVERY_POLICY, RecoveryPolicy::Disconnect), "assertion failed: matches!(RECOVERY_POLICY, RecoveryPolicy::Disconnect)");
 const _: () = assert!(IS_CLEAN_CLOSE, "assertion failed: IS_CLEAN_CLOSE");
 
 fn main() {
-    let _ = (RECOVERY_CONFIG, ERROR_CONTEXT, HOTLINE_CODEC);
+    let _ = (RECOVERY_CONFIG, ERROR_CONTEXT, FIXED_HEADER_CODEC);
 }

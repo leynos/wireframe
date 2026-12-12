@@ -102,3 +102,7 @@ impl FrameCodec for RespFrameCodec {
 #[cfg(test)]
 #[path = "codec_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "wire_vectors_tests.rs"]
+mod wire_vectors_tests;

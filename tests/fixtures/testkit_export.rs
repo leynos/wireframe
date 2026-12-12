@@ -7,7 +7,7 @@ use rstest::fixture;
 pub use wireframe::testkit::TestResult;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
     message_assembler::{
         AssembledMessage,
         EnvelopeId,
@@ -25,8 +25,8 @@ use wireframe::{
 
 #[derive(Default)]
 pub struct TestkitExportWorld {
-    codec: Option<HotlineFrameCodec>,
-    app: Option<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>>,
+    codec: Option<FixedHeaderFrameCodec>,
+    app: Option<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>>,
     response_payloads: Vec<Vec<u8>>,
     last_result: Option<Result<Option<AssembledMessage>, MessageAssemblyError>>,
     completed_messages: Vec<AssembledMessage>,
@@ -57,7 +57,7 @@ pub fn testkit_export_world() -> TestkitExportWorld {
 
 impl TestkitExportWorld {
     pub fn configure_app(&mut self, max_frame_length: usize) -> TestResult {
-        let codec = HotlineFrameCodec::new(max_frame_length);
+        let codec = FixedHeaderFrameCodec::new(max_frame_length);
         let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
             .with_codec(codec.clone())
             .route(

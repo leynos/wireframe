@@ -1,5 +1,11 @@
 # Zero-copy benchmark plan
 
+> **Rename note (2026-12-07):** The `hotline_*` workload identifiers, and the
+> embedded codec segment in identifiers such as
+> `middleware_passthrough_hotline_*`, measured the codec now named
+> `FixedHeaderFrameCodec` and labelled `fixed_header_*`. The matrix below is
+> preserved as recorded; only the current harness label changed.
+
 This plan defines how the zero-copy migration in Epic
 [#284](https://github.com/leynos/wireframe/issues/284) is measured. It closes
 roadmap item `1.2.1` of the
@@ -17,8 +23,9 @@ tell a real change from a measurement artefact.
 In scope:
 
 - the four stages named by roadmap items `1.2.1` and `10.2.1`;
-- the default codec path (`LengthDelimitedFrameCodec`) and one protocol-native
-  codec (`HotlineFrameCodec`);
+- the default codec path (`LengthDelimitedFrameCodec`) and one
+  non-length-delimited codec (recorded as `HotlineFrameCodec`, now
+  `FixedHeaderFrameCodec`);
 - a small (32 byte) and a large (64 KiB) payload class;
 - throughput, latency, allocation counts, and copied bytes as the four
   measurement kinds;

@@ -21,7 +21,7 @@ use tokio::{
 };
 use wireframe::{
     client::{FrameCorrelation, MultiplexConfig, multiplex},
-    codec::examples::{HotlineFrame, HotlineFrameCodec},
+    codec::examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
     metrics::MULTIPLEX_SESSION_TERMINATIONS,
 };
 
@@ -36,17 +36,17 @@ use fallible_check_eq::check_eq;
 /// Bound every wait so a wedged termination fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(5);
 
-/// Test-local adapter over the Hotline header's transaction identifier.
+/// Test-local adapter over the fixed-header frame's transaction identifier.
 #[derive(Clone)]
-struct HotlineIds;
+struct FixedHeaderIds;
 
-impl FrameCorrelation for HotlineIds {
-    type Frame = HotlineFrame;
+impl FrameCorrelation for FixedHeaderIds {
+    type Frame = FixedHeaderFrame;
     type Key = u32;
 
-    fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) { frame.transaction_id = *key; }
+    fn stamp_key(&self, frame: &mut FixedHeaderFrame, key: &u32) { frame.transaction_id = *key; }
 
-    fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
+    fn reply_key(&self, frame: &FixedHeaderFrame) -> Option<u32> { Some(frame.transaction_id) }
 }
 
 /// A transport that reads nothing and fails every write.
@@ -191,8 +191,8 @@ async fn ending_path(snapshotter: &Snapshotter, ending: Ending) -> Result<(), Bo
 async fn write_failure_path(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
     let (handle, driver) = multiplex(
         FailingWriter,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let task = tokio::spawn(driver.run());
@@ -227,17 +227,21 @@ fn dropped_path(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Build a session with the Hotline adapter.
+/// Build a session with the fixed-header adapter.
 fn session(
     client: tokio::io::DuplexStream,
 ) -> (
-    wireframe::client::MultiplexHandle<HotlineFrameCodec, HotlineIds>,
-    wireframe::client::MultiplexDriver<tokio::io::DuplexStream, HotlineFrameCodec, HotlineIds>,
+    wireframe::client::MultiplexHandle<FixedHeaderFrameCodec, FixedHeaderIds>,
+    wireframe::client::MultiplexDriver<
+        tokio::io::DuplexStream,
+        FixedHeaderFrameCodec,
+        FixedHeaderIds,
+    >,
 ) {
     multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     )
 }

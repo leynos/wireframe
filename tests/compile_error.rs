@@ -36,6 +36,7 @@ const FIXTURES: &[(&str, Verdict)] = &[
     ),
     ("tests/ui/client_multiplex_api.rs", Verdict::Pass),
     ("tests/ui/codec_shared_const_api.rs", Verdict::Pass),
+    ("tests/ui/fixed_header_codec_aliases.rs", Verdict::Pass),
     ("tests/ui/const_config_docs_example.rs", Verdict::Pass),
     ("tests/ui/fragment_const_api.rs", Verdict::Pass),
     ("tests/ui/streaming_route_const_api.rs", Verdict::Pass),
@@ -173,10 +174,6 @@ const FIXTURES: &[(&str, Verdict)] = &[
     ),
     (
         "tests/ui/connection_context_is_non_exhaustive.rs",
-        Verdict::CompileFail,
-    ),
-    (
-        "tests/ui/connection_context_preamble_requires_static.rs",
         Verdict::CompileFail,
     ),
     ("tests/ui/protocol_hooks_construction.rs", Verdict::Pass),

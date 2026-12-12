@@ -23,7 +23,6 @@
 use std::io;
 
 use futures::Sink;
-use log::warn;
 use tokio::time::Instant;
 
 use super::{
@@ -113,8 +112,9 @@ pub(super) fn graceful_expires(mode: CloseMode, started: Instant) -> Option<Inst
 ///
 /// # Errors
 ///
-/// Returns the transport error raised while delivering the reply. No close is
-/// recorded then: the error ends the connection by itself.
+/// Returns the transport error raised while delivering the reply, or the
+/// error from recording a close the reply asked for. Either ends the
+/// connection by itself.
 pub(super) async fn deliver_then_close<S, K, F>(
     ctx: &mut ResponseContext<'_, S, K, F>,
     reply: ReplyDelivery,
@@ -160,10 +160,9 @@ where
 {
     let ReplyDelivery { span, response } = reply;
     let outcome = deliver(ctx, span, response, None).await?;
-    if let Err(error) = ctx.actor.close_after_reply_at(mode, now) {
-        warn!("the delivered reply's close could not be recorded: {error}");
-        return Ok(Dispatch::Stop);
-    }
+    ctx.actor
+        .close_after_reply_at(mode, now)
+        .map_err(io::Error::other)?;
     // An immediate close cancels the remaining work, so nothing may be
     // dispatched after the reply it delivers. Only a graceful close returns
     // to the loop and lets its drain run.
@@ -199,17 +198,13 @@ where
     // close is visible from the reply's first poll: the peer watch stops
     // reading inbound input and the deadline bounds the delivery itself.
     let window = expires.saturating_duration_since(now);
-    if let Err(error) = ctx
-        .actor
+    ctx.actor
         .close_after_reply_at(Some(CloseMode::graceful(window)), now)
-    {
-        warn!("the reply's close could not be recorded: {error}");
-        return Ok(Dispatch::Stop);
-    }
+        .map_err(io::Error::other)?;
     if expires <= now {
         // The deadline passed before delivery began: nothing more may be
         // written. Escalate so the loop preempts rather than draining.
-        escalate_to_immediate(ctx, now);
+        escalate_to_immediate(ctx, now)?;
         return Ok(Dispatch::Stop);
     }
     let delivered = tokio::time::timeout(
@@ -218,13 +213,13 @@ where
     )
     .await;
     let Some(outcome) = bounded_delivery(delivered)? else {
-        escalate_to_immediate(ctx, now);
+        escalate_to_immediate(ctx, now)?;
         return Ok(Dispatch::Stop);
     };
     if matches!(close.mode, Some(CloseMode::Immediate)) {
         // The reply finished inside the earlier graceful bound; the delivered
         // immediate close now applies behind it.
-        escalate_to_immediate(ctx, now);
+        escalate_to_immediate(ctx, now)?;
         return Ok(Dispatch::Stop);
     }
     Ok(dispatch_after(outcome))
@@ -248,17 +243,21 @@ fn bounded_delivery(
 }
 
 /// Record an immediate close for a reply that will not be delivered.
-fn escalate_to_immediate<S, K, F>(ctx: &mut ResponseContext<'_, S, K, F>, now: Instant)
+///
+/// The error is returned rather than logged: the connection boundary must
+/// report a close it could not record instead of hiding the failure here.
+fn escalate_to_immediate<S, K, F>(
+    ctx: &mut ResponseContext<'_, S, K, F>,
+    now: Instant,
+) -> io::Result<()>
 where
     S: Serializer + Send + Sync,
     K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
-    if let Err(error) = ctx
-        .actor
+    ctx.actor
         .close_after_reply_at(Some(CloseMode::Immediate), now)
-    {
-        warn!("the immediate close could not be recorded: {error}");
-    }
+        .map_err(io::Error::other)?;
+    Ok(())
 }

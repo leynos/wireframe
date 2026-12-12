@@ -9,11 +9,11 @@ use tokio::{
 };
 use wireframe::{
     client::{MultiplexConfig, multiplex},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
 };
 use wireframe_testing::TestResult;
 
-use crate::support::{CALL_TIMEOUT, HotlineIds, check, read_frame, write_reply};
+use crate::support::{CALL_TIMEOUT, FixedHeaderIds, check, read_frame, write_reply};
 
 /// A retained published key keeps the driver reading until its late reply
 /// retires it, even though every handle is gone.
@@ -22,8 +22,8 @@ async fn last_handle_loss_waits_for_a_retained_reply() -> TestResult {
     let (client, mut peer) = duplex(4096);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let mut driver_task = tokio::spawn(driver.run());
@@ -57,8 +57,8 @@ async fn a_blocked_write_survives_until_the_peer_closes() -> TestResult {
     let (client, mut peer) = duplex(64);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let mut driver_task = tokio::spawn(driver.run());

@@ -29,7 +29,8 @@ Paths below are relative to the `wireframe_testing/` package.
 
 - `src/lib.rs` re-exports the public API.
 - `src/helpers/` provides in-memory drivers and codec-aware encode/decode
-  helpers, with reusable frame fixtures in `src/helpers/codec_fixtures.rs`.
+  helpers, with reusable frame fixtures in `src/helpers/codec_fixtures/`
+  (`mod.rs` for the public API and `internal.rs` for wire construction).
 - `src/integration_helpers.rs` exposes shared helpers for integration tests.
 - `src/reassembly/` contains deterministic assertion helpers for fragment and
   message-assembly outcomes.
@@ -438,7 +439,9 @@ Add reusable fixtures to avoid duplicated framing logic in tests:
 - Default codec fixtures that yield `Bytes` frames, oversized payloads, and
   truncated prefixes for negative tests.
 - Example codec fixtures that mirror `wireframe::codec::examples` (for example
-  Hotline and MySQL), including helpers for correlation identifiers.
+  the custom fixed header and MySQL), including helpers for correlation
+  identifiers. The fixed-header fixtures produce the custom layout, not a real
+  protocol's wire bytes.
 - Invalid frame builders (bad lengths, missing headers, truncated payloads) for
   codec error and recovery assertions.
 

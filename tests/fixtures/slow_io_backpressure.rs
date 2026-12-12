@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use rstest::fixture;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
     serializer::{BincodeSerializer, Serializer},
 };
 pub use wireframe_testing::TestResult;
@@ -174,11 +174,11 @@ impl SlowIoBackpressureWorld {
 
     fn build_app(
         &self,
-    ) -> Result<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>, String> {
+    ) -> Result<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>, String> {
         let max_frame_length = self
             .max_frame_length
             .ok_or_else(|| "max frame length not configured".to_owned())?;
-        let codec = HotlineFrameCodec::new(max_frame_length);
+        let codec = FixedHeaderFrameCodec::new(max_frame_length);
         WireframeApp::<BincodeSerializer, (), Envelope>::new()
             .map_err(|e| format!("app init: {e}"))?
             .with_codec(codec)
@@ -201,7 +201,7 @@ impl SlowIoBackpressureWorld {
         }
 
         let app = self.build_app()?;
-        let codec = HotlineFrameCodec::new(
+        let codec = FixedHeaderFrameCodec::new(
             self.max_frame_length
                 .ok_or("max frame length not configured")?,
         );

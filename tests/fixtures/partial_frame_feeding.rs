@@ -9,7 +9,7 @@ use futures::future::BoxFuture;
 use rstest::fixture;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
     fragment::Fragmenter,
     serializer::{BincodeSerializer, Serializer},
 };
@@ -22,8 +22,8 @@ pub use wireframe_testing::TestResult;
 /// implementation that redacts the app field.
 #[derive(Default)]
 pub struct PartialFrameFeedingWorld {
-    codec: Option<HotlineFrameCodec>,
-    app: Option<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>>,
+    codec: Option<FixedHeaderFrameCodec>,
+    app: Option<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>>,
     fragmenter: Option<Fragmenter>,
     response_payloads: Vec<Vec<u8>>,
     fragment_feeding_completed: bool,
@@ -55,12 +55,12 @@ pub fn partial_frame_feeding_world() -> PartialFrameFeedingWorld {
 }
 
 impl PartialFrameFeedingWorld {
-    /// Configure the app with a `HotlineFrameCodec`.
+    /// Configure the app with a `FixedHeaderFrameCodec`.
     ///
     /// # Errors
     /// Returns an error if the app or route registration fails.
     pub fn configure_app(&mut self, max_frame_length: usize) -> TestResult {
-        let codec = HotlineFrameCodec::new(max_frame_length);
+        let codec = FixedHeaderFrameCodec::new(max_frame_length);
         let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
             .with_codec(codec.clone())
             .route(

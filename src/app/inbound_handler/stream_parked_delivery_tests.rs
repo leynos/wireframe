@@ -290,6 +290,58 @@ async fn a_close_window_extends_a_blocked_admission() {
     );
 }
 
+/// A recorded graceful close still expires a blocked admission at its deadline.
+///
+/// The shared account is never released, so the admission cannot finish. The
+/// ordinary read wait is shorter than the close; the exchange must last until
+/// the close deadline and then abandon the body there rather than at the read
+/// timeout.
+#[tokio::test(start_paused = true)]
+async fn a_close_deadline_expires_a_blocked_admission() {
+    let queued = QueuedBytes::new();
+    let (holder, _held) = accounted_body_channel(1, queued.clone());
+    holder
+        .send_chunk(Bytes::from_static(b"held"), 0, usize::MAX)
+        .await
+        .expect("an empty queue admits one chunk");
+    let (sender, _body) = accounted_body_channel(1, queued);
+
+    let mut response: HandlerFuture = Box::pin(std::future::pending());
+    let close = CloseControl::new();
+    close.attach();
+    close
+        .request(CloseMode::graceful(Duration::from_millis(100)))
+        .expect("the attached control accepts a close");
+    let expires = close
+        .drain_deadline()
+        .expect("the close records its deadline");
+    let window = WaitWindow {
+        deadline: Instant::now() + wait(),
+        close: &close,
+    };
+    let offer = PrefilledOffer {
+        body: Bytes::from_static(b"abcd"),
+        message_id: PARKED_MESSAGE_ID,
+    };
+    let settled = race_delivery(
+        window,
+        deliver_prefilled(sender, offer, tight_budget(), window),
+        &mut response,
+        UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
+    )
+    .await;
+
+    assert_eq!(
+        settled,
+        HandlerWait::Deadline,
+        "the close deadline must end the blocked admission"
+    );
+    assert!(
+        Instant::now() >= expires,
+        "the close deadline, not the shorter read wait, must bound the admission"
+    );
+}
+
 /// The deadline one delivery and its handler share.
 fn deadline() -> Instant { Instant::now() + wait() }
 
