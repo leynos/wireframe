@@ -80,7 +80,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Rust
-        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/setup-rust@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
         # Both inputs resolve to `true`, the action's defaults, on a pull
         # request, so that lane is unchanged. On a push this job is on the
         # hosted pool and must write no Rust cache. `save-cache` keeps the
@@ -130,7 +130,7 @@ jobs:
       - name: Install mdtablefix
         # `make check-fmt` runs `mdtablefix --check --git`; 0.6.0 is the
         # first release with `--check` and `--git`.
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
         with:
           version: "0.6.1"
 
@@ -143,13 +143,13 @@ jobs:
         # and the cache, and it takes the lint suite from the rolling release;
         # it refuses a suite pin, so none is passed. The Makefile's
         # `install-whitaker` target is the contributor's route, not CI's.
-        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-whitaker@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
       - name: Set up uv for the YAML lint tools
         uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
         with:
           enable-cache: false
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
       - name: Lint
         run: make lint
       - name: Setup uv
@@ -162,7 +162,7 @@ jobs:
       # Merman comes from its release archive, verified against a pinned
       # checksum, rather than being compiled from crates.io on every run.
       - name: Install Nixie and Merman CLI
-        uses: leynos/shared-actions/.github/actions/install-nixie@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-nixie@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
         with:
           nixie-version: '1.1.0'
           merman-version: '0.7.0'
@@ -220,7 +220,7 @@ jobs:
       # coverage-main.yml uploads, and it needs nothing from here.
       - name: Test and Measure Coverage
         if: github.event_name == 'pull_request'
-        uses: leynos/shared-actions/.github/actions/generate-coverage@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/generate-coverage@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
         with:
           output-path: lcov.info
           format: lcov
@@ -279,7 +279,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Rust
-        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/setup-rust@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
         # The inputs `build-test` resolves on a pull request, stated: this
         # job owns the save.
         with:
@@ -308,7 +308,7 @@ jobs:
         timeout-minutes: 30
         run: make test-documentation-contracts
       - name: Install Whitaker
-        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-whitaker@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
       # `make lint` also runs yamllint and actionlint, which need these, and
       # stays whole so the compile matches the lane's.
       - name: Set up uv for the YAML lint tools
@@ -316,7 +316,7 @@ jobs:
         with:
           enable-cache: false
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
       - name: Lint
         run: make lint
       - name: Feature-gate compile checks
