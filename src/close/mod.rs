@@ -41,10 +41,6 @@ pub(crate) use self::{
 /// when it is slept on.
 const FAR_FUTURE: Duration = Duration::from_hours(24 * 365 * 30);
 
-/// Resolve a relative deadline against the clock, clamped to [`FAR_FUTURE`].
-#[cfg(not(loom))]
-fn deadline_after(deadline: Duration) -> Instant { deadline_from(Instant::now(), deadline) }
-
 /// Resolve `deadline` from an explicit start, clamped to [`FAR_FUTURE`].
 ///
 /// A handler's deadline starts when it returned its response and the route

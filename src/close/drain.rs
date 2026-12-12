@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(not(loom))]
-use super::deadline_after;
+use super::deadline_from;
 
 /// Cloneable, one-shot request to drain every connection by a deadline.
 ///
@@ -38,15 +38,35 @@ struct DrainState {
 impl DrainSignal {
     /// Request a drain that must finish within `deadline` of now.
     ///
-    /// The first request wins; a later one leaves its deadline in force.
+    /// The first request wins; a later one leaves its deadline in force. The
+    /// clock is read here; a caller that already has the instant uses
+    /// [`Self::request_at`].
     ///
     /// The server's `stop_with_drain` is the production caller. Server code is
     /// excluded from a `--cfg loom` build, where nothing drives the signal
     /// directly, so the method is gated to match.
     #[cfg(not(loom))]
     pub(crate) fn request(&self, deadline: Duration) -> bool {
+        self.request_at(Instant::now(), deadline)
+    }
+
+    /// Request a drain that must finish within `deadline` of `now`.
+    ///
+    /// The instant-taking twin lets a caller that already read the clock
+    /// request the drain without a second, hidden clock read. The first
+    /// request wins; a later one leaves its deadline in force.
+    ///
+    /// The server's `stop_with_drain` is the production caller. Server code is
+    /// excluded from a `--cfg loom` build, where nothing drives the signal
+    /// directly, so the method is gated to match.
+    #[cfg(not(loom))]
+    pub(crate) fn request_at(&self, now: Instant, deadline: Duration) -> bool {
         // A deadline that is already set belongs to the first request.
-        let first = self.inner.deadline.set(deadline_after(deadline)).is_ok();
+        let first = self
+            .inner
+            .deadline
+            .set(deadline_from(now, deadline))
+            .is_ok();
         // Cancelled after the deadline is stored, so a connection woken by the
         // token always finds the deadline that goes with it. A repeat still
         // cancels, so waiters that arrived later proceed under the first
@@ -63,6 +83,10 @@ impl DrainSignal {
     pub(crate) fn deadline(&self) -> Option<Instant> { self.inner.deadline.get().copied() }
 
     /// Complete once a drain is requested, yielding its deadline.
+    ///
+    /// The token is cancelled only after the deadline is stored, so a woken
+    /// waiter always finds it; the fallback totalises the API for a state the
+    /// private token cannot reach.
     pub(crate) async fn requested(&self) -> Instant {
         self.inner.requested.cancelled().await;
         self.inner
