@@ -8,6 +8,7 @@
 use std::io;
 
 use futures::Sink;
+use tokio::time::Instant;
 
 use super::response::DeliverySpan;
 use crate::{
@@ -24,10 +25,14 @@ use crate::{
 };
 
 /// Install `response` on the actor and drive it through the connection sink.
+///
+/// `deadline` is the reply's graceful limit, checked after each frame's
+/// `before_send` hook; it is absent when the reply carries no bound.
 pub(super) async fn drive_through_actor<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: &DeliverySpan,
     response: Response<Envelope, ErasedProtocolError>,
+    deadline: Option<Instant>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -40,7 +45,8 @@ where
         ctx.codec,
         &mut *ctx.sink,
         &mut *ctx.pipeline,
-    );
+    )
+    .with_deadline(deadline);
     ctx.actor
         .install_response(response, delivery.correlation_id, &mut sink)
         .await

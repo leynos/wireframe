@@ -146,7 +146,10 @@ impl<F, E> Response<F, E> {
     /// well as the drain behind it, and it also bounds middleware that runs
     /// after the handler returns. A streamed
     /// reply still being written when the deadline passes is abandoned, and
-    /// the connection closes at once.
+    /// the connection closes at once. If middleware delivers a different
+    /// response that asks for an immediate close, the first route call's
+    /// graceful deadline still bounds that delivery; the immediate close then
+    /// applies behind it.
     ///
     /// The close travels with the response itself, so a handler that returns
     /// it still closes its connection when that response is delivered. The
