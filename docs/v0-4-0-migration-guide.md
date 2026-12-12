@@ -1088,10 +1088,13 @@ These features are opt-in:
 - **`WireframeServer::spawn`** runs the server in the background and returns a
   cloneable `ServerShutdown` with `stop()` and `drained()`. See
   [Running servers](users-guide.md#running-servers).
-- **`PushHandle::close`, `SessionRegistry::close`, `Response::close_after`, and
-  `ServerShutdown::stop_with_drain`** close a connection from the server's
-  side, gracefully or immediately. See
-  [Closing a connection](users-guide.md#closing-a-connection).
+- **`PushHandle::close`, `SessionRegistry::close`, and
+  `Response::close_after`** close a connection from the server's side,
+  gracefully or immediately. **`ServerShutdown::stop_with_drain`** requests a
+  graceful close for every connection, and **`ServerShutdown::stop`** stops the
+  server immediately. See
+  [Closing a connection](users-guide.md#closing-a-connection) and
+  [Shutting down](users-guide.md#shutting-down).
 - **`wireframe_testing::spawn_wireframe_server`** starts a real test server
   under the protocol configuration. See
   [the lifecycle harness](#start-a-test-server-with-the-lifecycle-harness).

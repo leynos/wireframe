@@ -54,13 +54,15 @@ carries it out. A graceful close is carried out at the session's own safe frame
 boundaries. An immediate close, and a graceful close whose deadline has passed,
 do not wait for a boundary: they preempt the session's work as a whole, so a
 handler that never returns cannot hold them. A handler requests the close of
-its own session without awaiting it, because the session cannot finish closing
-until that handler returns. Requests are idempotent, an immediate request
-escalates a graceful one, and a request against a session that has already
-ended is a reported no-op. The shipped connection loop already provides this
-contract as an interim capability.[^1] Errors distinguish transport,
-peer-decode, adapter-contract, application, resource-exhaustion, and shutdown
-failures. Distinct recovery paths must not be collapsed.
+its own session without awaiting it: an immediate request pre-empts the handler
+at once, and a graceful request pre-empts it when the deadline passes, so the
+await never returns an outcome to the handler and the session closes without
+it. Requests are idempotent, an immediate request escalates a graceful one, and
+a request against a session that has already ended is a reported no-op. The
+shipped connection loop already provides this contract as an interim
+capability.[^1] Errors distinguish transport, peer-decode, adapter-contract,
+application, resource-exhaustion, and shutdown failures. Distinct recovery
+paths must not be collapsed.
 
 ## Independent progress and work placement
 
@@ -219,11 +221,12 @@ task, including server stop routed through the session, reconcile with ADR
 pending writes to be abandoned. ADR 028 decides it for the shipped API:[^1]
 `stop()` keeps that contract, and a separate stop with a drain deadline routes
 a graceful close to every connection, so the server attempts to write accepted
-output, up to that deadline, before the worker stop token is cancelled. The
-final accepted frame is locally written evidence, not peer receipt, and the
-existing limits on unread bytes and partially written frames are preserved. The
-driver adopts that decision as its starting point; refining it for independent
-lanes and per-operation settlement remains this RFC's work.
+output, up to that deadline, before the worker stop token is cancelled. A
+completed write is locally written evidence, not peer receipt, and a deadline
+can still abandon the final accepted frame. The existing limits on unread bytes
+and partially written frames are preserved. The driver adopts that decision as
+its starting point; refining it for independent lanes and per-operation
+settlement remains this RFC's work.
 
 [^1]: [ADR 028](../adrs/adr-0028-server-initiated-connection-close.md) and
       [issue #1017](https://github.com/leynos/wireframe/issues/1017), which

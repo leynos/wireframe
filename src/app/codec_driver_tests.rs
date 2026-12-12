@@ -19,6 +19,7 @@ use super::*;
 use crate::{
     app::combined_codec::{ConnectionCodec, connection_codec},
     codec::{LengthDelimitedFrameCodec, MIN_FRAME_LENGTH},
+    fragment::{FragmentHeader, FragmentIndex, MessageId, encode_fragment_payload},
     hooks::{ConnectionContext, CustomProtocolHooks, ErasedProtocolError},
     serializer::{BincodeSerializer, Serializer},
 };
@@ -157,6 +158,59 @@ fn pipeline_without_fragmentation(pipeline: FramePipeline) {
     assert!(!pipeline.has_fragmentation());
 }
 
+/// Fragmentation-enabled pipeline whose zero reassembly timeout makes any
+/// buffered partial immediately stale.
+#[fixture]
+fn zero_timeout_fragmentation_pipeline() -> FramePipeline {
+    let config = FragmentationConfig {
+        fragment_payload_cap: NonZeroUsize::new(64).expect("fragment payload cap must be non-zero"),
+        max_message_size: NonZeroUsize::new(1024).expect("message size limit must be non-zero"),
+        max_concurrent_partials: None,
+        max_buffered_bytes: None,
+        reassembly_timeout: Duration::ZERO,
+    };
+    FramePipeline::new(Some(config))
+}
+
+/// `FramePipeline::purge_expired` must delegate its sweep to the fragmentation
+/// adapter.
+///
+/// A zero reassembly timeout makes the buffered partial stale immediately, so
+/// a delegated sweep evicts it and the adapter then reports nothing left. A
+/// pipeline whose `purge_expired` is a no-op — the `()` mutant at
+/// `FramePipeline::purge_expired` — leaves the partial for the explicit
+/// adapter call to evict, so this test fails.
+#[rstest]
+fn pipeline_purge_expired_delegates_to_fragmentation(
+    #[from(zero_timeout_fragmentation_pipeline)] mut pipeline: FramePipeline,
+) {
+    let header = FragmentHeader::new(MessageId::new(7), FragmentIndex::zero(), false);
+    let payload =
+        encode_fragment_payload(header, b"partial").expect("fragment payload should encode");
+    let envelope = Envelope::new(1, None, payload);
+
+    let reassembled = pipeline
+        .fragmentation_mut()
+        .expect("pipeline must have fragmentation enabled")
+        .reassemble(envelope)
+        .expect("one valid fragment should not fail reassembly");
+    assert!(
+        reassembled.is_none(),
+        "a single non-final fragment must not complete a message"
+    );
+
+    pipeline.purge_expired();
+
+    let remaining = pipeline
+        .fragmentation_mut()
+        .expect("pipeline must have fragmentation enabled")
+        .purge_expired();
+    assert!(
+        remaining.is_empty(),
+        "pipeline purge must evict the expired partial, remaining: {remaining:?}"
+    );
+}
+
 /// `before_send` mutates every frame flushed from the pipeline.
 #[rstest]
 #[tokio::test]
@@ -181,7 +235,7 @@ async fn before_send_mutates_every_flushed_frame() {
         codec: &codec,
         sink: &mut server,
     };
-    flush_pipeline_output(&mut transport, &mut pipeline)
+    flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect("flush should succeed");
     drop(server);
@@ -228,7 +282,7 @@ async fn before_send_runs_for_each_fragment() {
         codec: &codec,
         sink: &mut server,
     };
-    flush_pipeline_output(&mut transport, &mut pipeline)
+    flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect("flush should succeed");
     drop(server);
@@ -270,7 +324,7 @@ async fn default_hooks_leave_frames_unchanged() {
         codec: &codec,
         sink: &mut server,
     };
-    flush_pipeline_output(&mut transport, &mut pipeline)
+    flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect("flush should succeed");
     drop(server);
@@ -307,7 +361,7 @@ async fn before_send_output_over_the_frame_limit_fails_the_send() {
         sink: &mut server_framed,
     };
 
-    let error = flush_pipeline_output(&mut transport, &mut pipeline)
+    let error = flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect_err("a frame grown past the codec limit must not be sent");
     assert!(

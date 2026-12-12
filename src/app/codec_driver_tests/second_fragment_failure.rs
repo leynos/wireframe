@@ -122,7 +122,7 @@ async fn flush_reports_a_failure_on_the_second_fragment() {
         sink: &mut framed,
     };
 
-    let error = flush_pipeline_output(&mut transport, &mut pipeline)
+    let error = flush_pipeline_output(&mut transport, &mut pipeline, None)
         .await
         .expect_err("a failure on the second fragment must be reported");
 

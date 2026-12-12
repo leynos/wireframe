@@ -244,8 +244,12 @@ where
 /// Re-read the close bounds after the protocol hook.
 ///
 /// The hook may request a server drain or an immediate close, so an abort and
-/// the deadline are both checked here; the clock is sampled either side of the
-/// deadline read so a request between them is still seen.
+/// the deadline are both checked here. The deadline is read on both sides of
+/// the check so a request that lands between the reads is still seen, and the
+/// boundary is sampled after the final read: a zero-duration drain recorded
+/// between the reads then compares as already expired, rather than as later
+/// than the clock that judges it. Sampling the boundary first would let the
+/// biased write race reach a ready sink after that deadline.
 fn check_post_hook<F>(check: &mut BoundaryCheck<'_, F>) -> BoundaryDecision
 where
     F: FrameCodec,
@@ -255,13 +259,13 @@ where
         return BoundaryDecision::Discard;
     }
     let at_before = check.deadline.instant();
-    let boundary = Instant::now();
     let at = earlier_deadline(at_before, check.deadline.instant());
+    let boundary = Instant::now();
     if check.deadline.aborting() {
         check.record(CloseDiscard::Immediate);
         return BoundaryDecision::Discard;
     }
-    if at.is_some_and(|deadline_at| boundary >= deadline_at) {
+    if is_expired(at, boundary) {
         check.record_boundary_discard();
         return BoundaryDecision::Discard;
     }
@@ -269,6 +273,15 @@ where
         deadline: at,
         now: boundary,
     }
+}
+
+/// Whether a deadline read before `boundary` has already expired.
+///
+/// `boundary` must be sampled after the final deadline read. A zero-duration
+/// drain recorded between the reads then carries a deadline the boundary
+/// already meets, so a ready sink cannot take the frame after it.
+fn is_expired(deadline: Option<Instant>, boundary: Instant) -> bool {
+    deadline.is_some_and(|at| boundary >= at)
 }
 
 /// Write one accepted frame under the close's bounds.

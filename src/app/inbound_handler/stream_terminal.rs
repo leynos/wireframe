@@ -9,7 +9,7 @@
 use std::{future::Future, io, time::Duration};
 
 use bytes::Bytes;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
 use super::{
     stream_active::{BodyIdentity, HandlerFuture, PendingSend},
@@ -97,10 +97,13 @@ pub(super) async fn deliver_then_await(
     handler: &mut HandlerFuture,
 ) -> HandlerWait {
     let FailureDelivery { failure, sender } = delivery;
-    let deadline = Instant::now() + wait;
+    let window = WaitWindow {
+        deadline: Instant::now() + wait,
+        close,
+    };
     race_delivery(
-        WaitWindow { deadline, close },
-        deliver_terminal(deadline, failure, sender),
+        window,
+        deliver_terminal(window, failure, sender),
         handler,
         UnsettledDelivery::counted(StreamingBodyOutcome::DeliveryTimeout),
     )
@@ -140,13 +143,16 @@ pub(super) async fn deliver_final_chunk_then_await(
     delivery: FinalDelivery,
     handler: &mut HandlerFuture,
 ) -> HandlerWait {
-    let deadline = Instant::now() + wait;
+    let window = WaitWindow {
+        deadline: Instant::now() + wait,
+        close,
+    };
     // The identity is copied out before the delivery moves into its future: if
     // the deadline drops that future, this is the only name the body has.
     let identity = delivery.identity;
-    let sending = send_final_chunk(deadline, delivery);
+    let sending = send_final_chunk(window, delivery);
     race_delivery(
-        WaitWindow { deadline, close },
+        window,
         sending,
         handler,
         UnsettledDelivery::final_chunk(identity),
@@ -273,8 +279,10 @@ where
 /// Hand a completed final chunk to its handler, reporting what became of it.
 ///
 /// A final chunk is the last thing a body sends, so no later chunk can report
-/// its fate: the outcome recorded here is the whole record of the body.
-async fn send_final_chunk(deadline: Instant, delivery: FinalDelivery) -> Delivery {
+/// its fate: the outcome recorded here is the whole record of the body. The
+/// wait is the close-aware window, so a handler admitted before a graceful
+/// close may still make room after the ordinary read timeout has passed.
+async fn send_final_chunk(window: WaitWindow<'_>, delivery: FinalDelivery) -> Delivery {
     let FinalDelivery {
         identity,
         pending,
@@ -282,19 +290,19 @@ async fn send_final_chunk(deadline: Instant, delivery: FinalDelivery) -> Deliver
     } = delivery;
     let PendingSend { sender, chunk, .. } = pending;
     let admitted = sender.send_chunk(chunk, budget.other_retained, budget.limit);
-    match timeout_at(deadline, admitted).await {
-        Ok(Ok(())) => {
+    match bounded_send(window, admitted).await {
+        Some(Ok(())) => {
             StreamingBodyOutcome::Delivered.record();
             Delivery::Accepted
         }
-        Ok(Err(gone)) => {
+        Some(Err(gone)) => {
             stream_diagnostics::final_chunk_refused(identity, gone);
             StreamingBodyOutcome::Abandoned.record();
             Delivery::ReceiverGone
         }
         // The handler never made room, so the body it was owed is abandoned.
         // The wait already returned `Deadline`, which suppresses the reply.
-        Err(_elapsed) => {
+        None => {
             stream_diagnostics::final_chunk_timed_out(identity);
             StreamingBodyOutcome::Abandoned.record();
             Delivery::TimedOut
@@ -302,27 +310,46 @@ async fn send_final_chunk(deadline: Instant, delivery: FinalDelivery) -> Deliver
     }
 }
 
+/// Await one body send under the close-aware wait.
+///
+/// Returns `None` when the wait expires with the send still pending. A send
+/// that settles first wins even at the boundary, matching the delivery race:
+/// the channel already accepted the value, so reporting a timeout would
+/// abandon a body that was in fact handed over.
+async fn bounded_send<F, T>(window: WaitWindow<'_>, sending: F) -> Option<T>
+where
+    F: Future<Output = T>,
+{
+    tokio::select! {
+        biased;
+        settled = sending => Some(settled),
+        () = wait_until(window) => None,
+    }
+}
+
 /// Tell the handler that its body failed, without waiting indefinitely.
 ///
 /// The outcome is returned rather than only logged, because it decides whether
-/// waiting for the handler can still produce a reply worth forwarding.
+/// waiting for the handler can still produce a reply worth forwarding. The
+/// wait is the close-aware window, so a close recorded after the exchange was
+/// admitted can extend the delivery past the ordinary read timeout.
 async fn deliver_terminal(
-    deadline: Instant,
+    window: WaitWindow<'_>,
     failure: TerminalFailure,
     sender: AccountedBodySender,
 ) -> Delivery {
     let TerminalFailure { identity, error } = failure;
-    match timeout_at(deadline, sender.send_terminal(error)).await {
-        Ok(Ok(())) => {
+    match bounded_send(window, sender.send_terminal(error)).await {
+        Some(Ok(())) => {
             StreamingBodyOutcome::Terminal.record();
             Delivery::Accepted
         }
-        Ok(Err(gone)) => {
+        Some(Err(gone)) => {
             stream_diagnostics::terminal_receiver_gone(identity, gone);
             StreamingBodyOutcome::Abandoned.record();
             Delivery::ReceiverGone
         }
-        Err(_elapsed) => {
+        None => {
             stream_diagnostics::terminal_delivery_timed_out(identity);
             StreamingBodyOutcome::DeliveryTimeout.record();
             Delivery::TimedOut

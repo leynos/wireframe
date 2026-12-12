@@ -106,7 +106,7 @@ async fn exercise_fragmented_property_case(
         codec: &codec,
         sink: &mut server,
     };
-    flush_pipeline_output(&mut transport, &mut pipeline).await?;
+    flush_pipeline_output(&mut transport, &mut pipeline, None).await?;
     drop(server);
 
     let frames = collect_frames(&mut client).await;
