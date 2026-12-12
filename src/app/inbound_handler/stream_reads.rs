@@ -64,6 +64,11 @@ where
     pub(super) async fn next_event(&mut self, state: &mut LoopState) -> Event<F::Frame> {
         let read_timeout_ms = self.ctx.read_timeout_ms;
         let shutdown = self.shutdown;
+        // A close requested while the step's upkeep ran must stop the probe
+        // below from reading a frame the connection will never serve.
+        if self.is_closing() {
+            return Event::CloseRequested;
+        }
         // The probe is the reader's turn, so it is spent whether or not it
         // produces a frame.
         if std::mem::take(&mut state.serve_read_first) {
@@ -96,13 +101,18 @@ where
         } = self;
         let shutdown = self.shutdown;
         let push_lanes_open = actor.has_open_push_lanes();
+        let closing = self.close.drain_requested();
         let read = read_event(
             inbound,
             reader,
             recovery,
             ReadBounds::new(read_timeout_ms, shutdown),
         );
-        race_event(actor, state.streams.active.as_mut(), push_lanes_open, read).await
+        let work = WorkSources {
+            active: state.streams.active.as_mut(),
+            push_lanes_open,
+        };
+        race_event(actor, work, closing, read).await
     }
 
     /// Read the next inbound frame and classify it for the loop.
@@ -140,24 +150,42 @@ impl<'a> ReadBounds<'a> {
     }
 }
 
-/// Race queued pushes, the live handler, and the inbound read.
+/// The connection's own sources of work, raced against the inbound read.
+struct WorkSources<'a> {
+    /// The live streaming exchange, when a request body owns the slot.
+    active: Option<&'a mut ActiveStream>,
+    /// Whether any push lane can still produce frames.
+    push_lanes_open: bool,
+}
+
+/// Race a close request, queued pushes, the live handler, and the inbound read.
 ///
 /// The handler branch is part of every race rather than a second select: with
 /// no live exchange its future never resolves, and the select waits on the
 /// other two exactly as it would with the branch omitted. Keeping one race
 /// means the ordering that favours pushes cannot drift between the two cases.
-async fn race_event<Fr, D>(
+///
+/// A requested graceful close wins the race outright. It stops the loop from
+/// taking another push batch or another frame, and the frames still queued
+/// are written by the close itself.
+async fn race_event<Fr, C, D>(
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, Fr>,
-    active: Option<&mut ActiveStream>,
-    push_lanes_open: bool,
+    work: WorkSources<'_>,
+    closing: C,
     read: D,
 ) -> Event<Fr>
 where
     Fr: Send + 'static,
+    C: Future<Output = ()>,
     D: Future<Output = Event<Fr>>,
 {
+    let WorkSources {
+        active,
+        push_lanes_open,
+    } = work;
     tokio::select! {
         biased;
+        () = closing => Event::CloseRequested,
         pushes = actor.next_pushes(), if push_lanes_open => push_event(pushes),
         outcome = poll_live(active) => Event::Handler(outcome),
         event = read => event,

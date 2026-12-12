@@ -109,12 +109,12 @@ pub(super) const fn empty_measurement() -> Measurement {
 /// };
 ///
 /// let workload = BenchmarkWorkload {
-///     codec: CodecUnderTest::Hotline,
+///     codec: CodecUnderTest::FixedHeader,
 ///     payload_class: PayloadClass::Large,
 /// };
 /// assert_eq!(
 ///     pipeline_label("middleware_passthrough", workload, AccessMode::ReadOnly),
-///     "middleware_passthrough_hotline_large_readonly"
+///     "middleware_passthrough_fixed_header_large_readonly"
 /// );
 /// ```
 #[must_use]
@@ -139,12 +139,12 @@ pub fn pipeline_label(stage: &str, workload: BenchmarkWorkload, mode: AccessMode
 /// };
 ///
 /// let workload = BenchmarkWorkload {
-///     codec: CodecUnderTest::Hotline,
+///     codec: CodecUnderTest::FixedHeader,
 ///     payload_class: PayloadClass::Small,
 /// };
 /// assert_eq!(
 ///     workload_label("outbound_serialize", workload),
-///     "outbound_serialize_hotline_small"
+///     "outbound_serialize_fixed_header_small"
 /// );
 /// ```
 #[must_use]

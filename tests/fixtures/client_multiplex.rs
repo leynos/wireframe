@@ -12,7 +12,7 @@ use tokio::{io::DuplexStream, sync::Notify, time::timeout};
 use wireframe::{
     byte_order::write_network_u32,
     client::ClientError,
-    codec::examples::HotlineFrame,
+    codec::examples::FixedHeaderFrame,
 };
 use wireframe_testing::TestError;
 pub use wireframe_testing::TestResult;
@@ -24,20 +24,20 @@ mod support;
 use support::{CALL_TIMEOUT, Session, check, check_eq, frame_key, read_frame, write_reply};
 
 /// One recorded request outcome, keyed by its correlation identifier.
-type Recorded = (u32, Result<HotlineFrame, ClientError>);
+type Recorded = (u32, Result<FixedHeaderFrame, ClientError>);
 
 /// Test world for multiplexed client scenarios.
 pub struct ClientMultiplexWorld {
     /// Pending bound the session under test is built with.
     pending_limit: usize,
     /// Reply or failure recorded for each issued request key.
-    replies: Vec<(u32, Result<HotlineFrame, ClientError>)>,
+    replies: Vec<(u32, Result<FixedHeaderFrame, ClientError>)>,
     /// Occupancy observed after one waiter was dropped.
     pending_after_drop: Option<usize>,
     /// Error from the request that exceeded the pending limit.
     limit_error: Option<ClientError>,
     /// Outcome of the request admitted before a limit rejection.
-    first_settled: Option<Result<HotlineFrame, ClientError>>,
+    first_settled: Option<Result<FixedHeaderFrame, ClientError>>,
     /// Runtime that owns every session task the world starts.
     runtime: tokio::runtime::Runtime,
 }
@@ -246,7 +246,7 @@ impl ClientMultiplexWorld {
     }
 
     /// Find the recorded outcome for one request key.
-    fn reply_for(&self, key: u32) -> TestResult<&HotlineFrame> {
+    fn reply_for(&self, key: u32) -> TestResult<&FixedHeaderFrame> {
         let result = self
             .replies
             .iter()
@@ -300,10 +300,10 @@ async fn run_reverse_order(max_pending: usize) -> TestResult<Vec<Recorded>> {
 
 /// Wait for both requests, then release the peer and await both replies.
 async fn await_reverse_order(
-    first: tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>,
-    second: tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>,
+    first: tokio::task::JoinHandle<Result<FixedHeaderFrame, ClientError>>,
+    second: tokio::task::JoinHandle<Result<FixedHeaderFrame, ClientError>>,
     signals: &PeerSignals,
-) -> TestResult<(HotlineFrame, HotlineFrame)> {
+) -> TestResult<(FixedHeaderFrame, FixedHeaderFrame)> {
     timeout(CALL_TIMEOUT, signals.both_received.notified()).await?;
     signals.release.notify_one();
     let first_reply = timeout(CALL_TIMEOUT, first).await???;
@@ -341,11 +341,11 @@ async fn run_dropped_waiter(max_pending: usize) -> TestResult<(Vec<Recorded>, us
 /// Drop one waiter, answer the survivor, and keep the abandoned key until its
 /// late reply releases it.
 async fn await_dropped_waiter(
-    survivor: tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>,
-    doomed: tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>,
+    survivor: tokio::task::JoinHandle<Result<FixedHeaderFrame, ClientError>>,
+    doomed: tokio::task::JoinHandle<Result<FixedHeaderFrame, ClientError>>,
     signals: &PeerSignals,
     handle: &support::Handle,
-) -> TestResult<(HotlineFrame, usize)> {
+) -> TestResult<(FixedHeaderFrame, usize)> {
     timeout(CALL_TIMEOUT, signals.both_received.notified()).await?;
     doomed.abort();
     let cancelled = doomed.await;
@@ -394,6 +394,6 @@ fn spawn_call(
     handle: support::Handle,
     key: u32,
     payload: &'static [u8],
-) -> tokio::task::JoinHandle<Result<HotlineFrame, ClientError>> {
+) -> tokio::task::JoinHandle<Result<FixedHeaderFrame, ClientError>> {
     tokio::spawn(async move { handle.call_payload(key, Bytes::from_static(payload)).await })
 }

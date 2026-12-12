@@ -93,7 +93,7 @@ async fn shutdown_between_push_batches_abandons_the_handler() {
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, super::no_close, None);
         tokio::time::timeout(Duration::from_secs(5), running)
             .await
             .expect("shutdown between batches must end the run")
@@ -158,7 +158,7 @@ async fn shutdown_takes_precedence_over_a_queued_push_batch(blocked_rig: Blocked
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, super::no_close, None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),

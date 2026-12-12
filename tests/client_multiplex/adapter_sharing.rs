@@ -9,7 +9,7 @@ use bytes::Bytes;
 use tokio::{io::duplex, time::timeout};
 use wireframe::{
     client::{FrameCorrelation, MultiplexConfig, multiplex},
-    codec::examples::{HotlineFrame, HotlineFrameCodec},
+    codec::examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
 };
 use wireframe_testing::TestResult;
 
@@ -40,10 +40,10 @@ impl Clone for RecordingAdapter {
 }
 
 impl FrameCorrelation for RecordingAdapter {
-    type Frame = HotlineFrame;
+    type Frame = FixedHeaderFrame;
     type Key = u32;
 
-    fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) {
+    fn stamp_key(&self, frame: &mut FixedHeaderFrame, key: &u32) {
         frame.transaction_id = *key;
         self.stamped
             .lock()
@@ -51,7 +51,7 @@ impl FrameCorrelation for RecordingAdapter {
             .insert(*key);
     }
 
-    fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> {
+    fn reply_key(&self, frame: &FixedHeaderFrame) -> Option<u32> {
         let is_known = self
             .stamped
             .lock()
@@ -66,7 +66,7 @@ async fn stateful_adapter_is_shared_between_handle_and_driver() -> TestResult {
     let (client, mut peer) = duplex(4096);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
+        FixedHeaderFrameCodec::new(1024),
         RecordingAdapter::default(),
         MultiplexConfig::default(),
     );

@@ -43,6 +43,8 @@ async fn a_stalled_push_write_purges_expired_inbound_state(
     use crate::push::PushPriority;
 
     let shutdown = CancellationToken::new();
+    // No close is requested during these writes.
+    let control = crate::close::CloseControl::new();
     let peer_eof = CancellationToken::new();
     let mut inbound = incomplete_inbound::<Bytes>();
     let mut reader = stream::pending::<io::Result<Bytes>>();
@@ -60,6 +62,7 @@ async fn a_stalled_push_write_purges_expired_inbound_state(
         ),
         peer_eof: &peer_eof,
         shutdown: &shutdown,
+        close: &control,
     };
 
     // The peer closed its write half, so the write is bounded by the grace from
@@ -112,6 +115,8 @@ async fn a_shutdown_abandoned_fast_path_write_is_counted(
     let recorder = DebuggingRecorder::new();
     let snapshotter = recorder.snapshotter();
     let shutdown = CancellationToken::new();
+    // No close is requested during these writes.
+    let control = crate::close::CloseControl::new();
     shutdown.cancel();
     let peer_eof = CancellationToken::new();
     let mut inbound = empty_inbound();
@@ -134,6 +139,7 @@ async fn a_shutdown_abandoned_fast_path_write_is_counted(
         ),
         peer_eof: &peer_eof,
         shutdown: &shutdown,
+        close: &control,
     };
 
     let outcome = {
@@ -180,6 +186,8 @@ async fn a_blocked_write_to_a_silent_peer_is_bounded_by_the_grace(
     #[from(blocked_transport)] mut harness: TransportRig,
 ) {
     let shutdown = CancellationToken::new();
+    // No close is requested during these writes.
+    let control = crate::close::CloseControl::new();
     let peer_eof = CancellationToken::new();
     let mut inbound = empty_inbound();
     let mut reader = stream::pending::<io::Result<Bytes>>();
@@ -197,6 +205,7 @@ async fn a_blocked_write_to_a_silent_peer_is_bounded_by_the_grace(
         ),
         peer_eof: &peer_eof,
         shutdown: &shutdown,
+        close: &control,
     };
 
     let written = tokio::time::timeout(
@@ -263,6 +272,8 @@ async fn a_write_that_sees_eof_leaves_the_observation_loop(
     #[from(blocked_transport)] mut harness: TransportRig,
 ) {
     let shutdown = CancellationToken::new();
+    // No close is requested during these writes.
+    let control = crate::close::CloseControl::new();
     let peer_eof = CancellationToken::new();
     let mut inbound = empty_inbound();
     let mut reader = EofThenFail { reported: false };
@@ -280,6 +291,7 @@ async fn a_write_that_sees_eof_leaves_the_observation_loop(
         ),
         peer_eof: &peer_eof,
         shutdown: &shutdown,
+        close: &control,
     };
 
     let written = tokio::time::timeout(

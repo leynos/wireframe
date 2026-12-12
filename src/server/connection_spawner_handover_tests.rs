@@ -28,7 +28,10 @@ use super::{
     with_current_thread_recorder,
     write_preamble,
 };
-use crate::server::{PreambleOutcome, PreambleSuccessSlot};
+use crate::{
+    close::ConnectionStop,
+    server::{PreambleOutcome, PreambleSuccessSlot},
+};
 
 /// Teardown signal raised when a handed-over raw phase future is dropped.
 struct RawPhaseTeardown(Arc<AtomicUsize>);
@@ -153,7 +156,7 @@ fn gauge_covers_a_raw_phase_handover() {
                 app,
                 hooks,
                 connection: ActiveConnection::new(),
-                shutdown: shutdown.clone(),
+                stop: ConnectionStop::stopped_by(shutdown.clone()),
             },
             &tracker,
         );

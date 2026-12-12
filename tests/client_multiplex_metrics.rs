@@ -19,7 +19,7 @@ use wireframe::{
     client::{FrameCorrelation, MultiplexConfig, MultiplexHandle, multiplex},
     codec::{
         FrameCodec,
-        examples::{HotlineFrame, HotlineFrameCodec},
+        examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
     },
     metrics::MULTIPLEX_PENDING,
 };
@@ -37,20 +37,20 @@ mod threaded;
 
 use threaded::{WAIT, WORKERS};
 
-/// Bytes in a Hotline frame header.
+/// Bytes in a fixed-header frame header.
 const HEADER_LEN: usize = 20;
 
-/// Test-local adapter over the Hotline header's transaction identifier.
+/// Test-local adapter over the fixed-header frame's transaction identifier.
 #[derive(Clone)]
-struct HotlineIds;
+struct FixedHeaderIds;
 
-impl FrameCorrelation for HotlineIds {
-    type Frame = HotlineFrame;
+impl FrameCorrelation for FixedHeaderIds {
+    type Frame = FixedHeaderFrame;
     type Key = u32;
 
-    fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) { frame.transaction_id = *key; }
+    fn stamp_key(&self, frame: &mut FixedHeaderFrame, key: &u32) { frame.transaction_id = *key; }
 
-    fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
+    fn reply_key(&self, frame: &FixedHeaderFrame) -> Option<u32> { Some(frame.transaction_id) }
 }
 
 /// Return the current process-wide pending gauge.
@@ -102,8 +102,8 @@ async fn queued_cancellation(snapshotter: &Snapshotter) -> Result<(), Box<dyn Er
     let (client_a, _peer_a) = duplex(4096);
     let (handle_a, driver_a) = multiplex(
         client_a,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let call_a = tokio::spawn({
@@ -116,8 +116,8 @@ async fn queued_cancellation(snapshotter: &Snapshotter) -> Result<(), Box<dyn Er
     let (client_b, _peer_b) = duplex(4096);
     let (handle_b, driver_b) = multiplex(
         client_b,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let call_b = tokio::spawn({
@@ -156,8 +156,8 @@ async fn abandonment_and_settlement(snapshotter: &Snapshotter) -> Result<(), Box
     let (client, mut peer) = duplex(4096);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let driver_task = tokio::spawn(driver.run());
@@ -193,8 +193,8 @@ async fn reply_completion(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error
     let (client, mut peer) = duplex(4096);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let driver_task = tokio::spawn(driver.run());
@@ -206,11 +206,11 @@ async fn reply_completion(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error
     let mut request = [0_u8; HEADER_LEN + 1];
     timeout(WAIT, peer.read_exact(&mut request)).await??;
 
-    let codec = HotlineFrameCodec::new(1024);
+    let codec = FixedHeaderFrameCodec::new(1024);
     let mut encoder = codec.encoder();
     let mut buffer = BytesMut::new();
     encoder.encode(
-        HotlineFrame {
+        FixedHeaderFrame {
             transaction_id: 4,
             payload: Bytes::from_static(b"r"),
         },
@@ -270,7 +270,7 @@ fn threaded_gauge(snapshotter: &Snapshotter) -> Result<(), Box<dyn Error>> {
 
 /// Wait until `handle` retains `expected` entries.
 async fn wait_pending(
-    handle: &MultiplexHandle<HotlineFrameCodec, HotlineIds>,
+    handle: &MultiplexHandle<FixedHeaderFrameCodec, FixedHeaderIds>,
     expected: usize,
 ) -> Result<(), Box<dyn Error>> {
     timeout(WAIT, async {

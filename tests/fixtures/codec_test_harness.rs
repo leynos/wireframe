@@ -1,7 +1,7 @@
 //! Test world for codec-aware test harness behavioural scenarios.
 //!
 //! Exercises the `wireframe_testing` codec-aware driver API with
-//! `HotlineFrameCodec` to verify transparent encoding and decoding.
+//! `FixedHeaderFrameCodec` to verify transparent encoding and decoding.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use futures::future::BoxFuture;
 use rstest::fixture;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::{HotlineFrame, HotlineFrameCodec},
+    codec::examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
     serializer::{BincodeSerializer, Serializer},
 };
 /// Re-export `TestResult` from `wireframe_testing` for use in steps.
@@ -21,10 +21,10 @@ pub use wireframe_testing::TestResult;
 /// implementation that redacts the app field.
 #[derive(Default)]
 pub struct CodecTestHarnessWorld {
-    codec: Option<HotlineFrameCodec>,
-    app: Option<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>>,
+    codec: Option<FixedHeaderFrameCodec>,
+    app: Option<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>>,
     response_payloads: Vec<Vec<u8>>,
-    response_frames: Vec<HotlineFrame>,
+    response_frames: Vec<FixedHeaderFrame>,
 }
 
 impl std::fmt::Debug for CodecTestHarnessWorld {
@@ -49,12 +49,12 @@ pub fn codec_test_harness_world() -> CodecTestHarnessWorld {
 }
 
 impl CodecTestHarnessWorld {
-    /// Configure the app with a `HotlineFrameCodec`.
+    /// Configure the app with a `FixedHeaderFrameCodec`.
     ///
     /// # Errors
     /// Returns an error if the app or route registration fails.
     pub fn configure_app(&mut self, max_frame_length: usize) -> TestResult {
-        let codec = HotlineFrameCodec::new(max_frame_length);
+        let codec = FixedHeaderFrameCodec::new(max_frame_length);
         let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
             .with_codec(codec.clone())
             .route(

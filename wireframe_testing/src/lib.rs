@@ -49,6 +49,10 @@ pub mod server_harness;
 #[cfg(not(loom))]
 pub use client_pair::{WireframePair, spawn_wireframe_pair, spawn_wireframe_pair_default};
 pub use echo_server::{ServerMode, process_frame};
+#[expect(
+    deprecated,
+    reason = "re-exporting the deprecated fixture aliases for the migration window"
+)]
 pub use helpers::{
     MAX_SLOW_IO_CAPACITY,
     MaxFrameLength,
@@ -58,6 +62,7 @@ pub use helpers::{
     TEST_MAX_FRAME,
     TestSerializer,
     TransactionId,
+    correlated_fixed_header_wire,
     correlated_hotline_wire,
     decode_frames,
     decode_frames_with_codec,
@@ -98,13 +103,19 @@ pub use helpers::{
     extract_payloads,
     mismatched_total_size_wire,
     new_test_codec,
+    oversized_fixed_header_wire,
     oversized_hotline_wire,
     prepare_and_drive_with_frames,
     run_app,
     run_with_duplex_server,
+    sequential_fixed_header_wire,
     sequential_hotline_wire,
+    truncated_fixed_header,
+    truncated_fixed_header_payload,
     truncated_hotline_header,
     truncated_hotline_payload,
+    valid_fixed_header_frame,
+    valid_fixed_header_wire,
     valid_hotline_frame,
     valid_hotline_wire,
 };

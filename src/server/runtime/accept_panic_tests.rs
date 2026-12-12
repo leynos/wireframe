@@ -27,6 +27,7 @@ use wireframe_testing::encode_frame;
 use super::{AcceptLoopOptions, BackoffConfig, PreambleHooks, SupervisorLifecycle, accept_loop};
 use crate::{
     app::{Envelope, Handler, PreparedApp, WireframeApp},
+    close::ConnectionStop,
     codec::LengthDelimitedFrameCodec,
     message::Message,
     serializer::BincodeSerializer,
@@ -143,6 +144,7 @@ async fn accept_loop_logs_one_panic_and_keeps_serving() {
             app,
             preamble: PreambleHooks::default(),
             shutdown: shutdown.clone(),
+            connections: ConnectionStop::stopped_by(shutdown.clone()),
             tracker: tracker.clone(),
             backoff: BackoffConfig::default(),
             lifecycle: SupervisorLifecycle::new(),

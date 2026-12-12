@@ -11,24 +11,25 @@ use tokio::{
     net::TcpListener,
     sync::{oneshot, watch},
 };
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::{
     AcceptLoopOptions,
     PreambleHooks,
-    SupervisorLifecycle,
     accept_loop,
     backoff::BackoffConfig,
     startup::{prepare_application, prepare_application_or_shutdown},
     supervisor::{
         SupervisorCancellationDropGuard,
+        SupervisorRuntime,
         await_supervisor_termination,
         run_with_panic_cleanup,
     },
 };
 use crate::{
     app::{Envelope, Packet, PreparedApp},
+    close::DrainSignal,
     codec::FrameCodec,
     frame::FrameMetadata,
     message::{DecodeWith, EncodeWith},
@@ -77,27 +78,6 @@ struct PreparedServerRuntime<
     app: Arc<PreparedApp<Ser, Ctx, E, Codec>>,
 }
 
-/// State whose ownership must survive a supervisor panic long enough to drain.
-struct SupervisorRuntime {
-    /// Cancellation signal owned by the supervisor for workers and panic cleanup.
-    worker_shutdown_token: CancellationToken,
-    /// Bounded cancellation reason shared with accept-loop observability.
-    lifecycle: SupervisorLifecycle,
-    /// Every accept and connection task that must drain before publication.
-    tracker: TaskTracker,
-}
-
-impl SupervisorRuntime {
-    /// Create one supervisor-owned cancellation and task-lifetime context.
-    fn new(worker_shutdown_token: CancellationToken) -> Self {
-        Self {
-            worker_shutdown_token,
-            lifecycle: SupervisorLifecycle::new(),
-            tracker: TaskTracker::new(),
-        }
-    }
-}
-
 impl<T, Ser, Ctx, E, Codec> PreparedServerRuntime<T, Ser, Ctx, E, Codec>
 where
     T: Preamble,
@@ -127,7 +107,7 @@ where
             let worker_listener = Arc::clone(&self.listener);
             let worker_app = Arc::clone(&self.app);
             let preamble_hooks = preamble.clone();
-            let token = supervisor.worker_shutdown_token.clone();
+            let token = supervisor.accept_shutdown_token.clone();
             let tracker_clone = supervisor.tracker.clone();
             let span = tracing::Span::current();
             supervisor.tracker.spawn(
@@ -137,6 +117,7 @@ where
                         app: worker_app,
                         preamble: preamble_hooks,
                         shutdown: token,
+                        connections: supervisor.connection_stop(),
                         tracker: tracker_clone,
                         backoff: self.backoff_config,
                         lifecycle: supervisor.lifecycle.clone(),
@@ -156,13 +137,7 @@ where
         }
 
         supervisor.tracker.close();
-        await_supervisor_termination(
-            shutdown,
-            &supervisor.worker_shutdown_token,
-            &supervisor.tracker,
-            &supervisor.lifecycle,
-        )
-        .await;
+        await_supervisor_termination(shutdown, supervisor).await;
         supervisor.tracker.wait().await;
         Ok(())
     }
@@ -287,7 +262,8 @@ where
             preamble_timeout,
             app,
         };
-        let supervisor = SupervisorRuntime::new(CancellationToken::new());
+        // A foreground run has no drain control, so its signal is never requested.
+        let supervisor = SupervisorRuntime::new(CancellationToken::new(), DrainSignal::default());
         // No worker exists until application preparation has succeeded.
         let _cancel_workers_on_drop = SupervisorCancellationDropGuard::new(
             supervisor.worker_shutdown_token.drop_guard_ref(),
@@ -340,9 +316,9 @@ where
         let startup_started = Instant::now();
         let runtime = self.prepare_runtime(startup_started).await?;
         let stop_token = CancellationToken::new();
-        let worker_shutdown_token = CancellationToken::new();
+        let drain = DrainSignal::default();
         let (terminal_tx, terminal_rx) = watch::channel(None);
-        let supervisor_context = SupervisorRuntime::new(worker_shutdown_token);
+        let supervisor_context = SupervisorRuntime::new(CancellationToken::new(), drain.clone());
         let shutdown = stop_token.clone().cancelled_owned();
         let supervisor = tokio::spawn(async move {
             let run = runtime.run_with_shutdown(shutdown, &supervisor_context, startup_started);
@@ -361,7 +337,7 @@ where
             terminal_tx,
         )));
 
-        Ok(ServerShutdown::new(stop_token, terminal_rx))
+        Ok(ServerShutdown::new(stop_token, drain, terminal_rx))
     }
 
     /// Build and prepare the shared application before starting any worker.

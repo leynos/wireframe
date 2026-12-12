@@ -31,17 +31,21 @@ record the consumer evidence, validation profiles, and delivery order.
 Namespace is retired. Each lane now sits where the kind of work decides, rather
 than all four repository-owned lanes sharing one profile.
 
-| Workflow                 | Job                 | Trigger            | Runner                  | Ceiling |
-| ------------------------ | ------------------- | ------------------ | ----------------------- | ------- |
-| `ci.yml`                 | `build-test`        | pull request, push | `ubicloud-standard-2`   | 60 min  |
-| `coverage-main.yml`      | `coverage-upload`   | push               | `ubicloud-standard-4`   | 20 min  |
-| `advanced-tests.yml`     | `advanced`          | schedule           | `ubuntu-latest`         | 60 min  |
-| `delayed-pr-comment.yml` | `delayed-comment`   | dispatch           | callee: `ubuntu-latest` | callee  |
-| `release-package.yml`    | `package`           | pull request, tag  | `ubuntu-latest`         | 30 min  |
-| `release.yml`            | `require-main`      | tag                | `ubuntu-latest`         | 5 min   |
-| `release.yml`            | `publish-crates-io` | tag                | `ubuntu-latest`         | 30 min  |
-| `release.yml`            | `verify-crates-io`  | tag                | `ubuntu-latest`         | 30 min  |
-| `release.yml`            | `github-release`    | tag                | `ubuntu-latest`         | 10 min  |
+| Workflow                 | Job                 | Trigger           | Runner                  | Ceiling |
+| ------------------------ | ------------------- | ----------------- | ----------------------- | ------- |
+| `ci.yml`                 | `build-test`        | pull request      | `ubicloud-standard-2`   | 60 min  |
+| `ci.yml`                 | `build-test`        | push              | `ubuntu-latest`         | 60 min  |
+| `ci.yml`                 | `cache-warmup`      | push              | `ubicloud-standard-2`   | 60 min  |
+| `coverage-main.yml`      | `coverage-upload`   | push              | `ubuntu-24.04`          | 30 min  |
+| `coverage-main.yml`      | `coverage-baseline` | push              | `ubicloud-standard-2`   | 15 min  |
+| `coverage-main.yml`      | `coverage-warmup`   | push              | `ubicloud-standard-2`   | 30 min  |
+| `advanced-tests.yml`     | `advanced`          | schedule          | `ubuntu-latest`         | 60 min  |
+| `delayed-pr-comment.yml` | `delayed-comment`   | dispatch          | callee: `ubuntu-latest` | callee  |
+| `release-package.yml`    | `package`           | pull request, tag | `ubuntu-latest`         | 30 min  |
+| `release.yml`            | `require-main`      | tag               | `ubuntu-latest`         | 5 min   |
+| `release.yml`            | `publish-crates-io` | tag               | `ubuntu-latest`         | 30 min  |
+| `release.yml`            | `verify-crates-io`  | tag               | `ubuntu-latest`         | 30 min  |
+| `release.yml`            | `github-release`    | tag               | `ubuntu-latest`         | 10 min  |
 
 *Table 1: Where each repository-owned lane runs, and its ceiling.*
 
@@ -51,11 +55,14 @@ This keeps compile-time API validation within the existing required status,
 without a job-level condition that could leave branch protection without a
 failure result.
 
-Pull-request, push and tag lanes move to Ubicloud, because those are the ones a
-developer waits on: `build-test` waited 461 seconds for a GitHub-hosted runner
-on 2026-09-16 to do 556 seconds of work. Scheduled and delayed-comment lanes
-stay GitHub-hosted, where public-repository minutes are free and nobody is
-blocked by the wait.
+Pull-request lanes move to Ubicloud, because those are the ones a developer
+waits on: `build-test` waited 461 seconds for a GitHub-hosted runner on
+2026-09-16 to do 556 seconds of work. Scheduled and delayed-comment lanes stay
+GitHub-hosted, where public-repository minutes are free and nobody is blocked
+by the wait. So does a push to `main`, apart from the `cache-warmup` job in
+`ci.yml`, which stays on Ubicloud to write the cache pull requests restore;
+`coverage-main.yml` keeps `coverage-warmup` and `coverage-baseline` on Ubicloud
+for the same reason.
 
 `build-test` also serves forks, which cannot obtain an Ubicloud runner, so it
 carries the fork fallback. A pull request Dependabot opened takes the same
@@ -68,15 +75,91 @@ flip the runner:
 <!-- tested-example: developers-guide-001 -->
 ```yaml
 runs-on: >-
-  ${{ (github.event.pull_request.head.repo.fork
+  ${{ (github.event_name == 'push'
+  || github.event.pull_request.head.repo.fork
   || github.event.pull_request.user.login == 'dependabot[bot]')
   && 'ubuntu-latest' || 'ubicloud-standard-2' }}
 ```
 
-The continuation line sits at the same indent as the line above it. A
+The continuation lines sit at the same indent as the line above them. A
 more-indented continuation in a folded scalar keeps its line break, putting a
 newline inside the expression; GitHub evaluates the broken value and the job
 runs, so a green run is not evidence that the scalar is well formed.
+
+The first term sends a push to `main` to the hosted pool as well, for the
+reason the next section gives.
+
+### A push to `main` pays only for the cache warm-up
+
+A push to `main` used to rerun the whole pull-request lane on Ubicloud: the UI,
+doctest, lint, Markdown, spelling, Mermaid and contract checks the pull request
+had already passed. Eight `main` builds used 148 paid runner-minutes, about 19
+minutes each (#1076).
+
+Only one part of that run is used later: the cache it writes, which the next
+pull request restores. That part cannot move to a hosted runner. Ubicloud
+runners keep their own cache store, so an entry written on a GitHub-hosted
+runner never reaches the Ubicloud pull-request lane. The push is therefore
+split in two:
+
+- `cache-warmup` runs on pushes only, on `ubicloud-standard-2`, and writes
+  the cache. It repeats every compiling step of `build-test` verbatim and in
+  order, with the same environment and the `setup-rust` inputs the pull-request
+  lane resolves, and leaves out only steps that compile no Rust: formatting,
+  Markdown, spelling, Mermaid, the Python suites and the pull-request-only
+  coverage, whose instrumented build `coverage-warmup` in `coverage-main.yml`
+  already warms.
+- `build-test` runs the full post-merge validation on `ubuntu-latest`, where
+  public-repository minutes are free, and writes no Rust cache.
+
+The warm-up writes the same keys the old post-merge run wrote, because none of
+them names the job: the cargo archive
+(`Linux-cargo-<hash of rust-toolchain.toml and Cargo.lock>`), sccache's
+per-compilation entries in the runner's cache service (namespace
+`sccache-v0.17.0`, keyed by a hash of each compiler invocation and its `CARGO_`
+environment), and Whitaker's installer and bootstrap entries. The same keys
+follow only from the same compilation, which is why the steps are copied rather
+than approximated.
+
+The saving is smaller than the 148 minutes suggest. In the sampled run
+(47467188465, 18m47s) the excluded steps took about two minutes; the rest was
+compilation, at a 99.06% sccache hit rate with 47 misses. The tests themselves
+run in seconds, and the trybuild suites compile as they run, so a build-only
+warm-up would save little and would need its own proof that it compiles the
+same units.
+
+On the hosted push, `build-test` passes two inputs to `setup-rust` that resolve
+to the action's defaults on a pull request, so that lane is unchanged:
+
+- `save-cache` is `false`, so the cargo archive is read but not written. Its
+  hosted key already has a writer in `coverage-upload`, and a key with two
+  writers can end up written but unreadable.
+- `use-sccache` is `false`. `setup-rust` saves its sccache directory on every
+  hosted push to the default branch, up to 2 GiB of the repository's cache
+  quota each time, and has no input that keeps sccache but skips the save.
+  Nobody waits on this run, and hosted Dependabot runs, which start with an
+  empty sccache, have finished in about 20 minutes against the 60-minute
+  ceiling.
+
+`Install Whitaker` is unchanged and may still save its installer entries to
+GitHub's store when they are missing. Those are a tool installation rather than
+compiler output, one small entry per installer release, and they are what
+hosted pull-request runs read.
+
+`tests/workflow_contracts/cache_warmup_test.py` holds this split by effect. It
+evaluates the workflow's expressions and asserts that the hosted push writes no
+Rust cache, that the warm-up resolves the same `setup-rust` inputs, environment
+and permissions as the pull-request lane, and that its steps are `build-test`'s
+less a reviewed list of non-compiling ones, each of which must run only
+non-compiling Make targets or actions. A compiling step added to `build-test`
+is therefore mirrored by default. It pins no runner label. `ci_expressions.py`
+evaluates the subset of the expression language those lanes use and refuses
+anything else.
+
+`coverage-main.yml` was already split this way. `coverage-baseline` stays on
+Ubicloud because it saves the ratchet baseline pull requests restore, and
+`coverage-warmup` is already minimal: checkout, `setup-rust` and a build-only
+coverage compile.
 
 ### Why CI can leave GitHub-hosted Linux now
 
@@ -273,11 +356,11 @@ shape; the smaller runner has not been sampled for coverage generation.
 
 Free disk is the margin to watch: 3,998 MiB at its lowest on two vCPU.
 
-`coverage-upload` stays on `ubicloud-standard-4`. It runs the same
-`generate-coverage` over the same workspace, but its 240-second sample was
-taken on Namespace's four-vCPU profile and it has not been sampled on two. It
-runs on merge pushes with nobody watching, so moving it needs its own
-measurement.
+`coverage-upload` runs on GitHub-hosted `ubuntu-24.04`, as the placement table
+records. It runs the same `generate-coverage` over the same workspace, but its
+240-second sample was taken on a four-vCPU runner and it has not been sampled
+on two. It runs on merge pushes with nobody watching, so changing its shape
+needs its own measurement.
 
 ### Ceilings, and the one lane that has none
 
@@ -314,19 +397,21 @@ machinery that derives facts from the workflow tree. A reviewer who wants to
 know what was decided reads the policy module alone.
 
 The contract reads every job's `runs-on` from the parsed document and fails on
-an embedded line break; compares the guard (the fork test or the Dependabot
-author test) and both arms against exact strings, so a sibling field cannot
-stand in for `head.repo.fork` and `github.actor` cannot stand in for the
-author; pins placement by `(workflow, job id)` coordinate and compares that set
-against the tree's jobs in both directions; pins each ceiling by value and
-requires one on every job that can select any `ubicloud-` label; asserts the
-three reusable callers declare no runner; and compares
-`.github/actionlint.yaml` against the labels in use in both directions: a label
-no entry covers fails, and so does an entry that covers no label in use. An
-entry is an exact label or ends in `*`, as the estate's `ubicloud-*` does, and
-a wildcard stays in use while any label matches it. That last comparison is
-what retires `namespace-profile-default` from the registry rather than leaving
-it behind to authorize a runner family nobody uses.
+an embedded line break; pins each ceiling by value and requires one on every
+job that can select any `ubicloud-` label; asserts the three reusable callers
+declare no runner; and compares `.github/actionlint.yaml` against the labels in
+use in both directions: a label no entry covers fails, and so does an entry
+that covers no label in use. An entry is an exact label or ends in `*`, as the
+estate's `ubicloud-*` does, and a wildcard stays in use while any label matches
+it. That last comparison is what retires `namespace-profile-default` from the
+registry rather than leaving it behind to authorize a runner family nobody uses.
+
+The push split in `ci.yml` (#1076) adds no placement assertion. Two checks that
+would have broken on its push arm, one comparing the pinned job set with the
+tree's jobs and one comparing the guard and arms with exact strings, were
+deleted under the waiver on tests that pin runner labels or placement, as was
+the test that pinned each job's reviewed label when the toggle below arrived;
+`cache_warmup_test.py` checks the split's behaviour instead.
 
 It also checks that the reviewed tables are total against each other, which is
 what stops a lane escaping review by being left out of one of them. Every other
@@ -335,6 +420,22 @@ put in it: a placed job with no ceiling entry would pass both ceiling checks,
 because one iterates the ceiling table and the other reads only `ubicloud-`
 lanes, and a second expression-checked coordinate would have no runner
 assertion at all.
+
+### The `UBICLOUD_RUNNERS` toggle
+
+Every job that still selects an `ubicloud-` label carries
+`vars.UBICLOUD_RUNNERS == 'off'` in its `runs-on`, so one repository Actions
+variable switches the repository between two modes. Unset or `on` leaves the
+placement above untouched. `off` sends every job to its GitHub-hosted equivalent
+(`ubuntu-latest` for `build-test` and the warm-ups). Where a guard already
+existed, the toggle term sits inside it, next to the Dependabot and fork terms,
+which therefore go hosted whatever the variable says. The variable is flipped
+for the estate by the maintainer's flip script, never by a pull request.
+`runner_placement_reader.py` admits that one comparison as a guard.
+
+Only `build-test` and the cache writers, `cache-warmup`, `coverage-baseline` and
+`coverage-warmup`, stay on Ubicloud: the writers save the cache and baseline
+that `build-test` restores. No other job here selects an Ubicloud label.
 
 ### Superseded pull-request runs are cancelled
 
@@ -670,17 +771,34 @@ between inbound reads. An abandoned write increments
 `idle_grace_expired` or `shutdown`, alongside the connection id, peer address,
 priority lane, and elapsed time. Only an exhausted grace logs a warning: every
 connection that stops with queued output would otherwise log one, so a shutdown
-abandonment is counted without a per-write alert. A push the rate limiter
-refuses increments the unlabelled `wireframe_push_rate_limited_total`, which is
-the only aggregate signal available when the producer discards the
-`PushError::RateLimited` it receives. A frame a drop policy discards increments
-`wireframe_push_drops_total` at the loss site in `src/push/queues/dlq.rs`,
-labelled by the discarding policy and by the outcome `no_dlq`, `dlq_full`, or
-`dlq_closed`; a frame the dead-letter queue accepted is not a loss and is not
-counted, so the counter reports frames no consumer will ever see.
-Session-registry publication and removal are logged at `debug!` with the
-connection identifier, so a lookup that finds nothing can be told apart from a
-connection that never registered.
+abandonment is counted without a per-write alert. A write abandoned because a
+requested close's deadline passed is counted as `reason="close_deadline"` and
+does log a warning naming the connection, peer, priority lane,
+`frames_discarded`, and elapsed time, because the requester chose that limit. A
+push the rate limiter refuses increments the unlabelled
+`wireframe_push_rate_limited_total`, which is the only aggregate signal
+available when the producer discards the `PushError::RateLimited` it receives.
+A frame a drop policy discards increments `wireframe_push_drops_total` at the
+loss site in `src/push/queues/dlq.rs`, labelled by the discarding policy and by
+the outcome `no_dlq`, `dlq_full`, or `dlq_closed`; a frame the dead-letter
+queue accepted is not a loss and is not counted, so the counter reports frames
+no consumer will ever see. Session-registry publication and removal are logged
+at `debug!` with the connection identifier, so a lookup that finds nothing can
+be told apart from a connection that never registered.
+
+Close traffic has its own bounded counters. `wireframe_close_requests_total`
+labels `mode` as `graceful`, `immediate`, or `drain`, and counts a request when
+it is recorded: a repeat against a connection that is already closing is a
+no-op and is not counted, while a server drain counts once under `drain` and
+each connection records its own `graceful` request.
+`wireframe_close_outcomes_total` labels `outcome` as `flushed`, `abandoned`,
+`already_closed`, or `unattached`. `already_closed` and `unattached` are the
+refused or no-op outcomes: a request met an ended connection, or queues no
+connection observes. Only connections a close request reached are counted, so
+an unsolicited ending adds nothing here. `wireframe_close_preemptions_total`
+labels `cause` as `close_request` or `server_drain` when a close drops the
+connection loop before its next step. None of the labels carries a connection
+identifier, peer address, or error text.
 
 ## Client framing boundary
 
@@ -698,8 +816,9 @@ The pieces are:
   `codec.encoder()` with `CombinedCodec` from `src/codec/combined.rs`. Unlike
   the server's `ConnectionCodec`, it does not wrap the decoder in
   `RecoveryDecoder`: a client decode failure ends the call with a
-  `ClientError`. The `combined` module is absent from `cfg(loom)` builds, where
-  this client runtime is compiled out.
+  `ClientError`. This client runtime is compiled out under `cfg(loom)`; in that
+  configuration the `combined` module remains only for the server's test-only
+  driver, which is compiled in test builds.
 - `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F, T>` carries the
   codec and the stream-typed preamble callbacks from the builder to the
   connection, sizes the initial read buffer from `max_frame_length`, and owns
@@ -936,29 +1055,125 @@ are:
   frames they already hold without waiting: a producer that reserved capacity
   but never sent would otherwise stall the drain, so the producer re-checks the
   lane after any rate-limit wait and reports `PushError::Closed` instead of
-  sending into a lane the drain has finished with.
-- **Write bounds** — `src/connection/writes.rs` bounds every write.
+  sending into a lane the drain has finished with. `seal_lanes` owns the
+  snapshot itself; `take_pending_pushes` enters the `SealGate`
+  (`src/push/queues/seal.rs`) before calling it, and `PushHandle::try_push`
+  enters the same gate after reserving capacity and any rate-limit permit,
+  before its final closed-lane check and send. A preempting close refuses all
+  later pushes before it holds the same gate while taking the frames producers
+  counted but never wrote, so the either-in-the-snapshot-or-refused rule covers
+  that report as well — including a server drain that preempts earlier than the
+  connection's own graceful deadline. A frame a producer accepts is therefore
+  either in the snapshot or refused. `PushHandle::send_reserved`
+  (`src/push/queues/handle/reserved.rs`) performs the non-blocking path's final
+  check and send, and `handle/lane.rs` does the same for the awaited path; the
+  gate is released before either logs. `handle/test_hook.rs` is compiled only
+  for unit tests and parks a producer at those boundaries.
+- **Write bounds** — `src/connection/bounds.rs` holds the bound shared by the
+  actor and the app layer, and `src/connection/writes.rs` applies it.
   `write_before_bound` races one write against the stop token and a
   caller-supplied grace deadline and reports a `WriteBound` of `Finished`,
   `Stopped`, or `GraceExpired`; a ready write is always preferred, so a stop
   observed while the transport still accepts frames does not discard output it
-  would have taken. `write_within_grace` bounds the actor's own buffered output
-  the same way but re-arms the deadline on `next_progress`, so a peer that
-  keeps reading is never abandoned because one frame outlasted a grace.
-  `WriteBounds` groups the tokens, timer, and grace.
+  would have taken. `write_before_bound_with` is the same bound for a write
+  that reports a value the caller must act on, which is how the close drain
+  distinguishes a frame discarded at its deadline from one the transport took.
+  `write_within_grace` bounds the actor's own buffered output the same way but
+  re-arms the deadline on `next_progress`, so a peer that keeps reading is
+  never abandoned because one frame outlasted a grace. `WriteBounds` groups the
+  tokens, timer, and grace.
+- **Response close path** — `src/app/frame_handling/response_close.rs` owns
+  `ReplyClose` and `deliver_then_close`: a `ReplyClose` carries the close
+  applied after delivery and, separately, the earliest graceful bound, so a
+  replacement that delivers an immediate close still finishes inside an earlier
+  route call's deadline. A graceful close records its deadline before delivery
+  and bounds both the reply and the drain with what remains of it, while an
+  immediate close is applied after the reply is written. The delivery unit
+  takes the instant it decides against from its caller, so the expired-deadline
+  branch can be driven deterministically.
+  `src/app/codec_driver/reply_deadline.rs` carries the `ReplyDeadlinePassed`
+  marker: `send_envelope` checks the reply's effective deadline after the
+  synchronous `before_send` hook and before the write, so a hook that overruns
+  the deadline abandons the frame unwritten instead of letting a ready sink
+  accept it. `response_pushes_watch.rs` holds `HandlerRun`, which watches the
+  publication slot so a handler's graceful deadline bounds post-handler
+  middleware. `src/middleware/service_response.rs` provides `DeferredSlot`, the
+  shared per-request log the route publishes into. A request rebuilt by
+  middleware must carry that slot explicitly; without one the connection cannot
+  observe the handler's close while post-handler middleware runs, and a
+  middleware that replaces the response drops it, so the route service logs the
+  absence rather than hiding it behind a task-local fallback. A public
+  connection scope for middleware is tracked by issue #1014.
+  `Response::into_stream` yields a `CloseAfter` reply's frames but drops the
+  close, because a frame stream has no connection.
+- **Reply driving and correlation** —
+  `src/app/frame_handling/response_drive.rs` installs a reply on the actor's
+  output and writes the protocol terminator under the actor's write bounds and
+  the reply's close deadline; the deadline is checked after the terminator's
+  `before_send` hook, so a slow hook cannot write it after expiry.
+  `src/app/frame_handling/response_correlation.rs` stamps the request's
+  correlation identifier onto each frame a streamed reply yields, since those
+  frames are produced one poll at a time.
 - **Delivery between reads** — `src/app/inbound_handler/push_service.rs`
   writes pushes between inbound reads. `deliver_pushes` keeps polling the read
   half while a write is pending, because this is the last place that can notice
   a peer which half-closed and then stopped reading, and `drain_queued` flushes
-  what is still queued after a clean EOF or a shutdown.
-  `src/app/inbound_handler/push_write.rs` owns the per-frame write: each frame
-  gets its own grace deadline, so the bound measures idleness rather than the
-  batch's elapsed time.
+  what is still queued after a clean EOF or a shutdown. A recorded close stops
+  that observation: nothing read after it could be dispatched, so the reader is
+  not polled and the frame is discarded with the loop state. A completed
+  peer-EOF drain is reported to the caller as `PushBatchEnd::Drained` rather
+  than recording the flush itself, because only the caller knows whether a live
+  exchange was settled. `src/app/inbound_handler/push_write.rs` owns the
+  per-frame write: each frame gets its own grace deadline, so the bound
+  measures idleness rather than the batch's elapsed time. A close-drain write
+  re-checks its deadline after the `before_send` hook and before the transport
+  send, so a hook that returns past the deadline discards the frame instead of
+  putting it on the wire.
 - **Delivery during a handler** — `src/app/frame_handling/response_pushes.rs`
   drains the same lanes while a handler runs, so a handler that pushes into a
   full lane does not wait for itself. A run that has already written a batch
   then observes shutdown before taking another, because its own writes would
   otherwise renew it indefinitely.
+- **Connection close** — `src/close/` holds the public close vocabulary and
+  the crate-private `CloseControl`, the one value a requester and the
+  connection task share. A requester only moves its phase (`Unattached`, `Open`,
+  `Draining`, `Aborting`, `Closed`) and cancels a token; it never touches the
+  transport. `ClosedGuard`, created in `src/app/inbound_handler/actor.rs`
+  before the handle is published, attaches the control and publishes the ending
+  on drop, so every exit path releases a caller awaiting the close.
+  `src/app/inbound_handler/connection_close.rs` is where the connection task
+  acts: `preempting_run` drops the whole loop future for an immediate close, an
+  expired deadline, or an expired server drain and returns the cause, and
+  `record_preemption` is the boundary that counts it and reports the frames it
+  discarded. `close_gracefully` seals the lanes and writes what they hold at a
+  step boundary; `drain_admitted` carries out the exchange and returns its
+  flush evidence, which `close_gracefully` records. A server stop interrupts
+  the terminal handler wait as well as a blocked write. An admitted handler's
+  wait observes the close's deadline once one is requested, rather than the
+  read timeout it was dispatched under, so the close window it was granted is
+  usable. `DrainSignal` carries a server-wide drain to every connection, and
+  `ConnectionStop` bundles it with the worker stop token on the way from the
+  accept loop. `src/app/inbound_handler/stream_wait.rs` defines `WaitWindow` and
+  `wait_until`: a wait starts under the ordinary read timeout, and a recorded
+  graceful close replaces it with the close deadline, so admitted handlers,
+  terminal waits and deliveries, and pre-filled body admission may use the
+  close window. `stream_prefilled.rs` owns `PrefilledOffer` and
+  `deliver_prefilled`; the delivery races its admission and the handler under
+  that window and reports its own outcome. `close_drain.rs` owns
+  `write_accepted_pushes` and `CloseDeadline`: the drain re-reads the earlier
+  of the connection's and the server's deadline after the `before_send` hook
+  and judges each frame against a boundary sampled after the final read, writes
+  the accepted frames under the stop token, and reports whether all of them
+  reached the transport. `FailureDelivery` in `stream_terminal.rs` groups a
+  terminal body failure with the sender it travels through.
+  `src/connection/close_state.rs` holds the actor-side close record: a reply's
+  close is recorded with the handler's completion instant, and the actor's push
+  counts are updated at the same boundary. `src/session_close.rs` maps
+  `SessionRegistry` identifiers to `request_close` and `close`, reporting
+  `Unattached` for queues no connection observes and `AlreadyClosed` for an
+  ended connection. `service_response.rs` provides `DeferredSlot` and
+  `PublishedEntry`, the per-request deferred-response log a handler publishes
+  into. See [ADR 028](adrs/adr-0028-server-initiated-connection-close.md).
 
 [adr-014-addenda]: adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md
 
@@ -1020,7 +1235,9 @@ mid-frame is observed whichever step noticed it.
 
 The prepared application and the rebuild helpers are split to match. Prepared
 state lives in `src/app/prepared_app/mod.rs`, with the read-only surface split
-into `src/app/prepared_app/accessors.rs`; the shared type-parameter rebuild
+into `src/app/prepared_app/accessors.rs`; `src/app/prepared_app/time_source.rs`
+provides `SystemPreparationTimeSource`, the production preparation-time source
+that `prepared_app/mod.rs` imports, and the shared type-parameter rebuild
 helpers live in `src/app/builder/rebuild.rs`.
 
 ## Runtime ownership model
@@ -1264,7 +1481,21 @@ The loop's own boundaries are worth knowing when reading or extending it:
   `push_service.rs`.
 - `src/app/inbound_handler/peer_watch.rs` — `PeerObservation` and
   `handle_watching_peer` notice a peer that disconnected while a frame was
-  being handled.
+  being handled, and stop polling the reader once a graceful close is requested.
+- `src/app/inbound_handler/stream_upkeep.rs` — the per-step upkeep the loop
+  runs before it waits: `fail_stalled_body`, `expire_bodies`, memory pressure,
+  and `drain_parked` as `Connection` operations that `stream_dispatch.rs` calls.
+- `src/app/inbound_handler/process_support.rs` — `await_setup` races a pending
+  `on_connection_setup` callback against the drain deadline and reports the
+  result as a `SetupOutcome`, and `report_outcome` reports a processing error
+  after teardown has run.
+- `src/app/inbound_handler/connection_close.rs` — `run_until_preempted_with`
+  drops the loop at an immediate close or an expired deadline, and
+  `close_gracefully` performs the accepted-output drain at a step boundary.
+- `src/app/inbound_handler/preemption.rs` — `Preemption` distinguishes a close
+  request from a server drain, and `DiscardReporting` carries the identity and
+  seal gate. `report_discarded` records undelivered frames under the matching
+  preemption cause, using the deadline or immediate discard metric.
 
 `process_connection` is the single entry point and drives the runtime. `run`
 destructures the staged runtime and wraps initialization together with inbound
@@ -1500,6 +1731,19 @@ with a separate `server_supervisor_cancelled` event, but does not increment the
 abnormal-termination counter.
 
 Neither `run()` nor the in-flight connection graceful-drain policy changes.
+
+`SupervisorRuntime` (`src/server/runtime/supervisor.rs`) holds the supervisor's
+accept token, drain token, lifecycle, and task tracker. On a drain the accept
+token is cancelled first so no new connection is admitted; the worker token is
+cancelled only after the drain completes, the deadline passes, or `stop()` is
+called, which is what lets admitted connections finish.
+`ServerShutdown::stop_with_drain(deadline)` is the entry point: it records the
+drain deadline, and every connection treats it as a graceful close bounded by
+that instant. Only the first accepted `stop_with_drain` call increments
+`wireframe_close_requests_total` with `mode="drain"`; a repeat against an
+already-draining server keeps the first deadline and does not count again. A
+connection that is already closing does not record another `graceful` request
+when the drain is forwarded to it.
 
 The private `SupervisorLifecycle` state starts as `Running` and records one
 terminal outcome: `Graceful` when the shutdown future resolves, `Dropped` when
@@ -2193,10 +2437,12 @@ a pre-filled, single-chunk body on a byte-accounted body channel; a body the
 connection cannot retain within the budget is failed terminally instead of
 being split.
 
-The per-step maintenance actions the loop schedules live in
-`stream_actions.rs`: admission, assembly expiry, memory pressure, parked
-delivery, and the terminal paths. `stream_dispatch.rs` reads as the decision of
-what happens next, and `stream_actions.rs` as the work each decision does.
+The per-step maintenance actions the loop schedules live in `stream_upkeep.rs`
+as `Connection` operations: stalled-body failure, assembly expiry, memory
+pressure, and parked delivery. `stream_actions.rs` keeps the remaining free
+functions — the pending-admission drive, step translation, and the terminal
+body failure — while `stream_dispatch.rs` reads as the decision of what happens
+next and the upkeep module as the work each decision does.
 
 The actions that write, drain, or close a reply run through
 `stream_observed.rs`, as `ObservedAction` values, rather than being awaited
@@ -2472,11 +2718,13 @@ Use the Makefile targets as the contributor entrypoint for routine validation:
 - `make test-release-scripts` runs the release scripts' tests and doctests:
   pytest with `--doctest-modules` over `scripts/release`, on Python 3.14 through
   `uv run --no-project --python 3.14` with `pytest>=8` and `hypothesis>=6`, so
-  nothing needs installing first. The required `build-test` job runs it in the
-  blocking `Release script tests` step. `scripts/release/README.md` records
-  where the scripts came from, the `leynos/netsuke` commit they were imported
-  at, and which of Netsuke's components were left out and why: lading uploads
-  here, so no module uploads or takes a registry credential.
+  nothing needs installing first. It runs serially on purpose: 266 tests in
+  about 4 s do not repay xdist's worker start-up. The required `build-test` job
+  runs it in the blocking `Release script tests` step.
+  `scripts/release/README.md` records where the scripts came from, the
+  `leynos/netsuke` commit they were imported at, and which of Netsuke's
+  components were left out and why: lading uploads here, so no module uploads
+  or takes a registry credential.
 - `make package-crates` packages `wireframe` and `wireframe_testing` with
   `cargo package --locked` and builds each package on its own, as crates.io
   would. It is meaningful on any commit and uploads nothing.
@@ -3510,6 +3758,16 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 `[dependencies]` table, which
 `tests/workflow_contracts/dependency_scoping_test.py` enforces.
 
+The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
+the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
+header, while the RESP example sits under `examples/resp_codec_impl/`. The
+fixed-header and MySQL wire-format tests live in `tests/example_codecs/` and
+are included by path from `tests/example_codecs.rs`; the RESP wire vectors live
+with the example in `examples/resp_codec_impl/wire_vectors_tests.rs`. All three
+keep literal byte vectors independent of the encoder, and the RESP module is
+compiled by its `#[cfg(test)]` registration rather than a second `[[test]]`
+target.
+
 ### Nested-payload validation in `packet_enum`
 
 `examples/packet_enum_impl/preflight.rs` validates the encoded inner `Frame`
@@ -3793,17 +4051,19 @@ their existing feature gates; Loom builds omit APIs and metric implementations
 that depend on runtime facilities outside the model.
 
 Issue #1010 extends the boundary to the diagnostics the warnings-denied Loom
-build found. Under `cfg(loom)`, the combined codec module
-(`src/codec/combined.rs`, `CombinedCodec`) is excluded: the client runtime is
-compiled out under `cfg(loom)`, and the test-only application driver is
-compiled only in test builds. The preamble rejection reason, its label helper
-and both `inc_preamble_rejection` variants are also excluded, while the public
-`wireframe::metrics::PREAMBLE_REJECTIONS` name stays available.
-`DecodeRejectionReason::as_str` is gated where a Loom build without metrics
-would leave it uncalled. `make check-loom-warnings` compiles the library under
-`cfg(loom)` with warnings denied in both feature configurations, so an item
-that loses its only consumer fails in the blocking lane rather than the
-scheduled one.
+build found. The combined codec module (`src/codec/combined.rs`,
+`CombinedCodec`), shared with the client runtime by #1062 for #1027, is gated
+with `cfg(any(test, not(loom)))`. Its users are the client runtime, which is
+compiled out under `cfg(loom)`, and the server's test-only driver, which is
+compiled only in test builds. A Loom dependency build therefore has no user for
+the module and omits it, while a Loom test build keeps it. The preamble
+rejection reason, its label helper and both `inc_preamble_rejection` variants
+are also excluded, while the public `wireframe::metrics::PREAMBLE_REJECTIONS`
+name stays available. `DecodeRejectionReason::as_str` is gated where a Loom
+build without metrics would leave it uncalled. `make check-loom-warnings`
+compiles the library under `cfg(loom)` with warnings denied in both feature
+configurations, so an item that loses its only consumer fails in the blocking
+lane rather than the scheduled one.
 
 What Loom schedules, and what it cannot, decides what the models may assert:
 
@@ -4074,6 +4334,25 @@ auto-discovers `tests/*.rs` and `tests/<name>/main.rs`, but not
 `[[test]]` target in `Cargo.toml` whose `path` names that `mod.rs`. Without the
 declaration the root is not built, so its tests stop running with no compile
 error to flag the loss.
+
+### Codec fixture layer in `wireframe_testing`
+
+The public codec fixtures live in
+`wireframe_testing/src/helpers/codec_fixtures/`. Its `mod.rs` holds the public
+fixture functions — valid frames, oversized and mismatched-size frames,
+truncated headers and payloads, and correlated or sequential frame sequences —
+plus the deprecated Hotline-named forwarders. Its `internal.rs` is the
+crate-private construction layer: `FixedHeaderWireFixture` carries a payload,
+the payload length the header declares, a transaction identifier and a
+`FrameLengthPolicy` (`Matching` or `OffByOne`), `FixedHeaderFields` is the
+header it materializes, and `build_fixed_header_wire` turns that contract into
+bytes. Every public fixture that produces wire bytes delegates to this layer —
+complete frames through `build_fixed_header_wire` and the header-truncation
+fixture through `build_truncated_fixed_header` — so such a fixture cannot
+combine length metadata from one frame with payload or correlation metadata
+from another. `valid_fixed_header_frame` returns a typed frame and constructs
+no wire bytes. Add a new fixture by extending this internal contract rather
+than formatting header bytes in `mod.rs`.
 
 ### Recursion limit for test crate roots
 
@@ -4347,6 +4626,20 @@ unrelated reason is reported as a broken probe rather than a passing gate. That
 control build selects neither `metrics` nor any HTTP/2 dependency, so it also
 fails unless the root manifest declares `tokio-util`'s `io` feature directly
 for request streaming ([#792](https://github.com/leynos/wireframe/issues/792)).
+`tests/connection_close_observability.rs` requires the `metrics` feature; the
+workspace test target builds it with the other integration tests, and the
+feature-gate probe above covers the metrics-disabled build.
+
+The connection-close suite shares its support:
+`tests/common/connection_close_support.rs` provides `CloseFixture`,
+`tests/common/stalled_peer.rs` provides the stalled-peer helpers,
+`tests/fixtures/connection_close.rs` defines `ConnectionCloseWorld`, and
+`tests/features/connection_close.feature` with
+`tests/scenarios/connection_close_scenarios.rs` drive the behavioural
+scenarios. The public entry points are `PushHandle::close` and
+`SessionRegistry::close`, documented in the users' guide under
+[closing a connection](users-guide.md#closing-a-connection).
+
 The consumer also runs a metrics-disabled server and asserts, through a custom
 subscriber, that both cancellation events record `reason` through `record_str`.
 The workspace suite cannot make that check: its `wireframe_testing` dependency

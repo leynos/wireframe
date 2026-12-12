@@ -1,7 +1,7 @@
 //! Test world for codec fixture behavioural scenarios.
 //!
 //! Exercises the `wireframe_testing` codec fixture functions with
-//! `HotlineFrameCodec` to verify that each fixture category produces
+//! `FixedHeaderFrameCodec` to verify that each fixture category produces
 //! wire bytes with the expected decoding behaviour.
 
 use std::io;
@@ -11,7 +11,7 @@ use wireframe::codec::{
     CodecError,
     EofError,
     FrameCodec,
-    examples::{HotlineFrame, HotlineFrameCodec},
+    examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
 };
 /// Re-export `TestResult` from `wireframe_testing` for use in steps.
 pub use wireframe_testing::TestResult;
@@ -30,8 +30,8 @@ fn eof_condition(error: &io::Error) -> Option<EofError> {
 /// BDD world holding the codec, decoded frames, and any decode error.
 #[derive(Debug, Default)]
 pub struct CodecFixturesWorld {
-    codec: Option<HotlineFrameCodec>,
-    decoded_frames: Vec<HotlineFrame>,
+    codec: Option<FixedHeaderFrameCodec>,
+    decoded_frames: Vec<FixedHeaderFrame>,
     decode_error: Option<io::Error>,
 }
 
@@ -46,7 +46,7 @@ pub fn codec_fixtures_world() -> CodecFixturesWorld {
 }
 
 impl CodecFixturesWorld {
-    /// Configure the Hotline codec with the given maximum frame length.
+    /// Configure the fixed-header codec with the given maximum frame length.
     ///
     /// # Errors
     /// Returns an error if the codec is already configured.
@@ -54,7 +54,7 @@ impl CodecFixturesWorld {
         if self.codec.is_some() {
             return Err("codec already configured".into());
         }
-        self.codec = Some(HotlineFrameCodec::new(max_frame_length));
+        self.codec = Some(FixedHeaderFrameCodec::new(max_frame_length));
         Ok(())
     }
 
@@ -64,7 +64,7 @@ impl CodecFixturesWorld {
     /// Returns an error if the codec is not configured or decoding fails
     /// unexpectedly.
     pub fn decode_valid_fixture(&mut self) -> TestResult {
-        let wire = wireframe_testing::valid_hotline_wire(b"fixture-payload", 7);
+        let wire = wireframe_testing::valid_fixed_header_wire(b"fixture-payload", 7);
         self.decode_fixture(&wire)
     }
 
@@ -74,7 +74,7 @@ impl CodecFixturesWorld {
     /// Returns an error if the codec is not configured.
     pub fn decode_oversized_fixture(&mut self) -> TestResult {
         let codec = self.codec.as_ref().ok_or("codec not configured")?;
-        let wire = wireframe_testing::oversized_hotline_wire(codec.max_frame_length());
+        let wire = wireframe_testing::oversized_fixed_header_wire(codec.max_frame_length());
         self.decode_fixture(&wire)
     }
 
@@ -83,7 +83,7 @@ impl CodecFixturesWorld {
     /// # Errors
     /// Returns an error if the codec is not configured.
     pub fn decode_truncated_fixture(&mut self) -> TestResult {
-        let wire = wireframe_testing::truncated_hotline_header();
+        let wire = wireframe_testing::truncated_fixed_header();
         self.decode_fixture(&wire)
     }
 
@@ -93,7 +93,7 @@ impl CodecFixturesWorld {
     /// Returns an error if the codec is not configured or decoding fails
     /// unexpectedly.
     pub fn decode_correlated_fixture(&mut self) -> TestResult {
-        let wire = wireframe_testing::correlated_hotline_wire(42, &[b"a", b"b", b"c"]);
+        let wire = wireframe_testing::correlated_fixed_header_wire(42, &[b"a", b"b", b"c"]);
         self.decode_fixture(&wire)
     }
 

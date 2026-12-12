@@ -19,6 +19,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                         |
 | Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                     |
 | Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                         |
+| Required if called | Exhaustive `Response` matches                  | [Add the new arm](#response-gained-a-variant)                                            |
 | Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                                |
 | Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                       |
 | Required if called | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                              |
@@ -41,6 +42,8 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Review if enabled  | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)          |
 | Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare)    |
 | Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                            |
+| Required if called | `hotline_codec` or `CodecUnderTest::Hotline`   | [Rename](#hotline-named-codec-and-fixtures-are-now-fixed-header-names)                   |
+| Recommended        | Hotline-named codec and fixtures               | [Rename](#hotline-named-codec-and-fixtures-are-now-fixed-header-names)                   |
 | Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                                |
 
 _Table 1: Obligations when moving from v0.3.0 to v0.4.0._
@@ -223,6 +226,34 @@ fn is_retryable(error: MessageAssemblyError) -> bool {
     }
 }
 ```
+
+### `Response` gained a variant
+
+`Response::CloseAfter { reply, mode }` wraps a reply after which the server
+closes the connection. An exhaustive match on `Response` stops compiling. A
+consumer that only wants the frames can unwrap the reply and carry on:
+
+<!-- tested-example: migration-response-close-after -->
+```rust
+use wireframe::response::Response;
+
+fn frame_count(response: Response<u8>) -> Option<usize> {
+    match response {
+        Response::Single(_) => Some(1),
+        Response::Vec(frames) => Some(frames.len()),
+        Response::Empty => Some(0),
+        Response::CloseAfter { reply, .. } => frame_count(*reply),
+        Response::Stream(_) | Response::MultiPacket(_) => None,
+    }
+}
+
+fn main() {
+    assert_eq!(frame_count(Response::Vec(vec![1, 2])), Some(2));
+}
+```
+
+`Response::into_stream` already does this: it yields the reply's frames and
+drops the close, because a frame stream has no connection to close.
 
 ### Purge results now report streaming evictions
 
@@ -1006,6 +1037,59 @@ payloads, and nothing is sent to it now, which a warning says when it is
 configured. Put a `dlq` sender on the template passed to `with_push_queues`,
 and dropped frames arrive as codec frames.
 
+### Hotline-named codec and fixtures are now fixed-header names
+
+The example codec never implemented the Hotline transaction header: its field
+order, field meaning and size words differ, so the two formats are not
+interoperable and Hotline bytes can be misinterpreted. The codec, its example
+target, its Criterion labels and the `wireframe_testing` fixtures now use
+neutral fixed-header names. The valid byte layout is unchanged. The decoder now
+rejects a payload length the header's `u32` frame-length field cannot represent
+with `payload too large` before the size-consistency check, which also keeps
+the length arithmetic overflow-free on 32-bit targets.
+
+Table 4 maps the old names to their replacements. The old Rust names remain as
+deprecated aliases until a later breaking release, so existing code still
+compiles but warns; builds using `-D warnings` fail until the names are
+updated. The `hotline_codec` example target and `CodecUnderTest::Hotline` are
+removed rather than aliased.
+
+| Old                               | New                              |
+| --------------------------------- | -------------------------------- |
+| `HotlineFrame`                    | `FixedHeaderFrame`               |
+| `HotlineFrameCodec`               | `FixedHeaderFrameCodec`          |
+| `HotlineAdapter`                  | `FixedHeaderAdapter`             |
+| `valid_hotline_wire`              | `valid_fixed_header_wire`        |
+| `valid_hotline_frame`             | `valid_fixed_header_frame`       |
+| `oversized_hotline_wire`          | `oversized_fixed_header_wire`    |
+| `truncated_hotline_header`        | `truncated_fixed_header`         |
+| `truncated_hotline_payload`       | `truncated_fixed_header_payload` |
+| `correlated_hotline_wire`         | `correlated_fixed_header_wire`   |
+| `sequential_hotline_wire`         | `sequential_fixed_header_wire`   |
+| `mismatched_total_size_wire`      | unchanged                        |
+| `hotline_codec` target            | `fixed_header_codec`             |
+| `CodecUnderTest::Hotline`         | `CodecUnderTest::FixedHeader`    |
+| Criterion `hotline_*` identifiers | `fixed_header_*`                 |
+| Criterion `*_hotline_*` segments  | `*_fixed_header_*`               |
+
+_Table 4: Fixed-header renames in v0.4.0._
+
+Pipeline identifiers embed the codec segment after the stage prefix:
+`middleware_passthrough_hotline_large_readonly` becomes
+`middleware_passthrough_fixed_header_large_readonly`, and the `hook_mutation_*`
+and `outbound_*` rows follow the same substitution.
+
+Run the renamed example with:
+
+<!-- tested-example: migration-fixed-header-example -->
+```bash
+cargo run --example fixed_header_codec --features examples
+```
+
+Saved Criterion baselines record `hotline_*` identifiers and `*_hotline_*`
+stage segments. They measured the workload now labelled `fixed_header_*`;
+re-measure rather than comparing new runs against the old identifiers.
+
 ## 5. Adopt what is new
 
 These features are opt-in:
@@ -1049,6 +1133,13 @@ These features are opt-in:
 - **`WireframeServer::spawn`** runs the server in the background and returns a
   cloneable `ServerShutdown` with `stop()` and `drained()`. See
   [Running servers](users-guide.md#running-servers).
+- **`PushHandle::close`, `SessionRegistry::close`, and
+  `Response::close_after`** close a connection from the server's side,
+  gracefully or immediately. **`ServerShutdown::stop_with_drain`** requests a
+  graceful close for every connection, and **`ServerShutdown::stop`** stops the
+  server immediately. See
+  [Closing a connection](users-guide.md#closing-a-connection) and
+  [Shutting down](users-guide.md#shutting-down).
 - **`wireframe_testing::spawn_wireframe_server`** starts a real test server
   under the protocol configuration. See
   [the lifecycle harness](#start-a-test-server-with-the-lifecycle-harness).
@@ -1203,7 +1294,7 @@ tracks the staged plan.
 
 - [ ] Build with Rust 1.95 or newer, and pin both crates.
 - [ ] Remove `linger`, extractors, and `app_data`.
-- [ ] Add the fragmentation limits and the new error arms.
+- [ ] Add the fragmentation limits, and the new error and `Response` arms.
 - [ ] Update `ProtocolHooks`, `ConnectionContext`, and assembler code.
 - [ ] Move per-connection state out of the application factory.
 - [ ] Check server and client preambles, trailing bytes, and declared body

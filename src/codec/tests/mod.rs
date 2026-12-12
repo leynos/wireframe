@@ -9,7 +9,7 @@ use bytes::{Bytes, BytesMut};
 use rstest::rstest;
 
 use super::{
-    examples::{HotlineFrameCodec, MysqlFrameCodec},
+    examples::{FixedHeaderFrameCodec, MysqlFrameCodec},
     *,
 };
 use crate::byte_order::write_network_u32;
@@ -164,7 +164,7 @@ fn decode_eof_with_complete_frame_succeeds() {
 #[derive(Debug, Clone, Copy)]
 enum TestCodec {
     LengthDelimited,
-    Hotline,
+    FixedHeader,
     Mysql,
 }
 
@@ -177,8 +177,8 @@ impl TestCodec {
                 let frame = codec.wrap_payload(payload);
                 frame.as_ptr()
             }
-            Self::Hotline => {
-                let codec = HotlineFrameCodec::new(128);
+            Self::FixedHeader => {
+                let codec = FixedHeaderFrameCodec::new(128);
                 let frame = codec.wrap_payload(payload);
                 frame.payload.as_ptr()
             }
@@ -201,10 +201,10 @@ impl TestCodec {
                 let extracted = LengthDelimitedFrameCodec::frame_payload_bytes(&frame);
                 (frame.as_ptr(), extracted.as_ptr())
             }
-            Self::Hotline => {
-                let codec = HotlineFrameCodec::new(128);
+            Self::FixedHeader => {
+                let codec = FixedHeaderFrameCodec::new(128);
                 let frame = codec.wrap_payload(payload);
-                let extracted = HotlineFrameCodec::frame_payload_bytes(&frame);
+                let extracted = FixedHeaderFrameCodec::frame_payload_bytes(&frame);
                 (frame.payload.as_ptr(), extracted.as_ptr())
             }
             Self::Mysql => {
@@ -223,7 +223,7 @@ impl TestCodec {
 /// for all codec types that support zero-copy.
 #[rstest]
 #[case::length_delimited(TestCodec::LengthDelimited, vec![9_u8; 4])]
-#[case::hotline(TestCodec::Hotline, vec![5_u8; 8])]
+#[case::fixed_header(TestCodec::FixedHeader, vec![5_u8; 8])]
 #[case::mysql(TestCodec::Mysql, vec![3_u8; 10])]
 fn wrap_payload_reuses_bytes(#[case] codec: TestCodec, #[case] payload_data: Vec<u8>) {
     let payload = Bytes::from(payload_data);
@@ -242,7 +242,7 @@ fn wrap_payload_reuses_bytes(#[case] codec: TestCodec, #[case] payload_data: Vec
 /// memory region as the frame's payload for all codec types.
 #[rstest]
 #[case::length_delimited(TestCodec::LengthDelimited, vec![1_u8, 2, 3, 4])]
-#[case::hotline(TestCodec::Hotline, vec![7_u8; 6])]
+#[case::fixed_header(TestCodec::FixedHeader, vec![7_u8; 6])]
 #[case::mysql(TestCodec::Mysql, vec![9_u8; 5])]
 fn frame_payload_bytes_reuses_memory(#[case] codec: TestCodec, #[case] payload_data: Vec<u8>) {
     let payload = Bytes::from(payload_data);
@@ -271,11 +271,11 @@ fn assert_decode_zero_copy(
 }
 
 #[test]
-fn hotline_decode_produces_zero_copy_payload() {
+fn fixed_header_decode_produces_zero_copy_payload() {
     use bytes::BufMut;
     use tokio_util::codec::Decoder;
 
-    // Build a valid Hotline frame in a buffer.
+    // Build a valid fixed-header frame in a buffer.
     // Header: data_size (u32) + total_size (u32) + transaction_id (u32) + reserved (8 bytes) = 20
     // bytes
     let payload_data: &[u8] = &[0xde, 0xad, 0xbe, 0xef];
@@ -283,7 +283,7 @@ fn hotline_decode_produces_zero_copy_payload() {
     let total_size: u32 = 20 + 4;
 
     let mut buf = BytesMut::with_capacity(total_size as usize);
-    // Hotline wire protocol uses big-endian encoding.
+    // fixed-header wire protocol uses big-endian encoding.
     buf.put_u32(data_size);
     buf.put_u32(total_size);
     buf.put_u32(42); // transaction_id
@@ -296,14 +296,14 @@ fn hotline_decode_produces_zero_copy_payload() {
         .expect("buffer should have at least 20 bytes")
         .as_ptr();
 
-    let codec = HotlineFrameCodec::new(128);
+    let codec = FixedHeaderFrameCodec::new(128);
     let mut decoder = codec.decoder();
     let frame = decoder
         .decode(&mut buf)
         .expect("decode should succeed")
         .expect("expected a frame");
 
-    assert_decode_zero_copy(payload_ptr, frame.payload.as_ptr(), "hotline");
+    assert_decode_zero_copy(payload_ptr, frame.payload.as_ptr(), "fixed_header");
 }
 
 #[test]

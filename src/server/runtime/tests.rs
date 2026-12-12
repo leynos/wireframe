@@ -31,6 +31,7 @@ use super::{
 };
 use crate::{
     app::WireframeApp,
+    close::ConnectionStop,
     server::{
         ServerError,
         test_util::{bind_server, factory, free_listener},
@@ -241,6 +242,7 @@ async fn test_accept_loop_shutdown_signal(
             app,
             preamble: PreambleHooks::default(),
             shutdown: token.clone(),
+            connections: ConnectionStop::stopped_by(token.clone()),
             tracker: tracker.clone(),
             backoff: BackoffConfig::default(),
             lifecycle: SupervisorLifecycle::new(),
@@ -255,7 +257,7 @@ async fn test_accept_loop_shutdown_signal(
 }
 
 /// Creates a mock listener that fails with exponential backoff tracking.
-fn setup_backoff_mock_listener(
+pub(super) fn setup_backoff_mock_listener(
     calls: &Arc<Mutex<Vec<Instant>>>,
     num_calls: usize,
 ) -> MockAcceptListener {
@@ -342,6 +344,7 @@ async fn test_accept_loop_exponential_backoff_async(
             app,
             preamble: PreambleHooks::default(),
             shutdown: token.clone(),
+            connections: ConnectionStop::stopped_by(token.clone()),
             tracker: tracker.clone(),
             backoff,
             lifecycle: SupervisorLifecycle::new(),

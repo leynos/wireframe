@@ -20,11 +20,17 @@ fn compile_tests() {
     t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
     t.pass("tests/ui/client_multiplex_api.rs");
     t.pass("tests/ui/codec_shared_const_api.rs");
+    t.pass("tests/ui/fixed_header_codec_aliases.rs");
     t.pass("tests/ui/const_config_docs_example.rs");
     t.pass("tests/ui/fragment_const_api.rs");
     t.pass("tests/ui/streaming_route_const_api.rs");
     t.compile_fail("tests/ui/streaming_route_rejects_non_send_handler.rs");
     t.pass("tests/ui/app_const_api.rs");
+    t.pass("tests/ui/close_const_api.rs");
+    t.compile_fail("tests/ui/response_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_outcome_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_request_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_error_exhaustive_match.rs");
     t.pass("tests/ui/app_recovery_hook.rs");
     t.pass("tests/ui/app_response_sends_const_api.rs");
     t.pass("tests/ui/server_const_api.rs");

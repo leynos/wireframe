@@ -5,7 +5,9 @@
 //! `biased` keyword ensures high-priority messages are processed before
 //! low-priority ones, with streamed responses handled last.
 
+mod bounds;
 mod channels;
+mod close_state;
 mod counter;
 mod dispatch;
 mod drain;
@@ -37,6 +39,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+pub(crate) use bounds::{BoundedWrite, write_before_bound, write_before_bound_with};
 pub use channels::ConnectionChannels;
 pub(crate) use counter::ActiveConnection;
 #[cfg(loom)]
@@ -56,12 +59,7 @@ pub(crate) use terminator::TerminatorCorrelation;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-// `WriteBound` is only named outside `writes` by its own unit tests: production
-// callers ask the outcome's predicates instead, so the re-export follows the
-// test module's gate rather than warning as unused in a library build.
-#[cfg(all(test, not(loom)))]
-pub(crate) use writes::WriteBound;
-pub(crate) use writes::{WriteOutcome, write_before_bound};
+pub(crate) use writes::WriteOutcome;
 
 pub use crate::fairness::FairnessConfig;
 use crate::{
@@ -187,6 +185,10 @@ pub struct ConnectionActor<F, E = NoProtocolError, P = F> {
     /// The inbound loop fills this before cancelling [`Self::peer_closed`], so
     /// the cancellation warning can name the cause.
     unobserved_cause: Option<Arc<OnceLock<UnobservedCause>>>,
+    /// Close control of the server connection this actor serves, if any.
+    close: Option<Arc<crate::close::CloseControl>>,
+    /// Gate serializing a producer's final enqueue with the drain's seal.
+    seal: Arc<crate::push::queues::seal::SealGate>,
 }
 
 impl<F, E> ConnectionActor<F, E>
@@ -339,6 +341,7 @@ where
             composer,
         } = init;
         let ConnectionChannels { queues, .. } = channels;
+        let seal = queues.seal;
         let connection_id = ctx.connection_id();
         let peer_addr = ctx.peer_addr();
         let active_output = response.map_or_else(|| ActiveOutput::None, ActiveOutput::Response);
@@ -368,6 +371,8 @@ where
             grace_timer: Arc::new(TokioGraceTimer),
             response_correlation: None,
             unobserved_cause: None,
+            close: None,
+            seal,
         };
         // The server owns the connection lifecycle in its accept loop, so only
         // a tracked actor logs an opening that the gauge count accounts for.

@@ -19,6 +19,17 @@ use super::{conversion::*, format::*};
 #[case(vec![0xFF, 0xFF], 2, Endianness::Big, 0xFFFF)]
 #[case(vec![0xFF, 0xFF, 0xFF, 0xFF], 4, Endianness::Big, 0xFFFF_FFFF)]
 #[case(vec![0xFF; 8], 8, Endianness::Big, 0xFFFF_FFFF_FFFF_FFFF)]
+// Trailing bytes beyond the declared prefix width must be ignored rather
+// than rejected.
+#[case(vec![0x12, 0x34, 0xFF, 0xFF], 2, Endianness::Big, 0x1234)]
+#[case(vec![0x34, 0x12, 0xFF, 0xFF], 2, Endianness::Little, 0x1234)]
+#[case(
+    vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0xFF],
+    8,
+    Endianness::Big,
+    0x1122_3344_5566_7788
+)]
+#[case(vec![0xAB, 0xFF], 1, Endianness::Big, 0xAB)]
 fn bytes_to_u64_ok(
     #[case] bytes: Vec<u8>,
     #[case] size: usize,
@@ -249,5 +260,26 @@ proptest! {
             .expect_err("value exceeds the selected prefix width");
 
         prop_assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// A non-empty suffix beyond the declared prefix width never changes the
+    /// decoded value, for every supported width and byte order.
+    #[test]
+    fn bytes_to_u64_ignores_trailing_bytes(
+        (size, value, endianness) in representable_prefix_cases(),
+        suffix in prop::collection::vec(any::<u8>(), 1..=8),
+    ) {
+        let mut encoded = [0u8; 8];
+        let written = u64_to_bytes(value, size, endianness, &mut encoded)
+            .expect("generated value fits its prefix width");
+        let mut with_suffix = encoded
+            .get(..written)
+            .expect("prefix encoder reports an in-bounds byte count")
+            .to_vec();
+        with_suffix.extend_from_slice(&suffix);
+
+        let decoded = bytes_to_u64(&with_suffix, size, endianness)
+            .expect("trailing bytes must not affect decoding");
+        prop_assert_eq!(decoded, u64::try_from(value).expect("generated value fits in u64"));
     }
 }

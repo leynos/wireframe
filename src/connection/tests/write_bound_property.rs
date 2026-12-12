@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use super::test_actor;
 use crate::{
     app::Envelope,
-    connection::{FrameSink, PushSink, ResponseOutcome, WriteBound, write_before_bound},
+    connection::{FrameSink, PushSink, ResponseOutcome, bounds::WriteBound, write_before_bound},
     hooks::ProtocolHooks,
     response::Response,
 };

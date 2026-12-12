@@ -14,6 +14,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use super::{SupervisorLifecycle, backoff::BackoffConfig};
 use crate::{
     app::{Envelope, Packet, PreparedApp},
+    close::ConnectionStop,
     codec::{FrameCodec, LengthDelimitedFrameCodec},
     connection::ActiveConnection,
     frame::FrameMetadata,
@@ -67,6 +68,11 @@ pub(in crate::server) struct AcceptLoopOptions<
     pub preamble: PreambleHooks<T>,
     /// Shared cancellation signal for every worker loop.
     pub shutdown: CancellationToken,
+    /// Stop and drain signals handed to every accepted connection.
+    ///
+    /// Separate from `shutdown` so a drain can stop the loops from accepting
+    /// while the connections they already accepted finish closing.
+    pub connections: ConnectionStop,
     /// Tracker retaining spawned connection tasks for graceful shutdown.
     pub tracker: TaskTracker,
     /// Normalized retry policy for transient accept failures.
@@ -89,6 +95,8 @@ where
     preamble: &'a PreambleHooks<T>,
     /// Borrowed cancellation token observed by `select!`.
     shutdown: &'a CancellationToken,
+    /// Borrowed signals cloned into every connection task.
+    connections: &'a ConnectionStop,
     /// Borrowed task tracker used when spawning connection work.
     tracker: &'a TaskTracker,
     /// Borrowed immutable retry policy.
@@ -147,6 +155,7 @@ impl<T> fmt::Debug for PreambleHooks<T> {
 /// - `app`: Immutable [`PreparedApp`] shared by every connection.
 /// - `preamble`: Preamble handlers and timeout configuration.
 /// - `shutdown`: Signal used to stop the accept loop.
+/// - `connections`: Stop and drain signals cloned into each connection task.
 /// - `tracker`: Task tracker used for graceful shutdown.
 /// - `backoff_config`: Controls exponential back-off behaviour.
 ///
@@ -175,7 +184,8 @@ impl<T> fmt::Debug for PreambleHooks<T> {
 ///         AcceptLoopOptions::<()> {
 ///             app,
 ///             preamble: PreambleHooks::default(),
-///             shutdown: token,
+///             shutdown: token.clone(),
+///             connections: ConnectionStop::stopped_by(token),
 ///             tracker,
 ///             backoff: BackoffConfig::default(),
 ///         },
@@ -199,6 +209,7 @@ pub(in crate::server) async fn accept_loop<T, L, Ser, Ctx, E, Codec>(
         app,
         preamble,
         shutdown,
+        connections,
         tracker,
         backoff: backoff_config,
         lifecycle,
@@ -209,6 +220,7 @@ pub(in crate::server) async fn accept_loop<T, L, Ser, Ctx, E, Codec>(
         app: &app,
         preamble: &preamble,
         shutdown: &shutdown,
+        connections: &connections,
         tracker: &tracker,
         backoff: &backoff,
     };
@@ -274,7 +286,7 @@ where
                     app: Arc::clone(handles.app),
                     hooks: handles.preamble.clone(),
                     connection: ActiveConnection::new(),
-                    shutdown: handles.shutdown.clone(),
+                    stop: handles.connections.clone(),
                 };
                 spawn_connection_task(task, handles.tracker);
                 handles.backoff.initial_delay
@@ -282,7 +294,15 @@ where
             Err(e) => {
                 let local_addr = listener.local_addr().ok();
                 warn!("accept error: error={e:?}, local_addr={local_addr:?}");
-                sleep(delay).await;
+                // A stop requested during the back-off must not wait out the
+                // retry delay: the supervisor's drain deadline waits for this
+                // accept task, so cancellation ends the wait and the next
+                // iteration observes the stop. Without cancellation the
+                // configured delay still applies.
+                select! {
+                    () = handles.shutdown.cancelled() => {}
+                    () = sleep(delay) => {}
+                }
                 (delay * 2).min(handles.backoff.max_delay)
             }
         }),

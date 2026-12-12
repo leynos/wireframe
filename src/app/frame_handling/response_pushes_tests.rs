@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use super::{ResponseContext, response_pushes::run_handler_with_pushes};
 use crate::{
     app::{Envelope, codec_driver::FramePipeline},
+    close::CloseMode,
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
     hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
     push::{PushConfigError, PushError, PushHandle, PushPolicy, PushPriority, PushQueues},
@@ -39,11 +40,17 @@ const MAX_FRAME_LENGTH: usize = 1024;
 #[path = "response_pushes_tests/idle_grace.rs"]
 mod idle_grace;
 
+#[path = "response_pushes_tests/close_watch.rs"]
+mod close_watch;
+
 #[path = "response_pushes_tests/shutdown.rs"]
 mod shutdown;
 
 /// Response the deferred handler returns once it is polled twice.
 const HANDLER_RESPONSE: &str = "handler finished";
+
+/// Extract no close; these handlers never ask for one.
+pub(super) const fn no_close<T>(_handled: &T) -> Option<CloseMode> { None }
 
 /// Owned state that every response-push scenario drives.
 ///
@@ -247,7 +254,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, no_close, None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
@@ -265,7 +272,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
     };
 
     assert_eq!(
-        response,
+        response.map(|(reply, _)| reply),
         Some(HANDLER_RESPONSE),
         "the response produced during the write must be returned"
     );
@@ -294,7 +301,7 @@ async fn an_abandoned_write_discards_the_finished_response(blocked_rig: BlockedR
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, no_close, None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),

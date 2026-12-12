@@ -16,7 +16,7 @@ use rstest::rstest;
 use tokio::task::JoinHandle;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
     serializer::{BincodeSerializer, Serializer},
 };
 use wireframe_testing::{
@@ -35,7 +35,7 @@ use wireframe_testing::{
 const MAX_CAPACITY_PLUS_ONE: usize = MAX_SLOW_IO_CAPACITY + 1;
 type EchoRoute = Arc<dyn Fn(&Envelope) -> BoxFuture<'static, ()> + Send + Sync>;
 
-fn hotline_codec() -> HotlineFrameCodec { HotlineFrameCodec::new(4096) }
+fn fixed_header_codec() -> FixedHeaderFrameCodec { FixedHeaderFrameCodec::new(4096) }
 
 fn echo_route() -> EchoRoute {
     Arc::new(|_: &Envelope| -> BoxFuture<'static, ()> { Box::pin(async {}) })
@@ -48,8 +48,8 @@ fn panic_route() -> EchoRoute {
 }
 
 fn build_echo_app(
-    codec: HotlineFrameCodec,
-) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>> {
+    codec: FixedHeaderFrameCodec,
+) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>> {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .map_err(|e| io::Error::other(format!("app init: {e}")))?
         .with_codec(codec)
@@ -94,8 +94,8 @@ fn deserialize_echo_payloads(bytes: &[Vec<u8>]) -> io::Result<Vec<Vec<u8>>> {
 }
 
 fn build_panic_app(
-    codec: HotlineFrameCodec,
-) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>> {
+    codec: FixedHeaderFrameCodec,
+) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>> {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .map_err(|e| io::Error::other(format!("app init: {e}")))?
         .with_codec(codec)
@@ -117,7 +117,7 @@ async fn assert_task_pending(task: &JoinHandle<io::Result<Vec<Vec<u8>>>>) -> io:
 
 async fn run_paced_codec_test(
     payload: Vec<u8>,
-    codec: HotlineFrameCodec,
+    codec: FixedHeaderFrameCodec,
     config: SlowIoConfig,
     final_advance_millis: u64,
 ) -> io::Result<()> {
@@ -259,12 +259,12 @@ async fn paced_codec_single_payload(
     if let Some(cap) = capacity {
         config = config.with_capacity(cap);
     }
-    run_paced_codec_test(payload, hotline_codec(), config, final_advance_millis).await
+    run_paced_codec_test(payload, fixed_header_codec(), config, final_advance_millis).await
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn combined_slow_reader_and_writer_round_trip_cleanly() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let payload_a = vec![b'c'; 48];
     let payload_b = vec![b'd'; 96];
     let serialized_a = serialize_envelope(&payload_a)?;
@@ -307,7 +307,7 @@ async fn combined_slow_reader_and_writer_round_trip_cleanly() -> io::Result<()> 
 
 #[tokio::test(flavor = "current_thread")]
 async fn panic_in_server_is_mapped_to_io_error_other() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let serialized = serialize_envelope(b"panic-test-payload")?;
     let error = drive_with_slow_codec_payloads(
         build_panic_app(codec.clone())?,

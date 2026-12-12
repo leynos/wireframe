@@ -89,7 +89,7 @@ async fn exercise_growth_property_case(delta: i64) -> Result<(), Box<dyn std::er
         codec: &codec,
         sink: &mut server_framed,
     };
-    let result = flush_pipeline_output(&mut transport, &mut pipeline).await;
+    let result = flush_pipeline_output(&mut transport, &mut pipeline, None).await;
     drop(server_framed);
 
     let frames = collect_frames(&mut client_framed).await;

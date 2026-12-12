@@ -103,7 +103,7 @@ where
     let write = transport.write(frame);
     tokio::pin!(write);
     let mut closed = peer_closed;
-    if batch.pending_frame.is_none() && !closed {
+    if observes_reader(batch, closed) {
         let started = Instant::now();
         // The grace bounds this whole write, not only the part after the read
         // half stops being polled. A peer that stays silent is still a peer
@@ -144,6 +144,11 @@ where
                     );
                     return Ok(FrameWrite::stopped(closed));
                 }
+                // A graceful close discards anything not yet dispatched, so
+                // the reader is no longer polled. The admitted write keeps its
+                // place and is finished under the shared bound below; the
+                // close deadline bounds the drain that called us.
+                () = batch.close.drain_requested() => break,
                 next = batch.reader.next() => match next {
                     Some(Ok(next_frame)) => {
                         *batch.pending_frame = Some(next_frame);
@@ -179,6 +184,20 @@ where
             FrameWrite::stopped(closed)
         },
     )
+}
+
+/// Whether the read half may still be polled during this write.
+///
+/// A buffered frame, a closed peer, or a requested graceful close each end
+/// direct observation; the write then finishes under the shared bound.
+fn observes_reader<F, R, I>(batch: &PushBatch<'_, F, R, I>, closed: bool) -> bool
+where
+    F: FrameCodec,
+{
+    if closed || batch.close.is_closing() {
+        return false;
+    }
+    batch.pending_frame.is_none()
 }
 
 /// Finish a delivery write, keeping the inbound expiry active.

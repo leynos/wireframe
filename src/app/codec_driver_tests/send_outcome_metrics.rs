@@ -61,7 +61,7 @@ where
         codec,
         sink: &mut framed,
     };
-    let result = flush_pipeline_output(&mut transport, pipeline).await;
+    let result = flush_pipeline_output(&mut transport, pipeline, None).await;
     (result, client, framed)
 }
 
@@ -143,7 +143,7 @@ fn closed_peer_records_transport_failure() {
                 codec: &codec,
                 sink: &mut server_framed,
             };
-            flush_pipeline_output(&mut transport, &mut pipeline)
+            flush_pipeline_output(&mut transport, &mut pipeline, None)
                 .await
                 .expect_err("writing to a closed peer must fail");
         });

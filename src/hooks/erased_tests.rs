@@ -4,7 +4,10 @@
 //! in, and the adapter must forward a recovered error to the protocol while
 //! withholding one the protocol does not declare.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use futures::{StreamExt, stream};
 use proptest::prelude::*;
@@ -13,6 +16,7 @@ use tracing_test::traced_test;
 
 use super::{ErasedProtocol, ErasedProtocolError, erase_response_error};
 use crate::{
+    close::CloseMode,
     hooks::{ConnectionContext, WireframeProtocol},
     response::{FrameStream, Response, WireframeError},
 };
@@ -118,6 +122,30 @@ fn unit_error_round_trips() {
     let erased = ErasedProtocolError::new(());
 
     assert_eq!(erased.downcast::<()>().ok(), Some(()));
+}
+
+/// Erasing a closing reply keeps its close mode and the reply it wraps.
+///
+/// The close wrapper carries no protocol error of its own, so erasure has to
+/// recurse into the reply without dropping the mode the handler asked for.
+#[rstest]
+#[case::immediate(CloseMode::Immediate)]
+#[case::graceful(CloseMode::graceful(Duration::from_secs(5)))]
+fn erasing_a_closing_reply_keeps_its_mode(#[case] mode: CloseMode) {
+    let response = Response::<Vec<u8>, QueryError>::Single(vec![b'x']).close_after(mode);
+
+    let erased = erase_response_error(response);
+
+    match erased {
+        Response::CloseAfter { reply, mode: kept } => {
+            assert_eq!(kept, mode, "the close mode must survive erasure");
+            assert!(
+                matches!(*reply, Response::Single(frame) if frame == vec![b'x']),
+                "the wrapped reply must survive erasure"
+            );
+        }
+        _ => panic!("erasure must keep the close wrapper"),
+    }
 }
 
 #[rstest]

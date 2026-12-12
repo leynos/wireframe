@@ -20,11 +20,13 @@
 //! is never processed twice.
 
 mod outbound;
+mod reply_deadline;
 
 use log::warn;
 pub(crate) use outbound::{ActorFrameSink, send_native_frame};
 #[cfg(test)]
 pub(super) use outbound::{OutboundTransport, flush_pipeline_output, send_envelope};
+pub(super) use reply_deadline::is_reply_deadline_passed;
 use tokio::io;
 
 use super::{envelope::Envelope, fragmentation_state::FragmentationState};
@@ -95,7 +97,7 @@ impl<T> FramePipeline<T> {
     /// pipeline.process(envelope)?;
     /// // Every frame drained by `flush_pipeline_output` now carries the
     /// // marker appended by the hook, including each fragment.
-    /// flush_pipeline_output(&mut transport, &mut pipeline).await?;
+    /// flush_pipeline_output(&mut transport, &mut pipeline, None).await?;
     /// ```
     pub(crate) fn with_hooks(
         fragmentation: Option<FragmentationConfig>,

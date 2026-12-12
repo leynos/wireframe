@@ -28,6 +28,7 @@ pub(crate) mod client_multiplex;
 mod client_pool;
 #[cfg(not(loom))]
 pub(crate) mod client_unsolicited;
+pub mod close;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use client_pool::{
     PoolAcquisitionMode,

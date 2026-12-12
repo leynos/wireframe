@@ -21,9 +21,9 @@ fn payload_through<F: FrameCodec>(codec: &F, payload: &'static [u8]) -> BytesMut
 #[case::header_like(b"\x00\x00\x00\x04abcd")]
 fn provided_payload_buffer_holds_only_the_payload(#[case] payload: &'static [u8]) {
     assert_eq!(
-        payload_through(&HotlineFrameCodec::new(64), payload).as_ref(),
+        payload_through(&FixedHeaderFrameCodec::new(64), payload).as_ref(),
         payload,
-        "the Hotline frame's metadata must not leak into the payload buffer"
+        "the FixedHeader frame's metadata must not leak into the payload buffer"
     );
     assert_eq!(
         payload_through(&MysqlFrameCodec::new(64), payload).as_ref(),

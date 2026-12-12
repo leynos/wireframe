@@ -30,13 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 // Re-exported so the loop's callers keep naming these through the module that
 // owns the state machine, while their definitions stay in `stream_types`.
-pub(super) use super::stream_types::{
-    AdmissionWait,
-    DispatchContext,
-    Event,
-    STALLED_BODY_BOUND,
-    Step,
-};
+pub(super) use super::stream_types::{AdmissionWait, DispatchContext, Event, Step};
 use super::{
     super::{
         envelope::{Envelope, Packet},
@@ -45,12 +39,13 @@ use super::{
     },
     frames::InboundFrames,
     recovery::{RecoveryCoordinator, report_pending_failure},
-    stream_actions::{apply_memory_pressure, expire_finished_assemblies, finish_step},
+    stream_actions::finish_step,
     stream_diagnostics,
     stream_handles::{DispatchHandles, LoopState},
     stream_observed::ObservedAction,
 };
 use crate::{
+    close::{CloseControl, DrainSignal},
     codec::FrameCodec,
     connection::ConnectionActor,
     frame::FrameMetadata,
@@ -75,6 +70,14 @@ mod watch_tests;
 #[cfg(test)]
 #[path = "stream_reply_watch_tests.rs"]
 mod reply_watch_tests;
+
+#[cfg(test)]
+#[path = "stream_close_request_tests.rs"]
+mod close_request_tests;
+
+#[cfg(test)]
+#[path = "stream_push_preemption_tests.rs"]
+mod push_preemption_tests;
 
 // The parked gauge is process-wide, so its endings are driven in child
 // processes of this test binary rather than inline beside the other scenarios.
@@ -106,6 +109,10 @@ where
     pub(super) shutdown: &'a CancellationToken,
     /// Connection-wide token cancelled only by a clean peer EOF.
     pub(super) peer_eof: &'a CancellationToken,
+    /// Close requests recorded for this connection.
+    pub(super) close: &'a CloseControl,
+    /// Server-wide drain signal; its deadline can precede this connection's.
+    pub(super) drain: &'a DrainSignal,
     /// Recovery policy this connection applies to decoder failures.
     pub(super) recovery: RecoveryCoordinator<'a>,
     /// Maximum wait for a handler or a body send while teardown runs.
@@ -166,6 +173,12 @@ where
             state.streams.abort();
             return Ok(Step::Closed);
         }
+        // A graceful close is carried out here, between units of work: the
+        // handler and reply of the previous step have finished, and nothing
+        // new is read or dispatched once it has been requested.
+        if self.is_closing() {
+            return self.close_gracefully(state).await;
+        }
         let queued = state.streams.queued();
         // One reading of the clock per step: the stall check and the drive cap
         // then decide against the same instant.
@@ -206,87 +219,6 @@ where
         self.handle_event(state, event, queued).await
     }
 
-    /// Fail a body whose chunk admission has been stalled past the bound.
-    ///
-    /// A chunk that cannot clear admission keeps the loop off the reader, so
-    /// nothing else ends the wait when the handler never reads: the buffered
-    /// frame cannot be dispatched until the chunk settles, and the chunk
-    /// cannot settle while the handler declines to take it. Abandoning the
-    /// body is what lets the loop reach the peer again, and it is bounded by
-    /// [`STALLED_BODY_BOUND`] rather than by one admission wait, so a handler
-    /// that pauses keeps its upload.
-    ///
-    /// The reply the abandoned body may still produce is forwarded through the
-    /// peer-observed path, because it can stream for an unbounded time.
-    ///
-    /// Returns `true` when the connection must stop.
-    async fn fail_stalled_body(
-        &mut self,
-        state: &mut LoopState,
-        queued: QueuedBytes,
-        now: Instant,
-    ) -> io::Result<bool> {
-        if !state.streams.stall_expired_at(STALLED_BODY_BOUND, now) {
-            return Ok(false);
-        }
-        // Reported before the body is failed: failing it tears the exchange
-        // down, and the identity is gone by then.
-        state.streams.report_stall(now);
-        let reason = io::Error::new(
-            io::ErrorKind::TimedOut,
-            "request body admission made no progress within the stall bound",
-        );
-        let dispatch = self
-            .dispatch_observed(state, queued, ObservedAction::FailBody(reason))
-            .await?;
-        Ok(dispatch == Dispatch::Stop)
-    }
-
-    /// Apply the memory budget, then act on any assembly that has expired.
-    ///
-    /// Purged inside the handle scope and acted on after it: the reply an
-    /// expired body produces may stream for an unbounded time, so it is written
-    /// through the peer-observed path where the reader stays reachable.
-    ///
-    /// Returns `true` when the connection must stop.
-    async fn expire_bodies(
-        &mut self,
-        state: &mut LoopState,
-        queued: QueuedBytes,
-    ) -> io::Result<bool> {
-        // Bodies a quarantine pause evicted are failed here, like a timed purge.
-        let mut expired = std::mem::take(&mut self.inbound.evicted_streams);
-        {
-            let mut handles = self.handles(queued.clone());
-            apply_memory_pressure(state, &mut handles).await?;
-            expired.extend(expire_finished_assemblies(&mut handles));
-        }
-        if expired.is_empty() {
-            return Ok(false);
-        }
-        let dispatch = self
-            .dispatch_observed(state, queued, ObservedAction::Expire(expired))
-            .await?;
-        Ok(dispatch == Dispatch::Stop)
-    }
-
-    /// Dispatch parked messages once the live slot is free.
-    ///
-    /// Returns `true` when the connection must stop.
-    async fn drain_parked(
-        &mut self,
-        state: &mut LoopState,
-        queued: QueuedBytes,
-    ) -> io::Result<bool> {
-        if state.streams.is_live() {
-            return Ok(false);
-        }
-        let dispatch = self
-            .dispatch_observed(state, queued, ObservedAction::Drain)
-            .await?;
-        Ok(dispatch == Dispatch::Stop)
-    }
-
     /// Build the action-scoped handle bundle from disjoint connection borrows.
     ///
     /// The bundle borrows the two mutable pieces of inbound framing rather
@@ -301,6 +233,7 @@ where
             queued,
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         }
     }
 
@@ -316,6 +249,7 @@ where
                 state.streams.abort();
                 Ok(Step::Closed)
             }
+            Event::CloseRequested => self.close_gracefully(state).await,
             Event::Tick => {
                 stream_diagnostics::read_timed_out();
                 Ok(Step::Continue)
@@ -341,44 +275,7 @@ where
                     .await?;
                 Ok(finish_step(dispatch))
             }
-            Event::Frame(Ok(None)) => {
-                // The read half ended, which is permanent for the connection.
-                // Record it before the parked messages drain, so each of their
-                // replies is bounded by the actor's peer-close grace instead of
-                // waiting on a producer nobody can interrupt.
-                self.peer_eof.cancel();
-                // A body cut short by the peer's EOF cannot complete, so it
-                // fails with the same reason a truncated upload reports.
-                let reason = io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "connection closed before the request body completed",
-                );
-                // A reply cancelled while it was being written leaves a partial
-                // frame behind, so parked messages must not be served on that
-                // connection: each would be read as part of the broken stream.
-                if self
-                    .dispatch_observed(state, queued.clone(), ObservedAction::FailBody(reason))
-                    .await?
-                    == Dispatch::Stop
-                {
-                    return Ok(Step::Closed);
-                }
-                // The read half has ended, so the loop closes however the drain
-                // finished; its outcome only decides whether the writes below it
-                // were still permitted.
-                let dispatch = self
-                    .dispatch_observed(state, queued, ObservedAction::Drain)
-                    .await?;
-                if dispatch == Dispatch::Stop {
-                    // A reply abandoned mid-frame leaves a partial frame on the
-                    // wire, so queued pushes must not be written after it.
-                    return Ok(Step::Closed);
-                }
-                // Frames already queued are still delivered; anything pushed
-                // afterwards is rejected because the actor closes both lanes.
-                self.drain_pushes().await?;
-                Ok(Step::Closed)
-            }
+            Event::Frame(Ok(None)) => self.handle_peer_eof(state, queued).await,
             Event::Frame(Err(error)) => {
                 let reason = io::Error::new(
                     error.kind(),
@@ -393,5 +290,57 @@ where
                 Ok(Step::Failed(error))
             }
         }
+    }
+
+    /// End the connection after the peer closed its write half.
+    ///
+    /// The peer may still be reading, so what the connection already owes is
+    /// delivered first: the live body's reply, the messages parked behind it,
+    /// and the pushes already queued.
+    async fn handle_peer_eof(
+        &mut self,
+        state: &mut LoopState,
+        queued: QueuedBytes,
+    ) -> io::Result<Step> {
+        // The read half ended, which is permanent for the connection.
+        // Record it before the parked messages drain, so each of their
+        // replies is bounded by the actor's peer-close grace instead of
+        // waiting on a producer nobody can interrupt.
+        self.peer_eof.cancel();
+        // A body cut short by the peer's EOF cannot complete, so it
+        // fails with the same reason a truncated upload reports.
+        let reason = io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "connection closed before the request body completed",
+        );
+        // A reply cancelled while it was being written leaves a partial
+        // frame behind, so parked messages must not be served on that
+        // connection: each would be read as part of the broken stream.
+        if self
+            .dispatch_observed(state, queued.clone(), ObservedAction::FailBody(reason))
+            .await?
+            == Dispatch::Stop
+        {
+            return Ok(Step::Closed);
+        }
+        // The read half has ended, so the loop closes however the drain
+        // finished; its outcome only decides whether the writes below it
+        // were still permitted.
+        let dispatch = self
+            .dispatch_observed(state, queued, ObservedAction::Drain)
+            .await?;
+        if dispatch == Dispatch::Stop {
+            // A reply abandoned mid-frame leaves a partial frame on the
+            // wire, so queued pushes must not be written after it.
+            return Ok(Step::Closed);
+        }
+        // Frames already queued are still delivered; anything pushed
+        // afterwards is rejected because the actor closes both lanes. Only a
+        // drain that wrote every frame is a completed flush; a shutdown that
+        // abandoned some must keep the close's outcome conservative.
+        if self.drain_pushes().await? {
+            self.close.record_flushed();
+        }
+        Ok(Step::Closed)
     }
 }

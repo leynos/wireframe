@@ -1,6 +1,6 @@
 //! Acceptance tests for multiplexed client sessions.
 //!
-//! Every session here frames with the bundled Hotline codec, whose correlation
+//! Every session here frames with the bundled fixed-header codec, whose correlation
 //! key lives in the fixed frame header rather than in the payload. The peer is
 //! a raw duplex stream, so the tests can assert the exact bytes on the wire as
 //! well as the routing of replies.
