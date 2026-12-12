@@ -140,13 +140,7 @@ where
             // deadline that expired. The branch precondition is evaluated
             // once, so an abort accepted while the task was suspended cannot
             // disable this arm; classify at the break instead.
-            () = drain.expired(), if drain_forwarded => {
-                break if close.is_aborting() {
-                    Preemption::ImmediateClose
-                } else {
-                    Preemption::ServerDrain
-                };
-            }
+            () = drain.expired(), if drain_forwarded => break close_after_drain(close),
             () = close.preempted() => break close_preemption(close),
             // Forwarded before the loop is polled too, so the step that would
             // have started the next request finds the close already recorded.
@@ -189,6 +183,18 @@ where
         },
     )
     .await
+}
+
+/// Classify the preemption once a forwarded drain's deadline expires.
+///
+/// An abort accepted while the task was suspended keeps its own cause even
+/// though the drain's deadline also passed.
+fn close_after_drain(close: &CloseControl) -> Preemption {
+    if close.is_aborting() {
+        Preemption::ImmediateClose
+    } else {
+        Preemption::ServerDrain
+    }
 }
 
 /// Turn a server drain into a graceful close of this connection.
