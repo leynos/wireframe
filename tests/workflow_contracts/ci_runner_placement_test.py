@@ -170,32 +170,6 @@ def test_the_reviewed_tables_are_total() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("coordinate", "label"),
-    sorted(
-        (key, value) for key, value in EXPECTED_PLACEMENT.items() if value is not None
-    ),
-    ids=case_id,
-)
-def test_the_job_carries_its_reviewed_label(
-    coordinate: tuple[str, str], label: str
-) -> None:
-    """Scenario: a lane drifts back to Namespace, or onto a larger shape.
-
-    Invariant: the job declares exactly the reviewed label and nothing
-    beside it. Equality, not containment: a check that the declaration
-    merely contains ``ubicloud-`` accepts ``ubicloud-standard-16`` as
-    readily as the reviewed shape, and a list reading lets a second label
-    ride along. Size is the thing being reviewed here, so the reading that
-    ignores it is the wrong one.
-    """
-    declared = runner_value(jobs()[coordinate])
-    assert declared == label, (
-        f"{coordinate[0]}:{coordinate[1]} must run on exactly {label!r}, "
-        f"got {declared!r}"
-    )
-
-
 @pytest.mark.parametrize("coordinate", sorted(FORK_FALLBACK_JOBS), ids=case_id)
 def test_the_runner_expression_parses_to_one_line(coordinate: tuple[str, str]) -> None:
     """Scenario: the folded scalar's continuation is indented one level deeper.

@@ -49,9 +49,10 @@ ACTIONLINT_CONFIG: typ.Final = REPO_ROOT / ".github" / "actionlint.yaml"
 #: single-line forms (a bare context, or one parenthesized condition), keep a
 #: value carrying an embedded line break from matching here as well, so the
 #: line-break failure is reported by its own test rather than arriving as a
-#: confusing "expression not recognized".
+#: confusing "expression not recognized". The toggle guard
+#: ``vars.UBICLOUD_RUNNERS == 'off'`` is the one comparison admitted bare.
 RUNNER_EXPRESSION: typ.Final = re.compile(
-    r"^\$\{\{ (?P<guard>\([^\n]*?\)|\S+)"
+    r"^\$\{\{ (?P<guard>\([^\n]*?\)|vars\.UBICLOUD_RUNNERS == 'off'|\S+)"
     r" && '(?P<fork_arm>[^'\n]*)'"
     r" \|\| '(?P<default_arm>[^'\n]*)' \}\}$"
 )
