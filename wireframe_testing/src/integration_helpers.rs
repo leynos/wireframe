@@ -81,17 +81,13 @@ pub async fn wait_for_listener_release(addr: SocketAddr) -> TestResult {
             sleep(Duration::from_millis(10)).await;
             match TcpStream::connect(addr).await {
                 Ok(stream) => drop(stream),
-                // A refused connection proves nothing is listening. A reset
-                // does too: it comes from a socket the closing listener left
-                // behind, so the port is no longer accepting new connections.
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset
-                    ) =>
-                {
-                    return Ok(());
-                }
+                // A refused connection is the definitive release signal.
+                Err(error) if error.kind() == ErrorKind::ConnectionRefused => return Ok(()),
+                // A reset is not: a listener that is still bound can reset a
+                // connection it is too slow to accept when
+                // `tcp_abort_on_overflow` is enabled. Retry until the loop's
+                // deadline instead of taking the first reset as release.
+                Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
                 Err(error) => return Err(error.into()),
             }
         }
