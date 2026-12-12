@@ -20,10 +20,10 @@ use wireframe::codec::FrameCodec;
 /// Returns an error if the encoder rejects a frame (e.g. payload too large).
 ///
 /// ```rust
-/// use wireframe::codec::examples::HotlineFrameCodec;
+/// use wireframe::codec::examples::FixedHeaderFrameCodec;
 /// use wireframe_testing::encode_payloads_with_codec;
 ///
-/// let codec = HotlineFrameCodec::new(4096);
+/// let codec = FixedHeaderFrameCodec::new(4096);
 /// let frames = encode_payloads_with_codec(&codec, vec![vec![1, 2, 3]])
 ///     .expect("encoding should succeed for a valid payload");
 /// assert!(!frames.is_empty());
@@ -65,10 +65,10 @@ pub fn encode_payloads_with_codec<F: FrameCodec>(
 /// bytes remain that do not form a complete frame.
 ///
 /// ```rust
-/// use wireframe::codec::examples::HotlineFrameCodec;
+/// use wireframe::codec::examples::FixedHeaderFrameCodec;
 /// use wireframe_testing::{decode_frames_with_codec, encode_payloads_with_codec};
 ///
-/// let codec = HotlineFrameCodec::new(4096);
+/// let codec = FixedHeaderFrameCodec::new(4096);
 /// let wire: Vec<u8> = encode_payloads_with_codec(&codec, vec![vec![42]])
 ///     .expect("encoding should succeed")
 ///     .into_iter()
@@ -116,15 +116,15 @@ pub fn decode_frames_with_codec<F: FrameCodec>(
 /// use bytes::Bytes;
 /// use wireframe::codec::{
 ///     FrameCodec,
-///     examples::{HotlineFrame, HotlineFrameCodec},
+///     examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
 /// };
 /// use wireframe_testing::extract_payloads;
 ///
-/// let frame = HotlineFrame {
+/// let frame = FixedHeaderFrame {
 ///     transaction_id: 1,
 ///     payload: Bytes::from_static(b"hi"),
 /// };
-/// let payloads = extract_payloads::<HotlineFrameCodec>(&[frame]);
+/// let payloads = extract_payloads::<FixedHeaderFrameCodec>(&[frame]);
 /// assert_eq!(payloads, vec![b"hi".to_vec()]);
 /// ```
 pub fn extract_payloads<F: FrameCodec>(frames: &[F::Frame]) -> Vec<Vec<u8>> {

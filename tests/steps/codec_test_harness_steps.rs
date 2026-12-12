@@ -5,10 +5,10 @@ use rstest_bdd_macros::{given, then, when};
 use crate::fixtures::codec_test_harness::{CodecTestHarnessWorld, TestResult};
 
 #[given(
-    "a wireframe app configured with a Hotline codec allowing frames up to \
+    "a wireframe app configured with a fixed-header codec allowing frames up to \
      {max_frame_length:usize} bytes"
 )]
-fn given_app_with_hotline_codec(
+fn given_app_with_fixed_header_codec(
     codec_test_harness_world: &mut CodecTestHarnessWorld,
     max_frame_length: usize,
 ) -> TestResult {

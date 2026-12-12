@@ -800,8 +800,9 @@ The pieces are:
   `codec.encoder()` with `CombinedCodec` from `src/codec/combined.rs`. Unlike
   the server's `ConnectionCodec`, it does not wrap the decoder in
   `RecoveryDecoder`: a client decode failure ends the call with a
-  `ClientError`. The `combined` module is absent from `cfg(loom)` builds, where
-  this client runtime is compiled out.
+  `ClientError`. This client runtime is compiled out under `cfg(loom)`; in that
+  configuration the `combined` module remains only for the server's test-only
+  driver, which is compiled in test builds.
 - `src/client/connect_parts.rs` — `ClientBuildParts<S, P, C, F, T>` carries the
   codec and the stream-typed preamble callbacks from the builder to the
   connection, sizes the initial read buffer from `max_frame_length`, and owns
@@ -2656,11 +2657,13 @@ Use the Makefile targets as the contributor entrypoint for routine validation:
 - `make test-release-scripts` runs the release scripts' tests and doctests:
   pytest with `--doctest-modules` over `scripts/release`, on Python 3.14 through
   `uv run --no-project --python 3.14` with `pytest>=8` and `hypothesis>=6`, so
-  nothing needs installing first. The required `build-test` job runs it in the
-  blocking `Release script tests` step. `scripts/release/README.md` records
-  where the scripts came from, the `leynos/netsuke` commit they were imported
-  at, and which of Netsuke's components were left out and why: lading uploads
-  here, so no module uploads or takes a registry credential.
+  nothing needs installing first. It runs serially on purpose: 266 tests in
+  about 4 s do not repay xdist's worker start-up. The required `build-test` job
+  runs it in the blocking `Release script tests` step.
+  `scripts/release/README.md` records where the scripts came from, the
+  `leynos/netsuke` commit they were imported at, and which of Netsuke's
+  components were left out and why: lading uploads here, so no module uploads
+  or takes a registry credential.
 - `make package-crates` packages `wireframe` and `wireframe_testing` with
   `cargo package --locked` and builds each package on its own, as crates.io
   would. It is meaningful on any commit and uploads nothing.
@@ -3694,6 +3697,16 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 `[dependencies]` table, which
 `tests/workflow_contracts/dependency_scoping_test.py` enforces.
 
+The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
+the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
+header, while the RESP example sits under `examples/resp_codec_impl/`. The
+fixed-header and MySQL wire-format tests live in `tests/example_codecs/` and
+are included by path from `tests/example_codecs.rs`; the RESP wire vectors live
+with the example in `examples/resp_codec_impl/wire_vectors_tests.rs`. All three
+keep literal byte vectors independent of the encoder, and the RESP module is
+compiled by its `#[cfg(test)]` registration rather than a second `[[test]]`
+target.
+
 ### Nested-payload validation in `packet_enum`
 
 `examples/packet_enum_impl/preflight.rs` validates the encoded inner `Frame`
@@ -3977,17 +3990,19 @@ their existing feature gates; Loom builds omit APIs and metric implementations
 that depend on runtime facilities outside the model.
 
 Issue #1010 extends the boundary to the diagnostics the warnings-denied Loom
-build found. Under `cfg(loom)`, the combined codec module
-(`src/codec/combined.rs`, `CombinedCodec`) is excluded: the client runtime is
-compiled out under `cfg(loom)`, and the test-only application driver is
-compiled only in test builds. The preamble rejection reason, its label helper
-and both `inc_preamble_rejection` variants are also excluded, while the public
-`wireframe::metrics::PREAMBLE_REJECTIONS` name stays available.
-`DecodeRejectionReason::as_str` is gated where a Loom build without metrics
-would leave it uncalled. `make check-loom-warnings` compiles the library under
-`cfg(loom)` with warnings denied in both feature configurations, so an item
-that loses its only consumer fails in the blocking lane rather than the
-scheduled one.
+build found. The combined codec module (`src/codec/combined.rs`,
+`CombinedCodec`), shared with the client runtime by #1062 for #1027, is gated
+with `cfg(any(test, not(loom)))`. Its users are the client runtime, which is
+compiled out under `cfg(loom)`, and the server's test-only driver, which is
+compiled only in test builds. A Loom dependency build therefore has no user for
+the module and omits it, while a Loom test build keeps it. The preamble
+rejection reason, its label helper and both `inc_preamble_rejection` variants
+are also excluded, while the public `wireframe::metrics::PREAMBLE_REJECTIONS`
+name stays available. `DecodeRejectionReason::as_str` is gated where a Loom
+build without metrics would leave it uncalled. `make check-loom-warnings`
+compiles the library under `cfg(loom)` with warnings denied in both feature
+configurations, so an item that loses its only consumer fails in the blocking
+lane rather than the scheduled one.
 
 What Loom schedules, and what it cannot, decides what the models may assert:
 
@@ -4258,6 +4273,25 @@ auto-discovers `tests/*.rs` and `tests/<name>/main.rs`, but not
 `[[test]]` target in `Cargo.toml` whose `path` names that `mod.rs`. Without the
 declaration the root is not built, so its tests stop running with no compile
 error to flag the loss.
+
+### Codec fixture layer in `wireframe_testing`
+
+The public codec fixtures live in
+`wireframe_testing/src/helpers/codec_fixtures/`. Its `mod.rs` holds the public
+fixture functions — valid frames, oversized and mismatched-size frames,
+truncated headers and payloads, and correlated or sequential frame sequences —
+plus the deprecated Hotline-named forwarders. Its `internal.rs` is the
+crate-private construction layer: `FixedHeaderWireFixture` carries a payload,
+the payload length the header declares, a transaction identifier and a
+`FrameLengthPolicy` (`Matching` or `OffByOne`), `FixedHeaderFields` is the
+header it materializes, and `build_fixed_header_wire` turns that contract into
+bytes. Every public fixture that produces wire bytes delegates to this layer —
+complete frames through `build_fixed_header_wire` and the header-truncation
+fixture through `build_truncated_fixed_header` — so such a fixture cannot
+combine length metadata from one frame with payload or correlation metadata
+from another. `valid_fixed_header_frame` returns a typed frame and constructs
+no wire bytes. Add a new fixture by extending this internal contract rather
+than formatting header bytes in `mod.rs`.
 
 ### Recursion limit for test crate roots
 

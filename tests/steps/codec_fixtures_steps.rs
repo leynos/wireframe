@@ -4,7 +4,7 @@ use rstest_bdd_macros::{given, then, when};
 
 use crate::fixtures::codec_fixtures::{CodecFixturesWorld, TestResult};
 
-#[given("a Hotline codec allowing fixtures up to {max_frame_length:usize} bytes")]
+#[given("a fixed-header codec allowing fixtures up to {max_frame_length:usize} bytes")]
 fn given_codec(
     codec_fixtures_world: &mut CodecFixturesWorld,
     max_frame_length: usize,

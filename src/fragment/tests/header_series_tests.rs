@@ -12,6 +12,15 @@ fn fragment_header_exposes_fields() {
     assert!(header.is_last_fragment());
 }
 
+#[test]
+fn series_starts_incomplete() {
+    let series = FragmentSeries::new(MessageId::new(3));
+    assert!(
+        !series.is_complete(),
+        "a fresh series must not report completion before any fragment is accepted"
+    );
+}
+
 #[rstest]
 #[case(1)]
 #[case(5)]
@@ -21,6 +30,10 @@ fn series_accepts_sequential_fragments(#[case] message: u64) {
     let second = FragmentHeader::new(MessageId::new(message), FragmentIndex::new(1), true);
 
     assert_eq!(series.accept(first), Ok(FragmentStatus::Incomplete));
+    assert!(
+        !series.is_complete(),
+        "a series must stay incomplete after accepting a non-final fragment"
+    );
     assert_eq!(series.accept(second), Ok(FragmentStatus::Complete));
     assert!(series.is_complete());
 }

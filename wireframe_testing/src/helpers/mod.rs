@@ -60,16 +60,27 @@ pub use codec_drive::{
     drive_with_codec_payloads_with_capacity_mut,
 };
 pub use codec_ext::{decode_frames_with_codec, encode_payloads_with_codec, extract_payloads};
+#[expect(
+    deprecated,
+    reason = "re-exporting the deprecated fixture aliases for the migration window"
+)]
 pub use codec_fixtures::{
     MaxFrameLength,
     PayloadLength,
     TransactionId,
+    correlated_fixed_header_wire,
     correlated_hotline_wire,
     mismatched_total_size_wire,
+    oversized_fixed_header_wire,
     oversized_hotline_wire,
+    sequential_fixed_header_wire,
     sequential_hotline_wire,
+    truncated_fixed_header,
+    truncated_fixed_header_payload,
     truncated_hotline_header,
     truncated_hotline_payload,
+    valid_fixed_header_frame,
+    valid_fixed_header_wire,
     valid_hotline_frame,
     valid_hotline_wire,
 };
