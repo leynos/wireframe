@@ -85,7 +85,7 @@ impl Service for RecordingService {
     type Error = Infallible;
 
     async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
-        observe(&self.seen, &request.connection());
+        observe(&self.seen, request.connection());
         Ok(ServiceResponse::new(Vec::new(), None))
     }
 }
@@ -93,10 +93,10 @@ impl Service for RecordingService {
 /// Streaming handler that records the view it receives.
 fn recording_stream(seen: Seen) -> StreamingHandler {
     Arc::new(move |_parts, mut body, connection| {
-        let seen = Arc::clone(&seen);
+        let reported = Arc::clone(&seen);
         Box::pin(async move {
             while body.next().await.is_some() {}
-            observe(&seen, &connection);
+            observe(&reported, &connection);
             Some(Bytes::from_static(b"ok"))
         })
     })
@@ -139,9 +139,31 @@ fn budgets() -> MemoryBudgets {
     MemoryBudgets::new(limit, limit, limit)
 }
 
-/// Both parked paths read the view from the handles they are given.
-#[tokio::test]
-async fn both_parked_paths_hand_their_consumer_the_connection_view() {
+/// Dispatch one message of each parked shape through `handles`.
+async fn dispatch_both_shapes(
+    handles: &mut DispatchHandles<'_, BincodeSerializer, Envelope, DiscardSink, TestCodec>,
+) -> io::Result<()> {
+    let parked = ParkedQueue::new();
+    dispatch_parked(
+        ParkedMessage::Envelope(Envelope::new(BUFFERED_ROUTE, None, Vec::new())),
+        &parked,
+        handles.reborrow(),
+    )
+    .await?;
+    dispatch_parked(
+        ParkedMessage::Stream {
+            parts: RequestParts::new(STREAM_ROUTE, None, Vec::new()),
+            body: Bytes::from_static(b"body"),
+        },
+        &parked,
+        handles.reborrow(),
+    )
+    .await
+    .map(|_dispatch| ())
+}
+
+/// Run both parked paths against a view that names connection 7 with token 42.
+async fn dispatch_both() -> ((u64, u64), (u64, u64)) {
     let session = Session { token: TOKEN };
     let view = ConnectionView::detached()
         .with_connection_id(ConnectionId::new(CONNECTION))
@@ -201,35 +223,30 @@ async fn both_parked_paths_hand_their_consumer_the_connection_view() {
         wait: Duration::from_secs(1),
         close: &close,
     };
-    let parked = ParkedQueue::new();
 
-    dispatch_parked(
-        ParkedMessage::Envelope(Envelope::new(BUFFERED_ROUTE, None, Vec::new())),
-        &parked,
-        handles.reborrow(),
-    )
-    .await
-    .expect("the parked buffered message dispatches");
-    dispatch_parked(
-        ParkedMessage::Stream {
-            parts: RequestParts::new(STREAM_ROUTE, None, Vec::new()),
-            body: Bytes::from_static(b"body"),
-        },
-        &parked,
-        handles.reborrow(),
-    )
-    .await
-    .expect("the parked streaming message dispatches");
+    dispatch_both_shapes(&mut handles)
+        .await
+        .expect("both parked messages dispatch");
+    let read = |seen: &Seen| {
+        seen.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .expect("the consumer read the view")
+    };
+    (read(&buffered_seen), read(&stream_seen))
+}
 
-    let expected = Some((CONNECTION, TOKEN));
+/// Both parked paths read the view from the handles they are given.
+#[tokio::test]
+async fn both_parked_paths_hand_their_consumer_the_connection_view() {
+    let expected = (CONNECTION, TOKEN);
+    let (buffered, streamed) = dispatch_both().await;
+
     assert_eq!(
-        *buffered_seen.lock().unwrap_or_else(PoisonError::into_inner),
-        expected,
+        buffered, expected,
         "the parked buffered route must read its own connection view"
     );
     assert_eq!(
-        *stream_seen.lock().unwrap_or_else(PoisonError::into_inner),
-        expected,
+        streamed, expected,
         "the parked streaming handler must receive its own connection view"
     );
 }
