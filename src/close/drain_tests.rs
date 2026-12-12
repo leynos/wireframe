@@ -32,7 +32,7 @@ async fn a_requested_drain_reports_its_deadline_and_then_expires() {
 
     assert_eq!(
         observer.requested().await,
-        started + DEADLINE,
+        Some(started + DEADLINE),
         "every clone observes the requested deadline"
     );
     assert!(
@@ -59,7 +59,7 @@ async fn the_first_drain_request_keeps_its_deadline() {
 
     assert_eq!(
         drain.requested().await,
-        started + FIRST,
+        Some(started + FIRST),
         "a later request neither shortens nor extends the drain"
     );
 }

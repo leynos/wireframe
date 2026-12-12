@@ -125,6 +125,11 @@ impl ServerShutdown {
     /// This method is non-blocking and idempotent: the first deadline wins.
     /// Await [`drained`](Self::drained) to learn when the server has finished.
     ///
+    /// The call that stores the deadline records one
+    /// `wireframe_close_requests_total{mode="drain"}`; a repeat is the same
+    /// close and is not counted again
+    /// (`a_repeated_drain_request_is_counted_once`).
+    ///
     /// # Examples
     ///
     /// ```
