@@ -11,6 +11,7 @@
 use std::{io, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use futures::future::BoxFuture;
+use rstest::rstest;
 use wireframe::{
     app::{Envelope, WireframeApp},
     codec::examples::FixedHeaderFrameCodec,
@@ -208,6 +209,45 @@ fn root_testkit_exports_reassembly_assertions() -> wireframe::testkit::TestResul
         },
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// SlowIoConfig validation acceptance-path tests
+// ---------------------------------------------------------------------------
+
+fn assert_slow_io_config_accepts(config: SlowIoConfig, context: &str) -> io::Result<()> {
+    match config.validate() {
+        Ok(validated) if validated == config => Ok(()),
+        Ok(_) => Err(io::Error::other(format!(
+            "{context}: validate returned a modified configuration"
+        ))),
+        Err(err) => Err(io::Error::other(format!(
+            "{context}: expected Ok, got {:?}",
+            err.kind()
+        ))),
+    }
+}
+
+#[rstest]
+#[case::capacity_at_maximum(SlowIoConfig::new().with_capacity(MAX_SLOW_IO_CAPACITY))]
+#[case::writer_chunk_equal_to_capacity(
+    SlowIoConfig::new()
+        .with_capacity(8)
+        .with_writer_pacing(SlowIoPacing::new(
+            NonZeroUsize::new(8).expect("8 is non-zero"),
+            Duration::from_millis(1),
+        ))
+)]
+#[case::reader_chunk_equal_to_capacity(
+    SlowIoConfig::new()
+        .with_capacity(8)
+        .with_reader_pacing(SlowIoPacing::new(
+            NonZeroUsize::new(8).expect("8 is non-zero"),
+            Duration::from_millis(1),
+        ))
+)]
+fn slow_io_config_validate_accepts_boundary_values(#[case] config: SlowIoConfig) -> io::Result<()> {
+    assert_slow_io_config_accepts(config, "expected validate to accept boundary config")
 }
 
 // ---------------------------------------------------------------------------
