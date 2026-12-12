@@ -67,6 +67,7 @@ fn compile_tests() {
     t.pass("tests/ui/wireframe_testing_exports.rs");
     t.pass("tests/ui/connection_context_default_construction.rs");
     t.compile_fail("tests/ui/connection_context_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/connection_context_preamble_requires_static.rs");
     t.pass("tests/ui/protocol_hooks_construction.rs");
     t.pass("tests/ui/server_shutdown_auto_traits.rs");
     t.pass("tests/ui/server_task_guard_join.rs");

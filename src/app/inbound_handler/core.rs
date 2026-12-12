@@ -12,9 +12,10 @@
 //!
 //! Push queues and the stop token arrive through [`StreamProcessingContext`]:
 //! the queue template, the connection's child shutdown token, the
-//! [`SessionRegistry`](crate::session::SessionRegistry), and the peer address.
+//! [`SessionRegistry`](crate::session::SessionRegistry), and the
+//! [`ConnectionOrigin`] the accept side resolved.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -49,7 +50,7 @@ use crate::{
     close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
+    hooks::{ConnectionContext, ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::{MessageAssembler, MessageAssemblyState},
     middleware::HandlerService,
@@ -102,8 +103,8 @@ where
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry this connection publishes its push handle to.
     pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
-    /// Peer address of the accepted socket, when the server reported one.
-    pub(crate) peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the server resolved before handing over the stream.
+    pub(crate) origin: ConnectionOrigin,
 }
 
 /// Inputs the response actor is built from, other than its protocol hooks.
@@ -117,8 +118,8 @@ where
     registry: &'a Arc<SessionRegistry<F::Frame>>,
     /// Template cloned to build this connection's push queues.
     push_queues: &'a PushQueuesBuilder<F::Frame>,
-    /// Peer address of the accepted socket, when the server reported one.
-    peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the connection's context is built from.
+    origin: ConnectionOrigin,
 }
 
 /// Build the response actor and report the context setup observed.
@@ -143,14 +144,14 @@ where
         shutdown,
         registry,
         push_queues,
-        peer_addr,
+        origin,
     } = setup;
     build_connection_actor::<F>(ConnectionActorInit {
         protocol_hooks,
         shutdown,
         registry,
         push_queues,
-        context: ConnectionContext::default().with_peer_addr(peer_addr),
+        context: ConnectionContext::from_origin(origin),
     })
 }
 
@@ -184,7 +185,9 @@ where
             shutdown: connection_shutdown,
             registry: &connection.session_registry,
             push_queues: &connection.push_queues,
-            peer_addr: connection.peer_addr,
+            // Cloned rather than moved: the dispatch context below borrows the
+            // connection, and the clone shares the same preamble behind its arc.
+            origin: connection.origin.clone(),
         },
     )?;
     // The transport is declared after the actor bundle, so every exit path —
@@ -216,7 +219,7 @@ where
     let dispatch = dispatch_context(&connection, &connection_codec, effective_budgets);
     let recovery =
         recovery::RecoveryCoordinator::new(connection.recovery_hook, connection.recovery_config)
-            .with_peer_address(connection.peer_addr);
+            .with_peer_address(connection.origin.peer_addr);
     let close = response_actor.close_control();
     let discards = DiscardReporting::from_actor::<F>(&response_actor.actor);
     let run = stream_dispatch::run(stream_dispatch::Connection {

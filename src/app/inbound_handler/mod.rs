@@ -47,14 +47,15 @@
 //! types, and [`stream_diagnostics`] emits the structured events.
 //!
 //! Route preparation lives here too. The server spawner forwards the accepted
-//! socket's peer address through `PreparedApp::handle_connection_with_shutdown`,
-//! so the TCP path reaches [`process_connection`] with the peer the preamble
-//! hooks were given. The `WireframeApp` compatibility path calls
+//! socket's peer address and its accepted preamble, as one `ConnectionOrigin`,
+//! through `PreparedApp::handle_connection_with_shutdown`, so the TCP path
+//! reaches [`process_connection`] with the peer the preamble hooks were given
+//! and the preamble they accepted. The `WireframeApp` compatibility path calls
 //! [`process_connection`] directly from `handle_unprepared_connection_result`,
-//! which is handed a stream rather than an accepted socket, so it passes `None`
-//! and its diagnostics name no peer. Either way the connection's push handle is
-//! registered before the first frame is read and removed again when the loop
-//! ends.
+//! which is handed a stream rather than an accepted socket, so it passes an
+//! empty origin: its diagnostics name no peer and its context has no preamble.
+//! Either way the connection's push handle is registered before the first
+//! frame is read and removed again when the loop ends.
 
 mod actor;
 
@@ -141,7 +142,7 @@ mod stream_upkeep;
 
 mod stream_wait;
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 #[cfg(feature = "test-support")]
 pub use dispatch::benchmark_decode_envelope;
@@ -163,7 +164,7 @@ use crate::{
     close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ErasedProtocolError, ProtocolHooks},
+    hooks::{ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
@@ -217,8 +218,8 @@ where
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry that each connection registers its push handle with.
     pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
-    /// Peer address of the accepted socket, when the server reported one.
-    pub(crate) peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the server resolved before handing over the stream.
+    pub(crate) origin: ConnectionOrigin,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.

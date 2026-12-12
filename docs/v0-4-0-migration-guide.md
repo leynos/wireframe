@@ -378,7 +378,8 @@ install a small type that forwards to it. Handlers are still shared through the
 
 - **`ConnectionContext`** is no longer a unit struct, and is
   `#[non_exhaustive]`. Replace literals with `ConnectionContext::default()`.
-  Contexts from the server carry `connection_id()` and `peer_addr()`.
+  Contexts from the server carry `connection_id()`, `peer_addr()`, and the
+  accepted preamble through `preamble::<P>()`.
 - **Serializers must be `'static`** to handle a connection, whether through
   `PreparedApp` or the deprecated `WireframeApp::handle_connection*` methods,
   so one that borrows local data no longer compiles.
@@ -403,8 +404,17 @@ Failures surface from the run as `ServerError::FactoryBuild` or
 `ServerError::Prepare`.
 
 If the factory created per-connection state, it now creates one shared copy.
-Move that state to `on_connection_setup`. If the application is already built,
-`WireframeServer::from_app` is the clearer way to say so:
+Move state that only setup and teardown use to `on_connection_setup`; state
+that a handler read has no equivalent yet, because setup state does not reach
+handlers or middleware. A factory that collected the decoded preamble for each
+connection, for example from a task-local set by the success handler, no longer
+runs at that point. Behaviour that a protocol hook owns can read
+[`ConnectionContext::preamble`](users-guide.md#using-the-preamble-after-the-handshake)
+instead. That does not restore access for route handlers or middleware, which
+do not receive `ConnectionContext`; issue
+[#1014](https://github.com/leynos/wireframe/issues/1014) tracks that. If the
+application is already built, `WireframeServer::from_app` is the clearer way to
+say so:
 
 <!-- tested-example: migration-server-from-app -->
 ```rust

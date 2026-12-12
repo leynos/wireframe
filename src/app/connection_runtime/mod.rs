@@ -89,7 +89,11 @@ mod diagnostics_tests;
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 
-use std::{collections::HashMap, io, net::SocketAddr, panic::AssertUnwindSafe, sync::Arc};
+#[cfg(test)]
+#[path = "recovery_peer_tests.rs"]
+mod recovery_peer_tests;
+
+use std::{collections::HashMap, io, panic::AssertUnwindSafe, sync::Arc};
 
 use finalizer::{ConnectionFinalizer, FinalizationOutcome};
 use futures::FutureExt;
@@ -110,7 +114,7 @@ use crate::{
     close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ErasedProtocolError, ProtocolHooks},
+    hooks::{ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
@@ -159,8 +163,8 @@ where
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry this connection publishes its push handle to.
     pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
-    /// Peer address of the accepted socket, when the server reported one.
-    pub(crate) peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the server resolved before handing over the stream.
+    pub(crate) origin: ConnectionOrigin,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.
@@ -282,7 +286,7 @@ where
             drain,
             push_queues,
             session_registry,
-            peer_addr,
+            origin,
             recovery_hook,
             recovery_config,
         } = config;
@@ -306,7 +310,7 @@ where
                 drain,
                 push_queues,
                 session_registry,
-                peer_addr,
+                origin,
             },
         )
         .await

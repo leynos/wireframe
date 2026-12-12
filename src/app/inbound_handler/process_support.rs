@@ -60,7 +60,7 @@ where
             drain: self.drain,
             push_queues: self.push_queues,
             session_registry: self.session_registry,
-            peer_addr: self.peer_addr,
+            origin: self.origin,
             recovery_hook: self.recovery_hook,
             recovery_config: self.recovery_config,
         }

@@ -12,7 +12,7 @@
 //! pairs the hooks with the single [`ConnectionContext`] a connection reuses
 //! for its whole lifetime; that context is the designated home for such state.
 
-use std::net::SocketAddr;
+use std::{any::Any, net::SocketAddr};
 
 mod connection;
 
@@ -22,6 +22,8 @@ mod dispatch;
 
 mod erased;
 
+mod origin;
+
 mod protocol;
 
 pub(crate) use connection::ConnectionProtocol;
@@ -29,6 +31,7 @@ pub use custom::CustomProtocolHooks;
 pub use dispatch::ProtocolDispatch;
 pub use erased::ErasedProtocolError;
 pub(crate) use erased::{ErasedProtocol, erase_response_error};
+pub(crate) use origin::{ConnectionOrigin, DecodedPreamble};
 pub use protocol::ProtocolHooks;
 
 use crate::{
@@ -50,6 +53,8 @@ pub struct ConnectionContext {
     connection_id: Option<ConnectionId>,
     /// Peer address of the accepted socket, absent when it is not reported.
     peer_addr: Option<SocketAddr>,
+    /// Preamble the server decoded and accepted, absent without a handshake.
+    preamble: Option<DecodedPreamble>,
 }
 
 impl ConnectionContext {
@@ -62,14 +67,16 @@ impl ConnectionContext {
         self
     }
 
-    /// Attach the accepted socket's peer address for diagnostics.
+    /// Build the context for a connection from what its accept side reported.
     ///
-    /// The address is used only to label connection-scoped events; a transport
-    /// that cannot report one, such as an in-memory duplex stream, leaves it
-    /// absent.
-    pub(crate) const fn with_peer_addr(mut self, peer_addr: Option<SocketAddr>) -> Self {
-        self.peer_addr = peer_addr;
-        self
+    /// Only a preamble the success callback accepted reaches an origin, so a
+    /// rejected or failed handshake never leaves a value in a context.
+    pub(crate) fn from_origin(origin: ConnectionOrigin) -> Self {
+        Self {
+            connection_id: None,
+            peer_addr: origin.peer_addr,
+            preamble: origin.preamble,
+        }
     }
 
     /// Return the identifier of the connection this context belongs to.
@@ -104,6 +111,63 @@ impl ConnectionContext {
     /// ```
     #[must_use]
     pub const fn peer_addr(&self) -> Option<SocketAddr> { self.peer_addr }
+
+    /// Return the preamble this connection's handshake decoded, as `P`.
+    ///
+    /// [`crate::server::WireframeServer`] decodes the preamble type chosen
+    /// with [`with_preamble`](crate::server::WireframeServer::with_preamble),
+    /// offers it to the success callback, and then keeps it for the
+    /// connection that follows. A protocol whose opening exchange selects
+    /// per-connection behaviour reads it here instead of passing it through
+    /// global or task-local state. Wireframe does not interpret the value.
+    ///
+    /// The result is `None` when `P` is not the server's preamble type, and
+    /// for a connection that was not accepted by a server: a standalone
+    /// [`crate::connection::ConnectionActor`], or a stream handed directly to
+    /// [`crate::app::PreparedApp::handle_connection_result`]. A connection
+    /// whose preamble failed to decode, or whose success callback rejected
+    /// it, never reaches the application, so no context observes its value.
+    ///
+    /// The preamble is dropped when the connection ends. A clone of the
+    /// context shares it, so a hook that keeps a clone keeps the preamble
+    /// alive until the last clone is dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::hooks::{ConnectionContext, WireframeProtocol};
+    ///
+    /// #[derive(bincode::Decode)]
+    /// struct Hello {
+    ///     sub_version: u16,
+    /// }
+    ///
+    /// struct VersionedProtocol;
+    ///
+    /// impl WireframeProtocol for VersionedProtocol {
+    ///     type Frame = Vec<u8>;
+    ///     type ProtocolError = ();
+    ///
+    ///     fn before_send(&self, frame: &mut Vec<u8>, ctx: &mut ConnectionContext) {
+    ///         // Branch on what this connection's own handshake negotiated.
+    ///         if ctx
+    ///             .preamble::<Hello>()
+    ///             .is_some_and(|hello| hello.sub_version >= 2)
+    ///         {
+    ///             frame.push(0xff);
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// // Outside a server connection there is no preamble to report.
+    /// assert!(ConnectionContext::default().preamble::<Hello>().is_none());
+    /// ```
+    #[must_use]
+    pub fn preamble<P: Any>(&self) -> Option<&P> {
+        self.preamble
+            .as_ref()
+            .and_then(DecodedPreamble::downcast_ref)
+    }
 }
 
 /// Trait encapsulating protocol-specific logic and callbacks.

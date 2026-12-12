@@ -568,13 +568,14 @@ derived by `CompletionSequence` and executed by `complete_response`. When a
 caller drives a `ConnectionActor` directly with `with_hooks`, the actor's own
 value is the single owner. Either way the owner is built once and its context
 reused for the connection's lifetime, so dispatching needs no `Arc<Mutex<_>>`;
-the context carries the connection identifier and peer address and remains the
-designated place for connection-local state. A `ProtocolHooks::Protocol` value
-owns exactly one strong reference to the installed protocol and dispatches
-every callback through it; the enum's `Custom` form holds handwritten callbacks
-instead. State held by a shared `WireframeProtocol` implementation is still
-shared by every connection that installs it, but a connection never clones the
-protocol per callback.
+the context carries the connection identifier, the peer address and the
+preamble the server accepted, and remains the designated place for
+connection-local state. A `ProtocolHooks::Protocol` value owns exactly one
+strong reference to the installed protocol and dispatches every callback
+through it; the enum's `Custom` form holds handwritten callbacks instead. State
+held by a shared `WireframeProtocol` implementation is still shared by every
+connection that installs it, but a connection never clones the protocol per
+callback.
 
 The hook therefore receives the exact frame that will be written, and its
 mutation reaches the wire. It is the pre-transport boundary, not a
@@ -1367,16 +1368,23 @@ setup establishes its state.
 The processing context does carry the connection's identity. `InboundConfig`
 records the application-wide settings preparation resolved, including the
 optional fallback handler, and `ConnectionProcessingContext` adds the
-per-attempt values, including the optional peer address and the shutdown token.
+per-attempt values, including the stop signals, the drain signal, and the
+`ConnectionOrigin`: the optional peer address and the optional preamble the
+server's success callback accepted, grouped because the accept side produces
+both and the connection's `ConnectionContext` consumes both
+([ADR 029](adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md)).
 `StreamProcessingContext` is the subset the frame loop needs and passes the
 fallback through `DispatchContext`, so the loop can name the peer in
 diagnostics and in the recovery hook's `CodecErrorContext`, and the actor can
 register its push handle under a connection identifier. Only the entry point
-decides whether a peer address exists: `handle_connection_with_shutdown`
-receives the one the accept loop resolved, while the public
+decides whether an origin exists: `handle_connection_with_shutdown` receives
+the one the server's handshake resolved, while the public
 `handle_connection_result` and `handle_connection` have none to report and pass
-`None`. Envelope correlation identifiers remain per-frame state on the decoded
-envelope.
+an empty origin. The decoded preamble is a local of `complete_handshake` until
+the success callback accepts it, or until the handshake completes when no
+success callback is registered; a failed, rejected or abandoned handshake drops
+it there and no origin ever holds it. Envelope correlation identifiers remain
+per-frame state on the decoded envelope.
 
 The loop's own boundaries are worth knowing when reading or extending it:
 

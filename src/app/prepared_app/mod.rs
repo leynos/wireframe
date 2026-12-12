@@ -13,7 +13,7 @@
 //! carried without middleware transformation, so a streaming route never
 //! enters a prepared service chain.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use monotony::{MonotonicClock, StdMonotonicClock};
 use tokio::{
@@ -40,7 +40,7 @@ use crate::{
     close::ConnectionStop,
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ErasedProtocolError, WireframeProtocol},
+    hooks::{ConnectionOrigin, ErasedProtocolError, WireframeProtocol},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     metrics::{self, PreparationOutcome},
@@ -257,8 +257,8 @@ struct ConnectionAttempt<'a> {
     clock: &'a dyn MonotonicClock,
     /// Signals that stop this connection or close it gracefully.
     stop: &'a ConnectionStop,
-    /// Peer address the accept loop resolved, when it has one.
-    peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the server resolved, empty outside a server.
+    origin: ConnectionOrigin,
 }
 
 impl<S, C, E, F> PreparedApp<S, C, E, F>
@@ -293,8 +293,12 @@ where
     where
         W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        self.handle_connection_with_shutdown(stream, ConnectionStop::default(), None)
-            .await
+        self.handle_connection_with_shutdown(
+            stream,
+            ConnectionStop::default(),
+            ConnectionOrigin::default(),
+        )
+        .await
     }
 
     /// Handle an accepted connection under the server's stop signals.
@@ -302,16 +306,17 @@ where
     /// The server passes its worker shutdown token here so a connection whose
     /// peer stopped reading cannot pin a graceful drain: its pending write is
     /// abandoned, which closes the connection. Its drain signal closes the
-    /// connection gracefully instead. The server also passes the peer address
-    /// the accept loop already resolved, so connection-scoped diagnostics name
-    /// the same peer the preamble hooks were given. Callers outside the server
-    /// keep using [`Self::handle_connection_result`], whose token is never
-    /// cancelled and which has no peer address to report.
+    /// connection gracefully instead. The server also passes the
+    /// [`ConnectionOrigin`] its handshake resolved, so diagnostics name the
+    /// peer the preamble hooks were given and protocol hooks can read the
+    /// accepted preamble. Callers outside the server keep using
+    /// [`Self::handle_connection_result`], whose token is never cancelled and
+    /// which has no accept side to report.
     pub(crate) async fn handle_connection_with_shutdown<W>(
         &self,
         stream: W,
         stop: ConnectionStop,
-        peer_addr: Option<SocketAddr>,
+        origin: ConnectionOrigin,
     ) -> io::Result<()>
     where
         W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -321,7 +326,7 @@ where
             ConnectionAttempt {
                 clock: &StdMonotonicClock,
                 stop: &stop,
-                peer_addr,
+                origin,
             },
         )
         .await
@@ -339,7 +344,7 @@ where
         let ConnectionAttempt {
             clock,
             stop,
-            peer_addr,
+            origin,
         } = attempt;
         metrics::inc_prepared_connection_uses();
         let started_at = clock.now();
@@ -366,7 +371,7 @@ where
                 read_timeout_ms: self.read_timeout_ms,
                 push_queues: self.push_queues(),
                 session_registry: Arc::clone(&self.session_registry),
-                peer_addr,
+                origin,
                 shutdown: &stop.shutdown,
                 drain: &stop.drain,
                 recovery_hook: self.recovery_hook.as_deref(),
