@@ -12,13 +12,14 @@ use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use tracing_test::traced_test;
 use wireframe_testing::ServerMode;
 
-use super::helpers::{TestResult, bind_loopback, spawn_frame_server};
+use super::helpers::{bind_loopback, spawn_frame_server};
 use crate::{
     app::Envelope,
     client::{ClientError, TracingConfig, WireframeClient},
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
     test_helpers::ServerTaskGuard,
+    testkit::{TestError, TestResult},
 };
 
 /// Concrete client type returned by `builder().connect()` in tests.
@@ -48,7 +49,7 @@ where
                 .connect(addr)
                 .await?;
             f(client, addr).await;
-            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            Ok::<(), TestError>(())
         })
         .await?;
 

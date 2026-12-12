@@ -20,7 +20,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 use super::{
     frame_hooks_support::{PendingThenReady, lock_log},
-    helpers::TestResult,
     streaming_infra::{
         CorrelationId,
         MessageId,
@@ -32,12 +31,9 @@ use super::{
         spawn_test_server,
     },
 };
-use crate::client::{
-    ClientError,
-    ClientHookError,
-    FrameOrigin,
-    WireframeClient,
-    WireframeClientBuilder,
+use crate::{
+    client::{ClientError, ClientHookError, FrameOrigin, WireframeClient, WireframeClientBuilder},
+    testkit::TestResult,
 };
 
 /// Handler that stays pending before recording its notification.

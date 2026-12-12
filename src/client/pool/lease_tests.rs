@@ -11,9 +11,8 @@ use tokio::time::{advance, timeout};
 use crate::{
     client::ClientPoolConfig,
     test_helpers::{Ping, Pong, PoolServerBehavior, PoolTestServer, build_pooled_client},
+    testkit::{TestError, TestResult},
 };
-
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// Upper bound on asynchronous test steps and teardown.
 const GRACE: Duration = Duration::from_secs(1);
@@ -42,7 +41,12 @@ async fn checkout_cancellation_keeps_pending_protocol_reservation() -> TestResul
     // cancel that checkout. The pending reply must still belong to the lease
     // afterwards, which only holds if checkout failure preserves the gate.
     let slot = lease.slot().ok_or("lease slot must resolve")?;
-    let held = slot.pool.get().await?;
+    let held = slot.pool.get().await.map_err(|error| match error {
+        bb8::RunError::User(cause) => TestError::Client(cause),
+        bb8::RunError::TimedOut => {
+            TestError::Msg("pooled connection checkout timed out".to_owned())
+        }
+    })?;
     assert!(
         timeout(Duration::from_millis(50), lease.receive::<Pong>())
             .await

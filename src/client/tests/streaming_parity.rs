@@ -23,9 +23,8 @@ use crate::{
     connection::{ConnectionActor, ConnectionChannels, FairnessConfig},
     hooks::{ConnectionContext, CustomProtocolHooks, ProtocolHooks},
     push::PushQueues,
+    testkit::TestResult,
 };
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn stream_terminator() -> TestStreamEnvelope {
     TestStreamEnvelope {

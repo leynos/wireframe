@@ -8,9 +8,9 @@ use std::{
 
 use bincode::error::EncodeError;
 use tokio::io::AsyncWrite;
-use wireframe_testing::TestResult;
 
 use super::{PreambleWriteError, encode_and_write_preamble, write_preamble};
+use crate::testkit::TestResult;
 
 /// Message reported by the writer's injected faults.
 const WRITE_FAULT: &str = "injected preamble write failure";

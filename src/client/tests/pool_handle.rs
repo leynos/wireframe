@@ -28,9 +28,8 @@ use crate::{
         build_pooled_client,
         build_preamble_pool,
     },
+    testkit::TestResult,
 };
-
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// Yield until the pool records `target` capacity waits.
 async fn wait_for_capacity_waits(observer: &PoolTaskChurnObserver, target: u64) {

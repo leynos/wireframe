@@ -16,13 +16,13 @@ use tokio_util::{
     codec::{Framed, LengthDelimitedCodec},
     sync::CancellationToken,
 };
-use wireframe_testing::{TestError, TestResult};
 
 use super::super::{ConnectionProcessingContext, process_connection};
 use crate::{
     app::{Envelope, PreparedApp, WireframeApp},
     serializer::{BincodeSerializer, Serializer},
     test_helpers::first_frame_payload,
+    testkit::{TestError, TestResult},
 };
 
 /// Application type every watch scenario builds.

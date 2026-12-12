@@ -23,14 +23,12 @@ use crate::{
     client::ClientError,
     correlation::CorrelatableFrame,
     serializer::{BincodeSerializer, Serializer},
+    testkit::TestResult,
 };
 
 /// Verify a stream yields exactly one data frame with the expected payload
 /// and then terminates cleanly.
-async fn verify_single_frame_stream<S>(
-    mut stream: S,
-    expected_payload: Vec<u8>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+async fn verify_single_frame_stream<S>(mut stream: S, expected_payload: Vec<u8>) -> TestResult
 where
     S: StreamExt<Item = Result<TestStreamEnvelope, ClientError>> + Unpin,
 {
@@ -55,9 +53,7 @@ where
 
 #[rstest]
 #[tokio::test]
-async fn response_stream_yields_data_frames_in_order(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn response_stream_yields_data_frames_in_order(correlation_id: CorrelationId) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         TestStreamEnvelope::data(MessageId::new(1), cid, Payload::new(vec![10])),
@@ -100,9 +96,7 @@ async fn response_stream_yields_data_frames_in_order(
 
 #[rstest]
 #[tokio::test]
-async fn response_stream_terminates_on_terminator(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn response_stream_terminates_on_terminator(correlation_id: CorrelationId) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         TestStreamEnvelope::data(MessageId::new(1), cid, Payload::new(vec![1])),
@@ -139,9 +133,7 @@ async fn response_stream_terminates_on_terminator(
 
 #[rstest]
 #[tokio::test]
-async fn response_stream_validates_correlation_id(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn response_stream_validates_correlation_id(correlation_id: CorrelationId) -> TestResult {
     let wrong_cid = CorrelationId::new(correlation_id.get() + 999);
     let server = spawn_mismatch_server(wrong_cid).await?;
     let mut client = create_test_client(server.addr).await?;
@@ -175,9 +167,7 @@ async fn response_stream_validates_correlation_id(
 
 #[rstest]
 #[tokio::test]
-async fn response_stream_handles_empty_stream(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn response_stream_handles_empty_stream(correlation_id: CorrelationId) -> TestResult {
     let cid = correlation_id;
     let frames = vec![TestStreamEnvelope::terminator(cid)];
 
@@ -197,9 +187,7 @@ async fn response_stream_handles_empty_stream(
 
 #[rstest]
 #[tokio::test]
-async fn response_stream_handles_connection_close(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn response_stream_handles_connection_close(correlation_id: CorrelationId) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         TestStreamEnvelope::data(MessageId::new(1), cid, Payload::new(vec![10])),
@@ -232,9 +220,7 @@ async fn response_stream_handles_connection_close(
 
 #[rstest]
 #[tokio::test]
-async fn response_stream_surfaces_decode_error(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn response_stream_surfaces_decode_error(correlation_id: CorrelationId) -> TestResult {
     let server = spawn_malformed_server().await?;
     let mut client = create_test_client(server.addr).await?;
 
@@ -263,7 +249,7 @@ async fn response_stream_surfaces_decode_error(
 #[tokio::test]
 async fn call_streaming_sends_request_and_returns_stream(
     correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         TestStreamEnvelope::data(MessageId::new(1), cid, Payload::new(vec![77])),
@@ -285,8 +271,7 @@ async fn call_streaming_sends_request_and_returns_stream(
 
 #[rstest]
 #[tokio::test]
-async fn call_streaming_auto_generates_correlation_id()
--> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn call_streaming_auto_generates_correlation_id() -> TestResult {
     // This server echoes frames with matching CID, so we need a smarter
     // server that captures the request's CID and uses it in the response.
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -359,7 +344,7 @@ async fn call_streaming_auto_generates_correlation_id()
 #[tokio::test]
 async fn receive_streaming_works_with_pre_sent_request(
     correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         TestStreamEnvelope::data(MessageId::new(1), cid, Payload::new(vec![55])),

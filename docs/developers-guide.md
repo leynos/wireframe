@@ -4671,21 +4671,27 @@ Add new scenarios by:
 
 ### Fallible test helpers and server-task results
 
-Two distinct `TestResult` aliases exist in the codebase; do not assume they are
-the same type.
+`wireframe::testkit::result::TestResult<T = ()>` is the single result
+abstraction for fallible test helpers. It is `Result<T, TestError>`, where
+`TestError` (`src/testkit/result.rs`) collects the typed errors produced across
+the root crate, client and server runtimes, push queues, codecs, and
+fragmentation. It also converts `Box<dyn Error + Send + Sync>`, `String`, and
+`&str` into `TestError::Msg`, so a helper that erases an incidental error keeps
+its diagnostic without declaring a second alias.
 
-- `wireframe::testkit::result::TestResult<T = ()>` (re-exported as
-  `wireframe_testing::TestResult`) is `Result<T, TestError>`, where `TestError`
-  (`src/testkit/result.rs`) collects the typed errors produced across the root
-  crate, client and server runtimes, push queues, codecs, and fragmentation.
-  Use it for any helper that crosses those boundaries, and in BDD fixtures and
-  steps that import it from `wireframe_testing`.
-- A module-local `TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>`
-  is scoped to individual test modules, for example
-  `src/client/tests/helpers.rs` and the corresponding aliases in
-  `src/fragment/tests/`. Use it where a helper only needs to erase the error
-  type for `?`-propagation within that module and gains nothing from
-  `TestError`'s typed variants.
+Import the shared types by path, according to where the test code is compiled:
+
+- Under `src/**`, import `crate::testkit::{TestError, TestResult}`. Root unit
+  tests compile a separate copy of the crate from the `wireframe`
+  dev-dependency that `wireframe_testing` re-exports, so
+  `wireframe_testing::TestError` is a distinct type. Only the `crate::testkit`
+  copy converts crate-local domain errors such as `ClientError` through `?`.
+- Under `tests/`, import `wireframe_testing::{TestError, TestResult}`, which
+  re-exports the shared definition for integration tests, BDD fixtures, and
+  steps.
+
+Do not declare a module-local `TestResult` alias over
+`Box<dyn Error + Send + Sync>` in root unit tests; use the shared alias instead.
 
 For the in-process server/client pair harness, which also returns
 `wireframe_testing::TestResult`, see the
