@@ -61,10 +61,12 @@ where
 /// response itself completed. The frame is therefore written through the same
 /// bound as every buffered frame: a stalled write is abandoned at shutdown or
 /// once the peer's idle grace expires, and an abandoned terminator suppresses
-/// the completion hook.
+/// the completion hook. `deadline` bounds the frame's `before_send` hook and
+/// send as the reply's own frames are bounded.
 pub(super) async fn write_terminator<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     mut frame: F::Frame,
+    deadline: Option<Instant>,
 ) -> io::Result<bool>
 where
     S: Serializer + Send + Sync,
@@ -78,7 +80,7 @@ where
     ctx.pipeline
         .terminator_correlation()
         .apply_codec_frame(&mut frame);
-    let writing = send_native_frame::<K, F>(&mut *ctx.sink, &mut *ctx.pipeline, frame);
+    let writing = send_native_frame::<K, F>(&mut *ctx.sink, &mut *ctx.pipeline, frame, deadline);
     // A terminator is one physical frame written straight to the transport, so
     // it has no finer progress to report than the write itself completing.
     let outcome = ctx.actor.write_frame_bounded(writing, None).await?;

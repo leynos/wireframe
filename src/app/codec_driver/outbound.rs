@@ -169,23 +169,30 @@ where
 /// [`FrameCodec::wrap_payload`] preserves. Writing the frame the protocol
 /// returned, rather than decoding it to an [`Envelope`] and wrapping it again,
 /// keeps that metadata intact. The connection's `before_send` hook still runs
-/// on the exact frame about to be written, matching application frames.
+/// on the exact frame about to be written, matching application frames. When
+/// `deadline` is set it is checked after the hook, so a slow hook followed by
+/// a ready sink cannot write the terminator after the reply has expired.
 ///
 /// [`WireframeProtocol::stream_end_frame`]: crate::hooks::WireframeProtocol::stream_end_frame
 ///
 /// # Errors
 ///
-/// Returns an [`io::Error`] if the sink rejects the frame.
+/// Returns an [`io::Error`] if the sink rejects the frame, or the
+/// [`ReplyDeadlinePassed`] marker when the deadline passed during the hook.
 pub(crate) async fn send_native_frame<K, F>(
     sink: &mut K,
     pipeline: &mut FramePipeline<F::Frame>,
     mut frame: F::Frame,
+    deadline: Option<Instant>,
 ) -> io::Result<()>
 where
     K: Sink<F::Frame, Error = io::Error> + Unpin,
     F: FrameCodec,
 {
     pipeline.before_send_frame(&mut frame);
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Err(io::Error::other(ReplyDeadlinePassed));
+    }
     match sink.send(frame).await {
         Ok(()) => {
             inc_frames(Direction::Outbound);

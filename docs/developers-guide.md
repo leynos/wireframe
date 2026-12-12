@@ -1041,7 +1041,9 @@ are:
   close, because a frame stream has no connection.
 - **Reply driving and correlation** —
   `src/app/frame_handling/response_drive.rs` installs a reply on the actor's
-  output and writes the protocol terminator under the actor's write bounds;
+  output and writes the protocol terminator under the actor's write bounds and
+  the reply's close deadline; the deadline is checked after the terminator's
+  `before_send` hook, so a slow hook cannot write it after expiry.
   `src/app/frame_handling/response_correlation.rs` stamps the request's
   correlation identifier onto each frame a streamed reply yields, since those
   frames are produced one poll at a time.
