@@ -26,7 +26,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC workflow-source resolution
-    uses: leynos/shared-actions/.github/workflows/mutation-cargo.yml@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+    uses: leynos/shared-actions/.github/workflows/mutation-cargo.yml@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
     with:
       # Mutate the companion crate too; `make test-doc` keeps the doctests in
       # its unmutated baseline compiling (#578).
