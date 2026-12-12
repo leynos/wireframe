@@ -409,7 +409,8 @@ registry rather than leaving it behind to authorize a runner family nobody uses.
 The push split in `ci.yml` (#1076) adds no placement assertion. Two checks that
 would have broken on its push arm, one comparing the pinned job set with the
 tree's jobs and one comparing the guard and arms with exact strings, were
-deleted under the waiver on tests that pin runner labels or placement;
+deleted under the waiver on tests that pin runner labels or placement, as was
+the test that pinned each job's reviewed label when the toggle below arrived;
 `cache_warmup_test.py` checks the split's behaviour instead.
 
 It also checks that the reviewed tables are total against each other, which is
@@ -419,6 +420,22 @@ put in it: a placed job with no ceiling entry would pass both ceiling checks,
 because one iterates the ceiling table and the other reads only `ubicloud-`
 lanes, and a second expression-checked coordinate would have no runner
 assertion at all.
+
+### The `UBICLOUD_RUNNERS` toggle
+
+Every job that still selects an `ubicloud-` label carries
+`vars.UBICLOUD_RUNNERS == 'off'` in its `runs-on`, so one repository Actions
+variable switches the repository between two modes. Unset or `on` leaves the
+placement above untouched. `off` sends every job to its GitHub-hosted equivalent
+(`ubuntu-latest` for `build-test` and the warm-ups). Where a guard already
+existed, the toggle term sits inside it, next to the Dependabot and fork terms,
+which therefore go hosted whatever the variable says. The variable is flipped
+for the estate by the maintainer's flip script, never by a pull request.
+`runner_placement_reader.py` admits that one comparison as a guard.
+
+Only `build-test` and the cache writers, `cache-warmup`, `coverage-baseline` and
+`coverage-warmup`, stay on Ubicloud: the writers save the cache and baseline
+that `build-test` restores. No other job here selects an Ubicloud label.
 
 ### Superseded pull-request runs are cancelled
 
