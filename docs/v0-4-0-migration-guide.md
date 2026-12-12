@@ -42,6 +42,8 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Review if enabled  | Client request hooks                           | [Review the hook chain](#client-request-hooks-are-fallible-and-cover-streaming)          |
 | Review if enabled  | Metrics, logs, and exporters                   | [Metrics](#metrics-that-mean-something-new), [dependencies](#dependencies-to-declare)    |
 | Recommended        | `WireframeApp::handle_connection`              | [Move off deprecated methods](#4-move-off-deprecated-methods)                            |
+| Required if called | `hotline_codec` or `CodecUnderTest::Hotline`   | [Rename](#hotline-named-codec-and-fixtures-are-now-fixed-header-names)                   |
+| Recommended        | Hotline-named codec and fixtures               | [Rename](#hotline-named-codec-and-fixtures-are-now-fixed-header-names)                   |
 | Optional           | Streamed requests or replies, pushes, recovery | [Adopt what is new](#5-adopt-what-is-new)                                                |
 
 _Table 1: Obligations when moving from v0.3.0 to v0.4.0._
@@ -1034,6 +1036,59 @@ async fn drive() -> Result<(), Box<dyn std::error::Error>> {
 payloads, and nothing is sent to it now, which a warning says when it is
 configured. Put a `dlq` sender on the template passed to `with_push_queues`,
 and dropped frames arrive as codec frames.
+
+### Hotline-named codec and fixtures are now fixed-header names
+
+The example codec never implemented the Hotline transaction header: its field
+order, field meaning and size words differ, so the two formats are not
+interoperable and Hotline bytes can be misinterpreted. The codec, its example
+target, its Criterion labels and the `wireframe_testing` fixtures now use
+neutral fixed-header names. The valid byte layout is unchanged. The decoder now
+rejects a payload length the header's `u32` frame-length field cannot represent
+with `payload too large` before the size-consistency check, which also keeps
+the length arithmetic overflow-free on 32-bit targets.
+
+Table 4 maps the old names to their replacements. The old Rust names remain as
+deprecated aliases until a later breaking release, so existing code still
+compiles but warns; builds using `-D warnings` fail until the names are
+updated. The `hotline_codec` example target and `CodecUnderTest::Hotline` are
+removed rather than aliased.
+
+| Old                               | New                              |
+| --------------------------------- | -------------------------------- |
+| `HotlineFrame`                    | `FixedHeaderFrame`               |
+| `HotlineFrameCodec`               | `FixedHeaderFrameCodec`          |
+| `HotlineAdapter`                  | `FixedHeaderAdapter`             |
+| `valid_hotline_wire`              | `valid_fixed_header_wire`        |
+| `valid_hotline_frame`             | `valid_fixed_header_frame`       |
+| `oversized_hotline_wire`          | `oversized_fixed_header_wire`    |
+| `truncated_hotline_header`        | `truncated_fixed_header`         |
+| `truncated_hotline_payload`       | `truncated_fixed_header_payload` |
+| `correlated_hotline_wire`         | `correlated_fixed_header_wire`   |
+| `sequential_hotline_wire`         | `sequential_fixed_header_wire`   |
+| `mismatched_total_size_wire`      | unchanged                        |
+| `hotline_codec` target            | `fixed_header_codec`             |
+| `CodecUnderTest::Hotline`         | `CodecUnderTest::FixedHeader`    |
+| Criterion `hotline_*` identifiers | `fixed_header_*`                 |
+| Criterion `*_hotline_*` segments  | `*_fixed_header_*`               |
+
+_Table 4: Fixed-header renames in v0.4.0._
+
+Pipeline identifiers embed the codec segment after the stage prefix:
+`middleware_passthrough_hotline_large_readonly` becomes
+`middleware_passthrough_fixed_header_large_readonly`, and the `hook_mutation_*`
+and `outbound_*` rows follow the same substitution.
+
+Run the renamed example with:
+
+<!-- tested-example: migration-fixed-header-example -->
+```bash
+cargo run --example fixed_header_codec --features examples
+```
+
+Saved Criterion baselines record `hotline_*` identifiers and `*_hotline_*`
+stage segments. They measured the workload now labelled `fixed_header_*`;
+re-measure rather than comparing new runs against the old identifiers.
 
 ## 5. Adopt what is new
 

@@ -888,9 +888,16 @@ When you write a codec, keep these rules in mind:
 - Wireframe clones the codec per connection, so make sure `Clone` produces
   independent state if the codec holds any, such as sequence counters.
 
-See `examples/hotline_codec.rs`, `examples/mysql_codec.rs`, and
-`examples/resp_codec.rs` for real protocols. The Hotline and MySQL codecs are
-also available from `wireframe::codec::examples`.
+See `examples/fixed_header_codec.rs`, `examples/mysql_codec.rs`, and
+`examples/resp_codec.rs` for worked framing examples. The fixed-header example
+illustrates a custom 20-byte header and is not a real protocol. The MySQL
+example implements only the classic packet header: a three-byte little-endian
+payload length and a sequence byte, without reassembling continuation packets
+or empty terminator packets and without tracking sequence numbers. The RESP
+example implements a RESP2 subset (`+`, `-`, `:`, `$`, `*`); it rejects RESP3
+types, restricts simple strings and errors to UTF-8, and applies local size,
+element and depth limits. It is not a conformant Redis codec. The fixed-header
+and MySQL codecs are also available from `wireframe::codec::examples`.
 
 ### Zero-copy payloads
 
@@ -4662,37 +4669,38 @@ for the default `LengthDelimitedFrameCodec`.
 
 ### Malformed input
 
-The fixtures in `wireframe_testing` construct raw Hotline-framed bytes
+The fixtures in `wireframe_testing` construct raw fixed-header wire bytes
 directly, so they can represent data an encoder would refuse to produce:
 
 <!-- tested-example: guide-testing-fixtures -->
 ```rust
-use wireframe::codec::examples::HotlineFrameCodec;
+use wireframe::codec::examples::FixedHeaderFrameCodec;
 use wireframe_testing::{
-    correlated_hotline_wire,
+    correlated_fixed_header_wire,
     decode_frames_with_codec,
-    oversized_hotline_wire,
-    truncated_hotline_header,
-    valid_hotline_wire,
+    oversized_fixed_header_wire,
+    truncated_fixed_header,
+    valid_fixed_header_wire,
 };
 
-let codec = HotlineFrameCodec::new(4096);
+let codec = FixedHeaderFrameCodec::new(4096);
 
-let wire = valid_hotline_wire(b"hello", 7);
+let wire = valid_fixed_header_wire(b"hello", 7);
 assert_eq!(decode_frames_with_codec(&codec, &wire).expect("decodes").len(), 1);
 
-let wire = oversized_hotline_wire(4096);
+let wire = oversized_fixed_header_wire(4096);
 assert!(decode_frames_with_codec(&codec, &wire).is_err());
 
-let wire = truncated_hotline_header();
+let wire = truncated_fixed_header();
 assert!(decode_frames_with_codec(&codec, &wire).is_err());
 
-let wire = correlated_hotline_wire(42, &[b"a", b"b"]);
+let wire = correlated_fixed_header_wire(42, &[b"a", b"b"]);
 assert_eq!(decode_frames_with_codec(&codec, &wire).expect("decodes").len(), 2);
 ```
 
-The others are `valid_hotline_frame`, `mismatched_total_size_wire`,
-`truncated_hotline_payload`, and `sequential_hotline_wire`.
+The others are `valid_fixed_header_frame`, `mismatched_total_size_wire`,
+`truncated_fixed_header_payload`, and `sequential_fixed_header_wire`. The old
+`*_hotline_*` names remain as deprecated aliases until a later breaking release.
 
 ### Asserting on reassembly
 
@@ -4900,7 +4908,7 @@ configuration mistakes into compile errors. It covers:
   `is_clean_close`.
 - **Error context.** `CodecErrorContext` with `with_connection_id`,
   `with_peer_address`, and `with_correlation_id`.
-- **Codec parameters.** `HotlineFrameCodec::new` and `MysqlFrameCodec::new`.
+- **Codec parameters.** `FixedHeaderFrameCodec::new` and `MysqlFrameCodec::new`.
   Their `max_frame_length` is a trait method, and so stays a run-time read.
 - **Message assembly.** `ParsedFrameHeader::new`, `FirstFrameHeader`,
   `FrameHeader`, `MessageKey`, `EnvelopeId`, `CorrelationId`,
@@ -4925,7 +4933,7 @@ use std::{
 };
 
 use wireframe::codec::{
-    examples::HotlineFrameCodec,
+    examples::FixedHeaderFrameCodec,
     CodecError,
     CodecErrorContext,
     EofError,
@@ -4958,7 +4966,7 @@ const ERROR_CONTEXT: CodecErrorContext = CodecErrorContext {
 .with_peer_address(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080)))
 .with_correlation_id(9);
 
-const HOTLINE_CODEC: HotlineFrameCodec = HotlineFrameCodec::new(1024);
+const FIXED_HEADER_CODEC: FixedHeaderFrameCodec = FixedHeaderFrameCodec::new(1024);
 
 const _: () = assert!(matches!(RECOVERY_POLICY, RecoveryPolicy::Disconnect));
 const _: () = assert!(IS_CLEAN_CLOSE);

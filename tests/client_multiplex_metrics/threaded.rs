@@ -22,7 +22,7 @@ use wireframe::{
         MultiplexHandle,
         multiplex,
     },
-    codec::examples::{HotlineFrame, HotlineFrameCodec},
+    codec::examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
 };
 
 /// Bound every wait so a wedged worker fails instead of hanging the test.
@@ -33,11 +33,12 @@ pub(super) const WORKERS: usize = 4;
 /// Readiness or cancellation report from one worker.
 type Ready = mpsc::Sender<Result<(), String>>;
 /// Handle type used by the threaded scenario.
-type WorkerHandle = MultiplexHandle<HotlineFrameCodec, RecordingAdapter>;
+type WorkerHandle = MultiplexHandle<FixedHeaderFrameCodec, RecordingAdapter>;
 /// Driver type used by the threaded scenario.
-type WorkerDriver = MultiplexDriver<tokio::io::DuplexStream, HotlineFrameCodec, RecordingAdapter>;
+type WorkerDriver =
+    MultiplexDriver<tokio::io::DuplexStream, FixedHeaderFrameCodec, RecordingAdapter>;
 /// Call handle used by the threaded scenario.
-type WorkerCall = tokio::task::JoinHandle<Result<HotlineFrame, ClientError>>;
+type WorkerCall = tokio::task::JoinHandle<Result<FixedHeaderFrame, ClientError>>;
 
 /// Adapter that records the OS thread which stamped each key.
 #[derive(Clone)]
@@ -52,10 +53,10 @@ impl RecordingAdapter {
 }
 
 impl FrameCorrelation for RecordingAdapter {
-    type Frame = HotlineFrame;
+    type Frame = FixedHeaderFrame;
     type Key = u32;
 
-    fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) {
+    fn stamp_key(&self, frame: &mut FixedHeaderFrame, key: &u32) {
         frame.transaction_id = *key;
         self.threads
             .lock()
@@ -63,7 +64,7 @@ impl FrameCorrelation for RecordingAdapter {
             .insert(std::thread::current().id());
     }
 
-    fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
+    fn reply_key(&self, frame: &FixedHeaderFrame) -> Option<u32> { Some(frame.transaction_id) }
 }
 
 /// A one-shot gate with a bounded wait.
@@ -256,7 +257,7 @@ fn start_session(
         let (client, _peer) = duplex(4096);
         let (handle, driver) = multiplex(
             client,
-            HotlineFrameCodec::new(1024),
+            FixedHeaderFrameCodec::new(1024),
             RecordingAdapter::new(threads),
             MultiplexConfig::default(),
         );

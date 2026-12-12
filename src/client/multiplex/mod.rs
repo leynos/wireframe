@@ -4,8 +4,8 @@
 //! [`Packet::correlation_id`](crate::app::Packet), a field inside the
 //! serialized message, and borrows the client mutably for the whole exchange.
 //! That suits envelope protocols with one outstanding request per connection.
-//! Protocols such as Hotline, Modbus TCP, Kafka, DNS, SMB2, and 9P instead put
-//! the correlation key in the frame header and answer several requests
+//! Protocols such as Hotline, Modbus TCP, Kafka, DNS, SMB2, and 9P instead
+//! put the correlation key in the frame header and answer several requests
 //! concurrently on one connection.
 //!
 //! [`multiplex`] adds that model without changing the sequential client:
@@ -26,19 +26,21 @@
 //! ```no_run
 //! use wireframe::{
 //!     client::{FrameCorrelation, MultiplexConfig, multiplex},
-//!     codec::examples::{HotlineFrame, HotlineFrameCodec},
+//!     codec::examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
 //! };
 //!
 //! #[derive(Clone)]
-//! struct HotlineIds;
+//! struct FixedHeaderIds;
 //!
-//! impl FrameCorrelation for HotlineIds {
-//!     type Frame = HotlineFrame;
+//! impl FrameCorrelation for FixedHeaderIds {
+//!     type Frame = FixedHeaderFrame;
 //!     type Key = u32;
 //!
-//!     fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) { frame.transaction_id = *key; }
+//!     fn stamp_key(&self, frame: &mut FixedHeaderFrame, key: &u32) {
+//!         frame.transaction_id = *key;
+//!     }
 //!
-//!     fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
+//!     fn reply_key(&self, frame: &FixedHeaderFrame) -> Option<u32> { Some(frame.transaction_id) }
 //! }
 //!
 //! # #[tokio::main]
@@ -46,8 +48,8 @@
 //! let stream = tokio::net::TcpStream::connect("127.0.0.1:7878").await?;
 //! let (handle, driver) = multiplex(
 //!     stream,
-//!     HotlineFrameCodec::new(1024),
-//!     HotlineIds,
+//!     FixedHeaderFrameCodec::new(1024),
+//!     FixedHeaderIds,
 //!     MultiplexConfig::default().max_pending(16),
 //! );
 //!

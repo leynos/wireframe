@@ -134,6 +134,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "migration-erased-protocol-error",
     "migration-extractors-after",
     "migration-extractors-before",
+    "migration-fixed-header-example",
     "migration-fragmentation-config",
     "migration-max-concurrent-assemblies",
     "migration-message-assembler-after",

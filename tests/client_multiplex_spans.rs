@@ -23,7 +23,7 @@ use wireframe::{
     client::{FrameCorrelation, MultiplexConfig, multiplex},
     codec::{
         FrameCodec,
-        examples::{HotlineFrame, HotlineFrameCodec},
+        examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
     },
 };
 use wireframe_testing::TestResult;
@@ -41,20 +41,20 @@ use support::{has_field, has_warning_in_span, install, log};
 
 /// Bound every wait so a routing bug fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(5);
-/// Bytes in a Hotline frame header.
+/// Bytes in a fixed-header frame header.
 const HEADER_LEN: usize = 20;
 
-/// Test-local adapter over the Hotline header's transaction identifier.
+/// Test-local adapter over the fixed-header frame's transaction identifier.
 #[derive(Clone)]
-struct HotlineIds;
+struct FixedHeaderIds;
 
-impl FrameCorrelation for HotlineIds {
-    type Frame = HotlineFrame;
+impl FrameCorrelation for FixedHeaderIds {
+    type Frame = FixedHeaderFrame;
     type Key = u32;
 
-    fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) { frame.transaction_id = *key; }
+    fn stamp_key(&self, frame: &mut FixedHeaderFrame, key: &u32) { frame.transaction_id = *key; }
 
-    fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
+    fn reply_key(&self, frame: &FixedHeaderFrame) -> Option<u32> { Some(frame.transaction_id) }
 }
 
 /// A transport that never reads and fails shutdown; writes can also fail.
@@ -103,11 +103,11 @@ impl AsyncWrite for FailingWriter {
 
 /// Write one reply frame for `key`.
 async fn write_reply(peer: &mut tokio::io::DuplexStream, key: u32, payload: &[u8]) -> TestResult {
-    let codec = HotlineFrameCodec::new(1024);
+    let codec = FixedHeaderFrameCodec::new(1024);
     let mut encoder = codec.encoder();
     let mut buffer = bytes::BytesMut::new();
     encoder.encode(
-        HotlineFrame {
+        FixedHeaderFrame {
             transaction_id: key,
             payload: Bytes::copy_from_slice(payload),
         },
@@ -125,8 +125,8 @@ async fn a_successful_call_records_its_key_and_ok_result() -> TestResult {
     let (client, mut peer) = duplex(4096);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let driver_task = tokio::spawn(async move { driver.run().await });
@@ -169,8 +169,8 @@ async fn a_failed_call_records_an_error_result() -> TestResult {
     let (client, _peer) = duplex(4096);
     let (handle, _driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     handle.close();
@@ -193,8 +193,8 @@ async fn a_shutdown_timeout_warns_inside_the_session_span() -> TestResult {
     let (client, mut peer) = duplex(64);
     let (handle, driver) = multiplex(
         client,
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let driver_task = tokio::spawn(driver.run());
@@ -235,8 +235,8 @@ async fn a_shutdown_failure_warns_inside_the_session_span() -> TestResult {
 
     let (handle, driver) = multiplex(
         FailingWriter { fail_write: false },
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let task = tokio::spawn(driver.run());
@@ -262,8 +262,8 @@ async fn a_drive_error_stays_primary_when_shutdown_fails() -> TestResult {
 
     let (handle, driver) = multiplex(
         FailingWriter { fail_write: true },
-        HotlineFrameCodec::new(1024),
-        HotlineIds,
+        FixedHeaderFrameCodec::new(1024),
+        FixedHeaderIds,
         MultiplexConfig::default(),
     );
     let task = tokio::spawn(driver.run());
