@@ -75,6 +75,10 @@ mod reply_watch_tests;
 #[path = "stream_close_request_tests.rs"]
 mod close_request_tests;
 
+#[cfg(test)]
+#[path = "stream_push_preemption_tests.rs"]
+mod push_preemption_tests;
+
 // The parked gauge is process-wide, so its endings are driven in child
 // processes of this test binary rather than inline beside the other scenarios.
 #[cfg(all(test, feature = "metrics"))]

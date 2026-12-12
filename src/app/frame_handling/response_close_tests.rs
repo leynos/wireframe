@@ -5,28 +5,20 @@
 //! could accept the frame. The replacement cases live in their own module so
 //! each file stays inside the repository's size limit.
 
-use std::sync::Arc;
-
 use bytes::Bytes;
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 
 use super::{
     Dispatch,
-    ResponseContext,
     response::{DeliverySpan, effective_reply_close},
     response_close::{ReplyClose, ReplyDelivery, deliver_then_close},
-    response_close_support::RecordingSink,
+    response_close_support::{CloseHarness, close_harness},
 };
 use crate::{
     app::{Envelope, codec_driver::FramePipeline},
-    close::{CloseControl, CloseMode},
-    codec::LengthDelimitedFrameCodec,
-    connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, CustomProtocolHooks, ErasedProtocolError, ProtocolHooks},
-    push::PushQueues,
+    close::CloseMode,
+    hooks::{CustomProtocolHooks, ErasedProtocolError},
     response::Response,
-    serializer::BincodeSerializer,
 };
 
 /// The close a delivered reply asks for wins over the handler's.
@@ -126,39 +118,10 @@ fn a_delivered_immediate_close_keeps_the_handlers_graceful_bound() {
 #[case::graceful(false)]
 #[case::bounded_immediate(true)]
 #[tokio::test(start_paused = true)]
-async fn an_expired_deadline_is_abandoned_before_delivery(#[case] applied_immediate: bool) {
-    let close_control = Arc::new(CloseControl::new());
-    close_control.attach();
-    let (queues, handle) = PushQueues::<Bytes>::builder()
-        .high_capacity(1)
-        .low_capacity(1)
-        .build()
-        .expect("the queues build");
-    let mut actor = ConnectionActor::<Envelope, ErasedProtocolError, Bytes>::new_untracked(
-        UntrackedActorInit {
-            channels: ConnectionChannels::new(queues, handle),
-            response: None,
-            shutdown: CancellationToken::new(),
-            hooks: ProtocolHooks::default(),
-            ctx: ConnectionContext::default(),
-        },
-    );
-    actor.set_close_control(Arc::clone(&close_control));
-    let mut sink = RecordingSink::default();
-    let mut pipeline: FramePipeline<Bytes> = FramePipeline::new(None);
-    let codec = LengthDelimitedFrameCodec::new(1024);
-    let serializer = BincodeSerializer;
-    // The reply path carries the connection view; a detached view is enough
-    // for a delivery-span assertion.
-    let connection = crate::app::ConnectionView::detached();
-    let mut ctx = ResponseContext {
-        serializer: &serializer,
-        sink: &mut sink,
-        pipeline: &mut pipeline,
-        codec: &codec,
-        actor: &mut actor,
-        connection: &connection,
-    };
+async fn an_expired_deadline_is_abandoned_before_delivery(
+    #[case] applied_immediate: bool,
+    #[from(close_harness)] mut harness: CloseHarness,
+) {
     let started = Instant::now();
     let close = if applied_immediate {
         ReplyClose::bounded(Some(CloseMode::Immediate), Some(started))
@@ -179,9 +142,12 @@ async fn an_expired_deadline_is_abandoned_before_delivery(#[case] applied_immedi
         span: delivery,
         response: Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
     };
-    let dispatch = deliver_then_close(&mut ctx, reply, close, now)
-        .await
-        .expect("the expiry is not a transport error");
+    let dispatch = {
+        let mut ctx = harness.context();
+        deliver_then_close(&mut ctx, reply, close, now)
+            .await
+            .expect("the expiry is not a transport error")
+    };
 
     assert_eq!(
         dispatch,
@@ -189,11 +155,11 @@ async fn an_expired_deadline_is_abandoned_before_delivery(#[case] applied_immedi
         "an expired deadline must stop dispatch"
     );
     assert!(
-        sink.frames.is_empty(),
+        harness.sink.frames.is_empty(),
         "nothing may be written once the deadline has passed"
     );
     assert!(
-        close_control.is_aborting(),
+        harness.close_control.is_aborting(),
         "the expiry must escalate to an immediate close"
     );
 }
@@ -207,44 +173,13 @@ async fn an_expired_deadline_is_abandoned_before_delivery(#[case] applied_immedi
 /// the close escalates to an immediate one.
 #[tokio::test]
 async fn a_slow_hook_past_the_reply_deadline_writes_nothing() {
-    let close_control = Arc::new(CloseControl::new());
-    close_control.attach();
-    let (queues, handle) = PushQueues::<Bytes>::builder()
-        .high_capacity(1)
-        .low_capacity(1)
-        .build()
-        .expect("the queues build");
-    let mut actor = ConnectionActor::<Envelope, ErasedProtocolError, Bytes>::new_untracked(
-        UntrackedActorInit {
-            channels: ConnectionChannels::new(queues, handle),
-            response: None,
-            shutdown: CancellationToken::new(),
-            hooks: ProtocolHooks::default(),
-            ctx: ConnectionContext::default(),
-        },
-    );
-    actor.set_close_control(Arc::clone(&close_control));
-    let mut sink = RecordingSink::default();
     let hooks: CustomProtocolHooks<Bytes, ErasedProtocolError> = CustomProtocolHooks {
         before_send: Some(Box::new(|_frame, _ctx| {
             std::thread::sleep(std::time::Duration::from_millis(50));
         })),
         ..CustomProtocolHooks::default()
     };
-    let mut pipeline: FramePipeline<Bytes> = FramePipeline::with_hooks(None, hooks.into());
-    let codec = LengthDelimitedFrameCodec::new(1024);
-    let serializer = BincodeSerializer;
-    // The reply path carries the connection view; a detached view is enough
-    // for a delivery-span assertion.
-    let connection = crate::app::ConnectionView::detached();
-    let mut ctx = ResponseContext {
-        serializer: &serializer,
-        sink: &mut sink,
-        pipeline: &mut pipeline,
-        codec: &codec,
-        actor: &mut actor,
-        connection: &connection,
-    };
+    let mut harness = CloseHarness::new(FramePipeline::with_hooks(None, hooks.into()));
     let started = Instant::now();
     let close = ReplyClose::new(
         Some(CloseMode::graceful(std::time::Duration::from_millis(5))),
@@ -261,9 +196,12 @@ async fn a_slow_hook_past_the_reply_deadline_writes_nothing() {
         response: Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
     };
 
-    let dispatch = deliver_then_close(&mut ctx, reply, close, now)
-        .await
-        .expect("a hook overrun is not a transport error");
+    let dispatch = {
+        let mut ctx = harness.context();
+        deliver_then_close(&mut ctx, reply, close, now)
+            .await
+            .expect("a hook overrun is not a transport error")
+    };
 
     assert_eq!(
         dispatch,
@@ -271,11 +209,11 @@ async fn a_slow_hook_past_the_reply_deadline_writes_nothing() {
         "an overrun reply must stop dispatch"
     );
     assert!(
-        sink.frames.is_empty(),
+        harness.sink.frames.is_empty(),
         "the frame must not reach the transport after its deadline"
     );
     assert!(
-        close_control.is_aborting(),
+        harness.close_control.is_aborting(),
         "the overrun must escalate to an immediate close"
     );
 }

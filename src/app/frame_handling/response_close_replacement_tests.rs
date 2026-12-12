@@ -10,19 +10,14 @@ use std::{convert::Infallible, sync::Arc};
 use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
 
-use super::{Dispatch, ResponseContext, forward_response, response_close_support::RecordingSink};
+use super::{Dispatch, forward_response, response_close_support::CloseHarness};
 use crate::{
     app::{Envelope, Packet, ResponseHandler, Route, codec_driver::FramePipeline},
-    close::{CloseControl, CloseMode},
-    codec::LengthDelimitedFrameCodec,
-    connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
+    close::CloseMode,
+    hooks::ErasedProtocolError,
     middleware::{HandlerService, Service, ServiceRequest, ServiceResponse},
-    push::PushQueues,
     response::Response,
-    serializer::BincodeSerializer,
 };
 
 /// Middleware that calls a route and then replaces its response.
@@ -76,24 +71,6 @@ struct ReplacementClose {
 
 /// Drive one response through a replacing middleware and report what closed.
 async fn replacement_close(delay: bool, mode: CloseMode) -> ReplacementClose {
-    let close_control = Arc::new(CloseControl::new());
-    close_control.attach();
-    let (queues, handle) = PushQueues::<Bytes>::builder()
-        .high_capacity(1)
-        .low_capacity(1)
-        .build()
-        .expect("the queues build");
-    let mut actor = ConnectionActor::<Envelope, ErasedProtocolError, Bytes>::new_untracked(
-        UntrackedActorInit {
-            channels: ConnectionChannels::new(queues, handle),
-            response: None,
-            shutdown: CancellationToken::new(),
-            hooks: ProtocolHooks::default(),
-            ctx: ConnectionContext::default(),
-        },
-    );
-    actor.set_close_control(Arc::clone(&close_control));
-
     let route =
         HandlerService::<Envelope>::from_owned_route(7, Route::Response(closing_handler(mode)));
     let service = HandlerService::<Envelope>::from_service(
@@ -104,28 +81,17 @@ async fn replacement_close(delay: bool, mode: CloseMode) -> ReplacementClose {
         },
     );
 
-    let mut sink = RecordingSink::default();
-    let mut pipeline: FramePipeline<Bytes> = FramePipeline::new(None);
-    let codec = LengthDelimitedFrameCodec::new(1024);
-    let serializer = BincodeSerializer;
-    // The reply path carries the connection view; a detached view is enough
-    // for a delivery-span assertion.
-    let connection = crate::app::ConnectionView::detached();
-    let ctx = ResponseContext {
-        serializer: &serializer,
-        sink: &mut sink,
-        pipeline: &mut pipeline,
-        codec: &codec,
-        actor: &mut actor,
-        connection: &connection,
+    let mut harness = CloseHarness::new(FramePipeline::new(None));
+    let dispatch = {
+        let ctx = harness.context();
+        forward_response(Envelope::new(7, Some(3), vec![1]), &service, ctx)
+            .await
+            .expect("the replacement is delivered")
     };
-    let dispatch = forward_response(Envelope::new(7, Some(3), vec![1]), &service, ctx)
-        .await
-        .expect("the replacement is delivered");
     ReplacementClose {
-        frames: sink.frames,
-        deadline: close_control.drain_deadline(),
-        is_closing: close_control.is_closing(),
+        frames: harness.sink.frames,
+        deadline: harness.close_control.drain_deadline(),
+        is_closing: harness.close_control.is_closing(),
         dispatch,
     }
 }

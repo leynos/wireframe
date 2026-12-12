@@ -19,6 +19,9 @@ impl<F: FrameLike> SessionRegistry<F> {
     /// registered under `id`. See
     /// [`PushHandle::request_close`](crate::push::PushHandle::request_close).
     ///
+    /// A request for an unknown or ended identifier is a reported no-op and
+    /// records `wireframe_close_outcomes_total` under `already_closed`.
+    ///
     /// # Errors
     ///
     /// Returns [`CloseError::Unattached`] when the entry was inserted by hand

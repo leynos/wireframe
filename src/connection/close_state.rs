@@ -121,6 +121,9 @@ where
     ///
     /// The instant is the handler's completion, so a graceful deadline starts
     /// from the handler rather than from the end of its push write.
+    ///
+    /// Records the request in `wireframe_close_requests_total` under its mode,
+    /// including an unattached refusal the caller must act on.
     pub(crate) fn close_after_reply_at(
         &self,
         requested: Option<CloseMode>,

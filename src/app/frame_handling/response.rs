@@ -300,7 +300,7 @@ where
     Envelope: EncodeWith<S>,
 {
     let outcome = drive_through_actor(ctx, delivery, response, deadline).await?;
-    complete_response(ctx, delivery, outcome).await
+    complete_response(ctx, delivery, outcome, deadline).await
 }
 
 /// Run the completion sequence a delivered response owes.
@@ -314,6 +314,7 @@ async fn complete_response<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: &DeliverySpan,
     outcome: ResponseOutcome,
+    deadline: Option<Instant>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -342,7 +343,7 @@ where
             "a prepared connection never restamps a codec-frame terminator"
         );
         let abandoned = match ctx.pipeline.stream_end_frame() {
-            Some(frame) => !write_terminator::<S, K, F>(ctx, frame).await?,
+            Some(frame) => !write_terminator::<S, K, F>(ctx, frame, deadline).await?,
             None => false,
         };
         if abandoned {

@@ -22,6 +22,10 @@ impl<F: FrameLike> PushHandle<F> {
     /// Requests are idempotent, and an immediate request escalates a graceful
     /// close that is still draining.
     ///
+    /// The request is recorded in `wireframe_close_requests_total` under its
+    /// mode before this returns; `tests/connection_close/counters.rs` pins
+    /// that boundary.
+    ///
     /// # Errors
     ///
     /// Returns [`CloseError::Unattached`] when these queues are not driven by

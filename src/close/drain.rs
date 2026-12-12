@@ -85,21 +85,20 @@ impl DrainSignal {
     /// Complete once a drain is requested, yielding its deadline.
     ///
     /// The token is cancelled only after the deadline is stored, so a woken
-    /// waiter always finds it; the fallback totalises the API for a state the
-    /// private token cannot reach.
-    pub(crate) async fn requested(&self) -> Instant {
+    /// waiter finds it. Returning the deadline as an `Option` makes that
+    /// invariant explicit rather than hiding a wall-clock fallback in the
+    /// wait: a request without a stored deadline is treated by callers as
+    /// already expired.
+    pub(crate) async fn requested(&self) -> Option<Instant> {
         self.inner.requested.cancelled().await;
-        self.inner
-            .deadline
-            .get()
-            .copied()
-            .unwrap_or_else(Instant::now)
+        self.deadline()
     }
 
     /// Complete once a requested drain has run out of time.
     pub(crate) async fn expired(&self) {
-        let deadline = self.requested().await;
-        tokio::time::sleep_until(deadline).await;
+        if let Some(deadline) = self.requested().await {
+            tokio::time::sleep_until(deadline).await;
+        }
     }
 }
 
