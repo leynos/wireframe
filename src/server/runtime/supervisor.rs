@@ -194,10 +194,22 @@ where
         deadline = drain.requested() => {
             lifecycle.record_graceful_cancellation();
             accept_shutdown_token.cancel();
-            select! {
-                () = &mut shutdown => {}
-                () = tokio::time::sleep_until(deadline) => {}
-                () = tracker.wait() => {}
+            match deadline {
+                Some(deadline) => {
+                    select! {
+                        () = &mut shutdown => {}
+                        () = tokio::time::sleep_until(deadline) => {}
+                        () = tracker.wait() => {}
+                    }
+                }
+                // A request without a stored deadline is treated as already
+                // expired; the drain still waits for the tracker to settle.
+                None => {
+                    select! {
+                        () = &mut shutdown => {}
+                        () = tracker.wait() => {}
+                    }
+                }
             }
             worker_shutdown_token.cancel();
         }

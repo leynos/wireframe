@@ -152,7 +152,13 @@ where
             // have started the next request finds the close already recorded.
             deadline = drain.requested(), if !drain_forwarded => {
                 drain_forwarded = true;
-                forward_drain(close, deadline);
+                match deadline {
+                    Some(deadline) => forward_drain(close, deadline),
+                    // The token is cancelled only after the deadline is
+                    // stored; a request without one is treated as already
+                    // expired so the connection cannot outlive the stop.
+                    None => break Preemption::ServerDrain,
+                }
             }
             outcome = &mut run => return outcome.map(|()| None),
         }

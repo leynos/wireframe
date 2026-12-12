@@ -320,6 +320,9 @@ impl CloseControl {
 /// [`CloseControl::close`] must never wait on a connection that is gone. The
 /// ending is [`CloseOutcome::Abandoned`] unless the connection task recorded a
 /// completed flush first.
+///
+/// Dropping the guard records one `wireframe_close_outcomes_total` for the
+/// ending it publishes, unless the connection task already took it.
 pub(crate) struct ClosedGuard(Arc<CloseControl>);
 
 impl ClosedGuard {
