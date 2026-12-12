@@ -13,6 +13,7 @@ use super::{
     ClientCodecConfig,
     ClientError,
     WireframeClientBuilder,
+    assembly::ClientAssembly,
     hooks::{ClientConnectionTeardownHandler, ClientErrorHandler, RequestHooks},
     send_pipeline::SendContext,
     tracing_config::TracingConfig,
@@ -89,6 +90,8 @@ where
     pub(crate) tracing_config: TracingConfig,
     /// Counter for generating unique correlation identifiers.
     pub(crate) correlation_counter: AtomicU64,
+    /// Connection-local transport fragmentation and message assembly state.
+    pub(crate) assembly: ClientAssembly<S>,
 }
 
 impl<S, T, C, F> fmt::Debug for WireframeClient<S, T, C, F>

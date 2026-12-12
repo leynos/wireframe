@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Give `WireframeClient` the fragmentation and message-assembly layers the
+  server has. `enable_fragmentation`/`fragmentation` split an oversized request
+  and reassemble a fragmented reply under the server's size, concurrency, byte,
+  and timeout bounds, and `with_message_assembler` assembles protocol-defined
+  multi-frame replies before the caller's type is deserialized. An abandoned
+  partial is reported as `ClientError::AssemblyTimeout`; a fragmented request
+  that fails after writing a frame returns `ClientError::PartialWrite` and must
+  not be retried on the same connection. Add `send_streaming_with_header` for a
+  header generated per chunk, so a protocol can encode a length, sequence
+  number, or final-fragment flag without framing by hand. See the
+  [users' guide](docs/users-guide.md#fragmentation) and
+  [client design](docs/wireframe-client-design.md#fragmentation-and-message-assembly).
+  ([#1030](https://github.com/leynos/wireframe/issues/1030))
+
 - Add an additive multiplexed client session. `wireframe::client::multiplex`
   keeps several requests outstanding on one connection and routes replies by a
   protocol-supplied frame-header key through `FrameCorrelation`, without

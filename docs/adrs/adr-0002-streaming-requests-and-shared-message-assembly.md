@@ -550,6 +550,29 @@ holds again for routes that register that way. Buffered routes are unchanged,
 dispatch slot, budget accounting, and body lifecycle that supersede this ADR's
 implementation notes where they overlap.
 
+## Addendum (2026-12-07)
+
+The client now participates in both layers described above. This addendum
+extends §3 and §4 to the initiating role; it does not change the server's wire
+format or limits.
+
+- `WireframeClientBuilder::enable_fragmentation` (or
+  `fragmentation(Some(cfg))`) installs transport fragmentation on the client.
+  Outbound requests are split with the server's `FRAG` encoding, and inbound
+  replies are reassembled under the same `FragmentationConfig` bounds.
+- `WireframeClientBuilder::with_message_assembler` installs a protocol
+  `MessageAssembler` for inbound replies. It runs after transport reassembly
+  and before the caller's type is deserialized.
+- Both layers operate on server-compatible `Envelope` values. A client whose
+  serializer cannot encode and decode that form cannot use them.
+- Partial state is connection-local, swept on a deadline, and reported as
+  `ClientError::AssemblyTimeout` when abandoned. A fragmented request that
+  fails after its first frame is reported as `ClientError::PartialWrite` and
+  must not be retried on the same connection.
+- `send_streaming_with_header` accepts a per-chunk header generator, so a
+  protocol can encode a length, sequence number, or final-fragment flag. The
+  static `send_streaming` header form is retained.
+
 [^streaming]:
     See `docs/multi-packet-and-streaming-responses-design.md` and
     [ADR 0001](adr-0001-multi-packet-streaming-response-api.md).

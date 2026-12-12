@@ -5,7 +5,6 @@
 
 use std::{sync::atomic::Ordering, time::Instant};
 
-use futures::StreamExt;
 use tracing::Instrument;
 
 use super::{
@@ -292,31 +291,21 @@ where
             .await
     }
 
-    /// Receive and deserialize a single frame within an active span.
+    /// Receive and deserialize a single logical message within an active span.
+    ///
+    /// With no assembly layer enabled this is exactly one physical frame. With
+    /// fragmentation or a message assembler enabled, several frames may be
+    /// absorbed into one logical message before deserialization.
     async fn receive_frame<R: DecodeWith<S>>(
         &mut self,
         span: &tracing::Span,
         timing_start: Option<Instant>,
     ) -> Result<R, ClientError> {
-        let Some(decoded) = self.framed.next().await else {
-            let err = ClientError::disconnected();
-            return Err(self.traced_error(span, timing_start, err).await);
-        };
-        let mut bytes = match decoded {
-            Ok(frame) => F::into_payload_buffer(frame),
-            Err(e) => {
-                let err = ClientError::from(e);
-                return Err(self.traced_error(span, timing_start, err).await);
-            }
+        let bytes = match self.receive_logical_bytes().await {
+            Ok(bytes) => bytes,
+            Err(err) => return Err(self.traced_error(span, timing_start, err).await),
         };
         span.record("frame.bytes", bytes.len());
-        if let Err(source) = self.invoke_inbound_hooks(&mut bytes, FrameOrigin::Response, None) {
-            let err = ClientError::HookRejected {
-                origin: FrameOrigin::Response,
-                source,
-            };
-            return Err(self.traced_error(span, timing_start, err).await);
-        }
         let (message, _consumed) = match self.serializer.deserialize(&bytes) {
             Ok(result) => result,
             Err(e) => {

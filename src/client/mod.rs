@@ -10,6 +10,7 @@ use std::{io, sync::Arc};
 use futures::future::BoxFuture;
 use tokio::net::TcpStream;
 
+mod assembly;
 mod builder;
 mod codec_config;
 mod config;
@@ -81,7 +82,7 @@ pub use pool::{
 };
 pub use response_stream::ResponseStream;
 pub use runtime::WireframeClient;
-pub use send_streaming::{SendStreamingConfig, SendStreamingOutcome};
+pub use send_streaming::{ChunkInfo, SendStreamingConfig, SendStreamingOutcome};
 pub use streaming_helpers::{StreamingResponseExt, TypedResponseStream};
 pub use tracing_config::TracingConfig;
 

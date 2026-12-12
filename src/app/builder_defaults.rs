@@ -37,7 +37,7 @@ const DEFAULT_IN_FLIGHT_BUDGET_MULTIPLIER: usize = 64;
 pub(super) const DEFAULT_MAX_CONCURRENT_ASSEMBLIES: usize = 64;
 
 /// Derive safe fragmentation defaults from the codec's frame budget.
-pub(super) fn default_fragmentation(frame_budget: usize) -> Option<FragmentationConfig> {
+pub(crate) fn default_fragmentation(frame_budget: usize) -> Option<FragmentationConfig> {
     let clamped_frame_budget = clamp_frame_length(frame_budget);
     let max_message =
         NonZeroUsize::new(clamped_frame_budget.saturating_mul(DEFAULT_MESSAGE_SIZE_MULTIPLIER))

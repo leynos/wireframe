@@ -66,6 +66,9 @@ pub(super) fn test_pool_slot(
         lifecycle_hooks: LifecycleHooks::default(),
         request_hooks: RequestHooks::default(),
         tracing_config: TracingConfig::default(),
+        fragmentation: None,
+        message_assembler: None,
+        envelope_ops: None,
     };
     let pool = Pool::builder()
         .max_size(1)

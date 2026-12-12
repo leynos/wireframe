@@ -1,9 +1,12 @@
 //! Shared client send pipeline helpers.
 //!
 //! This module centralizes the common serialize, request-hook, framed-send,
-//! timing, and error-hook flow used by the client's send APIs.
+//! timing, and error-hook flow used by the client's send APIs. When transport
+//! fragmentation is enabled, one logical message becomes several frames; the
+//! same hooks run on each of them, matching the server's per-fragment hook
+//! behaviour.
 
-use std::time::Instant;
+use std::{error::Error, time::Instant};
 
 use futures::SinkExt;
 use tracing::{Instrument, Span};
@@ -15,7 +18,14 @@ use super::{
     runtime::ClientStream,
     tracing_config::TracingConfig,
 };
-use crate::{codec::FrameCodec, message::EncodeWith, serializer::Serializer};
+use crate::{
+    app::{Envelope, Packet},
+    codec::FrameCodec,
+    correlation::CorrelatableFrame,
+    fragment::{FragmentFrame, encode_fragment_payload},
+    message::EncodeWith,
+    serializer::Serializer,
+};
 
 /// Context for one outbound request frame.
 pub(crate) struct SendContext {
@@ -35,6 +45,20 @@ impl SendContext {
     }
 }
 
+/// One frame write together with the span its timing event belongs to.
+///
+/// The span is retained because the operation-level timing event is emitted
+/// after the write future completes; entering the last written frame's span
+/// keeps the event attributed to the operation, as it was before fragmentation
+/// could produce more than one frame.
+struct FrameWrite {
+    /// Span created by the write path, absent when it failed before a span
+    /// existed.
+    span: Option<Span>,
+    /// Outcome of running the hooks and writing the frame.
+    result: Result<(), ClientError>,
+}
+
 impl<S, T, C, F> WireframeClient<S, T, C, F>
 where
     S: Serializer + Send + Sync,
@@ -43,26 +67,25 @@ where
 {
     /// Serialize a value, run outbound hooks, and send the resulting frame.
     ///
-    /// The context carries the correlation identifier the caller stamped on
-    /// the request, when the caller has one, and the optional timing start.
-    /// Plain `send` has no identifier; the envelope and streaming APIs pass
-    /// the value they generated. A contextual hook rejection returns
-    /// [`ClientError::HookRejected`] before any frame is framed or written.
+    /// With transport fragmentation enabled, the serialized message is decoded
+    /// into an envelope and split into fragments, each of which is hooked,
+    /// framed, and written in order. A message that fits in one frame is sent
+    /// unchanged, byte for byte.
     pub(crate) async fn serialize_and_send<M, SpanFn>(
         &mut self,
         value: &M,
         context: SendContext,
-        span_for_frame: SpanFn,
+        mut span_for_frame: SpanFn,
     ) -> Result<(), ClientError>
     where
         M: EncodeWith<S>,
-        SpanFn: FnOnce(&TracingConfig, usize) -> Span,
+        SpanFn: FnMut(&TracingConfig, usize) -> Span,
     {
         let SendContext {
             correlation_id,
             timing_start,
         } = context;
-        let mut bytes = match self.serializer.serialize(value) {
+        let bytes = match self.serializer.serialize(value) {
             Ok(bytes) => bytes,
             Err(e) => {
                 let err = ClientError::Serialize(e);
@@ -78,36 +101,186 @@ where
         // as a serializer copy.
         crate::benchmark_counters::record_serialized(bytes.len());
 
+        let written = if self.assembly.has_fragmentation() {
+            self.send_fragmented(bytes, correlation_id, &mut span_for_frame)
+                .await
+        } else {
+            self.send_unfragmented(bytes, correlation_id, span_for_frame)
+                .await
+        };
+
+        // One timing event and one error notification cover the whole
+        // operation, however many frames it took. The event is emitted inside
+        // the last written frame's span so the operation remains traceable. A
+        // preparation failure before any span exists is reported unspanned,
+        // matching the pre-fragmentation hook-rejection path.
+        match written.span {
+            Some(span) => {
+                let _entered = span.enter();
+                super::tracing_helpers::emit_timing_event(timing_start);
+            }
+            None => super::tracing_helpers::emit_timing_event(timing_start),
+        }
+        if let Err(ref err) = written.result {
+            self.invoke_error_hook(err).await;
+        }
+        written.result
+    }
+
+    /// Run hooks and write one complete frame.
+    async fn send_unfragmented<SpanFn>(
+        &mut self,
+        mut bytes: Vec<u8>,
+        correlation_id: Option<u64>,
+        span_for_frame: SpanFn,
+    ) -> FrameWrite
+    where
+        SpanFn: FnOnce(&TracingConfig, usize) -> Span,
+    {
         if let Err(source) =
             self.invoke_outbound_hooks(&mut bytes, FrameOrigin::Request, correlation_id)
         {
-            let err = ClientError::HookRejected {
-                origin: FrameOrigin::Request,
-                source,
+            return FrameWrite {
+                span: None,
+                result: Err(ClientError::HookRejected {
+                    origin: FrameOrigin::Request,
+                    source,
+                }),
             };
-            super::tracing_helpers::emit_timing_event(timing_start);
-            self.invoke_error_hook(&err).await;
-            return Err(err);
         }
+        self.write_frame(bytes, span_for_frame).await
+    }
+
+    /// Write one already-hooked serialized frame.
+    async fn write_frame<SpanFn>(&mut self, bytes: Vec<u8>, span_for_frame: SpanFn) -> FrameWrite
+    where
+        SpanFn: FnOnce(&TracingConfig, usize) -> Span,
+    {
         let span = span_for_frame(&self.tracing_config, bytes.len());
-        let send_result = async {
+        let event_span = span.clone();
+        let result = async {
             // Go through the counter's hand-off rather than `Bytes::from`, so
             // the client path reports a relocation the same way the server's
             // `encode_message_frame` does instead of bypassing the guard.
             let payload = crate::benchmark_counters::bytes_from_vec(bytes);
-            let result = self.framed.send(self.codec.wrap_payload(payload)).await;
-            super::tracing_helpers::emit_timing_event(timing_start);
-            result
+            self.framed.send(self.codec.wrap_payload(payload)).await
         }
         .instrument(span)
-        .await;
+        .await
+        .map_err(ClientError::from);
+        FrameWrite {
+            span: Some(event_span),
+            result,
+        }
+    }
 
-        if let Err(e) = send_result {
-            let err = ClientError::from(e);
-            self.invoke_error_hook(&err).await;
-            return Err(err);
+    /// Encode one transport fragment as a server-compatible envelope.
+    fn encode_fragment(
+        &self,
+        envelope: &Envelope,
+        fragment: FragmentFrame,
+    ) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
+        let (header, fragment_payload) = fragment.into_parts();
+        let encoded = encode_fragment_payload(header, &fragment_payload)?;
+        let fragment_envelope = Envelope::new(envelope.id(), envelope.correlation_id(), encoded);
+        self.assembly
+            .encode_envelope(&self.serializer, &fragment_envelope)
+            .map_err(|err| Box::new(err) as Box<dyn Error + Send + Sync>)
+    }
+
+    /// Fragment a serialized message and write every fragment in order.
+    ///
+    /// Once a frame has been written, any later preparation failure is reported
+    /// as [`ClientError::PartialWrite`]: the peer may have received a prefix of
+    /// the request, so the exchange is neither retried nor reused.
+    async fn send_fragmented<SpanFn>(
+        &mut self,
+        bytes: Vec<u8>,
+        correlation_id: Option<u64>,
+        span_for_frame: &mut SpanFn,
+    ) -> FrameWrite
+    where
+        SpanFn: FnMut(&TracingConfig, usize) -> Span,
+    {
+        let envelope = match self.assembly.decode_outbound(&self.serializer, &bytes) {
+            Ok(envelope) => envelope,
+            Err(err) => {
+                return FrameWrite {
+                    span: None,
+                    result: Err(err),
+                };
+            }
+        };
+        let batch = match self.assembly.fragment_outbound(&envelope) {
+            Ok(Some(batch)) => batch,
+            Ok(None) => {
+                return self
+                    .send_unfragmented(bytes, correlation_id, span_for_frame)
+                    .await;
+            }
+            Err(err) => {
+                return FrameWrite {
+                    span: None,
+                    result: Err(err),
+                };
+            }
+        };
+
+        let mut last_span = None;
+        let mut frames_sent: u64 = 0;
+        for fragment in batch {
+            let mut fragment_bytes = match self.encode_fragment(&envelope, fragment) {
+                Ok(encoded) => encoded,
+                Err(err) => {
+                    return FrameWrite {
+                        span: last_span,
+                        result: Err(partial_write(err, frames_sent)),
+                    };
+                }
+            };
+            crate::benchmark_counters::record_serialized(fragment_bytes.len());
+
+            if let Err(source) = self.invoke_outbound_hooks(
+                &mut fragment_bytes,
+                FrameOrigin::Request,
+                correlation_id,
+            ) {
+                return FrameWrite {
+                    span: last_span,
+                    result: Err(ClientError::HookRejected {
+                        origin: FrameOrigin::Request,
+                        source,
+                    }),
+                };
+            }
+            let written = self.write_frame(fragment_bytes, &mut *span_for_frame).await;
+            last_span = written.span;
+            if let Err(err) = written.result {
+                return FrameWrite {
+                    span: last_span,
+                    result: Err(err),
+                };
+            }
+            frames_sent = frames_sent.saturating_add(1);
         }
 
-        Ok(())
+        FrameWrite {
+            span: last_span,
+            result: Ok(()),
+        }
+    }
+}
+
+/// Wrap a post-first-frame preparation failure in [`ClientError::PartialWrite`].
+///
+/// A failure before any frame was written keeps its original classification:
+/// nothing reached the peer, so the connection is still safe to reuse.
+fn partial_write(error: Box<dyn Error + Send + Sync>, frames_sent: u64) -> ClientError {
+    if frames_sent == 0 {
+        return ClientError::FragmentPrepare(error);
+    }
+    ClientError::PartialWrite {
+        frames_sent,
+        source: error,
     }
 }

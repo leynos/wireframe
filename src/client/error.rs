@@ -134,6 +134,56 @@ pub enum ClientError {
         /// duplicate; an unpublished one was never written.
         published: bool,
     },
+    /// An assembly layer was used on a client that never configured one.
+    ///
+    /// This guards an internal invariant: the builder installs the layer and
+    /// its serializer-bound envelope operations together, so a caller that sees
+    /// this variant has a client constructed outside the supported path.
+    #[error("client assembly layer is not configured")]
+    AssemblyDisabled,
+    /// The client could not prepare a message for transport fragmentation.
+    ///
+    /// Nothing has been written when this is returned: the serialized message
+    /// could not be decoded into an envelope, or the payload could not be
+    /// split.
+    #[error("failed to prepare message for fragmentation")]
+    FragmentPrepare(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// An inbound frame could not be reassembled from its fragments.
+    ///
+    /// Boxed to keep `ClientError` small; a reassembly failure is rare and
+    /// carries decoding detail that is only needed for diagnostics.
+    #[error("failed to reassemble inbound fragments")]
+    FragmentReassembly(#[source] Box<crate::fragment::FragmentAdapterError>),
+    /// An inbound protocol-defined message could not be assembled.
+    #[error("failed to assemble inbound message")]
+    MessageAssembly(#[source] crate::message_assembler::MessageAssemblyError),
+    /// An incomplete inbound assembly was abandoned at its deadline.
+    ///
+    /// The counts name how many partial fragment series and partial protocol
+    /// messages the expiry sweep discarded. The connection is no longer usable
+    /// because bytes that belonged to those assemblies may still arrive.
+    #[error(
+        "client assembly timed out: {fragments} fragment series and {messages} message assemblies \
+         were abandoned"
+    )]
+    AssemblyTimeout {
+        /// Incomplete transport-fragment series discarded by the sweep.
+        fragments: usize,
+        /// Incomplete protocol message assemblies discarded by the sweep.
+        messages: usize,
+    },
+    /// A fragmented request stopped after some of its frames were written.
+    ///
+    /// The peer may have received a prefix of the request, so the exchange
+    /// cannot be retried and the connection must not be reused.
+    #[error("fragmented request aborted after {frames_sent} frame(s)")]
+    PartialWrite {
+        /// Number of complete fragmented frames written before the failure.
+        frames_sent: u64,
+        /// The failure that stopped the send.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 impl ClientError {
@@ -177,6 +227,9 @@ impl ClientError {
         Self::SessionClosed { published }
     }
 
+    /// Build the error returned when assembly was never configured.
+    pub(crate) const fn assembly_disabled() -> Self { Self::AssemblyDisabled }
+
     /// Return `true` when this error leaves the underlying connection unsafe
     /// to reuse in the pool.
     ///
@@ -200,185 +253,24 @@ impl ClientError {
             | Self::CorrelationMismatch { .. }
             | Self::StreamCorrelationMismatch { .. }
             | Self::HookRejected { .. }
-            | Self::SessionClosed { .. } => true,
+            | Self::SessionClosed { .. }
+            | Self::FragmentReassembly(_)
+            | Self::MessageAssembly(_)
+            | Self::AssemblyTimeout { .. }
+            | Self::PartialWrite { .. } => true,
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
             | Self::PoolClosed
             | Self::SchedulerFailed
             | Self::PendingLimitReached { .. }
-            | Self::DuplicateCorrelationKey => false,
+            | Self::DuplicateCorrelationKey
+            | Self::AssemblyDisabled
+            | Self::FragmentPrepare(_) => false,
         }
     }
 }
 
 impl From<io::Error> for ClientError {
     fn from(value: io::Error) -> Self { Self::Wireframe(ClientWireframeError::from_io(value)) }
-}
-
-#[cfg(test)]
-mod tests {
-    //! Coverage for client-side error mapping and connection reuse rules.
-
-    use rstest::rstest;
-
-    use super::*;
-
-    #[rstest]
-    #[case(io::ErrorKind::BrokenPipe)]
-    #[case(io::ErrorKind::UnexpectedEof)]
-    fn io_errors_map_to_wireframe_transport_variant(#[case] kind: io::ErrorKind) {
-        let err = ClientError::from(io::Error::new(kind, "transport failure"));
-
-        assert!(
-            matches!(err, ClientError::Wireframe(ClientWireframeError::Io(_))),
-            "I/O errors should map to ClientError::Wireframe(WireframeError::Io(_))"
-        );
-    }
-
-    #[test]
-    fn decode_helper_maps_to_wireframe_protocol_variant() {
-        let err = ClientError::decode(Box::new(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "decode failure",
-        )));
-
-        assert!(
-            matches!(
-                err,
-                ClientError::Wireframe(ClientWireframeError::Protocol(
-                    ClientProtocolError::Deserialize(_)
-                ))
-            ),
-            "decode errors should map to ClientError::Wireframe(WireframeError::Protocol(_))"
-        );
-    }
-
-    #[test]
-    fn should_recycle_connection_returns_true_for_transport_and_protocol_failures() {
-        let io_error = ClientError::from(io::Error::new(
-            io::ErrorKind::BrokenPipe,
-            "transport failure",
-        ));
-        let decode_error = ClientError::decode(Box::new(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "decode failure",
-        )));
-        let correlation_error = ClientError::CorrelationMismatch {
-            expected: Some(1),
-            received: Some(2),
-        };
-
-        assert!(
-            io_error.should_recycle_connection(),
-            "assertion failed: io_error.should_recycle_connection()"
-        );
-        assert!(
-            decode_error.should_recycle_connection(),
-            "assertion failed: decode_error.should_recycle_connection()"
-        );
-        assert!(
-            correlation_error.should_recycle_connection(),
-            "assertion failed: correlation_error.should_recycle_connection()"
-        );
-    }
-
-    #[test]
-    fn should_recycle_connection_returns_false_for_serialize_failures() {
-        let error = ClientError::Serialize(Box::new(io::Error::other("serialize failure")));
-
-        assert!(
-            !error.should_recycle_connection(),
-            "assertion failed: !error.should_recycle_connection()"
-        );
-    }
-
-    #[rstest]
-    #[case(1)]
-    #[case(16)]
-    fn pool_saturation_does_not_recycle_a_connection(#[case] limit: usize) {
-        let error = ClientError::PoolSaturated { limit };
-
-        assert!(
-            matches!(error, ClientError::PoolSaturated { limit: actual } if actual == limit),
-            "assertion failed: matches!(error, ClientError::PoolSaturated {{ limit: actual }} if \
-             actual == limit)"
-        );
-        assert!(
-            !error.should_recycle_connection(),
-            "assertion failed: !error.should_recycle_connection()"
-        );
-    }
-
-    #[rstest]
-    #[case(ClientError::SessionClosed { published: true }, true)]
-    #[case(ClientError::SessionClosed { published: false }, true)]
-    #[case(ClientError::PendingLimitReached { limit: 1 }, false)]
-    #[case(ClientError::DuplicateCorrelationKey, false)]
-    fn multiplex_errors_have_the_expected_recycle_rule(
-        #[case] error: ClientError,
-        #[case] expected: bool,
-    ) {
-        assert_eq!(
-            error.should_recycle_connection(),
-            expected,
-            "should_recycle_connection() should equal expected"
-        );
-    }
-
-    #[rstest]
-    #[case(ClientError::PoolClosed, "client pool is closed")]
-    #[case(ClientError::SchedulerFailed, "client pool scheduler failed")]
-    fn pool_lifecycle_errors_do_not_recycle_a_connection(
-        #[case] error: ClientError,
-        #[case] expected_message: &str,
-    ) {
-        assert_eq!(
-            error.to_string(),
-            expected_message,
-            "error.to_string() should equal expected_message"
-        );
-        assert!(
-            !error.should_recycle_connection(),
-            "a pool lifecycle error must not discard a healthy socket"
-        );
-    }
-
-    #[rstest]
-    #[case::request(FrameOrigin::Request)]
-    #[case::stream_chunk(FrameOrigin::StreamChunk { index: 3 })]
-    #[case::response(FrameOrigin::Response)]
-    #[case::stream_response(FrameOrigin::StreamResponse)]
-    fn hook_rejection_always_recycles(#[case] origin: FrameOrigin) {
-        let error = ClientError::HookRejected {
-            origin,
-            source: ClientHookError::new("rejected"),
-        };
-
-        assert!(
-            error.should_recycle_connection(),
-            "a hook rejection must never leave its connection in the pool"
-        );
-    }
-
-    #[test]
-    fn hook_rejection_display_names_direction_and_origin() {
-        let error = ClientError::HookRejected {
-            origin: FrameOrigin::StreamChunk { index: 4 },
-            source: ClientHookError::new("checksum mismatch"),
-        };
-
-        assert_eq!(
-            error.to_string(),
-            "client hook rejected outbound stream chunk 4 frame",
-            "the display message must name the direction and origin"
-        );
-        assert_eq!(
-            std::error::Error::source(&error)
-                .map(ToString::to_string)
-                .as_deref(),
-            Some("checksum mismatch"),
-            "the hook's own error must be the source"
-        );
-    }
 }

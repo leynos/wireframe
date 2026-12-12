@@ -4,7 +4,10 @@
 //! configuration, and lifecycle hook execution so single-connection clients
 //! and pooled connections share the exact same physical-connection semantics.
 
-use std::{net::SocketAddr, sync::atomic::AtomicU64};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, atomic::AtomicU64},
+};
 
 use bincode::Encode;
 use tokio::net::{TcpSocket, TcpStream};
@@ -14,12 +17,19 @@ use super::{
     ClientCodecConfig,
     ClientError,
     WireframeClient,
+    assembly::{ClientAssembly, EnvelopeOps},
     hooks::{LifecycleHooks, RequestHooks},
     preamble_exchange::{PreambleConfig, perform_preamble_exchange},
     runtime::client_framing,
     tracing_config::TracingConfig,
 };
-use crate::{codec::FrameCodec, rewind_stream::RewindStream, serializer::Serializer};
+use crate::{
+    codec::FrameCodec,
+    fragment::FragmentationConfig,
+    message_assembler::MessageAssembler,
+    rewind_stream::RewindStream,
+    serializer::Serializer,
+};
 
 /// Initial read-buffer hint bounded by the configured maximum frame length.
 // Equivalent mutant: the value only sizes a `reserve` hint on the private
@@ -45,6 +55,12 @@ pub(crate) struct ClientBuildParts<S, P, C, F = ClientCodecConfig> {
     pub(crate) request_hooks: RequestHooks<C>,
     /// Span and timing configuration copied into the resulting client.
     pub(crate) tracing_config: TracingConfig,
+    /// Optional transport fragmentation settings for each connection.
+    pub(crate) fragmentation: Option<FragmentationConfig>,
+    /// Optional protocol assembler shared by each connection.
+    pub(crate) message_assembler: Option<Arc<dyn MessageAssembler>>,
+    /// Serializer-bound envelope operations required by either layer.
+    pub(crate) envelope_ops: Option<EnvelopeOps<S>>,
 }
 
 impl<S, P, C, F> Clone for ClientBuildParts<S, P, C, F>
@@ -62,6 +78,9 @@ where
             lifecycle_hooks: self.lifecycle_hooks.clone(),
             request_hooks: self.request_hooks.clone(),
             tracing_config: self.tracing_config.clone(),
+            fragmentation: self.fragmentation,
+            message_assembler: self.message_assembler.clone(),
+            envelope_ops: self.envelope_ops,
         }
     }
 }
@@ -105,6 +124,12 @@ where
         } else {
             None
         };
+        let assembly = ClientAssembly::new(
+            self.envelope_ops,
+            self.fragmentation,
+            self.message_assembler,
+            codec.max_frame_length(),
+        );
 
         Ok(WireframeClient {
             framed,
@@ -116,6 +141,7 @@ where
             request_hooks: self.request_hooks,
             tracing_config: self.tracing_config,
             correlation_counter: AtomicU64::new(1),
+            assembly,
         })
     }
 }

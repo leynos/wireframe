@@ -21,7 +21,9 @@ pub mod error;
 pub mod fragment_utils;
 mod fragmentation_state;
 mod frame_handling;
+pub(crate) use frame_handling::new_message_assembly_state;
 mod inbound_handler;
+pub(crate) use inbound_handler::dispatch::parse_envelope;
 mod lifecycle;
 mod memory_budgets;
 mod middleware_types;
@@ -33,6 +35,7 @@ mod push_diagnostics;
 mod recovery_codec;
 
 pub use builder::WireframeApp;
+pub(crate) use builder_defaults::default_fragmentation;
 pub use envelope::{Envelope, Packet, PacketParts};
 pub use error::{PrepareError, Result, SendError};
 #[cfg(feature = "test-support")]

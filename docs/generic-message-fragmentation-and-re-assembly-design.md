@@ -519,7 +519,42 @@ For protocol authors, the boundary rule is simple:
 
 Fragmentation is transport plumbing. `MessageAssembler` is protocol continuity.
 
-### 9.3 Memory budget integration
+### 9.3 Client-side application
+
+`WireframeClient` applies the same two layers in both directions, opt-in via
+`WireframeClientBuilder::enable_fragmentation` (or `fragmentation(Some(cfg))`)
+and `WireframeClientBuilder::with_message_assembler`.
+
+- **Outbound.** The serialized message is decoded into a server-compatible
+  `Envelope`. If its payload exceeds the fragment cap, the client splits it
+  with the same `Fragmenter` the server uses, re-encodes each fragment
+  envelope, and writes the frames in order. A message that fits in one frame is
+  written unchanged, byte for byte. Once a frame has been written, a later
+  preparation failure is reported as `ClientError::PartialWrite`: the request
+  may have been partially received, so it is neither retried nor reused.
+- **Inbound.** Each frame is decoded into an `Envelope`. A `FRAG` payload is
+  reassembled first; the resulting protocol payload is then passed through the
+  installed `MessageAssembler`, using the server's admission, ordering, size,
+  and timeout rules. Only the completed logical message is deserialized as the
+  caller's type. Unfragmented, unassembled frames keep their original bytes.
+
+The layers are connection-local. Partial state is owned by the client, bounded
+by the same `FragmentationConfig` fields as the server, and swept before each
+frame and at a deadline. An abandoned partial is reported as
+`ClientError::AssemblyTimeout` rather than silently discarded. An installed
+assembler sees every inbound frame, including a streaming response's terminator.
+
+The client's `ResponseStream` uses the same logical receive path as `receive`,
+so a fragmented or multi-frame stream element is yielded as one complete
+message. Both paths stop absorbing after a bounded number of physical frames
+per poll and wake themselves, keeping a busy peer from monopolizing a task.
+
+Because both layers operate on `Envelope`, a client must use a serializer that
+can encode and decode the server-compatible envelope form. The default
+`BincodeSerializer` does. Changing the serializer on a builder clears the
+layers; reinstall them afterwards.
+
+### 9.4 Memory budget integration
 
 Per-connection memory budgets apply across both layers. Budgets cover:
 

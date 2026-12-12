@@ -7,7 +7,7 @@
 /// parameter changes, struct update syntax (`..self`) cannot be used, so fields
 /// must be copied explicitly.
 ///
-/// Use this macro for small builders with a limited number of fields (seven in
+/// Use this macro for small builders with a limited number of fields (ten in
 /// this case) and single-field updates per method. For larger builders with
 /// many coordinated updates, prefer a dedicated helper method to keep the
 /// reconstruction logic centralized and easier to audit (see
@@ -20,7 +20,9 @@
 /// unchanged. When changing `C` via `on_connection_setup`, the lifecycle
 /// hooks and the request hooks are rebuilt for the new state type.
 macro_rules! builder_field_update {
-    // Serializer change: preserves P and C, moves hooks unchanged
+    // Serializer change: preserves P and C, moves hooks unchanged. Assembly
+    // state is serializer-bound, so a replacement serializer clears the layers
+    // and their envelope operations; reinstall them on the new builder.
     ($self:expr,serializer = $value:expr) => {
         WireframeClientBuilder {
             serializer: $value,
@@ -30,6 +32,9 @@ macro_rules! builder_field_update {
             lifecycle_hooks: $self.lifecycle_hooks,
             request_hooks: $self.request_hooks,
             tracing_config: $self.tracing_config,
+            fragmentation: None,
+            message_assembler: None,
+            envelope_ops: None,
         }
     };
     // Preamble change: preserves S and C, moves hooks unchanged
@@ -42,6 +47,9 @@ macro_rules! builder_field_update {
             lifecycle_hooks: $self.lifecycle_hooks,
             request_hooks: $self.request_hooks,
             tracing_config: $self.tracing_config,
+            fragmentation: $self.fragmentation,
+            message_assembler: $self.message_assembler,
+            envelope_ops: $self.envelope_ops,
         }
     };
 }
@@ -49,6 +57,7 @@ macro_rules! builder_field_update {
 mod codec;
 mod connect;
 mod core;
+mod fragmentation;
 mod lifecycle;
 #[cfg(feature = "pool")]
 mod pool;
