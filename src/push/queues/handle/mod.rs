@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 #[cfg(loom)]
 use super::probe::PushHandleProbe;
 use super::{
+    CloseControl,
     FrameLike,
     FrameLimits,
     PushError,
@@ -17,7 +18,17 @@ use super::{
     waits::{PushWaitCounters, PushWaitCounts},
 };
 
+mod close;
+
 mod lane;
+
+mod reserved;
+
+#[cfg(test)]
+mod test_hook;
+
+#[cfg(test)]
+pub(crate) use self::test_hook::TestHook;
 
 /// Shared state for [`PushHandle`].
 ///
@@ -29,6 +40,7 @@ mod lane;
 /// - `limiter` – optional rate-limiter enforcing the queue pair's push budget.
 /// - `dead_letter` – drop destination and diagnostics for discarded frames.
 /// - `waits` – what this handle's awaited pushes had to wait for.
+/// - `seal` – gate making the final enqueue atomic with the drain's seal.
 pub(crate) struct PushHandleInner<F> {
     /// Sender for urgent frames, preserving priority at the actor boundary.
     pub(crate) high_prio_tx: mpsc::Sender<F>,
@@ -42,6 +54,16 @@ pub(crate) struct PushHandleInner<F> {
     pub(crate) waits: PushWaitCounts,
     /// Payload-size budgets checked before a frame is queued.
     pub(crate) frame_limits: FrameLimits<F>,
+    /// Close intent shared with the connection task that drains these queues.
+    pub(crate) close: Arc<CloseControl>,
+    /// Gate serializing the final enqueue with the drain's seal.
+    pub(crate) seal: Arc<super::seal::SealGate>,
+    /// Test hook invoked at named points inside `try_push`.
+    ///
+    /// Only compiled for unit tests, where it lets a test force the
+    /// reservation-versus-seal interleavings rather than racing for them.
+    #[cfg(test)]
+    pub(crate) test_hook: std::sync::Mutex<Option<TestHook>>,
 }
 
 /// Cloneable handle used by producers to push frames to a connection.
@@ -70,10 +92,10 @@ impl<F: FrameLike> PushHandle<F> {
     /// The call awaits if the rate limiter has no available tokens or the
     /// queue is full. It reserves a queue slot first and holds that reservation
     /// while it waits for a permit, so the frame is queued only once both are
-    /// available. If the connection is observed to be closed before the frame
-    /// is sent, the call returns [`PushError::Closed`]; a permit already drawn
-    /// is not refunded. A closure that races the final send can still return
-    /// `Ok(())` without guaranteed delivery.
+    /// available. If the connection closes before the frame is sent, the call
+    /// returns [`PushError::Closed`]; a permit already drawn is not refunded.
+    /// The final check and send are atomic with a close-time drain, so a push
+    /// that returns `Ok(())` is one the drain can still write.
     ///
     /// # Errors
     ///
@@ -111,9 +133,9 @@ impl<F: FrameLike> PushHandle<F> {
     /// Like [`push_high_priority`](Self::push_high_priority), it holds its
     /// reserved slot while it waits for a permit. If the connection is observed
     /// to be closed before the frame is sent, the call returns
-    /// [`PushError::Closed`], and a permit already drawn is not refunded. A
-    /// closure that races the final send can still return `Ok(())` without
-    /// guaranteed delivery.
+    /// [`PushError::Closed`], and a permit already drawn is not refunded. The
+    /// final check and send are atomic with a close-time drain, so a push that
+    /// returns `Ok(())` is one the drain can still write.
     ///
     /// # Errors
     ///
@@ -187,8 +209,11 @@ impl<F: FrameLike> PushHandle<F> {
     /// Attempt to push a frame with the given priority and policy.
     ///
     /// Unlike [`push_high_priority`](Self::push_high_priority) and
-    /// [`push_low_priority`](Self::push_low_priority), this method never waits.
-    /// It checks, in this order:
+    /// [`push_low_priority`](Self::push_low_priority), this method does not
+    /// await capacity or the rate limiter. The final send may briefly block
+    /// while the connection's seal gate is held by a concurrent enqueue or a
+    /// close-time drain; that critical section never awaits. It checks, in this
+    /// order:
     ///
     /// 1. the frame's encoded size against the configured and codec limits;
     /// 2. whether the lane is closed;
@@ -203,12 +228,16 @@ impl<F: FrameLike> PushHandle<F> {
     /// dead-letter queue. The frame has been consumed, so a retry needs a copy
     /// of it.
     ///
-    /// The lane can close between the closure check and the send. When that
-    /// happens this method may consume a permit, return
-    /// [`PushError::RateLimited`], or return `Ok(())` even though the frame is
-    /// never delivered. `Ok(())` is not a delivery receipt: the connection may
-    /// still be closing, and the frame may be discarded before it reaches the
-    /// wire.
+    /// The lane can close while this call reserves capacity or draws a permit.
+    /// When that happens the frame is refused with [`PushError::Closed`], or
+    /// with [`PushError::RateLimited`] if the limiter refused it first, and it
+    /// is never queued. When the frame is enqueued, the final check and send
+    /// are atomic with a close-time drain, so a frame that entered a lane is
+    /// one the drain will still write. `Ok(())` also covers a frame that
+    /// [`PushPolicy::DropIfFull`] or [`PushPolicy::WarnAndDropIfFull`]
+    /// deliberately dropped or dead-lettered on a full lane, so it is not by
+    /// itself evidence that the frame was queued. It is not a peer delivery
+    /// receipt: the frame may wait, and a write may still be abandoned.
     ///
     /// # Errors
     ///
@@ -295,8 +324,12 @@ impl<F: FrameLike> PushHandle<F> {
                     drop(permit);
                     return Err(PushError::RateLimited);
                 }
-                permit.send(frame);
-                Ok(())
+                // Test-only synchronization point after the reservation and
+                // before the gate. A test uses it to force an interleaving
+                // instead of racing.
+                #[cfg(test)]
+                self.run_test_hook("try_reserved");
+                self.send_reserved(permit, tx, frame)
             }
             Err(mpsc::error::TrySendError::Full(())) => {
                 self.apply_full_policy(frame, priority, policy)

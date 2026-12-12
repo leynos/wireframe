@@ -12,6 +12,8 @@ use leaky_bucket::RateLimiter;
 use static_assertions::const_assert;
 use tokio::sync::{Semaphore, mpsc};
 
+use crate::close::CloseControl;
+
 mod builder;
 mod dlq;
 mod dlq_tally;
@@ -20,6 +22,7 @@ mod frame_limit;
 mod handle;
 #[cfg(loom)]
 mod probe;
+pub(crate) mod seal;
 mod sync;
 mod waits;
 
@@ -90,6 +93,8 @@ pub struct PushQueues<F> {
     pub(crate) high_priority_rx: mpsc::Receiver<F>,
     /// Best-effort receiver owned by the connection actor.
     pub(crate) low_priority_rx: mpsc::Receiver<F>,
+    /// Gate serializing a producer's final enqueue with the drain's seal.
+    pub(crate) seal: Arc<seal::SealGate>,
 }
 
 /// Configuration for building [`PushQueues`].
@@ -207,18 +212,24 @@ impl<F: FrameLike> PushQueues<F> {
                 .max(r)
                 .build()
         });
+        let seal = seal::new_gate();
         let inner = PushHandleInner {
             high_prio_tx: high_tx,
             low_prio_tx: low_tx,
             limiter,
+            seal: Arc::clone(&seal),
             dead_letter: DeadLetterState::new(dlq, dlq_log_every_n, dlq_log_interval),
             waits: PushWaitCounts::default(),
             frame_limits,
+            close: Arc::new(CloseControl::new()),
+            #[cfg(test)]
+            test_hook: std::sync::Mutex::new(None),
         };
         Ok((
             Self {
                 high_priority_rx: high_rx,
                 low_priority_rx: low_rx,
+                seal,
             },
             PushHandle::from_arc(Arc::new(inner)),
         ))

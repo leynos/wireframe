@@ -27,6 +27,7 @@ use super::{
     stream_slot::ConnectionStreams,
 };
 use crate::{
+    close::CloseControl,
     codec::FrameCodec,
     connection::ConnectionActor,
     hooks::ErasedProtocolError,
@@ -66,6 +67,9 @@ where
     pub(super) ctx: &'a DispatchContext<'a, S, E, F>,
     /// Maximum wait for a handler or a body send while teardown runs.
     pub(super) wait: Duration,
+    /// Close requests for this connection; a graceful close's deadline
+    /// replaces the read timeout for a wait it interrupts.
+    pub(super) close: &'a CloseControl,
 }
 
 impl<S, E, K, F> DispatchHandles<'_, S, E, K, F>
@@ -93,6 +97,7 @@ where
             queued: self.queued.clone(),
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         }
     }
 }

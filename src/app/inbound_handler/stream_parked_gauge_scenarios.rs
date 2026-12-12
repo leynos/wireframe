@@ -5,7 +5,10 @@
 //! gauge is measured without a sibling test moving it, and so a handler that
 //! panics on purpose keeps its output out of the gate log.
 
+use std::time::Duration;
+
 use super::{support::*, *};
+use crate::close::{CloseMode, CloseRequest};
 
 /// Full module path of these scenarios, as libtest names them.
 pub(super) const MODULE: &str = module_path!();
@@ -122,5 +125,59 @@ async fn child_handler_panic() -> TestResult {
         ),
     )?;
     println!("scenario={} panicked=1", Ending::HandlerPanic.label());
+    Ok(())
+}
+
+/// Drive the closing ending: a graceful close lands while two messages are
+/// parked, so the drain stops before serving the second.
+#[tokio::test]
+#[ignore = "driven in a child process by the_parked_gauge_returns_to_baseline_for_every_ending"]
+#[expect(
+    clippy::print_stdout,
+    reason = "the parent reads the child's stdout as the proof that it ran"
+)]
+async fn child_close_during_drain() -> TestResult {
+    let snapshotter = install_recorder()?;
+    let _sentinel = parked_sentinel().await?;
+    await_gauge(&snapshotter, 1.0).await?;
+    let mut paired = parked_pair(AfterRelease::Reply).await?;
+    await_gauge(&snapshotter, 3.0).await?;
+    println!("scenario={} parked=3", Ending::CloseDuringDrain.label());
+
+    // The drain starts with the gated message and holds there, so the second
+    // message is still parked when the close is recorded.
+    answer_live_body(&mut paired).await?;
+    let handle = paired
+        .registry
+        .active_handles()
+        .into_iter()
+        .next()
+        .map(|(_, handle)| handle)
+        .ok_or_else(|| TestError::Msg("the connection should be registered".into()))?;
+    let request = handle.request_close(CloseMode::graceful(Duration::from_secs(60)));
+    ensure(
+        request == Ok(CloseRequest::Accepted),
+        format!("the close request should be recorded: {request:?}"),
+    )?;
+    paired.gate_release.notify_one();
+    ensure(
+        read_reply(&mut paired.client, "the first parked reply").await? == b"done".to_vec(),
+        "the reply already dispatched before the close must be written",
+    )?;
+    let end = bounded_for(STEP_WAIT, "the end of the stream", paired.client.next()).await?;
+    ensure(
+        end.is_none(),
+        "the second parked message must not be dispatched after the close",
+    )?;
+    let joined = bounded_for(STEP_WAIT, "the connection ending", paired.connection).await?;
+    joined??;
+    ensure(
+        gauge_reads(&snapshotter, 1.0),
+        format!(
+            "a closed connection must release what it parked, gauge reads {}",
+            parked_gauge(&snapshotter)
+        ),
+    )?;
+    println!("scenario={} closed=1", Ending::CloseDuringDrain.label());
     Ok(())
 }

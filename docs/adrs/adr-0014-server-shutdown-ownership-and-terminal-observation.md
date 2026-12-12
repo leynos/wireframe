@@ -420,9 +420,55 @@ guaranteed for work that had not started writing.
 
 The rest of this ADR is unchanged.
 
+## Addendum: 2026-12-04 — a stop with a drain deadline
+
+Issue [#1017](https://github.com/leynos/wireframe/issues/1017) adds
+`ServerShutdown::stop_with_drain(deadline)`, decided in
+[ADR 028](adr-0028-server-initiated-connection-close.md). It answers a need
+this ADR's addenda left open: an application could broadcast a farewell and call
+`stop()`, but `stop()` may discard a queued push, so the application could not
+arrange for the frame to be written first.
+
+`stop()` is unchanged, and so is everything the earlier addenda say about it. A
+drain is a second, separate request with a two-step protocol:
+
+- the supervisor cancels a token that only the accept loops observe, so they
+  exit and release the listener exactly as the 2026-11-25 addendum describes,
+  while accepted connections keep running;
+- every connection treats the drain signal as a graceful close bounded by the
+  server's deadline: it stops reading, finishes the reply it is writing, writes
+  the frames already queued on its push lanes, and ends; and
+- the worker stop token is cancelled only once the drain is over, which is
+  when every tracked task has finished, when the deadline passes, or when
+  `stop()` is called meanwhile.
+
+This addendum supersedes two statements for a drain only:
+
+- the 2026-11-14 addendum "connection tasks observe the worker stop token"
+  says a queued frame "whose queue collection or write is still pending is
+  dropped". During a drain such a frame is written, up to the deadline;
+- decision 2's figure shows one token for accept loops and connections. The
+  accept loops now observe a child of the worker token, so cancelling the
+  worker token still stops both, and a drain can stop the loops alone.
+
+The trade-off is the one the earlier addenda protect. A peer that stops
+reading, or a handler that never returns, must not pin the drain, so the
+deadline is a hard bound on connection work: when it passes, each connection
+drops its remaining work and the worker stop token is cancelled as `stop()`
+would cancel it. The deadline does not bound a teardown callback, which is
+never cut short, so `drained()` can still be pending after the deadline while
+one runs. `drained()` is otherwise unchanged and still proves every tracked
+task has returned. A `stop()` during a drain applies `stop()`'s own rules at
+once — a write that would block is abandoned — but it does not preempt a
+handler, which keeps its connection until the drain deadline. A foreground
+`run_with_shutdown` has no drain control; its stop behaves as before.
+
+The rest of this ADR is unchanged.
+
 ## References
 
 - [ADR 011: runtime ownership and task-lifetime boundaries](adr-0011-runtime-ownership-and-task-lifetime-boundaries.md)
 - [ADR 012: prepared application templates and connection-local runtimes](adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
 - [ADR 013: single-owner client-pool scheduler and slot graph](adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md)
+- [ADR 028: server-initiated connection close](adr-0028-server-initiated-connection-close.md)
 - [Issue #657](https://github.com/leynos/wireframe/issues/657)

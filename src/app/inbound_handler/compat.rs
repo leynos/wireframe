@@ -20,6 +20,7 @@ use super::{
     with_codec_frame_limit,
 };
 use crate::{
+    close::DrainSignal,
     codec::FrameCodec,
     frame::FrameMetadata,
     message::{DecodeWith, EncodeWith},
@@ -50,6 +51,7 @@ where
         // This compatibility path has no server shutdown signal, so its
         // connection token is never cancelled from outside.
         let shutdown = CancellationToken::new();
+        let drain = DrainSignal::default();
         process_connection(
             stream,
             ConnectionProcessingContext {
@@ -69,6 +71,7 @@ where
                 recovery_config: self.recovery_config.clone(),
                 read_timeout_ms: self.read_timeout_ms,
                 shutdown: &shutdown,
+                drain: &drain,
                 push_queues: with_codec_frame_limit(
                     self.push_queues.clone().unwrap_or_default(),
                     &self.codec,

@@ -195,7 +195,7 @@ async fn send_envelope_wraps_with_codec(harness: TestHarness) {
         codec: &codec,
         sink: &mut framed,
     };
-    send_envelope(&mut transport, &envelope, &mut pipeline)
+    send_envelope(&mut transport, &envelope, &mut pipeline, None)
         .await
         .expect("send should succeed");
 
@@ -247,7 +247,7 @@ async fn before_send_observes_codec_wrapped_frame(harness: TestHarness) {
         codec: &codec,
         sink: &mut framed,
     };
-    send_envelope(&mut transport, &envelope, &mut pipeline)
+    send_envelope(&mut transport, &envelope, &mut pipeline, None)
         .await
         .expect("send should succeed");
 
@@ -333,7 +333,7 @@ async fn send_envelope_returns_error_on_failure(small_harness: TestHarness) {
         codec: &codec,
         sink: &mut framed,
     };
-    let result = send_envelope(&mut transport, &envelope, &mut pipeline).await;
+    let result = send_envelope(&mut transport, &envelope, &mut pipeline, None).await;
 
     assert!(
         result.is_err(),

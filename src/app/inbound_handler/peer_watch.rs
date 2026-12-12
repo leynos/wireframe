@@ -21,6 +21,9 @@
 //! - Once an inbound frame is buffered, the read half is no longer polled, so a later disconnect
 //!   cannot be observed directly. Only that response is signalled as unobservable, and the actor
 //!   bounds each idle wait rather than waiting forever for a producer that never yields again.
+//! - A graceful close stops inbound reading mid-response. Nothing read after the close could be
+//!   dispatched, and a read must not change the grace of a response the close has not yet bounded;
+//!   the close deadline bounds that response instead.
 //! - If that bound expires, the response is cancelled without a terminator. The loop then stops
 //!   dispatching: the buffered request is dropped, because a later response would be read as part
 //!   of a stream the client still considers open.
@@ -62,22 +65,40 @@ impl<'a> PeerObservation<'a> {
     }
 }
 
+/// The read-side inputs one watched action needs.
+pub(super) struct PeerWatch<'a, 'b, R, F> {
+    /// Read half polled while the action runs.
+    pub(super) reader: &'a mut R,
+    /// Peer-state tokens for this dispatch.
+    pub(super) observation: PeerObservation<'b>,
+    /// Buffer for at most one frame read during the action.
+    pub(super) pending_frame: &'a mut Option<F>,
+}
+
 /// Await `handling` while watching the reader for a peer disconnect.
 ///
 /// At most one inbound frame is buffered while `handling` runs, so the
 /// connection task never reads ahead arbitrarily. Once EOF or a read error is
 /// observed, later calls dispatch without polling the reader again, and they
 /// still mark the peer unobservable so every later response stays bounded.
-pub(super) async fn handle_watching_peer<H, R, F>(
+/// The read-side inputs are grouped in [`PeerWatch`], so adding one does not
+/// grow the argument list. `close_requested` completes when a graceful close
+/// is recorded, which stops the reader without cancelling the action.
+pub(super) async fn handle_watching_peer<H, R, F, C>(
     handling: H,
-    reader: &mut R,
-    observation: PeerObservation<'_>,
-    pending_frame: &mut Option<F>,
+    watch: PeerWatch<'_, '_, R, F>,
+    close_requested: C,
 ) -> io::Result<Dispatch>
 where
     H: Future<Output = io::Result<Dispatch>>,
     R: Stream<Item = io::Result<F>> + Unpin,
+    C: Future<Output = ()>,
 {
+    let PeerWatch {
+        reader,
+        observation,
+        pending_frame,
+    } = watch;
     tokio::pin!(handling);
     // A buffered frame means the read half is not polled again while it waits,
     // so this dispatch cannot observe a later disconnect. The token to signal is
@@ -110,6 +131,11 @@ where
     tokio::select! {
         biased;
         result = &mut handling => result,
+        // A graceful close discards anything not yet dispatched, and a read
+        // taken now could only change this response's grace. The close's own
+        // deadline bounds the response from here, as it does for the terminal
+        // exchange.
+        () = close_requested => handling.await,
         next = reader.next() => {
             settle_read(next, pending_frame, handling.as_mut(), observation).await
         }

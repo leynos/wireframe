@@ -1,12 +1,16 @@
 //! Cloneable control for stopping and observing a running server.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use static_assertions::assert_impl_all;
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::ServerError;
+use crate::{
+    close::DrainSignal,
+    metrics::close::{CloseRequestKind, inc_close_request},
+};
 
 /// Terminal state published after the server supervisor exits.
 #[derive(Clone, Debug)]
@@ -45,6 +49,8 @@ struct ServerShutdownInner {
     stop_requested: CancellationToken,
     /// Cancels the supervisor when the final shared control is dropped.
     _stop_guard: DropGuard,
+    /// Drain request observed by the supervisor and by every connection.
+    drain: DrainSignal,
     /// Terminal descriptor published by the join-handle observer.
     terminal: watch::Receiver<Option<ServerTerminal>>,
 }
@@ -53,6 +59,7 @@ impl ServerShutdown {
     /// Assemble a handle from the supervisor's control and observation state.
     pub(in crate::server) fn new(
         stop_requested: CancellationToken,
+        drain: DrainSignal,
         terminal: watch::Receiver<Option<ServerTerminal>>,
     ) -> Self {
         let stop_guard = stop_requested.clone().drop_guard();
@@ -60,6 +67,7 @@ impl ServerShutdown {
             inner: Arc::new(ServerShutdownInner {
                 stop_requested,
                 _stop_guard: stop_guard,
+                drain,
                 terminal,
             }),
         }
@@ -89,6 +97,63 @@ impl ServerShutdown {
     /// }
     /// ```
     pub fn stop(&self) { self.inner.stop_requested.cancel(); }
+
+    /// Stop accepting connections, and give every connection up to `deadline`
+    /// to write the output it has already accepted before it closes.
+    ///
+    /// This is a two-step stop. The accept loops stop at once. Each connection
+    /// is then closed gracefully, as if
+    /// [`CloseMode::Graceful`](crate::close::CloseMode::Graceful) had been
+    /// requested for it with the same deadline: it stops reading, finishes
+    /// the reply it is writing, writes the frames already queued on its push
+    /// lanes, and closes. A frame pushed to an idle connection before this
+    /// call is therefore written before that connection ends, which
+    /// [`stop`](Self::stop) does not promise.
+    ///
+    /// The deadline bounds the whole drain. A peer that stops reading, or a
+    /// handler that never returns, is abandoned when it passes, and the server
+    /// then stops exactly as [`stop`](Self::stop) would. A connection still
+    /// waiting in its setup callback at the deadline is dropped without
+    /// teardown. A teardown callback is never cut short, so
+    /// [`drained`](Self::drained) waits for one that is slow.
+    ///
+    /// Calling [`stop`](Self::stop) during the drain applies its rules at
+    /// once: a write that would block is abandoned without waiting for the
+    /// deadline. It does not preempt a handler, which keeps its connection
+    /// until the drain deadline.
+    ///
+    /// This method is non-blocking and idempotent: the first deadline wins.
+    /// Await [`drained`](Self::drained) to learn when the server has finished.
+    ///
+    /// The call that stores the deadline records one
+    /// `wireframe_close_requests_total{mode="drain"}`; a repeat is the same
+    /// close and is not counted again
+    /// (`a_repeated_drain_request_is_counted_once`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use wireframe::{app::WireframeApp, server::WireframeServer};
+    ///
+    /// #[tokio::main]
+    /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ///     let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+    ///         .bind("127.0.0.1:0".parse()?)?;
+    ///     let shutdown = server.spawn().await?;
+    ///     shutdown.stop_with_drain(Duration::from_secs(5));
+    ///     shutdown.drained().await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn stop_with_drain(&self, deadline: Duration) {
+        // Only the call that stores the deadline counts; a repeat against an
+        // already-draining server is the same close.
+        if self.inner.drain.request(deadline) {
+            inc_close_request(CloseRequestKind::Drain);
+        }
+    }
 
     /// Wait for the server supervisor's terminal outcome.
     ///

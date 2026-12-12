@@ -2246,6 +2246,69 @@ There are three ways to stop a server:
   drain completed. Retain a clone to observe the result. Dropping the last
   clone also requests shutdown.
 
+`stop_with_drain(deadline)` is a two-step stop for a server that has something
+left to say. The accept loops stop at once, and every connection is then
+[closed gracefully](#closing-a-connection) under the same deadline: it stops
+reading, finishes the reply it is writing, writes the frames already queued on
+its push lanes, and closes. Queue a farewell to each connection, then call it:
+
+<!-- tested-example: guide-stop-with-drain -->
+```rust,no_run
+use std::time::Duration;
+
+use bytes::Bytes;
+use wireframe::{
+    push::{PushPolicy, PushPriority},
+    server::ServerShutdown,
+    session::{ConnectionId, SessionRegistry},
+};
+
+/// Queue a farewell where there is room, stop, and report refused enqueues.
+async fn announce_and_stop(
+    registry: &SessionRegistry<Bytes>,
+    shutdown: &ServerShutdown,
+    farewell: Bytes,
+) -> Result<Vec<ConnectionId>, Box<dyn std::error::Error>> {
+    let mut refused = Vec::new();
+    for (id, handle) in registry.active_handles() {
+        // `try_push` does not await capacity, so a full lane or a peer that
+        // stopped reading cannot delay the stop.
+        let queued = handle.try_push(
+            farewell.clone(),
+            PushPriority::Low,
+            PushPolicy::ReturnErrorIfFull,
+        );
+        if queued.is_err() {
+            refused.push(id);
+        }
+    }
+    shutdown.stop_with_drain(Duration::from_secs(10));
+    shutdown.drained().await?;
+    Ok(refused)
+}
+```
+
+The loop covers the connections registered when `active_handles` ran. A
+connection accepted between that call and `stop_with_drain` is drained without
+a farewell, and so is one whose lane was full, whose frame was too large, or
+whose rate limit had no permit; the example reports those refused enqueues.
+`drained()` confirms that the server finished; it does not report whether each
+queued frame reached its peer, and a successful enqueue does not guarantee its
+write completed before the deadline. Use the awaited pushes only under an
+external timeout, because the drain's deadline does not start until
+`stop_with_drain` is called.
+
+The deadline bounds the whole drain. A peer that stops reading, or a handler
+that never returns, is abandoned when it passes, and the server then stops as
+`stop()` would. A connection still waiting in `on_connection_setup` at the
+deadline is dropped without teardown, because setup produced no state. A
+teardown callback is never cut short, so `drained()` waits for a slow one:
+bound teardown work explicitly. Calling `stop()` during the drain applies its
+rules at once, so a write that would block is abandoned without waiting for the
+deadline; a handler that never returns still keeps its connection until the
+drain deadline. The first deadline wins, and `run` and `run_with_shutdown` have
+no drain: use `spawn`.
+
 The listener is released as soon as the last accept loop exits, independently
 of in-flight connection tasks. A slow handler can delay `drained()` while the
 address is already refusing new connections.
@@ -2260,11 +2323,13 @@ work may be interrupted before a reply is written.
 - **A streamed reply** keeps going while its producer and its peer make
   progress. A producer that yields nothing for 30 seconds has its reply
   cancelled, and a write that would block is abandoned.
-- **Queued pushes** may be discarded. See
+- **Queued pushes** may be discarded by `stop()`. `stop_with_drain` attempts
+  to write them first, only until its deadline; if the peer stops reading and
+  the deadline expires, they may be abandoned. See
   [closing and shutdown](#pushes-closing-and-shutdown).
 
-For a test that needs a real server with your protocol configuration, pass a
-configured, unbound `WireframeServer` to
+For a test that needs a real server with the application's protocol
+configuration, pass a configured, unbound `WireframeServer` to
 `wireframe_testing::spawn_wireframe_server`. The returned
 `RunningWireframeServer` provides the bound address through `local_addr()`. The
 helper installs its own `ready_signal`, so leave that setting unset. Dropping
@@ -2293,9 +2358,10 @@ Table 6 summarizes the server's defaults.
 _Table 6: Server limits and their defaults._
 
 **`read_timeout_ms` does not close idle connections**, despite its name. A
-quiet peer stays connected until it disconnects or the process exits. Bound
-idle time at the protocol level, such as with a heartbeat, or in front of the
-server.
+quiet peer stays connected until it disconnects, the application
+[closes the connection](#closing-a-connection), or the process exits. Bound
+idle time at the protocol level, such as with a heartbeat whose timer closes a
+silent connection, or in front of the server.
 
 There is no built-in Transport Layer Security (TLS), so terminate it upstream.
 
@@ -4038,9 +4104,20 @@ checked again until the frame is encoded, when it ends the connection.
   pushes fail with `PushError::Closed`. While a handler is running, its
   connection accepts pushes until it has delivered one batch, and even those
   may be abandoned if the peer is not reading.
+- **When a connection is closed gracefully**, by a
+  [close request](#closing-a-connection) or by `stop_with_drain`, the frames
+  already queued are written before it closes, as far as the close's deadline
+  allows. The lanes are sealed when the connection reaches its next step
+  boundary, not at the instant of the request. A push offered in between is
+  still subject to the lane's capacity and rate limit; one that is accepted
+  joins the frames the drain writes, and one offered after the seal fails with
+  `PushError::Closed`.
 
-An accepted push is therefore not a delivery receipt. If a message must arrive,
-have your protocol acknowledge it.
+An accepted push is therefore not a delivery receipt. Acceptance says only that
+the frame entered a lane, where it may still be waiting. A close that reports
+`CloseOutcome::Flushed` is the later evidence that every accepted frame was
+handed to the transport, and that is still not receipt by the peer. If a
+message must arrive, the protocol must acknowledge it.
 
 ### Push queues
 
@@ -4091,10 +4168,14 @@ while its capacity, rate budget, and drop accounting remain per connection.
 
 `push_high_priority` and `push_low_priority` wait for channel capacity, then
 for the rate limit, holding their reserved slot while they wait. If the
-connection is observed to be closed after a permit is acquired, the push returns
-`PushError::Closed` and that permit is not refunded. A closure that races the
-final send can still return `Ok(())` without delivery. `try_push` shares the
-same limit but never waits. It checks in the following order:
+connection closes before the frame is sent, the push returns
+`PushError::Closed` and that permit is not refunded. The final closure check
+and send are atomic with a close-time drain, so a push that returns `Ok(())` is
+one the drain can still take — but only until the close deadline. The write can
+still be abandoned when the connection closes or its deadline passes.
+`try_push` shares the same limit but never awaits capacity or the rate limiter;
+its final send may briefly block while the seal gate is held by another enqueue
+or a drain. It checks in the following order:
 
 | Step                   | Check                    | Outcome                                            |
 | ---------------------- | ------------------------ | -------------------------------------------------- |
@@ -4118,10 +4199,13 @@ refusals; an awaited push that waits for a permit is not counted.
 **`DropIfFull` without a DLQ loses frames, and tells the producer it
 succeeded.** `wireframe_push_drops_total` is how you find out.
 
-`try_push` can race with a connection closing after its checks: it may then
-consume a permit, return `PushError::RateLimited`, or return `Ok(())` without
-the frame being delivered. `Ok(())` from `try_push` is therefore not a delivery
-receipt.
+`try_push` can race with a connection closing while it reserves capacity or
+draws a permit: it may then consume a permit or return
+`PushError::RateLimited`. A frame it enqueues is eligible for draining, because
+the final check and send are atomic with the seal, but the close deadline still
+bounds that drain. It is not a delivery receipt: the frame may wait, a
+full-lane drop policy can return `Ok(())` without queueing it, and a write may
+be abandoned when the connection closes or its deadline passes.
 
 If the DLQ is itself full or closed, a throttled `DLQ dropped frames` warning
 reports how many frames were lost since the last report, along with the DLQ's
@@ -4216,6 +4300,183 @@ assert!(registry.get(&id).is_some());
 drop((queues, handle));
 assert!(registry.get(&id).is_none(), "a closed connection leaves no handle behind");
 ```
+
+### Closing a connection
+
+The server can end one connection without waiting for its peer. Four routes
+lead to the same close, and each records a request that the connection's own
+task carries out:
+
+- **From a handler, for its own connection.** Return the reply wrapped with
+  `Response::close_after`. The server writes the reply and then closes, so a
+  peer that is reading sees the reply followed by the end of the stream, unless
+  the graceful deadline expires first or bytes the server never read make the
+  socket reset. This is a normal completion: nothing is logged or counted as an
+  error.
+- **From any task holding the connection's `PushHandle`.** Call `close` or
+  `request_close` on the handle.
+- **From any task holding only its `ConnectionId`.** Call `close` or
+  `request_close` on the `SessionRegistry`.
+- **For every connection at once.** Stop the server with
+  [`stop_with_drain`](#shutting-down).
+
+`CloseMode` chooses how the connection ends:
+
+- `CloseMode::Graceful { deadline }` stops reading, lets a handler that is
+  already running finish and writes its reply, writes the frames already queued
+  on the push lanes, and closes. Requests not yet dispatched are discarded, and
+  a push offered once the connection has sealed its lanes fails with
+  `PushError::Closed`. The deadline bounds the whole close: when it passes, the
+  connection closes as if the request had been immediate.
+- `CloseMode::Immediate` cancels the connection's work and closes at once. A
+  handler that is still running is dropped, and queued output is discarded.
+
+Operators can observe close traffic through `wireframe_close_requests_total` (by
+`mode`), `wireframe_close_outcomes_total` (by `outcome`), and
+`wireframe_close_preemptions_total` (by `cause`). When a graceful close's
+deadline discards push frames it had accepted, it logs a warning naming the
+connection, peer address, number of discarded frames, and elapsed time.
+
+A task that is not the connection's own pushes a final frame and closes like
+this:
+
+<!-- tested-example: guide-close-connection -->
+```rust
+use std::{sync::Arc, time::Duration};
+
+use bytes::Bytes;
+use wireframe::{
+    app::WireframeApp,
+    client::WireframeClient,
+    close::{CloseMode, CloseOutcome},
+    codec::{FrameCodec, LengthDelimitedFrameCodec},
+    server::WireframeServer,
+    session::SessionRegistry,
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let registry = Arc::new(SessionRegistry::<Bytes>::new());
+    let app: WireframeApp = WireframeApp::new()?.with_session_registry(Arc::clone(&registry));
+    let server = WireframeServer::from_app(app).bind("127.0.0.1:0".parse()?)?;
+    let address = server
+        .local_addr()
+        .ok_or("a bound server has an address")?;
+    let shutdown = server.spawn().await?;
+
+    let client = WireframeClient::builder().connect(address).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while registry.active_ids().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+
+    for (id, handle) in registry.active_handles() {
+        // What to send before the close is the application's decision.
+        let farewell = LengthDelimitedFrameCodec::new(1024).wrap_payload(Bytes::from_static(b"bye"));
+        handle.push_high_priority(farewell).await?;
+        drop(handle);
+
+        let outcome = registry
+            .close(&id, CloseMode::graceful(Duration::from_secs(5)))
+            .await?;
+        assert_eq!(outcome, CloseOutcome::Flushed);
+    }
+
+    drop(client);
+    shutdown.stop();
+    shutdown.drained().await?;
+    Ok(())
+}
+```
+
+`close` waits until the connection has stopped and released its transport, and
+reports how it ended. A registered teardown callback may still be running.
+`request_close` records the request and returns at once.
+
+- `CloseOutcome::Flushed` means every frame the connection had accepted was
+  handed to the transport before it closed. That is local evidence only: **it
+  is not a delivery receipt**. If a message must arrive, the protocol must
+  acknowledge it.
+- `CloseOutcome::Abandoned` means the connection closed without that evidence:
+  the close was immediate, the deadline passed, the transport failed, or the
+  connection ended for another reason first.
+- `CloseOutcome::AlreadyClosed` means there was nothing to close. Closing a
+  connection that has already ended, or an identifier that names none, is a
+  reported no-op, never a panic.
+
+Requests are idempotent. A second graceful request neither extends nor shortens
+the first deadline, and an immediate request escalates a graceful close that is
+still draining. A handle for queues built with `PushQueues::builder`, which no
+server connection drives, refuses the request with `CloseError::Unattached`.
+
+A handler closes its own connection by returning the close with its reply:
+
+<!-- tested-example: guide-close-after-reply -->
+```rust
+use std::{sync::Arc, time::Duration};
+
+use wireframe::{
+    app::{Envelope, ResponseHandler, WireframeApp},
+    close::CloseMode,
+    correlation::CorrelatableFrame,
+    response::Response,
+};
+
+const LOGOUT: u32 = 9;
+
+fn build_app() -> wireframe::Result<WireframeApp> {
+    let logout: ResponseHandler<Envelope> = Arc::new(|request: &Envelope| {
+        let correlation = request.correlation_id();
+        Box::pin(async move {
+            Response::Single(Envelope::new(LOGOUT, correlation, b"goodbye".to_vec()))
+                .close_after(CloseMode::graceful(Duration::from_secs(5)))
+        })
+    });
+    WireframeApp::new()?.route_response(LOGOUT, logout)
+}
+
+fn main() -> wireframe::Result<()> {
+    let _app = build_app()?;
+    Ok(())
+}
+```
+
+A graceful deadline given to `close_after` runs from the moment the handler
+returns its response and the route service publishes it, so it covers the
+reply, any middleware still running after the handler returned, and the drain
+behind them. A streamed reply still being written when the deadline passes is
+abandoned, and the connection closes at once. If middleware replaces the
+response, the close still applies: a graceful close bounds the replacement by
+the handler's deadline, and an immediate close is applied after the replacement
+is written. A replacement that delivers an immediate close is still bounded by
+an earlier route call's graceful deadline, so it cannot outlive the first
+request's limit.
+
+Middleware that rebuilds a `ServiceRequest` must carry the connection's close
+slot with `ServiceRequest::carry_close_from` before calling the next service.
+Without it, the handler's close is lost when the middleware replaces the
+response, and the graceful deadline cannot bound waits after the handler.
+Forwarding the original request keeps the slot automatically. A connection
+scope that reaches middleware in a spawned task is tracked by issue
+[#1014](https://github.com/leynos/wireframe/issues/1014).
+
+**A handler must not await `close` on its own connection**: the connection
+cannot finish closing while the handler is still running. An immediate request
+pre-empts the handler at once, and a graceful request pre-empts it when the
+deadline passes, so the await never returns an outcome to the handler; the
+connection closes without it. Use `Response::close_after`, or `request_close`,
+there. A route registered with `route`, and a streaming route, cannot return a
+`Response`. Register the route with `route_response` when its handler must
+close the connection.
+
+Wireframe decides nothing about which connection to close, what to send first,
+or why. Kicking, banning, idle limits, and farewell messages remain the
+protocol's policy; a close is the tool they act with. There is no control over
+`SO_LINGER`, and none over whether the socket ends with FIN or a reset. A peer
+that has sent bytes the server never read may see a reset in place of a clean
+end of stream.
 
 ### Codec recovery policies
 

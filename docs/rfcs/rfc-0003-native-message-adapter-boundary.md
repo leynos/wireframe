@@ -150,7 +150,10 @@ associated types or an enum if it preserves these properties:
   its action count from the shared budget in RFC 0007 before it allocates or
   dispatches. `Dispatch` owns request data and reply context; `SendControl`
   owns a native control value; `Complete` has zero or more bounded outputs;
-  `Close` specifies graceful or immediate termination.
+  `Close` specifies graceful or immediate termination. The adapter is one
+  source of that request among several: RFC 0004 lets an application handler,
+  and any task holding the session's handle or identifier, request the same
+  close.
 - `encode(reply_context, completion) -> bounded native frames` consumes reply
   context exactly once. Context cannot be cloned or silently dropped; abort,
   timeout, recovery, and terminal close explicitly settle it. Cancellation

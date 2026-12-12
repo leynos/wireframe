@@ -5,9 +5,10 @@
 //! building blocks in the parent module stay under the module size limit, and
 //! so building a service from a route is read next to the services it wraps.
 
-use std::{convert::Infallible, sync::Arc};
+use std::convert::Infallible;
 
 use async_trait::async_trait;
+use log::warn;
 
 use super::{Service, ServiceRequest, ServiceResponse};
 use crate::{
@@ -121,16 +122,29 @@ struct ResponseRouteService<E: Packet> {
 impl<E: Packet> Service for ResponseRouteService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+        // The connection supplies the slot so it can read a close the handler
+        // asks for while post-handler middleware is still running. A request
+        // rebuilt by middleware must carry that slot explicitly; without one
+        // the close cannot reach the connection, and the absence is reported
+        // here rather than silently replaced by an unobservable fallback. A
+        // public connection scope for middleware is tracked by #1014.
+        let deferred = req.take_deferred_slot();
         let correlation_id = req.correlation_id();
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
         let response = (self.handler.as_ref())(&env).await;
-        let deferred = Arc::new(std::sync::Mutex::new(Some(response)));
-        Ok(ServiceResponse::with_deferred(
-            Vec::new(),
-            correlation_id,
-            deferred,
-        ))
+        if deferred.is_none() && response.close_mode().is_some() {
+            warn!(concat!(
+                "route call carries no connection close slot; the handler's ",
+                "close_after is not visible to the connection until the ",
+                "response is delivered, and a middleware replacement will ",
+                "drop it (#1014)"
+            ));
+        }
+        let slot = deferred.unwrap_or_default();
+        let ticket = slot.publish(response);
+        let published = slot.take_published(ticket);
+        Ok(ServiceResponse::from_published(correlation_id, published))
     }
 }
 

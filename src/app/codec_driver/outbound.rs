@@ -16,9 +16,9 @@ use std::{
 
 use futures::{Sink, SinkExt};
 use log::warn;
-use tokio::io;
+use tokio::{io, time::Instant};
 
-use super::FramePipeline;
+use super::{FramePipeline, reply_deadline::ReplyDeadlinePassed};
 use crate::{
     app::{Envelope, outbound_encoding::encode_message_frame},
     codec::{CodecError, FrameCodec},
@@ -51,15 +51,20 @@ where
 /// The hook ordering matches the connection actor: the frame is serialized
 /// and wrapped by the codec first, so protocol implementations receive the
 /// exact frame that will be written, and any mutation they apply reaches the
-/// wire.
+/// wire. When `deadline` is set, it is checked after the hook: a synchronous
+/// hook can overrun a graceful close's deadline, and a ready sink would then
+/// accept a reply the close had already abandoned. The check therefore rejects
+/// such a frame before it reaches the transport.
 ///
 /// # Errors
 ///
-/// Returns an [`io::Error`] if serialization or sending fails.
+/// Returns an [`io::Error`] if serialization or sending fails, or the
+/// [`ReplyDeadlinePassed`] marker when the deadline passed during the hook.
 pub(crate) async fn send_envelope<S, K, F>(
     transport: &mut OutboundTransport<'_, S, K, F>,
     envelope: &Envelope,
     pipeline: &mut FramePipeline<F::Frame>,
+    deadline: Option<Instant>,
 ) -> io::Result<()>
 where
     S: Serializer + Send + Sync,
@@ -81,6 +86,9 @@ where
             io::Error::other(e)
         })?;
     pipeline.before_send_frame(&mut encoded.frame);
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Err(io::Error::other(ReplyDeadlinePassed));
+    }
     match transport.sink.send(encoded.frame).await {
         Ok(()) => {
             inc_app_response_send(AppResponseSendOutcome::Success);
@@ -128,12 +136,16 @@ fn classify_send_error(error: &io::Error) -> AppResponseSendOutcome {
 /// `before_send` hook, and written individually. On the first I/O failure the
 /// remaining envelopes are discarded and the error is returned.
 ///
+/// `deadline` bounds each frame's hook and send as [`send_envelope`] does.
+///
 /// # Errors
 ///
-/// Returns an [`io::Error`] if any envelope fails to serialize or send.
+/// Returns an [`io::Error`] if any envelope fails to serialize or send, or the
+/// [`ReplyDeadlinePassed`] marker when the deadline passed during a hook.
 pub(crate) async fn flush_pipeline_output<S, K, F>(
     transport: &mut OutboundTransport<'_, S, K, F>,
     pipeline: &mut FramePipeline<F::Frame>,
+    deadline: Option<Instant>,
 ) -> io::Result<()>
 where
     S: Serializer + Send + Sync,
@@ -143,7 +155,7 @@ where
 {
     let mut envelopes = pipeline.drain_output();
     for envelope in envelopes.drain(..) {
-        send_envelope(transport, &envelope, pipeline).await?;
+        send_envelope(transport, &envelope, pipeline, deadline).await?;
     }
     Ok(())
 }
@@ -157,23 +169,30 @@ where
 /// [`FrameCodec::wrap_payload`] preserves. Writing the frame the protocol
 /// returned, rather than decoding it to an [`Envelope`] and wrapping it again,
 /// keeps that metadata intact. The connection's `before_send` hook still runs
-/// on the exact frame about to be written, matching application frames.
+/// on the exact frame about to be written, matching application frames. When
+/// `deadline` is set it is checked after the hook, so a slow hook followed by
+/// a ready sink cannot write the terminator after the reply has expired.
 ///
 /// [`WireframeProtocol::stream_end_frame`]: crate::hooks::WireframeProtocol::stream_end_frame
 ///
 /// # Errors
 ///
-/// Returns an [`io::Error`] if the sink rejects the frame.
+/// Returns an [`io::Error`] if the sink rejects the frame, or the
+/// [`ReplyDeadlinePassed`] marker when the deadline passed during the hook.
 pub(crate) async fn send_native_frame<K, F>(
     sink: &mut K,
     pipeline: &mut FramePipeline<F::Frame>,
     mut frame: F::Frame,
+    deadline: Option<Instant>,
 ) -> io::Result<()>
 where
     K: Sink<F::Frame, Error = io::Error> + Unpin,
     F: FrameCodec,
 {
     pipeline.before_send_frame(&mut frame);
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Err(io::Error::other(ReplyDeadlinePassed));
+    }
     match sink.send(frame).await {
         Ok(()) => {
             inc_frames(Direction::Outbound);
@@ -215,6 +234,8 @@ where
     pipeline: &'a mut FramePipeline<F::Frame>,
     /// Progress signal renewed by each accepted physical write.
     progress: Arc<ProgressSignal>,
+    /// Graceful reply deadline, checked after each frame's `before_send` hook.
+    deadline: Option<Instant>,
 }
 
 impl<'a, S, K, F> ActorFrameSink<'a, S, K, F>
@@ -234,7 +255,18 @@ where
             sink,
             pipeline,
             progress: Arc::new(ProgressSignal::default()),
+            deadline: None,
         }
+    }
+
+    /// Bound every reply frame this sink writes by `deadline`.
+    ///
+    /// The deadline is checked after each frame's synchronous `before_send`
+    /// hook, because a slow hook can run past a graceful close's limit before
+    /// a ready sink accepts the frame.
+    pub(crate) const fn with_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.deadline = deadline;
+        self
     }
 }
 
@@ -258,7 +290,7 @@ where
         };
         // `flush_pipeline_output` drops any remaining fragments on the
         // first send failure, which is the required error behaviour.
-        flush_pipeline_output(&mut transport, self.pipeline).await
+        flush_pipeline_output(&mut transport, self.pipeline, self.deadline).await
     }
 
     fn progress(&self) -> Option<Arc<ProgressSignal>> { Some(Arc::clone(&self.progress)) }
@@ -311,6 +343,28 @@ where
     }
 }
 
+impl<S, K, F> ActorFrameSink<'_, S, K, F>
+where
+    S: Serializer + Send + Sync,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+{
+    /// Run the protocol `before_send` hook for one push frame.
+    ///
+    /// Split from the write so a caller with a send boundary can inspect the
+    /// prepared frame, or decide not to write it, between the two steps.
+    pub(crate) fn prepare_push(&mut self, frame: &mut F::Frame) {
+        self.pipeline.before_send_frame(frame);
+    }
+
+    /// Write a push frame the protocol hook has already prepared.
+    pub(crate) async fn write_prepared(&mut self, frame: F::Frame) -> io::Result<()> {
+        self.sink.send(frame).await?;
+        inc_frames(Direction::Outbound);
+        Ok(())
+    }
+}
+
 impl<S, K, F> PushSink<F::Frame> for ActorFrameSink<'_, S, K, F>
 where
     S: Serializer + Send + Sync,
@@ -325,9 +379,7 @@ where
     /// same path as handler responses, which is where the hook sees them in
     /// their wire form.
     async fn send_push(&mut self, mut frame: F::Frame) -> io::Result<()> {
-        self.pipeline.before_send_frame(&mut frame);
-        self.sink.send(frame).await?;
-        inc_frames(Direction::Outbound);
-        Ok(())
+        self.prepare_push(&mut frame);
+        self.write_prepared(frame).await
     }
 }

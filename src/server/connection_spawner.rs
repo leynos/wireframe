@@ -21,6 +21,7 @@ use raw_phase::run_raw_phase;
 
 use crate::{
     app::{Envelope, Packet, PreparedApp},
+    close::ConnectionStop,
     codec::FrameCodec,
     connection::ActiveConnection,
     frame::FrameMetadata,
@@ -57,8 +58,8 @@ where
     pub(super) hooks: PreambleHooks<T>,
     /// Accept-side guard held for the whole task lifetime.
     pub(super) connection: ActiveConnection,
-    /// Worker shutdown signal; cancelling it stops this connection.
-    pub(super) shutdown: CancellationToken,
+    /// Worker shutdown and drain signals this connection observes.
+    pub(super) stop: ConnectionStop,
 }
 
 /// Spawn a task to process a single TCP connection, logging and discarding any panics.
@@ -130,17 +131,18 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
         app,
         hooks,
         connection,
-        shutdown,
+        stop,
     } = task;
     let _connection = connection;
 
-    let Some(outcome) = complete_handshake(&mut stream, hooks, &shutdown, peer_addr).await else {
+    let Some(outcome) = complete_handshake(&mut stream, hooks, &stop.shutdown, peer_addr).await
+    else {
         return;
     };
     match outcome {
         HandshakeOutcome::Framed(leftover) => {
             let rewind_stream = RewindStream::new(leftover, stream);
-            handle_app_connection(&app, rewind_stream, shutdown, peer_addr).await;
+            handle_app_connection(&app, rewind_stream, stop, peer_addr).await;
         }
         HandshakeOutcome::Handover { handoff, leftover } => {
             debug!(
@@ -148,7 +150,7 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
                 outcome = "raw_phase",
                 "connection.handover"
             );
-            run_raw_phase(handoff, stream, leftover, &shutdown).await;
+            run_raw_phase(handoff, stream, leftover, &stop.shutdown).await;
         }
     }
 }
@@ -236,7 +238,7 @@ where
 async fn handle_app_connection<Ser, Ctx, E, Codec>(
     app: &PreparedApp<Ser, Ctx, E, Codec>,
     stream: RewindStream<TcpStream>,
-    shutdown: CancellationToken,
+    stop: ConnectionStop,
     peer_addr: Option<SocketAddr>,
 ) where
     Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
@@ -246,7 +248,7 @@ async fn handle_app_connection<Ser, Ctx, E, Codec>(
     Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     if let Err(error) = app
-        .handle_connection_with_shutdown(stream, shutdown, peer_addr)
+        .handle_connection_with_shutdown(stream, stop, peer_addr)
         .await
     {
         warn!("connection task error: {error:?}");

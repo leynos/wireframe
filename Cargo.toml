@@ -300,6 +300,13 @@ required-features = ["metrics"]
 name = "connection"
 path = "tests/connection/mod.rs"
 
+# The close observability case asserts error counters through the optional
+# `metrics` dependency, so the target only builds when that feature is enabled.
+[[test]]
+name = "connection_close_observability"
+path = "tests/connection_close_observability.rs"
+required-features = ["metrics"]
+
 [[test]]
 name = "formal_tooling"
 path = "tests/formal_tooling/mod.rs"

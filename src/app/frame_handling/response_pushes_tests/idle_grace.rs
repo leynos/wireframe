@@ -45,7 +45,7 @@ async fn an_idle_grace_abandoned_write_is_counted_as_such(blocked_rig: BlockedRi
     let response = {
         let mut ctx = rig.context();
         let _recorder = ::metrics::set_default_local_recorder(&recorder);
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, super::no_close, None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),

@@ -76,6 +76,23 @@ where
         self.frame_sink().send_push(frame).await
     }
 
+    /// Run the protocol hook that prepares one queued push frame.
+    ///
+    /// Split from the send so the caller can re-read its close deadline and
+    /// clock after the hook, before the frame reaches the transport.
+    pub(super) fn prepare_push(&mut self, frame: &mut F::Frame) {
+        self.frame_sink().prepare_push(frame);
+    }
+
+    /// Send a push frame whose protocol hook has already run.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport error raised by the write.
+    pub(super) async fn write_prepared(&mut self, frame: F::Frame) -> io::Result<()> {
+        self.frame_sink().write_prepared(frame).await
+    }
+
     /// Drop fragment buffers whose reassembly deadline has passed.
     ///
     /// The pipeline is borrowed by a write for as long as the write is pending,
@@ -116,6 +133,20 @@ where
     pub(super) peer_eof: &'a CancellationToken,
     /// Cancels when the server stops or this connection ends.
     pub(super) shutdown: &'a CancellationToken,
+    /// Close requests for this connection; a graceful close stops inbound
+    /// reads during the write.
+    pub(super) close: &'a crate::close::CloseControl,
+}
+
+/// How one push batch ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PushBatchEnd {
+    /// Every frame was written and the connection may keep serving.
+    Continue,
+    /// A write was abandoned mid-frame or a peer-EOF drain could not finish.
+    Stopped,
+    /// The peer half-closed and every frame left in the lanes was written.
+    Drained,
 }
 
 /// Write one batch of queued pushes, observing the peer while it is pending.
@@ -143,7 +174,7 @@ pub(super) async fn deliver_pushes<S, K, F, R, I>(
     transport: &mut PushTransport<'_, S, K, F>,
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     mut batch: PushBatch<'_, F, R, I>,
-) -> io::Result<bool>
+) -> io::Result<PushBatchEnd>
 where
     S: Serializer + Send + Sync,
     K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
@@ -161,14 +192,21 @@ where
         let written = write_frame(transport, frame, &mut batch, peer_closed).await?;
         peer_closed = written.peer_closed();
         if !written.may_continue() {
-            return Ok(false);
+            return Ok(PushBatchEnd::Stopped);
         }
+        actor.record_frame_written();
     }
     if !peer_closed {
-        return Ok(true);
+        return Ok(PushBatchEnd::Continue);
     }
-    drain_queued(transport, actor, batch.shutdown).await?;
-    Ok(false)
+    // The caller owns the live exchange, so it decides whether a completed
+    // drain is flush evidence for the whole connection.
+    let flushed = drain_queued(transport, actor, batch.shutdown).await?;
+    Ok(if flushed {
+        PushBatchEnd::Drained
+    } else {
+        PushBatchEnd::Stopped
+    })
 }
 
 /// Deliver frames still queued when the peer closed its write half.
@@ -192,6 +230,10 @@ where
 /// time the whole drain has taken. A single deadline for the drain would
 /// abandon frames the peer was accepting within the grace.
 ///
+/// Returns `true` when every frame was written, or `false` when the shutdown
+/// token abandoned the remaining frames. The connection uses that report to
+/// decide whether a graceful close can claim a completed flush.
+///
 /// # Errors
 ///
 /// Returns the first transport error raised while draining.
@@ -199,7 +241,7 @@ pub(super) async fn drain_queued<S, K, F>(
     transport: &mut PushTransport<'_, S, K, F>,
     actor: &mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     shutdown: &CancellationToken,
-) -> io::Result<()>
+) -> io::Result<bool>
 where
     S: Serializer + Send + Sync,
     K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
@@ -213,8 +255,9 @@ where
         let write = transport.write(frame);
         tokio::pin!(write);
         if !finish_write(write.as_mut(), shutdown, diagnostics).await? {
-            return Ok(());
+            return Ok(false);
         }
+        actor.record_frame_written();
     }
-    Ok(())
+    Ok(true)
 }

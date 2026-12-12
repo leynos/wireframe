@@ -17,13 +17,14 @@ use tokio::{
     runtime::Builder,
     time::{sleep, timeout},
 };
-use tokio_util::{codec::LengthDelimitedCodec, sync::CancellationToken, task::TaskTracker};
+use tokio_util::{codec::LengthDelimitedCodec, task::TaskTracker};
 use tracing_test::traced_test;
 use wireframe_testing::encode_frame;
 
 use super::*;
 use crate::{
     app::{Envelope, Handler, WireframeApp},
+    close::ConnectionStop,
     codec::LengthDelimitedFrameCodec,
     message::Message,
     serializer::BincodeSerializer,
@@ -92,7 +93,7 @@ async fn spawn_connection_task_logs_panic(
                     app: task_app,
                     hooks: PreambleHooks::<()>::default(),
                     connection: ActiveConnection::new(),
-                    shutdown: CancellationToken::new(),
+                    stop: ConnectionStop::default(),
                 },
                 &task_tracker,
             );
@@ -200,7 +201,7 @@ impl SupervisionHarness {
                 app: Arc::clone(&self.app),
                 hooks: PreambleHooks::<()>::default(),
                 connection: ActiveConnection::new(),
-                shutdown: CancellationToken::new(),
+                stop: ConnectionStop::default(),
             },
             &self.tracker,
         );

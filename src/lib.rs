@@ -24,6 +24,7 @@ pub mod benchmark_counters;
 pub mod byte_order;
 #[cfg(not(loom))]
 pub mod client;
+pub mod close;
 pub mod codec;
 pub mod error;
 pub use error::{NoProtocolError, Result, WireframeError};

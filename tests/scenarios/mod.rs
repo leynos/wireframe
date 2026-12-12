@@ -28,6 +28,7 @@ mod codec_performance_benchmarks_scenarios;
 mod codec_property_roundtrip_scenarios;
 mod codec_stateful_scenarios;
 mod codec_test_harness_scenarios;
+mod connection_close_scenarios;
 mod correlation_scenarios;
 mod derived_memory_budgets_scenarios;
 mod fallback_route_scenarios;

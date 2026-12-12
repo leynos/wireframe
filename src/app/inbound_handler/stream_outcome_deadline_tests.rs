@@ -11,12 +11,13 @@ use std::future;
 use rstest::rstest;
 use tokio::time::Instant;
 
-use super::{Delivery, HandlerWait, UnsettledDelivery, race_delivery};
+use super::{Delivery, HandlerWait, UnsettledDelivery, WaitWindow, race_delivery};
 use crate::{
     app::inbound_handler::{
         stream_active::{BodyIdentity, HandlerFuture},
         stream_outcome_support::{Expectation, assert_exchange, paused_block_on, recorded, wait},
     },
+    close::CloseControl,
     metrics::StreamingBodyOutcome,
 };
 
@@ -30,12 +31,16 @@ use crate::{
 #[rstest]
 #[test]
 fn a_delivery_still_pending_at_the_deadline_is_counted_once() {
+    let close = CloseControl::new();
     let (settled, counts) = recorded(|| {
         paused_block_on(async {
             let mut handler: HandlerFuture = Box::pin(future::pending());
             let deadline = Instant::now() + wait();
             race_delivery(
-                deadline,
+                WaitWindow {
+                    deadline,
+                    close: &close,
+                },
                 future::pending::<Delivery>(),
                 &mut handler,
                 UnsettledDelivery::counted(StreamingBodyOutcome::Abandoned),
@@ -75,10 +80,14 @@ fn a_final_chunk_dropped_at_the_deadline_is_warned_about() {
     let deadline = Instant::now() + wait();
     let mut log = wireframe_testing::logger();
     log.clear();
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(race_delivery(
-            deadline,
+            WaitWindow {
+                deadline,
+                close: &close,
+            },
             future::pending::<Delivery>(),
             &mut handler,
             UnsettledDelivery::final_chunk(identity),

@@ -26,6 +26,11 @@ fn compile_tests() {
     t.pass("tests/ui/streaming_route_const_api.rs");
     t.compile_fail("tests/ui/streaming_route_rejects_non_send_handler.rs");
     t.pass("tests/ui/app_const_api.rs");
+    t.pass("tests/ui/close_const_api.rs");
+    t.compile_fail("tests/ui/response_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_outcome_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_request_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_error_exhaustive_match.rs");
     t.pass("tests/ui/app_recovery_hook.rs");
     t.pass("tests/ui/app_response_sends_const_api.rs");
     t.pass("tests/ui/server_const_api.rs");

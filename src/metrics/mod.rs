@@ -26,6 +26,7 @@ pub(crate) mod assembly_expiries;
 pub(crate) mod client_multiplex;
 
 mod client_pool;
+pub mod close;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use client_pool::{
     PoolAcquisitionMode,

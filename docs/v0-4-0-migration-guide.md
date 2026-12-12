@@ -19,6 +19,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Required if called | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                         |
 | Required if called | `FragmentationConfig`, `Reassembler`           | [Supply the new limits](#fragment-reassembly-limits)                                     |
 | Required if called | Exhaustive error matches                       | [Add the new arms](#error-enums-gained-variants)                                         |
+| Required if called | Exhaustive `Response` matches                  | [Add the new arm](#response-gained-a-variant)                                            |
 | Required if called | Protocol errors of `()`                        | [Name the parameter](#the-default-protocol-error-changed)                                |
 | Required if called | `ProtocolHooks` literals                       | [Use `CustomProtocolHooks`](#protocol-hook-ownership-and-dispatch)                       |
 | Required if called | `protocol()`, `protocol_hooks()` return types  | [Name `ErasedProtocolError`](#protocol-errors-may-be-typed)                              |
@@ -225,6 +226,34 @@ fn is_retryable(error: MessageAssemblyError) -> bool {
     }
 }
 ```
+
+### `Response` gained a variant
+
+`Response::CloseAfter { reply, mode }` wraps a reply after which the server
+closes the connection. An exhaustive match on `Response` stops compiling. A
+consumer that only wants the frames can unwrap the reply and carry on:
+
+<!-- tested-example: migration-response-close-after -->
+```rust
+use wireframe::response::Response;
+
+fn frame_count(response: Response<u8>) -> Option<usize> {
+    match response {
+        Response::Single(_) => Some(1),
+        Response::Vec(frames) => Some(frames.len()),
+        Response::Empty => Some(0),
+        Response::CloseAfter { reply, .. } => frame_count(*reply),
+        Response::Stream(_) | Response::MultiPacket(_) => None,
+    }
+}
+
+fn main() {
+    assert_eq!(frame_count(Response::Vec(vec![1, 2])), Some(2));
+}
+```
+
+`Response::into_stream` already does this: it yields the reply's frames and
+drops the close, because a frame stream has no connection to close.
 
 ### Purge results now report streaming evictions
 
@@ -1104,6 +1133,13 @@ These features are opt-in:
 - **`WireframeServer::spawn`** runs the server in the background and returns a
   cloneable `ServerShutdown` with `stop()` and `drained()`. See
   [Running servers](users-guide.md#running-servers).
+- **`PushHandle::close`, `SessionRegistry::close`, and
+  `Response::close_after`** close a connection from the server's side,
+  gracefully or immediately. **`ServerShutdown::stop_with_drain`** requests a
+  graceful close for every connection, and **`ServerShutdown::stop`** stops the
+  server immediately. See
+  [Closing a connection](users-guide.md#closing-a-connection) and
+  [Shutting down](users-guide.md#shutting-down).
 - **`wireframe_testing::spawn_wireframe_server`** starts a real test server
   under the protocol configuration. See
   [the lifecycle harness](#start-a-test-server-with-the-lifecycle-harness).
@@ -1252,7 +1288,7 @@ tracks the staged plan.
 
 - [ ] Build with Rust 1.95 or newer, and pin both crates.
 - [ ] Remove `linger`, extractors, and `app_data`.
-- [ ] Add the fragmentation limits and the new error arms.
+- [ ] Add the fragmentation limits, and the new error and `Response` arms.
 - [ ] Update `ProtocolHooks`, `ConnectionContext`, and assembler code.
 - [ ] Move per-connection state out of the application factory.
 - [ ] Check server and client preambles, trailing bytes, and declared body

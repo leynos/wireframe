@@ -98,6 +98,8 @@ pub(super) enum Event<T> {
     Frame(io::Result<Option<T>>),
     /// The server stopped the connection.
     Shutdown,
+    /// A graceful close was requested while the loop waited for work.
+    CloseRequested,
     /// The read timeout elapsed with no frame.
     Tick,
     /// The handler resolved while the loop was waiting.

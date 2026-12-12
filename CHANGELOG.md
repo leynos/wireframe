@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- **Breaking:** Provide a public server-initiated connection close with
+  flush-before-close. `PushHandle::close` and `SessionRegistry::close` end one
+  connection from any task, by handle or by `ConnectionId`, and report a
+  `CloseOutcome`; `request_close` records the same request without waiting.
+  `CloseMode::Graceful { deadline }` stops reading and attempts to finish the
+  reply in flight and write the frames already queued on the push lanes; when
+  the deadline passes, those writes are abandoned and the connection closes at
+  once. `CloseMode::Immediate` cancels the connection's work, including a
+  handler that never returns. A handler ends its own connection by returning
+  `Response::close_after`, which is a normal completion and is neither logged
+  nor counted as an error. `ServerShutdown::stop_with_drain` stops accepting
+  and closes every connection gracefully under one deadline, so the server
+  attempts to write a frame queued before the stop, up to that deadline;
+  `stop()` is unchanged. Closing a connection that has already ended is a
+  reported no-op. The new `Response::CloseAfter` variant is a compile-time
+  break for exhaustive downstream matches. See
+  [ADR 028](docs/adrs/adr-0028-server-initiated-connection-close.md), the
+  [users' guide](docs/users-guide.md#closing-a-connection), and the
+  [migration guide](docs/v0-4-0-migration-guide.md#response-gained-a-variant).
+  ([#1017](https://github.com/leynos/wireframe/issues/1017))
+
 - **Breaking:** Rename the Hotline-named example codec, example target and
   `wireframe_testing` fixtures to fixed-header names. The codec never
   implemented the Hotline transaction header: its field order, field meaning

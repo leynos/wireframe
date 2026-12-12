@@ -21,9 +21,9 @@ pub type ConnectionSetup<C> = dyn Fn() -> Pin<Box<dyn Future<Output = C> + Send>
 /// stream-processing errors such as malformed frames or failed sends, and a
 /// handler panic caught by the connection runtime.
 ///
-/// The crate-private connection runtime also finalizes on cooperative
-/// cancellation observed at a read boundary, but no public entry point
-/// currently supplies a cancellation token.
+/// It also covers a connection the server closes itself, whether the close
+/// was requested through a push handle, the session registry, a response that
+/// closes after its reply, or a server stop with a drain deadline.
 ///
 /// Teardown does not run when setup was absent, failed, or never completed, nor
 /// when the connection future is dropped or aborted before processing stops.

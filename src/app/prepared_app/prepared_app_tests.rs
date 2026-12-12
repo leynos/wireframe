@@ -78,7 +78,7 @@ async fn prepared_connection_uses_injected_monotonic_clock() {
             server,
             ConnectionAttempt {
                 clock: &clock,
-                shutdown: &CancellationToken::new(),
+                stop: &crate::close::ConnectionStop::default(),
                 peer_addr: None,
             },
         )

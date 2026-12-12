@@ -5,12 +5,16 @@
 //! [`from_fn`] to create middleware from an async function.
 
 mod handler_service;
+#[cfg(all(test, not(loom)))]
+#[path = "handler_service_tests.rs"]
+mod handler_service_tests;
 mod service_response;
 #[cfg(all(test, not(loom)))]
 mod service_response_tests;
 
 use async_trait::async_trait;
 
+pub(crate) use self::service_response::DeferredSlot;
 pub use self::{handler_service::HandlerService, service_response::ServiceResponse};
 
 /// Generic container for request and response frame data.
@@ -45,6 +49,11 @@ pub struct ServiceRequest {
     inner: FrameContainer<Vec<u8>>,
     /// Correlation metadata preserved across middleware transformations.
     correlation_id: Option<u64>,
+    /// Slot a response-building route publishes its reply through.
+    ///
+    /// The connection creates it so a handler's close deadline can start when
+    /// the handler returns, even while post-handler middleware still runs.
+    deferred: Option<DeferredSlot>,
 }
 
 impl ServiceRequest {
@@ -54,7 +63,40 @@ impl ServiceRequest {
         Self {
             inner: FrameContainer::new(frame),
             correlation_id,
+            deferred: None,
         }
+    }
+
+    /// Attach the slot a response-building route publishes its reply through.
+    #[must_use]
+    pub(crate) fn with_deferred_slot(mut self, slot: DeferredSlot) -> Self {
+        self.deferred = Some(slot);
+        self
+    }
+
+    /// Take the publish slot, leaving the request without one.
+    pub(crate) const fn take_deferred_slot(&mut self) -> Option<DeferredSlot> {
+        self.deferred.take()
+    }
+
+    /// Carry the connection's close slot from the request this one replaces.
+    ///
+    /// Middleware that rebuilds a [`ServiceRequest`] should call this so the
+    /// handler's close and its graceful deadline still reach the connection.
+    /// Without it, the rebuilt request carries no slot and the route service
+    /// reports the absence.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::middleware::ServiceRequest;
+    ///
+    /// let original = ServiceRequest::new(vec![1], Some(7));
+    /// let mut rebuilt = ServiceRequest::new(vec![2], Some(7));
+    /// rebuilt.carry_close_from(&original);
+    /// ```
+    pub fn carry_close_from(&mut self, original: &Self) {
+        self.deferred.clone_from(&original.deferred);
     }
 
     /// Borrow the underlying frame bytes.

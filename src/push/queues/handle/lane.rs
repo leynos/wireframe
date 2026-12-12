@@ -15,7 +15,7 @@ use log::debug;
 use tokio::{sync::mpsc, time::sleep};
 
 use super::{
-    super::{FrameLike, PushError, PushPriority, waits::record_first_pending},
+    super::{FrameLike, PushError, PushPriority, seal, waits::record_first_pending},
     PushHandle,
 };
 
@@ -83,13 +83,30 @@ impl<F: FrameLike> PushHandle<F> {
         }
         // A clean peer close seals the lanes and takes only the frames already
         // buffered, so a send after that seal would never be written. The wait
-        // above can be arbitrarily long, so re-check closure once it returns:
-        // reporting `Closed` here is what keeps a successful push a promise the
+        // above can be arbitrarily long, so the final closure check and the
+        // send are made under the seal gate, which the drain also holds while
+        // it closes the lanes and snapshots them. There is then no window in
+        // which a frame is accepted by a lane nothing will read again, and
+        // reporting `Closed` here keeps a successful push a promise the
         // connection can still keep.
-        if tx.is_closed() {
-            return Err(PushError::Closed);
+        {
+            let _seal = seal::enter(&self.0.seal);
+            if tx.is_closed()
+                || self
+                    .0
+                    .close
+                    .refuses_new_pushes_at(tokio::time::Instant::now())
+            {
+                return Err(PushError::Closed);
+            }
+            // Counted before the send: the consumer can take the frame as soon
+            // as it is sent, so an increment afterwards could be missed by a
+            // concurrent take and leave a stale count behind.
+            self.0.close.frame_queued();
+            permit.send(frame);
         }
-        permit.send(frame);
+        // Logging happens after the gate is released: the critical section
+        // holds a synchronous mutex that every producer and drain shares.
         debug!("frame pushed: priority={priority:?}");
         Ok(())
     }

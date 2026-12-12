@@ -754,17 +754,34 @@ between inbound reads. An abandoned write increments
 `idle_grace_expired` or `shutdown`, alongside the connection id, peer address,
 priority lane, and elapsed time. Only an exhausted grace logs a warning: every
 connection that stops with queued output would otherwise log one, so a shutdown
-abandonment is counted without a per-write alert. A push the rate limiter
-refuses increments the unlabelled `wireframe_push_rate_limited_total`, which is
-the only aggregate signal available when the producer discards the
-`PushError::RateLimited` it receives. A frame a drop policy discards increments
-`wireframe_push_drops_total` at the loss site in `src/push/queues/dlq.rs`,
-labelled by the discarding policy and by the outcome `no_dlq`, `dlq_full`, or
-`dlq_closed`; a frame the dead-letter queue accepted is not a loss and is not
-counted, so the counter reports frames no consumer will ever see.
-Session-registry publication and removal are logged at `debug!` with the
-connection identifier, so a lookup that finds nothing can be told apart from a
-connection that never registered.
+abandonment is counted without a per-write alert. A write abandoned because a
+requested close's deadline passed is counted as `reason="close_deadline"` and
+does log a warning naming the connection, peer, priority lane,
+`frames_discarded`, and elapsed time, because the requester chose that limit. A
+push the rate limiter refuses increments the unlabelled
+`wireframe_push_rate_limited_total`, which is the only aggregate signal
+available when the producer discards the `PushError::RateLimited` it receives.
+A frame a drop policy discards increments `wireframe_push_drops_total` at the
+loss site in `src/push/queues/dlq.rs`, labelled by the discarding policy and by
+the outcome `no_dlq`, `dlq_full`, or `dlq_closed`; a frame the dead-letter
+queue accepted is not a loss and is not counted, so the counter reports frames
+no consumer will ever see. Session-registry publication and removal are logged
+at `debug!` with the connection identifier, so a lookup that finds nothing can
+be told apart from a connection that never registered.
+
+Close traffic has its own bounded counters. `wireframe_close_requests_total`
+labels `mode` as `graceful`, `immediate`, or `drain`, and counts a request when
+it is recorded: a repeat against a connection that is already closing is a
+no-op and is not counted, while a server drain counts once under `drain` and
+each connection records its own `graceful` request.
+`wireframe_close_outcomes_total` labels `outcome` as `flushed`, `abandoned`,
+`already_closed`, or `unattached`. `already_closed` and `unattached` are the
+refused or no-op outcomes: a request met an ended connection, or queues no
+connection observes. Only connections a close request reached are counted, so
+an unsolicited ending adds nothing here. `wireframe_close_preemptions_total`
+labels `cause` as `close_request` or `server_drain` when a close drops the
+connection loop before its next step. None of the labels carries a connection
+identifier, peer address, or error text.
 
 ## Client framing boundary
 
@@ -971,29 +988,125 @@ are:
   frames they already hold without waiting: a producer that reserved capacity
   but never sent would otherwise stall the drain, so the producer re-checks the
   lane after any rate-limit wait and reports `PushError::Closed` instead of
-  sending into a lane the drain has finished with.
-- **Write bounds** — `src/connection/writes.rs` bounds every write.
+  sending into a lane the drain has finished with. `seal_lanes` owns the
+  snapshot itself; `take_pending_pushes` enters the `SealGate`
+  (`src/push/queues/seal.rs`) before calling it, and `PushHandle::try_push`
+  enters the same gate after reserving capacity and any rate-limit permit,
+  before its final closed-lane check and send. A preempting close refuses all
+  later pushes before it holds the same gate while taking the frames producers
+  counted but never wrote, so the either-in-the-snapshot-or-refused rule covers
+  that report as well — including a server drain that preempts earlier than the
+  connection's own graceful deadline. A frame a producer accepts is therefore
+  either in the snapshot or refused. `PushHandle::send_reserved`
+  (`src/push/queues/handle/reserved.rs`) performs the non-blocking path's final
+  check and send, and `handle/lane.rs` does the same for the awaited path; the
+  gate is released before either logs. `handle/test_hook.rs` is compiled only
+  for unit tests and parks a producer at those boundaries.
+- **Write bounds** — `src/connection/bounds.rs` holds the bound shared by the
+  actor and the app layer, and `src/connection/writes.rs` applies it.
   `write_before_bound` races one write against the stop token and a
   caller-supplied grace deadline and reports a `WriteBound` of `Finished`,
   `Stopped`, or `GraceExpired`; a ready write is always preferred, so a stop
   observed while the transport still accepts frames does not discard output it
-  would have taken. `write_within_grace` bounds the actor's own buffered output
-  the same way but re-arms the deadline on `next_progress`, so a peer that
-  keeps reading is never abandoned because one frame outlasted a grace.
-  `WriteBounds` groups the tokens, timer, and grace.
+  would have taken. `write_before_bound_with` is the same bound for a write
+  that reports a value the caller must act on, which is how the close drain
+  distinguishes a frame discarded at its deadline from one the transport took.
+  `write_within_grace` bounds the actor's own buffered output the same way but
+  re-arms the deadline on `next_progress`, so a peer that keeps reading is
+  never abandoned because one frame outlasted a grace. `WriteBounds` groups the
+  tokens, timer, and grace.
+- **Response close path** — `src/app/frame_handling/response_close.rs` owns
+  `ReplyClose` and `deliver_then_close`: a `ReplyClose` carries the close
+  applied after delivery and, separately, the earliest graceful bound, so a
+  replacement that delivers an immediate close still finishes inside an earlier
+  route call's deadline. A graceful close records its deadline before delivery
+  and bounds both the reply and the drain with what remains of it, while an
+  immediate close is applied after the reply is written. The delivery unit
+  takes the instant it decides against from its caller, so the expired-deadline
+  branch can be driven deterministically.
+  `src/app/codec_driver/reply_deadline.rs` carries the `ReplyDeadlinePassed`
+  marker: `send_envelope` checks the reply's effective deadline after the
+  synchronous `before_send` hook and before the write, so a hook that overruns
+  the deadline abandons the frame unwritten instead of letting a ready sink
+  accept it. `response_pushes_watch.rs` holds `HandlerRun`, which watches the
+  publication slot so a handler's graceful deadline bounds post-handler
+  middleware. `src/middleware/service_response.rs` provides `DeferredSlot`, the
+  shared per-request log the route publishes into. A request rebuilt by
+  middleware must carry that slot explicitly; without one the connection cannot
+  observe the handler's close while post-handler middleware runs, and a
+  middleware that replaces the response drops it, so the route service logs the
+  absence rather than hiding it behind a task-local fallback. A public
+  connection scope for middleware is tracked by issue #1014.
+  `Response::into_stream` yields a `CloseAfter` reply's frames but drops the
+  close, because a frame stream has no connection.
+- **Reply driving and correlation** —
+  `src/app/frame_handling/response_drive.rs` installs a reply on the actor's
+  output and writes the protocol terminator under the actor's write bounds and
+  the reply's close deadline; the deadline is checked after the terminator's
+  `before_send` hook, so a slow hook cannot write it after expiry.
+  `src/app/frame_handling/response_correlation.rs` stamps the request's
+  correlation identifier onto each frame a streamed reply yields, since those
+  frames are produced one poll at a time.
 - **Delivery between reads** — `src/app/inbound_handler/push_service.rs`
   writes pushes between inbound reads. `deliver_pushes` keeps polling the read
   half while a write is pending, because this is the last place that can notice
   a peer which half-closed and then stopped reading, and `drain_queued` flushes
-  what is still queued after a clean EOF or a shutdown.
-  `src/app/inbound_handler/push_write.rs` owns the per-frame write: each frame
-  gets its own grace deadline, so the bound measures idleness rather than the
-  batch's elapsed time.
+  what is still queued after a clean EOF or a shutdown. A recorded close stops
+  that observation: nothing read after it could be dispatched, so the reader is
+  not polled and the frame is discarded with the loop state. A completed
+  peer-EOF drain is reported to the caller as `PushBatchEnd::Drained` rather
+  than recording the flush itself, because only the caller knows whether a live
+  exchange was settled. `src/app/inbound_handler/push_write.rs` owns the
+  per-frame write: each frame gets its own grace deadline, so the bound
+  measures idleness rather than the batch's elapsed time. A close-drain write
+  re-checks its deadline after the `before_send` hook and before the transport
+  send, so a hook that returns past the deadline discards the frame instead of
+  putting it on the wire.
 - **Delivery during a handler** — `src/app/frame_handling/response_pushes.rs`
   drains the same lanes while a handler runs, so a handler that pushes into a
   full lane does not wait for itself. A run that has already written a batch
   then observes shutdown before taking another, because its own writes would
   otherwise renew it indefinitely.
+- **Connection close** — `src/close/` holds the public close vocabulary and
+  the crate-private `CloseControl`, the one value a requester and the
+  connection task share. A requester only moves its phase (`Unattached`, `Open`,
+  `Draining`, `Aborting`, `Closed`) and cancels a token; it never touches the
+  transport. `ClosedGuard`, created in `src/app/inbound_handler/actor.rs`
+  before the handle is published, attaches the control and publishes the ending
+  on drop, so every exit path releases a caller awaiting the close.
+  `src/app/inbound_handler/connection_close.rs` is where the connection task
+  acts: `preempting_run` drops the whole loop future for an immediate close, an
+  expired deadline, or an expired server drain and returns the cause, and
+  `record_preemption` is the boundary that counts it and reports the frames it
+  discarded. `close_gracefully` seals the lanes and writes what they hold at a
+  step boundary; `drain_admitted` carries out the exchange and returns its
+  flush evidence, which `close_gracefully` records. A server stop interrupts
+  the terminal handler wait as well as a blocked write. An admitted handler's
+  wait observes the close's deadline once one is requested, rather than the
+  read timeout it was dispatched under, so the close window it was granted is
+  usable. `DrainSignal` carries a server-wide drain to every connection, and
+  `ConnectionStop` bundles it with the worker stop token on the way from the
+  accept loop. `src/app/inbound_handler/stream_wait.rs` defines `WaitWindow` and
+  `wait_until`: a wait starts under the ordinary read timeout, and a recorded
+  graceful close replaces it with the close deadline, so admitted handlers,
+  terminal waits and deliveries, and pre-filled body admission may use the
+  close window. `stream_prefilled.rs` owns `PrefilledOffer` and
+  `deliver_prefilled`; the delivery races its admission and the handler under
+  that window and reports its own outcome. `close_drain.rs` owns
+  `write_accepted_pushes` and `CloseDeadline`: the drain re-reads the earlier
+  of the connection's and the server's deadline after the `before_send` hook
+  and judges each frame against a boundary sampled after the final read, writes
+  the accepted frames under the stop token, and reports whether all of them
+  reached the transport. `FailureDelivery` in `stream_terminal.rs` groups a
+  terminal body failure with the sender it travels through.
+  `src/connection/close_state.rs` holds the actor-side close record: a reply's
+  close is recorded with the handler's completion instant, and the actor's push
+  counts are updated at the same boundary. `src/session_close.rs` maps
+  `SessionRegistry` identifiers to `request_close` and `close`, reporting
+  `Unattached` for queues no connection observes and `AlreadyClosed` for an
+  ended connection. `service_response.rs` provides `DeferredSlot` and
+  `PublishedEntry`, the per-request deferred-response log a handler publishes
+  into. See [ADR 028](adrs/adr-0028-server-initiated-connection-close.md).
 
 [adr-014-addenda]: adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md
 
@@ -1055,7 +1168,9 @@ mid-frame is observed whichever step noticed it.
 
 The prepared application and the rebuild helpers are split to match. Prepared
 state lives in `src/app/prepared_app/mod.rs`, with the read-only surface split
-into `src/app/prepared_app/accessors.rs`; the shared type-parameter rebuild
+into `src/app/prepared_app/accessors.rs`; `src/app/prepared_app/time_source.rs`
+provides `SystemPreparationTimeSource`, the production preparation-time source
+that `prepared_app/mod.rs` imports, and the shared type-parameter rebuild
 helpers live in `src/app/builder/rebuild.rs`.
 
 ## Runtime ownership model
@@ -1299,7 +1414,21 @@ The loop's own boundaries are worth knowing when reading or extending it:
   `push_service.rs`.
 - `src/app/inbound_handler/peer_watch.rs` — `PeerObservation` and
   `handle_watching_peer` notice a peer that disconnected while a frame was
-  being handled.
+  being handled, and stop polling the reader once a graceful close is requested.
+- `src/app/inbound_handler/stream_upkeep.rs` — the per-step upkeep the loop
+  runs before it waits: `fail_stalled_body`, `expire_bodies`, memory pressure,
+  and `drain_parked` as `Connection` operations that `stream_dispatch.rs` calls.
+- `src/app/inbound_handler/process_support.rs` — `await_setup` races a pending
+  `on_connection_setup` callback against the drain deadline and reports the
+  result as a `SetupOutcome`, and `report_outcome` reports a processing error
+  after teardown has run.
+- `src/app/inbound_handler/connection_close.rs` — `run_until_preempted_with`
+  drops the loop at an immediate close or an expired deadline, and
+  `close_gracefully` performs the accepted-output drain at a step boundary.
+- `src/app/inbound_handler/preemption.rs` — `Preemption` distinguishes a close
+  request from a server drain, and `DiscardReporting` carries the identity and
+  seal gate. `report_discarded` records undelivered frames under the matching
+  preemption cause, using the deadline or immediate discard metric.
 
 `process_connection` is the single entry point and drives the runtime. `run`
 destructures the staged runtime and wraps initialization together with inbound
@@ -1535,6 +1664,19 @@ with a separate `server_supervisor_cancelled` event, but does not increment the
 abnormal-termination counter.
 
 Neither `run()` nor the in-flight connection graceful-drain policy changes.
+
+`SupervisorRuntime` (`src/server/runtime/supervisor.rs`) holds the supervisor's
+accept token, drain token, lifecycle, and task tracker. On a drain the accept
+token is cancelled first so no new connection is admitted; the worker token is
+cancelled only after the drain completes, the deadline passes, or `stop()` is
+called, which is what lets admitted connections finish.
+`ServerShutdown::stop_with_drain(deadline)` is the entry point: it records the
+drain deadline, and every connection treats it as a graceful close bounded by
+that instant. Only the first accepted `stop_with_drain` call increments
+`wireframe_close_requests_total` with `mode="drain"`; a repeat against an
+already-draining server keeps the first deadline and does not count again. A
+connection that is already closing does not record another `graceful` request
+when the drain is forwarded to it.
 
 The private `SupervisorLifecycle` state starts as `Running` and records one
 terminal outcome: `Graceful` when the shutdown future resolves, `Dropped` when
@@ -2228,10 +2370,12 @@ a pre-filled, single-chunk body on a byte-accounted body channel; a body the
 connection cannot retain within the budget is failed terminally instead of
 being split.
 
-The per-step maintenance actions the loop schedules live in
-`stream_actions.rs`: admission, assembly expiry, memory pressure, parked
-delivery, and the terminal paths. `stream_dispatch.rs` reads as the decision of
-what happens next, and `stream_actions.rs` as the work each decision does.
+The per-step maintenance actions the loop schedules live in `stream_upkeep.rs`
+as `Connection` operations: stalled-body failure, assembly expiry, memory
+pressure, and parked delivery. `stream_actions.rs` keeps the remaining free
+functions — the pending-admission drive, step translation, and the terminal
+body failure — while `stream_dispatch.rs` reads as the decision of what happens
+next and the upkeep module as the work each decision does.
 
 The actions that write, drain, or close a reply run through
 `stream_observed.rs`, as `ObservedAction` values, rather than being awaited
@@ -4415,6 +4559,20 @@ unrelated reason is reported as a broken probe rather than a passing gate. That
 control build selects neither `metrics` nor any HTTP/2 dependency, so it also
 fails unless the root manifest declares `tokio-util`'s `io` feature directly
 for request streaming ([#792](https://github.com/leynos/wireframe/issues/792)).
+`tests/connection_close_observability.rs` requires the `metrics` feature; the
+workspace test target builds it with the other integration tests, and the
+feature-gate probe above covers the metrics-disabled build.
+
+The connection-close suite shares its support:
+`tests/common/connection_close_support.rs` provides `CloseFixture`,
+`tests/common/stalled_peer.rs` provides the stalled-peer helpers,
+`tests/fixtures/connection_close.rs` defines `ConnectionCloseWorld`, and
+`tests/features/connection_close.feature` with
+`tests/scenarios/connection_close_scenarios.rs` drive the behavioural
+scenarios. The public entry points are `PushHandle::close` and
+`SessionRegistry::close`, documented in the users' guide under
+[closing a connection](users-guide.md#closing-a-connection).
+
 The consumer also runs a metrics-disabled server and asserts, through a custom
 subscriber, that both cancellation events record `reason` through `record_str`.
 The workspace suite cannot make that check: its `wireframe_testing` dependency

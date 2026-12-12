@@ -14,11 +14,12 @@ use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
 };
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::task::TaskTracker;
 
 use super::{ConnectionTask, PreambleHooks, spawn_connection_task};
 use crate::{
     app::{Envelope, WireframeApp},
+    close::ConnectionStop,
     connection::ActiveConnection,
     preamble::write_preamble,
     server::test_util::TestPreamble,
@@ -111,7 +112,7 @@ async fn spawn_default_connection(tracker: &TaskTracker) -> std::io::Result<TcpS
             app,
             hooks: no_preamble_hooks(),
             connection: ActiveConnection::new(),
-            shutdown: CancellationToken::new(),
+            stop: ConnectionStop::default(),
         },
         tracker,
     );
@@ -249,7 +250,7 @@ fn gauge_released_when_connection_task_panics() {
                 app,
                 hooks: PreambleHooks::<()>::default(),
                 connection: ActiveConnection::new(),
-                shutdown: CancellationToken::new(),
+                stop: ConnectionStop::default(),
             },
             &tracker,
         );

@@ -35,6 +35,7 @@ use futures::{Stream, StreamExt, stream};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::close::CloseMode;
 pub use crate::{NoProtocolError, WireframeError};
 
 /// A type alias for a type-erased, dynamically dispatched stream of frames.
@@ -94,6 +95,24 @@ pub enum Response<F, E = NoProtocolError> {
     MultiPacket(mpsc::Receiver<F>),
     /// A response with no frames.
     Empty,
+    /// A reply after which the server closes the connection.
+    ///
+    /// The server delivers `reply` exactly as it would on its own, then closes
+    /// the handler's connection with `mode`. The close follows the delivery
+    /// however it ended, except that a transport error ends the connection by
+    /// itself. The close is a normal completion:
+    /// it is neither logged nor counted as an error. Build one with
+    /// [`Response::close_after`].
+    ///
+    /// Only a server connection can honour the close. A
+    /// [`ConnectionActor`](crate::connection::ConnectionActor) driven directly
+    /// delivers the reply and leaves the connection to its caller.
+    CloseAfter {
+        /// Reply written before the connection closes.
+        reply: Box<Self>,
+        /// How the connection is closed once the reply has been written.
+        mode: CloseMode,
+    },
 }
 
 impl<F: std::fmt::Debug, E> std::fmt::Debug for Response<F, E> {
@@ -104,7 +123,92 @@ impl<F: std::fmt::Debug, E> std::fmt::Debug for Response<F, E> {
             Self::Stream(_) => f.write_str("Stream(..)"),
             Self::MultiPacket(_) => f.write_str("MultiPacket(..)"),
             Self::Empty => f.write_str("Empty"),
+            Self::CloseAfter { reply, mode } => f
+                .debug_struct("CloseAfter")
+                .field("reply", reply)
+                .field("mode", mode)
+                .finish(),
         }
+    }
+}
+
+impl<F, E> Response<F, E> {
+    /// Close the connection once this response has been written.
+    ///
+    /// A handler ends its own connection by returning the result: the peer
+    /// reads the reply and then the end of the stream. With
+    /// [`CloseMode::Graceful`], frames already queued on the connection's push
+    /// lanes are written before it closes; with [`CloseMode::Immediate`] the
+    /// connection closes as soon as the reply has been written.
+    ///
+    /// A graceful deadline runs from the moment the handler returns this
+    /// response and the route service publishes it, so it bounds the reply as
+    /// well as the drain behind it, and it also bounds middleware that runs
+    /// after the handler returns. A streamed
+    /// reply still being written when the deadline passes is abandoned, and
+    /// the connection closes at once. If middleware delivers a different
+    /// response that asks for an immediate close, the first route call's
+    /// graceful deadline still bounds that delivery; the immediate close then
+    /// applies behind it.
+    ///
+    /// The close travels with the response itself, so a handler that returns
+    /// it still closes its connection when that response is delivered. The
+    /// connection also attaches a deferred close slot to every route call,
+    /// which lets it see the close while post-handler middleware still runs
+    /// and bound that middleware by the deadline. Middleware that rebuilds a
+    /// request with
+    /// [`ServiceRequest::new`](crate::middleware::ServiceRequest::new) must
+    /// copy the slot with
+    /// [`ServiceRequest::carry_close_from`](crate::middleware::ServiceRequest::carry_close_from),
+    /// or forward the original request. Without the slot the close is applied
+    /// only when the response is delivered, a middleware that replaces the
+    /// response drops it, and the route service logs a warning. A close on a
+    /// response the middleware builds itself is unaffected.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use wireframe::{close::CloseMode, response::Response};
+    ///
+    /// let goodbye: Response<u8> =
+    ///     Response::Single(1).close_after(CloseMode::graceful(Duration::from_secs(5)));
+    /// assert!(matches!(goodbye, Response::CloseAfter { .. }));
+    /// ```
+    #[must_use]
+    pub fn close_after(self, mode: CloseMode) -> Self {
+        Self::CloseAfter {
+            reply: Box::new(self),
+            mode,
+        }
+    }
+
+    /// The close this response asks for, if any.
+    ///
+    /// Nested requests collapse to one: the outermost mode is the one the
+    /// handler applied last, so it wins. This is the non-consuming twin of
+    /// [`Self::split_close`].
+    #[must_use]
+    pub(crate) const fn close_mode(&self) -> Option<CloseMode> {
+        match self {
+            Self::CloseAfter { mode, .. } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    /// Separate the reply from the close it asks for, if any.
+    ///
+    /// Nested requests collapse to one: the outermost mode is the one the
+    /// handler applied last, so it wins.
+    pub(crate) fn split_close(self) -> (Self, Option<CloseMode>) {
+        let mut response = self;
+        let mut close = None;
+        while let Self::CloseAfter { reply, mode } = response {
+            close.get_or_insert(mode);
+            response = *reply;
+        }
+        (response, close)
     }
 }
 
@@ -162,7 +266,8 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
     /// Convert this response into a stream of frames.
     ///
     /// `Response::Vec` with no frames and `Response::Empty` produce an empty
-    /// stream.
+    /// stream. `Response::CloseAfter` yields its reply's frames; the close it
+    /// asked for is dropped, because a frame stream has no connection.
     ///
     /// # Examples
     ///
@@ -190,86 +295,13 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
             Self::Stream(s) => s,
             Self::MultiPacket(rx) => ReceiverStream::new(rx).map(Ok).boxed(),
             Self::Empty => stream::empty().boxed(),
+            // A stream of frames cannot carry the close, so only the reply
+            // survives the conversion.
+            Self::CloseAfter { reply, .. } => reply.into_stream(),
         }
     }
 }
 
 #[cfg(all(test, not(loom)))]
-mod tests {
-    //! Coverage for bounded response channels and stream conversions.
-
-    use rstest::{fixture, rstest};
-    use tokio::sync::mpsc::{self, error::TrySendError};
-
-    use super::*;
-
-    #[fixture]
-    fn single_capacity_channel() -> (mpsc::Sender<u8>, Response<u8, ()>) {
-        Response::with_channel(1)
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn with_channel_streams_frames_and_respects_capacity(
-        single_capacity_channel: (mpsc::Sender<u8>, Response<u8, ()>),
-    ) {
-        let (sender, response) = single_capacity_channel;
-        let Response::MultiPacket(mut rx) = response else {
-            panic!("with_channel did not return a MultiPacket response");
-        };
-
-        sender.send(1).await.expect("send first frame");
-        assert!(
-            matches!(sender.try_send(2), Err(TrySendError::Full(2))),
-            "assertion failed: matches!(sender.try_send(2), Err(TrySendError::Full(2)))"
-        );
-
-        assert_eq!(
-            rx.recv().await,
-            Some(1),
-            "rx.recv().await should equal Some(1)"
-        );
-
-        sender
-            .send(3)
-            .await
-            .expect("send follow-up frame after draining");
-        drop(sender);
-
-        assert_eq!(
-            rx.recv().await,
-            Some(3),
-            "rx.recv().await should equal Some(3)"
-        );
-        assert_eq!(rx.recv().await, None, "rx.recv().await should equal None");
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn with_channel_sender_errors_when_receiver_dropped(
-        single_capacity_channel: (mpsc::Sender<u8>, Response<u8, ()>),
-    ) {
-        let (sender, response) = single_capacity_channel;
-        drop(response);
-
-        assert!(
-            matches!(sender.try_send(7), Err(TrySendError::Closed(7))),
-            "assertion failed: matches!(sender.try_send(7), Err(TrySendError::Closed(7)))"
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn with_channel_receiver_detects_sender_drop(
-        single_capacity_channel: (mpsc::Sender<u8>, Response<u8, ()>),
-    ) {
-        let (sender, response) = single_capacity_channel;
-        let Response::MultiPacket(mut rx) = response else {
-            panic!("with_channel did not return a MultiPacket response");
-        };
-
-        drop(sender);
-
-        assert_eq!(rx.recv().await, None, "rx.recv().await should equal None");
-    }
-}
+#[path = "response_tests.rs"]
+mod tests;

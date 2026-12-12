@@ -62,6 +62,7 @@ async fn prepared_with_teardown(calls: Arc<AtomicUsize>) -> TestPrepared {
 fn context<'a, C, F>(
     prepared: &'a PreparedApp<BincodeSerializer, C, Envelope, F>,
     shutdown: &'a CancellationToken,
+    drain: &'a crate::close::DrainSignal,
 ) -> ConnectionProcessingContext<'a, BincodeSerializer, C, Envelope, F>
 where
     C: Send + 'static,
@@ -82,6 +83,7 @@ where
         message_assembly: prepared.message_assembly,
         read_timeout_ms: prepared.read_timeout_ms,
         shutdown,
+        drain,
         push_queues: prepared.push_queues(),
         session_registry: Arc::clone(&prepared.session_registry),
         // These cases drive a duplex stream rather than an accepted socket,
@@ -106,7 +108,8 @@ where
     // A connection with no externally supplied signal still needs a token that
     // is never cancelled, mirroring the compatibility entry points.
     let shutdown = cancellation.unwrap_or_default();
-    process_connection(stream, context(prepared, &shutdown)).await
+    let drain = crate::close::DrainSignal::never();
+    process_connection(stream, context(prepared, &shutdown, &drain)).await
 }
 
 /// Cancellation requested before the first read still finalizes exactly once.

@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use super::{counting_hooks, grace::ManualGraceTimer, test_actor, test_actor_with_shutdown};
 use crate::{
     app::Envelope,
-    connection::{FrameSink, PushSink, ResponseOutcome, WriteBound, write_before_bound},
+    connection::{FrameSink, PushSink, ResponseOutcome, bounds::WriteBound, write_before_bound},
     hooks::ProtocolHooks,
     response::{FrameStream, Response},
 };
