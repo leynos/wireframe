@@ -68,6 +68,16 @@ DOUBLED_REGISTRY: typ.Final = (
             {"ubuntu-latest", "ubicloud-standard-4"},
             id="fork-fallback",
         ),
+        pytest.param(
+            "${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}",
+            {"ubuntu-latest", "ubicloud-standard-2"},
+            id="toggle-alone",
+        ),
+        pytest.param(
+            "${{ (vars.UBICLOUD_RUNNERS == 'off' || a || b) && 'ubuntu-latest' || 'ubicloud-standard-2' }}",
+            {"ubuntu-latest", "ubicloud-standard-2"},
+            id="toggle-inside-a-guard",
+        ),
     ],
 )
 def test_every_runs_on_form_is_read(runs_on: object, expected: set[str]) -> None:
@@ -101,6 +111,14 @@ def test_a_mapping_placed_lane_is_seen_as_ubicloud() -> None:
         pytest.param("${{ matrix.os || 'ubuntu-latest' }}", id="matrix-with-fallback"),
         pytest.param("${{ inputs.runner }}", id="caller-input"),
         pytest.param(None, id="explicit-null"),
+        pytest.param(
+            "${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' }}",
+            id="toggle-without-the-second-arm",
+        ),
+        pytest.param(
+            "${{ vars.UBICLOUD_RUNNERS || 'ubuntu-latest' }}",
+            id="toggle-variable-without-a-comparison",
+        ),
     ],
 )
 def test_an_unreadable_runs_on_is_refused(runs_on: object) -> None:
