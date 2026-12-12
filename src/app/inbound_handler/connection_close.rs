@@ -66,7 +66,48 @@ pub(super) async fn run_until_preempted_with<R>(
 where
     R: Future<Output = io::Result<()>>,
 {
-    let started = Instant::now();
+    run_until_preempted_with_at(
+        run,
+        PreemptBounds {
+            close,
+            drain,
+            discards,
+        },
+        Instant::now(),
+    )
+    .await
+}
+
+/// The state a preempted run records against.
+///
+/// Grouped so the instant-taking variant takes one bound rather than the
+/// close, drain, and discard reporting as separate positional arguments.
+pub(super) struct PreemptBounds<'a> {
+    /// The connection's own close control.
+    pub(super) close: &'a CloseControl,
+    /// Server-wide drain signal.
+    pub(super) drain: &'a DrainSignal,
+    /// Where discarded frames are reported.
+    pub(super) discards: DiscardReporting,
+}
+
+/// Drive the loop until it returns or a close preempts it.
+///
+/// `started` is the instant elapsed reporting counts from, so a caller that
+/// already read the clock does not force a second, hidden read.
+async fn run_until_preempted_with_at<R>(
+    run: R,
+    bounds: PreemptBounds<'_>,
+    started: Instant,
+) -> io::Result<()>
+where
+    R: Future<Output = io::Result<()>>,
+{
+    let PreemptBounds {
+        close,
+        drain,
+        discards,
+    } = bounds;
     if let Some(preemption) = preempting_run(run, close, drain).await? {
         record_preemption(discards, close, preemption, started);
     }

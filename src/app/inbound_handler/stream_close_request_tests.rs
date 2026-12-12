@@ -32,6 +32,7 @@ use super::watch_support::{
 use crate::{
     app::{StreamingHandler, WireframeApp},
     close::{CloseMode, CloseOutcome, CloseRequest},
+    connection::PEER_CLOSED_RESPONSE_GRACE,
     push::PushHandle,
     request::{RequestBodyStream, RequestParts},
     session::SessionRegistry,
@@ -341,6 +342,53 @@ async fn a_drain_during_a_push_write_does_not_flush_a_live_exchange() -> TestRes
     ensure(
         outcome == CloseOutcome::Abandoned,
         format!("an aborted live exchange must report an abandonment: {outcome:?}"),
+    )?;
+    bounded("the connection task", connection).await???;
+    Ok(())
+}
+
+/// An immediate close pre-empts a stalled push write before its idle grace.
+///
+/// The push frame is larger than the transport capacity, so the write blocks.
+/// The immediate close must pre-empt the connection loop and abandon the write
+/// without waiting for the write's own idle grace; the close reports
+/// `Abandoned` because the frame never completed.
+#[tokio::test(start_paused = true)]
+async fn an_immediate_close_pre_empts_a_stalled_push_write() -> TestResult {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (app, registry) = scenario_app(
+        Arc::clone(&started),
+        Arc::clone(&release),
+        BodyEnd::default(),
+    )?;
+    let Scenario {
+        client: _client,
+        connection,
+    } = spawn_connection_buffering(app, DRAIN_CAPACITY).await?;
+    // Let the connection task register its handle before the push is queued.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let handle = only_handle(&registry)?;
+    handle
+        .push_high_priority(Bytes::from(vec![b'p'; BLOCKING_PUSH]))
+        .await
+        .map_err(|error| TestError::Msg(format!("the push should be accepted: {error:?}")))?;
+    // Let the loop enter the push write and stall on the small transport.
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let closed_at = Instant::now();
+    let outcome = handle
+        .close(CloseMode::Immediate)
+        .await
+        .map_err(|error| TestError::Msg(format!("the close was refused: {error}")))?;
+    let waited = closed_at.elapsed();
+
+    ensure(
+        outcome == CloseOutcome::Abandoned,
+        format!("a stalled write must abandon the close: {outcome:?}"),
+    )?;
+    ensure(
+        waited < PEER_CLOSED_RESPONSE_GRACE,
+        format!("the close must pre-empt the write before its idle grace; waited {waited:?}"),
     )?;
     bounded("the connection task", connection).await???;
     Ok(())
