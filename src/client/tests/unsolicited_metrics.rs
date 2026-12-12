@@ -34,7 +34,6 @@ use crate::{
         WireframeClient,
     },
     correlation::CorrelatableFrame,
-    metrics::{UNSOLICITED_OUTCOMES, UNSOLICITED_SINK_FAILURES},
 };
 
 /// Run `scenario` to completion on a current-thread runtime under a fresh
@@ -73,14 +72,22 @@ fn outcome_classifier(packet: &TestStreamEnvelope, expected: u64) -> InboundClas
 /// Assert one routed outcome counter value.
 fn assert_outcome(observability: &ObservabilityHandle, outcome: &str, expected: u64) {
     observability
-        .assert_counter(UNSOLICITED_OUTCOMES, [("outcome", outcome)], expected)
+        .assert_counter(
+            "wireframe_client_unsolicited_outcomes_total",
+            [("outcome", outcome)],
+            expected,
+        )
         .expect("the routed path must record the expected outcome");
 }
 
 /// Assert one sink-failure counter value.
 fn assert_sink_failure(observability: &ObservabilityHandle, reason: &str, expected: u64) {
     observability
-        .assert_counter(UNSOLICITED_SINK_FAILURES, [("reason", reason)], expected)
+        .assert_counter(
+            "wireframe_client_unsolicited_sink_failures_total",
+            [("reason", reason)],
+            expected,
+        )
         .expect("the routed path must record the expected sink failure");
 }
 

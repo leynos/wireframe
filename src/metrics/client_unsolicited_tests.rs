@@ -6,7 +6,7 @@ use metrics_util::{
     debugging::{DebugValue, DebuggingRecorder},
 };
 
-use super::{UNSOLICITED_OUTCOMES, UNSOLICITED_SINK_FAILURES, inc_outcome, inc_sink_failure};
+use super::{inc_outcome, inc_sink_failure};
 
 /// One recorded metric sample.
 type MetricSample = (CompositeKey, Option<Unit>, Option<SharedString>, DebugValue);
@@ -51,9 +51,17 @@ fn routed_metrics_use_fixed_labels() {
     let samples = snapshotter.snapshot().into_vec();
 
     for outcome in ["reply", "unsolicited", "ignore"] {
-        require_counter(&samples, UNSOLICITED_OUTCOMES, ("outcome", outcome));
+        require_counter(
+            &samples,
+            "wireframe_client_unsolicited_outcomes_total",
+            ("outcome", outcome),
+        );
     }
     for reason in ["full", "closed", "rejected_pending"] {
-        require_counter(&samples, UNSOLICITED_SINK_FAILURES, ("reason", reason));
+        require_counter(
+            &samples,
+            "wireframe_client_unsolicited_sink_failures_total",
+            ("reason", reason),
+        );
     }
 }
