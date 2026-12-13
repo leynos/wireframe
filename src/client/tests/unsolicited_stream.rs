@@ -37,6 +37,7 @@ use crate::{
         UnsolicitedRouter,
         UnsolicitedSinkError,
         WireframeClient,
+        assembly::ClientAssembly,
         hooks::RequestHooks,
         routed_response_stream::MAX_ROUTED_FRAMES_PER_POLL,
     },
@@ -290,14 +291,8 @@ where
         request_hooks: RequestHooks::default(),
         tracing_config: TracingConfig::default(),
         correlation_counter: AtomicU64::new(1),
-        // This in-memory fixture exercises the raw frame paths, so no assembly
-        // layer is installed.
-        assembly: crate::client::assembly::ClientAssembly::new(
-            None,
-            None,
-            None,
-            codec.max_frame_length_value(),
-        ),
+        // The fixture drives raw frame paths, so it installs no assembly layer.
+        assembly: ClientAssembly::new(None, None, None, codec.max_frame_length_value()),
     }
 }
 
