@@ -78,10 +78,10 @@ fn the_switch_selects_a_named_serializer_contract() {
 #[case(CodecUnderTest::LengthDelimited, 2)]
 #[case(CodecUnderTest::LengthDelimited, 4_096)]
 #[case(CodecUnderTest::LengthDelimited, LARGE_PAYLOAD_BYTES)]
-#[case(CodecUnderTest::Hotline, 1)]
-#[case(CodecUnderTest::Hotline, 2)]
-#[case(CodecUnderTest::Hotline, 4_096)]
-#[case(CodecUnderTest::Hotline, LARGE_PAYLOAD_BYTES)]
+#[case(CodecUnderTest::FixedHeader, 1)]
+#[case(CodecUnderTest::FixedHeader, 2)]
+#[case(CodecUnderTest::FixedHeader, 4_096)]
+#[case(CodecUnderTest::FixedHeader, LARGE_PAYLOAD_BYTES)]
 #[serial]
 fn shared_payload_output_matches_the_switch(#[case] codec: CodecUnderTest, #[case] len: usize) {
     let message = shared_payload_message(len);
@@ -104,7 +104,7 @@ proptest! {
     fn shared_payload_output_matches_the_switch_at_any_length(
         codec in prop_oneof![
             Just(CodecUnderTest::LengthDelimited),
-            Just(CodecUnderTest::Hotline),
+            Just(CodecUnderTest::FixedHeader),
         ],
         len in 1_usize..=LARGE_PAYLOAD_BYTES,
     ) {
@@ -132,7 +132,7 @@ proptest! {
 /// be broken, and no witness result would be meaningful.
 #[rstest]
 #[case(CodecUnderTest::LengthDelimited)]
-#[case(CodecUnderTest::Hotline)]
+#[case(CodecUnderTest::FixedHeader)]
 #[serial]
 fn direct_wrap_keeps_the_address(#[case] codec: CodecUnderTest) {
     let message = shared_payload_message(LARGE_PAYLOAD_BYTES);

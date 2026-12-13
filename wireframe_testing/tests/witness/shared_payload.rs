@@ -21,7 +21,7 @@ use std::error::Error;
 use bytes::Bytes;
 use wireframe::{
     app::benchmark_encode_message_frame,
-    codec::{FrameCodec, LengthDelimitedFrameCodec, examples::HotlineFrameCodec},
+    codec::{FrameCodec, LengthDelimitedFrameCodec, examples::FixedHeaderFrameCodec},
     message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
@@ -176,8 +176,8 @@ pub(crate) fn wrap_directly(codec: CodecUnderTest, payload: Bytes) -> Bytes {
 enum WitnessCodec {
     /// The length-delimited codec.
     LengthDelimited(LengthDelimitedFrameCodec),
-    /// The Hotline codec.
-    Hotline(HotlineFrameCodec),
+    /// The fixed-header codec.
+    FixedHeader(FixedHeaderFrameCodec),
 }
 
 impl WitnessCodec {
@@ -188,7 +188,7 @@ impl WitnessCodec {
             CodecUnderTest::LengthDelimited => {
                 Self::LengthDelimited(LengthDelimitedFrameCodec::new(limit))
             }
-            CodecUnderTest::Hotline => Self::Hotline(HotlineFrameCodec::new(limit)),
+            CodecUnderTest::FixedHeader => Self::FixedHeader(FixedHeaderFrameCodec::new(limit)),
         }
     }
 
@@ -200,7 +200,7 @@ impl WitnessCodec {
     {
         match self {
             Self::LengthDelimited(codec) => encode_with_codec(serializer, codec, message),
-            Self::Hotline(codec) => encode_with_codec(serializer, codec, message),
+            Self::FixedHeader(codec) => encode_with_codec(serializer, codec, message),
         }
     }
 
@@ -208,7 +208,7 @@ impl WitnessCodec {
     fn wrap(&self, payload: Bytes) -> Bytes {
         match self {
             Self::LengthDelimited(codec) => wrap_with_codec(codec, payload),
-            Self::Hotline(codec) => wrap_with_codec(codec, payload),
+            Self::FixedHeader(codec) => wrap_with_codec(codec, payload),
         }
     }
 }

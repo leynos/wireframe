@@ -29,7 +29,7 @@ pub(super) fn shared_payload_allocation_matches_the_switch() {
         SERIALIZER_OUTPUTS.contains(&SERIALIZER_OUTPUT),
         "the witness switch must select one of its named contracts"
     );
-    for codec in [CodecUnderTest::LengthDelimited, CodecUnderTest::Hotline] {
+    for codec in [CodecUnderTest::LengthDelimited, CodecUnderTest::FixedHeader] {
         let message = shared_payload_message(LARGE_PAYLOAD_BYTES);
         let message_address = payload_address(message.payload());
         // The clone is shared-buffer bookkeeping, not payload traffic, and it

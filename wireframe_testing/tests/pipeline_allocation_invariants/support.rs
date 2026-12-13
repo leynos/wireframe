@@ -10,7 +10,7 @@ use std::{hint::black_box, sync::Arc};
 use wireframe::{
     app::{Envelope, benchmark_encode_message_frame},
     client::{BeforeSendHook, benchmark_run_before_send_hooks},
-    codec::{FrameCodec, LengthDelimitedFrameCodec, examples::HotlineFrameCodec},
+    codec::{FrameCodec, LengthDelimitedFrameCodec, examples::FixedHeaderFrameCodec},
     serializer::BincodeSerializer,
 };
 use wireframe_testing::{
@@ -173,7 +173,9 @@ pub(crate) fn outbound_traffic(
         CodecUnderTest::LengthDelimited => {
             outbound_with_codec(&LengthDelimitedFrameCodec::new(limit), &envelope)
         }
-        CodecUnderTest::Hotline => outbound_with_codec(&HotlineFrameCodec::new(limit), &envelope),
+        CodecUnderTest::FixedHeader => {
+            outbound_with_codec(&FixedHeaderFrameCodec::new(limit), &envelope)
+        }
     })
 }
 

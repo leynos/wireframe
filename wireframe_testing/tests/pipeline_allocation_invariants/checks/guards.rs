@@ -13,7 +13,7 @@ use crate::support::outbound_traffic;
 
 /// Bincode's outbound allocation count is independent of payload class.
 pub(super) fn bincode_outbound_allocation_ops_are_class_independent() {
-    for codec in [CodecUnderTest::LengthDelimited, CodecUnderTest::Hotline] {
+    for codec in [CodecUnderTest::LengthDelimited, CodecUnderTest::FixedHeader] {
         let small = outbound_traffic(PayloadClass::Small, codec);
         let large = outbound_traffic(PayloadClass::Large, codec);
 
