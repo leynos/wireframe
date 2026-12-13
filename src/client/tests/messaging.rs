@@ -136,31 +136,36 @@ async fn receive_envelope_returns_envelope_with_correlation_id() {
         .await
         .expect("spawn echo server");
 
-    run_guarded(server, async move {
-        let mut client = WireframeClient::builder().connect(addr).await?;
+    // The client write path is large enough to trip `large_futures`, so the
+    // body is boxed to keep this test's own future small.
+    run_guarded(
+        server,
+        Box::pin(async move {
+            let mut client = WireframeClient::builder().connect(addr).await?;
 
-        // Send an envelope.
-        let request = Envelope::new(42, None, vec![1, 2, 3]);
-        let sent_correlation_id = client.send_envelope(request).await?;
+            // Send an envelope.
+            let request = Envelope::new(42, None, vec![1, 2, 3]);
+            let sent_correlation_id = client.send_envelope(request).await?;
 
-        // Receive the echoed envelope.
-        let response: Envelope = client.receive_envelope().await?;
+            // Receive the echoed envelope.
+            let response: Envelope = client.receive_envelope().await?;
 
-        assert_eq!(
-            response.correlation_id(),
-            Some(sent_correlation_id),
-            "response should have the same correlation ID"
-        );
-        assert_eq!(response.id(), 42, "response.id() should equal 42");
-        assert_eq!(
-            response.into_parts().into_payload(),
-            &[1, 2, 3],
-            "response.into_parts().into_payload() should equal &[1, 2, 3]"
-        );
+            assert_eq!(
+                response.correlation_id(),
+                Some(sent_correlation_id),
+                "response should have the same correlation ID"
+            );
+            assert_eq!(response.id(), 42, "response.id() should equal 42");
+            assert_eq!(
+                response.into_parts().into_payload(),
+                &[1, 2, 3],
+                "response.into_parts().into_payload() should equal &[1, 2, 3]"
+            );
 
-        drop(client);
-        Ok::<(), BodyError>(())
-    })
+            drop(client);
+            Ok::<(), BodyError>(())
+        }),
+    )
     .await
     .expect("receive echoed envelope");
 }
