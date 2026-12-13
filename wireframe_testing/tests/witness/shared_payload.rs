@@ -13,7 +13,7 @@
 //! published crate, and roadmap item `11.1.2` deliberately rewrites the
 //! witness when shared serializer output lands.
 //!
-//! See [ADR 0028](../../../docs/adrs/adr-0028-removal-criteria-for-the-serializer-materialization.md)
+//! See [ADR 0030](../../../docs/adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
 //! for the removal criteria these observations enforce.
 
 use std::error::Error;

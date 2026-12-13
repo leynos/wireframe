@@ -5099,6 +5099,13 @@ zero. `snapshot` returns a `CopiedBytes` with four fields, `serialized`,
 `handoff`, `framed`, and `deserialized`, and `reset` clears them. The counters
 belong to the process, so run one measurement at a time.
 
+The counters see the seams Wireframe owns. They do not see a copy made inside a
+caller-supplied encoder, such as the length-prefix copy that `tokio-util`
+performs, nor the serializer seam in `send_response_framed` before roadmap item
+`11.1.2` moves the recorder. A zero count on such a path means "not measured
+here", not "no copy". The acceptance thresholds' T7 entry names the remaining
+exceptions.
+
 ## Compile-time configuration
 
 Much of the configuration can run in a `const` context, so a value can be

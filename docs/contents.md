@@ -105,6 +105,9 @@ reference when navigating the project's design and architecture material.
   and server-defined post-preamble raw hand-over.
 - [ADR 029: carry the decoded preamble into the connection context][adr-029]
   Accepted interim hand-off of the accepted preamble to protocol hooks.
+- [ADR 0030: removal criteria for the serializer materialization](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+  Proposed criterion for the contract-forced serializer copy that roadmap item
+  `11.1.2` removes, with separate shared and encoded message classes.
 
 - [ADR 026: configure message assembly independently of fragmentation][adr-026]
   Accepted assembly size cap and expiry settings, their precedence over derived
@@ -125,6 +128,9 @@ reference when navigating the project's design and architecture material.
 
 - [Migrate serializer output to shared payload bytes][serializer-output-plan]
   Draft design for #538, including finite conversions and acceptance evidence.
+- [Record benchmark acceptance thresholds](execplans/10-2-2-record-benchmark-acceptance-thresholds.md)
+  Approved execution plan for roadmap item `10.2.2`, the shared-payload
+  witness, the threshold register, and ADR 0030.
 
 - [Approve stable public byte container](execplans/10-1-1-approve-stable-public-byte-container.md)
   Completed execution plan for roadmap item `10.1.1` and ADR 008.

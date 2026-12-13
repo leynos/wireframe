@@ -19,6 +19,10 @@ remaining work on roadmap item `1.2.2` of the
 and item `10.2.2` of the [project roadmap](roadmap.md) is agreement on the
 proposed thresholds, not further measurement. Until a performance reviewer
 accepts them, the thresholds below are proposals and those items stay open.
+[ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+names the serializer materialization the thresholds measure, and the
+[threshold register](#threshold-register) ties each threshold to its enforcing
+tests or procedure.
 
 ## Status
 
@@ -28,6 +32,7 @@ accepts them, the thresholds below are proposals and those items stay open.
 | Throughput       | Same sixteen rows; bytes/s for codec and outbound, messages/s otherwise | Yes, proposed       |
 | Allocations      | Codec wrap/decode plus the three pipeline stages                        | Yes, proposed       |
 | Copied bytes     | Per-seam byte counts asserted by the test suite, inbound included       | Yes, deterministic  |
+| Serializer       | Shared-payload address, allocation, and bytes; both codecs              | Yes, deterministic  |
 | Fragmentation    | Paired fragmented and unfragmented wrap                                 | Informational only  |
 
 The rows are stated this way because a reader must not infer coverage from the
@@ -39,7 +44,10 @@ asserted per seam by `wireframe_testing/tests/copied_bytes.rs`, and buffer
 identity and the per-operation allocation bounds are asserted by
 `wireframe_testing/tests/pipeline_allocation_invariants`. A regression in
 either fails a gate; the timing tables remain captures that a later comparison
-interprets.
+interprets. A third gate states the serializer materialization itself: the
+shared-payload witness and its allocation control in the same two targets
+assert the address, the copied bytes, and the allocation window. None of the
+three depends on host load.
 
 Two units appear under throughput and the difference is deliberate. The codec
 and outbound stages traverse the payload, so payload bytes per second is a real
@@ -448,9 +456,12 @@ construction: both codecs store the handed-in `Bytes` in their frame type.
 
 The assertion lives in `wireframe_testing/tests/copied_bytes.rs` rather than in
 a report, so a regression fails the build. It covers all four codec and
-payload-class workloads and states the pre-migration outbound total as two
-payload copies per message: one serializer materialization and one transport
-framing copy. A post-migration capture must halve that total.
+payload-class workloads and states the encoded outbound total as two payload
+copies per message: one serializer materialization and one transport framing
+copy. That total stays at `2P` for an encoded message and for the frozen
+harness, whose message holds a `Vec`. A shared message falls to `P` after item
+`11.1.2`; the [shared-payload witness](#what-the-migration-must-remove) states
+that, because neither a Criterion workload nor the frozen harness can.
 
 Allocation counts are not a substitute for this measurement. An allocation
 counter cannot see a copy into an already-allocated buffer, which is exactly
@@ -462,6 +473,41 @@ The codec allocation benchmark does not execute the serializer-to-`Bytes` path,
 so its windows do not observe the first two sites at all. That is a harness
 boundary, not a limit of the allocator: a bench that ran the serializer would
 count its allocation.
+
+## What the migration must remove
+
+[ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+defines the materialization that roadmap item `11.1.2` must remove. It is the
+*contract-forced* copy: a payload-sized buffer allocated and filled only because
+`Serializer::serialize` must return an owned `Vec<u8>`, even when the message
+already holds its encoded bytes in a shareable buffer.
+
+Messages fall into two classes:
+
+- A *shared* message holds its encoded bytes as a `Bytes` value. After item
+  `11.1.2`, the frame payload must have the same address, the content must be
+  unchanged, no crate-owned site may record serializer bytes, and the seam may
+  make no payload-sized allocation.
+- An *encoded* message must be written by an encoding serializer such as
+  Bincode. It still writes `P` bytes once. That encode is inherent, not a
+  materialization, and item `11.1.2` does not remove it.
+
+Per-seam totals after item `11.1.2`:
+
+| Seam                          | Shared message | Encoded message |
+| ----------------------------- | -------------- | --------------- |
+| Serializer materialization    | `0`            | `P`             |
+| `Vec<u8>` to `Bytes` hand-off | `0`            | `0`             |
+| Frame construction            | `0`            | `0`             |
+| Transport framing copy        | `P`            | `P`             |
+| Outbound total                | `P`            | `2P`            |
+
+No Criterion workload can evidence the removal: the timed outbound harness
+serializes a `Vec`-holding message, whose copy remains. The removal is
+evidenced only by the deterministic shared-payload witness, its allocation
+check, and the address control. The Bincode path is bounded instead by a
+no-regression guard: at most one payload-sized buffer, an allocation-operation
+count independent of payload class, and no extra copied bytes.
 
 ## Inversion register
 
@@ -476,34 +522,32 @@ gate cannot drift apart.
 
 <!-- inversion-register:start -->
 
-- `outbound_path_copies_the_payload_twice_per_message` in
-  `wireframe_testing/tests/copied_bytes.rs` — states the pre-migration outbound
-  total of `2P`; flips when item `11.1.2` removes the serializer
-  materialization, leaving `P`.
-- `harness_serializer_copies_the_payload_once_at_each_seam` in
-  `wireframe_testing/tests/copied_bytes.rs` — states the harness serializer's
-  `P`-byte materialization; flips when item `11.1.2` makes serializer output
-  shared instead of materialized.
-- `default_serializer_and_handoff_copy_the_payload_once` in
-  `wireframe_testing/tests/copied_bytes.rs` — states the production
-  serializer's materialization; flips when item `11.1.2` lands.
 - `inbound_decode_copies_the_payload_once` in
   `wireframe_testing/tests/copied_bytes.rs` — states the inbound decode copy;
   flips when item `11.1.1` shares the frame's payload with the envelope.
 - `seams_charge_one_payload_per_message_at_any_size` in
   `wireframe_testing/tests/copied_bytes.rs` — states one payload charge per
-  message at both seams for any payload length; flips when items `11.1.1` and
-  `11.1.2` stop materializing the decoded and encoded buffers.
-- `production_outbound_allocates_one_payload` in
-  `wireframe_testing/tests/pipeline_allocation_invariants/checks/handoff.rs` —
-  states that one outbound message allocates between `P` and `2P` bytes; flips
-  when item `11.1.2` shares the serializer output instead of materializing it.
+  message at both seams for any payload length; its inbound half flips at item
+  `11.1.1`, and its outbound Bincode half stays a guard under threshold `T3`.
+- `shared_payload_output_matches_the_switch` in
+  `wireframe_testing/tests/copied_bytes/shared_payload.rs` — states the
+  contract-forced serializer copy; flips when item `11.1.2` sets
+  `SERIALIZER_OUTPUT` to `Shared`.
+- `shared_payload_output_matches_the_switch_at_any_length` in
+  `wireframe_testing/tests/copied_bytes/shared_payload.rs` — states the same
+  contract over every non-empty length; flips with item `11.1.2`.
+- `shared_payload_allocation_matches_the_switch` in
+  `wireframe_testing/tests/pipeline_allocation_invariants/checks/shared.rs` —
+  states the seam's payload allocation; flips with item `11.1.2`.
 
 <!-- inversion-register:end -->
 
 An assertion that is deleted by a migration item rather than inverted is not
 registered: `default_serializer_leaves_no_spare_capacity` disappears with the
-hand-off it controls when item `11.1.2` lands.
+hand-off it controls when item `11.1.2` lands. Assertions whose totals do not
+change are guards, not inversions: the Bincode and frozen-harness outbound
+totals stay at `2P` and are named under thresholds `T3` and `T6` in the
+[threshold register](#threshold-register).
 
 ## Read-only and mutation paths
 
@@ -538,37 +582,129 @@ explain itself. None is accepted until a performance reviewer agrees to it.
 
 - Both sides run through the same entry point on the same machine with the same
   features. The baseline side is this revision with this document's capture.
-- The primary comparison is Criterion's change estimate against this baseline.
-  Save a named baseline when a stable handle is wanted:
+- The comparison is interleaved. Build the baseline and candidate bench
+  executables once, then run them back to back in three or more rounds. In each
+  round every workload runs the prebuilt baseline (A) and then the candidate
+  (B), sharing one `CRITERION_HOME`; the first round saves the named baseline
+  and later rounds compare against it.
+- `T1` is stated on Criterion's **median** time change. Throughput is derived:
+  a median time increase of `est` basis points lowers throughput by
+  `10000·est / (10000 + est)` basis points. So +10 % time is −9.09 %
+  throughput, and −10 % throughput needs +11.1 % time.
+- The per-workload noise term is `N_w = max(1 %, |A₁ − A₂|)`, where `A₁` and
+  `A₂` are the baseline runs from adjacent rounds. The 1 % floor matches
+  Criterion 0.8.2's default `noise_threshold`.
+- A workload is inconclusive, not failed, only when `|A₁ − A₂| ≥ 5 %`, half of
+  the 10 % regression limit. An inconclusive workload is re-run; it is never
+  waived.
+- Record `/proc/loadavg` with each round, and `/proc/pressure/cpu` where the
+  kernel exposes pressure-stall information (this host does not, so its absence
+  is recorded rather than treated as an error). Report the per-workload maximum
+  drift with the fraction of workloads at or above 5 %.
+- Benchmark identifiers are frozen with any `_allocs_<n>` suffix stripped;
+  allocation counts are compared separately under `T3`.
+- An identifier that embeds a value measured at start-up cannot be matched
+  between runs. The `codec/fragmentation_overhead` group suffixes its
+  fragmented identifiers with the ratio measured by its own baseline, so the two
+  `fragmented` workloads lie outside the threshold set and are excluded from
+  the interleaved drift record; the two `unfragmented` workloads keep stable
+  identifiers and remain comparable. Each probe record states the exclusion.
+  Giving the fragmented pair a stable identifier is harness maintenance, not a
+  threshold change.
+- A harness edit that only adapts a signature, leaving the timed region
+  unchanged, does not invalidate the comparison. A changed timed region does.
+- The verdict numbers are unchanged: `R` = 10 % and the noise floor is 1 %.
 
-  ```sh
-  cargo bench --bench codec_performance --bench pipeline_performance \
-    --features test-support,benchmark-counters -- --save-baseline zero-copy-pre-migration
-  cargo bench --bench codec_performance --bench pipeline_performance \
-    --features test-support,benchmark-counters -- --baseline zero-copy-pre-migration
-  ```
+```sh
+export CRITERION_HOME="$PWD/target/criterion-aa-probe"
+RUSTFLAGS="-D warnings" cargo bench --no-run \
+  --bench codec_performance --bench pipeline_performance \
+  --features test-support,benchmark-counters
+```
 
-  A bare `cargo bench` and `make bench-codec` do not link identically. If the
-  baseline side is saved through `cargo`, the comparison side must be run the
-  same way so the difference cancels.
-- Record the host load average with each capture. A capture taken on an idle
-  host is not comparable with one taken under the load described above.
+Run each prebuilt executable back to back, workload by workload, for each
+round. Round `a1` saves the named baseline; later rounds compare against it. A
+bare `cargo bench` and `make bench-codec` do not link identically, so both
+sides of a comparison use the same entry point.
+
+```sh
+for round in a1 a2 a3; do
+  cat /proc/loadavg
+  cat /proc/pressure/cpu 2>/dev/null || echo 'pressure/cpu: unavailable'
+  if [ "$round" = a1 ]; then flag="--save-baseline a1"; else flag="--baseline-lenient a1"; fi
+  for exe in <codec_performance> <pipeline_performance>; do
+    "$exe" --bench $flag
+  done
+done
+```
+
+Find the executables from the `Executable ... (path)` lines Cargo prints after
+`cargo bench --no-run`; this workspace emits them under
+`target/release/build/wireframe/<hash>/out/` rather than `target/release/deps/`.
+
 - Compare only like units. A stage measured in messages per second is compared
   against the same stage, never against a bytes-per-second row.
 
+### A–A probe record (2026-12-13)
+
+The probe ran the same prebuilt executables for three rounds back to back: `a1`
+saved the named baseline and `a2` and `a3` compared against it with
+`--baseline-lenient a1`. Round-start load averages were 28.16, 22.60, and 29.93
+on 24 hardware threads; `/proc/pressure/cpu` is unavailable on this kernel.
+Thirty-four workloads compared: 4 encode, 4 decode, 2 unfragmented
+fragmentation, and 24 pipeline. The two ratio-suffixed fragmented workloads
+were excluded under the identifier rule above.
+
+| Round pair   | Median absolute change | Workloads at or above 5 % | Maximum |
+| ------------ | ---------------------: | ------------------------: | ------: |
+| `a2` vs `a1` | 3.1 %                  | 10 of 34                  | 44.0 %  |
+| `a3` vs `a1` | 41.0 %                 | 24 of 34                  | 161.5 % |
+
+Only 7 of the 34 workloads stayed below 5 % on both comparisons and on their
+mutual disagreement. The ten workloads at or above the 5 % floor on the first
+pair were:
+
+| Workload                                                                     | `a2` vs `a1` | `a3` vs `a1` |
+| ---------------------------------------------------------------------------- | -----------: | -----------: |
+| `pipeline/hooks/hook_mutation_hotline_large_mutating`                        | −44.0 %      | −41.0 %      |
+| `pipeline/middleware/middleware_passthrough_hotline_large_readonly`          | −10.6 %      | +4.7 %       |
+| `pipeline/outbound/outbound_serialize_length_delimited_small`                | −9.8 %       | −7.0 %       |
+| `codec/fragmentation_overhead/unfragmented/large`                            | −9.5 %       | +113.8 %     |
+| `pipeline/middleware/middleware_passthrough_hotline_large_mutating`          | −9.4 %       | +48.5 %      |
+| `pipeline/hooks/hook_mutation_hotline_small_mutating`                        | −7.8 %       | +54.3 %      |
+| `pipeline/middleware/middleware_passthrough_length_delimited_large_mutating` | −6.5 %       | +64.4 %      |
+| `pipeline/outbound/outbound_serialize_hotline_large`                         | −6.0 %       | −6.6 %       |
+| `pipeline/hooks/hook_mutation_length_delimited_large_mutating`               | +5.4 %       | +87.9 %      |
+| `pipeline/middleware/middleware_passthrough_hotline_small_readonly`          | −5.1 %       | +59.8 %      |
+
+An earlier attempt was discarded. Its `a1` round ran at load 105–171 while `a2`
+and `a3` ran at about 19.6; 33 of 34 workloads moved by 5 % or more, with a
+maximum of 87.8 %. That pair is exactly the failure the load band exists to
+catch.
+
+Conclusion: on a host shared with other agents, a single interleaved pass
+cannot certify `T1`'s 10 % limit for most workloads. The inconclusive rule
+applies to the workloads above, and a verdict needs a quiet host inside the C4
+load band. The thresholds remain proposals until the named performance reviewer
+records that run.
+
 ### Throughput and latency regression limits
 
-T1. A workload fails when the change estimate is worse than +10 % latency (or
-equivalently more than 10 % lower throughput) **and** the lower confidence
-bound of that change also exceeds +1 %, the noise threshold. The estimate shows
-the regression; the lower bound rules out a noise-only artefact. This rule
-applies per workload, never to an average: a 10 % loss on the default path is
-not offset by a gain elsewhere.
+T1. A workload fails when the median time change is worse than +10 % **and**
+the lower confidence bound of that change also exceeds `N_w`, the per-workload
+noise term defined in the comparison protocol. The estimate shows the
+regression; the lower bound rules out a noise-only artefact. This rule applies
+per workload, never to an average: a 10 % loss on the default path is not
+offset by a gain elsewhere. It is stated on time only; the throughput
+equivalence is derived as in the comparison protocol.
 
 T2. On the named baseline machine only, a large-payload workload must not fall
-below these absolute floors, set at 90 % of the measured estimate and rounded
-down. They are a tripwire for a structural change that a relative comparison
-against a corrupted baseline could hide:
+below these absolute floors, set at 90 % of the C4 estimate and rounded down.
+They are a tripwire for a structural change that a relative comparison against
+a corrupted baseline could hide; a breach triggers an interleaved re-run and
+never fails a release on its own. The floors come from C4, whose host load was
+18–22 on 24 hardware threads; a capture taken outside that band is not
+comparable with them.
 
 | Workload                        | Floor    |
 | ------------------------------- | -------- |
@@ -582,24 +718,28 @@ Small-payload floors are deliberately not set. At tens of nanoseconds with 0–1
 
 ### Allocation, copy, and sharing limits
 
-T3. No measured workload may increase its allocation count. Concretely, the
-decode count stays at 3.0 allocations per iteration for the length-delimited
-codec and 2.0 for Hotline; the codec encode window stays at 3 allocations per
-16-iteration batch; middleware pass-through stays at 35 per batch; hook
-dispatch at 3; and each outbound pass at 18.
+T3. No measured workload may increase its allocation count. Test-enforced
+checks are the Bincode allocation-operation count's independence from payload
+class (`bincode_outbound_allocation_ops_are_class_independent`), the read-only
+middleware and hook counts (`read_only_middleware_counts_match` and
+`read_only_hook_counts_match`), and the one-payload hand-off
+(`production_outbound_allocates_one_payload`). Benchmark-label counts are
+procedure: the decode count stays at 3.0 allocations per iteration for the
+length-delimited codec and 2.0 for Hotline; the codec encode window stays at 3
+allocations per 16-iteration batch; middleware pass-through stays at 35 per
+batch; hook dispatch at 3; and each outbound pass at 18. Identifiers are
+compared with the `_allocs_<n>` suffix stripped.
 
-T4. The post-migration default outbound path must show zero new payload-buffer
-allocations and zero new copied bytes between serialization and `wrap_payload`.
-This is evidenced by both an allocation count and a pointer-identity test
-comparing `as_ptr()` across the hand-off, modelled on the existing codec
-pointer-identity assertions. A timing improvement alone does not satisfy T4.
-The assertion that states the outbound two-copy total today is
-`outbound_path_copies_the_payload_twice_per_message`, supported by the per-seam
-assertions `harness_serializer_copies_the_payload_once_at_each_seam` and
-`default_serializer_and_handoff_copy_the_payload_once`, all in
-`wireframe_testing/tests/copied_bytes.rs`, alongside the codec pointer-identity
-tests in `src/codec/tests/mod.rs`. Item `11.1.2` inverts them; until then, they
-state the two-copy total.
+T4. For a serializer that returns a shared buffer, the post-migration seam must
+show all of the following: the frame payload has the same address as the
+message's buffer, the content is unchanged, no crate-owned site records
+serializer bytes, and the seam makes no payload-sized allocation. The evidence
+is the shared-payload witness (`shared_payload_output_matches_the_switch` and
+its generated property), the allocation check
+(`shared_payload_allocation_matches_the_switch`), the address control
+(`direct_wrap_keeps_the_address`), and the roadmap coupling test
+(`switch_tracks_roadmap_item_11_1_2`). A timing improvement alone does not
+satisfy T4.
 
 T5. A read-only stage must add no payload-buffer allocation and no payload byte
 copy per operation. The middleware chain's async plumbing allocates about two
@@ -614,17 +754,77 @@ must not copy on its read-only branch. The enforcing checks live in
 copying controls are `mutating_hook_changes_buffer`,
 `copying_hook_relocates_buffer`, and `copying_middleware_relocates_buffer`.
 
-T6. A post-migration outbound total above one payload copy per message fails
-the copied-byte gate. The pre-migration assertion
-`outbound_path_copies_the_payload_twice_per_message` in
-`wireframe_testing/tests/copied_bytes.rs` encodes the current two-copy total,
-so the migration must lower it to one copy; a performance reviewer must agree
-to that change before it lands.
+T6. For a shared message, a post-migration outbound total above one payload
+copy per message fails the copied-byte gate: the shared witness falls from `P`
+serializer bytes to zero, leaving only the transport copy. The Bincode and
+frozen-harness totals stay at `2P`; they are guards, not migration targets. The
+encoding serializer still writes `P` bytes once, and ADR 0030 says so.
 
 T7. A stage with no harness has no threshold and is reported as unmeasured. It
-is not assumed unchanged. No stage is in that position now; the
-[justified exceptions](#justified-exceptions) section records the measurement
-choices that remain.
+is not assumed unchanged. No stage is in that position now. Three outbound
+copies are named as justified exceptions rather than measured:
+
+- the serializer seam in `send_response_framed`, until item `11.1.2` moves the
+  copied-byte recorder to the buffer-building sites;
+- the `tokio-util` length-prefix copies inside the caller-supplied encoder in
+  `send_response_framed` and the client sink, which happen in third-party code
+  wireframe never calls; and
+- the test helpers `src/testkit/fragment_drive.rs`, `src/testkit/support.rs`,
+  and `fragmenter.rs`, which are outside the measured workload matrix.
+
+### Threshold register
+
+Every threshold above names its enforcing tests or procedure here. The
+`threshold_register_matches_the_prose` test parses this block, derives the
+identifier set from the prose, and fails when the two disagree, when a named
+test or file is absent, when an allocation-binary check is not registered, or
+when a procedure names no heading. A threshold enforced in several files gets
+one entry per file.
+
+<!-- threshold-register:start -->
+
+- `T1` `procedure` `Comparison protocol` — interleaved median time change.
+- `T2` `procedure` `Throughput and latency regression limits` — tripwire
+  floors, re-run on breach.
+- `T3` `test`
+  `wireframe_testing/tests/pipeline_allocation_invariants/checks/guards.rs`
+  `bincode_outbound_allocation_ops_are_class_independent` — Bincode allocation
+  operations.
+- `T3` `test`
+  `wireframe_testing/tests/pipeline_allocation_invariants/checks/stages.rs`
+  `read_only_middleware_counts_match` `read_only_hook_counts_match` — read-only
+  allocation counts.
+- `T3` `test`
+  `wireframe_testing/tests/pipeline_allocation_invariants/checks/handoff.rs`
+  `production_outbound_allocates_one_payload` — one payload allocation.
+- `T3` `procedure` `Pipeline allocations` — benchmark allocation labels.
+- `T4` `test` `wireframe_testing/tests/copied_bytes/shared_payload.rs`
+  `shared_payload_output_matches_the_switch` `direct_wrap_keeps_the_address` —
+  address identity and the control.
+- `T4` `test`
+  `wireframe_testing/tests/pipeline_allocation_invariants/checks/shared.rs`
+  `shared_payload_allocation_matches_the_switch` — allocation window.
+- `T4` `test` `wireframe_testing/tests/copied_bytes/inversion_register.rs`
+  `switch_tracks_roadmap_item_11_1_2` — roadmap coupling.
+- `T5` `test`
+  `wireframe_testing/tests/pipeline_allocation_invariants/checks/stages.rs`
+  `read_only_middleware_pass_stays_below_payload`
+  `read_only_hooks_stay_below_payload` `middleware_preserves_buffer`
+  `hooks_preserve_buffer` `mutating_hook_changes_buffer`
+  `copying_hook_relocates_buffer` `copying_middleware_relocates_buffer` —
+  read-only byte bound, buffer preservation, and mutation controls.
+- `T6` `test` `wireframe_testing/tests/copied_bytes/shared_payload.rs`
+  `shared_payload_output_matches_the_switch`
+  `shared_payload_output_matches_the_switch_at_any_length` — shared serializer
+  bytes fall from `P` to zero.
+- `T6` `test` `wireframe_testing/tests/copied_bytes.rs`
+  `outbound_path_copies_the_payload_twice_per_message`
+  `default_serializer_and_handoff_copy_the_payload_once`
+  `harness_serializer_copies_the_payload_once_at_each_seam` — encoded and
+  frozen-harness guards stay at `2P`.
+- `T7` `procedure` `Justified exceptions` — uncounted copies named.
+
+<!-- threshold-register:end -->
 
 ### Correctness coupling
 
@@ -647,6 +847,13 @@ worse than no benchmark.
 "Present" means the suite exists at the measured revision. A release candidate
 must re-run every suite under roadmap item `13.2.1`; a threshold check on an
 unvalidated candidate is not evidence.
+
+## Threshold review record
+
+Not yet reviewed. Acceptance requires a named performance reviewer to accept
+[ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+and record, for each threshold, its disposition and the blob identifier of the
+reviewed revision of this document. Until then the thresholds are proposals.
 
 ## Justified exceptions
 
@@ -683,6 +890,14 @@ than left implicit:
   unless it answers the discovery protocol, so the target lists itself as one
   unit when nextest passes `--list` and runs every check on any other
   invocation.
+- **Three outbound copies are uncounted by design.** The serializer seam in
+  `send_response_framed` is uncounted until item `11.1.2` moves the recorder to
+  the buffer-building sites. The `tokio-util` length-prefix copies in
+  `send_response_framed` and the client sink happen inside a caller-supplied or
+  third-party encoder that wireframe never calls. The test helpers
+  `src/testkit/fragment_drive.rs`, `src/testkit/support.rs`, and
+  `fragmenter.rs` are outside the measured workload matrix. Threshold `T7`
+  records all three.
 
 ## Reproducing
 

@@ -3887,6 +3887,40 @@ coverage job fails before running any test. `AccessMode::Copying` in the same
 helper module is a seeded fault for those checks — it must relocate the buffer,
 and it is never timed.
 
+A third gate states the serializer materialization rather than a total. The
+test-private witness at `wireframe_testing/tests/witness/shared_payload.rs`
+serializes a message that already holds its encoded bytes as `Bytes` through
+`benchmark_encode_message_frame`, and asserts the frame payload's address
+against the message buffer, the copied-byte count, and the allocation window.
+Its `SERIALIZER_OUTPUT` switch names the serializer contract in force:
+`Materialized` states today's contract-forced copy, and `Shared` states the
+post-migration hand-off. Roadmap item `11.1.2` flips the switch; the
+`switch_tracks_roadmap_item_11_1_2` test fails if the roadmap item is ticked
+while the switch still says `Materialized`. The witness is the only sanctioned
+shared-payload witness. It stays test-private because `wireframe_testing` is a
+published crate, so harnesses must not grow their own; a target that needs one
+includes the file with `#[path]`.
+
+Two registers in `docs/zero-copy-benchmark-baselines.md` enforce the
+documentation side. The inversion register lists assertions that state a
+pre-migration total and names the roadmap item that flips each one. The
+threshold register names, for every acceptance threshold, the tests that
+enforce it or the procedure that defines it. Both registers are parsed by the
+same helper in `wireframe_testing/tests/copied_bytes/doc_register.rs`; the
+threshold register also checks that its identifier set equals the prose's, that
+every named test exists in a loaded source, that a check in the harness-free
+allocation binary is also listed in its `CHECKS`, and that every procedure
+names an existing heading. Adding a threshold without a register entry,
+deleting a named test, or renaming a heading fails `make test`.
+
+Change a threshold only through an ADR 0030 amendment accepted by the named
+performance reviewer. Change the witness switch only together with roadmap item
+`11.1.2`. The comparison procedure is the interleaved round protocol in the
+baselines document: run the prebuilt baseline and candidate executables back to
+back, workload by workload, under one `CRITERION_HOME`, and judge the median
+time change against the per-workload noise term. A single-run comparison on
+this host cannot return a verdict.
+
 The helpers behind those checks are public through
 `wireframe_testing::codec_benchmarks`: `StageOutcome` reports the buffer
 addresses before and after a stage together with the resulting payload,
