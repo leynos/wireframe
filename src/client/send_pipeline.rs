@@ -228,15 +228,13 @@ where
 
         let mut last_span = None;
         let mut frames_sent: u64 = 0;
+        let message = FragmentMessage {
+            envelope: &envelope,
+            correlation_id,
+        };
         for fragment in batch {
             match self
-                .send_fragment(
-                    fragment,
-                    &envelope,
-                    correlation_id,
-                    frames_sent,
-                    span_for_frame,
-                )
+                .send_fragment(fragment, &message, frames_sent, span_for_frame)
                 .await
             {
                 Ok(span) => {
@@ -266,8 +264,7 @@ where
     async fn send_fragment<SpanFn>(
         &mut self,
         fragment: FragmentFrame,
-        envelope: &Envelope,
-        correlation_id: Option<u64>,
+        message: &FragmentMessage<'_>,
         frames_sent: u64,
         span_for_frame: &mut SpanFn,
     ) -> Result<Option<Span>, (Option<Span>, ClientError)>
@@ -275,13 +272,15 @@ where
         SpanFn: FnMut(&TracingConfig, usize) -> Span,
     {
         let mut fragment_bytes = self
-            .encode_fragment(envelope, fragment)
+            .encode_fragment(message.envelope, fragment)
             .map_err(|err| (None, partial_write(err, frames_sent)))?;
         crate::benchmark_counters::record_serialized(fragment_bytes.len());
 
-        if let Err(source) =
-            self.invoke_outbound_hooks(&mut fragment_bytes, FrameOrigin::Request, correlation_id)
-        {
+        if let Err(source) = self.invoke_outbound_hooks(
+            &mut fragment_bytes,
+            FrameOrigin::Request,
+            message.correlation_id,
+        ) {
             return Err((
                 None,
                 ClientError::HookRejected {
@@ -312,6 +311,17 @@ pub(crate) fn classify_write_error(error: ClientError, frames_sent: u64) -> Clie
         frames_sent,
         source: Box::new(error),
     }
+}
+
+/// One outbound logical message being fragmented.
+///
+/// The envelope and its correlation identifier travel together so the
+/// per-fragment helper takes one context rather than loose arguments.
+struct FragmentMessage<'a> {
+    /// Envelope whose payload is being split.
+    envelope: &'a Envelope,
+    /// Correlation identifier stamped on the request, when known.
+    correlation_id: Option<u64>,
 }
 
 /// Wrap a post-first-frame preparation failure in [`ClientError::PartialWrite`].
