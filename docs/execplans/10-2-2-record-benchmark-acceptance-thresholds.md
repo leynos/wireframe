@@ -156,7 +156,7 @@ Spare capacity in one category never offsets another.
 
 ### Recorded tolerance escalation (2026-12-10)
 
-The implementation measures **1,833 net code lines across 29 non-ExecPlan
+The implementation measures **1,835 net code lines across 29 non-ExecPlan
 files**, against the approved limits of 800 code lines and 24 files. That
 measurement includes the Clippy fixes and the two CodeScene refactors made
 after the gates first ran. Configuration (7 of 12 lines) and documentation (516
@@ -172,8 +172,8 @@ verification the plan itself requires:
 - per-item doc comments, which `missing_docs_in_private_items` denies without.
 
 The proposed revised limits are **1,800 net code lines and 28 files**; the
-final measured total of 1,833 lines and 29 files exceeds even that proposal by
-33 lines and one file, because the CodeScene remediation split the roadmap
+final measured total of 1,835 lines and 29 files exceeds even that proposal by
+35 lines and one file, because the CodeScene remediation split the roadmap
 coupling into its own module. The 400-line per-file cap still holds.
 Interactive approval could not be obtained in this session, so this entry
 records the deviation for review rather than silently rewriting the approved
@@ -347,10 +347,10 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   exit 0, including the spelling gate), `make nixie` (03:12:31, exit 0),
   `make lint` (05:07:34, exit 0, one invocation covering rustdoc, Clippy,
   Whitaker, Python docstrings, yamllint and actionlint), and `make test`
-  (10:41:14, exit 0, 139 test binaries, 0 failures). The new allocation checks
-  appear in the test output: "the shared-payload witness allocation matches the
-  switch" and "Bincode outbound allocation operations are class-independent"
-  both pass. Full log:
+  (10:41:14, exit 0, every test binary reported `test result: ok`, 0 failures).
+  The new allocation checks appear in the test output: "the shared-payload
+  witness allocation matches the switch" and "Bincode outbound allocation
+  operations are class-independent" both pass. Full log:
   `/tmp/gate-chain-wireframe-10-2-2-record-benchmark-acceptance-thresholds.out`.
 - (2026-12-13) The pushed pull request failed CodeScene's changed-line gate on
   four new test files: `inversion_register.rs` and `threshold_register.rs` were
@@ -650,13 +650,18 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   - Date/Author: 2026-11-28, planning agent.
 - D13. Decision: propose revised implementation tolerances of 1,800 net code
   lines and 28 files, subject to user approval.
-  - Measured: 1,653 code lines and 27 files; configuration and documentation
-    remain within their approved limits.
+  - Measured at approval time: 1,653 code lines and 27 files; configuration
+    and documentation remained within their approved limits.
+  - Measured at delivery (after the CodeScene remediation and the rebase):
+    1,835 code lines and 29 non-ExecPlan files, which exceeds even this
+    proposal by 35 lines and one file.
   - Why: the estimate undercounted the typed error variants, the negative
     controls, and the per-item docs that the lint policy requires. Cutting to
     800 would remove required verification, not incidental code.
-  - Status: proposed and exposed for review; interactive approval was
-    unavailable in this session.
+  - Status: proposed, not approved. The delivered scope (1,835 lines, 29
+    files) also exceeds the proposed limit, so the user must decide whether to
+    accept the larger scope, require the leaner variant, or split the excess
+    into a follow-up. Merging does not constitute that approval.
   - Date/Author: 2026-12-10, implementation agent.
 
 ## Outcomes & retrospective
@@ -1660,6 +1665,16 @@ operation counts, and A–A probe results are to be added here.
   allocated in 3 operations for the small class and 14 for the large class with
   LengthDelimited; a growing writer would make the count depend on payload
   size". The file was restored afterwards.
+- (2026-12-13) Independent address-branch red evidence, added after CodeRabbit
+  noted that the earlier `Shared` red run stopped at the copied-byte assertion
+  before reaching the address comparison. With `SERIALIZER_OUTPUT = Shared`,
+  the copied-byte assertion hoisted below the address assertion, and the run
+  filtered to `shared_payload_output_matches_the_switch`, the addresses failed
+  on both sides of the comparison for all nine cases: "Expected: is equal to
+  the expected address, which isn't equal to the actual address". That is the
+  `Shared` branch failing on address identity, not on the byte count. The
+  switch and assertion order were restored, and the test files carry no diff
+  from the committed state.
 
 ## Interfaces and dependencies
 

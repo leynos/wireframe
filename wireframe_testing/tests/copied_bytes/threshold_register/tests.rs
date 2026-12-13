@@ -145,6 +145,16 @@ fn shape_cases() -> Vec<BadDocument> {
         },
         BadDocument {
             prose: Some("T1. rule."),
+            register: "- `T1` `test` `some/file.rs` `present_test` — first\n- `T1` `test` \
+                       `some/file.rs` `present_test` — second",
+            sources: SOME_SOURCE,
+            expected: || ThresholdError::DuplicateEntry {
+                identifier: "T1".to_owned(),
+                file: "some/file.rs".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. rule."),
             register: "- `T1` `test` `some/file.rs` — x",
             sources: SOME_SOURCE,
             expected: || ThresholdError::TestWithoutNames {
@@ -212,6 +222,23 @@ fn kind_cases() -> Vec<BadDocument> {
             },
         },
     ]
+}
+
+#[test]
+fn an_import_without_a_registration_is_not_a_registered_check() {
+    let registry = "use checks::sample::unregistered_check;\n\nconst CHECKS: [(&str, fn()); 1] \
+                    =\n    [(\"some other check\", other)];\n";
+    let registered = "const CHECKS: [(&str, fn()); 1] = [\n    (\n        \"a label\",\n        \
+                      some_check,\n    ),\n];\n";
+
+    assert!(
+        !registered_check(registry, "unregistered_check"),
+        "an import of a check must not count as its registration in CHECKS"
+    );
+    assert!(
+        registered_check(registered, "some_check"),
+        "a function paired in CHECKS must count as registered"
+    );
 }
 
 #[test]

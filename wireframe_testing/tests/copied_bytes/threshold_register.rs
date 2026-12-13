@@ -332,12 +332,29 @@ fn test_problem(
             file: file.0.clone(),
         });
     }
-    if file.as_str().contains(ALLOCATION_TARGET) && !CHECK_REGISTRY.contains(&format!("{test},")) {
+    if file.as_str().contains(ALLOCATION_TARGET) && !registered_check(CHECK_REGISTRY, test) {
         return Some(ThresholdError::UnregisteredCheck {
             test: test.to_owned(),
         });
     }
     None
+}
+
+/// Reports whether `test` is a member of the allocation binary's `CHECKS`.
+///
+/// Each `CHECKS` element pairs a display label with the check function. A plain
+/// `contains` search over the whole file would also match the function's import
+/// line, so removing a check from `CHECKS` while keeping its import would still
+/// pass. This reads only the array body and matches the function identifier at
+/// the end of a pairing line, a shape an import line never has.
+fn registered_check(registry: &str, test: &str) -> bool {
+    let Some((_, body)) = registry.split_once("const CHECKS") else {
+        return false;
+    };
+    let Some((members, _)) = body.split_once("];") else {
+        return false;
+    };
+    members.contains(&format!("\n        {test},\n"))
 }
 
 #[cfg(test)]
