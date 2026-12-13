@@ -156,12 +156,14 @@ Spare capacity in one category never offsets another.
 
 ### Recorded tolerance escalation (2026-12-10)
 
-The implementation measures **1,835 net code lines across 29 non-ExecPlan
-files**, against the approved limits of 800 code lines and 24 files. That
-measurement includes the Clippy fixes and the two CodeScene refactors made
-after the gates first ran. Configuration (7 of 12 lines) and documentation (516
-of 650 lines) remain within budget. The overrun is concentrated in the
-verification the plan itself requires:
+Measured against the live PR base `26ccced6` (the same commit `origin/main`
+pointed at), with `docs/execplans/**` excluded, the implementation measures
+**1,879 net code lines across 29 non-ExecPlan files**, against the approved
+limits of 800 code lines and 24 files. That measurement includes the Clippy
+fixes and the two CodeScene refactors made after the gates first ran.
+Configuration (7 of 12 lines) and documentation (516 of 650 lines) remain
+within budget. The overrun is concentrated in the verification the plan itself
+requires:
 
 - the shared register parser and its unit tests (205 lines);
 - the threshold register, its typed error-variant enum, and the nine-plus
@@ -172,8 +174,8 @@ verification the plan itself requires:
 - per-item doc comments, which `missing_docs_in_private_items` denies without.
 
 The proposed revised limits are **1,800 net code lines and 28 files**; the
-final measured total of 1,835 lines and 29 files exceeds even that proposal by
-35 lines and one file, because the CodeScene remediation split the roadmap
+final measured total of 1,879 lines and 29 files exceeds even that proposal by
+79 lines and one file, because the CodeScene remediation split the roadmap
 coupling into its own module. The 400-line per-file cap still holds.
 Interactive approval could not be obtained in this session, so this entry
 records the deviation for review rather than silently rewriting the approved
@@ -652,13 +654,14 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   lines and 28 files, subject to user approval.
   - Measured at approval time: 1,653 code lines and 27 files; configuration
     and documentation remained within their approved limits.
-  - Measured at delivery (after the CodeScene remediation and the rebase):
-    1,835 code lines and 29 non-ExecPlan files, which exceeds even this
-    proposal by 35 lines and one file.
+  - Measured at delivery against base `26ccced6`, ExecPlan excluded: 1,879 code
+    lines and 29 non-ExecPlan files, which exceeds this proposal by 79 lines and
+    one file. The plan's original tolerance base predates the rebase, so the
+    comparison basis is the live PR base, not the original revision.
   - Why: the estimate undercounted the typed error variants, the negative
     controls, and the per-item docs that the lint policy requires. Cutting to
     800 would remove required verification, not incidental code.
-  - Status: proposed, not approved. The delivered scope (1,835 lines, 29
+  - Status: proposed, not approved. The delivered scope (1,879 lines, 29
     files) also exceeds the proposed limit, so the user must decide whether to
     accept the larger scope, require the leaner variant, or split the excess
     into a follow-up. Merging does not constitute that approval.
