@@ -40,10 +40,18 @@ use wireframe_testing::codec_benchmarks::{
 
 // A test-file crate root resolves `mod` beside itself rather than in its own
 // directory, so the split module needs an explicit path.
+#[path = "copied_bytes/doc_register.rs"]
+mod doc_register;
 #[path = "copied_bytes/inversion_register.rs"]
 mod inversion_register;
 #[path = "copied_bytes/properties.rs"]
 mod properties;
+#[path = "copied_bytes/shared_payload.rs"]
+mod shared_payload;
+#[path = "copied_bytes/threshold_register.rs"]
+mod threshold_register;
+#[path = "witness/shared_payload.rs"]
+mod witness;
 
 /// Builds the workload for one codec and payload class.
 const fn workload(codec: CodecUnderTest, payload_class: PayloadClass) -> BenchmarkWorkload {
