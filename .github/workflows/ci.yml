@@ -65,7 +65,8 @@ jobs:
     # post-merge validation, now free, and writes no Rust cache (see Setup
     # Rust).
     runs-on: >-
-      ${{ (github.event_name == 'push'
+      ${{ (vars.UBICLOUD_RUNNERS == 'off'
+      || github.event_name == 'push'
       || github.event.pull_request.head.repo.fork
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
@@ -267,7 +268,7 @@ jobs:
   # Pushes only, so a pull request sees a skipped job and nothing else.
   cache-warmup:
     if: github.event_name == 'push'
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 60
     permissions:
       contents: read
