@@ -86,8 +86,9 @@ Success is measured by the following outcomes:
   See the [zero-copy benchmark plan](zero-copy-benchmark-plan.md).
   - [x] Cover inbound decode, middleware pass-through, request-hook mutation,
     and outbound encode for the default codec path.
-  - [x] Include at least one protocol-native example codec to confirm the plan
-    is not length-delimited specific. `HotlineFrameCodec` fills this role.
+  - [x] Include at least one non-length-delimited example codec to confirm the
+    plan is not length-delimited specific. `FixedHeaderFrameCodec` fills this
+    role.
 - [ ] 1.2.2. Record baseline measurements and acceptance thresholds. Requires
   1.2.1. Partially delivered: the baselines and proposed thresholds are
   published in

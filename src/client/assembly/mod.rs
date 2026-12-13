@@ -132,7 +132,12 @@ impl<S> ClientAssembly<S> {
         let reassembler = fragmentation.filter(|_| enabled).map(new_reassembler);
         let active_assembler = assembler.filter(|_| enabled);
         let assembly_state = active_assembler.as_ref().map(|_| {
-            crate::app::new_message_assembly_state(fragmentation, frame_budget, None, None)
+            crate::app::new_message_assembly_state(
+                fragmentation,
+                frame_budget,
+                None,
+                crate::app::MessageAssemblyConfig::new(),
+            )
         });
         Self {
             ops: active_ops,
@@ -312,22 +317,24 @@ impl<S> ClientAssembly<S> {
     /// not itself leave one, such as a completed message that finished while
     /// another series was still live. Its own admission cannot rearm the timer,
     /// so the earliest remaining partial's deadline is restored here.
-    fn rearm_deadline(&mut self) {
-        let earliest = self.earliest_partial_start();
-        self.deadline = earliest.and_then(|start| start.checked_add(self.timeout));
-    }
+    fn rearm_deadline(&mut self) { self.deadline = self.earliest_partial_deadline(); }
 
-    /// Return the start time of the oldest retained partial, if any.
-    fn earliest_partial_start(&self) -> Option<Instant> {
-        let fragment_start = self
+    /// Return the earliest deadline among the retained partials, if any.
+    ///
+    /// The fragment layer stores a start time per partial, while the protocol
+    /// layer already exposes the earliest expiry across buffered and streaming
+    /// assemblies. Reducing both to deadlines keeps the two comparable.
+    fn earliest_partial_deadline(&self) -> Option<Instant> {
+        let fragment_deadline = self
             .reassembler
             .as_ref()
-            .and_then(Reassembler::first_partial_start);
-        let message_start = self
+            .and_then(Reassembler::first_partial_start)
+            .and_then(|start| start.checked_add(self.timeout));
+        let message_deadline = self
             .assembly_state
             .as_ref()
-            .and_then(MessageAssemblyState::first_partial_start);
-        match (fragment_start, message_start) {
+            .and_then(MessageAssemblyState::next_expiry);
+        match (fragment_deadline, message_deadline) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }

@@ -63,6 +63,7 @@ pub(super) fn test_pool_slot(
         codec: ClientCodecConfig::default(),
         socket_options: SocketOptions::default(),
         preamble_config: None,
+        preamble_timeout: Some(crate::preamble::DEFAULT_PREAMBLE_TIMEOUT),
         lifecycle_hooks: LifecycleHooks::default(),
         request_hooks: RequestHooks::default(),
         tracing_config: TracingConfig::default(),

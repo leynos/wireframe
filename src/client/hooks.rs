@@ -30,10 +30,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Handler invoked when a client connection is established.
 ///
-/// Called after the TCP connection is established and preamble exchange (if
-/// configured) succeeds. The handler can perform authentication or other setup
-/// tasks and returns connection-specific state stored for the connection's
-/// lifetime.
+/// Called after the transport is established (a fresh TCP connection or a
+/// caller-supplied stream) and preamble exchange, if configured, succeeds. The
+/// handler can perform authentication or other setup tasks and returns
+/// connection-specific state stored for the connection's lifetime.
 ///
 /// # Examples
 ///

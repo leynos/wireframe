@@ -2,6 +2,8 @@
 
 mod accept;
 #[cfg(test)]
+mod accept_backoff_tests;
+#[cfg(test)]
 mod accept_panic_tests;
 mod backoff;
 mod server;

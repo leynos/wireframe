@@ -13,22 +13,16 @@
 //! carried without middleware transformation, so a streaming route never
 //! enters a prepared service chain.
 
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use monotony::{MonotonicClock, StdMonotonicClock};
 use tokio::{
     io::{self, AsyncRead, AsyncWrite},
     sync::mpsc,
 };
-use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
+use self::time_source::SystemPreparationTimeSource;
 use super::{
     PrepareError,
     builder::{
@@ -39,12 +33,14 @@ use super::{
     inbound_handler::{ConnectionProcessingContext, build_route_chains_owned, process_connection},
     lifecycle::{ConnectionSetup, ConnectionTeardown},
     memory_budgets::MemoryBudgets,
+    message_assembly_config::MessageAssemblyConfig,
     middleware_types::ResponseHandler,
 };
 use crate::{
+    close::ConnectionStop,
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ErasedProtocolError, WireframeProtocol},
+    hooks::{ConnectionOrigin, ErasedProtocolError, WireframeProtocol},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     metrics::{self, PreparationOutcome},
@@ -53,6 +49,8 @@ use crate::{
 };
 
 mod accessors;
+
+mod time_source;
 
 mod compat;
 
@@ -123,8 +121,8 @@ pub struct PreparedApp<
     pub(in crate::app) read_timeout_ms: u64,
     /// Optional byte caps protecting message and connection memory usage.
     pub(in crate::app) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(in crate::app) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(in crate::app) message_assembly: MessageAssemblyConfig,
     /// Optional hook consulted when a decoder fails on a live connection.
     pub(in crate::app) recovery_hook: Option<Arc<dyn RecoveryPolicyHook>>,
     /// Global recovery settings copied into each connection.
@@ -141,17 +139,6 @@ trait PreparationTimeSource {
 
     /// Return the elapsed duration since a captured preparation point.
     fn elapsed(&self, started_at: Self::StartedAt) -> Duration;
-}
-
-/// Production time source backed by the monotonic standard-library clock.
-struct SystemPreparationTimeSource;
-
-impl PreparationTimeSource for SystemPreparationTimeSource {
-    type StartedAt = Instant;
-
-    fn start(&self) -> Self::StartedAt { Instant::now() }
-
-    fn elapsed(&self, started_at: Self::StartedAt) -> Duration { started_at.elapsed() }
 }
 
 impl<S, C, E, F> WireframeApp<S, C, E, F>
@@ -228,7 +215,7 @@ where
             message_assembler,
             read_timeout_ms,
             memory_budgets,
-            max_concurrent_assemblies,
+            message_assembly,
             recovery_hook,
             recovery_config,
         } = self;
@@ -253,7 +240,7 @@ where
             fragmentation,
             read_timeout_ms,
             memory_budgets,
-            max_concurrent_assemblies,
+            message_assembly,
             recovery_hook,
             recovery_config,
         })
@@ -268,10 +255,10 @@ where
 struct ConnectionAttempt<'a> {
     /// Clock used to measure the connection's duration.
     clock: &'a dyn MonotonicClock,
-    /// Token whose cancellation stops this connection.
-    shutdown: &'a CancellationToken,
-    /// Peer address the accept loop resolved, when it has one.
-    peer_addr: Option<SocketAddr>,
+    /// Signals that stop this connection or close it gracefully.
+    stop: &'a ConnectionStop,
+    /// Accept-side facts the server resolved, empty outside a server.
+    origin: ConnectionOrigin,
 }
 
 impl<S, C, E, F> PreparedApp<S, C, E, F>
@@ -306,24 +293,30 @@ where
     where
         W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        self.handle_connection_with_shutdown(stream, CancellationToken::new(), None)
-            .await
+        self.handle_connection_with_shutdown(
+            stream,
+            ConnectionStop::default(),
+            ConnectionOrigin::default(),
+        )
+        .await
     }
 
-    /// Handle an accepted connection, stopping it when `shutdown` is cancelled.
+    /// Handle an accepted connection under the server's stop signals.
     ///
     /// The server passes its worker shutdown token here so a connection whose
     /// peer stopped reading cannot pin a graceful drain: its pending write is
-    /// abandoned, which closes the connection. It also passes the peer address
-    /// the accept loop already resolved, so connection-scoped diagnostics name
-    /// the same peer the preamble hooks were given. Callers outside the server
-    /// keep using [`Self::handle_connection_result`], whose token is never
-    /// cancelled and which has no peer address to report.
+    /// abandoned, which closes the connection. Its drain signal closes the
+    /// connection gracefully instead. The server also passes the
+    /// [`ConnectionOrigin`] its handshake resolved, so diagnostics name the
+    /// peer the preamble hooks were given and protocol hooks can read the
+    /// accepted preamble. Callers outside the server keep using
+    /// [`Self::handle_connection_result`], whose token is never cancelled and
+    /// which has no accept side to report.
     pub(crate) async fn handle_connection_with_shutdown<W>(
         &self,
         stream: W,
-        shutdown: CancellationToken,
-        peer_addr: Option<SocketAddr>,
+        stop: ConnectionStop,
+        origin: ConnectionOrigin,
     ) -> io::Result<()>
     where
         W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -332,8 +325,8 @@ where
             stream,
             ConnectionAttempt {
                 clock: &StdMonotonicClock,
-                shutdown: &shutdown,
-                peer_addr,
+                stop: &stop,
+                origin,
             },
         )
         .await
@@ -350,8 +343,8 @@ where
     {
         let ConnectionAttempt {
             clock,
-            shutdown,
-            peer_addr,
+            stop,
+            origin,
         } = attempt;
         metrics::inc_prepared_connection_uses();
         let started_at = clock.now();
@@ -374,12 +367,13 @@ where
                 fragmentation: self.fragmentation,
                 protocol_hooks: self.protocol_hooks(),
                 memory_budgets: self.memory_budgets,
-                max_concurrent_assemblies: self.max_concurrent_assemblies,
+                message_assembly: self.message_assembly,
                 read_timeout_ms: self.read_timeout_ms,
                 push_queues: self.push_queues(),
                 session_registry: Arc::clone(&self.session_registry),
-                peer_addr,
-                shutdown,
+                origin,
+                shutdown: &stop.shutdown,
+                drain: &stop.drain,
                 recovery_hook: self.recovery_hook.as_deref(),
                 recovery_config: self.recovery_config.clone(),
             },

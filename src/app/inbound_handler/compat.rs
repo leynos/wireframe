@@ -20,6 +20,7 @@ use super::{
     with_codec_frame_limit,
 };
 use crate::{
+    close::DrainSignal,
     codec::FrameCodec,
     frame::FrameMetadata,
     message::{DecodeWith, EncodeWith},
@@ -50,6 +51,7 @@ where
         // This compatibility path has no server shutdown signal, so its
         // connection token is never cancelled from outside.
         let shutdown = CancellationToken::new();
+        let drain = DrainSignal::default();
         process_connection(
             stream,
             ConnectionProcessingContext {
@@ -64,11 +66,12 @@ where
                 fragmentation: self.fragmentation,
                 protocol_hooks: self.protocol_hooks(),
                 memory_budgets: self.memory_budgets,
-                max_concurrent_assemblies: self.max_concurrent_assemblies,
+                message_assembly: self.message_assembly,
                 recovery_hook: self.recovery_hook.as_deref(),
                 recovery_config: self.recovery_config.clone(),
                 read_timeout_ms: self.read_timeout_ms,
                 shutdown: &shutdown,
+                drain: &drain,
                 push_queues: with_codec_frame_limit(
                     self.push_queues.clone().unwrap_or_default(),
                     &self.codec,
@@ -76,7 +79,7 @@ where
                 session_registry: Arc::clone(&self.session_registry),
                 // This compatibility path is handed a stream rather than an
                 // accepted socket, so it has no peer address to report.
-                peer_addr: None,
+                origin: crate::hooks::ConnectionOrigin::default(),
             },
         )
         .await

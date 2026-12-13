@@ -17,7 +17,7 @@ use super::{
     slot::PoolSlot,
 };
 use crate::{
-    client::{ClientError, connect_parts::ClientBuildParts},
+    client::{ClientCodecConfig, ClientError, connect_parts::ClientBuildParts},
     serializer::Serializer,
 };
 
@@ -48,7 +48,7 @@ where
     pub(crate) async fn connect(
         addr: SocketAddr,
         pool_config: ClientPoolConfig,
-        parts: ClientBuildParts<S, P, C>,
+        parts: ClientBuildParts<S, P, C, ClientCodecConfig, tokio::net::TcpStream>,
     ) -> Result<Self, ClientError> {
         let fairness_policy = pool_config.fairness_policy_value();
         let max_waiters = pool_config.max_waiters_value();

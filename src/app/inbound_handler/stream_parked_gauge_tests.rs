@@ -72,11 +72,18 @@ enum Ending {
     TaskAbort,
     /// A streaming handler unwinds through the connection loop.
     HandlerPanic,
+    /// A graceful close lands while two messages are parked.
+    CloseDuringDrain,
 }
 
 impl Ending {
     /// Every ending the parent requires evidence for.
-    const ALL: [Self; 3] = [Self::NormalExit, Self::TaskAbort, Self::HandlerPanic];
+    const ALL: [Self; 4] = [
+        Self::NormalExit,
+        Self::TaskAbort,
+        Self::HandlerPanic,
+        Self::CloseDuringDrain,
+    ];
 
     /// Name of the child test that drives this ending.
     const fn child(self) -> &'static str {
@@ -84,6 +91,7 @@ impl Ending {
             Self::NormalExit => "child_normal_exit",
             Self::TaskAbort => "child_task_abort",
             Self::HandlerPanic => "child_handler_panic",
+            Self::CloseDuringDrain => "child_close_during_drain",
         }
     }
 
@@ -93,6 +101,7 @@ impl Ending {
             Self::NormalExit => "normal_exit",
             Self::TaskAbort => "task_abort",
             Self::HandlerPanic => "handler_panic",
+            Self::CloseDuringDrain => "close_during_drain",
         }
     }
 }
@@ -192,7 +201,7 @@ fn gauge_reads(snapshotter: &Snapshotter, expected: f64) -> bool {
 /// is observed by yielding until it lands. The wait is bounded by
 /// [`STEP_WAIT`] on the clock rather than by a count of yields, which would
 /// measure neither wall time nor the progress of the task being watched.
-async fn await_gauge(snapshotter: &Snapshotter, expected: f64) -> TestResult<()> {
+pub(super) async fn await_gauge(snapshotter: &Snapshotter, expected: f64) -> TestResult<()> {
     let observe = async {
         loop {
             if gauge_reads(snapshotter, expected) {

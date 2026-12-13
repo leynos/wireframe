@@ -317,12 +317,12 @@ where
 /// #     app::{Envelope, WireframeApp},
 /// #     serializer::{BincodeSerializer, Serializer},
 /// # };
-/// # use wireframe::codec::examples::HotlineFrameCodec;
+/// # use wireframe::codec::examples::FixedHeaderFrameCodec;
 /// # use wireframe_testing::{
 /// #     drive_with_slow_codec_payloads, SlowIoConfig, SlowIoPacing,
 /// # };
 /// # async fn demo() -> std::io::Result<()> {
-/// let codec = HotlineFrameCodec::new(4096);
+/// let codec = FixedHeaderFrameCodec::new(4096);
 /// let app = WireframeApp::new()
 ///     .map_err(|error| std::io::Error::other(format!("app init: {error}")))?
 ///     .with_codec(codec.clone());

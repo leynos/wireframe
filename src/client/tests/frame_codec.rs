@@ -81,6 +81,30 @@ proptest! {
     }
 }
 
+proptest! {
+    /// An incomplete frame is never consumed, whatever the prefix or split.
+    #[test]
+    fn default_decoder_keeps_incomplete_frames(
+        format in length_format(),
+        payload in vec(any::<u8>(), 1..=MAX_GENERATED_PAYLOAD),
+        keep in any::<usize>(),
+    ) {
+        let config = ClientCodecConfig::default()
+            .length_format(format)
+            .max_frame_length(MAX_GENERATED_PAYLOAD);
+        let wire = frame_codec_bytes(config, &payload)?;
+        let retained_len = keep.min(wire.len().saturating_sub(1));
+        let mut truncated = wire.clone();
+        truncated.truncate(retained_len);
+        let buffered = truncated.clone();
+
+        let decoded = config.decoder().decode(&mut truncated)?;
+
+        prop_assert!(decoded.is_none(), "an incomplete frame must not decode");
+        prop_assert_eq!(truncated, buffered, "the input buffer must be unchanged");
+    }
+}
+
 #[rstest]
 #[case::at_limit(64, true)]
 #[case::over_limit(65, false)]
@@ -140,6 +164,32 @@ fn default_codec_wraps_an_owned_payload_without_copying() {
         frame.as_ptr(),
         storage,
         "a serialized payload has one owner, so framing it must reuse its allocation"
+    );
+}
+
+/// A partial frame must stay in the buffer: `into_transport` returns it later.
+#[rstest]
+#[case::two_byte_big_endian(LengthFormat::u16_be())]
+#[case::two_byte_little_endian(LengthFormat::u16_le())]
+#[case::four_byte_big_endian(LengthFormat::u32_be())]
+#[case::four_byte_little_endian(LengthFormat::u32_le())]
+fn default_decoder_keeps_an_incomplete_frame_in_the_buffer(#[case] format: LengthFormat) {
+    let config = ClientCodecConfig::default()
+        .length_format(format)
+        .max_frame_length(64);
+    let mut wire = frame_codec_bytes(config, b"payload").expect("a short payload should encode");
+    wire.truncate(wire.len() - 1);
+    let buffered = wire.clone();
+
+    let decoded = config
+        .decoder()
+        .decode(&mut wire)
+        .expect("an incomplete frame must not raise a decode error");
+
+    assert!(decoded.is_none(), "an incomplete frame must not decode");
+    assert_eq!(
+        wire, buffered,
+        "an incomplete frame must stay in the read buffer for into_transport"
     );
 }
 

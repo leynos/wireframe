@@ -20,11 +20,17 @@ fn compile_tests() {
     t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
     t.pass("tests/ui/client_multiplex_api.rs");
     t.pass("tests/ui/codec_shared_const_api.rs");
+    t.pass("tests/ui/fixed_header_codec_aliases.rs");
     t.pass("tests/ui/const_config_docs_example.rs");
     t.pass("tests/ui/fragment_const_api.rs");
     t.pass("tests/ui/streaming_route_const_api.rs");
     t.compile_fail("tests/ui/streaming_route_rejects_non_send_handler.rs");
     t.pass("tests/ui/app_const_api.rs");
+    t.pass("tests/ui/close_const_api.rs");
+    t.compile_fail("tests/ui/response_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_outcome_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_request_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_error_exhaustive_match.rs");
     t.pass("tests/ui/app_recovery_hook.rs");
     t.pass("tests/ui/app_response_sends_const_api.rs");
     t.pass("tests/ui/server_const_api.rs");
@@ -46,13 +52,22 @@ fn compile_tests() {
     t.pass("tests/ui/client_error_wildcard_match.rs");
     t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
     t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
+    t.pass("tests/ui/client_preamble_legacy_handler.rs");
+    t.pass("tests/ui/client_preamble_reply_handler.rs");
     t.pass("tests/ui/client_with_codec.rs");
+    t.pass("tests/ui/client_for_stream_connect_with_pass.rs");
+    t.compile_fail("tests/ui/client_for_stream_connect_rejected.rs");
+    // Pooling needs a TCP stream the pool can dial, so `connect_pool` is
+    // absent once a supplied stream is selected.
+    #[cfg(feature = "pool")]
+    t.compile_fail("tests/ui/client_for_stream_connect_pool_rejected.rs");
     t.compile_fail("tests/ui/client_codec_setter_after_with_codec.rs");
     t.compile_fail("tests/ui/client_codec_config_on_custom_codec.rs");
     t.compile_fail("tests/ui/message_assembly_error_exhaustive_match.rs");
     t.pass("tests/ui/wireframe_testing_exports.rs");
     t.pass("tests/ui/connection_context_default_construction.rs");
     t.compile_fail("tests/ui/connection_context_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/connection_context_preamble_requires_static.rs");
     t.pass("tests/ui/protocol_hooks_construction.rs");
     t.pass("tests/ui/server_shutdown_auto_traits.rs");
     t.pass("tests/ui/server_task_guard_join.rs");
@@ -120,5 +135,3 @@ fn trybuild_target_directory(cargo: &str) -> Result<Utf8PathBuf, Box<dyn Error>>
         .ok_or_else(|| io::Error::other("cargo metadata omitted target_directory"))?;
     Ok(Utf8PathBuf::from(target))
 }
-// weave: run 'weave explain tests/compile_error.rs' for per-hunk detail, 'weave check' to verify
-// your resolution

@@ -86,6 +86,17 @@ fn arm_deadline(deadline: &mut Option<Instant>, read_timeout_ms: u64) -> Instant
     *deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(read_timeout_ms))
 }
 
+/// Convert an assembly deadline to the connection's timer clock.
+///
+/// [`MessageAssemblyState`] records its deadlines with [`std::time::Instant`],
+/// while the connection's timers use Tokio's clock. On a real-time runtime the
+/// two advance together. A paused Tokio clock does not rebase the converted
+/// instant, so the deadline can already be in the past for the timer while the
+/// state has not expired; the wait then wakes immediately and finds nothing to
+/// purge. That is a paused-clock limitation left for a follow-up, not a
+/// production path.
+fn assembly_deadline(expiry: std::time::Instant) -> Instant { Instant::from_std(expiry) }
+
 /// Start the next idle interval after a purge.
 fn restart_deadline(deadline: &mut Option<Instant>, read_timeout_ms: u64) {
     *deadline = Some(Instant::now() + Duration::from_millis(read_timeout_ms));
@@ -132,10 +143,23 @@ impl<'a> InboundExpiry<'a> {
         }
     }
 
-    /// Instant at which the current silence expires buffered state.
-    pub(super) fn due(&mut self) -> Instant { arm_deadline(self.deadline, self.read_timeout_ms) }
+    /// Instant at which this state next has something to purge.
+    ///
+    /// The idle deadline bounds how long the silence since the last read may
+    /// last. An assembly's own expiry can fall sooner, and the wait must end
+    /// then so the assembly is evicted at its configured time rather than on
+    /// the next idle wake-up.
+    pub(super) fn due(&mut self) -> Instant {
+        let read_deadline = arm_deadline(self.deadline, self.read_timeout_ms);
+        self.assembly
+            .as_ref()
+            .and_then(MessageAssemblyState::next_expiry)
+            .map_or(read_deadline, |expiry| {
+                read_deadline.min(assembly_deadline(expiry))
+            })
+    }
 
-    /// Purge expired assemblies once the deadline has passed.
+    /// Purge expired assemblies once the earliest purge deadline has passed.
     ///
     /// The deadline is shared with the read path, so a purge here is the same
     /// event that path would have performed; the next silence starts from now
@@ -143,9 +167,17 @@ impl<'a> InboundExpiry<'a> {
     /// are recorded for the loop rather than failed here, because forwarding
     /// their replies needs the reader this write is holding.
     pub(super) fn expire_silence(&mut self) {
-        if arm_deadline(self.deadline, self.read_timeout_ms) <= Instant::now() {
-            let purged = super::super::frame_handling::purge_expired_assemblies(self.assembly);
-            self.evicted_streams.extend_from_slice(purged.streaming());
+        let now = Instant::now();
+        if self.due() > now {
+            return;
+        }
+        let purged = super::super::frame_handling::purge_expired_assemblies(self.assembly);
+        self.evicted_streams.extend_from_slice(purged.streaming());
+        // Restart the idle interval only when the idle deadline is what
+        // passed. A purge at an assembly expiry leaves the silence running,
+        // so the next wait is bounded by the next assembly deadline instead
+        // of a whole fresh interval.
+        if arm_deadline(self.deadline, self.read_timeout_ms) <= now {
             restart_deadline(self.deadline, self.read_timeout_ms);
         }
     }
@@ -229,7 +261,17 @@ impl<T, F> InboundFrames<T, F> {
         // The shared deadline, not a fresh timer: a push that interrupted an
         // earlier read has already spent part of this silence, and the state it
         // is meant to purge must not get a whole new interval.
-        let deadline = arm_deadline(&mut self.read_deadline, read_timeout_ms);
+        let read_deadline = arm_deadline(&mut self.read_deadline, read_timeout_ms);
+        // A live assembly's expiry can fall before the idle deadline. Waking
+        // then is what evicts it at its configured time instead of on the next
+        // idle wake-up, which can be a configured interval as long as a day.
+        let deadline = self
+            .message_assembly
+            .as_ref()
+            .and_then(MessageAssemblyState::next_expiry)
+            .map_or(read_deadline, |expiry| {
+                read_deadline.min(assembly_deadline(expiry))
+            });
         let remaining = deadline.saturating_duration_since(Instant::now());
         let next = tokio::select! {
             biased;
@@ -237,9 +279,12 @@ impl<T, F> InboundFrames<T, F> {
             frame = poll_frame(&mut self.pending, reader, remaining) => frame?,
         };
         if matches!(next, NextFrame::TimedOut) {
-            // The interval is spent, so the next silence starts now rather than
-            // leaving an expired deadline that every later read would trip.
-            restart_deadline(&mut self.read_deadline, read_timeout_ms);
+            // Restart the idle interval only when the idle deadline is what
+            // passed. A wake at an assembly expiry leaves the silence running,
+            // so the next wait is bounded by the next assembly deadline.
+            if read_deadline <= Instant::now() {
+                restart_deadline(&mut self.read_deadline, read_timeout_ms);
+            }
         } else {
             self.read_deadline = None;
         }

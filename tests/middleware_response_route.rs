@@ -60,6 +60,11 @@ enum MiddlewareMode {
     ShortCircuit(Vec<u8>),
     /// Call the route handler, then replace its response with fresh bytes.
     Replace(Vec<u8>),
+    /// Call the route twice and return the second response.
+    ///
+    /// The second call publishes its own body and close; returning it must
+    /// deliver the second body rather than the first.
+    Twice,
 }
 
 /// Middleware that edits a response route's request and response frame.
@@ -96,6 +101,7 @@ impl Transform<HandlerService<Envelope>> for ResponseRouteMiddleware {
                         MiddlewareMode::ShortCircuit(bytes.clone())
                     }
                     MiddlewareMode::Replace(bytes) => MiddlewareMode::Replace(bytes.clone()),
+                    MiddlewareMode::Twice => MiddlewareMode::Twice,
                 },
             },
         )
@@ -118,6 +124,15 @@ where
         let correlation_id = request.correlation_id();
         if let MiddlewareMode::ShortCircuit(bytes) = &self.mode {
             return Ok(ServiceResponse::new(bytes.clone(), correlation_id));
+        }
+        if matches!(&self.mode, MiddlewareMode::Twice) {
+            // The first reply is discarded; only the second is returned.
+            let _first = Next::new(&self.inner).call(request).await?;
+            // The second call rebuilds the request, as retrying middleware
+            // commonly does.
+            return Next::new(&self.inner)
+                .call(ServiceRequest::new(vec![b'T'], correlation_id))
+                .await;
         }
         let next = Next::new(&self.inner);
         let mut response = next.call(request).await?;
@@ -263,6 +278,36 @@ async fn observe_route(
         forwarded: forwarded_request,
         seen: handler_request,
     })
+}
+
+/// Handler that answers with the first payload byte it receives.
+fn echo_marker_handler() -> ResponseHandler<Envelope> {
+    Arc::new(|request: &Envelope| {
+        let marker = request.payload_bytes().first().copied().unwrap_or_default();
+        let id = request.id();
+        Box::pin(async move { Response::Single(Envelope::new(id, None, vec![marker])) })
+    })
+}
+
+/// A middleware that calls the route twice returns the second call's reply.
+///
+/// The second call rebuilds the request and publishes its own deferred body.
+/// If the two calls shared one body slot, the client would receive the first
+/// call's bytes instead of the second's.
+#[tokio::test]
+async fn a_second_route_call_delivers_its_own_body() -> TestResult {
+    let app = WireframeApp::<BincodeSerializer, (), Envelope>::default()
+        .route_response(RESPONSE_ROUTE, echo_marker_handler())?
+        .wrap(ResponseRouteMiddleware {
+            forwarded: Arc::new(Mutex::new(Vec::new())),
+            mode: MiddlewareMode::Twice,
+        })?;
+
+    let payloads = exchange(app, 1).await?;
+    ensure(
+        payloads == vec![vec![b'T']],
+        format!("the second call's body must be delivered, not the first's: {payloads:?}"),
+    )
 }
 
 /// Middleware edits a response route's request without rewriting its body.

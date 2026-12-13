@@ -27,7 +27,7 @@ use wireframe_testing::{TestError, TestResult};
 #[cfg(feature = "metrics")]
 use super::super::stream_outcome_support::{paused_block_on, recorded};
 use super::{
-    STALLED_BODY_BOUND,
+    super::stream_types::STALLED_BODY_BOUND,
     watch_support::{
         App,
         STEP_WAIT,
@@ -357,3 +357,9 @@ async fn a_chunk_stalled_behind_a_buffered_frame_ends_its_body() -> TestResult {
     joined??;
     Ok(())
 }
+
+// The connection-level admission-expiry scenario lives apart to keep this
+// module within the line cap.
+#[cfg(feature = "metrics")]
+#[path = "stream_admission_expiry_tests.rs"]
+mod expiry_tests;

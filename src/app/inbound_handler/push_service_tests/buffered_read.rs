@@ -126,6 +126,8 @@ async fn a_stalled_push_write_keeps_the_first_item_it_read(
     #[from(blocked_transport)] mut harness: TransportRig,
 ) {
     let shutdown = CancellationToken::new();
+    // No close is requested during these writes.
+    let control = crate::close::CloseControl::new();
     let peer_eof = CancellationToken::new();
     let mut inbound = empty_inbound();
     let mut reader = failure_then_frame(&shutdown);
@@ -143,6 +145,7 @@ async fn a_stalled_push_write_keeps_the_first_item_it_read(
         ),
         peer_eof: &peer_eof,
         shutdown: &shutdown,
+        close: &control,
     };
 
     let written = write_stalled(&mut harness, &mut batch).await;

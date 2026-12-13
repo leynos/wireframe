@@ -4,11 +4,16 @@
 //! a new builder value. These helpers centralize that reconstruction, so every
 //! type-changing method names only what it actually changes.
 
-use std::{num::NonZeroUsize, sync::Arc};
+use std::sync::Arc;
 
 use super::WireframeApp;
 use crate::{
-    app::{envelope::Packet, lifecycle::ConnectionSetup, memory_budgets::MemoryBudgets},
+    app::{
+        envelope::Packet,
+        lifecycle::ConnectionSetup,
+        memory_budgets::MemoryBudgets,
+        message_assembly_config::MessageAssemblyConfig,
+    },
     codec::FrameCodec,
     hooks::{ErasedProtocolError, WireframeProtocol},
     message_assembler::MessageAssembler,
@@ -20,7 +25,7 @@ use crate::{
 /// Groups the type-changing parameters for [`WireframeApp::rebuild_with_params`].
 ///
 /// Consolidates serializer, codec, protocol, fragmentation, message assembler,
-/// memory budgets, and the concurrent-assembly cap into a single value to keep
+/// memory budgets, and the message-assembly limits into a single value to keep
 /// the rebuild signature concise.
 pub(super) struct RebuildParams<S2, F2: FrameCodec> {
     /// Serializer to carry into the rebuilt application type.
@@ -40,8 +45,8 @@ pub(super) struct RebuildParams<S2, F2: FrameCodec> {
     pub(super) message_assembler: Option<Box<dyn MessageAssembler>>,
     /// Memory limits retained across a type transition.
     pub(super) memory_budgets: Option<MemoryBudgets>,
-    /// Concurrent-assembly cap retained across a type transition.
-    pub(super) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Message-assembly limits retained across a type transition.
+    pub(super) message_assembly: MessageAssemblyConfig,
 }
 
 impl<S, C, E, F> WireframeApp<S, C, E, F>
@@ -84,7 +89,7 @@ where
             fragmentation: params.fragmentation,
             message_assembler: params.message_assembler,
             memory_budgets: params.memory_budgets,
-            max_concurrent_assemblies: params.max_concurrent_assemblies,
+            message_assembly: params.message_assembly,
             recovery_hook: self.recovery_hook,
             recovery_config: self.recovery_config,
         }
@@ -119,7 +124,7 @@ where
             fragmentation: self.fragmentation,
             message_assembler: self.message_assembler,
             memory_budgets: self.memory_budgets,
-            max_concurrent_assemblies: self.max_concurrent_assemblies,
+            message_assembly: self.message_assembly,
             recovery_hook: self.recovery_hook,
             recovery_config: self.recovery_config,
         }

@@ -89,14 +89,11 @@ mod diagnostics_tests;
 #[path = "dispatch_tests.rs"]
 mod dispatch_tests;
 
-use std::{
-    collections::HashMap,
-    io,
-    net::SocketAddr,
-    num::NonZeroUsize,
-    panic::AssertUnwindSafe,
-    sync::Arc,
-};
+#[cfg(test)]
+#[path = "recovery_peer_tests.rs"]
+mod recovery_peer_tests;
+
+use std::{collections::HashMap, io, panic::AssertUnwindSafe, sync::Arc};
 
 use finalizer::{ConnectionFinalizer, FinalizationOutcome};
 use futures::FutureExt;
@@ -111,11 +108,13 @@ use super::{
     inbound_handler::core::{StreamProcessingContext, process_stream},
     lifecycle::ConnectionTeardown,
     memory_budgets::MemoryBudgets,
+    message_assembly_config::MessageAssemblyConfig,
 };
 use crate::{
+    close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ErasedProtocolError, ProtocolHooks},
+    hooks::{ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
@@ -152,18 +151,20 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(crate) message_assembly: MessageAssemblyConfig,
     /// Maximum interval to wait for the next inbound frame.
     pub(crate) read_timeout_ms: u64,
     /// Per-connection shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
+    /// Server drain signal; requesting it closes this connection gracefully.
+    pub(crate) drain: &'a DrainSignal,
     /// Template cloned to build this connection's push queues.
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry this connection publishes its push handle to.
     pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
-    /// Peer address of the accepted socket, when the server reported one.
-    pub(crate) peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the server resolved before handing over the stream.
+    pub(crate) origin: ConnectionOrigin,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.
@@ -279,12 +280,13 @@ where
             fragmentation,
             protocol_hooks,
             memory_budgets,
-            max_concurrent_assemblies,
+            message_assembly,
             read_timeout_ms,
             shutdown,
+            drain,
             push_queues,
             session_registry,
-            peer_addr,
+            origin,
             recovery_hook,
             recovery_config,
         } = config;
@@ -300,14 +302,15 @@ where
                 fragmentation,
                 protocol_hooks,
                 memory_budgets,
-                max_concurrent_assemblies,
+                message_assembly,
                 recovery_hook,
                 recovery_config,
                 read_timeout_ms,
                 shutdown,
+                drain,
                 push_queues,
                 session_registry,
-                peer_addr,
+                origin,
             },
         )
         .await

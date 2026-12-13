@@ -1121,7 +1121,13 @@ ordered multi-message replies for established database protocols.
     writes bounded bytes, including zero, then closes with metrics separating
     it from setup faults and no error-level log or handler-error metric.
     Fixtures consume a fixed-size raw header without a bincode type and expose
-    setup metadata to handlers. Apply the four added setup consumer criteria in
+    setup metadata to handlers. A client runs the framed client over a
+    caller-supplied stream with no TCP socket, and recovering the transport
+    returns its exact unread bytes; a server setup outcome can hand the owned
+    stream, under the same accounting and shutdown supervision, to
+    application code (see
+    [ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md)).
+    Apply the four added setup consumer criteria in
     [RFC 0005 acceptance](rfcs/rfc-0005-negotiated-transport-entry-points.md#acceptance);
     qualification of the complete ACP toy remains in 21.8.7. See
     [#1015](https://github.com/leynos/wireframe/issues/1015), and
@@ -1317,6 +1323,11 @@ for acceptance; the broader protocol matrix does not gate this slice.
     external process status separate. Public examples cover stdio-style and
     in-memory transports. Negotiated upgrades and durable reattachment remain
     separate capabilities, not prerequisites or implied guarantees.
+  - The framed client already accepts a caller-supplied stream and can return
+    it with its unread bytes (see
+    [ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md));
+    this item still owns the role-neutral duplex actor and separately typed
+    halves.
 - [ ] 21.8.6. Implement publication evidence and pressure-independent closure.
   - Requires 21.8.5.
   - See [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md) and

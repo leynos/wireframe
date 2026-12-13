@@ -7,13 +7,14 @@ use bincode::Encode;
 use super::WireframeClientBuilder;
 use crate::{
     client::{
+        ClientCodecConfig,
         ClientError,
         pool::{ClientPoolConfig, WireframeClientPool},
     },
     serializer::Serializer,
 };
 
-impl<S, P, C> WireframeClientBuilder<S, P, C>
+impl<S, P, C> WireframeClientBuilder<S, P, C, ClientCodecConfig, tokio::net::TcpStream>
 where
     S: Serializer + Clone + Send + Sync + 'static,
     P: Encode + Clone + Send + Sync + 'static,
@@ -22,7 +23,8 @@ where
     /// Establish a pooled client with warm reusable sockets.
     ///
     /// Each slot in the returned pool preserves preamble state until `bb8`
-    /// recycles the idle socket.
+    /// recycles the idle socket. The pool always dials TCP, so the builder
+    /// must still be in its default `TcpStream` state.
     ///
     /// # Errors
     ///

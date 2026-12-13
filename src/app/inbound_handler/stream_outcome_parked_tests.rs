@@ -14,17 +14,19 @@ use futures::StreamExt;
 use tokio::time::Instant;
 
 use super::{
+    super::stream_prefilled::refuse_prefilled,
     PrefilledOffer,
     deliver_prefilled,
     lookup_streaming_handler,
-    refuse_prefilled,
     refuse_unrouted,
 };
 use crate::{
     app::inbound_handler::{
         stream_handles::ChunkBudget,
         stream_outcome_support::{counted, paused_block_on, reading_route, recorded, wait},
+        stream_terminal::WaitWindow,
     },
+    close::CloseControl,
     metrics::StreamingBodyOutcome,
     request::{QueuedBytes, accounted_body_channel},
 };
@@ -66,10 +68,15 @@ const fn tight_budget() -> ChunkBudget {
 #[test]
 fn an_affordable_prefilled_body_is_counted_as_delivered() {
     let (sender, mut body) = accounted_body_channel(1, QueuedBytes::new());
+    let close = CloseControl::new();
+    let window = WaitWindow {
+        deadline: deadline(),
+        close: &close,
+    };
 
     let (observed, counts) = recorded(|| {
         paused_block_on(async {
-            deliver_prefilled(sender, offer(), open_budget(), deadline()).await;
+            deliver_prefilled(sender, offer(), open_budget(), window).await;
             body.next().await
         })
     });
@@ -91,14 +98,14 @@ fn an_affordable_prefilled_body_is_counted_as_delivered() {
 fn a_prefilled_body_refused_by_a_dropped_handler_is_abandoned() {
     let (sender, body) = accounted_body_channel(1, QueuedBytes::new());
     drop(body);
+    let close = CloseControl::new();
+    let window = WaitWindow {
+        deadline: deadline(),
+        close: &close,
+    };
 
     let (_, abandoned) = counted(StreamingBodyOutcome::Abandoned, || {
-        paused_block_on(deliver_prefilled(
-            sender,
-            offer(),
-            open_budget(),
-            deadline(),
-        ))
+        paused_block_on(deliver_prefilled(sender, offer(), open_budget(), window))
     });
 
     assert_eq!(abandoned, 1, "the body the handler refused is counted once");
@@ -120,7 +127,12 @@ fn an_unaffordable_prefilled_body_is_counted_as_an_admission_timeout() {
                 .await
                 .expect("an empty queue admits one chunk");
             let (sender, mut body) = accounted_body_channel(1, queued);
-            deliver_prefilled(sender, offer(), tight_budget(), deadline()).await;
+            let close = CloseControl::new();
+            let window = WaitWindow {
+                deadline: deadline(),
+                close: &close,
+            };
+            deliver_prefilled(sender, offer(), tight_budget(), window).await;
             body.next().await
         })
     });

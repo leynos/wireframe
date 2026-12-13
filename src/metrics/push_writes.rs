@@ -25,6 +25,9 @@ use crate::push::PushPolicy;
 /// The `reason` label is always either `"idle_grace_expired"`, when the peer
 /// could not be observed and the write made no progress within the grace, or
 /// `"shutdown"`, when the connection stopped while the write was pending.
+/// The close reasons `"close_deadline"` and `"close_immediate"` count the
+/// discarded frames rather than one event per batch, because a close abandons
+/// every accepted frame it never wrote.
 ///
 /// ```plaintext
 /// # HELP wireframe_push_writes_abandoned_total Push frames abandoned before delivery.
@@ -129,6 +132,10 @@ pub(crate) enum PushWriteAbandonReason {
     IdleGraceExpired,
     /// The connection stopped while the write was still pending.
     Shutdown,
+    /// The close deadline passed while the write was still pending.
+    CloseDeadline,
+    /// An immediate close discarded output that was still queued.
+    CloseImmediate,
 }
 
 impl PushWriteAbandonReason {
@@ -140,24 +147,36 @@ impl PushWriteAbandonReason {
         match self {
             Self::IdleGraceExpired => "idle_grace_expired",
             Self::Shutdown => "shutdown",
+            Self::CloseDeadline => "close_deadline",
+            Self::CloseImmediate => "close_immediate",
         }
     }
 
     /// Record one abandoned push write with this reason.
-    pub(crate) fn record(self) { inc_push_write_abandoned(self); }
+    pub(crate) fn record(self) { inc_push_write_abandoned(self, 1); }
+
+    /// Record `frames` abandoned push frames with this reason.
+    ///
+    /// A close abandons a batch of accepted frames, so the counter reports the
+    /// output lost rather than one event per batch. A caller that counts a
+    /// single abandonment event uses [`Self::record`].
+    pub(crate) fn record_frames(self, frames: usize) {
+        let count = u64::try_from(frames).unwrap_or(u64::MAX);
+        inc_push_write_abandoned(self, count);
+    }
 }
 
-/// Record one abandoned push write.
+/// Record `count` abandoned push frames.
 #[cfg(feature = "metrics")]
-pub(crate) fn inc_push_write_abandoned(reason: PushWriteAbandonReason) {
-    counter!(PUSH_WRITES_ABANDONED, "reason" => reason.as_str()).increment(1);
+pub(crate) fn inc_push_write_abandoned(reason: PushWriteAbandonReason, count: u64) {
+    counter!(PUSH_WRITES_ABANDONED, "reason" => reason.as_str()).increment(count);
 }
 
-/// Record one abandoned push write.
+/// Record `count` abandoned push frames.
 ///
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
-pub(crate) fn inc_push_write_abandoned(_reason: PushWriteAbandonReason) {}
+pub(crate) fn inc_push_write_abandoned(_reason: PushWriteAbandonReason, _count: u64) {}
 
 /// Record one push refused because the rate limiter had no permit.
 #[cfg(feature = "metrics")]
@@ -239,7 +258,7 @@ mod tests {
 
         ::metrics::with_local_recorder(&recorder, || {
             for reason in reasons {
-                inc_push_write_abandoned(reason);
+                inc_push_write_abandoned(reason, 1);
             }
         });
 

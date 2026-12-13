@@ -57,9 +57,7 @@ impl<F, E> ConnectionProtocol<F, E> {
     }
 
     /// Replace the context the callbacks observe.
-    pub(crate) const fn set_context(&mut self, context: ConnectionContext) {
-        self.context = context;
-    }
+    pub(crate) fn set_context(&mut self, context: ConnectionContext) { self.context = context; }
 
     /// Run connection setup against this connection's context.
     pub(crate) fn on_connection_setup(&mut self, handle: PushHandle<F>) {

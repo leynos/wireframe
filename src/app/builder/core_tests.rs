@@ -8,6 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use bytes::Bytes;
@@ -15,7 +16,7 @@ use rstest::{fixture, rstest};
 
 use super::WireframeApp;
 use crate::{
-    app::{BudgetBytes, Envelope, MemoryBudgets},
+    app::{BudgetBytes, Envelope, MemoryBudgets, MessageAssemblyConfig},
     codec::LengthDelimitedFrameCodec,
     hooks::{ConnectionContext, WireframeProtocol},
     message::{DecodeWith, EncodeWith},
@@ -46,7 +47,7 @@ fn app_builder() -> Result<TestApp, Box<dyn Error>> {
     if app.memory_budgets.is_some() {
         return Err(io::Error::other("fixture expects default memory budgets disabled").into());
     }
-    if app.max_concurrent_assemblies.is_some() {
+    if app.message_assembly != MessageAssemblyConfig::new() {
         return Err(
             io::Error::other("fixture expects the derived assembly cap, not an override").into(),
         );
@@ -158,26 +159,108 @@ fn max_concurrent_assemblies_survives_every_reconfiguration(
     })?;
     let stored = app_builder?.max_concurrent_assemblies(limit);
     check(
-        stored.max_concurrent_assemblies == Some(limit),
+        stored.message_assembly.max_concurrent_assemblies() == Some(limit),
         "max_concurrent_assemblies should store the configured cap",
     )?;
 
     let recoded = stored.with_codec(LengthDelimitedFrameCodec::new(4096));
     check(
-        recoded.max_concurrent_assemblies == Some(limit),
+        recoded.message_assembly.max_concurrent_assemblies() == Some(limit),
         "with_codec should preserve the configured cap",
     )?;
 
     let reserialized = recoded.serializer(BincodeSerializer);
     check(
-        reserialized.max_concurrent_assemblies == Some(limit),
+        reserialized.message_assembly.max_concurrent_assemblies() == Some(limit),
         "serializer should preserve the configured cap",
     )?;
 
     let resized = reserialized.buffer_capacity(2048);
     check(
-        resized.max_concurrent_assemblies == Some(limit),
+        resized.message_assembly.max_concurrent_assemblies() == Some(limit),
         "buffer_capacity should preserve the configured cap",
+    )
+}
+
+#[rstest]
+fn message_assembly_survives_every_reconfiguration(
+    app_builder: Result<TestApp, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let size = NonZeroUsize::new(1024 * 1024)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "size cap must be non-zero"))?;
+    let config = MessageAssemblyConfig::new()
+        .with_max_message_size(size)
+        .with_expiry(Duration::from_secs(5));
+    let stored = app_builder?.message_assembly(config);
+    check(
+        stored.message_assembly == config,
+        "message_assembly should store the configuration",
+    )?;
+
+    let recoded = stored.with_codec(LengthDelimitedFrameCodec::new(4096));
+    check(
+        recoded.message_assembly == config,
+        "with_codec should preserve the assembly configuration",
+    )?;
+
+    let reserialized = recoded.serializer(BincodeSerializer);
+    check(
+        reserialized.message_assembly == config,
+        "serializer should preserve the assembly configuration",
+    )?;
+
+    let resized = reserialized.buffer_capacity(2048);
+    check(
+        resized.message_assembly == config,
+        "buffer_capacity should preserve the assembly configuration",
+    )
+}
+
+/// The concurrent cap has its own builder method, which must update the
+/// stored configuration without discarding the size cap and expiry.
+#[rstest]
+fn max_concurrent_assemblies_keeps_the_other_assembly_settings(
+    app_builder: Result<TestApp, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let size = NonZeroUsize::new(4096)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "size cap must be non-zero"))?;
+    let limit = NonZeroUsize::new(8)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "cap must be non-zero"))?;
+    let config = MessageAssemblyConfig::new()
+        .with_max_message_size(size)
+        .with_expiry(Duration::from_secs(5));
+    let app = app_builder?
+        .message_assembly(config)
+        .max_concurrent_assemblies(limit);
+    let stored = app.message_assembly;
+    check(
+        stored.max_concurrent_assemblies() == Some(limit),
+        "max_concurrent_assemblies should store the concurrent cap",
+    )?;
+    check(
+        stored.max_message_size() == Some(size),
+        "max_concurrent_assemblies should keep the size cap",
+    )?;
+    check(
+        stored.expiry() == Some(Duration::from_secs(5)),
+        "max_concurrent_assemblies should keep the expiry",
+    )
+}
+
+/// Raising the assembly cap must leave the codec frame length alone: that
+/// length alone sizes the per-connection read buffer.
+#[rstest]
+fn message_assembly_leaves_the_codec_frame_length_unchanged(
+    app_builder: Result<TestApp, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
+    let size = NonZeroUsize::new(64 * 1024 * 1024)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "size cap must be non-zero"))?;
+    let app = app_builder?.buffer_capacity(2048);
+    let before = app.codec.max_frame_length();
+    let configured = app.message_assembly(MessageAssemblyConfig::new().with_max_message_size(size));
+    check(
+        configured.codec.max_frame_length() == before,
+        "message_assembly must not change the codec frame length",
     )
 }
 

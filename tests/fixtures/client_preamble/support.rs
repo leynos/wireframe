@@ -1,5 +1,7 @@
 //! Connection and server orchestration helpers for `ClientPreambleWorld`.
 
+use wireframe::client::PreambleExchangeError;
+
 use super::*;
 
 impl ClientPreambleWorld {
@@ -108,6 +110,51 @@ impl ClientPreambleWorld {
             Ok(())
         })
         .await
+    }
+
+    /// Start a preamble-aware server that refuses the client preamble.
+    ///
+    /// # Errors
+    /// Returns an error if binding fails.
+    pub async fn start_rejection_server(&mut self) -> TestResult {
+        self.spawn_server_after_preamble(|mut stream| async move {
+            stream.write_all(&REJECTION_BYTES).await?;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Connect with a reply handler that reports the server's rejection.
+    ///
+    /// # Errors
+    /// Returns an error if the server address is missing.
+    pub async fn connect_with_rejection(&mut self) -> TestResult {
+        let addr = self.addr.ok_or("server address missing")?;
+        let (failure_holder, failure_rx) = create_signal_channel::<()>();
+
+        let result = WireframeClient::builder()
+            .with_preamble(TestPreamble::new(1))
+            .on_preamble_reply(|_preamble, stream| {
+                async move {
+                    let mut reply = [0_u8; REJECTION_BYTES.len()];
+                    stream
+                        .read_exact(&mut reply)
+                        .await
+                        .map_err(PreambleExchangeError::Io)?;
+                    Err::<Vec<u8>, PreambleExchangeError>(PreambleExchangeError::rejected(
+                        "server status 3",
+                    ))
+                }
+                .boxed()
+            })
+            .on_preamble_failure(make_failure_signal_callback(failure_holder))
+            .connect(addr)
+            .await;
+
+        self.store_connect_result_with_failure_signal(result, failure_rx)
+            .await;
+        Ok(())
     }
 
     /// Start a server that never responds (for timeout testing).

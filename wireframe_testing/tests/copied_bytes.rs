@@ -64,8 +64,8 @@ fn default_envelope(payload_class: PayloadClass) -> Envelope {
 #[rstest]
 #[case(CodecUnderTest::LengthDelimited, PayloadClass::Small)]
 #[case(CodecUnderTest::LengthDelimited, PayloadClass::Large)]
-#[case(CodecUnderTest::Hotline, PayloadClass::Small)]
-#[case(CodecUnderTest::Hotline, PayloadClass::Large)]
+#[case(CodecUnderTest::FixedHeader, PayloadClass::Small)]
+#[case(CodecUnderTest::FixedHeader, PayloadClass::Large)]
 #[serial]
 fn harness_serializer_copies_the_payload_once_at_each_seam(
     #[case] codec: CodecUnderTest,
@@ -125,8 +125,8 @@ fn harness_serializer_copies_the_payload_once_at_each_seam(
 #[rstest]
 #[case(CodecUnderTest::LengthDelimited, PayloadClass::Small)]
 #[case(CodecUnderTest::LengthDelimited, PayloadClass::Large)]
-#[case(CodecUnderTest::Hotline, PayloadClass::Small)]
-#[case(CodecUnderTest::Hotline, PayloadClass::Large)]
+#[case(CodecUnderTest::FixedHeader, PayloadClass::Small)]
+#[case(CodecUnderTest::FixedHeader, PayloadClass::Large)]
 #[serial]
 fn outbound_path_copies_the_payload_twice_per_message(
     #[case] codec: CodecUnderTest,

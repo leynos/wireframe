@@ -49,6 +49,14 @@ impl AssemblyTracker {
     /// Number of live partial assemblies.
     pub(super) fn len(&self) -> usize { self.assemblies.len() }
 
+    /// Start time of the oldest live partial assembly.
+    ///
+    /// The deadline index is ordered by start time, so the first entry is the
+    /// one that reaches its expiry soonest. `None` when no partial is live.
+    pub(super) fn earliest_start(&self) -> Option<Instant> {
+        self.expiry_index.first().map(|(started_at, _)| *started_at)
+    }
+
     /// Whether `key` already has a live partial assembly.
     pub(super) fn contains_key(&self, key: MessageKey) -> bool {
         self.assemblies.contains_key(&key)
@@ -186,16 +194,6 @@ impl AssemblyTracker {
     /// signal instead of erasing it through saturation.
     pub(super) fn checked_total_charged_bytes(&self) -> Option<usize> {
         checked_charged_total(self.retained.used(), self.assemblies.len())
-    }
-
-    /// Start time of the oldest live partial, if any.
-    ///
-    /// The expiry index is ordered by start time, so its first record names the
-    /// partial that reaches its deadline first.
-    pub(super) fn first_partial_start(&self) -> Option<Instant> {
-        self.expiry_index
-            .first()
-            .map(|(started_at, _key)| *started_at)
     }
 
     /// Number of deadline records, which must equal the live partial count.

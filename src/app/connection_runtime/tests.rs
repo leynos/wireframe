@@ -1,4 +1,9 @@
 //! Unit coverage for connection-local runtime finalization.
+//!
+//! The cases drive `ConnectionRuntime` through cancellation, a decode
+//! rejection and a teardown panic, and assert that teardown runs at most once
+//! and only for a connection whose setup state was armed. The finalizer tests
+//! cover the transition from not-set-up through armed to finalized.
 
 use std::{
     io,
@@ -62,6 +67,7 @@ async fn prepared_with_teardown(calls: Arc<AtomicUsize>) -> TestPrepared {
 fn context<'a, C, F>(
     prepared: &'a PreparedApp<BincodeSerializer, C, Envelope, F>,
     shutdown: &'a CancellationToken,
+    drain: &'a crate::close::DrainSignal,
 ) -> ConnectionProcessingContext<'a, BincodeSerializer, C, Envelope, F>
 where
     C: Send + 'static,
@@ -79,14 +85,15 @@ where
         fragmentation: prepared.fragmentation,
         protocol_hooks: prepared.protocol_hooks(),
         memory_budgets: prepared.memory_budgets,
-        max_concurrent_assemblies: prepared.max_concurrent_assemblies,
+        message_assembly: prepared.message_assembly,
         read_timeout_ms: prepared.read_timeout_ms,
         shutdown,
+        drain,
         push_queues: prepared.push_queues(),
         session_registry: Arc::clone(&prepared.session_registry),
         // These cases drive a duplex stream rather than an accepted socket,
         // so there is no peer address to report.
-        peer_addr: None,
+        origin: crate::hooks::ConnectionOrigin::default(),
         recovery_hook: prepared.recovery_hook.as_deref(),
         recovery_config: prepared.recovery_config.clone(),
     }
@@ -106,7 +113,8 @@ where
     // A connection with no externally supplied signal still needs a token that
     // is never cancelled, mirroring the compatibility entry points.
     let shutdown = cancellation.unwrap_or_default();
-    process_connection(stream, context(prepared, &shutdown)).await
+    let drain = crate::close::DrainSignal::never();
+    process_connection(stream, context(prepared, &shutdown, &drain)).await
 }
 
 /// Cancellation requested before the first read still finalizes exactly once.

@@ -8,7 +8,7 @@
 //! - **Soft limit** (80% of aggregate cap): paces reads with a short pause.
 //! - **Hard cap** (100% of aggregate cap): signals immediate connection abort.
 
-use std::time::Duration;
+use std::{num::NonZeroUsize, time::Duration};
 
 use log::{debug, warn};
 use tokio::{io, time::sleep};
@@ -159,13 +159,16 @@ pub(crate) fn active_aggregate_limit_bytes(budgets: MemoryBudgets) -> usize {
 ///
 /// Returns the explicit budgets if configured, or derives sensible
 /// defaults from `frame_budget` using the same multiplier pattern as
-/// fragmentation defaults.
+/// fragmentation defaults. `assembly_size_cap` is the application's explicit
+/// assembled-message cap, present only when an assembler is installed; derived
+/// budgets grow to admit it, while explicit budgets are returned unchanged.
 #[must_use]
 pub(crate) fn resolve_effective_budgets(
     explicit: Option<MemoryBudgets>,
     frame_budget: usize,
+    assembly_size_cap: Option<NonZeroUsize>,
 ) -> MemoryBudgets {
-    explicit.unwrap_or_else(|| default_memory_budgets(frame_budget))
+    explicit.unwrap_or_else(|| default_memory_budgets(frame_budget, assembly_size_cap))
 }
 
 /// Compare buffered bytes against the configured soft pause threshold safely.

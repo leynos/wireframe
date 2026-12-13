@@ -7,7 +7,7 @@
 
 use std::{io, time::Duration};
 
-use log::info;
+use log::{info, warn};
 
 use super::{
     ConnectionActor,
@@ -199,6 +199,19 @@ where
                 self.set_multi_packet_with_correlation(Some(receiver), correlation_id)
                     .map_err(output_state_error)?;
                 self.drive_response(sink).await
+            }
+            close_after @ Response::CloseAfter { .. } => {
+                let (reply, close) = close_after.split_close();
+                // Boxed because the reply is installed through this same
+                // function, and an async fn cannot hold itself inline.
+                let outcome = Box::pin(self.install_response(reply, correlation_id, sink)).await?;
+                if let Err(error) = self.close_after_reply(close) {
+                    // A standalone actor has no connection to close; the
+                    // caller that owns its lifetime must know the request
+                    // could not be recorded.
+                    warn!("the reply's close could not be recorded: {error}");
+                }
+                Ok(outcome)
             }
         }
     }

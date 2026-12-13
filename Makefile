@@ -177,6 +177,9 @@ prepare-nested-builds: prepare-compile-error ## Warm the compile_tests build (no
 test-wireframe-testing: ## Run the wireframe_testing companion crate's tests
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test -p wireframe_testing --all-targets --all-features $(BUILD_JOBS)
 
+# Serial: xdist on ubicloud-standard-2 was slower (75 s against 55 to 64 s;
+# https://github.com/leynos/wireframe/pull/1039), because the suite's cost is a
+# few real-Cargo contracts that contend for the runner's two vCPUs.
 test-workflow-contracts: ## Validate workflow invocation contracts
 	$(CV005_CONTRACTS) check --repository .
 	$(PYTHON_NO_BYTECODE_ENV) uv run --with 'pytest>=8' --with 'pyyaml>=6' --with 'hypothesis>=6' pytest tests/workflow_contracts -q
@@ -238,7 +241,8 @@ publish-crates: ## Publish the workspace to crates.io (release workflow only)
 	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING_INSTALLED) publish --workspace-root . --live --forbid-dirty --skip-preflight --expect-digests "$(EXPECTED_DIGESTS)"
 
 # Python 3.14 matches the release workflow. Doctests run too, so each module's
-# examples stay true.
+# examples stay true. Serial: the suite is 266 quick tests (about 4 s
+# in CI), so xdist's worker start-up would cost more than it saves.
 test-release-scripts: ## Test the scripts that authorize and verify a release
 	$(PYTHON_NO_BYTECODE_ENV) PYTHONPATH=scripts/release:scripts/release/tests \
 		$(UV) run --no-project --python 3.14 --with 'pytest>=8' --with 'hypothesis>=6' \

@@ -15,7 +15,7 @@ use wireframe::codec::{
     FrameCodec,
     LengthDelimitedDecoder,
     LengthDelimitedFrameCodec,
-    examples::{HotlineAdapter, HotlineFrameCodec},
+    examples::{FixedHeaderAdapter, FixedHeaderFrameCodec},
 };
 use wireframe_testing::{
     benchmark_alloc_support::{
@@ -49,9 +49,9 @@ static GLOBAL_ALLOCATOR: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 /// prepared-input enum and its macro-generated constructor share a clear
 /// type-level contract.
 type LengthDelimitedFrameDecoder = LengthDelimitedDecoder;
-/// Decoder type used by the Hotline workload, paired with the encoded bytes it
+/// Decoder type used by the fixed-header workload, paired with the encoded bytes it
 /// consumes during each prepared decode iteration.
-type HotlineFrameDecoder = HotlineAdapter;
+type FixedHeaderFrameDecoder = FixedHeaderAdapter;
 
 /// Owns encoded input and its stateful decoder so repeated decode measurements
 /// reuse the same prepared wire representation without measuring setup work.
@@ -63,12 +63,12 @@ enum PreparedDecodeInput {
         /// Stateful decoder retained across iterations for protocol framing.
         decoder: LengthDelimitedFrameDecoder,
     },
-    /// Prepared Hotline bytes and decoder state.
-    Hotline {
-        /// Frozen encoded Hotline frame used as the source for each iteration.
+    /// Prepared fixed-header bytes and decoder state.
+    FixedHeader {
+        /// Frozen encoded fixed-header frame used as the source for each iteration.
         encoded: Bytes,
-        /// Hotline decoder retained across iterations while each buffer is new.
-        decoder: HotlineFrameDecoder,
+        /// fixed-header decoder retained across iterations while each buffer is new.
+        decoder: FixedHeaderFrameDecoder,
     },
 }
 
@@ -96,10 +96,10 @@ codec_prepare_decode_input_fn!(
     "length-delimited"
 );
 codec_prepare_decode_input_fn!(
-    prepare_hotline_decode_input,
-    HotlineFrameCodec,
-    HotlineFrameDecoder,
-    "hotline"
+    prepare_fixed_header_decode_input,
+    FixedHeaderFrameCodec,
+    FixedHeaderFrameDecoder,
+    "fixed_header"
 );
 
 /// Builds the codec-specific prepared input and reports seed-encoding failures
@@ -109,8 +109,8 @@ fn prepare_decode_input(workload: BenchmarkWorkload) -> Result<PreparedDecodeInp
     match workload.codec {
         CodecUnderTest::LengthDelimited => prepare_length_delimited_decode_input(payload)
             .map(|(encoded, decoder)| PreparedDecodeInput::LengthDelimited { encoded, decoder }),
-        CodecUnderTest::Hotline => prepare_hotline_decode_input(payload)
-            .map(|(encoded, decoder)| PreparedDecodeInput::Hotline { encoded, decoder }),
+        CodecUnderTest::FixedHeader => prepare_fixed_header_decode_input(payload)
+            .map(|(encoded, decoder)| PreparedDecodeInput::FixedHeader { encoded, decoder }),
     }
 }
 
@@ -169,13 +169,13 @@ fn run_prepared_decode_iterations(
                 frame_payload: LengthDelimitedFrameCodec::frame_payload,
             },
         ),
-        PreparedDecodeInput::Hotline { encoded, decoder } => run_decode_iterations(
+        PreparedDecodeInput::FixedHeader { encoded, decoder } => run_decode_iterations(
             decoder,
             encoded,
             iterations,
             &DecodeOps {
-                codec_name: "hotline",
-                frame_payload: HotlineFrameCodec::frame_payload,
+                codec_name: "fixed_header",
+                frame_payload: FixedHeaderFrameCodec::frame_payload,
             },
         ),
     }

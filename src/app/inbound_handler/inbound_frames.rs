@@ -5,14 +5,13 @@
 //! two budgets — the codec's frame length and the assembly limits — explicit
 //! at the point where the state is built.
 
-use std::num::NonZeroUsize;
-
 use super::frames::InboundFrames;
 use crate::{
     app::{
         codec_driver::FramePipeline,
         frame_handling,
         memory_budgets::MemoryBudgets,
+        message_assembly_config::MessageAssemblyConfig,
         recovery_codec::DecodedItem,
     },
     codec::FrameCodec,
@@ -35,8 +34,8 @@ where
     pub(super) requested_frame_length: usize,
     /// Byte budgets the connection enforces while reading.
     pub(super) effective_budgets: MemoryBudgets,
-    /// Cap on concurrently in-flight message assemblies.
-    pub(super) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(super) message_assembly: MessageAssemblyConfig,
 }
 
 /// Build the inbound buffer and its assembly state for one connection.
@@ -52,7 +51,7 @@ where
         message_assembler,
         requested_frame_length,
         effective_budgets,
-        max_concurrent_assemblies,
+        message_assembly,
     } = state;
     InboundFrames {
         // A frame read while the previous one was still being handled, so the
@@ -64,7 +63,7 @@ where
                 fragmentation,
                 requested_frame_length,
                 Some(effective_budgets),
-                max_concurrent_assemblies,
+                message_assembly,
             )
         }),
         // Armed on the first silent read, so a fresh connection never starts by

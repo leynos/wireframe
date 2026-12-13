@@ -153,6 +153,12 @@ Rejections that occur after a successful decode are counted separately in
 `success_handler_error`, recorded when a preamble success callback returns an
 error and the connection fails closed before application dispatch.
 
+Message assemblies evicted because they outlived their expiry are counted in
+`wireframe_message_assemblies_expired_total`. Its `kind` label is `buffered` or
+`streaming`. The counter is recorded where `MessageAssemblyState` removes the
+assembly, so evictions made while admitting a frame are counted as well as
+those made by an idle purge.
+
 **Measurable Objective:** A `wireframe` application, when configured with a
 suitable `tracing-subscriber`, must emit all the metrics listed above, allowing
 for the construction of a comprehensive operational health dashboard.

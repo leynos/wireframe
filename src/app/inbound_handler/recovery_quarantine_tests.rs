@@ -26,27 +26,40 @@ use crate::{
     },
 };
 
-#[tokio::test]
-async fn shutdown_ends_a_quarantine_pause_early() {
-    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, Duration::from_secs(3600));
+/// Apply one quarantine pause over empty state and return its outcome.
+///
+/// The pipeline is empty and no assembly is live, so the pause observes only
+/// its own deadline, shutdown, and the absence of anything to purge.
+async fn apply_empty_pause(
+    pause: Duration,
+    shutdown: &CancellationToken,
+) -> Option<std::io::Error> {
+    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, pause);
     let mut coordinator = RecoveryCoordinator::new(Some(&hook), RecoveryConfig::default());
-    let shutdown = CancellationToken::new();
-    shutdown.cancel();
-    let mut pipeline: FramePipeline<()> = FramePipeline::new(None);
+    let mut pipeline: FramePipeline<Envelope> = FramePipeline::new(None);
     let mut message_assembly = None;
     let mut evicted = Vec::new();
-
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        coordinator.apply(
+    coordinator
+        .apply(
             protocol_failure(),
             RecoveryState {
                 pipeline: &mut pipeline,
                 message_assembly: &mut message_assembly,
                 evicted_streams: &mut evicted,
-                shutdown: &shutdown,
+                shutdown,
             },
-        ),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn shutdown_ends_a_quarantine_pause_early() {
+    let shutdown = CancellationToken::new();
+    shutdown.cancel();
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        apply_empty_pause(Duration::from_secs(3600), &shutdown),
     )
     .await;
 
@@ -58,25 +71,9 @@ async fn shutdown_ends_a_quarantine_pause_early() {
 
 #[tokio::test]
 async fn quarantine_pause_completes_without_shutdown() {
-    let pause = Duration::from_millis(5);
-    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, pause);
-    let mut coordinator = RecoveryCoordinator::new(Some(&hook), RecoveryConfig::default());
     let shutdown = CancellationToken::new();
-    let mut pipeline: FramePipeline<()> = FramePipeline::new(None);
-    let mut message_assembly = None;
-    let mut evicted = Vec::new();
 
-    let result = coordinator
-        .apply(
-            protocol_failure(),
-            RecoveryState {
-                pipeline: &mut pipeline,
-                message_assembly: &mut message_assembly,
-                evicted_streams: &mut evicted,
-                shutdown: &shutdown,
-            },
-        )
-        .await;
+    let result = apply_empty_pause(Duration::from_millis(5), &shutdown).await;
 
     assert!(result.is_none(), "quarantine keeps the connection alive");
 }
@@ -201,9 +198,20 @@ enum Admission {
 
 /// An assembly state holding one incomplete message, admitted by `kind`.
 fn incomplete_assembly(key: u64, metadata: &[u8], kind: Admission) -> MessageAssemblyState {
+    incomplete_assembly_with_expiry(key, metadata, kind, Duration::ZERO)
+}
+
+/// An assembly state holding one incomplete message that expires after
+/// `timeout`.
+fn incomplete_assembly_with_expiry(
+    key: u64,
+    metadata: &[u8],
+    kind: Admission,
+    timeout: Duration,
+) -> MessageAssemblyState {
     let mut state = MessageAssemblyState::new(
         NonZeroUsize::new(4096).expect("a non-zero message size limit"),
-        Duration::ZERO,
+        timeout,
     );
     let header = FirstFrameHeader {
         message_key: MessageKey(key),
@@ -274,3 +282,82 @@ async fn quarantine_pause_stages_the_streaming_bodies_it_evicts() {
         "the evicted streaming body must reach the loop rather than be dropped"
     );
 }
+
+/// A pause must purge an assembly whose deadline falls inside it.
+///
+/// Waiting for the pause to end before sweeping would hold the partial's bytes
+/// and its concurrent-assembly slot for the whole pause, which a configured
+/// recovery policy may make far longer than the expiry.
+#[tokio::test]
+async fn quarantine_pause_purges_at_the_assembly_deadline() {
+    let expiry = Duration::from_millis(20);
+    let hook = RecordingHook::new(RecoveryPolicy::Quarantine, Duration::from_secs(30));
+    let mut coordinator = RecoveryCoordinator::new(Some(&hook), RecoveryConfig::default());
+    let shutdown = CancellationToken::new();
+    let mut pipeline: FramePipeline<Envelope> = FramePipeline::new(None);
+    let mut message_assembly = Some(incomplete_assembly_with_expiry(
+        3,
+        &[],
+        Admission::Streaming,
+        expiry,
+    ));
+    let mut evicted = Vec::new();
+
+    {
+        let apply = coordinator.apply(
+            protocol_failure(),
+            RecoveryState {
+                pipeline: &mut pipeline,
+                message_assembly: &mut message_assembly,
+                evicted_streams: &mut evicted,
+                shutdown: &shutdown,
+            },
+        );
+        tokio::pin!(apply);
+        // The pause is far longer than this window, so an eviction observed
+        // here must have happened at the assembly deadline inside the pause.
+        let still_paused = tokio::time::timeout(Duration::from_secs(1), &mut apply).await;
+        assert!(
+            still_paused.is_err(),
+            "the quarantine pause must outlive the observation window"
+        );
+    }
+
+    assert_eq!(
+        evicted.len(),
+        1,
+        "the body must be evicted at its expiry, not at the end of the pause"
+    );
+}
+
+/// A pause deadline that cannot be represented must not panic.
+///
+/// `Duration::MAX` reaches the pause from configuration and recovery hooks.
+/// The wait treats an unrepresentable deadline as no deadline, so the pause
+/// still ends when the connection shuts down.
+#[tokio::test]
+async fn quarantine_with_an_unrepresentable_duration_ends_on_shutdown() {
+    let shutdown = CancellationToken::new();
+    let cancel = shutdown.clone();
+    let cancel_task = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        cancel.cancel();
+    });
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        apply_empty_pause(Duration::MAX, &shutdown),
+    )
+    .await;
+    cancel_task.await.expect("the cancel task runs");
+
+    assert!(
+        matches!(result, Ok(None)),
+        "an unrepresentable pause ends on shutdown without a disconnect"
+    );
+}
+
+// Paused-clock fallback coverage lives apart to keep this module within the
+// line cap.
+#[path = "recovery_quarantine_fallback_tests.rs"]
+mod fallback_tests;

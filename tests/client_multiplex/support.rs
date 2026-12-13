@@ -17,7 +17,7 @@ use wireframe::{
     client::{ClientError, FrameCorrelation, MultiplexConfig, MultiplexHandle, multiplex},
     codec::{
         FrameCodec,
-        examples::{HotlineFrame, HotlineFrameCodec},
+        examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
     },
 };
 use wireframe_testing::TestResult;
@@ -50,26 +50,26 @@ where
 
 /// Bound every wait so a routing bug fails instead of hanging the suite.
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(5);
-/// Bytes in a Hotline frame header.
+/// Bytes in a fixed-header frame header.
 pub(super) const HEADER_LEN: usize = 20;
 
-/// Test-local adapter over the Hotline header's transaction identifier.
+/// Test-local adapter over the fixed-header frame's transaction identifier.
 #[derive(Clone)]
-pub(super) struct HotlineIds;
+pub(super) struct FixedHeaderIds;
 
-impl FrameCorrelation for HotlineIds {
-    type Frame = HotlineFrame;
+impl FrameCorrelation for FixedHeaderIds {
+    type Frame = FixedHeaderFrame;
     type Key = u32;
 
-    fn stamp_key(&self, frame: &mut HotlineFrame, key: &u32) { frame.transaction_id = *key; }
+    fn stamp_key(&self, frame: &mut FixedHeaderFrame, key: &u32) { frame.transaction_id = *key; }
 
-    fn reply_key(&self, frame: &HotlineFrame) -> Option<u32> { Some(frame.transaction_id) }
+    fn reply_key(&self, frame: &FixedHeaderFrame) -> Option<u32> { Some(frame.transaction_id) }
 }
 
 /// Cloneable client handle under test.
-pub(super) type Handle = MultiplexHandle<HotlineFrameCodec, HotlineIds>;
+pub(super) type Handle = MultiplexHandle<FixedHeaderFrameCodec, FixedHeaderIds>;
 
-/// Fields the tests read from a Hotline frame header.
+/// Fields the tests read from a fixed-header frame header.
 pub(super) struct WireHeader {
     /// Declared payload length.
     pub(super) payload_len: usize,
@@ -81,7 +81,7 @@ pub(super) struct WireHeader {
     pub(super) reserved: u64,
 }
 
-/// Parse the fixed Hotline header, borrowing only the bytes it needs.
+/// Parse the fixed-header frame header, borrowing only the bytes it needs.
 pub(super) fn parse_header(frame: &[u8]) -> Result<WireHeader, String> {
     if frame.len() < HEADER_LEN {
         return Err(format!("short frame: {} bytes", frame.len()));
@@ -97,7 +97,7 @@ pub(super) fn parse_header(frame: &[u8]) -> Result<WireHeader, String> {
     })
 }
 
-/// Return the transaction identifier from a complete Hotline frame.
+/// Return the transaction identifier from a complete fixed-header frame.
 pub(super) fn frame_key(frame: &[u8]) -> io::Result<u32> {
     parse_header(frame)
         .map(|header| header.transaction_id)
@@ -120,8 +120,8 @@ impl Session {
         let (client, peer) = duplex(4096);
         let (handle, driver) = multiplex(
             client,
-            HotlineFrameCodec::new(1024),
-            HotlineIds,
+            FixedHeaderFrameCodec::new(1024),
+            FixedHeaderIds,
             MultiplexConfig::default().max_pending(max_pending),
         );
         Self {
@@ -173,7 +173,7 @@ impl Drop for Session {
     }
 }
 
-/// Read one complete Hotline frame from the peer side.
+/// Read one complete fixed-header frame from the peer side.
 pub(super) async fn read_frame(peer: &mut DuplexStream) -> io::Result<Vec<u8>> {
     let mut header = [0_u8; HEADER_LEN];
     peer.read_exact(&mut header).await?;
@@ -197,17 +197,17 @@ pub(super) async fn read_frame(peer: &mut DuplexStream) -> io::Result<Vec<u8>> {
     Ok(frame)
 }
 
-/// Write one Hotline reply frame with the codec's own encoder.
+/// Write one fixed-header reply frame with the codec's own encoder.
 pub(super) async fn write_reply(
     peer: &mut DuplexStream,
     transaction_id: u32,
     payload: &[u8],
 ) -> io::Result<()> {
-    let codec = HotlineFrameCodec::new(1024);
+    let codec = FixedHeaderFrameCodec::new(1024);
     let mut encoder = codec.encoder();
     let mut buffer = BytesMut::new();
     encoder.encode(
-        HotlineFrame {
+        FixedHeaderFrame {
             transaction_id,
             payload: Bytes::copy_from_slice(payload),
         },

@@ -12,7 +12,7 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{metrics::PushWriteAbandonReason, push::PushPriority, session::ConnectionId};
 
@@ -47,6 +47,40 @@ impl PushWriteDiagnostics {
     /// Attach the priority lane the batch being written was taken from.
     pub(crate) const fn with_priority(self, priority: Option<PushPriority>) -> Self {
         Self { priority, ..self }
+    }
+
+    /// Report frames a close deadline discarded.
+    ///
+    /// Unlike a shutdown, the deadline is the limit the requester asked for,
+    /// so the loss is reported with the number of frames that never reached
+    /// the transport.
+    pub(crate) fn record_close_deadline(self, waited: Duration, frames_discarded: usize) {
+        warn!(
+            connection_id = ?self.connection_id,
+            peer_addr = ?self.peer_addr,
+            priority = priority_label(self.priority),
+            frames_discarded,
+            elapsed_ms = elapsed_ms(waited),
+            "abandoning queued push frames: the close deadline passed"
+        );
+        PushWriteAbandonReason::CloseDeadline.record_frames(frames_discarded);
+    }
+
+    /// Count frames an immediate close discarded without warning.
+    ///
+    /// An immediate close is asked for precisely to discard queued output, so
+    /// the loss is counted under its own reason rather than reported as a
+    /// deadline that never passed. No warning is emitted, matching shutdown.
+    pub(crate) fn record_close_immediate(self, _waited: Duration, frames_discarded: usize) {
+        if frames_discarded > 0 {
+            debug!(
+                connection_id = ?self.connection_id,
+                peer_addr = ?self.peer_addr,
+                frames_discarded,
+                "discarding queued push frames: the connection closed immediately"
+            );
+            PushWriteAbandonReason::CloseImmediate.record_frames(frames_discarded);
+        }
     }
 
     /// Report one abandoned push write.
@@ -178,5 +212,75 @@ mod tests {
             warnings.is_empty(),
             "a shutdown abandonment must not warn; captured: {warnings:#?}"
         );
+    }
+
+    /// A close deadline reports the frames it discarded and counts them.
+    ///
+    /// The requester chose the deadline, so the number of accepted frames that
+    /// never reached the transport is the operator's evidence that the limit
+    /// cut the drain short.
+    #[test]
+    fn close_deadline_abandonment_warns_with_frames_discarded() {
+        let connection_id = ConnectionId::new(4_244);
+        let peer = SocketAddr::from(([127, 0, 0, 1], 9_044));
+        let mut log = logger();
+        log.clear();
+
+        #[cfg(feature = "metrics")]
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        #[cfg(feature = "metrics")]
+        let snapshotter = recorder.snapshotter();
+        {
+            #[cfg(feature = "metrics")]
+            let _recorder = ::metrics::set_default_local_recorder(&recorder);
+            PushWriteDiagnostics::new(Some(connection_id), Some(peer))
+                .with_priority(Some(PushPriority::High))
+                .record_close_deadline(Duration::from_millis(500), 3);
+        }
+
+        let warnings: Vec<String> = std::iter::from_fn(|| log.pop())
+            .map(|record| record.args().to_owned())
+            .filter(|message| {
+                message.contains("ConnectionId(4244)") && message.contains(&peer.to_string())
+            })
+            .collect();
+        let warning = warnings
+            .first()
+            .expect("the close-deadline warning must be captured");
+        for fragment in [
+            "ConnectionId(4244)",
+            r#"priority="high""#,
+            "frames_discarded=3",
+            "elapsed_ms=500",
+        ] {
+            assert!(
+                warning.contains(fragment),
+                "the close-deadline warning must name {fragment}; captured: {warning}"
+            );
+        }
+
+        #[cfg(feature = "metrics")]
+        {
+            use metrics_util::debugging::DebugValue;
+
+            use crate::metrics::PUSH_WRITES_ABANDONED;
+
+            fn has_reason(key: &metrics_util::CompositeKey) -> bool {
+                key.key()
+                    .labels()
+                    .any(|label| label.key() == "reason" && label.value() == "close_deadline")
+            }
+
+            let sample = snapshotter
+                .snapshot()
+                .into_vec()
+                .into_iter()
+                .find(|(key, ..)| key.key().name() == PUSH_WRITES_ABANDONED && has_reason(key));
+            let (_, _, _, value) = sample.expect("the close deadline must be counted");
+            assert!(
+                matches!(value, DebugValue::Counter(n) if n == 3),
+                "the close deadline must count each of the three discarded frames"
+            );
+        }
     }
 }

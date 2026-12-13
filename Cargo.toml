@@ -259,8 +259,8 @@ path = "examples/ping_pong.rs"
 required-features = ["examples"]
 
 [[example]]
-name = "hotline_codec"
-path = "examples/hotline_codec.rs"
+name = "fixed_header_codec"
+path = "examples/fixed_header_codec.rs"
 required-features = ["examples"]
 
 [[example]]
@@ -303,6 +303,13 @@ required-features = ["metrics"]
 [[test]]
 name = "connection"
 path = "tests/connection/mod.rs"
+
+# The close observability case asserts error counters through the optional
+# `metrics` dependency, so the target only builds when that feature is enabled.
+[[test]]
+name = "connection_close_observability"
+path = "tests/connection_close_observability.rs"
+required-features = ["metrics"]
 
 [[test]]
 name = "formal_tooling"

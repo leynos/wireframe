@@ -13,7 +13,7 @@ use super::{
     process_assembly_frame,
 };
 use crate::{
-    app::builder_defaults::DEFAULT_MAX_CONCURRENT_ASSEMBLIES,
+    app::{MessageAssemblyConfig, builder_defaults::DEFAULT_MAX_CONCURRENT_ASSEMBLIES},
     message_assembler::{
         EnvelopeRouting,
         FirstFrameHeader,
@@ -46,7 +46,12 @@ fn submit_empty(
 #[rstest]
 fn new_message_assembly_state_forwards_the_configured_cap() {
     let cap = NonZeroUsize::new(2).expect("the cap is non-zero");
-    let mut state = super::super::assembly::new_message_assembly_state(None, 1024, None, Some(cap));
+    let mut state = super::super::assembly::new_message_assembly_state(
+        None,
+        1024,
+        None,
+        MessageAssemblyConfig::new().with_max_concurrent_assemblies(cap),
+    );
     submit_empty(&mut state, 1).expect("first admitted");
     submit_empty(&mut state, 2).expect("second admitted");
     let err = submit_empty(&mut state, 3).expect_err("third exceeds the configured cap");
@@ -64,7 +69,12 @@ fn new_message_assembly_state_forwards_the_configured_cap() {
 /// The inbound state builder applies the documented default when uncapped.
 #[rstest]
 fn new_message_assembly_state_defaults_to_the_documented_cap() {
-    let mut state = super::super::assembly::new_message_assembly_state(None, 1024, None, None);
+    let mut state = super::super::assembly::new_message_assembly_state(
+        None,
+        1024,
+        None,
+        MessageAssemblyConfig::new(),
+    );
     for key in 1..=DEFAULT_MAX_CONCURRENT_ASSEMBLIES as u64 {
         submit_empty(&mut state, key).expect("default cap admits every documented slot");
     }

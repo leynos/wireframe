@@ -5,7 +5,7 @@
 //! [`ConnectionProcessingContext`], which carries the immutable application
 //! inputs for one connection: the middleware chains and streaming handlers,
 //! serializer, codec, assembly and fragmentation settings, protocol hooks, read
-//! timeout, the server stop token, the push queue template, the
+//! timeout, the server stop token and drain signal, the push queue template, the
 //! [`SessionRegistry`], and the peer address. That function owns setup and
 //! teardown around the framed work, which it hands to `core`.
 //!
@@ -23,6 +23,8 @@
 //!   and drains the lanes once the peer closes.
 //! - `push_write` bounds each push write by the stop token and, when the peer can no longer be
 //!   observed, by the idle grace.
+//! - `connection_close` carries out a requested close: it preempts the loop for an immediate close
+//!   or an expired deadline, and drains accepted output for a graceful one.
 //! - `dispatch` decodes one frame's payload into an envelope.
 //! - `buffered_route` selects the registered service or the application fallback for one buffered
 //!   message.
@@ -36,7 +38,8 @@
 //! [`stream_frame`] routes one decoded frame into the live slot or the parking
 //! queue, and [`stream_slot`], [`stream_active`], and [`stream_parked`] hold the
 //! slot, the live exchange, and the messages parked behind it.
-//! [`stream_actions`] carries the per-step maintenance actions,
+//! [`stream_actions`] carries the per-step maintenance actions and
+//! [`stream_upkeep`] the upkeep each step runs before it waits,
 //! [`stream_observed`] the peer-observed replies, and
 //! [`stream_admission_watch`] the wait for chunk admission, while
 //! [`stream_terminal`] ends a body whose handler is still running.
@@ -44,20 +47,35 @@
 //! types, and [`stream_diagnostics`] emits the structured events.
 //!
 //! Route preparation lives here too. The server spawner forwards the accepted
-//! socket's peer address through `PreparedApp::handle_connection_with_shutdown`,
-//! so the TCP path reaches [`process_connection`] with the peer the preamble
-//! hooks were given. The `WireframeApp` compatibility path calls
+//! socket's peer address and its accepted preamble, as one `ConnectionOrigin`,
+//! through `PreparedApp::handle_connection_with_shutdown`, so the TCP path
+//! reaches [`process_connection`] with the peer the preamble hooks were given
+//! and the preamble they accepted. The `WireframeApp` compatibility path calls
 //! [`process_connection`] directly from `handle_unprepared_connection_result`,
-//! which is handed a stream rather than an accepted socket, so it passes `None`
-//! and its diagnostics name no peer. Either way the connection's push handle is
-//! registered before the first frame is read and removed again when the loop
-//! ends.
+//! which is handed a stream rather than an accepted socket, so it passes an
+//! empty origin: its diagnostics name no peer and its context has no preamble.
+//! Either way the connection's push handle is registered before the first
+//! frame is read and removed again when the loop ends.
 
 mod actor;
 
 mod buffered_route;
 
+mod close_discards;
+
+mod close_drain;
+
 mod compat;
+
+mod connection_close;
+#[cfg(all(test, not(loom)))]
+#[path = "connection_close_stalled_tests.rs"]
+mod connection_close_stalled_tests;
+
+#[cfg(all(test, not(loom)))]
+#[path = "connection_preemption_tests.rs"]
+mod connection_preemption_tests;
+mod preemption;
 
 mod recovery;
 // The connection-local runtime drives the same frame loop from outside this
@@ -73,6 +91,8 @@ mod framing;
 mod inbound_frames;
 
 mod peer_watch;
+
+mod process_support;
 
 mod push_service;
 
@@ -102,6 +122,8 @@ mod stream_observed;
 
 mod stream_parked;
 
+mod stream_prefilled;
+
 mod stream_pushes;
 
 mod stream_reads;
@@ -116,27 +138,33 @@ mod stream_terminal;
 mod stream_outcome_support;
 
 mod stream_types;
-use std::{collections::HashMap, net::SocketAddr, num::NonZeroUsize, sync::Arc};
+mod stream_upkeep;
+
+mod stream_wait;
+
+use std::{collections::HashMap, sync::Arc};
 
 #[cfg(feature = "test-support")]
 pub use dispatch::benchmark_decode_envelope;
-use log::warn;
+use process_support::{SetupOutcome, await_setup, report_outcome};
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     Route,
     builder::{WireframeApp, push::with_codec_frame_limit},
-    connection_runtime::{ConnectionRuntime, InboundConfig},
+    connection_runtime::ConnectionRuntime,
     envelope::{Envelope, Packet},
     lifecycle::{ConnectionSetup, ConnectionTeardown},
     memory_budgets::MemoryBudgets,
+    message_assembly_config::MessageAssemblyConfig,
     middleware_types::{Middleware, ResponseHandler, StreamingHandler},
 };
 use crate::{
+    close::DrainSignal,
     codec::{FrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::{ErasedProtocolError, ProtocolHooks},
+    hooks::{ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     middleware::HandlerService,
@@ -178,18 +206,20 @@ where
     pub(crate) protocol_hooks: ProtocolHooks<F::Frame, ErasedProtocolError>,
     /// Optional byte budgets enforced while processing the connection.
     pub(crate) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(crate) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(crate) message_assembly: MessageAssemblyConfig,
     /// Maximum interval to wait for the next inbound frame.
     pub(crate) read_timeout_ms: u64,
     /// Server shutdown signal; cancelling it stops this connection.
     pub(crate) shutdown: &'a CancellationToken,
+    /// Server drain signal; requesting it closes this connection gracefully.
+    pub(crate) drain: &'a DrainSignal,
     /// Template cloned to build each connection's push queues.
     pub(crate) push_queues: PushQueuesBuilder<F::Frame>,
     /// Registry that each connection registers its push handle with.
     pub(crate) session_registry: Arc<SessionRegistry<F::Frame>>,
-    /// Peer address of the accepted socket, when the server reported one.
-    pub(crate) peer_addr: Option<SocketAddr>,
+    /// Accept-side facts the server resolved before handing over the stream.
+    pub(crate) origin: ConnectionOrigin,
     /// Optional hook consulted when a decoder fails on this connection.
     pub(crate) recovery_hook: Option<&'a dyn RecoveryPolicyHook>,
     /// Global recovery settings copied for this connection.
@@ -220,74 +250,26 @@ where
     W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    let ConnectionProcessingContext {
-        routes,
-        streaming_routes,
-        fallback,
-        serializer,
-        codec,
-        on_connect,
-        on_disconnect,
-        message_assembler,
-        fragmentation,
-        protocol_hooks,
-        memory_budgets,
-        max_concurrent_assemblies,
-        recovery_hook,
-        recovery_config,
-        read_timeout_ms,
-        shutdown,
-        push_queues,
-        session_registry,
-        peer_addr,
-    } = context;
-
-    let mut runtime = ConnectionRuntime::new(
-        stream,
-        InboundConfig {
-            routes,
-            streaming_routes,
-            fallback,
-            serializer,
-            codec,
-            message_assembler,
-            fragmentation,
-            protocol_hooks,
-            memory_budgets,
-            max_concurrent_assemblies,
-            read_timeout_ms,
-            shutdown,
-            push_queues,
-            session_registry,
-            peer_addr,
-            recovery_hook,
-            recovery_config,
-        },
-    );
+    // Setup and teardown surround the runtime, so both are read before the
+    // rest of the context moves into its configuration.
+    let setup = context.on_connect;
+    let teardown = context.on_disconnect;
+    let drain = context.drain;
+    let mut runtime = ConnectionRuntime::new(stream, context.into_inbound_config());
 
     // Setup runs before any frame is read. A setup panic or a dropped setup
     // future leaves the finalizer `NotSetUp`, so teardown is never invoked
     // without state. `ConnectionRuntime::new` only stages the transport: the
     // codec clone and frame-buffer reservation happen inside `run`, after this
     // await, so a pending setup cannot retain connection memory.
-    if let Some(setup) = on_connect {
-        runtime.arm_setup(setup().await);
+    let SetupOutcome::Ready(setup_state) = await_setup(setup, drain).await else {
+        return Ok(());
+    };
+    if let Some(state) = setup_state {
+        runtime.arm_setup(state);
     }
 
-    // Keep the processing result instead of propagating it with `?`. An early
-    // return here would skip finalization and leak per-connection resources on
-    // decode, protocol, or transport errors.
-    let processing_result = runtime.run(on_disconnect).await;
-
-    if let Err(error) = processing_result {
-        warn!(
-            "connection terminated with error: correlation_id={:?}, error={error:?}",
-            None::<u64>
-        );
-        return Err(error);
-    }
-
-    Ok(())
+    report_outcome(runtime.run(teardown).await)
 }
 
 /// Construct each route's middleware chain from borrowed builder inputs.

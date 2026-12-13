@@ -179,6 +179,15 @@ impl TracingConfig {
         self
     }
 
+    /// Enable or disable per-command timing for the `into_transport` operation.
+    #[must_use]
+    pub const fn with_into_transport_timing(mut self, enabled: bool) -> Self {
+        self.timing = self
+            .timing
+            .with_enabled(ClientOperation::IntoTransport, enabled);
+        self
+    }
+
     /// Set the tracing level for all operations at once.
     ///
     /// # Examples
@@ -228,7 +237,7 @@ impl TracingConfig {
 mod tests {
     //! Verifies `TracingConfig` default values, bulk setters, and per-field
     //! setter isolation. Helpers `assert_levels` and `assert_timing_flags`
-    //! compare all six operation slots in a single call.
+    //! compare the timing slots and level fields in a single call.
 
     use rstest::rstest;
     use tracing::Level;
@@ -252,9 +261,9 @@ mod tests {
 
     /// Assert all timing flags match the expected pattern.
     ///
-    /// Order: connect, send, receive, call, streaming, close.
+    /// Order: connect, send, receive, call, streaming, close, `into_transport`.
     #[track_caller]
-    fn assert_timing_flags(cfg: &TracingConfig, expected: [bool; 6]) {
+    fn assert_timing_flags(cfg: &TracingConfig, expected: [bool; 7]) {
         let actual = [
             cfg.timing_enabled(ClientOperation::Connect),
             cfg.timing_enabled(ClientOperation::Send),
@@ -262,10 +271,11 @@ mod tests {
             cfg.timing_enabled(ClientOperation::Call),
             cfg.timing_enabled(ClientOperation::Streaming),
             cfg.timing_enabled(ClientOperation::Close),
+            cfg.timing_enabled(ClientOperation::IntoTransport),
         ];
         assert_eq!(
             actual, expected,
-            "timing flags are ordered connect, send, receive, call, streaming, close"
+            "timing flags must match the operation order"
         );
     }
 
@@ -288,7 +298,7 @@ mod tests {
     #[test]
     fn default_timing_flags_are_all_false() {
         let cfg = TracingConfig::default();
-        assert_timing_flags(&cfg, [false; 6]);
+        assert_timing_flags(&cfg, [false; 7]);
     }
 
     #[test]
@@ -300,7 +310,7 @@ mod tests {
     #[test]
     fn with_all_timing_true_enables_every_flag() {
         let cfg = TracingConfig::default().with_all_timing(true);
-        assert_timing_flags(&cfg, [true; 6]);
+        assert_timing_flags(&cfg, [true; 7]);
     }
 
     #[test]
@@ -308,7 +318,7 @@ mod tests {
         let cfg = TracingConfig::default()
             .with_all_timing(true)
             .with_all_timing(false);
-        assert_timing_flags(&cfg, [false; 6]);
+        assert_timing_flags(&cfg, [false; 7]);
     }
 
     #[test]
@@ -316,37 +326,41 @@ mod tests {
         let cfg = TracingConfig::default()
             .with_all_timing(true)
             .with_send_timing(false);
-        assert_timing_flags(&cfg, [true, false, true, true, true, true]);
+        assert_timing_flags(&cfg, [true, false, true, true, true, true, true]);
     }
 
     #[rstest]
     #[case::connect(
         TracingConfig::default().with_connect_timing(true),
-        [true, false, false, false, false, false],
+        [true, false, false, false, false, false, false],
     )]
     #[case::send(
         TracingConfig::default().with_send_timing(true),
-        [false, true, false, false, false, false],
+        [false, true, false, false, false, false, false],
     )]
     #[case::receive(
         TracingConfig::default().with_receive_timing(true),
-        [false, false, true, false, false, false],
+        [false, false, true, false, false, false, false],
     )]
     #[case::call(
         TracingConfig::default().with_call_timing(true),
-        [false, false, false, true, false, false],
+        [false, false, false, true, false, false, false],
     )]
     #[case::streaming(
         TracingConfig::default().with_streaming_timing(true),
-        [false, false, false, false, true, false],
+        [false, false, false, false, true, false, false],
     )]
     #[case::close(
         TracingConfig::default().with_close_timing(true),
-        [false, false, false, false, false, true],
+        [false, false, false, false, false, true, false],
+    )]
+    #[case::into_transport(
+        TracingConfig::default().with_into_transport_timing(true),
+        [false, false, false, false, false, false, true],
     )]
     fn individual_timing_setters_only_affect_their_flag(
         #[case] cfg: TracingConfig,
-        #[case] expected: [bool; 6],
+        #[case] expected: [bool; 7],
     ) {
         assert_timing_flags(&cfg, expected);
     }

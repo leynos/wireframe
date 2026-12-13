@@ -120,7 +120,7 @@ jobs:
   # nothing. It carries no `if`: the action publishes only from a push.
   coverage-baseline:
     needs: coverage-upload
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -142,7 +142,7 @@ jobs:
   # lane's own runner shape and depends on nothing: a failing test is no
   # reason to leave the cache cold.
   coverage-warmup:
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ vars.UBICLOUD_RUNNERS == 'off' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 30
     permissions:
       contents: read

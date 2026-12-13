@@ -7,6 +7,7 @@
 use std::{
     net::SocketAddr,
     sync::{Arc, atomic::AtomicU64},
+    time::Duration,
 };
 
 use bincode::Encode;
@@ -16,6 +17,7 @@ use tokio_util::codec::Framed;
 use super::{
     ClientCodecConfig,
     ClientError,
+    ClientStream,
     WireframeClient,
     assembly::{ClientAssembly, EnvelopeOps},
     hooks::{LifecycleHooks, RequestHooks},
@@ -40,7 +42,7 @@ use crate::{
 const fn initial_read_buffer_capacity() -> usize { 64 * 1024 }
 
 /// Cloneable connection recipe used by pooled reconnect paths.
-pub(crate) struct ClientBuildParts<S, P, C, F = ClientCodecConfig> {
+pub(crate) struct ClientBuildParts<S, P, C, F = ClientCodecConfig, T = TcpStream> {
     /// Serializer cloned into each reconnect attempt.
     pub(crate) serializer: S,
     /// Frame codec shared by pooled and direct clients.
@@ -48,7 +50,10 @@ pub(crate) struct ClientBuildParts<S, P, C, F = ClientCodecConfig> {
     /// Socket options applied before each TCP connection.
     pub(crate) socket_options: super::SocketOptions,
     /// Optional preamble exchange performed before framing starts.
-    pub(crate) preamble_config: Option<PreambleConfig<P>>,
+    pub(crate) preamble_config: Option<PreambleConfig<P, T>>,
+    /// Deadline for the preamble write and reply handler, applied only when a
+    /// preamble is configured.
+    pub(crate) preamble_timeout: Option<Duration>,
     /// Connection setup and teardown callbacks with their state type.
     pub(crate) lifecycle_hooks: LifecycleHooks<C>,
     /// Request-level callbacks copied into the resulting client.
@@ -63,7 +68,7 @@ pub(crate) struct ClientBuildParts<S, P, C, F = ClientCodecConfig> {
     pub(crate) envelope_ops: Option<EnvelopeOps<S>>,
 }
 
-impl<S, P, C, F> Clone for ClientBuildParts<S, P, C, F>
+impl<S, P, C, F, T> Clone for ClientBuildParts<S, P, C, F, T>
 where
     S: Clone,
     P: Clone,
@@ -75,6 +80,7 @@ where
             codec: self.codec.clone(),
             socket_options: self.socket_options,
             preamble_config: self.preamble_config.clone(),
+            preamble_timeout: self.preamble_timeout,
             lifecycle_hooks: self.lifecycle_hooks.clone(),
             request_hooks: self.request_hooks.clone(),
             tracing_config: self.tracing_config.clone(),
@@ -85,18 +91,57 @@ where
     }
 }
 
-impl<S, P, C, F> ClientBuildParts<S, P, C, F>
-where
-    S: Serializer + Send + Sync,
-    P: Encode + Send + Sync + 'static,
-    C: Send + 'static,
-    F: FrameCodec,
-{
+impl<S, P, C, F> ClientBuildParts<S, P, C, F, TcpStream> {
     /// Establish one physical client connection from the captured recipe.
     pub(crate) async fn connect(
         self,
         addr: SocketAddr,
-    ) -> Result<WireframeClient<S, RewindStream<TcpStream>, C, F>, ClientError> {
+    ) -> Result<WireframeClient<S, RewindStream<TcpStream>, C, F>, ClientError>
+    where
+        S: Serializer + Send + Sync,
+        P: Encode + Send + Sync + 'static,
+        C: Send + 'static,
+        F: FrameCodec,
+    {
+        let stream = open_tcp_stream(addr, &self.socket_options).await?;
+        self.establish(stream).await
+    }
+}
+
+impl<S, P, C, F, T> ClientBuildParts<S, P, C, F, T>
+where
+    T: ClientStream,
+{
+    /// Establish one physical client connection over a supplied stream.
+    pub(crate) async fn connect_with(
+        self,
+        stream: T,
+    ) -> Result<WireframeClient<S, RewindStream<T>, C, F>, ClientError>
+    where
+        S: Serializer + Send + Sync,
+        P: Encode + Send + Sync + 'static,
+        C: Send + 'static,
+        F: FrameCodec,
+    {
+        self.establish(stream).await
+    }
+}
+
+impl<S, P, C, F, T> ClientBuildParts<S, P, C, F, T>
+where
+    T: ClientStream,
+{
+    /// Run preamble exchange and construct the framed client over `stream`.
+    async fn establish(
+        self,
+        mut stream: T,
+    ) -> Result<WireframeClient<S, RewindStream<T>, C, F>, ClientError>
+    where
+        S: Serializer + Send + Sync,
+        P: Encode + Send + Sync + 'static,
+        C: Send + 'static,
+        F: FrameCodec,
+    {
         // Fragmentation may have been configured before a replacement codec
         // was installed. Validate against the codec actually used by this
         // connection so a smaller codec can never emit oversized fragments.
@@ -111,18 +156,11 @@ where
             }
         }
 
-        let socket = if addr.is_ipv4() {
-            TcpSocket::new_v4()?
-        } else {
-            TcpSocket::new_v6()?
-        };
-        self.socket_options.apply(&socket)?;
-        let mut stream = socket.connect(addr).await?;
-
-        let leftover = if let Some(config) = self.preamble_config {
-            perform_preamble_exchange(&mut stream, config).await?
-        } else {
-            Vec::new()
+        let leftover = match self.preamble_config {
+            Some(config) => {
+                perform_preamble_exchange(&mut stream, config, self.preamble_timeout).await?
+            }
+            None => Vec::new(),
         };
 
         let codec = self.codec;
@@ -158,4 +196,18 @@ where
             assembly,
         })
     }
+}
+
+/// Open a TCP socket and apply the configured options before connecting.
+async fn open_tcp_stream(
+    addr: SocketAddr,
+    socket_options: &super::SocketOptions,
+) -> Result<TcpStream, ClientError> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket_options.apply(&socket)?;
+    Ok(socket.connect(addr).await?)
 }
