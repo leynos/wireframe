@@ -3779,7 +3779,11 @@ notification can carry the same number as the reply that is outstanding. Those
 protocols supply a classifier that inspects their own reply marker or message
 type instead. Any `FnMut(&P, u64) -> InboundClass` closure is a classifier, so
 the protocol decides which frames are replies, which are unsolicited, and which
-are protocol control traffic to ignore.
+are protocol control traffic to ignore. A routed stream ends only on a frame
+the classifier returns as `InboundClass::Reply`; a protocol that ends streams
+with a terminator must classify that terminator as `Reply`, because classifying
+it as `Unsolicited` or `Ignore` routes or consumes it and the stream keeps
+waiting.
 
 Delivery is bounded and fail-fast. The router uses `try_send`, so a full or
 closed sink never blocks the reader. The rejected packet is retained rather
