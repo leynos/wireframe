@@ -322,7 +322,7 @@ impl<S> ClientAssembly<S> {
         let fragment_start = self
             .reassembler
             .as_ref()
-            .and_then(|r| r.first_partial_start());
+            .and_then(Reassembler::first_partial_start);
         let message_start = self
             .assembly_state
             .as_ref()
