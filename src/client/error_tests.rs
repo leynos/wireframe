@@ -1,7 +1,5 @@
 //! Coverage for client-side error mapping and connection reuse rules.
 
-use std::io;
-
 use rstest::rstest;
 
 use super::*;
@@ -76,6 +74,42 @@ fn should_recycle_connection_returns_false_for_serialize_failures() {
 }
 
 #[rstest]
+#[case(ClientError::AssemblyTimeout { fragments: 1, messages: 0 }, true)]
+#[case(
+    ClientError::PartialWrite {
+        frames_sent: 2,
+        source: Box::new(io::Error::other("encode failed")),
+    },
+    true
+)]
+#[case(ClientError::AssemblyDisabled, false)]
+#[case(
+    ClientError::FragmentPrepare(Box::new(io::Error::other("not an envelope"))),
+    false
+)]
+#[case(
+    ClientError::AssemblyEncode(Box::new(io::Error::other("encode failed"))),
+    true
+)]
+#[case(
+    ClientError::IncompatibleFragmentation {
+        encoded_fragment: 1024,
+        limit: 128,
+    },
+    false
+)]
+fn assembly_errors_have_the_expected_recycle_rule(
+    #[case] error: ClientError,
+    #[case] expected: bool,
+) {
+    assert_eq!(
+        error.should_recycle_connection(),
+        expected,
+        "should_recycle_connection() should equal expected"
+    );
+}
+
+#[rstest]
 #[case(1)]
 #[case(16)]
 fn pool_saturation_does_not_recycle_a_connection(#[case] limit: usize) {
@@ -109,38 +143,19 @@ fn multiplex_errors_have_the_expected_recycle_rule(
 }
 
 #[rstest]
-#[case(ClientError::AssemblyTimeout { fragments: 1, messages: 0 }, true)]
-#[case(
-    ClientError::PartialWrite {
-        frames_sent: 2,
-        source: Box::new(io::Error::other("encode failed")),
-    },
-    true
-)]
-#[case(ClientError::AssemblyDisabled, false)]
-#[case(
-    ClientError::FragmentPrepare(Box::new(io::Error::other("not an envelope"))),
-    false
-)]
-#[case(
-    ClientError::AssemblyEncode(Box::new(io::Error::other("encode failed"))),
-    true
-)]
-#[case(
-    ClientError::IncompatibleFragmentation {
-        encoded_fragment: 1024,
-        limit: 128,
-    },
-    false
-)]
-fn assembly_errors_have_the_expected_recycle_rule(
-    #[case] error: ClientError,
+#[case(UnsolicitedSinkError::Full, true)]
+#[case(UnsolicitedSinkError::Closed, true)]
+#[case(UnsolicitedSinkError::RejectedPending, false)]
+fn unsolicited_sink_recycling_follows_the_overflow_policy(
+    #[case] sink_error: UnsolicitedSinkError,
     #[case] expected: bool,
 ) {
+    let error = ClientError::unsolicited_sink(sink_error);
+
     assert_eq!(
         error.should_recycle_connection(),
         expected,
-        "should_recycle_connection() should equal expected"
+        "sink recycling must match the documented overflow policy"
     );
 }
 

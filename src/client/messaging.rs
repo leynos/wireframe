@@ -9,9 +9,6 @@ use tracing::Instrument;
 
 use super::{
     ClientError,
-    ClientHookError,
-    FrameOrigin,
-    hooks::FrameInfo,
     runtime::ClientStream,
     send_pipeline::SendContext,
     tracing_helpers::{call_correlated_span, emit_timing_event, receive_span, send_envelope_span},
@@ -181,7 +178,9 @@ where
     where
         P: Packet + DecodeWith<S>,
     {
-        self.receive_internal().await
+        self.receive_internal()
+            .await
+            .map(|(message, _bytes)| message)
     }
 
     /// Send an envelope and await a correlated response.
@@ -278,8 +277,10 @@ where
         Ok(response)
     }
 
-    /// Internal helper for receiving and deserializing a frame.
-    pub(crate) async fn receive_internal<R: DecodeWith<S>>(&mut self) -> Result<R, ClientError> {
+    /// Receive and deserialize a frame, returning it with its encoded size.
+    pub(crate) async fn receive_internal<R: DecodeWith<S>>(
+        &mut self,
+    ) -> Result<(R, usize), ClientError> {
         let span = receive_span(&self.tracing_config);
         let timing_start = self
             .tracing_config
@@ -300,12 +301,15 @@ where
         &mut self,
         span: &tracing::Span,
         timing_start: Option<Instant>,
-    ) -> Result<R, ClientError> {
+    ) -> Result<(R, usize), ClientError> {
+        // The shared logical receive path applies both assembly layers, then
+        // runs the inbound hooks so a hook sees the complete logical message.
         let bytes = match self.receive_logical_bytes().await {
             Ok(bytes) => bytes,
             Err(err) => return Err(self.traced_error(span, timing_start, err).await),
         };
-        span.record("frame.bytes", bytes.len());
+        let frame_bytes = bytes.len();
+        span.record("frame.bytes", frame_bytes);
         let (message, _consumed) = match self.serializer.deserialize(&bytes) {
             Ok(result) => result,
             Err(e) => {
@@ -314,71 +318,6 @@ where
             }
         };
         Self::traced_ok(span, timing_start);
-        Ok(message)
-    }
-
-    /// Invoke the error hook if one is registered.
-    pub(crate) async fn invoke_error_hook(&self, error: &ClientError) {
-        if let Some(ref handler) = self.on_error {
-            handler(error).await;
-        }
-    }
-
-    /// Record a span result, emit timing, invoke the error hook, and return
-    /// the error for early-return paths.
-    pub(crate) async fn traced_error(
-        &self,
-        span: &tracing::Span,
-        timing_start: Option<Instant>,
-        err: ClientError,
-    ) -> ClientError {
-        span.record("result", "err");
-        emit_timing_event(timing_start);
-        self.invoke_error_hook(&err).await;
-        err
-    }
-
-    /// Record a successful span result and emit timing.
-    pub(crate) fn traced_ok(span: &tracing::Span, timing_start: Option<Instant>) {
-        span.record("result", "ok");
-        emit_timing_event(timing_start);
-    }
-
-    /// Run the outbound request-hook chain in registration order.
-    ///
-    /// Legacy and contextual hooks share one chain, so the order they were
-    /// registered is preserved across both forms. The connection state is
-    /// passed to contextual hooks by mutable reference.
-    pub(crate) fn invoke_outbound_hooks(
-        &mut self,
-        bytes: &mut Vec<u8>,
-        origin: FrameOrigin,
-        correlation_id: Option<u64>,
-    ) -> Result<(), ClientHookError> {
-        super::hooks::dispatch_outbound_hooks(
-            &self.request_hooks.before_send,
-            bytes,
-            FrameInfo::new(origin, correlation_id),
-            self.connection_state.as_mut(),
-        )
-    }
-
-    /// Run the inbound request-hook chain in registration order.
-    ///
-    /// Legacy and contextual hooks share one chain, so the order they were
-    /// registered is preserved across both forms. The connection state is
-    /// passed to contextual hooks by mutable reference.
-    pub(crate) fn invoke_inbound_hooks(
-        &mut self,
-        bytes: &mut bytes::BytesMut,
-        origin: FrameOrigin,
-        correlation_id: Option<u64>,
-    ) -> Result<(), ClientHookError> {
-        super::hooks::dispatch_inbound_hooks(
-            &self.request_hooks.after_receive,
-            bytes,
-            FrameInfo::new(origin, correlation_id),
-            self.connection_state.as_mut(),
-        )
+        Ok((message, frame_bytes))
     }
 }

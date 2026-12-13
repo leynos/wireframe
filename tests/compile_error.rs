@@ -8,10 +8,8 @@ use std::{error::Error, io, process::Command};
 use camino::Utf8PathBuf;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 
-/// Check public type contracts and reject a zero fixture budget at compile time.
-#[test]
-fn compile_tests() {
-    let t = trybuild::TestCases::new();
+/// Register the server, client-runtime, and codec fixtures.
+fn register_transport_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/server_from_app.rs");
     t.pass("tests/ui/server_factory_forms.rs");
     t.pass("tests/ui/wireframe_result_default_no_protocol.rs");
@@ -21,6 +19,10 @@ fn compile_tests() {
     t.pass("tests/ui/client_multiplex_api.rs");
     t.pass("tests/ui/codec_shared_const_api.rs");
     t.pass("tests/ui/fixed_header_codec_aliases.rs");
+}
+
+/// Register the app, codec, route, and close fixtures.
+fn register_app_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/const_config_docs_example.rs");
     t.pass("tests/ui/fragment_const_api.rs");
     t.pass("tests/ui/streaming_route_const_api.rs");
@@ -48,10 +50,11 @@ fn compile_tests() {
     t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
     t.pass("tests/ui/typed_protocol_error.rs");
     t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");
-    t.compile_fail("tests/ui/zero_test_budget.rs");
     t.pass("tests/ui/client_error_wildcard_match.rs");
     t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
     t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
+    t.compile_fail("tests/ui/unsolicited_sink_error_exhaustive_match.rs");
+    t.compile_fail("tests/ui/inbound_class_exhaustive_match.rs");
     t.pass("tests/ui/client_preamble_legacy_handler.rs");
     t.pass("tests/ui/client_preamble_reply_handler.rs");
     t.pass("tests/ui/client_with_codec.rs");
@@ -85,6 +88,18 @@ fn compile_tests() {
     // present and the codec bound is what rejects the call.
     #[cfg(feature = "pool")]
     t.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
+}
+
+/// Check public type contracts and reject a zero fixture budget at compile time.
+///
+/// The zero-budget fixture is driven here, beside the grouped registrations,
+/// so this target's own body compiles a case under the fixture's budget.
+#[test]
+fn compile_tests() {
+    let t = trybuild::TestCases::new();
+    t.compile_fail("tests/ui/zero_test_budget.rs");
+    register_transport_fixtures(&t);
+    register_app_fixtures(&t);
 }
 
 /// Pin the v0.6 fallible scenario signature and strict missing-step validation.

@@ -2,7 +2,7 @@
 
 use std::io;
 
-use super::{ClientHookError, FrameOrigin};
+use super::{ClientHookError, FrameOrigin, unsolicited_sink::UnsolicitedSinkError};
 use crate::WireframeError;
 
 /// Protocol-level failures surfaced by client request/response operations.
@@ -80,6 +80,14 @@ pub enum ClientError {
         /// The correlation ID received in the response frame.
         received: Option<u64>,
     },
+    /// An unsolicited inbound frame could not be delivered to the caller's
+    /// sink.
+    ///
+    /// Returned by the routed client operations when the bounded unsolicited
+    /// sink is full or closed, or when a previously retained packet has not
+    /// been recovered. See [`UnsolicitedSinkError`] for the recovery rules.
+    #[error(transparent)]
+    UnsolicitedSink(#[from] UnsolicitedSinkError),
     /// The pool already has the configured number of queued acquisitions.
     #[error("client pool waiter limit exceeded ({limit})")]
     PoolSaturated {
@@ -258,6 +266,12 @@ impl ClientError {
     /// Build the error returned when assembly was never configured.
     pub(crate) const fn assembly_disabled() -> Self { Self::AssemblyDisabled }
 
+    /// Build the typed error returned when an unsolicited sink refuses a
+    /// frame.
+    pub(crate) const fn unsolicited_sink(error: UnsolicitedSinkError) -> Self {
+        Self::UnsolicitedSink(error)
+    }
+
     /// Return `true` when this error leaves the underlying connection unsafe
     /// to reuse in the pool.
     ///
@@ -288,6 +302,7 @@ impl ClientError {
             | Self::AssemblyEncode(_)
             | Self::AssemblyTimeout { .. }
             | Self::PartialWrite { .. } => true,
+            Self::UnsolicitedSink(error) => error.should_recycle_connection(),
             Self::Serialize(_)
             | Self::PreambleEncode(_)
             | Self::PoolSaturated { .. }
@@ -305,3 +320,7 @@ impl ClientError {
 impl From<io::Error> for ClientError {
     fn from(value: io::Error) -> Self { Self::Wireframe(ClientWireframeError::from_io(value)) }
 }
+
+#[cfg(test)]
+#[path = "error_tests.rs"]
+mod tests;
