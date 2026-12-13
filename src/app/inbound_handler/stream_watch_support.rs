@@ -143,7 +143,7 @@ where
         session_registry: std::sync::Arc::clone(&prepared.session_registry),
         // The scenario talks to the server over an in-memory duplex, so there
         // is no accepted socket and therefore no peer address to report.
-        peer_addr: None,
+        origin: crate::hooks::ConnectionOrigin::default(),
         recovery_hook: prepared.recovery_hook.as_deref(),
         recovery_config: prepared.recovery_config.clone(),
     }

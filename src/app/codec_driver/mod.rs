@@ -144,7 +144,7 @@ impl<T> FramePipeline<T> {
     /// no-hook mode, receives only the identity it logs with, and its
     /// dispatch points are skipped because that owner is absent, so the
     /// pipeline's context is the connection's one hook context.
-    pub(crate) const fn set_context(&mut self, context: ConnectionContext) {
+    pub(crate) fn set_context(&mut self, context: ConnectionContext) {
         self.protocol.set_context(context);
     }
 

@@ -1,4 +1,9 @@
 //! Unit coverage for connection-local runtime finalization.
+//!
+//! The cases drive `ConnectionRuntime` through cancellation, a decode
+//! rejection and a teardown panic, and assert that teardown runs at most once
+//! and only for a connection whose setup state was armed. The finalizer tests
+//! cover the transition from not-set-up through armed to finalized.
 
 use std::{
     io,
@@ -88,7 +93,7 @@ where
         session_registry: Arc::clone(&prepared.session_registry),
         // These cases drive a duplex stream rather than an accepted socket,
         // so there is no peer address to report.
-        peer_addr: None,
+        origin: crate::hooks::ConnectionOrigin::default(),
         recovery_hook: prepared.recovery_hook.as_deref(),
         recovery_config: prepared.recovery_config.clone(),
     }
