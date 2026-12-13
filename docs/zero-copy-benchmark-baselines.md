@@ -622,33 +622,44 @@ RUSTFLAGS="-D warnings" cargo bench --no-run \
   --features test-support,benchmark-counters
 ```
 
-For an A–B comparison, each round runs the named baseline executable and then
-the candidate executable, in that order, against the same `CRITERION_HOME`. The
-A–A probe uses the same shape by passing the same executable as both sides. A
-bare `cargo bench` and `make bench-codec` do not link identically, so both
-sides of a comparison use the same entry point.
+An A–B comparison pairs each workload: for every identifier, run the baseline A
+and then the candidate B back to back, so the pair samples one stretch of host
+load. Criterion's positional `FILTER` restricts a run to the identifiers that
+contain a substring, so the loop below runs one identifier at a time. The A–A
+probe uses the same filter over the same executables. A bare `cargo bench` and
+`make bench-codec` do not link identically, so both sides use the same entry
+point.
 
 ```sh
 export CRITERION_HOME="$PWD/target/criterion-compare"
 BASE_EXE=<baseline executable>
 CAND_EXE=<candidate executable>
+# The 32 required timing identifiers, one per line, plus the two informational
+# unfragmented identifiers. The two ratio-suffixed fragmented identifiers are
+# excluded; see the identifier rule above.
+mapfile -t IDS <"$PWD/target/aa-identifiers.txt"
 for round in a1 a2 a3; do
-  mkdir -p "/tmp/change-$round"
-  printf '%s loadavg: %s\n' "$round" "$(cat /proc/loadavg)" \
-    >>"/tmp/load-$round.out"
-  # A: the baseline saves the named baseline for this round.
-  "$BASE_EXE" --bench --save-baseline "round-$round"
-  # B: the candidate compares against that round's baseline. `--baseline-lenient`
-  # is used only because the two ratio-suffixed fragmented identifiers cannot
-  # match between builds; every other identifier must be present.
-  "$CAND_EXE" --bench --baseline-lenient "round-$round"
-  # Retain the raw comparison estimates before the next round overwrites them.
-  while IFS= read -r -d '' f; do
-    name=${f#"$CRITERION_HOME"/}; name=${name%/change/estimates.json}
-    cp "$f" "/tmp/change-$round/${name//\//__}.json"
-  done < <(find "$CRITERION_HOME" -path '*/change/estimates.json' -print0)
+  out="/tmp/change-$round"; rm -rf "$out"; mkdir -p "$out"
+  { printf '%s loadavg: ' "$round"; cat /proc/loadavg
+    cat /proc/pressure/cpu 2>/dev/null || echo 'pressure/cpu: unavailable'
+  } >>"/tmp/load-$round.out"
+  for id in "${IDS[@]}"; do
+    # A: baseline, in this round's namespace.
+    "$BASE_EXE" --bench --save-baseline "round-$round" "$id"
+    # B: candidate against that namespace. `--baseline-lenient` only tolerates
+    # an identifier the excluded fragmented pair cannot match.
+    "$CAND_EXE" --bench --baseline-lenient "round-$round" "$id"
+    # Retain this identifier's comparison estimate for this round only.
+    src="$CRITERION_HOME/$id/change/estimates.json"
+    test -f "$src" || { echo "missing comparison for $id" >&2; exit 1; }
+    cp "$src" "$out/${id//\//__}.json"
+  done
 done
 ```
+
+Retaining one file per identifier per round, from a freshly removed directory,
+ensures no result survives from an earlier run. The `pressure/cpu` sample is
+recorded where the kernel exposes it and noted as unavailable otherwise.
 
 Per-workload analysis reads the retained `change/estimates.json` files:
 
@@ -713,55 +724,55 @@ first-pair change was +3.2 %; it is host instability, not a candidate
 regression, which is why the `Max` column below exists alongside `N_w`.
 
 All 34 compared workloads follow, ordered by each workload's maximum absolute
-drift across the recorded comparisons. `N_w` is the per-workload noise term,
-`max(1 %, |A₁ − A₂|)`, taken from the first pair. `Max` is the largest of
-`|a2 − a1|`, `|a3 − a1|`, and `|a3 − a2|`; it is the number that shows how far
-a workload moved on this host. The `a3` round is the same code as `a1`, so a
-large `a3` or `Max` value is instability, not a candidate effect.
+drift. `a2` and `a3` are each relative to the `a1` baseline. `a3/a2` is `a3`
+re-expressed against `a2` as `((1 + a3) / (1 + a2) − 1)`; subtracting the two
+percentages is wrong because they share a denominator. `N_w` is the first-pair
+noise term `max(1 %, |a2|)`. `Max` is the largest of `|a2|`, `|a3|`, and
+`|a3/a2|`. Every round is the same code, so a large value is host instability,
+not a candidate effect.
 
-| Workload                                                                     | `N_w`  | Max     |
-| ---------------------------------------------------------------------------- | -----: | ------: |
-| `pipeline_middleware/middleware_passthrough_length_delimited_small_readonly` | 3.2 %  | 161.5 % |
-| `codec_fragmentation_overhead/unfragmented/small`                            | 1.0 %  | 158.4 % |
-| `pipeline_hooks/hook_mutation_length_delimited_small_mutating`               | 1.4 %  | 139.4 % |
-| `codec_fragmentation_overhead/unfragmented/large`                            | 9.5 %  | 123.3 % |
-| `pipeline_middleware/middleware_passthrough_length_delimited_small_mutating` | 1.0 %  | 111.6 % |
-| `pipeline_hooks/hook_mutation_length_delimited_large_mutating`               | 5.4 %  | 87.9 %  |
-| `pipeline_middleware/middleware_passthrough_length_delimited_large_readonly` | 2.1 %  | 80.4 %  |
-| `pipeline_middleware/middleware_passthrough_length_delimited_large_mutating` | 6.5 %  | 70.9 %  |
-| `pipeline_middleware/middleware_passthrough_hotline_small_readonly`          | 5.1 %  | 64.9 %  |
-| `codec_decode/hotline_large`                                                 | 2.0 %  | 63.8 %  |
-| `pipeline_middleware/middleware_passthrough_hotline_small_mutating`          | 2.5 %  | 63.4 %  |
-| `pipeline_hooks/hook_mutation_hotline_small_mutating`                        | 7.8 %  | 62.2 %  |
-| `pipeline_middleware/middleware_passthrough_hotline_large_mutating`          | 9.4 %  | 57.9 %  |
-| `pipeline_hooks/hook_mutation_hotline_small_readonly`                        | 3.0 %  | 53.2 %  |
-| `pipeline_hooks/hook_mutation_length_delimited_small_readonly`               | 1.0 %  | 53.1 %  |
-| `pipeline_outbound/outbound_encode_hotline_large`                            | 4.1 %  | 50.7 %  |
-| `pipeline_hooks/hook_mutation_hotline_large_mutating`                        | 44.0 % | 44.0 %  |
-| `pipeline_hooks/hook_mutation_length_delimited_large_readonly`               | 1.0 %  | 36.5 %  |
-| `pipeline_middleware/middleware_passthrough_hotline_large_readonly`          | 10.6 % | 15.3 %  |
-| `codec_decode/length_delimited_large`                                        | 1.0 %  | 12.4 %  |
-| `codec_decode/hotline_small`                                                 | 3.0 %  | 12.1 %  |
-| `pipeline_outbound/outbound_serialize_length_delimited_small`                | 9.8 %  | 9.8 %   |
-| `codec_decode/length_delimited_small`                                        | 4.1 %  | 8.0 %   |
-| `pipeline_outbound/outbound_encode_length_delimited_large`                   | 3.1 %  | 7.0 %   |
-| `pipeline_outbound/outbound_serialize_hotline_large`                         | 6.0 %  | 6.6 %   |
-| `pipeline_outbound/outbound_serialize_hotline_small`                         | 4.7 %  | 6.0 %   |
-| `pipeline_outbound/outbound_serialize_length_delimited_large`                | 4.8 %  | 5.4 %   |
-| `codec_encode/length_delimited_large`                                        | 3.1 %  | 4.8 %   |
-| `codec_encode/hotline_large`                                                 | 2.4 %  | 3.6 %   |
-| `pipeline_outbound/outbound_encode_length_delimited_small`                   | 2.9 %  | 3.4 %   |
-| `codec_encode/hotline_small`                                                 | 2.1 %  | 3.3 %   |
-| `codec_encode/length_delimited_small`                                        | 1.4 %  | 2.5 %   |
-| `pipeline_outbound/outbound_encode_hotline_small`                            | 1.3 %  | 2.1 %   |
-| `pipeline_hooks/hook_mutation_hotline_large_readonly`                        | 1.0 %  | 1.6 %   |
+| Workload                                                                     | `a2` vs `a1` | `a3` vs `a1` | `a3` vs `a2` | `N_w`  | Max     |
+| ---------------------------------------------------------------------------- | -----------: | -----------: | -----------: | -----: | ------: |
+| `pipeline_middleware/middleware_passthrough_length_delimited_small_readonly` | +3.2 %       | +161.5 %     | +153.4 %     | 3.2 %  | 161.5 % |
+| `codec_fragmentation_overhead/unfragmented/small`                            | -0.8 %       | +157.6 %     | +159.6 %     | 1.0 %  | 159.6 % |
+| `pipeline_hooks/hook_mutation_length_delimited_small_mutating`               | +1.4 %       | +139.4 %     | +136.1 %     | 1.4 %  | 139.4 % |
+| `codec_fragmentation_overhead/unfragmented/large`                            | -9.5 %       | +113.8 %     | +136.3 %     | 9.5 %  | 136.3 % |
+| `pipeline_middleware/middleware_passthrough_length_delimited_small_mutating` | -0.2 %       | +111.4 %     | +111.8 %     | 1.0 %  | 111.8 % |
+| `pipeline_hooks/hook_mutation_length_delimited_large_mutating`               | +5.4 %       | +87.9 %      | +78.3 %      | 5.4 %  | 87.9 %  |
+| `pipeline_middleware/middleware_passthrough_length_delimited_large_readonly` | -2.1 %       | +78.3 %      | +82.2 %      | 2.1 %  | 82.2 %  |
+| `pipeline_middleware/middleware_passthrough_length_delimited_large_mutating` | -6.5 %       | +64.4 %      | +75.9 %      | 6.5 %  | 75.9 %  |
+| `pipeline_middleware/middleware_passthrough_hotline_small_readonly`          | -5.1 %       | +59.8 %      | +68.4 %      | 5.1 %  | 68.4 %  |
+| `pipeline_hooks/hook_mutation_hotline_small_mutating`                        | -7.8 %       | +54.3 %      | +67.4 %      | 7.8 %  | 67.4 %  |
+| `codec_decode/hotline_large`                                                 | -2.0 %       | +61.8 %      | +65.1 %      | 2.0 %  | 65.1 %  |
+| `pipeline_middleware/middleware_passthrough_hotline_small_mutating`          | -2.5 %       | +60.9 %      | +65.0 %      | 2.5 %  | 65.0 %  |
+| `pipeline_middleware/middleware_passthrough_hotline_large_mutating`          | -9.4 %       | +48.5 %      | +63.9 %      | 9.4 %  | 63.9 %  |
+| `pipeline_hooks/hook_mutation_hotline_small_readonly`                        | -3.0 %       | +50.2 %      | +54.8 %      | 3.0 %  | 54.8 %  |
+| `pipeline_hooks/hook_mutation_length_delimited_small_readonly`               | +0.2 %       | +53.1 %      | +52.8 %      | 1.0 %  | 53.1 %  |
+| `pipeline_outbound/outbound_encode_hotline_large`                            | -4.1 %       | +46.6 %      | +52.9 %      | 4.1 %  | 52.9 %  |
+| `pipeline_hooks/hook_mutation_hotline_large_mutating`                        | -44.0 %      | -41.0 %      | +5.4 %       | 44.0 % | 44.0 %  |
+| `pipeline_hooks/hook_mutation_length_delimited_large_readonly`               | -0.2 %       | +36.3 %      | +36.6 %      | 1.0 %  | 36.6 %  |
+| `pipeline_middleware/middleware_passthrough_hotline_large_readonly`          | -10.6 %      | +4.7 %       | +17.1 %      | 10.6 % | 17.1 %  |
+| `codec_decode/hotline_small`                                                 | -3.0 %       | +9.1 %       | +12.4 %      | 3.0 %  | 12.4 %  |
+| `codec_decode/length_delimited_large`                                        | +0.8 %       | +12.4 %      | +11.6 %      | 1.0 %  | 12.4 %  |
+| `pipeline_outbound/outbound_serialize_length_delimited_small`                | -9.8 %       | -7.0 %       | +3.2 %       | 9.8 %  | 9.8 %   |
+| `codec_decode/length_delimited_small`                                        | +4.1 %       | +8.0 %       | +3.7 %       | 4.1 %  | 8.0 %   |
+| `pipeline_outbound/outbound_encode_length_delimited_large`                   | +3.1 %       | -3.8 %       | -6.8 %       | 3.1 %  | 6.8 %   |
+| `pipeline_outbound/outbound_serialize_hotline_large`                         | -6.0 %       | -6.6 %       | -0.6 %       | 6.0 %  | 6.6 %   |
+| `pipeline_outbound/outbound_serialize_hotline_small`                         | -4.7 %       | +1.4 %       | +6.3 %       | 4.7 %  | 6.3 %   |
+| `pipeline_outbound/outbound_serialize_length_delimited_large`                | -4.8 %       | -5.4 %       | -0.6 %       | 4.8 %  | 5.4 %   |
+| `codec_encode/length_delimited_large`                                        | -3.1 %       | +1.6 %       | +4.9 %       | 3.1 %  | 4.9 %   |
+| `codec_encode/hotline_large`                                                 | +2.4 %       | -1.2 %       | -3.5 %       | 2.4 %  | 3.5 %   |
+| `pipeline_outbound/outbound_encode_length_delimited_small`                   | -2.9 %       | -3.4 %       | -0.6 %       | 2.9 %  | 3.4 %   |
+| `codec_encode/hotline_small`                                                 | +2.1 %       | +3.3 %       | +1.2 %       | 2.1 %  | 3.3 %   |
+| `codec_encode/length_delimited_small`                                        | +1.4 %       | -1.2 %       | -2.5 %       | 1.4 %  | 2.5 %   |
+| `pipeline_outbound/outbound_encode_hotline_small`                            | +1.3 %       | -0.8 %       | -2.1 %       | 1.3 %  | 2.1 %   |
+| `pipeline_hooks/hook_mutation_hotline_large_readonly`                        | -0.9 %       | -1.6 %       | -0.7 %       | 1.0 %  | 1.6 %   |
 
 Across the three comparisons the per-workload maximum is 161.5 %
 (`middleware_passthrough_length_delimited_small_readonly`); 27 of 34 workloads
-exceed 5 % on at least one comparison, and the median maximum is 44.0 %. On the
-first pair (`a2` vs `a1`) the maximum is 44.0 %, the median `N_w` is 3.1 %, and
-10 of 34 workloads sit at or above the 5 % floor. Only 7 stayed below 5 % on
-the first pair, the confirmation round, and their mutual disagreement together.
+exceed 5 % on at least one comparison, and the median published maximum is 40.3
+%. On the first pair (`a2` vs `a1`) the maximum is 44.0 %, the median `N_w` is
+3.1 %, and 10 of 34 workloads sit at or above the 5 % floor.
 
 An earlier attempt was discarded. Its `a1` round ran at load 105–171 while `a2`
 and `a3` ran at about 19.6; 33 of 34 workloads moved by 5 % or more, with a
