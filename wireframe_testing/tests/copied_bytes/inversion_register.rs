@@ -12,7 +12,15 @@
 //! item while the switch still says `Materialized` fails `make test`.
 
 use super::{
-    doc_register::{self, RegisterEntry, RegisterError},
+    doc_register::{
+        self,
+        Doc,
+        FunctionName,
+        LoadedSource,
+        RegisterEntry,
+        RegisterError,
+        SourceFile,
+    },
     witness::{SERIALIZER_OUTPUT, SerializerOutput},
 };
 
@@ -93,34 +101,34 @@ const SHARED_CHECK_SOURCE: &str =
 const GUARDS_SOURCE: &str = include_str!("../pipeline_allocation_invariants/checks/guards.rs");
 
 /// Sources a register entry may name.
-const SOURCES: [(&str, &str); 7] = [
-    ("wireframe_testing/tests/copied_bytes.rs", THIS_SOURCE),
-    ("wireframe_testing/tests/copied_bytes.rs", PROPERTIES_SOURCE),
-    (
+const SOURCES: [LoadedSource<'static>; 7] = [
+    LoadedSource::new("wireframe_testing/tests/copied_bytes.rs", THIS_SOURCE),
+    LoadedSource::new("wireframe_testing/tests/copied_bytes.rs", PROPERTIES_SOURCE),
+    LoadedSource::new(
         "wireframe_testing/tests/copied_bytes/shared_payload.rs",
         SHARED_TESTS_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/witness/shared_payload.rs",
         WITNESS_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/pipeline_allocation_invariants/checks/handoff.rs",
         HANDOFF_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/pipeline_allocation_invariants/checks/shared.rs",
         SHARED_CHECK_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/pipeline_allocation_invariants/checks/guards.rs",
         GUARDS_SOURCE,
     ),
 ];
 
 /// Extracts the register's entries.
-fn inversion_entries(register: &str) -> Result<Vec<Inversion>, InversionError> {
-    doc_register::register_entries(register, REGISTER_NAME)?
+fn inversion_entries(register: Doc<'_>) -> Result<Vec<Inversion>, InversionError> {
+    doc_register::register_entries(register.text(), REGISTER_NAME)?
         .into_iter()
         .map(|entry| {
             let RegisterEntry { spans, prose } = entry;
@@ -144,8 +152,8 @@ fn inversion_entries(register: &str) -> Result<Vec<Inversion>, InversionError> {
 /// still registers its tests under the target root. Every source at the named
 /// path is searched, so a split does not silently drop an entry.
 fn register_problems(
-    register: &str,
-    sources: &[(&str, &str)],
+    register: Doc<'_>,
+    sources: &[LoadedSource<'_>],
 ) -> Result<Vec<InversionError>, InversionError> {
     Ok(inversion_entries(register)?
         .into_iter()
@@ -154,23 +162,23 @@ fn register_problems(
 }
 
 /// Returns the first problem an entry has, or `None` when it is valid.
-fn problem_for(entry: Inversion, sources: &[(&str, &str)]) -> Option<InversionError> {
+fn problem_for(entry: Inversion, sources: &[LoadedSource<'_>]) -> Option<InversionError> {
     if !names_roadmap_item(&entry.prose) {
         return Some(InversionError::NoRoadmapItem { test: entry.test });
     }
-    let loaded: Vec<&str> = sources
+    let file = SourceFile(entry.file);
+    let loaded: Vec<&LoadedSource<'_>> = sources
         .iter()
-        .filter(|(path, _)| *path == entry.file)
-        .map(|(_, source)| *source)
+        .filter(|source| source.is_at(&file))
         .collect();
     if loaded.is_empty() {
-        return Some(InversionError::FileNotLoaded { file: entry.file });
+        return Some(InversionError::FileNotLoaded { file: file.0 });
     }
-    let needle = format!("fn {}(", entry.test);
-    if !loaded.iter().any(|source| source.contains(&needle)) {
+    let name = FunctionName::new(entry.test);
+    if !loaded.iter().any(|source| source.defines(&name)) {
         return Some(InversionError::TestMissing {
-            test: entry.test,
-            file: entry.file,
+            test: name.0,
+            file: file.0,
         });
     }
     None
@@ -221,13 +229,14 @@ fn switch_matches_roadmap(roadmap: &str, switch: SerializerOutput) -> Result<(),
 
 #[test]
 fn inversion_register_names_real_tests() {
-    let problems = register_problems(BASELINES_DOC, &SOURCES).expect("the register must parse");
+    let problems =
+        register_problems(Doc(BASELINES_DOC), &SOURCES).expect("the register must parse");
     assert!(
         problems.is_empty(),
         "the inversion register has problems: {problems:?}"
     );
 
-    let entries = inversion_entries(BASELINES_DOC).expect("the register parses");
+    let entries = inversion_entries(Doc(BASELINES_DOC)).expect("the register parses");
     assert!(
         entries
             .iter()
@@ -274,55 +283,55 @@ fn a_missing_roadmap_item_is_rejected() {
     );
 }
 
-#[test]
-fn a_register_entry_naming_a_missing_test_is_reported() {
-    let register = format!(
-        "{REGISTER_START}\n- `absent_test` in `some/file.rs` — flips at item \
-         `11.1.2`\n{REGISTER_END}\n"
-    );
-    let sources = [("some/file.rs", "fn present_test() {}")];
-
-    assert_eq!(
-        register_problems(&register, &sources).expect("the register parses"),
-        vec![InversionError::TestMissing {
-            test: "absent_test".to_owned(),
-            file: "some/file.rs".to_owned(),
-        }],
-        "a register entry naming a missing test must be reported"
-    );
+/// One malformed register that must produce a specific problem.
+struct BadEntry {
+    /// The register body between the markers.
+    body: &'static str,
+    /// The sources the checker searches.
+    source_path: &'static str,
+    /// The problem the entry must produce.
+    expected: fn() -> InversionError,
 }
 
 #[test]
-fn an_unloaded_file_is_reported_separately() {
-    let register = format!(
-        "{REGISTER_START}\n- `present_test` in `some/file.rs` — flips at item \
-         `11.1.2`\n{REGISTER_END}\n"
-    );
-    let sources = [("other/file.rs", "fn present_test() {}")];
+fn malformed_entries_are_reported() {
+    let cases = [
+        BadEntry {
+            body: "- `absent_test` in `some/file.rs` — flips at item `11.1.2`",
+            source_path: "some/file.rs",
+            expected: || InversionError::TestMissing {
+                test: "absent_test".to_owned(),
+                file: "some/file.rs".to_owned(),
+            },
+        },
+        BadEntry {
+            body: "- `present_test` in `some/file.rs` — flips at item `11.1.2`",
+            source_path: "other/file.rs",
+            expected: || InversionError::FileNotLoaded {
+                file: "some/file.rs".to_owned(),
+            },
+        },
+        BadEntry {
+            body: "- `present_test` in `some/file.rs` — flips eventually",
+            source_path: "some/file.rs",
+            expected: || InversionError::NoRoadmapItem {
+                test: "present_test".to_owned(),
+            },
+        },
+    ];
 
-    assert_eq!(
-        register_problems(&register, &sources).expect("the register parses"),
-        vec![InversionError::FileNotLoaded {
-            file: "some/file.rs".to_owned(),
-        }],
-        "an unloaded file must not be reported as a missing test"
-    );
-}
+    for case in cases {
+        let register = format!("{REGISTER_START}\n{}\n{REGISTER_END}\n", case.body);
+        let sources = [LoadedSource::new(case.source_path, "fn present_test() {}")];
+        let problems = register_problems(Doc(&register), &sources).expect("the register parses");
 
-#[test]
-fn an_entry_without_a_roadmap_item_is_reported() {
-    let register = format!(
-        "{REGISTER_START}\n- `present_test` in `some/file.rs` — flips eventually\n{REGISTER_END}\n"
-    );
-    let sources = [("some/file.rs", "fn present_test() {}")];
-
-    assert_eq!(
-        register_problems(&register, &sources).expect("the register parses"),
-        vec![InversionError::NoRoadmapItem {
-            test: "present_test".to_owned(),
-        }],
-        "every inversion entry must name the roadmap item that flips it"
-    );
+        assert_eq!(
+            problems,
+            vec![(case.expected)()],
+            "the entry `{}` must report exactly its own problem",
+            case.body
+        );
+    }
 }
 
 #[test]
@@ -333,10 +342,10 @@ fn a_wrapped_register_entry_is_parsed() {
         "{REGISTER_START}\n- `present_test` in\n  `some/file.rs` — flips at item \
          `11.1.2`\n{REGISTER_END}\n"
     );
-    let sources = [("some/file.rs", "fn present_test() {}")];
+    let sources = [LoadedSource::new("some/file.rs", "fn present_test() {}")];
 
     assert!(
-        register_problems(&register, &sources)
+        register_problems(Doc(&register), &sources)
             .expect("the register parses")
             .is_empty(),
         "a wrapped entry must be joined before its spans are read"
@@ -347,7 +356,7 @@ fn a_wrapped_register_entry_is_parsed() {
 fn a_register_without_markers_is_rejected() {
     assert!(
         matches!(
-            inversion_entries("- `present_test` in `some/file.rs`"),
+            inversion_entries(Doc("- `present_test` in `some/file.rs`")),
             Err(InversionError::Parser(
                 RegisterError::MissingStartMarker { .. }
             ))
@@ -362,7 +371,7 @@ fn an_entry_without_both_spans_is_rejected() {
 
     assert!(
         matches!(
-            inversion_entries(&register),
+            inversion_entries(Doc(&register)),
             Err(InversionError::MissingTestAndFile { .. })
         ),
         "an entry that does not name a test and a file must be reported"

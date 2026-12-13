@@ -6,6 +6,8 @@
 //! missing marker, or an empty block fails the same way in both registers,
 //! instead of one register quietly dropping the entries the other cannot read.
 
+use std::borrow::Cow;
+
 /// Why a marker-delimited register could not be parsed.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RegisterError {
@@ -112,6 +114,89 @@ fn parse_item(item: String) -> Result<RegisterEntry, RegisterError> {
         return Err(RegisterError::ItemWithoutSpans { item });
     }
     Ok(RegisterEntry { spans, prose })
+}
+
+/// A Markdown document a register is checked against.
+///
+/// The newtypes in this section keep the checkers' signatures describing their
+/// domain rather than passing bare strings around, which is also what keeps
+/// each module's string-argument ratio down.
+#[derive(Clone, Copy)]
+pub(crate) struct Doc<'a>(pub(crate) &'a str);
+
+/// A repository-relative source path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceFile(pub(crate) String);
+
+/// A named function a register entry expects to find.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FunctionName(pub(crate) String);
+
+/// One loaded source, paired with the path it registers under.
+#[derive(Clone, Copy)]
+pub(crate) struct LoadedSource<'a> {
+    /// The repository-relative path.
+    pub(crate) path: &'a str,
+    /// The file's text.
+    pub(crate) text: &'a str,
+}
+
+/// A Markdown heading's text, without its leading hashes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Heading(pub(crate) Cow<'static, str>);
+
+impl Heading {
+    /// A heading written as a `const`, such as one of the document's sections.
+    pub(crate) const fn constant(text: &'static str) -> Self { Self(Cow::Borrowed(text)) }
+
+    /// Wraps a heading read from the document.
+    pub(crate) const fn owned(text: String) -> Self { Self(Cow::Owned(text)) }
+
+    /// Returns the heading's text.
+    pub(crate) fn as_str(&self) -> &str { &self.0 }
+
+    /// Returns the heading's text as an owned string, for an error payload.
+    pub(crate) fn into_string(self) -> String { self.0.into_owned() }
+
+    /// Reports whether `text` is this heading's text with its hashes removed.
+    pub(crate) fn matches(&self, text: &str) -> bool {
+        self.as_str().trim_start_matches('#').trim() == text
+    }
+}
+
+/// A threshold identifier, such as `T4`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Identifier(pub(crate) String);
+
+impl<'a> Doc<'a> {
+    /// Returns the document's text.
+    pub(crate) const fn text(self) -> &'a str { self.0 }
+}
+
+impl SourceFile {
+    /// Returns the path as a string slice.
+    pub(crate) fn as_str(&self) -> &str { &self.0 }
+}
+
+impl FunctionName {
+    /// Wraps a name read from a register span.
+    pub(crate) fn new(name: impl Into<String>) -> Self { Self(name.into()) }
+
+    /// Returns the `fn name(` needle used to look the function up in a source.
+    pub(crate) fn needle(&self) -> String { format!("fn {}(", self.0) }
+}
+
+impl<'a> LoadedSource<'a> {
+    /// Builds one source pair.
+    pub(crate) const fn new(path: &'a str, text: &'a str) -> Self { Self { path, text } }
+
+    /// Reports whether this source is registered at `file`.
+    pub(crate) fn is_at(&self, file: &SourceFile) -> bool { self.path == file.as_str() }
+
+    /// Reports whether this source defines `function`.
+    pub(crate) fn defines(&self, function: &FunctionName) -> bool {
+        self.text.contains(&function.needle())
+    }
 }
 
 #[cfg(test)]

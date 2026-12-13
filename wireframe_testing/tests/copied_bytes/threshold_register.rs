@@ -12,18 +12,23 @@
 
 #[path = "threshold_register/error.rs"]
 mod error;
+#[path = "threshold_register/prose.rs"]
+mod prose;
 
-use self::error::ThresholdError;
-use super::doc_register::{self, RegisterEntry};
+pub(crate) use self::prose::THRESHOLDS_HEADING;
+use self::{error::ThresholdError, prose::has_heading};
+use super::doc_register::{
+    self,
+    Doc,
+    FunctionName,
+    Heading,
+    Identifier,
+    LoadedSource,
+    RegisterEntry,
+};
 
 /// Marker name for the threshold register.
 const REGISTER_NAME: &str = "threshold-register";
-
-/// Heading that opens the acceptance-threshold prose.
-const THRESHOLDS_HEADING: &str = "## Acceptance thresholds";
-
-/// Heading that closes the acceptance-threshold prose.
-const SECTION_END: &str = "## Justified exceptions";
 
 /// Path fragment that identifies the harness-free allocation binary.
 const ALLOCATION_TARGET: &str = "pipeline_allocation_invariants";
@@ -56,40 +61,40 @@ const STAGES_SOURCE: &str = include_str!("../pipeline_allocation_invariants/chec
 const WINDOWS_SOURCE: &str = include_str!("../pipeline_allocation_invariants/checks/windows.rs");
 
 /// Sources a `test` entry may name.
-const SOURCES: [(&str, &str); 9] = [
-    (
+const SOURCES: [LoadedSource<'static>; 9] = [
+    LoadedSource::new(
         "wireframe_testing/tests/copied_bytes.rs",
         COPIED_BYTES_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/copied_bytes/inversion_register.rs",
         INVERSION_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/copied_bytes/properties.rs",
         PROPERTIES_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/copied_bytes/shared_payload.rs",
         SHARED_TESTS_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/pipeline_allocation_invariants/checks/handoff.rs",
         HANDOFF_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/pipeline_allocation_invariants/checks/shared.rs",
         SHARED_CHECK_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/pipeline_allocation_invariants/checks/guards.rs",
         GUARDS_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/pipeline_allocation_invariants/checks/stages.rs",
         STAGES_SOURCE,
     ),
-    (
+    LoadedSource::new(
         "wireframe_testing/tests/pipeline_allocation_invariants/checks/windows.rs",
         WINDOWS_SOURCE,
     ),
@@ -108,7 +113,7 @@ enum Target {
     /// A procedure described by one document heading.
     Procedure {
         /// Heading text without its leading hashes.
-        heading: String,
+        heading: Heading,
     },
 }
 
@@ -128,19 +133,28 @@ struct ThresholdEntry {
 /// Returns [`ThresholdError`] when coverage, uniqueness, a test, a file, a
 /// heading, or an allocation-binary registration does not hold.
 pub(crate) fn validate(
-    register_document: &str,
-    prose_document: &str,
-    sources: &[(&str, &str)],
+    register_document: Doc<'_>,
+    prose_document: Doc<'_>,
+    sources: &[LoadedSource<'_>],
 ) -> Result<(), ThresholdError> {
     let entries = threshold_entries(register_document)?;
-    let prose_ids = prose_threshold_ids(prose_document)?;
+    let prose_ids = prose::prose_threshold_ids(prose_document)?;
     check_coverage(&entries, &prose_ids)?;
     check_entries(&entries, prose_document, sources)
 }
 
+/// The whole-document validation over the real baselines file.
+///
+/// # Errors
+///
+/// Returns [`ThresholdError`] when the live register and prose disagree.
+pub(crate) fn validate_baselines(documents: Doc<'_>) -> Result<(), ThresholdError> {
+    validate(documents, documents, &SOURCES)
+}
+
 /// Parses every threshold entry in the register.
-fn threshold_entries(register: &str) -> Result<Vec<ThresholdEntry>, ThresholdError> {
-    doc_register::register_entries(register, REGISTER_NAME)?
+fn threshold_entries(register: Doc<'_>) -> Result<Vec<ThresholdEntry>, ThresholdError> {
+    doc_register::register_entries(register.text(), REGISTER_NAME)?
         .into_iter()
         .map(parse_threshold_entry)
         .collect()
@@ -158,8 +172,8 @@ fn parse_threshold_entry(entry: RegisterEntry) -> Result<ThresholdEntry, Thresho
         return Err(ThresholdError::MissingKind { identifier });
     };
     match kind.as_str() {
-        "test" => parse_test_entry(identifier, spans),
-        "procedure" => parse_procedure_entry(identifier, spans),
+        "test" => read_test(identifier, spans),
+        "procedure" => read_procedure(identifier, spans),
         other => Err(ThresholdError::UnknownKind {
             identifier,
             kind: other.to_owned(),
@@ -167,10 +181,10 @@ fn parse_threshold_entry(entry: RegisterEntry) -> Result<ThresholdEntry, Thresho
     }
 }
 
-/// Parses a `test` entry: a file followed by one or more test names.
-fn parse_test_entry(
+/// Reads a `test` entry's file and one or more test names.
+fn read_test(
     identifier: String,
-    mut spans: impl Iterator<Item = String>,
+    mut spans: std::vec::IntoIter<String>,
 ) -> Result<ThresholdEntry, ThresholdError> {
     let Some(file) = spans.next() else {
         return Err(ThresholdError::MissingFile { identifier });
@@ -185,10 +199,10 @@ fn parse_test_entry(
     })
 }
 
-/// Parses a `procedure` entry: exactly one heading.
-fn parse_procedure_entry(
+/// Reads a `procedure` entry's single heading.
+fn read_procedure(
     identifier: String,
-    mut spans: impl Iterator<Item = String>,
+    mut spans: std::vec::IntoIter<String>,
 ) -> Result<ThresholdEntry, ThresholdError> {
     let Some(heading) = spans.next() else {
         return Err(ThresholdError::ProcedureWithoutHeading { identifier });
@@ -198,74 +212,35 @@ fn parse_procedure_entry(
     }
     Ok(ThresholdEntry {
         identifier,
-        target: Target::Procedure { heading },
+        target: Target::Procedure {
+            heading: Heading::owned(heading),
+        },
     })
 }
 
-/// Returns the sorted, duplicate-free threshold identifiers in the prose.
-fn prose_threshold_ids(document: &str) -> Result<Vec<String>, ThresholdError> {
-    let body = section_body(document, THRESHOLDS_HEADING, SECTION_END)?;
-    let mut ids: Vec<String> = body.lines().filter_map(threshold_id).collect();
-    if ids.is_empty() {
-        return Err(ThresholdError::NoProseThresholds);
-    }
-    ids.sort();
-    if let Some(duplicate) = ids.windows(2).find_map(|pair| {
-        let (first, second) = (pair.first()?, pair.get(1)?);
-        (first == second).then_some(first.clone())
-    }) {
-        return Err(ThresholdError::DuplicateProseThreshold {
-            identifier: duplicate,
-        });
-    }
-    Ok(ids)
-}
-
-/// Returns the text between two headings.
-fn section_body<'a>(document: &'a str, start: &str, end: &str) -> Result<&'a str, ThresholdError> {
-    let Some((_, after_start)) = document.split_once(start) else {
-        return Err(ThresholdError::MissingSection {
-            heading: start.to_owned(),
-        });
-    };
-    let Some((body, _)) = after_start.split_once(end) else {
-        return Err(ThresholdError::MissingSection {
-            heading: end.to_owned(),
-        });
-    };
-    Ok(body)
-}
-
-/// Reads a `T<digits>.` identifier from the start of a paragraph.
-fn threshold_id(line: &str) -> Option<String> {
-    let rest = line.strip_prefix('T')?;
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let after = rest.strip_prefix(digits.as_str())?;
-    after.starts_with('.').then(|| format!("T{digits}"))
-}
-
 /// Checks that the prose and register identifier sets are equal.
-fn check_coverage(entries: &[ThresholdEntry], prose_ids: &[String]) -> Result<(), ThresholdError> {
+fn check_coverage(
+    entries: &[ThresholdEntry],
+    prose_ids: &[Identifier],
+) -> Result<(), ThresholdError> {
     let mut register_ids: Vec<String> = entries
         .iter()
         .map(|entry| entry.identifier.clone())
         .collect();
     register_ids.sort();
     register_ids.dedup();
-    if let Some(prose) = prose_ids
+    let prose_texts: Vec<&str> = prose_ids.iter().map(|id| id.0.as_str()).collect();
+    if let Some(prose) = prose_texts
         .iter()
-        .find(|prose| !register_ids.contains(*prose))
+        .find(|prose| !register_ids.iter().any(|id| id == *prose))
     {
         return Err(ThresholdError::ProseThresholdWithoutEntry {
-            identifier: prose.clone(),
+            identifier: (*prose).to_owned(),
         });
     }
     if let Some(register) = register_ids
         .iter()
-        .find(|register| !prose_ids.contains(*register))
+        .find(|register| !prose_texts.contains(&register.as_str()))
     {
         return Err(ThresholdError::EntryWithoutProseThreshold {
             identifier: register.clone(),
@@ -277,8 +252,8 @@ fn check_coverage(entries: &[ThresholdEntry], prose_ids: &[String]) -> Result<()
 /// Checks every entry's uniqueness and named evidence.
 fn check_entries(
     entries: &[ThresholdEntry],
-    document: &str,
-    sources: &[(&str, &str)],
+    document: Doc<'_>,
+    sources: &[LoadedSource<'_>],
 ) -> Result<(), ThresholdError> {
     let mut seen_tests: Vec<(String, String)> = Vec::new();
     let mut seen_procedures: Vec<String> = Vec::new();
@@ -304,7 +279,7 @@ fn check_entries(
                 seen_procedures.push(entry.identifier.clone());
                 if !has_heading(document, heading) {
                     return Err(ThresholdError::MissingHeading {
-                        heading: heading.clone(),
+                        heading: heading.as_str().to_owned(),
                     });
                 }
             }
@@ -317,12 +292,12 @@ fn check_entries(
 fn check_tests(
     file: &str,
     tests: &[String],
-    sources: &[(&str, &str)],
+    sources: &[LoadedSource<'_>],
 ) -> Result<(), ThresholdError> {
-    let loaded: Vec<&str> = sources
+    let source_file = super::doc_register::SourceFile(file.to_owned());
+    let loaded: Vec<&LoadedSource<'_>> = sources
         .iter()
-        .filter(|(path, _)| *path == file)
-        .map(|(_, source)| *source)
+        .filter(|source| source.is_at(&source_file))
         .collect();
     if loaded.is_empty() {
         return Err(ThresholdError::FileNotLoaded {
@@ -331,7 +306,7 @@ fn check_tests(
     }
     if let Some(problem) = tests
         .iter()
-        .find_map(|test| test_problem(file, test, &loaded))
+        .find_map(|test| test_problem(&source_file, test, &loaded))
     {
         return Err(problem);
     }
@@ -339,34 +314,24 @@ fn check_tests(
 }
 
 /// Returns the first problem a named test has, or `None` when it is valid.
-fn test_problem(file: &str, test: &str, loaded: &[&str]) -> Option<ThresholdError> {
-    let needle = format!("fn {test}(");
-    if !loaded.iter().any(|source| source.contains(&needle)) {
+fn test_problem(
+    file: &super::doc_register::SourceFile,
+    test: &str,
+    loaded: &[&LoadedSource<'_>],
+) -> Option<ThresholdError> {
+    let name = FunctionName::new(test);
+    if !loaded.iter().any(|source| source.defines(&name)) {
         return Some(ThresholdError::MissingTest {
             test: test.to_owned(),
-            file: file.to_owned(),
+            file: file.0.clone(),
         });
     }
-    if file.contains(ALLOCATION_TARGET) && !CHECK_REGISTRY.contains(&format!("{test},")) {
+    if file.as_str().contains(ALLOCATION_TARGET) && !CHECK_REGISTRY.contains(&format!("{test},")) {
         return Some(ThresholdError::UnregisteredCheck {
             test: test.to_owned(),
         });
     }
     None
-}
-
-/// Reports whether `document` has a heading with exactly `heading` as its text.
-fn has_heading(document: &str, heading: &str) -> bool {
-    document
-        .lines()
-        .filter_map(heading_text)
-        .any(|text| text == heading)
-}
-
-/// Returns a heading line's text without its leading hashes.
-fn heading_text(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix('#')?;
-    Some(rest.trim_start_matches('#').trim())
 }
 
 #[cfg(test)]

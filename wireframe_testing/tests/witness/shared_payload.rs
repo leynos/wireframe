@@ -154,23 +154,8 @@ pub(crate) fn encode_through_seam(
     codec: CodecUnderTest,
     message: &SharedPayloadMessage,
 ) -> Result<Bytes, String> {
-    let limit = message.payload.len().saturating_add(FRAME_LIMIT_HEADROOM);
-    match codec {
-        CodecUnderTest::LengthDelimited => {
-            encode_with_codec(&LengthDelimitedFrameCodec::new(limit), message)
-        }
-        CodecUnderTest::Hotline => encode_with_codec(&HotlineFrameCodec::new(limit), message),
-    }
-}
-
-/// Runs the seam with one concrete codec and returns its payload.
-fn encode_with_codec<F>(codec: &F, message: &SharedPayloadMessage) -> Result<Bytes, String>
-where
-    F: FrameCodec,
-{
-    let frame = benchmark_encode_message_frame(&SharedPayloadSerializer, codec, message)
-        .map_err(|error| format!("the witness serializer must encode: {error}"))?;
-    Ok(F::frame_payload_bytes(&frame))
+    let sized = WitnessCodec::new(codec, message.payload.len());
+    sized.encode(&SharedPayloadSerializer, message)
 }
 
 /// Wraps an already-cloned payload directly, without the serializer seam.
@@ -179,13 +164,69 @@ where
 /// payload by value so the caller can take the [`Bytes::clone`] outside an
 /// allocation window: a shared clone must not be charged to the control.
 pub(crate) fn wrap_directly(codec: CodecUnderTest, payload: Bytes) -> Bytes {
-    let limit = payload.len().saturating_add(FRAME_LIMIT_HEADROOM);
-    match codec {
-        CodecUnderTest::LengthDelimited => {
-            wrap_with_codec(&LengthDelimitedFrameCodec::new(limit), payload)
+    let sized = WitnessCodec::new(codec, payload.len());
+    sized.wrap(payload)
+}
+
+/// A witness codec sized for one payload.
+///
+/// [`FrameCodec`] carries associated frame types, so the two codecs cannot be
+/// boxed behind one trait object. This enum holds the single dispatch instead,
+/// which keeps both witness paths free of a repeated `match`.
+enum WitnessCodec {
+    /// The length-delimited codec.
+    LengthDelimited(LengthDelimitedFrameCodec),
+    /// The Hotline codec.
+    Hotline(HotlineFrameCodec),
+}
+
+impl WitnessCodec {
+    /// Builds the codec behind `codec`, sized for `payload_len` plus headroom.
+    fn new(codec: CodecUnderTest, payload_len: usize) -> Self {
+        let limit = payload_len.saturating_add(FRAME_LIMIT_HEADROOM);
+        match codec {
+            CodecUnderTest::LengthDelimited => {
+                Self::LengthDelimited(LengthDelimitedFrameCodec::new(limit))
+            }
+            CodecUnderTest::Hotline => Self::Hotline(HotlineFrameCodec::new(limit)),
         }
-        CodecUnderTest::Hotline => wrap_with_codec(&HotlineFrameCodec::new(limit), payload),
     }
+
+    /// Runs the production seam and returns the frame's payload.
+    fn encode<S>(&self, serializer: &S, message: &SharedPayloadMessage) -> Result<Bytes, String>
+    where
+        S: Serializer + Send + Sync,
+        SharedPayloadMessage: EncodeWith<S>,
+    {
+        match self {
+            Self::LengthDelimited(codec) => encode_with_codec(serializer, codec, message),
+            Self::Hotline(codec) => encode_with_codec(serializer, codec, message),
+        }
+    }
+
+    /// Wraps `payload` without the serializer seam.
+    fn wrap(&self, payload: Bytes) -> Bytes {
+        match self {
+            Self::LengthDelimited(codec) => wrap_with_codec(codec, payload),
+            Self::Hotline(codec) => wrap_with_codec(codec, payload),
+        }
+    }
+}
+
+/// Runs the seam with one concrete codec and returns its payload.
+fn encode_with_codec<S, F>(
+    serializer: &S,
+    codec: &F,
+    message: &SharedPayloadMessage,
+) -> Result<Bytes, String>
+where
+    S: Serializer + Send + Sync,
+    F: FrameCodec,
+    SharedPayloadMessage: EncodeWith<S>,
+{
+    let frame = benchmark_encode_message_frame(serializer, codec, message)
+        .map_err(|error| format!("the witness serializer must encode: {error}"))?;
+    Ok(F::frame_payload_bytes(&frame))
 }
 
 /// Wraps `payload` with one concrete codec and returns the frame's payload.

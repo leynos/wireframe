@@ -349,6 +349,18 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   switch" and "Bincode outbound allocation operations are class-independent"
   both pass. Full log:
   `/tmp/gate-chain-wireframe-10-2-2-record-benchmark-acceptance-thresholds.out`.
+- (2026-12-13) The pushed pull request failed CodeScene's changed-line gate on
+  four new test files: `inversion_register.rs` and `threshold_register.rs` were
+  string-heavy (58.3 % and 67.9 % against a 39 % threshold) and duplicated
+  near-identical negative-control tests, `threshold_register/tests.rs` repeated
+  five single-assertion controls, and `witness/shared_payload.rs` repeated its
+  codec `match`. Every recent merged pull request passes this gate, so it is
+  blocking, not advisory. The remediation adds small domain newtypes (`Doc`,
+  `LoadedSource`, `SourceFile`, `FunctionName`, `Heading`, `Identifier`) in
+  `doc_register.rs`, moves the prose parser into `threshold_register/prose.rs`,
+  folds the negative controls into table-driven tests, and gives the witness a
+  single `WitnessCodec` dispatch. No test was weakened: each table row still
+  asserts its own exact error variant.
 - [ ] `EP-M2` registers, switch–roadmap coupling, and Bincode guard.
   - (2026-12-10) `doc_register`, the threshold register with its negative
     controls, the inversion-register refactor, the roadmap coupling test, and
