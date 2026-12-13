@@ -142,16 +142,19 @@ where
         Fut: std::future::Future<Output = Result<T, E>>,
     {
         self.validate_fragmentation_budget()?;
-        let mut stream = stream.await.map_err(Into::into)?;
+        let mut transport = stream.await.map_err(Into::into)?;
         let leftover = match self.preamble_config {
             Some(config) => {
-                perform_preamble_exchange(&mut stream, config, self.preamble_timeout).await?
+                perform_preamble_exchange(&mut transport, config, self.preamble_timeout).await?
             }
             None => Vec::new(),
         };
 
         let codec = self.codec;
-        let mut framed = Framed::new(RewindStream::new(leftover, stream), client_framing(&codec));
+        let mut framed = Framed::new(
+            RewindStream::new(leftover, transport),
+            client_framing(&codec),
+        );
         let initial_read_buffer_capacity =
             core::cmp::min(initial_read_buffer_capacity(), codec.max_frame_length());
         framed
