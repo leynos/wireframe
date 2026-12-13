@@ -5,7 +5,8 @@
 //! raw-phase runner registered by `on_preamble_decode_outcome`. The task owns
 //! the accept-time active-connection guard for its whole lifetime, so
 //! accounting and `drained()` cover framed processing, a hand-over, and its
-//! teardown alike.
+//! teardown alike. Only a framed connection carries its accepted preamble on,
+//! in a [`ConnectionOrigin`](crate::hooks::ConnectionOrigin).
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
@@ -25,6 +26,7 @@ use crate::{
     codec::FrameCodec,
     connection::ActiveConnection,
     frame::FrameMetadata,
+    hooks::{ConnectionOrigin, DecodedPreamble},
     message::{DecodeWith, EncodeWith},
     preamble::{Preamble, read_preamble},
     rewind_stream::RewindStream,
@@ -140,9 +142,14 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
         return;
     };
     match outcome {
-        HandshakeOutcome::Framed(leftover) => {
+        HandshakeOutcome::Framed { preamble, leftover } => {
             let rewind_stream = RewindStream::new(leftover, stream);
-            handle_app_connection(&app, rewind_stream, stop, peer_addr).await;
+            // The connection owns the accepted preamble from here.
+            let origin = ConnectionOrigin {
+                peer_addr,
+                preamble: Some(DecodedPreamble::new(preamble)),
+            };
+            handle_app_connection(&app, rewind_stream, stop, origin).await;
         }
         HandshakeOutcome::Handover { handoff, leftover } => {
             debug!(
@@ -156,9 +163,14 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
 }
 
 /// What happens to a connection whose preamble decoded successfully.
-enum HandshakeOutcome {
-    /// Enter the framed application with the bytes read past the preamble.
-    Framed(Vec<u8>),
+enum HandshakeOutcome<T> {
+    /// Enter the framed application with the preamble and the bytes past it.
+    Framed {
+        /// Preamble the success callback accepted.
+        preamble: T,
+        /// Bytes the preamble read buffered for the application.
+        leftover: Vec<u8>,
+    },
     /// Hand the stream and its unread bytes to application code.
     Handover {
         /// Runner and teardown selected by the outcome.
@@ -171,20 +183,23 @@ enum HandshakeOutcome {
 /// Complete the preamble handshake and report what follows it.
 ///
 /// Returns `None` when a stop arrives or the handshake fails, in which case the
-/// task ends here and its gauge guard is released.
+/// task ends here and its gauge guard is released. The decoded preamble is a
+/// local on each of those paths, so nothing retains it after the return.
 async fn complete_handshake<T>(
     stream: &mut TcpStream,
     hooks: PreambleHooks<T>,
     shutdown: &CancellationToken,
     peer_addr: Option<SocketAddr>,
-) -> Option<HandshakeOutcome>
+) -> Option<HandshakeOutcome<T>>
 where
     T: Preamble,
 {
     let (preamble, leftover) = read_handshake(stream, &hooks, shutdown, peer_addr).await?;
     let success = run_preamble_success(hooks.on_success.as_ref(), &preamble, stream, peer_addr);
     match unless_stopping(shutdown, success).await? {
-        Ok(PreambleSuccessOutcome::Framed) => Some(HandshakeOutcome::Framed(leftover)),
+        Ok(PreambleSuccessOutcome::Framed) => Some(HandshakeOutcome::Framed { preamble, leftover }),
+        // A handed-over connection never enters the application, so its
+        // preamble is dropped here rather than carried into the raw phase.
         Ok(PreambleSuccessOutcome::Handover(handoff)) => {
             Some(HandshakeOutcome::Handover { handoff, leftover })
         }
@@ -239,7 +254,7 @@ async fn handle_app_connection<Ser, Ctx, E, Codec>(
     app: &PreparedApp<Ser, Ctx, E, Codec>,
     stream: RewindStream<TcpStream>,
     stop: ConnectionStop,
-    peer_addr: Option<SocketAddr>,
+    origin: ConnectionOrigin,
 ) where
     Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
@@ -248,7 +263,7 @@ async fn handle_app_connection<Ser, Ctx, E, Codec>(
     Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     if let Err(error) = app
-        .handle_connection_with_shutdown(stream, stop, peer_addr)
+        .handle_connection_with_shutdown(stream, stop, origin)
         .await
     {
         warn!("connection task error: {error:?}");

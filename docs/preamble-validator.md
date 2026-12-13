@@ -55,6 +55,7 @@ sequenceDiagram
     participant PreambleDecoder
     participant SuccessCallback
     participant FailureCallback
+    participant WireframeApp
 
     Client->>Server: Connects and sends preamble bytes
     Server->>PreambleDecoder: Reads and decodes preamble
@@ -65,7 +66,7 @@ sequenceDiagram
         alt Callback returned an error
             Server-->>Client: Close connection
         else Callback succeeded
-            Server->>Client: Dispatch to WireframeApp
+            Server->>WireframeApp: Hand over the connection and its preamble
         end
     else Decode failure
         PreambleDecoder-->>Server: DecodeError
@@ -88,6 +89,13 @@ path and covers only the read, not the callbacks or application handling. In
 the tests, a `HotlinePreamble` struct illustrates the pattern, but any preamble
 type may be used. Register callbacks via `on_preamble_decode_success` and
 `on_preamble_decode_failure` on `WireframeServer`.
+
+Once the success callback accepts a preamble, the server moves the decoded
+value into the connection instead of dropping it. Protocol hooks read it with
+`ConnectionContext::preamble::<T>()` for as long as the connection lasts; see
+[Using the preamble after the handshake](users-guide.md#using-the-preamble-after-the-handshake).
+A preamble that fails to decode, or that the success callback rejects, is
+dropped before the connection closes.
 
 ## Call Order
 

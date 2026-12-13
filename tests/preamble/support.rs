@@ -1,25 +1,36 @@
-//! Shared helpers for the preamble integration tests.
+//! Shared fixtures for the preamble integration tests.
+//!
+//! [`HotlinePreamble`] and its encoders build the handshake the tests send,
+//! [`request_frame`] builds the framed request they write afterwards, and
+//! [`connect_announcing`] opens a connection that has already announced a
+//! client version. The callback helpers signal through a shared holder so a
+//! test can observe the server's success or failure path. [`WAIT_LIMIT`]
+//! bounds every wait so a regression fails instead of hanging, and
+//! [`SetupCounter`] with [`wait_for_setups`] tells a test when the server has
+//! finished the handshake before it sends a request.
 
 use std::{
     error::Error,
     io,
+    net::SocketAddr,
     sync::{Arc, Mutex},
 };
 
 use bincode::error::DecodeError;
 use futures::future::BoxFuture;
 use tokio::{
+    io::AsyncWriteExt,
     net::TcpStream,
-    sync::oneshot,
+    sync::{oneshot, watch},
     time::{Duration, timeout},
 };
 use wireframe::{
     app::{Envelope, WireframeApp},
     codec::LengthDelimitedFrameCodec,
-    serializer::BincodeSerializer,
+    serializer::{BincodeSerializer, Serializer},
     server::{AppFactory, WireframeServer},
 };
-use wireframe_testing::{TestResult, unused_listener};
+use wireframe_testing::{TestResult, encode_frame, unused_listener};
 
 #[derive(Debug, Clone, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 pub(crate) struct HotlinePreamble {
@@ -40,6 +51,41 @@ impl HotlinePreamble {
         }
         Ok(())
     }
+}
+
+/// Route the preamble tests send their requests to.
+pub(crate) const ROUTE: u32 = 1;
+
+/// Encode a preamble announcing `client_version`, as the server decodes it.
+pub(crate) fn preamble_bytes(client_version: u16) -> TestResult<Vec<u8>> {
+    let config = bincode::config::standard()
+        .with_big_endian()
+        .with_fixed_int_encoding();
+    let preamble = HotlinePreamble {
+        magic: HotlinePreamble::MAGIC,
+        min_version: 1,
+        client_version,
+    };
+    Ok(bincode::encode_to_vec(preamble, config)?)
+}
+
+/// Encode one request frame for [`ROUTE`].
+pub(crate) fn request_frame() -> TestResult<Vec<u8>> {
+    let envelope = Envelope::new(ROUTE, Some(7), vec![b'X']);
+    let encoded = BincodeSerializer.serialize(&envelope)?;
+    let mut codec = WireframeApp::<BincodeSerializer, (), Envelope>::default().length_codec();
+    Ok(encode_frame(&mut codec, encoded)?)
+}
+
+/// Connect and complete the handshake, leaving the connection open.
+pub(crate) async fn connect_announcing(
+    addr: SocketAddr,
+    client_version: u16,
+) -> TestResult<TcpStream> {
+    let mut stream = timeout(WAIT_LIMIT, TcpStream::connect(addr)).await??;
+    stream.write_all(&preamble_bytes(client_version)?).await?;
+    stream.flush().await?;
+    Ok(stream)
 }
 
 /// Create a server configured with `HotlinePreamble` handlers.
@@ -216,5 +262,39 @@ pub(crate) fn failure_cb(
             }
             Ok(())
         })
+    }
+}
+
+/// Upper bound on any single wait, so a regression fails instead of hanging.
+pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+/// Counts the connections whose protocol setup hook has run.
+///
+/// Setup runs after the handshake has handed the connection to the
+/// application, so a test that waits on the count knows the server has
+/// finished the handshake, not merely that the client finished writing.
+pub(crate) struct SetupCounter(watch::Sender<usize>);
+
+impl SetupCounter {
+    /// Create a counter and the receiver a test waits on.
+    pub(crate) fn new() -> (Self, watch::Receiver<usize>) {
+        let (tx, rx) = watch::channel(0);
+        (Self(tx), rx)
+    }
+
+    /// Record one completed setup.
+    pub(crate) fn record(&self) { self.0.send_modify(|count| *count += 1); }
+}
+
+/// Wait until `expected` connections have completed protocol setup.
+pub(crate) async fn wait_for_setups(
+    setups: &mut watch::Receiver<usize>,
+    expected: usize,
+) -> TestResult {
+    let reached = timeout(WAIT_LIMIT, setups.wait_for(|count| *count >= expected)).await;
+    match reached {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(closed)) => Err(format!("setup counter closed: {closed}").into()),
+        Err(_) => Err(format!("fewer than {expected} connections completed setup").into()),
     }
 }
