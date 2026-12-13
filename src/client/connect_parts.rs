@@ -103,7 +103,6 @@ impl<S, P, C, F> ClientBuildParts<S, P, C, F, TcpStream> {
         C: Send + 'static,
         F: FrameCodec,
     {
-        self.validate_fragmentation_budget()?;
         let stream = open_tcp_stream(addr, &self.socket_options).await?;
         self.establish(stream).await
     }
@@ -124,7 +123,6 @@ where
         C: Send + 'static,
         F: FrameCodec,
     {
-        self.validate_fragmentation_budget()?;
         self.establish(stream).await
     }
 }
@@ -144,6 +142,7 @@ where
         C: Send + 'static,
         F: FrameCodec,
     {
+        self.validate_fragmentation_budget()?;
         let leftover = match self.preamble_config {
             Some(config) => {
                 perform_preamble_exchange(&mut stream, config, self.preamble_timeout).await?

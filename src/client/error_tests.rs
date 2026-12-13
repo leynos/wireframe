@@ -74,6 +74,27 @@ fn should_recycle_connection_returns_false_for_serialize_failures() {
 }
 
 #[rstest]
+#[case(1)]
+#[case(16)]
+fn pool_saturation_does_not_recycle_a_connection(#[case] limit: usize) {
+    let error = ClientError::PoolSaturated { limit };
+
+    assert!(
+        matches!(error, ClientError::PoolSaturated { limit: actual } if actual == limit),
+        "assertion failed: matches!(error, ClientError::PoolSaturated {{ limit: actual }} if \
+         actual == limit)"
+    );
+    assert!(
+        !error.should_recycle_connection(),
+        "assertion failed: !error.should_recycle_connection()"
+    );
+}
+
+#[rstest]
+#[case(ClientError::SessionClosed { published: true }, true)]
+#[case(ClientError::SessionClosed { published: false }, true)]
+#[case(ClientError::PendingLimitReached { limit: 1 }, false)]
+#[case(ClientError::DuplicateCorrelationKey, false)]
 #[case(ClientError::AssemblyTimeout { fragments: 1, messages: 0 }, true)]
 #[case(
     ClientError::PartialWrite {
@@ -98,43 +119,7 @@ fn should_recycle_connection_returns_false_for_serialize_failures() {
     },
     false
 )]
-fn assembly_errors_have_the_expected_recycle_rule(
-    #[case] error: ClientError,
-    #[case] expected: bool,
-) {
-    assert_eq!(
-        error.should_recycle_connection(),
-        expected,
-        "should_recycle_connection() should equal expected"
-    );
-}
-
-#[rstest]
-#[case(1)]
-#[case(16)]
-fn pool_saturation_does_not_recycle_a_connection(#[case] limit: usize) {
-    let error = ClientError::PoolSaturated { limit };
-
-    assert!(
-        matches!(error, ClientError::PoolSaturated { limit: actual } if actual == limit),
-        "assertion failed: matches!(error, ClientError::PoolSaturated {{ limit: actual }} if \
-         actual == limit)"
-    );
-    assert!(
-        !error.should_recycle_connection(),
-        "assertion failed: !error.should_recycle_connection()"
-    );
-}
-
-#[rstest]
-#[case(ClientError::SessionClosed { published: true }, true)]
-#[case(ClientError::SessionClosed { published: false }, true)]
-#[case(ClientError::PendingLimitReached { limit: 1 }, false)]
-#[case(ClientError::DuplicateCorrelationKey, false)]
-fn multiplex_errors_have_the_expected_recycle_rule(
-    #[case] error: ClientError,
-    #[case] expected: bool,
-) {
+fn typed_errors_have_the_expected_recycle_rule(#[case] error: ClientError, #[case] expected: bool) {
     assert_eq!(
         error.should_recycle_connection(),
         expected,
