@@ -48,9 +48,53 @@ struct Negotiated {
 /// Application type whose connection state is built from the preamble.
 type NegotiatedApp = WireframeApp<BincodeSerializer, Negotiated, Envelope>;
 
+/// First client version the handler serves with the extended behaviour.
+const EXTENDED_SINCE: u16 = 2;
+
+/// Behaviour the route handler selects from its connection's preamble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dialect {
+    /// The connection announced no application preamble.
+    Plain,
+    /// The client announced a version older than [`EXTENDED_SINCE`].
+    Legacy,
+    /// The client announced [`EXTENDED_SINCE`] or newer.
+    Extended,
+}
+
+impl Dialect {
+    /// Choose the behaviour for a client that announced `version`.
+    const fn for_version(version: Option<u16>) -> Self {
+        match version {
+            None => Self::Plain,
+            Some(announced) if announced < EXTENDED_SINCE => Self::Legacy,
+            Some(_) => Self::Extended,
+        }
+    }
+
+    /// Return the reply field naming this behaviour.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Legacy => "legacy",
+            Self::Extended => "extended",
+        }
+    }
+
+    /// Parse one field written by [`Dialect::as_str`].
+    fn parse(field: &str) -> TestResult<Self> {
+        [Self::Plain, Self::Legacy, Self::Extended]
+            .into_iter()
+            .find(|dialect| dialect.as_str() == field)
+            .ok_or_else(|| format!("unexpected dialect {field:?}").into())
+    }
+}
+
 /// What one reply says its connection observed.
 #[derive(Debug, PartialEq, Eq)]
 struct Observed {
+    /// Behaviour the route handler selected from its view's preamble.
+    dialect: Dialect,
     /// Client version the route handler read from its view's preamble.
     handler: Option<u16>,
     /// Client version setup stored in the state the view lends.
@@ -75,7 +119,8 @@ fn parse_version(field: &str) -> TestResult<Option<u16>> {
 /// Reply with what this connection's view and setup state report.
 ///
 /// The handler reads the preamble itself, so its answer does not depend on
-/// setup having copied the value correctly.
+/// setup having copied the value correctly, and it branches on the announced
+/// version: the reply names the behaviour that version selected.
 fn report_handler() -> ResponseHandler<Envelope> {
     Arc::new(|_request: &Envelope, connection: ConnectionView<'_>| {
         Box::pin(async move {
@@ -90,7 +135,8 @@ fn report_handler() -> ResponseHandler<Envelope> {
             let saw_unrelated_type = connection.preamble::<OtherPreamble>().is_some()
                 || negotiated.is_some_and(|state| state.saw_unrelated_type);
             let payload = format!(
-                "{};{};{saw_unrelated_type}",
+                "{};{};{};{saw_unrelated_type}",
+                Dialect::for_version(handler).as_str(),
                 version_field(handler),
                 version_field(setup),
             );
@@ -141,10 +187,11 @@ async fn request_observation(mut stream: TcpStream) -> TestResult<Observed> {
     };
     let (reply, _): (Envelope, usize) = BincodeSerializer.deserialize(frame)?;
     let text = String::from_utf8(reply.payload_bytes().to_vec())?;
-    let [handler, setup, unrelated] = text.split(';').collect::<Vec<_>>()[..] else {
+    let [dialect, handler, setup, unrelated] = text.split(';').collect::<Vec<_>>()[..] else {
         return Err(format!("unexpected reply payload {text:?}").into());
     };
     Ok(Observed {
+        dialect: Dialect::parse(dialect)?,
         handler: parse_version(handler)?,
         setup: parse_version(setup)?,
         saw_unrelated_type: unrelated
@@ -153,9 +200,16 @@ async fn request_observation(mut stream: TcpStream) -> TestResult<Observed> {
     })
 }
 
-/// Fail unless a connection observed `version` in both setup and its handler.
-fn check_observed(actual: &Observed, version: Option<u16>, connection: &str) -> TestResult {
+/// Fail unless a connection observed `version` in both setup and its handler,
+/// and its handler selected `dialect` from it.
+fn check_observed(
+    actual: &Observed,
+    version: Option<u16>,
+    dialect: Dialect,
+    connection: &str,
+) -> TestResult {
     let expected = Observed {
+        dialect,
         handler: version,
         setup: version,
         saw_unrelated_type: false,
@@ -167,7 +221,8 @@ fn check_observed(actual: &Observed, version: Option<u16>, connection: &str) -> 
 }
 
 /// Two connections open at once, having sent different preambles, each read
-/// their own preamble in setup and in a route handler.
+/// their own preamble in setup and in a route handler, and each handler call
+/// takes the branch its own connection's version selects.
 #[rstest]
 #[tokio::test]
 async fn concurrent_connections_read_their_own_preamble_in_setup_and_handlers(
@@ -188,8 +243,8 @@ async fn concurrent_connections_read_their_own_preamble_in_setup_and_handlers(
         let (newer_reply, older_reply) =
             tokio::try_join!(request_observation(newer), request_observation(older))?;
 
-        check_observed(&older_reply, Some(1), "older")?;
-        check_observed(&newer_reply, Some(2), "newer")
+        check_observed(&older_reply, Some(1), Dialect::Legacy, "older")?;
+        check_observed(&newer_reply, Some(2), Dialect::Extended, "newer")
     })
     .await
 }
@@ -206,7 +261,12 @@ async fn default_preamble_reports_no_value_to_setup_or_handlers(
 
     with_running_stateful_server(server, |addr| async move {
         let stream = timeout(WAIT_LIMIT, TcpStream::connect(addr)).await??;
-        check_observed(&request_observation(stream).await?, None, "plain")
+        check_observed(
+            &request_observation(stream).await?,
+            None,
+            Dialect::Plain,
+            "plain",
+        )
     })
     .await
 }
