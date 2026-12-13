@@ -103,6 +103,7 @@ impl<S, P, C, F> ClientBuildParts<S, P, C, F, TcpStream> {
         C: Send + 'static,
         F: FrameCodec,
     {
+        self.validate_fragmentation_budget()?;
         let stream = open_tcp_stream(addr, &self.socket_options).await?;
         self.establish(stream).await
     }
@@ -123,6 +124,7 @@ where
         C: Send + 'static,
         F: FrameCodec,
     {
+        self.validate_fragmentation_budget()?;
         self.establish(stream).await
     }
 }
@@ -142,20 +144,6 @@ where
         C: Send + 'static,
         F: FrameCodec,
     {
-        // Fragmentation may have been configured before a replacement codec
-        // was installed. Validate against the codec actually used by this
-        // connection so a smaller codec can never emit oversized fragments.
-        if let Some(config) = self.fragmentation {
-            let encoded_fragment = config.encoded_fragment_ceiling();
-            let limit = self.codec.max_payload_length();
-            if encoded_fragment > limit {
-                return Err(ClientError::IncompatibleFragmentation {
-                    encoded_fragment,
-                    limit,
-                });
-            }
-        }
-
         let leftover = match self.preamble_config {
             Some(config) => {
                 perform_preamble_exchange(&mut stream, config, self.preamble_timeout).await?
@@ -195,6 +183,25 @@ where
             correlation_counter: AtomicU64::new(1),
             assembly,
         })
+    }
+
+    /// Reject a fragmentation configuration the connection codec cannot carry.
+    fn validate_fragmentation_budget(&self) -> Result<(), ClientError>
+    where
+        F: FrameCodec,
+    {
+        let Some(config) = self.fragmentation else {
+            return Ok(());
+        };
+        let encoded_fragment = config.encoded_fragment_ceiling();
+        let limit = self.codec.max_payload_length();
+        if encoded_fragment > limit {
+            return Err(ClientError::IncompatibleFragmentation {
+                encoded_fragment,
+                limit,
+            });
+        }
+        Ok(())
     }
 }
 
