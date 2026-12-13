@@ -44,6 +44,8 @@ const CHECK_REGISTRY: &str = include_str!("../pipeline_allocation_invariants/che
 const COPIED_BYTES_SOURCE: &str = include_str!("../copied_bytes.rs");
 /// The inversion-register module.
 const INVERSION_SOURCE: &str = include_str!("inversion_register.rs");
+/// The roadmap-coupling module.
+const ROADMAP_COUPLING_SOURCE: &str = include_str!("roadmap_coupling.rs");
 /// The generated-property module.
 const PROPERTIES_SOURCE: &str = include_str!("properties.rs");
 /// The shared-payload witness assertions.
@@ -61,7 +63,7 @@ const STAGES_SOURCE: &str = include_str!("../pipeline_allocation_invariants/chec
 const WINDOWS_SOURCE: &str = include_str!("../pipeline_allocation_invariants/checks/windows.rs");
 
 /// Sources a `test` entry may name.
-const SOURCES: [LoadedSource<'static>; 9] = [
+const SOURCES: [LoadedSource<'static>; 10] = [
     LoadedSource::new(
         "wireframe_testing/tests/copied_bytes.rs",
         COPIED_BYTES_SOURCE,
@@ -69,6 +71,10 @@ const SOURCES: [LoadedSource<'static>; 9] = [
     LoadedSource::new(
         "wireframe_testing/tests/copied_bytes/inversion_register.rs",
         INVERSION_SOURCE,
+    ),
+    LoadedSource::new(
+        "wireframe_testing/tests/copied_bytes/roadmap_coupling.rs",
+        ROADMAP_COUPLING_SOURCE,
     ),
     LoadedSource::new(
         "wireframe_testing/tests/copied_bytes/properties.rs",

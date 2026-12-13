@@ -7,21 +7,17 @@
 //! is also exercised against synthetic registers, because the real document
 //! cannot express a malformed entry.
 //!
-//! This module also couples the shared-payload witness's `SERIALIZER_OUTPUT`
-//! switch to the `11.1.2` checkbox in `docs/roadmap.md`. Ticking the roadmap
-//! item while the switch still says `Materialized` fails `make test`.
+//! The witness switch's coupling to the `11.1.2` checkbox lives in
+//! `roadmap_coupling.rs`.
 
-use super::{
-    doc_register::{
-        self,
-        Doc,
-        FunctionName,
-        LoadedSource,
-        RegisterEntry,
-        RegisterError,
-        SourceFile,
-    },
-    witness::{SERIALIZER_OUTPUT, SerializerOutput},
+use super::doc_register::{
+    self,
+    Doc,
+    FunctionName,
+    LoadedSource,
+    RegisterEntry,
+    RegisterError,
+    SourceFile,
 };
 
 /// Marker name for the inversion register.
@@ -32,9 +28,6 @@ const REGISTER_START: &str = "<!-- inversion-register:start -->";
 
 /// Marker closing the machine-readable part of the inversion register.
 const REGISTER_END: &str = "<!-- inversion-register:end -->";
-
-/// The roadmap item that flips the shared-payload witness.
-const ROADMAP_ITEM: &str = "11.1.2.";
 
 /// One test the register expects to flip when a roadmap item lands.
 #[derive(Debug, PartialEq, Eq)]
@@ -198,35 +191,6 @@ fn is_roadmap_item(span: &str) -> bool {
             .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// `docs/roadmap.md`, read at compile time so the coupling cannot be skipped.
-const ROADMAP_DOC: &str = include_str!("../../../docs/roadmap.md");
-
-/// Returns whether a roadmap item is ticked.
-fn roadmap_item_is_ticked(roadmap: &str, item: &str) -> Result<bool, String> {
-    let needle = format!("] {item}");
-    let matching: Vec<&str> = roadmap
-        .lines()
-        .filter(|line| line.starts_with("- [") && line.contains(needle.as_str()))
-        .collect();
-    match matching.as_slice() {
-        [line] => Ok(line.starts_with("- [x]")),
-        [] => Err(format!("docs/roadmap.md has no item `{item}`")),
-        _ => Err(format!("docs/roadmap.md has more than one item `{item}`")),
-    }
-}
-
-/// Checks the witness switch against the roadmap checkbox.
-fn switch_matches_roadmap(roadmap: &str, switch: SerializerOutput) -> Result<(), String> {
-    let is_ticked = roadmap_item_is_ticked(roadmap, ROADMAP_ITEM)?;
-    if is_ticked && switch != SerializerOutput::Shared {
-        return Err(format!(
-            "roadmap item `{ROADMAP_ITEM}` is ticked but SERIALIZER_OUTPUT is `{switch:?}`; set \
-             it to `Shared` in the witness"
-        ));
-    }
-    Ok(())
-}
-
 #[test]
 fn inversion_register_names_real_tests() {
     let problems =
@@ -254,32 +218,6 @@ fn inversion_register_names_real_tests() {
             .iter()
             .any(|entry| entry.test == "shared_payload_allocation_matches_the_switch"),
         "the register must name the shared-payload allocation check"
-    );
-}
-
-#[test]
-fn switch_tracks_roadmap_item_11_1_2() {
-    switch_matches_roadmap(ROADMAP_DOC, SERIALIZER_OUTPUT)
-        .expect("the witness switch must track roadmap item 11.1.2");
-}
-
-#[test]
-fn a_ticked_item_with_a_materialized_switch_is_rejected() {
-    let roadmap = "- [x] 11.1.2. Deliver shared serializer output\n";
-
-    assert!(
-        switch_matches_roadmap(roadmap, SerializerOutput::Materialized).is_err(),
-        "a ticked 11.1.2 must reject a materialized switch"
-    );
-}
-
-#[test]
-fn a_missing_roadmap_item_is_rejected() {
-    let roadmap = "- [ ] 11.1.1. Convert internal packet payload storage\n";
-
-    assert!(
-        switch_matches_roadmap(roadmap, SerializerOutput::Materialized).is_err(),
-        "a roadmap without 11.1.2 must fail rather than pass silently"
     );
 }
 

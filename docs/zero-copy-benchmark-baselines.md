@@ -804,7 +804,7 @@ one entry per file.
 - `T4` `test`
   `wireframe_testing/tests/pipeline_allocation_invariants/checks/shared.rs`
   `shared_payload_allocation_matches_the_switch` — allocation window.
-- `T4` `test` `wireframe_testing/tests/copied_bytes/inversion_register.rs`
+- `T4` `test` `wireframe_testing/tests/copied_bytes/roadmap_coupling.rs`
   `switch_tracks_roadmap_item_11_1_2` — roadmap coupling.
 - `T5` `test`
   `wireframe_testing/tests/pipeline_allocation_invariants/checks/stages.rs`

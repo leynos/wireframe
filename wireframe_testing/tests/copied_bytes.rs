@@ -46,6 +46,8 @@ mod doc_register;
 mod inversion_register;
 #[path = "copied_bytes/properties.rs"]
 mod properties;
+#[path = "copied_bytes/roadmap_coupling.rs"]
+mod roadmap_coupling;
 #[path = "copied_bytes/shared_payload.rs"]
 mod shared_payload;
 #[path = "copied_bytes/threshold_register.rs"]

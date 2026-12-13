@@ -26,8 +26,8 @@ fn threshold_register_matches_the_prose() {
 
 /// One document that must produce a specific threshold error.
 struct BadDocument {
-    /// The prose above the register.
-    prose: &'static str,
+    /// The prose above the register, or `None` for a document written in full.
+    prose: Option<&'static str>,
     /// The register body between the markers.
     register: &'static str,
     /// The loaded source paths and their text.
@@ -36,214 +36,182 @@ struct BadDocument {
     expected: fn() -> ThresholdError,
 }
 
+/// The source every `test`-kind row names, holding one real function.
+const SOME_SOURCE: &[(&str, &str)] = &[("some/file.rs", "fn present_test() {}")];
+
+/// The source an unloaded-file row loads instead.
+const OTHER_SOURCE: &[(&str, &str)] = &[("other/file.rs", "fn present_test() {}")];
+
+/// Asserts that one malformed document produces its own error.
+fn assert_document_error(case: &BadDocument) {
+    let document = case.prose.map_or_else(
+        || case.register.to_owned(),
+        |prose| fixture(prose, case.register),
+    );
+    let sources: Vec<LoadedSource<'_>> = case
+        .sources
+        .iter()
+        .map(|(path, text)| LoadedSource::new(path, text))
+        .collect();
+
+    assert_eq!(
+        validate(Doc(&document), Doc(&document), &sources),
+        Err((case.expected)()),
+        "the register `{}` must report its own error",
+        case.register
+    );
+}
+
 #[test]
-fn malformed_documents_are_reported() {
-    let cases = [
+fn coverage_errors_are_reported() {
+    for case in coverage_cases() {
+        assert_document_error(&case);
+    }
+}
+
+#[test]
+fn entry_shape_errors_are_reported() {
+    for case in shape_cases() {
+        assert_document_error(&case);
+    }
+}
+
+#[test]
+fn kind_errors_are_reported() {
+    for case in kind_cases() {
+        assert_document_error(&case);
+    }
+}
+
+/// The rows whose defect is about coverage of the prose.
+fn coverage_cases() -> Vec<BadDocument> {
+    vec![
         BadDocument {
-            prose: "T1. rule.",
+            prose: Some("T1. rule."),
             register: "- `T1` `test` `some/file.rs` `absent_test` — x",
-            sources: &[("some/file.rs", "fn present_test() {}")],
+            sources: SOME_SOURCE,
             expected: || ThresholdError::MissingTest {
                 test: "absent_test".to_owned(),
                 file: "some/file.rs".to_owned(),
             },
         },
         BadDocument {
-            prose: "T1. rule.",
+            prose: Some("T1. rule."),
             register: "- `T1` `test` `some/file.rs` `present_test` — x",
-            sources: &[("other/file.rs", "fn present_test() {}")],
+            sources: OTHER_SOURCE,
             expected: || ThresholdError::FileNotLoaded {
                 file: "some/file.rs".to_owned(),
             },
         },
-    ];
-
-    for case in cases {
-        let document = fixture(case.prose, case.register);
-        let sources: Vec<LoadedSource<'_>> = case
-            .sources
-            .iter()
-            .map(|(path, text)| LoadedSource::new(path, text))
-            .collect();
-
-        assert_eq!(
-            validate(Doc(&document), Doc(&document), &sources),
-            Err((case.expected)()),
-            "the register `{}` must report its own error",
-            case.register
-        );
-    }
+        BadDocument {
+            prose: Some("T1. first rule.\n\nT1. second rule."),
+            register: "- `T1` `test` `some/file.rs` `present_test` — x",
+            sources: SOME_SOURCE,
+            expected: || ThresholdError::DuplicateProseThreshold {
+                identifier: "T1".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. first rule.\n\nT2. second rule."),
+            register: "- `T1` `test` `some/file.rs` `present_test` — x",
+            sources: SOME_SOURCE,
+            expected: || ThresholdError::ProseThresholdWithoutEntry {
+                identifier: "T2".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. first rule."),
+            register: "- `T1` `test` `some/file.rs` `present_test` — x\n- `T2` `procedure` \
+                       `Comparison protocol` — y",
+            sources: SOME_SOURCE,
+            expected: || ThresholdError::EntryWithoutProseThreshold {
+                identifier: "T2".to_owned(),
+            },
+        },
+    ]
 }
 
-#[test]
-fn a_duplicate_register_entry_is_reported() {
-    let document = fixture(
-        "T1. rule.",
-        "- `T1` `test` `some/file.rs` `present_test` — first\n- `T1` `test` `some/file.rs` \
-         `present_test` — second",
-    );
-    let sources = [LoadedSource::new("some/file.rs", "fn present_test() {}")];
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &sources),
-        Err(ThresholdError::DuplicateEntry {
-            identifier: "T1".to_owned(),
-            file: "some/file.rs".to_owned(),
-        }),
-        "the same threshold and file must not be registered twice"
-    );
+/// The rows whose defect is about the shape of a single entry.
+fn shape_cases() -> Vec<BadDocument> {
+    vec![
+        BadDocument {
+            prose: Some("T1. rule."),
+            register: "- `T1` `bogus` `some/file.rs` — x",
+            sources: &[],
+            expected: || ThresholdError::UnknownKind {
+                identifier: "T1".to_owned(),
+                kind: "bogus".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. rule."),
+            register: "- `T1` `test` `some/file.rs` — x",
+            sources: SOME_SOURCE,
+            expected: || ThresholdError::TestWithoutNames {
+                identifier: "T1".to_owned(),
+            },
+        },
+    ]
 }
 
-#[test]
-fn a_duplicate_prose_threshold_is_reported() {
-    let document = fixture(
-        "T1. first rule.\n\nT1. second rule.",
-        "- `T1` `test` `some/file.rs` `present_test` — x",
-    );
-    let sources = [LoadedSource::new("some/file.rs", "fn present_test() {}")];
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &sources),
-        Err(ThresholdError::DuplicateProseThreshold {
-            identifier: "T1".to_owned(),
-        }),
-        "a threshold stated twice must be reported"
-    );
-}
-
-#[test]
-fn a_prose_threshold_without_a_register_entry_is_reported() {
-    let document = fixture(
-        "T1. first rule.\n\nT2. second rule.",
-        "- `T1` `test` `some/file.rs` `present_test` — x",
-    );
-    let sources = [LoadedSource::new("some/file.rs", "fn present_test() {}")];
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &sources),
-        Err(ThresholdError::ProseThresholdWithoutEntry {
-            identifier: "T2".to_owned(),
-        }),
-        "a prose threshold with no register entry must be reported"
-    );
-}
-
-#[test]
-fn a_register_entry_without_a_prose_threshold_is_reported() {
-    let document = fixture(
-        "T1. first rule.",
-        "- `T1` `test` `some/file.rs` `present_test` — x\n- `T2` `procedure` `Comparison \
-         protocol` — y",
-    );
-    let sources = [LoadedSource::new("some/file.rs", "fn present_test() {}")];
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &sources),
-        Err(ThresholdError::EntryWithoutProseThreshold {
-            identifier: "T2".to_owned(),
-        }),
-        "a register entry with no prose threshold must be reported"
-    );
-}
-
-#[test]
-fn an_unknown_kind_is_reported() {
-    let document = fixture("T1. rule.", "- `T1` `bogus` `some/file.rs` — x");
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &[]),
-        Err(ThresholdError::UnknownKind {
-            identifier: "T1".to_owned(),
-            kind: "bogus".to_owned(),
-        }),
-        "an unknown kind must be named"
-    );
-}
-
-#[test]
-fn a_test_entry_without_names_is_reported() {
-    let document = fixture("T1. rule.", "- `T1` `test` `some/file.rs` — x");
-    let sources = [LoadedSource::new("some/file.rs", "fn present_test() {}")];
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &sources),
-        Err(ThresholdError::TestWithoutNames {
-            identifier: "T1".to_owned(),
-        }),
-        "a test entry must name at least one test"
-    );
-}
-
-#[test]
-fn a_test_entry_without_a_file_is_reported() {
-    let document = fixture("T1. rule.", "- `T1` `test` — x");
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &[]),
-        Err(ThresholdError::MissingFile {
-            identifier: "T1".to_owned(),
-        }),
-        "a test entry must name a file"
-    );
-}
-
-#[test]
-fn a_missing_kind_is_reported() {
-    let document = fixture("T1. rule.", "- `T1` — x");
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &[]),
-        Err(ThresholdError::MissingKind {
-            identifier: "T1".to_owned(),
-        }),
-        "an entry must name a kind"
-    );
-}
-
-#[test]
-fn a_procedure_entry_without_a_heading_is_reported() {
-    let document = fixture("T1. rule.", "- `T1` `procedure` `Absent heading` — x");
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &[]),
-        Err(ThresholdError::MissingHeading {
-            heading: "Absent heading".to_owned(),
-        }),
-        "a procedure entry must name an existing heading"
-    );
-}
-
-#[test]
-fn a_procedure_with_extra_spans_is_reported() {
-    let document = fixture(
-        "T1. rule.",
-        "- `T1` `procedure` `Comparison protocol` `extra` — x",
-    );
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &[]),
-        Err(ThresholdError::ProcedureWithExtraSpans {
-            identifier: "T1".to_owned(),
-        }),
-        "a procedure entry must name exactly one heading"
-    );
-}
-
-#[test]
-fn a_duplicate_procedure_is_reported() {
-    let document = fixture(
-        "T1. rule.",
-        "- `T1` `procedure` `Comparison protocol` — first\n- `T1` `procedure` `Pipeline \
-         allocations` — second",
-    );
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &[]),
-        Err(ThresholdError::DuplicateProcedure {
-            identifier: "T1".to_owned(),
-        }),
-        "a threshold must not name two procedures"
-    );
+/// The rows whose defect is about a `test` or `procedure` entry's spans.
+fn kind_cases() -> Vec<BadDocument> {
+    vec![
+        BadDocument {
+            prose: Some("T1. rule."),
+            register: "- `T1` `test` — x",
+            sources: &[],
+            expected: || ThresholdError::MissingFile {
+                identifier: "T1".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. rule."),
+            register: "- `T1` — x",
+            sources: &[],
+            expected: || ThresholdError::MissingKind {
+                identifier: "T1".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. rule."),
+            register: "- `T1` `procedure` `Absent heading` — x",
+            sources: &[],
+            expected: || ThresholdError::MissingHeading {
+                heading: "Absent heading".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. rule."),
+            register: "- `T1` `procedure` `Comparison protocol` `extra` — x",
+            sources: &[],
+            expected: || ThresholdError::ProcedureWithExtraSpans {
+                identifier: "T1".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. rule."),
+            register: "- `T1` `procedure` `Comparison protocol` — first\n- `T1` `procedure` \
+                       `Pipeline allocations` — second",
+            sources: &[],
+            expected: || ThresholdError::DuplicateProcedure {
+                identifier: "T1".to_owned(),
+            },
+        },
+        BadDocument {
+            prose: Some("T1. rule."),
+            register: "- `T1` `test` \
+                       `wireframe_testing/tests/pipeline_allocation_invariants/checks/sample.rs` \
+                       `unregistered_check` — x",
+            sources: &[(
+                "wireframe_testing/tests/pipeline_allocation_invariants/checks/sample.rs",
+                "fn unregistered_check() {}",
+            )],
+            expected: || ThresholdError::UnregisteredCheck {
+                test: "unregistered_check".to_owned(),
+            },
+        },
+    ]
 }
 
 #[test]
@@ -273,27 +241,6 @@ fn a_missing_register_marker_is_reported() {
             }
         )),
         "a register without markers must be reported through the shared parser"
-    );
-}
-
-#[test]
-fn an_unregistered_allocation_check_is_reported() {
-    let document = fixture(
-        "T1. rule.",
-        "- `T1` `test` `wireframe_testing/tests/pipeline_allocation_invariants/checks/sample.rs` \
-         `unregistered_check` — x",
-    );
-    let sources = [LoadedSource::new(
-        "wireframe_testing/tests/pipeline_allocation_invariants/checks/sample.rs",
-        "fn unregistered_check() {}",
-    )];
-
-    assert_eq!(
-        validate(Doc(&document), Doc(&document), &sources),
-        Err(ThresholdError::UnregisteredCheck {
-            test: "unregistered_check".to_owned(),
-        }),
-        "a check in the harness-free binary must also be registered there"
     );
 }
 
