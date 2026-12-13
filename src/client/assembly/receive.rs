@@ -10,7 +10,6 @@ use std::{
     future::{Future, poll_fn},
     pin::Pin,
     task::{Context, Poll},
-    time::Instant,
 };
 
 use bytes::BytesMut;
@@ -80,7 +79,7 @@ where
             self.assembly.sleep_deadline = None;
             return Poll::Pending;
         };
-        if Instant::now() >= deadline {
+        if super::clock_now() >= deadline {
             let err = self.assembly.timeout_error();
             return Poll::Ready(Some(Err(err)));
         }
@@ -191,7 +190,7 @@ where
     fn is_assembly_expired(&self) -> bool {
         self.assembly
             .deadline()
-            .is_some_and(|deadline| Instant::now() >= deadline)
+            .is_some_and(|deadline| super::clock_now() >= deadline)
     }
 
     /// Await the next logical message for a unary receive.

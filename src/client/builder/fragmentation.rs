@@ -65,7 +65,9 @@ where
     /// carry the fragment overhead, fragmentation stays disabled.
     ///
     /// Call this after configuring the codec so the defaults use its final
-    /// frame length.
+    /// frame length. Connection setup rechecks the encoded fragment against
+    /// the codec actually installed there and rejects a configuration that no
+    /// longer fits.
     ///
     /// # Examples
     ///

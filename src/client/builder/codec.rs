@@ -25,6 +25,12 @@ where
     /// [`ClientCodecConfig`] only, so they are unavailable once a codec of
     /// another type is selected; configure that codec before passing it in.
     ///
+    /// A fragmentation configuration installed before this call is retained.
+    /// Connection setup validates it against the installed codec's payload
+    /// budget and returns [`crate::client::ClientError::IncompatibleFragmentation`]
+    /// when the encoded fragment would not fit, so a smaller codec cannot emit
+    /// oversized fragments.
+    ///
     /// # Examples
     ///
     /// ```

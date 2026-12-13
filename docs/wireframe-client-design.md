@@ -133,7 +133,9 @@ The client mirrors the server's two large-message layers, both opt-in on
   envelopes and reassembled with the shared `Reassembler` under the configured
   size, concurrency, byte, and timeout bounds. A message that fits in one frame
   keeps its original bytes, so enabling the layer never rewrites an untouched
-  frame.
+  frame. The server's `FRAG` marker is reserved while the layer is enabled: a
+  payload that begins with a valid fragment header is treated as a fragment,
+  matching the server's contract.
 - `with_message_assembler()` installs a protocol `MessageAssembler`. It runs
   after transport reassembly and before the caller's type is deserialized,
   using the server's `MessageAssemblyState` admission and continuity rules.

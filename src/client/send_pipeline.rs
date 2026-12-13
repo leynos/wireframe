@@ -258,7 +258,7 @@ where
             if let Err(err) = written.result {
                 return FrameWrite {
                     span: last_span,
-                    result: Err(err),
+                    result: Err(classify_write_error(err, frames_sent)),
                 };
             }
             frames_sent = frames_sent.saturating_add(1);
@@ -268,6 +268,22 @@ where
             span: last_span,
             result: Ok(()),
         }
+    }
+}
+
+/// Classify a failed fragment write when earlier fragments already reached the
+/// peer.
+///
+/// The first frame's transport error keeps its original classification. After
+/// that, the request has been partially written, so the typed partial-write
+/// error carries the frame count for diagnostics and recycling.
+pub(crate) fn classify_write_error(error: ClientError, frames_sent: u64) -> ClientError {
+    if frames_sent == 0 {
+        return error;
+    }
+    ClientError::PartialWrite {
+        frames_sent,
+        source: Box::new(error),
     }
 }
 

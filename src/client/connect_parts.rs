@@ -97,6 +97,20 @@ where
         self,
         addr: SocketAddr,
     ) -> Result<WireframeClient<S, RewindStream<TcpStream>, C, F>, ClientError> {
+        // Fragmentation may have been configured before a replacement codec
+        // was installed. Validate against the codec actually used by this
+        // connection so a smaller codec can never emit oversized fragments.
+        if let Some(config) = self.fragmentation {
+            let encoded_fragment = config.encoded_fragment_ceiling();
+            let limit = self.codec.max_payload_length();
+            if encoded_fragment > limit {
+                return Err(ClientError::IncompatibleFragmentation {
+                    encoded_fragment,
+                    limit,
+                });
+            }
+        }
+
         let socket = if addr.is_ipv4() {
             TcpSocket::new_v4()?
         } else {

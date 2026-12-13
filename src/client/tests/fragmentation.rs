@@ -3,17 +3,27 @@
 //! These pin the wire shape of a fragmented request and the error-hook
 //! notification for a message that cannot be decoded into an envelope.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    io,
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use super::send_streaming_infra::spawn_receiving_server;
 use crate::{
     app::{Envelope, Packet},
-    client::{ClientError, WireframeClient},
+    client::{
+        ClientCodecConfig,
+        ClientError,
+        WireframeClient,
+        send_pipeline::classify_write_error,
+    },
     correlation::CorrelatableFrame,
-    fragment::decode_fragment_payload,
+    fragment::{FragmentationConfig, decode_fragment_payload},
     serializer::{BincodeSerializer, Serializer},
 };
 
@@ -75,6 +85,49 @@ async fn fragmented_request_emits_transport_fragments() -> TestResult {
         return Err("reassembled fragments must reproduce the request payload".into());
     }
     Ok(())
+}
+
+#[test]
+fn a_write_failure_after_one_frame_is_a_partial_write() {
+    let transport = |kind| ClientError::from(io::Error::new(kind, "transport"));
+
+    let first_frame = classify_write_error(transport(io::ErrorKind::BrokenPipe), 0);
+    assert!(
+        matches!(first_frame, ClientError::Wireframe(_)),
+        "a first-frame transport error must keep its classification"
+    );
+
+    let partial = classify_write_error(transport(io::ErrorKind::BrokenPipe), 1);
+    match partial {
+        ClientError::PartialWrite { frames_sent, .. } => {
+            assert_eq!(
+                frames_sent, 1,
+                "the partial write must report its frame count"
+            );
+        }
+        other => panic!("expected PartialWrite, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_smaller_codec_rejects_a_config_sized_for_the_old_one() -> TestResult {
+    let config = FragmentationConfig::for_frame_budget(
+        1024,
+        NonZeroUsize::new(4096).ok_or("non-zero message size")?,
+        Duration::from_secs(5),
+    )
+    .ok_or("the frame budget has room for fragments")?;
+
+    let result = WireframeClient::builder()
+        .fragmentation(Some(config))
+        .with_codec(ClientCodecConfig::default().max_frame_length(128))
+        .connect("127.0.0.1:9".parse()?)
+        .await;
+
+    match result {
+        Err(ClientError::IncompatibleFragmentation { .. }) => Ok(()),
+        other => Err(format!("expected IncompatibleFragmentation, got {other:?}").into()),
+    }
 }
 
 #[tokio::test]

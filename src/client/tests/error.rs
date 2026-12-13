@@ -122,6 +122,17 @@ fn multiplex_errors_have_the_expected_recycle_rule(
     ClientError::FragmentPrepare(Box::new(io::Error::other("not an envelope"))),
     false
 )]
+#[case(
+    ClientError::AssemblyEncode(Box::new(io::Error::other("encode failed"))),
+    true
+)]
+#[case(
+    ClientError::IncompatibleFragmentation {
+        encoded_fragment: 1024,
+        limit: 128,
+    },
+    false
+)]
 fn assembly_errors_have_the_expected_recycle_rule(
     #[case] error: ClientError,
     #[case] expected: bool,

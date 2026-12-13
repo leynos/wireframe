@@ -15,7 +15,9 @@
 //! Partial state is connection-local and owned by [`ClientAssembly`]. It is
 //! bounded by the configured [`FragmentationConfig`] and swept on a deadline;
 //! an assembly that expires is reported as
-//! [`ClientError::AssemblyTimeout`], never silently discarded.
+//! [`ClientError::AssemblyTimeout`], never silently discarded. Enabling
+//! fragmentation reserves the `FRAG` marker, matching the server: a payload
+//! that begins with a valid fragment header is treated as a fragment.
 //!
 //! [`WireframeClientBuilder::enable_fragmentation`]: crate::client::WireframeClientBuilder::enable_fragmentation
 //! [`WireframeClientBuilder::with_message_assembler`]: crate::client::WireframeClientBuilder::with_message_assembler
@@ -157,18 +159,37 @@ impl<S> ClientAssembly<S> {
     #[must_use]
     pub(crate) const fn deadline(&self) -> Option<Instant> { self.deadline }
 
-    /// Serialize an envelope with the captured operations.
+    /// Serialize an envelope for an outbound frame.
     pub(crate) fn encode_envelope(
         &self,
         serializer: &S,
         envelope: &Envelope,
     ) -> Result<Vec<u8>, ClientError> {
+        self.encode_raw(serializer, envelope)
+            .map_err(ClientError::FragmentPrepare)
+    }
+
+    /// Serialize a completed inbound envelope before deserialization.
+    ///
+    /// Re-encoding failure is a receive-side fault: the peer may still send
+    /// frames for the retained assembly state, so the connection must be
+    /// recycled rather than returned to a pool.
+    fn encode_inbound(&self, serializer: &S, envelope: &Envelope) -> Result<Vec<u8>, ClientError> {
+        self.encode_raw(serializer, envelope)
+            .map_err(ClientError::AssemblyEncode)
+    }
+
+    /// Serialize an envelope with the captured operations.
+    fn encode_raw(
+        &self,
+        serializer: &S,
+        envelope: &Envelope,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
         let ops = self
             .ops
             .as_ref()
             .ok_or_else(ClientError::assembly_disabled)?;
         ops.encode(serializer, envelope)
-            .map_err(ClientError::FragmentPrepare)
     }
 
     /// Decode a frame into a server-compatible envelope.
@@ -186,7 +207,7 @@ impl<S> ClientAssembly<S> {
     /// A frame that is neither fragmented nor multi-frame comes back exactly as
     /// it arrived, so enabling a layer never rewrites an untouched frame.
     pub(crate) fn absorb(&mut self, serializer: &S, bytes: &[u8]) -> Result<Absorbed, ClientError> {
-        let now = Instant::now();
+        let now = clock_now();
         let purged = self.purge_expired_at(now);
         if !purged.is_empty() {
             return Err(ClientError::AssemblyTimeout {
@@ -209,7 +230,7 @@ impl<S> ClientAssembly<S> {
         match logical {
             None => Ok(self.mark_pending(now)),
             Some(message) => {
-                let encoded = self.encode_envelope(serializer, &message)?;
+                let encoded = self.encode_inbound(serializer, &message)?;
                 Ok(self.mark_complete(&encoded, now))
             }
         }
@@ -276,13 +297,20 @@ impl<S> ClientAssembly<S> {
     /// Discard expired partials and build the typed abandonment error.
     pub(crate) fn timeout_error(&mut self) -> ClientError {
         self.deadline = None;
-        let purged = self.purge_expired_at(Instant::now());
+        let purged = self.purge_expired_at(clock_now());
         ClientError::AssemblyTimeout {
             fragments: purged.fragments,
             messages: purged.messages,
         }
     }
 }
+
+/// Read the current time from the clock that drives the deadline timer.
+///
+/// Tokio can pause its clock in tests. The retained sleep and every expiry
+/// check must share that timeline, so deadlines and sweeps use Tokio's clock
+/// rather than reading [`std::time::Instant`] directly.
+fn clock_now() -> Instant { tokio::time::Instant::now().into_std() }
 
 /// Build a fragment reassembler with the configured bounds.
 fn new_reassembler(config: FragmentationConfig) -> Reassembler {

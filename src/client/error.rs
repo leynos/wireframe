@@ -157,6 +157,27 @@ pub enum ClientError {
     /// An inbound protocol-defined message could not be assembled.
     #[error("failed to assemble inbound message")]
     MessageAssembly(#[source] crate::message_assembler::MessageAssemblyError),
+    /// A completed inbound message could not be re-encoded for deserialization.
+    ///
+    /// This is a receive-side failure: the peer may still send frames that
+    /// belong to the retained assembly state, so the connection must not be
+    /// reused. Outbound preparation failures use [`Self::FragmentPrepare`].
+    #[error("failed to encode assembled inbound message")]
+    AssemblyEncode(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The configured fragmentation bounds do not fit the connection codec.
+    ///
+    /// The encoded fragment, including its marker and header, must fit the
+    /// codec's payload budget. This is detected before a socket is opened, so
+    /// the connection was never established and need not be recycled.
+    #[error(
+        "fragment encoding needs {encoded_fragment} bytes, but the codec payload limit is {limit}"
+    )]
+    IncompatibleFragmentation {
+        /// Encoded fragment size: payload cap plus fragment overhead.
+        encoded_fragment: usize,
+        /// Codec's largest accepted payload.
+        limit: usize,
+    },
     /// An incomplete inbound assembly was abandoned at its deadline.
     ///
     /// The counts name how many partial fragment series and partial protocol
@@ -256,6 +277,7 @@ impl ClientError {
             | Self::SessionClosed { .. }
             | Self::FragmentReassembly(_)
             | Self::MessageAssembly(_)
+            | Self::AssemblyEncode(_)
             | Self::AssemblyTimeout { .. }
             | Self::PartialWrite { .. } => true,
             Self::Serialize(_)
@@ -266,7 +288,8 @@ impl ClientError {
             | Self::PendingLimitReached { .. }
             | Self::DuplicateCorrelationKey
             | Self::AssemblyDisabled
-            | Self::FragmentPrepare(_) => false,
+            | Self::FragmentPrepare(_)
+            | Self::IncompatibleFragmentation { .. } => false,
         }
     }
 }

@@ -1279,8 +1279,11 @@ The client applies the same `max_message_size`, `reassembly_timeout`,
 partial that expires is reported as `ClientError::AssemblyTimeout`; a reply
 that violates an ordering or size invariant is reported as
 `ClientError::FragmentReassembly`. A timed-out connection must not be reused,
-because frames that belonged to the abandoned assembly may still arrive. Both
-layers operate on server-compatible `Envelope` values, so the client's
+because frames that belonged to the abandoned assembly may still arrive. The
+`FRAG` marker is reserved while fragmentation is enabled: a payload that begins
+with a valid fragment header is treated as a transport fragment, exactly as on
+the server, so a protocol that can produce that prefix must escape or avoid it.
+Both layers operate on server-compatible `Envelope` values, so the client's
 serializer must be able to encode and decode an `Envelope`:
 
 <!-- tested-example: guide-client-fragmentation -->
