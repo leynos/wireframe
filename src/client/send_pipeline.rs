@@ -227,19 +227,16 @@ where
         };
 
         let mut last_span = None;
-        let mut frames_sent: u64 = 0;
-        let message = FragmentMessage {
+        let mut message = FragmentMessage {
             envelope: &envelope,
             correlation_id,
+            frames_sent: 0,
         };
         for fragment in batch {
-            match self
-                .send_fragment(fragment, &message, frames_sent, span_for_frame)
-                .await
-            {
+            match self.send_fragment(fragment, &message, span_for_frame).await {
                 Ok(span) => {
                     last_span = span;
-                    frames_sent = frames_sent.saturating_add(1);
+                    message.frames_sent = message.frames_sent.saturating_add(1);
                 }
                 Err((span, error)) => {
                     return FrameWrite {
@@ -265,7 +262,6 @@ where
         &mut self,
         fragment: FragmentFrame,
         message: &FragmentMessage<'_>,
-        frames_sent: u64,
         span_for_frame: &mut SpanFn,
     ) -> Result<Option<Span>, (Option<Span>, ClientError)>
     where
@@ -273,7 +269,7 @@ where
     {
         let mut fragment_bytes = self
             .encode_fragment(message.envelope, fragment)
-            .map_err(|err| (None, partial_write(err, frames_sent)))?;
+            .map_err(|err| (None, partial_write(err, message.frames_sent)))?;
         crate::benchmark_counters::record_serialized(fragment_bytes.len());
 
         if let Err(source) = self.invoke_outbound_hooks(
@@ -292,7 +288,7 @@ where
         let written = self.write_frame(fragment_bytes, span_for_frame).await;
         match written.result {
             Ok(()) => Ok(written.span),
-            Err(err) => Err((written.span, classify_write_error(err, frames_sent))),
+            Err(err) => Err((written.span, classify_write_error(err, message.frames_sent))),
         }
     }
 }
@@ -322,6 +318,8 @@ struct FragmentMessage<'a> {
     envelope: &'a Envelope,
     /// Correlation identifier stamped on the request, when known.
     correlation_id: Option<u64>,
+    /// Fragments of this message already written.
+    frames_sent: u64,
 }
 
 /// Wrap a post-first-frame preparation failure in [`ClientError::PartialWrite`].
