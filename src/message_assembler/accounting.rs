@@ -188,6 +188,16 @@ impl AssemblyTracker {
         checked_charged_total(self.retained.used(), self.assemblies.len())
     }
 
+    /// Start time of the oldest live partial, if any.
+    ///
+    /// The expiry index is ordered by start time, so its first record names the
+    /// partial that reaches its deadline first.
+    pub(super) fn first_partial_start(&self) -> Option<Instant> {
+        self.expiry_index
+            .first()
+            .map(|(started_at, _key)| *started_at)
+    }
+
     /// Number of deadline records, which must equal the live partial count.
     #[cfg(test)]
     pub(super) fn indexed_deadlines(&self) -> usize { self.expiry_index.len() }

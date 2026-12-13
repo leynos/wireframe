@@ -11,10 +11,10 @@ use std::sync::{
 };
 
 use rstest::rstest;
-use wireframe::client::WireframeClientBuilder;
+use wireframe::client::{WireframeClient, WireframeClientBuilder};
 use wireframe_testing::{CommonTestEnvelope, TestResult, spawn_wireframe_pair};
 
-use super::support::fragmenting_factory;
+use super::support::{envelope_frame, fragmenting_factory, spawn_receiver};
 
 /// Payload large enough to span several default-sized frames in both
 /// directions.
@@ -57,6 +57,30 @@ async fn oversized_request_and_reply_are_reassembled() -> TestResult {
 #[rstest]
 #[tokio::test]
 async fn a_small_request_still_uses_the_plain_wire_form() -> TestResult {
+    let mut server = spawn_receiver().await?;
+    let mut client = WireframeClient::builder()
+        .enable_fragmentation()
+        .connect(server.addr)
+        .await?;
+
+    let request = CommonTestEnvelope::new(1, Some(3), b"ping".to_vec());
+    client.send(&request).await?;
+
+    drop(client);
+    let frames = server.collect_frames().await?;
+    if frames.len() != 1 {
+        return Err(format!("a small request must be one frame, got {}", frames.len()).into());
+    }
+    let expected = envelope_frame(&request)?;
+    if frames.first() != Some(&expected) {
+        return Err("the small request must be sent as its plain envelope, not a fragment".into());
+    }
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_small_request_round_trips_through_the_pair() -> TestResult {
     let counter = Arc::new(AtomicUsize::new(0));
     let factory = fragmenting_factory(&counter);
     let mut pair =

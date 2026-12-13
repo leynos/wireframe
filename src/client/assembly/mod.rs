@@ -251,14 +251,13 @@ impl<S> ClientAssembly<S> {
     ///
     /// Clearing the deadline unconditionally would let an interleaved partial
     /// outlive its bound when the message it was interleaved with completes:
-    /// no timer would remain to report the abandonment. A fresh deadline keeps
-    /// the timer armed without cutting short a message that starts later.
+    /// no timer would remain to report the abandonment. A fresh deadline could
+    /// do the opposite and extend an older partial's bound, so only the
+    /// earlier of the two is retained.
     fn mark_complete(&mut self, bytes: &[u8], now: Instant) -> Absorbed {
         self.deadline = if self.has_pending_partials() {
-            // A fresh deadline keeps the timer armed for the partials that are
-            // still incomplete, without prematurely aborting a new message
-            // that starts before they expire.
-            Some(now.checked_add(self.timeout).unwrap_or(now))
+            let fresh = now.checked_add(self.timeout).unwrap_or(now);
+            Some(self.deadline.map_or(fresh, |existing| existing.min(fresh)))
         } else {
             None
         };
@@ -298,9 +297,39 @@ impl<S> ClientAssembly<S> {
     pub(crate) fn timeout_error(&mut self) -> ClientError {
         self.deadline = None;
         let purged = self.purge_expired_at(clock_now());
+        self.rearm_deadline();
         ClientError::AssemblyTimeout {
             fragments: purged.fragments,
             messages: purged.messages,
+        }
+    }
+}
+
+impl<S> ClientAssembly<S> {
+    /// Rearm the deadline after a sweep that released the retained partials.
+    ///
+    /// A later partial can be the first thing left behind by a frame that does
+    /// not itself leave one, such as a completed message that finished while
+    /// another series was still live. Its own admission cannot rearm the timer,
+    /// so the earliest remaining partial's deadline is restored here.
+    fn rearm_deadline(&mut self) {
+        let earliest = self.earliest_partial_start();
+        self.deadline = earliest.and_then(|start| start.checked_add(self.timeout));
+    }
+
+    /// Return the start time of the oldest retained partial, if any.
+    fn earliest_partial_start(&self) -> Option<Instant> {
+        let fragment_start = self
+            .reassembler
+            .as_ref()
+            .and_then(|r| r.first_partial_start());
+        let message_start = self
+            .assembly_state
+            .as_ref()
+            .and_then(MessageAssemblyState::first_partial_start);
+        match (fragment_start, message_start) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 }

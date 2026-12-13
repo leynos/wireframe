@@ -2,7 +2,7 @@
 
 use std::{io, net::SocketAddr, sync::Arc};
 
-use futures::SinkExt;
+use futures::{SinkExt, StreamExt};
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
@@ -28,11 +28,19 @@ pub(crate) fn fragmenting_factory(
     }
 }
 
-/// A loopback server that writes prepared envelope frames.
+/// What one scripted server connection returns to its test.
+pub(crate) enum ServerOutcome {
+    /// The server only wrote frames.
+    Wrote,
+    /// The server read every frame until the client disconnected.
+    Received(Vec<Vec<u8>>),
+}
+
+/// A loopback server that writes prepared frames or captures received ones.
 pub(crate) struct RawServer {
     /// Address the client connects to.
     pub(crate) addr: SocketAddr,
-    handle: Option<JoinHandle<io::Result<()>>>,
+    handle: Option<JoinHandle<io::Result<ServerOutcome>>>,
 }
 
 impl RawServer {
@@ -40,6 +48,28 @@ impl RawServer {
     pub(crate) fn abort(&mut self) {
         if let Some(handle) = self.handle.take() {
             handle.abort();
+        }
+    }
+
+    /// Await the server task and return every frame it received.
+    ///
+    /// The caller must drop the client first so the server observes
+    /// end-of-input and completes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server task panicked or its connection failed.
+    pub(crate) async fn collect_frames(&mut self) -> TestResult<Vec<Vec<u8>>> {
+        let handle = self
+            .handle
+            .take()
+            .ok_or("server handle already collected")?;
+        match handle
+            .await
+            .map_err(|error| format!("server task panicked: {error}"))??
+        {
+            ServerOutcome::Received(frames) => Ok(frames),
+            ServerOutcome::Wrote => Err("the server was not receiving".into()),
         }
     }
 }
@@ -70,7 +100,28 @@ pub(crate) async fn spawn_writer(frames: Vec<Vec<u8>>, hold_open: bool) -> TestR
             // sleep that would delay the test's teardown.
             std::future::pending::<()>().await;
         }
-        Ok(())
+        Ok(ServerOutcome::Wrote)
+    });
+    Ok(RawServer {
+        addr,
+        handle: Some(handle),
+    })
+}
+
+/// Start a server that reads every frame until the client disconnects.
+///
+/// The frames are returned by [`RawServer::collect_frames`].
+pub(crate) async fn spawn_receiver() -> TestResult<RawServer> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = tokio::spawn(async move {
+        let (tcp, _peer) = listener.accept().await?;
+        let mut transport = Framed::new(tcp, LengthDelimitedCodec::new());
+        let mut received = Vec::new();
+        while let Some(frame) = transport.next().await {
+            received.push(frame?.to_vec());
+        }
+        Ok(ServerOutcome::Received(received))
     });
     Ok(RawServer {
         addr,

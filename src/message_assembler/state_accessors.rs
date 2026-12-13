@@ -157,4 +157,13 @@ impl MessageAssemblyState {
     /// Number of buffered partial assemblies currently retained.
     #[must_use]
     pub fn buffered_count(&self) -> usize { self.assemblies.len() }
+
+    /// Start time of the oldest buffered assembly, if any.
+    ///
+    /// The buffered expiry index is ordered by start time, so its first record
+    /// names the assembly that reaches its deadline first.
+    #[must_use]
+    pub fn first_partial_start(&self) -> Option<std::time::Instant> {
+        self.assemblies.first_partial_start()
+    }
 }
