@@ -103,8 +103,9 @@ impl<S, P, C, F> ClientBuildParts<S, P, C, F, TcpStream> {
         C: Send + 'static,
         F: FrameCodec,
     {
-        let stream = open_tcp_stream(addr, &self.socket_options).await?;
-        self.establish(stream).await
+        let socket_options = self.socket_options;
+        let stream = open_tcp_stream(addr, &socket_options);
+        self.establish_stream(stream).await
     }
 }
 
@@ -112,7 +113,7 @@ impl<S, P, C, F, T> ClientBuildParts<S, P, C, F, T>
 where
     T: ClientStream,
 {
-    /// Establish one physical client connection over a supplied stream.
+    /// Establish a connection over a supplied stream.
     pub(crate) async fn connect_with(
         self,
         stream: T,
@@ -123,26 +124,25 @@ where
         C: Send + 'static,
         F: FrameCodec,
     {
-        self.establish(stream).await
+        self.establish_stream(async { Ok::<T, ClientError>(stream) })
+            .await
     }
-}
 
-impl<S, P, C, F, T> ClientBuildParts<S, P, C, F, T>
-where
-    T: ClientStream,
-{
     /// Run preamble exchange and construct the framed client over `stream`.
-    async fn establish(
+    async fn establish_stream<E, Fut>(
         self,
-        mut stream: T,
+        stream: Fut,
     ) -> Result<WireframeClient<S, RewindStream<T>, C, F>, ClientError>
     where
         S: Serializer + Send + Sync,
         P: Encode + Send + Sync + 'static,
         C: Send + 'static,
         F: FrameCodec,
+        E: Into<ClientError>,
+        Fut: std::future::Future<Output = Result<T, E>>,
     {
         self.validate_fragmentation_budget()?;
+        let mut stream = stream.await.map_err(Into::into)?;
         let leftover = match self.preamble_config {
             Some(config) => {
                 perform_preamble_exchange(&mut stream, config, self.preamble_timeout).await?

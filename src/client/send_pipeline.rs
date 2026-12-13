@@ -229,44 +229,71 @@ where
         let mut last_span = None;
         let mut frames_sent: u64 = 0;
         for fragment in batch {
-            let mut fragment_bytes = match self.encode_fragment(&envelope, fragment) {
-                Ok(encoded) => encoded,
-                Err(err) => {
+            match self
+                .send_fragment(
+                    fragment,
+                    &envelope,
+                    correlation_id,
+                    frames_sent,
+                    span_for_frame,
+                )
+                .await
+            {
+                Ok(span) => {
+                    last_span = span;
+                    frames_sent = frames_sent.saturating_add(1);
+                }
+                Err((span, error)) => {
                     return FrameWrite {
-                        span: last_span,
-                        result: Err(partial_write(err, frames_sent)),
+                        span: span.or(last_span),
+                        result: Err(error),
                     };
                 }
-            };
-            crate::benchmark_counters::record_serialized(fragment_bytes.len());
-
-            if let Err(source) = self.invoke_outbound_hooks(
-                &mut fragment_bytes,
-                FrameOrigin::Request,
-                correlation_id,
-            ) {
-                return FrameWrite {
-                    span: last_span,
-                    result: Err(ClientError::HookRejected {
-                        origin: FrameOrigin::Request,
-                        source,
-                    }),
-                };
             }
-            let written = self.write_frame(fragment_bytes, &mut *span_for_frame).await;
-            last_span = written.span;
-            if let Err(err) = written.result {
-                return FrameWrite {
-                    span: last_span,
-                    result: Err(classify_write_error(err, frames_sent)),
-                };
-            }
-            frames_sent = frames_sent.saturating_add(1);
         }
 
         FrameWrite {
             span: last_span,
             result: Ok(()),
+        }
+    }
+
+    /// Encode, hook, and write one transport fragment.
+    ///
+    /// Returns the frame's span on success. On failure the span is returned
+    /// with the classified error so the caller can retain it for the timing
+    /// event.
+    async fn send_fragment<SpanFn>(
+        &mut self,
+        fragment: FragmentFrame,
+        envelope: &Envelope,
+        correlation_id: Option<u64>,
+        frames_sent: u64,
+        span_for_frame: &mut SpanFn,
+    ) -> Result<Option<Span>, (Option<Span>, ClientError)>
+    where
+        SpanFn: FnMut(&TracingConfig, usize) -> Span,
+    {
+        let mut fragment_bytes = self
+            .encode_fragment(envelope, fragment)
+            .map_err(|err| (None, partial_write(err, frames_sent)))?;
+        crate::benchmark_counters::record_serialized(fragment_bytes.len());
+
+        if let Err(source) =
+            self.invoke_outbound_hooks(&mut fragment_bytes, FrameOrigin::Request, correlation_id)
+        {
+            return Err((
+                None,
+                ClientError::HookRejected {
+                    origin: FrameOrigin::Request,
+                    source,
+                },
+            ));
+        }
+        let written = self.write_frame(fragment_bytes, span_for_frame).await;
+        match written.result {
+            Ok(()) => Ok(written.span),
+            Err(err) => Err((written.span, classify_write_error(err, frames_sent))),
         }
     }
 }
