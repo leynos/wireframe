@@ -5,11 +5,17 @@
 //! primitives directly and run under paused Tokio time, so the number and
 //! duration of the deliberate sleeps can be measured without real waiting.
 
-use std::num::NonZeroUsize;
+use std::{
+    io,
+    num::NonZeroUsize,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 use proptest::{prelude::*, test_runner::TestCaseError};
 use rstest::rstest;
 use tokio::{
+    io::AsyncWrite,
     runtime::{Builder, Runtime},
     time::{Duration, Instant},
 };
@@ -38,6 +44,36 @@ fn assert_elapsed_window(elapsed: Duration, expected: Duration, delay: Duration)
         elapsed < expected + slack,
         "expected less than one extra pause above {expected:?}, got {elapsed:?}"
     );
+}
+
+/// Writer that records every `poll_write` call and its virtual timestamp.
+#[derive(Default)]
+struct RecordingWriter {
+    /// Each accepted write with the virtual time it was polled.
+    writes: Vec<(Instant, Vec<u8>)>,
+    /// Every byte accepted, concatenated in write order.
+    received: Vec<u8>,
+}
+
+impl AsyncWrite for RecordingWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.as_mut().get_mut();
+        this.writes.push((Instant::now(), buf.to_vec()));
+        this.received.extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
 }
 
 #[rstest]
@@ -73,7 +109,7 @@ async fn write_with_optional_pacing_pauses_between_chunks_only(
         NonZeroUsize::new(CHUNK_SIZE).expect("chunk size is non-zero"),
         CHUNK_DELAY,
     );
-    let mut writer = Vec::new();
+    let mut writer = RecordingWriter::default();
 
     let started = Instant::now();
     write_with_optional_pacing(&mut writer, &input, Some(pacing))
@@ -83,9 +119,28 @@ async fn write_with_optional_pacing_pauses_between_chunks_only(
 
     assert_elapsed_window(elapsed, CHUNK_DELAY * expected_pauses, CHUNK_DELAY);
     assert_eq!(
-        writer, input,
+        writer.received, input,
         "paced writes must preserve every input byte in order"
     );
+    assert_eq!(
+        writer.writes.len(),
+        input.len().div_ceil(CHUNK_SIZE),
+        "a paced write must issue one write per chunk"
+    );
+
+    let mut expected_at = started;
+    for (expected_chunk, (at, actual_chunk)) in input.chunks(CHUNK_SIZE).zip(writer.writes.iter()) {
+        assert_eq!(
+            actual_chunk.as_slice(),
+            expected_chunk,
+            "each write must carry the matching input chunk"
+        );
+        assert_eq!(
+            *at, expected_at,
+            "each chunk must be written after its preceding pause"
+        );
+        expected_at += CHUNK_DELAY;
+    }
 }
 
 /// Build a current-thread runtime whose clock only advances when nothing is
@@ -118,16 +173,27 @@ proptest! {
         let expected_pauses = u32::try_from(pause_count)
             .map_err(|error| TestCaseError::fail(format!("pause count fits in u32: {error}")))?;
 
-        let (written, elapsed) = runtime.block_on(async {
-            let mut writer = Vec::new();
+        let expected_writes = input.len().div_ceil(chunk_size);
+        let (writer, started, elapsed) = runtime.block_on(async {
+            let mut writer = RecordingWriter::default();
             let started = Instant::now();
             write_with_optional_pacing(&mut writer, &input, Some(pacing))
                 .await
                 .map_err(|error| TestCaseError::fail(format!("paced write failed: {error}")))?;
-            Ok::<_, TestCaseError>((writer, started.elapsed()))
+            let elapsed = started.elapsed();
+            Ok::<_, TestCaseError>((writer, started, elapsed))
         })?;
 
-        prop_assert_eq!(written, input);
+        prop_assert_eq!(writer.received.as_slice(), input.as_slice());
+        prop_assert_eq!(writer.writes.len(), expected_writes);
+        let mut expected_at = started;
+        for (expected_chunk, (at, actual_chunk)) in
+            input.chunks(chunk_size).zip(writer.writes.iter())
+        {
+            prop_assert_eq!(actual_chunk.as_slice(), expected_chunk);
+            prop_assert_eq!(*at, expected_at);
+            expected_at += CHUNK_DELAY;
+        }
         assert_elapsed_window(elapsed, CHUNK_DELAY * expected_pauses, CHUNK_DELAY);
     }
 }
