@@ -77,6 +77,47 @@ fn close_mode_is_visible_through_the_follow_up_wrapper(#[case] inside: bool) {
     assert_eq!(close, Some(mode), "the splitter finds the same close");
 }
 
+/// When both wrappers name a close, the one applied last wins.
+///
+/// `split_delivery` flattens a close inside a composition and a close wrapped
+/// around it, and must keep the outermost. An implementation that let the
+/// inner mode win would pass every other close test, so the two modes are
+/// deliberately different here.
+#[rstest]
+#[case::immediate_over_graceful(
+    CloseMode::graceful(std::time::Duration::from_secs(5)),
+    CloseMode::Immediate
+)]
+#[case::graceful_over_immediate(
+    CloseMode::Immediate,
+    CloseMode::graceful(std::time::Duration::from_secs(5))
+)]
+fn the_outermost_close_wins_over_an_inner_one(#[case] inner: CloseMode, #[case] outer: CloseMode) {
+    let response = Response::<u8, ()>::Single(1)
+        .with_follow_ups(vec![2])
+        .close_after(inner)
+        .with_follow_ups(vec![3])
+        .close_after(outer);
+
+    assert_eq!(
+        response.close_mode(),
+        Some(outer),
+        "the non-consuming twin keeps the outermost close"
+    );
+    let (reply, follow_ups, close) = response.split_delivery();
+    assert!(matches!(reply, Response::Single(1)), "the reply survives");
+    assert_eq!(
+        follow_ups,
+        vec![2, 3],
+        "an inner reply's follow-ups precede the outer composition's, as elsewhere"
+    );
+    assert_eq!(
+        close,
+        Some(outer),
+        "the splitter keeps the outermost close, not the inner one"
+    );
+}
+
 #[rstest]
 fn debug_reports_the_reply_and_its_follow_ups() {
     let response = Response::<u8, ()>::Single(1).with_follow_ups(vec![2, 3]);
