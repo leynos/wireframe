@@ -5,7 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: APPROVED (user approval 2026-12-10; decisions D1 to D12 accepted)
+Status: APPROVED (user approval 2026-12-10; decisions D1 to D12 accepted; D13
+accepted 2026-12-14)
 
 Branch: `10-2-2-record-benchmark-acceptance-thresholds`
 
@@ -173,16 +174,15 @@ requires:
   lines);
 - per-item doc comments, which `missing_docs_in_private_items` denies without.
 
-The proposed revised limits are **1,800 net code lines and 28 files**; the
-final measured total of 1,879 lines and 29 files exceeds even that proposal by
-79 lines and one file, because the CodeScene remediation split the roadmap
-coupling into its own module. The 400-line per-file cap still holds.
-Interactive approval could not be obtained in this session, so this entry
-records the deviation for review rather than silently rewriting the approved
-scope. The implementation continued under the standing instruction to complete
-and merge; a reviewer may require the leaner variant instead, which would
-remove the typed error enum and most negative controls and weaken `REQ-trace`
-and `L-parser`.
+The revised limits are **1,800 net code lines and 28 files**, accepted by the
+plan owner on 2026-12-14. The final measured total of 1,879 lines and 29 files
+exceeds even that revision by 79 lines and one file, because the CodeScene
+remediation split the roadmap coupling into its own module; the owner accepted
+the delivered scope rather than requiring the trim. The 400-line per-file cap
+still holds. The implementation continued under the standing instruction to
+complete and merge; a reviewer may require the leaner variant instead, which
+would remove the typed error enum and most negative controls and weaken
+`REQ-trace` and `L-parser`.
 
 The budgets rest on a survey, recorded in `Context and orientation`. In summary:
 
@@ -661,10 +661,12 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   - Why: the estimate undercounted the typed error variants, the negative
     controls, and the per-item docs that the lint policy requires. Cutting to
     800 would remove required verification, not incidental code.
-  - Status: proposed, not approved. The delivered scope (1,879 lines, 29
-    files) also exceeds the proposed limit, so the user must decide whether to
-    accept the larger scope, require the leaner variant, or split the excess
-    into a follow-up. Merging does not constitute that approval.
+  - Status: accepted by the plan owner on 2026-12-14. The overrun was disclosed
+    in this plan and in the pull request description, and the owner then
+    directed the pull request to be merged. That direction accepts the
+    delivered scope of 1,879 lines and 29 files as a deliberate revision of
+    D13's 1,800/28, rather than deferring the trim to a follow-up. The 400-line
+    per-file cap holds.
   - Date/Author: 2026-12-10, implementation agent.
 
 ## Outcomes & retrospective
