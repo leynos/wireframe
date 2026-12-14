@@ -21,8 +21,12 @@ pub mod error;
 pub mod fragment_utils;
 mod fragmentation_state;
 mod frame_handling;
+// The client assembly layer is compiled only off Loom, so these re-exports
+// are unused in the Loom library build that denies warnings.
+#[cfg(not(loom))]
 pub(crate) use frame_handling::new_message_assembly_state;
 mod inbound_handler;
+#[cfg(not(loom))]
 pub(crate) use inbound_handler::dispatch::parse_envelope;
 mod lifecycle;
 mod memory_budgets;
@@ -36,6 +40,7 @@ mod push_diagnostics;
 mod recovery_codec;
 
 pub use builder::WireframeApp;
+#[cfg(not(loom))]
 pub(crate) use builder_defaults::default_fragmentation;
 pub use envelope::{Envelope, Packet, PacketParts};
 pub use error::{PrepareError, Result, SendError};
