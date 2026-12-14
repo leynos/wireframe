@@ -622,40 +622,48 @@ RUSTFLAGS="-D warnings" cargo bench --no-run \
   --features test-support,benchmark-counters
 ```
 
-An A–B comparison pairs each workload: for every identifier, run the baseline A
-and then the candidate B back to back, so the pair samples one stretch of host
-load. Criterion's positional `FILTER` restricts a run to identifiers that
-contain a substring, so the loop runs one identifier at a time. The A–A probe
-uses the same filter over the same executable.
+An A–B comparison pairs each workload: for every identifier, run the *baseline*
+executable A and then the *candidate* executable B, so the pair samples one
+stretch of host load. Criterion's positional `FILTER` restricts a run to
+identifiers that contain a substring, so the loop runs one identifier at a time.
 
 Two Criterion details matter for a correct record. It sanitizes only the group
 segment of an identifier when it builds the result path, so
 `codec/encode/hotline_small` writes under `codec_encode/hotline_small`. And a
 comparison writes `change/estimates.json` into that directory, where an older
 run's file can survive, so the candidate run clears it first and then requires
-a fresh one. `target/aa-identifiers.txt` lists one `EXE FILTER` pair per line,
-mapping each identifier to the benchmark target that measures it.
+a fresh one.
+
+`target/aa-identifiers.txt` lists one filter identifier per line; the script
+maps each to the benchmark target that measures it in each build, and checks
+that the list covers all 32 required timing identifiers before running.
 
 ```sh
 export CRITERION_HOME="$PWD/target/criterion-compare"
-# One line per identifier: "<executable> <filter-id>".
+BASE_BIN=<baseline build output directory>
+CAND_BIN=<candidate build output directory>
 mapfile -t IDS <"$PWD/target/aa-identifiers.txt"
+[ "${#IDS[@]}" -eq 32 ] || { echo "need 32 identifiers, have ${#IDS[@]}" >&2; exit 1; }
+
+# Resolve the executable that measures `id` inside a build output directory.
+exe_for() { find "$1" -type f -executable -name "$2-*" | head -1; }
+
 for round in a1 a2 a3; do
   out="/tmp/change-$round"; rm -rf "$out"; mkdir -p "$out"
   { printf '%s loadavg: ' "$round"; cat /proc/loadavg
     cat /proc/pressure/cpu 2>/dev/null || echo 'pressure/cpu: unavailable'
   } >>"/tmp/load-$round.out"
-  for line in "${IDS[@]}"; do
-    read -r exe id <<<"$line"
-    # Criterion sanitizes only the group segment: "a/b/c" -> "a_b/c".
-    dir="${id%%/*}_${id#*/}"
-    [ "$dir" = "$id" ] && dir="$id"
-    # A: baseline in this round's namespace.
-    "$exe" --bench --save-baseline "round-$round" "$id"
-    # B: remove the previous comparison so a stale file cannot pass, then run.
+  for id in "${IDS[@]}"; do
+    kind=${id%%/*}                         # codec or pipeline
+    dir="${id%%/*}_${id#*/}"               # Criterion's group sanitisation
+    a_exe=$(exe_for "$BASE_BIN" "${kind}_performance")
+    b_exe=$(exe_for "$CAND_BIN" "${kind}_performance")
+    [ -x "$a_exe" ] && [ -x "$b_exe" ] || { echo "no executable for $id" >&2; exit 1; }
+    # A: baseline build, fresh namespace; stop if the baseline itself fails.
+    "$a_exe" --bench --save-baseline "round-$round" "$id" || exit 1
+    # B: candidate build, after removing any previous comparison.
     rm -f "$CRITERION_HOME/$dir/change/estimates.json"
-    "$exe" --bench --baseline-lenient "round-$round" "$id"
-    # Require the comparison this round just wrote.
+    "$b_exe" --bench --baseline-lenient "round-$round" "$id"
     src="$CRITERION_HOME/$dir/change/estimates.json"
     test -f "$src" || { echo "no fresh comparison for $id" >&2; exit 1; }
     cp "$src" "$out/${dir//\//__}.json"
@@ -663,11 +671,14 @@ for round in a1 a2 a3; do
 done
 ```
 
+`BASE_BIN` and `CAND_BIN` are the output directories from each build's
+`cargo bench --no-run`; the script picks the `codec_performance` or
+`pipeline_performance` executable that measures the identifier from each. That
+is what makes this A–B: different executables on the two sides. The A–A probe
+above is the special case where both directories are the same build.
 `--baseline-lenient` appears only because the two ratio-suffixed fragmented
-identifiers are excluded; for the required identifiers a missing comparison is
-caught by the freshness check above, which is stricter than Criterion's own
-lenient behaviour. The `pressure/cpu` sample is recorded where the kernel
-exposes it and noted as unavailable otherwise.
+identifiers are excluded; the freshness check is stricter than Criterion's own
+lenient behaviour for the 32 required identifiers.
 
 Per-workload analysis reads the retained `change/estimates.json` files:
 
