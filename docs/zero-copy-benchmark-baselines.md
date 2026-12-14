@@ -624,42 +624,50 @@ RUSTFLAGS="-D warnings" cargo bench --no-run \
 
 An A–B comparison pairs each workload: for every identifier, run the baseline A
 and then the candidate B back to back, so the pair samples one stretch of host
-load. Criterion's positional `FILTER` restricts a run to the identifiers that
-contain a substring, so the loop below runs one identifier at a time. The A–A
-probe uses the same filter over the same executables. A bare `cargo bench` and
-`make bench-codec` do not link identically, so both sides use the same entry
-point.
+load. Criterion's positional `FILTER` restricts a run to identifiers that
+contain a substring, so the loop runs one identifier at a time. The A–A probe
+uses the same filter over the same executable.
+
+Two Criterion details matter for a correct record. It sanitizes only the group
+segment of an identifier when it builds the result path, so
+`codec/encode/hotline_small` writes under `codec_encode/hotline_small`. And a
+comparison writes `change/estimates.json` into that directory, where an older
+run's file can survive, so the candidate run clears it first and then requires
+a fresh one. `target/aa-identifiers.txt` lists one `EXE FILTER` pair per line,
+mapping each identifier to the benchmark target that measures it.
 
 ```sh
 export CRITERION_HOME="$PWD/target/criterion-compare"
-BASE_EXE=<baseline executable>
-CAND_EXE=<candidate executable>
-# The 32 required timing identifiers, one per line, plus the two informational
-# unfragmented identifiers. The two ratio-suffixed fragmented identifiers are
-# excluded; see the identifier rule above.
+# One line per identifier: "<executable> <filter-id>".
 mapfile -t IDS <"$PWD/target/aa-identifiers.txt"
 for round in a1 a2 a3; do
   out="/tmp/change-$round"; rm -rf "$out"; mkdir -p "$out"
   { printf '%s loadavg: ' "$round"; cat /proc/loadavg
     cat /proc/pressure/cpu 2>/dev/null || echo 'pressure/cpu: unavailable'
   } >>"/tmp/load-$round.out"
-  for id in "${IDS[@]}"; do
-    # A: baseline, in this round's namespace.
-    "$BASE_EXE" --bench --save-baseline "round-$round" "$id"
-    # B: candidate against that namespace. `--baseline-lenient` only tolerates
-    # an identifier the excluded fragmented pair cannot match.
-    "$CAND_EXE" --bench --baseline-lenient "round-$round" "$id"
-    # Retain this identifier's comparison estimate for this round only.
-    src="$CRITERION_HOME/$id/change/estimates.json"
-    test -f "$src" || { echo "missing comparison for $id" >&2; exit 1; }
-    cp "$src" "$out/${id//\//__}.json"
+  for line in "${IDS[@]}"; do
+    read -r exe id <<<"$line"
+    # Criterion sanitizes only the group segment: "a/b/c" -> "a_b/c".
+    dir="${id%%/*}_${id#*/}"
+    [ "$dir" = "$id" ] && dir="$id"
+    # A: baseline in this round's namespace.
+    "$exe" --bench --save-baseline "round-$round" "$id"
+    # B: remove the previous comparison so a stale file cannot pass, then run.
+    rm -f "$CRITERION_HOME/$dir/change/estimates.json"
+    "$exe" --bench --baseline-lenient "round-$round" "$id"
+    # Require the comparison this round just wrote.
+    src="$CRITERION_HOME/$dir/change/estimates.json"
+    test -f "$src" || { echo "no fresh comparison for $id" >&2; exit 1; }
+    cp "$src" "$out/${dir//\//__}.json"
   done
 done
 ```
 
-Retaining one file per identifier per round, from a freshly removed directory,
-ensures no result survives from an earlier run. The `pressure/cpu` sample is
-recorded where the kernel exposes it and noted as unavailable otherwise.
+`--baseline-lenient` appears only because the two ratio-suffixed fragmented
+identifiers are excluded; for the required identifiers a missing comparison is
+caught by the freshness check above, which is stricter than Criterion's own
+lenient behaviour. The `pressure/cpu` sample is recorded where the kernel
+exposes it and noted as unavailable otherwise.
 
 Per-workload analysis reads the retained `change/estimates.json` files:
 
@@ -717,7 +725,7 @@ were excluded under the identifier rule above.
 | Round pair   | Median absolute change | Workloads at or above 5 % | Maximum |
 | ------------ | ---------------------: | ------------------------: | ------: |
 | `a2` vs `a1` | 3.1 %                  | 10 of 34                  | 44.0 %  |
-| `a3` vs `a1` | 41.0 %                 | 24 of 34                  | 161.5 % |
+| `a3` vs `a1` | 38.7 %                 | 24 of 34                  | 161.5 % |
 
 The 161.5 % maximum is a confirmation-round value on a workload whose
 first-pair change was +3.2 %; it is host instability, not a candidate

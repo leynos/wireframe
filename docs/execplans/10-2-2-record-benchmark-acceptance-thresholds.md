@@ -337,7 +337,7 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   contiguous rounds at load 28.16, 22.60, and 29.93 compared 34 stable
   workloads: `a2` versus `a1` had a median absolute change of 3.1 % with 10 of
   34 workloads at or above 5 % (maximum 44.0 %), while `a3` versus `a1` had a
-  median of 41.0 % with 24 of 34 at or above 5 % (maximum 161.5 %); only 7
+  median of 38.7 % with 24 of 34 at or above 5 % (maximum 161.5 %); only 7
   workloads stayed below 5 % on every comparison. A discarded earlier attempt
   whose `a1` ran at load 105–171 showed 33 of 34 workloads above 5 % (maximum
   87.8 %), confirming the load band's purpose. The verdict is inconclusive on
