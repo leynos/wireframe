@@ -7,7 +7,7 @@
 use futures::{StreamExt, TryStreamExt, stream};
 use rstest::rstest;
 
-use super::{FrameStream, Response, WireframeError};
+use super::{CloseMode, FrameStream, Response, WireframeError};
 
 #[rstest]
 fn with_follow_ups_appends_instead_of_nesting() {
@@ -49,6 +49,32 @@ fn nested_compositions_flatten_inner_follow_ups_first() {
         vec![2, 3],
         "an inner reply's follow-ups precede the outer composition's"
     );
+}
+
+#[rstest]
+#[case::close_inside(true)]
+#[case::close_outside(false)]
+fn close_mode_is_visible_through_the_follow_up_wrapper(#[case] inside: bool) {
+    let mode = CloseMode::Immediate;
+    let response = if inside {
+        Response::<u8, ()>::Single(1)
+            .close_after(mode)
+            .with_follow_ups(vec![2])
+    } else {
+        Response::<u8, ()>::Single(1)
+            .with_follow_ups(vec![2])
+            .close_after(mode)
+    };
+
+    assert_eq!(
+        response.close_mode(),
+        Some(mode),
+        "a close is visible whichever wrapper is outermost"
+    );
+    let (reply, follow_ups, close) = response.split_delivery();
+    assert!(matches!(reply, Response::Single(1)), "the reply survives");
+    assert_eq!(follow_ups, vec![2], "the follow-up survives");
+    assert_eq!(close, Some(mode), "the splitter finds the same close");
 }
 
 #[rstest]

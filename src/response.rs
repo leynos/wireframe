@@ -113,6 +113,11 @@ pub enum Response<F, E = NoProtocolError> {
     /// queues remain unordered relative to the reply; see
     /// [`Response::with_follow_ups`].
     ///
+    /// Only a reply that completes owes follow-ups. A reply that fails writes
+    /// none, and one abandoned by shutdown or the peer's idle grace stops at
+    /// the point it was abandoned; in both cases the completion hook does not
+    /// run, so a client never sees half a composition reported as complete.
+    ///
     /// Middleware that returns a fresh
     /// [`ServiceResponse`](crate::middleware::ServiceResponse) discards the
     /// composition along with the rest of the deferred body.
@@ -226,10 +231,18 @@ impl<F, E> Response<F, E> {
     /// Nested requests collapse to one: the outermost mode is the one the
     /// handler applied last, so it wins. This is the non-consuming twin of
     /// [`Self::split_close`].
+    ///
+    /// Follow-up wrappers are traversed, so a close composed either way round
+    /// — `reply.close_after(mode).with_follow_ups(frames)` or
+    /// `reply.with_follow_ups(frames).close_after(mode)` — is still visible to
+    /// the connection's deferred close slot. A handler's close must survive
+    /// middleware that replaces the response, and the slot is the only place
+    /// that sees it before the deferred body is taken.
     #[must_use]
     pub(crate) const fn close_mode(&self) -> Option<CloseMode> {
         match self {
             Self::CloseAfter { mode, .. } => Some(*mode),
+            Self::WithFollowUps { reply, .. } => reply.close_mode(),
             _ => None,
         }
     }
@@ -306,6 +319,17 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
     /// `Response::Vec` with no frames and `Response::Empty` produce an empty
     /// stream. `Response::CloseAfter` yields its reply's frames; the close it
     /// asked for is dropped, because a frame stream has no connection.
+    ///
+    /// # Flattening a composition loses its correlation distinction
+    ///
+    /// A [`Response::WithFollowUps`] yields its reply frames followed by its
+    /// follow-ups, all as plain frames. The stream carries no record of which
+    /// item was a reply and which was a follow-up, so installing the flattened
+    /// stream as [`Response::Stream`] erases the distinction: the request's
+    /// correlation identifier is stamped onto every item, including the former
+    /// follow-ups, and the stream terminator follows them instead of
+    /// separating them from the reply. Use the composition itself, rather than
+    /// `into_stream`, when the follow-ups must keep their own identifiers.
     ///
     /// # Examples
     ///

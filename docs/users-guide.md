@@ -4434,6 +4434,13 @@ discards any other deferred body. Pushes from other tasks may interleave with
 the reply and its follow-ups, but only at frame boundaries; a push is never
 spliced into the middle of a frame.
 
+A close composes with follow-ups in either order.
+`reply.close_after(mode).with_follow_ups(frames)` and
+`reply.with_follow_ups(frames).close_after(mode)` both write the reply, then
+the follow-ups, then close; the outermost `close_after` wins when both are
+given. The close is recorded when the handler publishes its response, so it
+still applies if middleware replaces the body.
+
 `WireframeClient::call_correlated` reads exactly one frame and compares its
 correlation identifier with the request's. A follow-up is not demultiplexed for
 you: one that carries a different identifier makes the call return
