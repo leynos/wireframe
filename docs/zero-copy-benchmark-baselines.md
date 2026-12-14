@@ -643,13 +643,17 @@ export CRITERION_HOME="$PWD/target/criterion-compare"
 BASE_BIN=<baseline build output directory>
 CAND_BIN=<candidate build output directory>
 mapfile -t IDS <"$PWD/target/aa-identifiers.txt"
-# Exactly the 32 required identifiers: no duplicates, none missing. `uniq -d`
-# reports a duplicated line; the sorted comparison rejects any other divergence.
+# Set equality against the canonical 32 identifiers, not just a count: this
+# rejects a duplicate, a missing identifier, or an informational identifier
+# substituted for a required one. `required.txt` holds the same 32 lines as the
+# matrix map below, in sorted order.
 sorted=$(printf '%s\n' "${IDS[@]}" | sort)
-[ -z "$(printf '%s\n' "${IDS[@]}" | sort | uniq -d)" ] \
-  || { echo "duplicate identifiers" >&2; exit 1; }
-[ "$(printf '%s\n' "$sorted" | wc -l)" -eq 32 ] \
-  || { echo "need 32 identifiers, have $(printf '%s\n' "$sorted" | wc -l)" >&2; exit 1; }
+required=$(sort "$PWD/target/aa-required.txt")
+if [ "$sorted" != "$required" ]; then
+  echo "identifier set differs from the required 32:" >&2
+  diff <(printf '%s\n' "$required") <(printf '%s\n' "$sorted") >&2
+  exit 1
+fi
 
 # Resolve the executable that measures `id` inside a build output directory.
 exe_for() { find "$1" -type f -executable -name "$2-*" | head -1; }
