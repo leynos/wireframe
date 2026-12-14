@@ -1071,8 +1071,145 @@ it. That driver could absorb this model or supersede it, in which case
 
 Issue #1027 (framing `WireframeClient` with any `FrameCodec`) is a separate
 prerequisite for the envelope path and does not block this API. Issue #1028
-(delivering unsolicited inbound frames) shares the reader and pending-table
-mechanism but is out of scope here.
+(delivering unsolicited inbound frames) adds opt-in routed operations on the
+sequential `WireframeClient`; it does not provide unsolicited delivery for
+`MultiplexDriver`, which remains a separate reader and counts frames that have
+no deliverable waiter.
+
+## Unsolicited inbound frames and stream terminator correlation
+
+Issue [#1028](https://github.com/leynos/wireframe/issues/1028) records that a
+server can push frames no request asked for, while the strict client methods
+consume exactly one frame or end on the first different identifier. The existing
+`call_correlated`, `call_streaming`, and `call` behaviour is unchanged.
+
+### Context
+
+- `call_correlated` reads one frame and returns `CorrelationMismatch` when it
+  is not the reply; the packet is neither returned nor queued.
+- `ResponseStream` marks `StreamCorrelationMismatch` and terminates on a frame
+  with a different identifier.
+- `call` takes the next frame unconditionally.
+- The server documents the opposite expectation: every connection has push
+  queues, pushes are written alongside replies and between streamed frames, and
+  a `None` correlation identifier means an unsolicited event.
+
+The parity tests that appeared to cover pushes stamp every pushed frame with
+the active stream's identifier, so the client saw them as ordinary stream data.
+Tests with any other identifier assert failure.
+
+### Options
+
+1. **Return the mismatching packet inside the error.** This preserves the
+   packet but only for the one frame the operation was reading. A stream still
+   cannot continue after it, callers must match an error to recover a normal
+   message, and the next operation has no place to put an earlier push.
+   Rejected.
+2. **Classify before correlation and deliver to a bounded sink.** This keeps
+   the pull-driven client and makes the behaviour explicit. Chosen as the
+   interim contract.
+3. **Move `WireframeClient` onto RFC 0004's duplex session driver.** This is
+   the long-term direction, but it changes the client's ownership and
+   scheduling model and does not deliver the existing client's behaviour
+   sooner. Not attempted in this change.
+
+### Decision
+
+- Add opt-in `call_correlated_routed` and `call_streaming_routed` operations.
+  Each borrows a caller-owned `UnsolicitedRouter` for the duration of the
+  operation. The strict methods are untouched.
+- The router holds a protocol-supplied `InboundClassifier` and a bounded
+  `tokio::sync::mpsc` sink. A classifier returns `Reply`, `Unsolicited`, or
+  `Ignore` for the decoded packet and the in-flight identifier.
+- Classification happens **before** correlation rejection. A reply-classified
+  packet is handed back to the existing `Some(expected)` check. Unsolicited
+  packets are delivered with `try_send`; ignored packets are consumed. The
+  operation keeps reading until its reply arrives.
+- The bundled `CorrelationClassifier` classifies terminators and frames
+  carrying `Some(expected)` as replies. Protocols whose identifiers can
+  coincide supply a classifier over their reply marker or message type;
+  Wireframe learns no protocol's notification vocabulary.
+- Each routed operation is a single outstanding exchange. The router is
+  per-operation, so several concurrent outstanding requests remain the separate
+  request tracked by issue
+  [#1029](https://github.com/leynos/wireframe/issues/1029).
+
+### Overflow policy
+
+Delivery is fail-fast. `try_send` never blocks the reader, so a slow or absent
+application cannot stall the connection. On `Full` or `Closed`:
+
+- the router retains the rejected packet in a rejection slot;
+- the operation returns `ClientError::UnsolicitedSink` carrying
+  `UnsolicitedSinkError::Full` or `Closed`;
+- the connection is marked unsafe for pooled reuse because a frame left the
+  wire without reaching the application; and
+- the next routed operation returns `RejectedPending` without sending until
+  `take_rejected()` recovers the packet.
+
+A retained packet does not by itself damage the transport, so `RejectedPending`
+does not require recycling on a fresh connection. After `Full` or `Closed`,
+`take_rejected()` still recovers the packet, but the reply the operation was
+waiting for may remain unread; reconnect before another exchange. A
+zero-capacity channel is rejected at construction: constructors take
+`NonZeroUsize`.
+
+### Per-poll budget
+
+`RoutedResponseStream` consumes at most `MAX_ROUTED_FRAMES_PER_POLL` frames in
+one `poll_next` call. On reaching the budget it calls `wake_by_ref` and returns
+`Pending`, so a sustained push burst yields to the executor rather than
+monopolizing it. A terminal error — including a sink failure — is yielded only
+after the client's `on_error` handler completes, matching `ResponseStream`; the
+error is yielded once and then the stream is fused.
+
+### Stream terminator correlation (#833)
+
+Issue [#833](https://github.com/leynos/wireframe/issues/833) landed before this
+change and applies the same terminator contract to the legacy `ResponseStream`:
+a terminator is accepted when it carries no identifier or the request's own,
+and one stamped for a different request yields `StreamCorrelationMismatch`. The
+routed path uses that rule unchanged.
+
+The table's routed outcomes apply only when the classifier returns `Reply`.
+With the bundled classifier, a non-terminator carrying `None` is unsolicited
+and is delivered to the sink instead.
+
+| Reply terminator identifier          | Routed stream result        | Legacy stream result        |
+| ------------------------------------ | --------------------------- | --------------------------- |
+| `Some(expected)`                     | Ends cleanly                | Ends cleanly                |
+| `None`                               | Ends cleanly                | Ends cleanly                |
+| `Some(other)`                        | `StreamCorrelationMismatch` | `StreamCorrelationMismatch` |
+| Non-terminator, not `Some(expected)` | `StreamCorrelationMismatch` | `StreamCorrelationMismatch` |
+
+The absent-identifier case stays clean because `stream_end_frame` has no
+per-request correlation to stamp; only a different identifier can end the wrong
+response. `call_correlated_routed` still requires `Some(expected)` for its
+single reply, including a terminator.
+
+### Consequences
+
+- **Idle delivery.** A client with no operation in flight still reads pushed
+  frames through `receive_envelope`; the routed sink is only populated while a
+  routed operation is reading. `receive_streaming` remains a strict stream, so
+  an identifier-less push is a correlation mismatch to it rather than an idle
+  notification.
+- **Concurrency.** Routed operations serialize on `&mut self`, exactly as the
+  strict methods do. Routing does not add multiplexing.
+- **Back-pressure.** Stream reads still propagate TCP back-pressure. The
+  unsolicited sink is deliberately not back-pressuring: it is bounded and
+  fail-fast, with recovery through `take_rejected()` and reconnection.
+- **Pooled leases.** `PooledClientLease` checks out a socket per operation and
+  never exposes a `WireframeClient`, so it cannot hold a router across calls.
+  Routed operations are unavailable through leases; use a dedicated client. A
+  lease's split-phase receive cannot tell a push from the reply and releases
+  the reply reservation on a successful receive, so it is not a substitute.
+- **Strict methods.** `call`, `call_correlated`, `call_streaming`, and
+  `receive_streaming` retain their published behaviour and error variants.
+
+[RFC 0004](rfcs/rfc-0004-duplex-session-driver.md) remains the long-term
+direction. The classifier contract is a candidate input to RFC 0003's adapter
+classification; the migration decision for `WireframeClient` itself is open.
 
 ## Future work
 
