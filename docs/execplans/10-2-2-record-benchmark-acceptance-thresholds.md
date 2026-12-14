@@ -257,7 +257,7 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
 - [x] (2026-12-10) Plan approved by the user, together with `D1` to `D12`.
   The performance reviewer is not yet named; `EP-M1` to `EP-M3` proceed as pull
   request A without that role, per `D9`'s mitigation.
-- [ ] `EP-M1` test-private shared-payload witness with its switch.
+- [x] `EP-M1` test-private shared-payload witness with its switch.
   - (2026-12-10) Witness, three assertions, the allocation check, and the
     `SERIALIZER_OUTPUT` switch are written. A focused
     `cargo check -p wireframe_testing --all-features --tests` is running after
@@ -366,15 +366,19 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   folds the negative controls into table-driven tests, and gives the witness a
   single `WitnessCodec` dispatch. No test was weakened: each table row still
   asserts its own exact error variant.
-- [ ] `EP-M2` registers, switch–roadmap coupling, and Bincode guard.
+- [x] `EP-M2` registers, switch–roadmap coupling, and Bincode guard.
   - (2026-12-10) `doc_register`, the threshold register with its negative
     controls, the inversion-register refactor, the roadmap coupling test, and
     the Bincode guard are written. The threshold register's error enum moved to
     its own module to keep both files below 400 lines.
-- [ ] `EP-M3` ADR 0030 (proposed), threshold rewrite, A–A probe, and dependent
+- [x] `EP-M3` ADR 0030 (proposed), threshold rewrite, A–A probe, and dependent
   documents (pull request A).
   - (2026-12-10) ADR 0030, the ADR 010 amendment, the baselines rewrite, and
-    the dependent document updates are written. The A–A probe is pending.
+    the dependent document updates are written.
+  - (2026-12-14) The A–A probe is complete and recorded in
+    `docs/zero-copy-benchmark-baselines.md`; its verdict is inconclusive on
+    this shared host, and the comparison protocol carries the corrected
+    per-workload maxima.
 - [ ] `EP-M4` acceptance: ADR 0030 accepted, review record, and roadmap ticks
   (pull request B).
 
