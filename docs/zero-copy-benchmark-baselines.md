@@ -643,7 +643,13 @@ export CRITERION_HOME="$PWD/target/criterion-compare"
 BASE_BIN=<baseline build output directory>
 CAND_BIN=<candidate build output directory>
 mapfile -t IDS <"$PWD/target/aa-identifiers.txt"
-[ "${#IDS[@]}" -eq 32 ] || { echo "need 32 identifiers, have ${#IDS[@]}" >&2; exit 1; }
+# Exactly the 32 required identifiers: no duplicates, none missing. `uniq -d`
+# reports a duplicated line; the sorted comparison rejects any other divergence.
+sorted=$(printf '%s\n' "${IDS[@]}" | sort)
+[ -z "$(printf '%s\n' "${IDS[@]}" | sort | uniq -d)" ] \
+  || { echo "duplicate identifiers" >&2; exit 1; }
+[ "$(printf '%s\n' "$sorted" | wc -l)" -eq 32 ] \
+  || { echo "need 32 identifiers, have $(printf '%s\n' "$sorted" | wc -l)" >&2; exit 1; }
 
 # Resolve the executable that measures `id` inside a build output directory.
 exe_for() { find "$1" -type f -executable -name "$2-*" | head -1; }
@@ -659,8 +665,12 @@ for round in a1 a2 a3; do
     a_exe=$(exe_for "$BASE_BIN" "${kind}_performance")
     b_exe=$(exe_for "$CAND_BIN" "${kind}_performance")
     [ -x "$a_exe" ] && [ -x "$b_exe" ] || { echo "no executable for $id" >&2; exit 1; }
-    # A: baseline build, fresh namespace; stop if the baseline itself fails.
+    # A: baseline build. Clear the named baseline first so a successful exit
+    # that wrote nothing cannot let B compare against an older baseline.
+    rm -rf "$CRITERION_HOME/$dir/round-$round"
     "$a_exe" --bench --save-baseline "round-$round" "$id" || exit 1
+    test -d "$CRITERION_HOME/$dir/round-$round" \
+      || { echo "baseline not written for $id" >&2; exit 1; }
     # B: candidate build, after removing any previous comparison.
     rm -f "$CRITERION_HOME/$dir/change/estimates.json"
     "$b_exe" --bench --baseline-lenient "round-$round" "$id"
