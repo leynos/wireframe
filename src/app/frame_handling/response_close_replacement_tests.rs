@@ -274,12 +274,12 @@ async fn wait_until_observed(observation: &SlotObservation) {
 
 /// A replacement keeps the handler's close, whatever its mode and timing.
 #[rstest::rstest]
-#[case::same_poll_graceful(
+#[case::yielding_graceful(
     false,
     CloseMode::graceful(std::time::Duration::from_secs(5)),
     ClosePlacement::Bare
 )]
-#[case::same_poll_immediate(false, CloseMode::Immediate, ClosePlacement::Bare)]
+#[case::yielding_immediate(false, CloseMode::Immediate, ClosePlacement::Bare)]
 #[case::delayed_graceful(
     true,
     CloseMode::graceful(std::time::Duration::from_secs(5)),
