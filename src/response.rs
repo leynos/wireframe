@@ -115,8 +115,10 @@ pub enum Response<F, E = NoProtocolError> {
     ///
     /// Only a reply that completes owes follow-ups. A reply that fails writes
     /// none, and one abandoned by shutdown or the peer's idle grace stops at
-    /// the point it was abandoned; in both cases the completion hook does not
-    /// run, so a client never sees half a composition reported as complete.
+    /// the point it was abandoned. A failed reply still reports its protocol
+    /// error and still runs the completion hook, exactly as it would without
+    /// follow-ups; an abandoned write suppresses the hook because the
+    /// connection is closing.
     ///
     /// Middleware that returns a fresh
     /// [`ServiceResponse`](crate::middleware::ServiceResponse) discards the
@@ -325,11 +327,14 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
     /// A [`Response::WithFollowUps`] yields its reply frames followed by its
     /// follow-ups, all as plain frames. The stream carries no record of which
     /// item was a reply and which was a follow-up, so installing the flattened
-    /// stream as [`Response::Stream`] erases the distinction: the request's
-    /// correlation identifier is stamped onto every item, including the former
-    /// follow-ups, and the stream terminator follows them instead of
-    /// separating them from the reply. Use the composition itself, rather than
-    /// `into_stream`, when the follow-ups must keep their own identifiers.
+    /// stream as [`Response::Stream`] erases the distinction: when the request
+    /// has a correlation identifier, that identifier is stamped onto every
+    /// item, including the former follow-ups, and the stream terminator
+    /// follows them instead of separating them from the reply. Without a
+    /// request identifier, each item keeps the identifier it already carries,
+    /// but the terminator still follows the former follow-ups. Use the
+    /// composition itself, rather than `into_stream`, when the follow-ups must
+    /// keep their own identifiers.
     ///
     /// # Examples
     ///
