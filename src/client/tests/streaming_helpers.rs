@@ -22,13 +22,14 @@ use super::{
 use crate::{
     client::{ClientError, StreamingResponseExt},
     correlation::CorrelatableFrame,
+    testkit::TestResult,
 };
 
 #[rstest]
 #[tokio::test]
 async fn typed_response_stream_yields_mapped_items_in_order(
     correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         super::streaming_infra::TestStreamEnvelope::data(
@@ -56,9 +57,7 @@ async fn typed_response_stream_yields_mapped_items_in_order(
 
 #[rstest]
 #[tokio::test]
-async fn typed_response_stream_skips_control_frames(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn typed_response_stream_skips_control_frames(correlation_id: CorrelationId) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         super::streaming_infra::TestStreamEnvelope::data(
@@ -95,7 +94,7 @@ async fn typed_response_stream_skips_control_frames(
 #[tokio::test]
 async fn typed_response_stream_all_control_frames_yields_no_items(
     correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         super::streaming_infra::TestStreamEnvelope::data(
@@ -123,9 +122,7 @@ async fn typed_response_stream_all_control_frames_yields_no_items(
 
 #[rstest]
 #[tokio::test]
-async fn typed_response_stream_surfaces_mapper_errors(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn typed_response_stream_surfaces_mapper_errors(correlation_id: CorrelationId) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         super::streaming_infra::TestStreamEnvelope::data(
@@ -177,7 +174,7 @@ async fn typed_response_stream_surfaces_mapper_errors(
 #[tokio::test]
 async fn typed_response_stream_surfaces_mapper_errors_after_skipped_frames(
     correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         super::streaming_infra::TestStreamEnvelope::data(
@@ -236,7 +233,7 @@ async fn typed_response_stream_surfaces_mapper_errors_after_skipped_frames(
 #[tokio::test]
 async fn typed_response_stream_propagates_correlation_mismatch(
     correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult {
     let wrong_cid = CorrelationId::new(correlation_id.get() + 999);
     let server = spawn_mismatch_server(wrong_cid).await?;
     let mut client = create_test_client(server.addr).await?;
@@ -265,9 +262,7 @@ async fn typed_response_stream_propagates_correlation_mismatch(
 
 #[rstest]
 #[tokio::test]
-async fn typed_response_stream_propagates_disconnects(
-    correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn typed_response_stream_propagates_disconnects(correlation_id: CorrelationId) -> TestResult {
     let cid = correlation_id;
     let frames = vec![
         super::streaming_infra::TestStreamEnvelope::data(
@@ -310,7 +305,7 @@ async fn typed_response_stream_propagates_disconnects(
 #[tokio::test]
 async fn typed_response_stream_propagates_decode_failures(
     correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult {
     let server = spawn_malformed_server().await?;
     let mut client = create_test_client(server.addr).await?;
 
@@ -354,7 +349,7 @@ async fn typed_response_stream_fuses_after_mapper_error() {
 #[tokio::test]
 async fn typed_response_stream_preserves_empty_streams(
     correlation_id: CorrelationId,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult {
     let frames = vec![super::streaming_infra::TestStreamEnvelope::terminator(
         correlation_id,
     )];

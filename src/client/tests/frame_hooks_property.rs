@@ -19,13 +19,13 @@ use super::{
         run_stateful_test,
         spawn_malformed_reply_server,
     },
-    helpers::TestResult,
     request_hooks_support::spawn_capturing_server,
 };
 use crate::{
     app::Envelope,
     client::{ClientError, ClientHookError, FrameOrigin, WireframeClientBuilder},
     serializer::BincodeSerializer,
+    testkit::TestResult,
 };
 
 /// A minimal outbound message for the generated chains.

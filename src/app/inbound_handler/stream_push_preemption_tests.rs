@@ -9,7 +9,6 @@ use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use tokio::time::Instant;
-use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{App, Scenario, bounded, ensure, spawn_connection_buffering};
 use crate::{
@@ -17,6 +16,7 @@ use crate::{
     close::{CloseMode, CloseOutcome},
     connection::PEER_CLOSED_RESPONSE_GRACE,
     session::SessionRegistry,
+    testkit::{TestError, TestResult},
 };
 
 /// Transport capacity small enough that a push write must block.

@@ -15,7 +15,7 @@ use std::{
 use rstest::rstest;
 use tokio::time::timeout;
 
-use super::{GRACE, TestResult};
+use super::{GRACE, TestError, TestResult};
 use crate::{
     client::{ClientError, ClientPoolConfig, PooledClientLease},
     serializer::BincodeSerializer,
@@ -160,7 +160,12 @@ async fn checkout_cancellation_without_pending_response_releases_protocol_permit
     let pool = build_retained_lease_pool(&server, preamble_callback_count).await?;
     let lease = pool.acquire().await?;
     let slot = lease.slot().ok_or("lease slot must resolve")?;
-    let held = slot.pool.get().await?;
+    let held = slot.pool.get().await.map_err(|error| match error {
+        bb8::RunError::User(cause) => TestError::Client(cause),
+        bb8::RunError::TimedOut => {
+            TestError::Msg("pooled connection checkout timed out".to_owned())
+        }
+    })?;
 
     {
         // The held socket forces the call to block in checkout after it has

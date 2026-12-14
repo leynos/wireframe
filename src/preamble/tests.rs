@@ -8,9 +8,9 @@ use std::{
 
 use rstest::rstest;
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
-use wireframe_testing::TestResult;
 
 use super::{MAX_PREAMBLE_LEN, read_more, read_preamble};
+use crate::testkit::TestResult;
 
 /// Fixed I/O message the terminal reader reports, letting a test prove that
 /// `read_more` preserves the original error alongside the shortfall count.

@@ -15,7 +15,6 @@ use std::{
 use bytes::Bytes;
 use futures::StreamExt;
 use tokio::{io::AsyncWriteExt, sync::Notify, time::Instant};
-use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{
     App,
@@ -36,6 +35,7 @@ use crate::{
     request::{RequestBodyStream, RequestParts},
     session::SessionRegistry,
     test_helpers::TestAssembler,
+    testkit::{TestError, TestResult},
 };
 
 /// Route whose streaming handler holds the dispatch slot open.

@@ -11,12 +11,13 @@ use std::time::Duration;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use rstest::rstest;
 use tokio::{sync::mpsc, time};
-use wireframe_testing::{LoggerHandle, TestResult, logger};
+use wireframe_testing::{LoggerHandle, logger};
 
 use super::super::PushQueues;
 use crate::{
     metrics::PUSH_DROPS,
     push::{PushError, PushPolicy, PushPriority},
+    testkit::TestResult,
 };
 
 /// Frame type unique to this suite, so its warnings are the only ones parsed.

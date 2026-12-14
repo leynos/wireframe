@@ -1,4 +1,12 @@
 //! Shared test helpers for client tests.
+//!
+//! Fallible helpers return [`crate::testkit::TestResult`] rather than a local
+//! alias. Root unit tests compile a separate copy of this crate from the
+//! `wireframe` dev-dependency that `wireframe_testing` re-exports, so
+//! `wireframe_testing::TestError` and `crate::testkit::TestError` are distinct
+//! types. Only the `crate::testkit` copy converts crate-local errors such as
+//! [`crate::client::ClientError`] through `?`, which is why this module uses it
+//! even though integration tests import the `wireframe_testing` re-export.
 
 use std::{
     future::Future,
@@ -20,22 +28,14 @@ use crate::{
     client::{ClientError, WireframeClient, WireframeClientBuilder},
     serializer::{BincodeSerializer, MessageCompatibilitySerializer, Serializer},
     test_helpers::ServerTaskGuard,
+    testkit::{TestError, TestResult},
 };
-
-/// Error type used by the guarded bodies in these helpers.
-type BodyError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Type alias for async hooks that return their input after performing side effects.
 ///
 /// Used by [`counting_hook`] to provide a reusable closure type for lifecycle tests.
 pub type CountingHookClosure<T> =
     Arc<dyn Fn(T) -> Pin<Box<dyn Future<Output = T> + Send>> + Send + Sync>;
-
-/// Result alias for fallible client test helpers.
-///
-/// Arranging a fixture can fail, so helpers propagate the failure to the test
-/// body rather than panicking inside the arrangement.
-pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Handle to a task accepting a single connection on a loopback listener.
 pub type AcceptHandle = tokio::task::JoinHandle<std::io::Result<TcpStream>>;
@@ -219,7 +219,7 @@ where
             let client = configure_builder(WireframeClient::builder())
                 .connect(addr)
                 .await?;
-            Ok::<_, BodyError>(client)
+            Ok::<_, TestError>(client)
         })
         .await?;
 
@@ -333,6 +333,9 @@ impl FailingSerializer {
     }
 }
 
+// The `Serializer` trait in `src/serializer.rs` fixes these boxed signatures,
+// so they are a trait requirement rather than a second test-result
+// abstraction.
 impl Serializer for FailingSerializer {
     fn serialize<M>(&self, _value: &M) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>>
     where

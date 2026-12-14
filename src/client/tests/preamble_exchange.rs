@@ -8,7 +8,6 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-use super::helpers::TestResult;
 use crate::{
     client::{
         ClientError,
@@ -20,6 +19,7 @@ use crate::{
         },
     },
     preamble::PreambleWriteError,
+    testkit::TestResult,
 };
 
 #[test]
