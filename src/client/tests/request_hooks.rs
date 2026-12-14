@@ -14,7 +14,7 @@ use super::request_hooks_support::{
     send_and_receive_test_body,
     send_envelope_test_body,
 };
-use crate::{app::Envelope, correlation::CorrelatableFrame};
+use crate::{app::Envelope, correlation::CorrelatableFrame, testkit::TestError};
 
 #[rstest]
 #[tokio::test]
@@ -214,9 +214,7 @@ async fn failing_test_body_propagates_and_releases_the_server() {
         |builder| builder,
         |_client| {
             Box::pin(async {
-                Err::<(), Box<dyn std::error::Error + Send + Sync>>(
-                    "intentional body failure".into(),
-                )
+                Err::<(), TestError>(TestError::Msg("intentional body failure".to_owned()))
             })
         },
     )

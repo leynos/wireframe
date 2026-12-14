@@ -18,7 +18,6 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt, stream};
 use tokio::{sync::Notify, time::Instant};
-use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{
     App,
@@ -38,6 +37,7 @@ use crate::{
     request::{RequestBodyStream, RequestParts},
     response::{FrameStream, Response, WireframeError},
     test_helpers::{TestAssembler, continuation_frame_payload},
+    testkit::{TestError, TestResult},
 };
 
 /// Route whose streaming handler holds the dispatch slot open.

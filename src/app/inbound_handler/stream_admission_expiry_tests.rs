@@ -12,7 +12,6 @@ use std::{
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use rstest::rstest;
 use tokio::sync::Notify;
-use wireframe_testing::TestResult;
 
 use super::{
     super::watch_support::Client,
@@ -41,6 +40,7 @@ use crate::{
     },
     metrics::MESSAGE_ASSEMBLIES_EXPIRED,
     test_helpers::{continuation_frame_payload, first_frame_payload},
+    testkit::TestResult,
 };
 
 /// The admission drive ends at the earliest of its three bounds.

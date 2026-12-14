@@ -20,9 +20,7 @@ use super::{
         test_body,
     },
 };
-use crate::client::SendStreamingConfig;
-
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+use crate::{client::SendStreamingConfig, testkit::TestResult};
 
 /// Outer bound for a timeout scenario. It is far longer than any configured
 /// deadline here, so a `send_streaming` that ignores its deadline fails this

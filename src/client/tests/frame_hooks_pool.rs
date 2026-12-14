@@ -8,7 +8,6 @@ use std::{
 use rstest::rstest;
 use tokio::time::timeout;
 
-use super::helpers::TestResult;
 use crate::{
     client::{ClientError, ClientPoolConfig, FrameOrigin},
     test_helpers::{
@@ -19,6 +18,7 @@ use crate::{
         build_contextual_pool,
         build_stateless_rejecting_pool,
     },
+    testkit::TestResult,
 };
 
 /// Bound on pooled operations that must resolve promptly.

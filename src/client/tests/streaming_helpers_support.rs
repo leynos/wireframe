@@ -9,7 +9,10 @@ use super::streaming_infra::{
     TestStreamEnvelope,
     setup_streaming_test,
 };
-use crate::client::{ClientError, StreamingResponseExt};
+use crate::{
+    client::{ClientError, StreamingResponseExt},
+    testkit::TestResult,
+};
 
 pub(super) fn build_request(correlation_id: CorrelationId) -> TestStreamEnvelope {
     TestStreamEnvelope::data(MessageId::new(99), correlation_id, Payload::new(vec![]))
@@ -19,7 +22,7 @@ pub(super) async fn collect_typed_items<F>(
     cid: CorrelationId,
     frames: Vec<TestStreamEnvelope>,
     mapper: F,
-) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>>
+) -> TestResult<Vec<Vec<u8>>>
 where
     F: FnMut(TestStreamEnvelope) -> Result<Option<Vec<u8>>, ClientError> + Send + Unpin + 'static,
 {

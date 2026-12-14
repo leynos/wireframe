@@ -15,7 +15,6 @@ use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 use super::helpers::{
     FailingSerializer,
-    TestResult,
     record_count,
     spawn_listener,
     test_error_hook_on_disconnect,
@@ -27,6 +26,7 @@ use crate::{
     rewind_stream::RewindStream,
     serializer::Serializer,
     test_helpers::ServerTaskGuard,
+    testkit::{TestError, TestResult},
 };
 
 /// Connects a client and returns both the client and server stream for custom server behaviour.
@@ -50,7 +50,7 @@ where
             let client = configure_builder(WireframeClient::builder())
                 .connect(addr)
                 .await?;
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(client)
+            Ok::<_, TestError>(client)
         })
         .await?;
 

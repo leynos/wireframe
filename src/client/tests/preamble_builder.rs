@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use futures::FutureExt;
 
-use super::helpers::TestResult;
 use crate::{
     client::{ClientCodecConfig, WireframeClientBuilder},
     preamble::DEFAULT_PREAMBLE_TIMEOUT,
+    testkit::TestResult,
 };
 
 #[test]
