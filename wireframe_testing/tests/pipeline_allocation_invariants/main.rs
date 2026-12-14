@@ -36,6 +36,11 @@
 
 mod checks;
 mod support;
+// The witness lives beside the `copied_bytes` target, which includes it with
+// the same path. It stays test-private: `wireframe_testing` is published, and
+// roadmap item `11.1.2` rewrites it.
+#[path = "../witness/shared_payload.rs"]
+mod witness;
 
 use std::io::{self, Write};
 

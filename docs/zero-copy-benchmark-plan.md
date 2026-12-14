@@ -383,25 +383,27 @@ repeated here. The rules they follow are:
 - a threshold applies per workload, not to an average across workloads;
 - a throughput or latency threshold is expressed as a percentage change with a
   confidence interval, so a noisy run cannot pass by accident;
-- the outbound default path must not allocate or copy a new payload buffer
-  between serialization and `wrap_payload`, evidenced by an allocation count, a
-  pointer-identity test, and a copied-byte assertion;
+- a serializer that returns a shared buffer must reach `wrap_payload` with the
+  same payload address, zero serializer bytes, and no payload-sized allocation,
+  evidenced by the shared-payload witness and its allocation check; the Bincode
+  default path keeps its one encode and is guarded by an allocation-operation
+  count that is independent of payload class (ADR 0030);
 - read-only stages must show zero additional allocations per operation;
 - a stage without a harness has no threshold, and is reported as unmeasured
   rather than assumed unchanged. No stage currently needs that exception.
 
 ## Gaps and follow-up work
 
-| Gap                                               | Consequence                                   | Disposition                                             |
-| ------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------- |
-| Harnesses for the three non-codec stages          | Roadmap `1.2.2` could not be completed        | Closed by `pipeline_performance` and `_alloc` targets   |
-| No copied-byte metric                             | Copy regressions were invisible               | Closed by `benchmark-counters` and `copied_bytes.rs`    |
-| No `hotline` rows for the three new stages        | Codec-independence claim was untested         | Closed; both codecs are measured for every stage        |
-| No inbound copy seam                              | The receive path's one copy was unobserved    | Closed by `record_deserialized` and its assertion       |
-| Read-only and copying paths not distinguished     | A copy on a read-only path would pass         | Closed by the access-mode policies and the invariants   |
-| Byte bounds were only timed, never asserted       | A payload-sized copy could hide in timing     | Closed by `pipeline_allocation_invariants`              |
-| Thresholds need a performance reviewer's sign-off | A threshold cannot be "accepted" unilaterally | Open; recorded as a blocker in the baselines document   |
-| Baseline comparison against a migrated candidate  | The migration's delta is not yet measurable   | Deferred to roadmap `13.2.1`, after the migration lands |
+| Gap                                               | Consequence                                   | Disposition                                                       |
+| ------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------- |
+| Harnesses for the three non-codec stages          | Roadmap `1.2.2` could not be completed        | Closed by `pipeline_performance` and `_alloc` targets             |
+| No copied-byte metric                             | Copy regressions were invisible               | Closed by `benchmark-counters` and `copied_bytes.rs`              |
+| No `hotline` rows for the three new stages        | Codec-independence claim was untested         | Closed; both codecs are measured for every stage                  |
+| No inbound copy seam                              | The receive path's one copy was unobserved    | Closed by `record_deserialized` and its assertion                 |
+| Read-only and copying paths not distinguished     | A copy on a read-only path would pass         | Closed by the access-mode policies and the invariants             |
+| Byte bounds were only timed, never asserted       | A payload-sized copy could hide in timing     | Closed by `pipeline_allocation_invariants`                        |
+| Thresholds need a performance reviewer's sign-off | A threshold cannot be "accepted" unilaterally | Open; tracked in the baselines document's Threshold review record |
+| Baseline comparison against a migrated candidate  | The migration's delta is not yet measurable   | Deferred to roadmap `13.2.1`, after the migration lands           |
 
 The remaining open items are agreement on the proposed thresholds and the
 post-migration comparison. Neither is a harness gap, and neither is closed by
