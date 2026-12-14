@@ -95,10 +95,31 @@ fn pool_saturation_does_not_recycle_a_connection(#[case] limit: usize) {
 #[case(ClientError::SessionClosed { published: false }, true)]
 #[case(ClientError::PendingLimitReached { limit: 1 }, false)]
 #[case(ClientError::DuplicateCorrelationKey, false)]
-fn multiplex_errors_have_the_expected_recycle_rule(
-    #[case] error: ClientError,
-    #[case] expected: bool,
-) {
+#[case(ClientError::AssemblyTimeout { fragments: 1, messages: 0 }, true)]
+#[case(
+    ClientError::PartialWrite {
+        frames_sent: 2,
+        source: Box::new(io::Error::other("encode failed")),
+    },
+    true
+)]
+#[case(ClientError::AssemblyDisabled, false)]
+#[case(
+    ClientError::FragmentPrepare(Box::new(io::Error::other("not an envelope"))),
+    false
+)]
+#[case(
+    ClientError::AssemblyEncode(Box::new(io::Error::other("encode failed"))),
+    true
+)]
+#[case(
+    ClientError::IncompatibleFragmentation {
+        encoded_fragment: 1024,
+        limit: 128,
+    },
+    false
+)]
+fn typed_errors_have_the_expected_recycle_rule(#[case] error: ClientError, #[case] expected: bool) {
     assert_eq!(
         error.should_recycle_connection(),
         expected,

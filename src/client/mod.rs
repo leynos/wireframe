@@ -16,6 +16,7 @@ use std::{io, sync::Arc};
 use futures::future::BoxFuture;
 use tokio::net::TcpStream;
 
+mod assembly;
 mod builder;
 mod codec_config;
 mod config;
@@ -97,7 +98,7 @@ pub use preamble_error::PreambleExchangeError;
 pub use response_stream::ResponseStream;
 pub use routed_response_stream::RoutedResponseStream;
 pub use runtime::{ClientStream, WireframeClient};
-pub use send_streaming::{SendStreamingConfig, SendStreamingOutcome};
+pub use send_streaming::{ChunkInfo, SendStreamingConfig, SendStreamingOutcome};
 pub use streaming_helpers::{StreamingResponseExt, TypedResponseStream};
 pub use tracing_config::TracingConfig;
 pub use unsolicited::{CorrelationClassifier, InboundClass, InboundClassifier, UnsolicitedRouter};

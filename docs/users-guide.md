@@ -1397,7 +1397,7 @@ Wireframe has two separate mechanisms, and they are easy to confuse:
 
 - **Fragmentation** is transport-level. Wireframe splits an envelope that will
   not fit in a frame, using its own `FRAG` format, and rejoins it at the other
-  end. Both ends need to be Wireframe servers or to speak that format.
+  end. Both ends enable it (or speak the same format).
 - **Message assembly** is protocol-level. Your protocol already defines first
   and continuation frames, and you teach Wireframe to parse them.
 
@@ -1455,8 +1455,54 @@ Exceeding either of the last two closes the connection immediately.
 `for_frame_budget` sets them to `min(frame_budget, 64)` partial messages and
 the larger of `frame_budget × 64` and `max_message_size` bytes. Call
 `fragmentation(None)` to disable fragmentation again, for example when a
-gateway handles it upstream. The `WireframeClient` has no fragmentation support
-of its own, so a client talking to a fragmenting server sees `FRAG` payloads.
+gateway handles it upstream.
+
+`WireframeClient` has the same fragmentation layer, opt-in through its builder.
+With `enable_fragmentation` or an explicit `fragmentation(Some(config))`, an
+oversized request is split before it is written and an oversized reply is
+rejoined before `call`, `receive`, or a `ResponseStream` yields its message.
+The client applies the same `max_message_size`, `reassembly_timeout`,
+`max_concurrent_partials`, and `max_buffered_bytes` bounds as the server. A
+partial that expires is reported as `ClientError::AssemblyTimeout`; a reply
+that violates an ordering or size invariant is reported as
+`ClientError::FragmentReassembly`. A timed-out connection must not be reused,
+because frames that belonged to the abandoned assembly may still arrive. The
+`FRAG` marker is reserved while fragmentation is enabled: a payload that begins
+with a valid fragment header is treated as a transport fragment, exactly as on
+the server, so a protocol that can produce that prefix must escape or avoid it.
+Both layers operate on server-compatible `Envelope` values, so the client's
+serializer must be able to encode and decode an `Envelope`:
+
+<!-- tested-example: guide-client-fragmentation -->
+```rust,no_run
+use std::{num::NonZeroUsize, time::Duration};
+
+use wireframe::{client::WireframeClient, fragment::FragmentationConfig};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = FragmentationConfig::for_frame_budget(
+        1024,
+        NonZeroUsize::new(64 * 1024).ok_or("non-zero message size")?,
+        Duration::from_secs(30),
+    )
+    .ok_or("the frame budget has room for fragments")?;
+
+    let mut client = WireframeClient::builder()
+        .fragmentation(Some(config))
+        .connect("127.0.0.1:7878".parse()?)
+        .await?;
+
+    let request = wireframe::app::Envelope::new(1, None, vec![0_u8; 4096]);
+    let _reply: wireframe::app::Envelope = client.call_correlated(request).await?;
+    Ok(())
+}
+```
+
+Enabling fragmentation on the client requires envelope-shaped messages on the
+wire, which is what a `WireframeApp` server already expects. A client that
+changes the serializer after enabling fragmentation clears the layer; install
+the layer after the serializer.
 
 To work with fragments directly, `Fragmenter` splits and `Reassembler` rejoins:
 
@@ -1529,6 +1575,13 @@ assert!(app.message_assembler().is_some());
 `message_assembler` lends you the assembler, and the application keeps
 ownership of it. To share one with code that outlives the application, keep it
 in an `Arc` of your own, and install a small type that forwards to it.
+
+The same assembler can be installed on the client builder with
+`with_message_assembler`. The client applies it to every inbound frame after
+any transport reassembly, using the server's size and timeout bounds, and
+reports an expired partial as `ClientError::AssemblyTimeout`. An installed
+assembler sees every inbound frame, including a streaming response's
+terminator, so its parser must accept each frame shape the peer may send.
 
 On a buffered route, incomplete messages stay buffered per `MessageKey` until
 they complete or time out. A completed message's `Envelope` payload holds the
@@ -2727,7 +2780,9 @@ Three limits apply to a client with a replacement codec:
   message. It does not consult `FrameCodec::correlation_id`, so a protocol that
   carries its identifier only in the frame header cannot use `call_correlated`
   yet.
-- The client has no fragmentation layer. A message must fit in one frame.
+- Fragmentation and message assembly are opt-in on the client builder, and both
+  operate on envelope-shaped messages. With any codec, the wire payload must
+  decode as a Wireframe `Envelope` for either layer to apply.
 - `connect_pool` is available on the default codec only.
 
 A type annotation that must accept any codec names it as the fourth parameter:
@@ -3368,12 +3423,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 These are the exact covered paths:
 
-| Origin                               | When it runs                                                                                                                                                     |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, and the request in `call_streaming`.                                                                         |
-| `FrameOrigin::StreamChunk { index }` | Every frame emitted by `send_streaming`, including the first. `index` is zero-based and counts frames already written in the current `send_streaming` operation. |
-| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                                                                    |
-| `FrameOrigin::StreamResponse`        | Every frame read by `ResponseStream`, including the terminator. The context's `correlation_id()` is the identifier the request expects.                          |
+| Origin                               | When it runs                                                                                                                                                                    |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FrameOrigin::Request`               | `send`, `send_envelope`, `call`, `call_correlated`, the request in `call_streaming`, and each transport fragment of a fragmented request.                                       |
+| `FrameOrigin::StreamChunk { index }` | Every frame emitted by `send_streaming` or `send_streaming_with_header`, including the first. `index` is zero-based and counts frames already written in the current operation. |
+| `FrameOrigin::Response`              | `receive`, `receive_envelope`, `call`, and `call_correlated`.                                                                                                                   |
+| `FrameOrigin::StreamResponse`        | Every frame read by `ResponseStream`, including the terminator. The context's `correlation_id()` is the identifier the request expects.                                         |
 
 The preamble is not hooked. Frames written or read during the preamble exchange
 never reach either chain.
@@ -3503,6 +3558,46 @@ bytes whatever limit you configure. `with_timeout` bounds the whole operation.
 On expiry you get `ClientError::Wireframe(WireframeError::Io(_))` with kind
 `TimedOut`, and frames already sent remain sent, so assume partial success. The
 write side is then shut down, so do not reuse that connection.
+
+When the header varies per chunk, `send_streaming_with_header` calls a
+generator once for each emitted chunk. It receives a `ChunkInfo` carrying the
+zero-based index, the chunk length, and whether this chunk is final; the
+lookahead read that decides `is_last` is inside the same timeout. Declare the
+largest header the generator can produce with `with_max_header_len`; the chunk
+size is the codec payload budget less that declaration. A generated header
+longer than the declaration, or a frame larger than the budget, is rejected
+before that frame is written.
+
+<!-- tested-example: guide-client-streaming-header -->
+```rust,no_run
+use wireframe::client::{ChunkInfo, SendStreamingConfig, WireframeClient};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut client = WireframeClient::builder()
+        .connect("127.0.0.1:7878".parse()?)
+        .await?;
+
+    // A four-byte big-endian length and a one-byte final-fragment flag.
+    let mut header_for = |info: ChunkInfo| {
+        let len = u32::try_from(info.len()).unwrap_or(u32::MAX);
+        let mut header = Vec::with_capacity(5);
+        header.extend_from_slice(&len.to_be_bytes());
+        header.push(u8::from(info.is_last()));
+        header
+    };
+
+    let body = vec![0_u8; 4096];
+    let config = SendStreamingConfig::default()
+        .with_chunk_size(512)
+        .with_max_header_len(5);
+    let outcome = client
+        .send_streaming_with_header(&mut header_for, &body[..], config)
+        .await?;
+    println!("sent {} frames", outcome.frames_sent());
+    Ok(())
+}
+```
 
 ### Reading streamed replies
 
@@ -5263,6 +5358,11 @@ Cygwin. The trybuild fixtures in `tests/ui/` keep these promises honest.
   `ClientError::Wireframe(WireframeError::Io(_))`, because the peer closes the
   connection after rejecting the frame. Align
   `ClientCodecConfig::max_frame_length` with the server's `buffer_capacity`.
+- **`ClientError::AssemblyTimeout`.** Fragmentation or protocol assembly
+  retained a partial past `reassembly_timeout`. The connection is no longer
+  reusable, because frames that belonged to the abandoned assembly may still
+  arrive. Check that the peer sends every frame and size the timeout for the
+  protocol. See [Fragmentation](#fragmentation).
 - **`ClientError::PreambleTimeout`.** The handshake stalled before framed
   traffic began. Check that the server actually reads or replies during the
   preamble.

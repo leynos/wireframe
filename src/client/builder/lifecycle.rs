@@ -66,6 +66,9 @@ where
             },
             request_hooks,
             tracing_config: self.tracing_config,
+            fragmentation: self.fragmentation,
+            message_assembler: self.message_assembler,
+            envelope_ops: self.envelope_ops,
         }
     }
 }
