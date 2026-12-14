@@ -4164,7 +4164,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Unlike a `route` handler, this one's future may borrow the request. Frames are
+A `route_response` handler's future may borrow the request. Frames are
 `Envelope` values whatever request type you use. Each inherits the request's
 correlation identifier; a frame that names a different one is overwritten, with
 a warning. If the request has none, frames keep their own.
