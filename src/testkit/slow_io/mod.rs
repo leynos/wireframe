@@ -335,3 +335,6 @@ where
     let raw = drive_slow_internal(|server| run_owned_app(app, server), wire_bytes, config).await?;
     decode_frames_with_codec(codec, &raw)
 }
+
+#[cfg(all(test, not(loom)))]
+mod tests;
