@@ -12,10 +12,11 @@ pub enum PushError {
     ///
     /// Returned by
     /// [`PushHandle::try_push`](crate::push::PushHandle::try_push) under
-    /// `ReturnErrorIfFull`, and by the awaited push helpers when the queue is
-    /// full while a server connection's setup callback is still running: the
-    /// connection drains nothing until setup returns, so the wait could not
-    /// end. The refused frame is neither queued nor dead-lettered.
+    /// `ReturnErrorIfFull`, and by both the awaited and non-blocking push
+    /// helpers when the queue is full while a server connection's setup
+    /// callback is still running: the connection drains nothing until setup
+    /// returns, so the wait could not end and a drop policy has no drain to
+    /// relieve. The refused frame is neither queued nor dead-lettered.
     #[error("push queue full")]
     QueueFull,
     /// The receiving end of the queue has been dropped.

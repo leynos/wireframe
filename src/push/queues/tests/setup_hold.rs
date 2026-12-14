@@ -5,10 +5,10 @@
 //! awaited push does in that window and that the hold changes nothing outside
 //! it: below capacity a frame is accepted, a full lane is refused at once and
 //! the refused frame goes nowhere, and once the hold is released a full lane is
-//! ordinary back-pressure again. A non-blocking `try_push` that selects a drop
-//! policy is the exception the awaited helpers do not share: it still reports
-//! `Ok` after dropping or dead-lettering the frame, which is the distinguish-
-//! ability gap recorded by issue #1071.
+//! ordinary back-pressure again. The non-blocking `try_push` shares that
+//! contract while the hold is set, whatever its policy, so a caller never sees
+//! `Ok` for a frame that was dropped with nothing to drain it; after release
+//! its drop policies apply as usual.
 
 use futures::FutureExt;
 #[cfg(feature = "metrics")]
@@ -125,17 +125,20 @@ async fn held_lane_refuses_a_push_at_capacity_without_waiting(#[case] priority: 
     }
 }
 
-/// A full, held lane drops the frame under a drop policy and still reports `Ok`.
+/// A full, held lane refuses `try_push` under every policy.
 ///
-/// The awaited helpers refuse a full, held lane with `QueueFull`; `try_push`
-/// instead applies the caller's drop policy, so the dropped or dead-lettered
-/// frame is indistinguishable from a queued one through the return value.
-/// Issue #1071 records that acceptance gap.
+/// A drop policy exists to relieve a running drain. With nothing draining,
+/// reporting `Ok(())` after dropping or dead-lettering the frame would hide
+/// the refusal from the caller, so a held full lane reports `QueueFull` under
+/// `DropIfFull` and `WarnAndDropIfFull` too, and the frame goes nowhere.
 #[rstest]
 #[case::drop(PushPolicy::DropIfFull)]
 #[case::warn_and_drop(PushPolicy::WarnAndDropIfFull)]
+#[case::return_error(PushPolicy::ReturnErrorIfFull)]
 #[tokio::test]
-async fn held_full_lane_try_push_reports_ok_after_the_drop_policy(#[case] policy: PushPolicy) {
+async fn held_full_lane_try_push_reports_the_refusal_under_every_policy(
+    #[case] policy: PushPolicy,
+) {
     let (dlq_tx, mut dlq_rx) = tokio::sync::mpsc::channel(1);
     let (mut queues, handle) = PushQueues::<u8>::builder()
         .high_capacity(1)
@@ -150,12 +153,54 @@ async fn held_full_lane_try_push_reports_ok_after_the_drop_policy(#[case] policy
         .await
         .expect("the first push fills the lane");
 
+    let refused = handle.try_push(2, PushPriority::High, policy);
+
+    assert_eq!(
+        refused,
+        Err(PushError::QueueFull),
+        "a full, held lane must refuse instead of reporting a drop as acceptance"
+    );
+    assert!(
+        dlq_rx.try_recv().is_err(),
+        "the refused frame must not reach the dead-letter queue"
+    );
+    assert_eq!(
+        queues.recv().await,
+        Some((PushPriority::High, 1)),
+        "only the accepted frame is queued for the connection"
+    );
+}
+
+/// Once the hold is released, a full lane drops under a policy and reports `Ok`.
+///
+/// Setup is over, so a drain is running and the drop policy has its usual
+/// meaning: the frame is dead-lettered and `try_push` reports acceptance.
+#[rstest]
+#[case::drop(PushPolicy::DropIfFull)]
+#[case::warn_and_drop(PushPolicy::WarnAndDropIfFull)]
+#[tokio::test]
+async fn released_full_lane_try_push_applies_the_drop_policy(#[case] policy: PushPolicy) {
+    let (dlq_tx, mut dlq_rx) = tokio::sync::mpsc::channel(1);
+    let (mut queues, handle) = PushQueues::<u8>::builder()
+        .high_capacity(1)
+        .low_capacity(1)
+        .unlimited()
+        .dlq(Some(dlq_tx))
+        .build()
+        .expect("queue builds");
+    handle.hold_for_setup();
+    handle
+        .push_high_priority(1)
+        .await
+        .expect("the first push fills the lane");
+    handle.release_after_setup();
+
     let accepted = handle.try_push(2, PushPriority::High, policy);
 
     assert_eq!(
         accepted,
         Ok(()),
-        "the drop policy reports acceptance, not a refusal"
+        "after setup the drop policy reports acceptance, as before"
     );
     assert_eq!(
         dlq_rx.recv().await,

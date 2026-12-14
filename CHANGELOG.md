@@ -20,8 +20,9 @@ All notable changes to this project will be documented in this file.
   receives a detached request and reads the view from `Next::connection`; a
   callback that forwards with `Next::call` uses the new `from_fn_boxed`
   adapter, whose future may borrow the continuation. While a connection's setup
-  runs, nothing drains its push queues, so an awaited push that finds one full
-  returns `PushError::QueueFull` at once instead of waiting
+  runs, nothing drains its push queues, so an awaited or non-blocking push that
+  finds one full returns `PushError::QueueFull` at once instead of waiting or
+  reporting a drop as acceptance
   ([#1071](https://github.com/leynos/wireframe/issues/1071)). A push-queue
   template that cannot be built now fails the connection before setup runs. See
   [ADR 030](docs/adrs/adr-0030-lend-connection-identity-and-state-to-handlers.md)

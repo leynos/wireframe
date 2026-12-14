@@ -341,3 +341,19 @@ but it is not an unconditional guarantee: if the connection future is aborted
 after setup completes, the runtime cannot await teardown. Applications must not
 rely on teardown as their only cleanup; the developers' guide records the
 exception.
+
+## Addendum: 2026-12-14 — `try_push` shares the setup refusal
+
+The setup-hold paragraph under "Known risks and limitations" says the hold
+makes an _awaited_ push on a full lane return `PushError::QueueFull` at once,
+and that a non-blocking `try_push` keeps its own contract during setup. The
+second half is superseded: it let `try_push` with `DropIfFull` or
+`WarnAndDropIfFull` report `Ok(())` after dropping or dead-lettering a frame
+that no drain would ever relieve, so a caller could not tell a queued frame
+from a discarded one.
+
+A full lane now reports `PushError::QueueFull` under every policy while the
+hold is set, and the frame is neither queued nor dead-lettered. After setup has
+returned, the drop policies keep their usual meaning. This closes the
+acceptance gap issue [#1071](https://github.com/leynos/wireframe/issues/1071)
+recorded.
