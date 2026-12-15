@@ -28,6 +28,11 @@ jobs:
       id-token: write # OIDC workflow-source resolution
     uses: leynos/shared-actions/.github/workflows/mutation-cargo.yml@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
     with:
+      # The repository's Cargo configuration links with `-fuse-ld=mold`, and
+      # `ubuntu-latest` is the 26.04 image, which ships no mold: without this
+      # the trybuild link step fails with "collect2: fatal error: cannot find
+      # 'ld'". The input is a string, not a boolean.
+      install-mold: 'true'
       # Mutate the companion crate too; `make test-doc` keeps the doctests in
       # its unmutated baseline compiling (#578).
       extra-crate-dirs: "wireframe_testing"
