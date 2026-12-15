@@ -22,12 +22,13 @@ use futures::{Future, SinkExt, StreamExt};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe_testing::ServerMode;
 
-use super::helpers::{TestResult, bind_loopback, spawn_frame_server};
+use super::helpers::{bind_loopback, spawn_frame_server};
 use crate::{
     client::{ClientError, WireframeClient, WireframeClientBuilder},
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
     test_helpers::ServerTaskGuard,
+    testkit::TestResult,
 };
 
 /// Client type used by the stateful hook harnesses.

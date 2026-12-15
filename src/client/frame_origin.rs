@@ -53,10 +53,10 @@ impl fmt::Display for FrameDirection {
 pub enum FrameOrigin {
     /// A request serialized by `send`, `send_envelope`, or `call_streaming`.
     Request,
-    /// One frame emitted by `send_streaming`.
+    /// One frame emitted by `send_streaming` or `send_streaming_with_header`.
     ///
     /// `index` is zero-based and counts frames already written in the current
-    /// `send_streaming` operation. A rejection at index zero means nothing has
+    /// streaming send operation. A rejection at index zero means nothing has
     /// been sent for the operation; a rejection at a later index leaves a
     /// partially written body.
     StreamChunk {

@@ -4,7 +4,11 @@
 //! configuration, and lifecycle hook execution so single-connection clients
 //! and pooled connections share the exact same physical-connection semantics.
 
-use std::{net::SocketAddr, sync::atomic::AtomicU64, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, atomic::AtomicU64},
+    time::Duration,
+};
 
 use bincode::Encode;
 use tokio::net::{TcpSocket, TcpStream};
@@ -15,12 +19,19 @@ use super::{
     ClientError,
     ClientStream,
     WireframeClient,
+    assembly::{ClientAssembly, EnvelopeOps},
     hooks::{LifecycleHooks, RequestHooks},
     preamble_exchange::{PreambleConfig, perform_preamble_exchange},
     runtime::client_framing,
     tracing_config::TracingConfig,
 };
-use crate::{codec::FrameCodec, rewind_stream::RewindStream, serializer::Serializer};
+use crate::{
+    codec::FrameCodec,
+    fragment::FragmentationConfig,
+    message_assembler::MessageAssembler,
+    rewind_stream::RewindStream,
+    serializer::Serializer,
+};
 
 /// Initial read-buffer hint bounded by the configured maximum frame length.
 // Equivalent mutant: the value only sizes a `reserve` hint on the private
@@ -49,6 +60,12 @@ pub(crate) struct ClientBuildParts<S, P, C, F = ClientCodecConfig, T = TcpStream
     pub(crate) request_hooks: RequestHooks<C>,
     /// Span and timing configuration copied into the resulting client.
     pub(crate) tracing_config: TracingConfig,
+    /// Optional transport fragmentation settings for each connection.
+    pub(crate) fragmentation: Option<FragmentationConfig>,
+    /// Optional protocol assembler shared by each connection.
+    pub(crate) message_assembler: Option<Arc<dyn MessageAssembler>>,
+    /// Serializer-bound envelope operations required by either layer.
+    pub(crate) envelope_ops: Option<EnvelopeOps<S>>,
 }
 
 impl<S, P, C, F, T> Clone for ClientBuildParts<S, P, C, F, T>
@@ -67,6 +84,9 @@ where
             lifecycle_hooks: self.lifecycle_hooks.clone(),
             request_hooks: self.request_hooks.clone(),
             tracing_config: self.tracing_config.clone(),
+            fragmentation: self.fragmentation,
+            message_assembler: self.message_assembler.clone(),
+            envelope_ops: self.envelope_ops,
         }
     }
 }
@@ -83,8 +103,9 @@ impl<S, P, C, F> ClientBuildParts<S, P, C, F, TcpStream> {
         C: Send + 'static,
         F: FrameCodec,
     {
-        let stream = open_tcp_stream(addr, &self.socket_options).await?;
-        self.establish(stream).await
+        let socket_options = self.socket_options;
+        let stream = open_tcp_stream(addr, &socket_options);
+        self.establish_stream(stream).await
     }
 }
 
@@ -92,7 +113,7 @@ impl<S, P, C, F, T> ClientBuildParts<S, P, C, F, T>
 where
     T: ClientStream,
 {
-    /// Establish one physical client connection over a supplied stream.
+    /// Establish a connection over a supplied stream.
     pub(crate) async fn connect_with(
         self,
         stream: T,
@@ -103,34 +124,37 @@ where
         C: Send + 'static,
         F: FrameCodec,
     {
-        self.establish(stream).await
+        self.establish_stream(async { Ok::<T, ClientError>(stream) })
+            .await
     }
-}
 
-impl<S, P, C, F, T> ClientBuildParts<S, P, C, F, T>
-where
-    T: ClientStream,
-{
     /// Run preamble exchange and construct the framed client over `stream`.
-    async fn establish(
+    async fn establish_stream<E, Fut>(
         self,
-        mut stream: T,
+        stream: Fut,
     ) -> Result<WireframeClient<S, RewindStream<T>, C, F>, ClientError>
     where
         S: Serializer + Send + Sync,
         P: Encode + Send + Sync + 'static,
         C: Send + 'static,
         F: FrameCodec,
+        E: Into<ClientError>,
+        Fut: std::future::Future<Output = Result<T, E>>,
     {
+        self.validate_fragmentation_budget()?;
+        let mut transport = stream.await.map_err(Into::into)?;
         let leftover = match self.preamble_config {
             Some(config) => {
-                perform_preamble_exchange(&mut stream, config, self.preamble_timeout).await?
+                perform_preamble_exchange(&mut transport, config, self.preamble_timeout).await?
             }
             None => Vec::new(),
         };
 
         let codec = self.codec;
-        let mut framed = Framed::new(RewindStream::new(leftover, stream), client_framing(&codec));
+        let mut framed = Framed::new(
+            RewindStream::new(leftover, transport),
+            client_framing(&codec),
+        );
         let initial_read_buffer_capacity =
             core::cmp::min(initial_read_buffer_capacity(), codec.max_frame_length());
         framed
@@ -142,6 +166,12 @@ where
         } else {
             None
         };
+        let assembly = ClientAssembly::new(
+            self.envelope_ops,
+            self.fragmentation,
+            self.message_assembler,
+            codec.max_frame_length(),
+        );
 
         Ok(WireframeClient {
             framed,
@@ -153,7 +183,27 @@ where
             request_hooks: self.request_hooks,
             tracing_config: self.tracing_config,
             correlation_counter: AtomicU64::new(1),
+            assembly,
         })
+    }
+
+    /// Reject a fragmentation configuration the connection codec cannot carry.
+    fn validate_fragmentation_budget(&self) -> Result<(), ClientError>
+    where
+        F: FrameCodec,
+    {
+        let Some(config) = self.fragmentation else {
+            return Ok(());
+        };
+        let encoded_fragment = config.encoded_fragment_ceiling();
+        let limit = self.codec.max_payload_length();
+        if encoded_fragment > limit {
+            return Err(ClientError::IncompatibleFragmentation {
+                encoded_fragment,
+                limit,
+            });
+        }
+        Ok(())
     }
 }
 

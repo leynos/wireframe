@@ -45,7 +45,7 @@ where
 }
 
 /// Decode exactly one envelope, using metadata to select full deserialization.
-pub(super) fn parse_envelope<S>(
+pub(crate) fn parse_envelope<S>(
     serializer: &S,
     payload: &[u8],
 ) -> std::result::Result<(Envelope, usize), Box<dyn std::error::Error + Send + Sync>>

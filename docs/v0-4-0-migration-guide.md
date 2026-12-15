@@ -139,7 +139,7 @@ fn build_app(counter: Arc<AtomicU64>) -> wireframe::Result<WireframeApp> {
 
 Every handler now receives a `ConnectionView` naming the connection it serves,
 and connection setup receives one too.
-[ADR 030](adrs/adr-0030-lend-connection-identity-and-state-to-handlers.md)
+[ADR 031](adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md)
 records the decision. Four signatures change:
 
 - **`route` and `route_response` handlers** take a second argument. Name it `_`

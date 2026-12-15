@@ -261,7 +261,7 @@ where
     /// panic. The setup value is different: handlers borrow `C` through the
     /// view, so a handler that panics part-way through an update can leave
     /// `C` logically inconsistent, and teardown still receives it. That is
-    /// the contract ADR 030 records: `AssertUnwindSafe` is memory-safe here
+    /// the contract ADR 031 records: `AssertUnwindSafe` is memory-safe here
     /// because `C` is only ever shared (`&C`), and an application whose
     /// teardown depends on an invariant must protect it with a poisoning
     /// lock or re-check it. Setup and teardown panics are intentionally *not*

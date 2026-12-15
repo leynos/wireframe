@@ -31,6 +31,7 @@ mod budget;
 #[path = "budget_tests.rs"]
 mod budget_tests;
 
+mod accessors;
 mod first_fragment;
 
 #[cfg(test)]

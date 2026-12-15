@@ -285,6 +285,10 @@ path = "tests/bdd/mod.rs"
 required-features = ["advanced-tests"]
 
 [[test]]
+name = "client_fragmentation_assembly"
+path = "tests/client_fragmentation_assembly/mod.rs"
+
+[[test]]
 name = "bdd_pool"
 path = "tests/bdd_pool/mod.rs"
 required-features = ["advanced-tests", "pool"]

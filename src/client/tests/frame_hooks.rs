@@ -16,12 +16,12 @@ use super::{
         run_stateful_hook_test,
         run_stateful_test,
     },
-    helpers::TestResult,
     request_hooks_support::spawn_capturing_server,
 };
 use crate::{
     app::Envelope,
     client::{ClientError, ClientHookError, FrameDirection, FrameOrigin},
+    testkit::TestResult,
 };
 
 /// A minimal outbound message for hook tests that only send.

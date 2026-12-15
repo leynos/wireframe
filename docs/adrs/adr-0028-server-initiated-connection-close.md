@@ -255,7 +255,7 @@ amendment in a dated addendum.
 
 ## Addendum: 2026-12-07 — handlers and middleware have a connection scope
 
-[ADR 030](adr-0030-lend-connection-identity-and-state-to-handlers.md) gives
+[ADR 031](adr-0031-lend-connection-identity-and-state-to-handlers.md) gives
 route and streaming handlers, middleware, and connection setup a
 `ConnectionView` naming the connection and lending its setup value. The
 decision above stands; the statements below are superseded to the extent

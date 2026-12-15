@@ -11,9 +11,8 @@ use tokio::time::timeout;
 use crate::{
     client::ClientPoolConfig,
     test_helpers::{Ping, Pong, PoolServerBehavior, PoolTestServer, build_pooled_client},
+    testkit::TestResult,
 };
-
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// Keep asynchronous test steps bounded while still allowing socket teardown.
 const GRACE: Duration = Duration::from_secs(1);

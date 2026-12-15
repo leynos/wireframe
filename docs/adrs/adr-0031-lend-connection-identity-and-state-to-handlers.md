@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 030: lend connection identity and state to handlers
+# Architectural decision record (ADR) 031: lend connection identity and state to handlers
 
 ## Status
 

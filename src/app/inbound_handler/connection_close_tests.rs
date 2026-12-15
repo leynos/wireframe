@@ -18,13 +18,13 @@ use bytes::Bytes;
 #[cfg(feature = "metrics")]
 use rstest::rstest;
 use tokio::time::Instant;
-#[cfg(feature = "metrics")]
-use wireframe_testing::{TestError, TestResult};
 
 use super::{super::close_drain::earlier_deadline, run_until_preempted};
 use crate::close::{CloseControl, CloseMode, CloseRequest, ClosedGuard, DrainSignal};
 #[cfg(feature = "metrics")]
 use crate::metrics::{PUSH_WRITES_ABANDONED, close::CLOSE_PREEMPTIONS};
+#[cfg(feature = "metrics")]
+use crate::testkit::{TestError, TestResult};
 #[cfg(feature = "metrics")]
 use crate::{app::PushWriteDiagnostics, push::PushQueues};
 

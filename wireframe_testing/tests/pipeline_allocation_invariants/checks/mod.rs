@@ -6,15 +6,19 @@
 //! window itself (`windows`), the production hand-off (`handoff`), and the
 //! pipeline stages (`stages`).
 
+mod guards;
 mod handoff;
+mod shared;
 mod stages;
 mod windows;
 
+use guards::bincode_outbound_allocation_ops_are_class_independent;
 use handoff::{
     exact_capacity_handoff_allocates_nothing,
     production_outbound_allocates_one_payload,
     spare_capacity_handoff_allocates_a_control_block,
 };
+use shared::shared_payload_allocation_matches_the_switch;
 use stages::{
     copying_hook_relocates_buffer,
     copying_hooks_exceed_payload,
@@ -43,7 +47,7 @@ use windows::{
 /// The order matters: the harness self-check and the noise-floor probe come
 /// first, because every later bound is meaningless if the instrument is not
 /// observing the allocator.
-pub(super) const CHECKS: [(&str, fn()); 21] = [
+pub(super) const CHECKS: [(&str, fn()); 23] = [
     (
         "the allocation harness observes real traffic",
         harness_observes_real_traffic,
@@ -63,6 +67,14 @@ pub(super) const CHECKS: [(&str, fn()); 21] = [
     (
         "the production outbound operation allocates one payload",
         production_outbound_allocates_one_payload,
+    ),
+    (
+        "the shared-payload witness allocation matches the switch",
+        shared_payload_allocation_matches_the_switch,
+    ),
+    (
+        "Bincode outbound allocation operations are class-independent",
+        bincode_outbound_allocation_ops_are_class_independent,
     ),
     (
         "an exact-capacity hand-off allocates nothing",

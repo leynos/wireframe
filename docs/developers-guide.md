@@ -1454,7 +1454,7 @@ identifier and the peer address into the `ConnectionView` carried by
 the streaming slot hands it to each streaming handler. The lender exists so
 that only `on_connection_setup` needs `C: Sync`: every other bound stays
 `Send + 'static`. See
-[ADR 030](adrs/adr-0030-lend-connection-identity-and-state-to-handlers.md).
+[ADR 031](adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md).
 
 The view itself is `src/app/connection_view.rs`. `ConnectionView` carries the
 published `ConnectionId`, the peer address, the accepted preamble (shared
@@ -3930,6 +3930,40 @@ coverage job fails before running any test. `AccessMode::Copying` in the same
 helper module is a seeded fault for those checks — it must relocate the buffer,
 and it is never timed.
 
+A third gate states the serializer materialization rather than a total. The
+test-private witness at `wireframe_testing/tests/witness/shared_payload.rs`
+serializes a message that already holds its encoded bytes as `Bytes` through
+`benchmark_encode_message_frame`, and asserts the frame payload's address
+against the message buffer, the copied-byte count, and the allocation window.
+Its `SERIALIZER_OUTPUT` switch names the serializer contract in force:
+`Materialized` states today's contract-forced copy, and `Shared` states the
+post-migration hand-off. Roadmap item `11.1.2` flips the switch; the
+`switch_tracks_roadmap_item_11_1_2` test fails if the roadmap item is ticked
+while the switch still says `Materialized`. The witness is the only sanctioned
+shared-payload witness. It stays test-private because `wireframe_testing` is a
+published crate, so harnesses must not grow their own; a target that needs one
+includes the file with `#[path]`.
+
+Two registers in `docs/zero-copy-benchmark-baselines.md` enforce the
+documentation side. The inversion register lists assertions that state a
+pre-migration total and names the roadmap item that flips each one. The
+threshold register names, for every acceptance threshold, the tests that
+enforce it or the procedure that defines it. Both registers are parsed by the
+same helper in `wireframe_testing/tests/copied_bytes/doc_register.rs`; the
+threshold register also checks that its identifier set equals the prose's, that
+every named test exists in a loaded source, that a check in the harness-free
+allocation binary is also listed in its `CHECKS`, and that every procedure
+names an existing heading. Adding a threshold without a register entry,
+deleting a named test, or renaming a heading fails `make test`.
+
+Change a threshold only through an ADR 0030 amendment accepted by the named
+performance reviewer. Change the witness switch only together with roadmap item
+`11.1.2`. The comparison procedure is the interleaved round protocol in the
+baselines document: run the prebuilt baseline and candidate executables back to
+back, workload by workload, under one `CRITERION_HOME`, and judge the median
+time change against the per-workload noise term. A single-run comparison on
+this host cannot return a verdict.
+
 The helpers behind those checks are public through
 `wireframe_testing::codec_benchmarks`: `StageOutcome` reports the buffer
 addresses before and after a stage together with the resulting payload,
@@ -4774,21 +4808,27 @@ Add new scenarios by:
 
 ### Fallible test helpers and server-task results
 
-Two distinct `TestResult` aliases exist in the codebase; do not assume they are
-the same type.
+`wireframe::testkit::result::TestResult<T = ()>` is the single result
+abstraction for fallible test helpers. It is `Result<T, TestError>`, where
+`TestError` (`src/testkit/result.rs`) collects the typed errors produced across
+the root crate, client and server runtimes, push queues, codecs, and
+fragmentation. It also converts `Box<dyn Error + Send + Sync>`, `String`, and
+`&str` into `TestError::Msg`, so a helper that erases an incidental error keeps
+its diagnostic without declaring a second alias.
 
-- `wireframe::testkit::result::TestResult<T = ()>` (re-exported as
-  `wireframe_testing::TestResult`) is `Result<T, TestError>`, where `TestError`
-  (`src/testkit/result.rs`) collects the typed errors produced across the root
-  crate, client and server runtimes, push queues, codecs, and fragmentation.
-  Use it for any helper that crosses those boundaries, and in BDD fixtures and
-  steps that import it from `wireframe_testing`.
-- A module-local `TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>`
-  is scoped to individual test modules, for example
-  `src/client/tests/helpers.rs` and the corresponding aliases in
-  `src/fragment/tests/`. Use it where a helper only needs to erase the error
-  type for `?`-propagation within that module and gains nothing from
-  `TestError`'s typed variants.
+Import the shared types by path, according to where the test code is compiled:
+
+- Under `src/**`, import `crate::testkit::{TestError, TestResult}`. Root unit
+  tests compile a separate copy of the crate from the `wireframe`
+  dev-dependency that `wireframe_testing` re-exports, so
+  `wireframe_testing::TestError` is a distinct type. Only the `crate::testkit`
+  copy converts crate-local domain errors such as `ClientError` through `?`.
+- Under `tests/`, import `wireframe_testing::{TestError, TestResult}`, which
+  re-exports the shared definition for integration tests, BDD fixtures, and
+  steps.
+
+Do not declare a module-local `TestResult` alias over
+`Box<dyn Error + Send + Sync>` in root unit tests; use the shared alias instead.
 
 For the in-process server/client pair harness, which also returns
 `wireframe_testing::TestResult`, see the

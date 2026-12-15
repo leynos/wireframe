@@ -149,6 +149,77 @@ pub enum ClientError {
         /// duplicate; an unpublished one was never written.
         published: bool,
     },
+    /// An assembly layer was used on a client that never configured one.
+    ///
+    /// This guards an internal invariant: the builder installs the layer and
+    /// its serializer-bound envelope operations together, so a caller that sees
+    /// this variant has a client constructed outside the supported path.
+    #[error("client assembly layer is not configured")]
+    AssemblyDisabled,
+    /// The client could not prepare a message for transport fragmentation.
+    ///
+    /// Nothing has been written when this is returned: the serialized message
+    /// could not be decoded into an envelope, or the payload could not be
+    /// split.
+    #[error("failed to prepare message for fragmentation")]
+    FragmentPrepare(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// An inbound frame could not be reassembled from its fragments.
+    ///
+    /// Boxed to keep `ClientError` small; a reassembly failure is rare and
+    /// carries decoding detail that is only needed for diagnostics.
+    #[error("failed to reassemble inbound fragments")]
+    FragmentReassembly(#[source] Box<crate::fragment::FragmentAdapterError>),
+    /// An inbound protocol-defined message could not be assembled.
+    #[error("failed to assemble inbound message")]
+    MessageAssembly(#[source] crate::message_assembler::MessageAssemblyError),
+    /// A completed inbound message could not be re-encoded for deserialization.
+    ///
+    /// This is a receive-side failure: the peer may still send frames that
+    /// belong to the retained assembly state, so the connection must not be
+    /// reused. Outbound preparation failures use [`Self::FragmentPrepare`].
+    #[error("failed to encode assembled inbound message")]
+    AssemblyEncode(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The configured fragmentation bounds do not fit the connection codec.
+    ///
+    /// The encoded fragment, including its marker and header, must fit the
+    /// codec's payload budget. This is detected before a socket is opened, so
+    /// the connection was never established and need not be recycled.
+    #[error(
+        "fragment encoding needs {encoded_fragment} bytes, but the codec payload limit is {limit}"
+    )]
+    IncompatibleFragmentation {
+        /// Encoded fragment size: payload cap plus fragment overhead.
+        encoded_fragment: usize,
+        /// Codec's largest accepted payload.
+        limit: usize,
+    },
+    /// An incomplete inbound assembly was abandoned at its deadline.
+    ///
+    /// The counts name how many partial fragment series and partial protocol
+    /// messages the expiry sweep discarded. The connection is no longer usable
+    /// because bytes that belonged to those assemblies may still arrive.
+    #[error(
+        "client assembly timed out: {fragments} fragment series and {messages} message assemblies \
+         were abandoned"
+    )]
+    AssemblyTimeout {
+        /// Incomplete transport-fragment series discarded by the sweep.
+        fragments: usize,
+        /// Incomplete protocol message assemblies discarded by the sweep.
+        messages: usize,
+    },
+    /// A fragmented request stopped after some of its frames were written.
+    ///
+    /// The peer may have received a prefix of the request, so the exchange
+    /// cannot be retried and the connection must not be reused.
+    #[error("fragmented request aborted after {frames_sent} frame(s)")]
+    PartialWrite {
+        /// Number of complete fragmented frames written before the failure.
+        frames_sent: u64,
+        /// The failure that stopped the send.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 impl ClientError {
@@ -192,6 +263,9 @@ impl ClientError {
         Self::SessionClosed { published }
     }
 
+    /// Build the error returned when assembly was never configured.
+    pub(crate) const fn assembly_disabled() -> Self { Self::AssemblyDisabled }
+
     /// Build the typed error returned when an unsolicited sink refuses a
     /// frame.
     pub(crate) const fn unsolicited_sink(error: UnsolicitedSinkError) -> Self {
@@ -222,7 +296,12 @@ impl ClientError {
             | Self::CorrelationMismatch { .. }
             | Self::StreamCorrelationMismatch { .. }
             | Self::HookRejected { .. }
-            | Self::SessionClosed { .. } => true,
+            | Self::SessionClosed { .. }
+            | Self::FragmentReassembly(_)
+            | Self::MessageAssembly(_)
+            | Self::AssemblyEncode(_)
+            | Self::AssemblyTimeout { .. }
+            | Self::PartialWrite { .. } => true,
             Self::UnsolicitedSink(error) => error.should_recycle_connection(),
             Self::Serialize(_)
             | Self::PreambleEncode(_)
@@ -230,7 +309,10 @@ impl ClientError {
             | Self::PoolClosed
             | Self::SchedulerFailed
             | Self::PendingLimitReached { .. }
-            | Self::DuplicateCorrelationKey => false,
+            | Self::DuplicateCorrelationKey
+            | Self::AssemblyDisabled
+            | Self::FragmentPrepare(_)
+            | Self::IncompatibleFragmentation { .. } => false,
         }
     }
 }

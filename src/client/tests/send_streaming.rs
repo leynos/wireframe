@@ -14,9 +14,10 @@ use super::send_streaming_infra::{
     spawn_receiving_server,
     test_body,
 };
-use crate::client::{ClientError, SendStreamingConfig, SendStreamingOutcome};
-
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+use crate::{
+    client::{ClientError, SendStreamingConfig, SendStreamingOutcome},
+    testkit::TestResult,
+};
 
 /// Spawn a server, send a body of `body_size` bytes with the given
 /// `chunk_size`, and verify both the client outcome and the number of

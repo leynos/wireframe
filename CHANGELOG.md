@@ -25,10 +25,23 @@ All notable changes to this project will be documented in this file.
   reporting a drop as acceptance
   ([#1071](https://github.com/leynos/wireframe/issues/1071)). A push-queue
   template that cannot be built now fails the connection before setup runs. See
-  [ADR 030](docs/adrs/adr-0030-lend-connection-identity-and-state-to-handlers.md)
+  [ADR 031](docs/adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md)
   and the
   [migration guide](docs/v0-4-0-migration-guide.md#handlers-take-a-connection-view).
   ([#1014](https://github.com/leynos/wireframe/issues/1014))
+- Give `WireframeClient` the fragmentation and message-assembly layers the
+  server has. `enable_fragmentation`/`fragmentation` split an oversized request
+  and reassemble a fragmented reply under the server's size, concurrency, byte,
+  and timeout bounds, and `with_message_assembler` assembles protocol-defined
+  multi-frame replies before the caller's type is deserialized. An abandoned
+  partial is reported as `ClientError::AssemblyTimeout`; a fragmented request
+  that fails after writing a frame returns `ClientError::PartialWrite` and must
+  not be retried on the same connection. Add `send_streaming_with_header` for a
+  header generated per chunk, so a protocol can encode a length, sequence
+  number, or final-fragment flag without framing by hand. See the
+  [users' guide](docs/users-guide.md#fragmentation) and
+  [client design](docs/wireframe-client-design.md#fragmentation-and-message-assembly).
+  ([#1030](https://github.com/leynos/wireframe/issues/1030))
 
 - Carry the decoded preamble into the connection that follows it.
   `WireframeServer` no longer drops the preamble once the success callback has

@@ -22,7 +22,6 @@ use std::{
 use bytes::Bytes;
 use futures::SinkExt;
 use tokio::sync::Notify;
-use wireframe_testing::{TestError, TestResult};
 
 #[cfg(feature = "metrics")]
 use super::super::stream_outcome_support::{paused_block_on, recorded};
@@ -48,6 +47,7 @@ use crate::{
     request::{RequestBodyStream, RequestParts},
     response::Response,
     test_helpers::{TestAssembler, continuation_frame_payload, first_frame_payload},
+    testkit::{TestError, TestResult},
 };
 
 /// Route whose streaming handler never reads its body.

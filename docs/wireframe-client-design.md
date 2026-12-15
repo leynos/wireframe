@@ -121,6 +121,44 @@ The parity checks cover two guarantees:
 This validation was added for roadmap item `16.3.2` and does not introduce new
 public client API methods.
 
+### Fragmentation and message assembly
+
+The client mirrors the server's two large-message layers, both opt-in on
+`WireframeClientBuilder`:
+
+- `enable_fragmentation()` or `fragmentation(Some(cfg))` installs transport
+  fragmentation. Outbound messages are serialized, decoded into a
+  server-compatible `Envelope`, split with the shared `Fragmenter`, and the
+  fragment envelopes are written in order. Inbound frames are decoded into
+  envelopes and reassembled with the shared `Reassembler` under the configured
+  size, concurrency, byte, and timeout bounds. A message that fits in one frame
+  keeps its original bytes, so enabling the layer never rewrites an untouched
+  frame. The server's `FRAG` marker is reserved while the layer is enabled: a
+  payload that begins with a valid fragment header is treated as a fragment,
+  matching the server's contract.
+- `with_message_assembler()` installs a protocol `MessageAssembler`. It runs
+  after transport reassembly and before the caller's type is deserialized,
+  using the server's `MessageAssemblyState` admission and continuity rules.
+
+Both layers need serializer-bound envelope operations. The builder captures
+them when a layer is installed, so the rest of the client does not restate the
+`FrameMetadata` and envelope encode/decode bounds. Changing the serializer
+clears the layers; reinstall them on the new builder.
+
+Unary `receive` and `ResponseStream` share one poll-based logical receive path.
+It absorbs physical frames until a message completes, sweeps expired partials
+before each new frame, and stops after a bounded number of frames per poll,
+waking itself when it yields. A partial that reaches its deadline is reported as
+`ClientError::AssemblyTimeout`; it is never silently dropped. A fragmented
+request that fails after its first frame returns `ClientError::PartialWrite`
+and must not be retried on the same connection.
+
+`send_streaming_with_header` complements the existing static-header
+`send_streaming`: it calls a header generator once per emitted chunk with the
+zero-based index, the chunk length, and an exact final-chunk flag derived from
+a one-chunk lookahead inside the operation deadline. The static form keeps its
+write-as-you-read behaviour for sources that never report end-of-input.
+
 ### In-process server and client pair harness
 
 Roadmap item `17.3.2` adds a reusable harness in `wireframe_testing` that
@@ -184,8 +222,11 @@ shutdown synchronously; no detached cleanup task exists.
 - The client is generic over the server's `FrameCodec` contract, with
   `ClientCodecConfig` as the default implementation, so one codec definition
   frames both ends of a protocol. `send_streaming` takes its chunk limit from
-  the codec's `max_payload_length`. The pooled client, correlation from frame
-  metadata, and client-side fragmentation are outside this decision. See
+  the codec's `max_payload_length`. The pooled client and correlation from
+  frame metadata are outside this decision. Client-side fragmentation and
+  message assembly are now available as opt-in builder layers; see
+  [ADR 0002's 2026-12-07 addendum](adrs/adr-0002-streaming-requests-and-shared-message-assembly.md)
+  and
   [ADR 022](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md).
 
 ### Connection lifecycle

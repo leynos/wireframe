@@ -1,6 +1,8 @@
 //! Unit tests for the wireframe client runtime.
 
+mod assembly;
 mod error_handling;
+mod fragmentation;
 mod frame_codec;
 mod frame_hooks;
 #[cfg(feature = "pool")]
@@ -30,6 +32,7 @@ mod request_hooks;
 mod request_hooks_support;
 mod send_streaming;
 mod send_streaming_config;
+mod send_streaming_header;
 mod send_streaming_infra;
 mod send_streaming_timeout;
 mod streaming;

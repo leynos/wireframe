@@ -201,7 +201,7 @@ application graph that ADR 012 prepares once and shares across connections.
 
 ## Addendum: 2026-12-07 — handlers and setup read the preamble
 
-[ADR 030](adr-0030-lend-connection-identity-and-state-to-handlers.md) gives
+[ADR 031](adr-0031-lend-connection-identity-and-state-to-handlers.md) gives
 route handlers, streaming handlers, middleware, and connection setup a
 `ConnectionView`, and that view exposes the accepted preamble through
 `ConnectionView::preamble::<P>()`. The decision above stands; the statements
@@ -224,7 +224,7 @@ view hold it.
 ### Superseded: the handler surface in _Goals and non-goals_
 
 "Changing what route handlers, streaming handlers, and middleware receive" was
-out of scope here and is delivered by ADR 030.
+out of scope here and is delivered by ADR 031.
 
 ### Extended: the preamble's lifetime
 

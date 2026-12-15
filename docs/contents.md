@@ -105,9 +105,12 @@ reference when navigating the project's design and architecture material.
   and server-defined post-preamble raw hand-over.
 - [ADR 029: carry the decoded preamble into the connection context][adr-029]
   Accepted interim hand-off of the accepted preamble to protocol hooks.
-- [ADR 030: lend connection identity and state to handlers][adr-030]
+- [ADR 031: lend connection identity and state to handlers][adr-031]
   Accepted borrowed `ConnectionView` for route handlers, streaming handlers,
   middleware, and connection setup, with by-value teardown preserved.
+- [ADR 0030: removal criteria for the serializer materialization](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+  Proposed criterion for the contract-forced serializer copy that roadmap item
+  `11.1.2` removes, with separate shared and encoded message classes.
 
 - [ADR 026: configure message assembly independently of fragmentation][adr-026]
   Accepted assembly size cap and expiry settings, their precedence over derived
@@ -123,12 +126,15 @@ reference when navigating the project's design and architecture material.
 [adr-026]: adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md
 [adr-028]: adrs/adr-0028-server-initiated-connection-close.md
 [adr-029]: adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md
-[adr-030]: adrs/adr-0030-lend-connection-identity-and-state-to-handlers.md
+[adr-031]: adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md
 
 ## Execution plans
 
 - [Migrate serializer output to shared payload bytes][serializer-output-plan]
   Draft design for #538, including finite conversions and acceptance evidence.
+- [Record benchmark acceptance thresholds](execplans/10-2-2-record-benchmark-acceptance-thresholds.md)
+  Approved execution plan for roadmap item `10.2.2`, the shared-payload
+  witness, the threshold register, and ADR 0030.
 
 - [Approve stable public byte container](execplans/10-1-1-approve-stable-public-byte-container.md)
   Completed execution plan for roadmap item `10.1.1` and ADR 008.

@@ -21,7 +21,6 @@ use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::{sync::Notify, task::JoinHandle};
-use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{
     App,
@@ -42,6 +41,7 @@ use crate::{
     request::{RequestBodyStream, RequestParts},
     response::Response,
     test_helpers::{TestAssembler, continuation_frame_payload},
+    testkit::{TestError, TestResult},
 };
 
 /// Route whose streaming handler owns the dispatch slot.

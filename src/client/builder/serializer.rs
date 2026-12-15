@@ -9,6 +9,11 @@ where
 {
     /// Replace the serializer used for encoding and decoding messages.
     ///
+    /// Fragmentation and message assembly are serializer-bound: their envelope
+    /// operations are built for the serializer installed at the time. Changing
+    /// the serializer therefore clears both layers, and a caller that wants
+    /// them must reinstall them after the change.
+    ///
     /// # Examples
     ///
     /// ```

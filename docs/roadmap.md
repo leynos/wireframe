@@ -530,7 +530,12 @@ ownership and wire evidence to guide channel and replay-buffer migration.
     implementations and callers (EP-M1). Include direct Bincode encoding into
     `BytesMut`, finite vector conversions, and migration examples.
     Success: pointer-sharing, wire-equivalence, conversion, and hook-order
-    regressions pass; raw length-delimited output is not double-framed.
+    regressions pass; raw length-delimited output is not double-framed. The
+    [ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+    obligations also hold: the copied-byte recorder moves to the
+    buffer-building sites, the shared-payload witness switch flips with the
+    roadmap coupling green, the raw and no-hook client witnesses pass, and the
+    Bincode allocation guard stays green.
   - [ ] 11.1.2.2. Deliver the default-feature and Serde-feature end-to-end
     matrix (EP-M2), after 11.1.2.1. Cover default and protocol-native codecs,
     custom serializers, hook mutation/order, and serialize/send failures.

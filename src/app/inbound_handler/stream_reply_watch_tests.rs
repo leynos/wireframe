@@ -22,7 +22,6 @@ use std::{
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use tokio::{io::AsyncReadExt, sync::Notify, time::Instant};
-use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{
     App,
@@ -42,6 +41,7 @@ use crate::{
     request::{RequestBodyStream, RequestParts},
     response::Response,
     test_helpers::TestAssembler,
+    testkit::{TestError, TestResult},
 };
 
 /// Route whose streaming handler answers with a payload the peer never reads.

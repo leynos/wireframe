@@ -18,12 +18,21 @@ use tokio::{io::AsyncWriteExt, net::TcpListener, task::JoinHandle};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 use super::streaming_infra::TestServer;
-use crate::client::WireframeClient;
+use crate::{
+    client::WireframeClient,
+    testkit::{TestError, TestResult},
+};
 
 /// Default maximum frame length used in send-streaming tests.
 ///
 /// This must match the default `ClientCodecConfig::max_frame_length` (1024).
 pub(super) const DEFAULT_MAX_FRAME: usize = 1024;
+
+/// Client type returned by the send-streaming client factories.
+pub(super) type SendClient = WireframeClient<
+    crate::serializer::BincodeSerializer,
+    crate::rewind_stream::RewindStream<tokio::net::TcpStream>,
+>;
 
 /// A small header used across most tests.
 #[rustfmt::skip]
@@ -52,16 +61,14 @@ impl ReceivingServer {
     ///
     /// Returns an error if the server task panicked or was already
     /// collected.
-    pub(super) async fn collect_frames(
-        &mut self,
-    ) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
+    pub(super) async fn collect_frames(&mut self) -> TestResult<Vec<Vec<u8>>> {
         let handle = self
             .handle
             .take()
             .ok_or("server handle already collected")?;
         handle
             .await
-            .map_err(|e| format!("server task panicked: {e}").into())
+            .map_err(|error| TestError::Msg(format!("server task panicked: {error}")))
     }
 }
 
@@ -79,8 +86,7 @@ impl Drop for ReceivingServer {
 /// # Errors
 ///
 /// Returns an error if the TCP listener cannot be bound.
-pub(super) async fn spawn_receiving_server()
--> Result<ReceivingServer, Box<dyn std::error::Error + Send + Sync>> {
+pub(super) async fn spawn_receiving_server() -> TestResult<ReceivingServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
@@ -112,8 +118,7 @@ pub(super) async fn spawn_receiving_server()
 /// # Errors
 ///
 /// Returns an error if the TCP listener cannot be bound.
-pub(super) async fn spawn_dropping_server()
--> Result<(TestServer, Arc<tokio::sync::Notify>), Box<dyn std::error::Error + Send + Sync>> {
+pub(super) async fn spawn_dropping_server() -> TestResult<(TestServer, Arc<tokio::sync::Notify>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let shutdown_done = Arc::new(tokio::sync::Notify::new());
@@ -137,15 +142,7 @@ pub(super) async fn spawn_dropping_server()
 /// # Errors
 ///
 /// Returns an error if the connection fails.
-pub(super) async fn create_send_client(
-    addr: SocketAddr,
-) -> Result<
-    WireframeClient<
-        crate::serializer::BincodeSerializer,
-        crate::rewind_stream::RewindStream<tokio::net::TcpStream>,
-    >,
-    Box<dyn std::error::Error + Send + Sync>,
-> {
+pub(super) async fn create_send_client(addr: SocketAddr) -> TestResult<SendClient> {
     create_send_client_with_max_frame(addr, DEFAULT_MAX_FRAME).await
 }
 
@@ -157,13 +154,7 @@ pub(super) async fn create_send_client(
 pub(super) async fn create_send_client_with_max_frame(
     addr: SocketAddr,
     max_frame_length: usize,
-) -> Result<
-    WireframeClient<
-        crate::serializer::BincodeSerializer,
-        crate::rewind_stream::RewindStream<tokio::net::TcpStream>,
-    >,
-    Box<dyn std::error::Error + Send + Sync>,
-> {
+) -> TestResult<SendClient> {
     Ok(WireframeClient::builder()
         .max_frame_length(max_frame_length)
         .connect(addr)
@@ -177,16 +168,7 @@ pub(super) async fn create_send_client_with_max_frame(
 /// Returns an error if the connection fails.
 pub(super) async fn create_send_client_with_error_hook(
     addr: SocketAddr,
-) -> Result<
-    (
-        WireframeClient<
-            crate::serializer::BincodeSerializer,
-            crate::rewind_stream::RewindStream<tokio::net::TcpStream>,
-        >,
-        Arc<AtomicBool>,
-    ),
-    Box<dyn std::error::Error + Send + Sync>,
-> {
+) -> TestResult<(SendClient, Arc<AtomicBool>)> {
     let hook_invoked = Arc::new(AtomicBool::new(false));
     let flag = hook_invoked.clone();
     let client = WireframeClient::builder()

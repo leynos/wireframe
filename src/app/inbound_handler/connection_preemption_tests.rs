@@ -14,7 +14,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use wireframe_testing::{TestError, TestResult};
 
 #[cfg(feature = "metrics")]
 use crate::metrics::{PUSH_WRITES_ABANDONED, close::CLOSE_PREEMPTIONS};
@@ -22,6 +21,7 @@ use crate::{
     app::PushWriteDiagnostics,
     close::{CloseControl, CloseError, CloseMode, CloseRequest, DrainSignal},
     push::{PushError, PushPolicy, PushPriority, PushQueues},
+    testkit::{TestError, TestResult},
 };
 
 /// Which close preempts the loop.

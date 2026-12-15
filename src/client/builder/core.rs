@@ -7,7 +7,7 @@
 //! keep their meaning, and `for_stream` retypes it for a caller-supplied
 //! transport.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use tokio::net::TcpStream;
 
@@ -15,11 +15,14 @@ use crate::{
     client::{
         ClientCodecConfig,
         SocketOptions,
+        assembly::EnvelopeOps,
         connect_parts::ClientBuildParts,
         hooks::{LifecycleHooks, RequestHooks},
         preamble_exchange::PreambleConfig,
         tracing_config::TracingConfig,
     },
+    fragment::FragmentationConfig,
+    message_assembler::MessageAssembler,
     preamble::DEFAULT_PREAMBLE_TIMEOUT,
     serializer::BincodeSerializer,
 };
@@ -67,6 +70,12 @@ pub struct WireframeClientBuilder<
     pub(crate) request_hooks: RequestHooks<C>,
     /// Span levels and timing switches copied into each connection.
     pub(crate) tracing_config: TracingConfig,
+    /// Optional transport fragmentation settings for each connection.
+    pub(crate) fragmentation: Option<FragmentationConfig>,
+    /// Optional protocol assembler shared by each connection.
+    pub(crate) message_assembler: Option<Arc<dyn MessageAssembler>>,
+    /// Serializer-bound envelope operations required by either layer.
+    pub(crate) envelope_ops: Option<EnvelopeOps<S>>,
 }
 
 impl WireframeClientBuilder<BincodeSerializer, (), ()> {
@@ -91,6 +100,9 @@ impl WireframeClientBuilder<BincodeSerializer, (), ()> {
             lifecycle_hooks: LifecycleHooks::default(),
             request_hooks: RequestHooks::default(),
             tracing_config: TracingConfig::default(),
+            fragmentation: None,
+            message_assembler: None,
+            envelope_ops: None,
         }
     }
 }
@@ -111,6 +123,9 @@ impl<S, P, C, F, T> WireframeClientBuilder<S, P, C, F, T> {
             lifecycle_hooks: self.lifecycle_hooks,
             request_hooks: self.request_hooks,
             tracing_config: self.tracing_config,
+            fragmentation: self.fragmentation,
+            message_assembler: self.message_assembler,
+            envelope_ops: self.envelope_ops,
         }
     }
 }

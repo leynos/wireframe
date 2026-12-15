@@ -223,23 +223,14 @@ where
             .unwrap_or_else(|| Poll::Ready(None))
     }
 
-    /// Handle one inbound stream frame, including hooks and terminal errors.
-    fn handle_stream_bytes(
+    /// Handle one complete logical message, including terminal errors.
+    fn handle_stream_message(
         &mut self,
-        mut bytes: BytesMut,
+        bytes: &BytesMut,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<P, ClientError>>> {
         let frame_bytes = bytes.len();
-        let origin = FrameOrigin::StreamResponse;
-        if let Err(source) =
-            self.client
-                .invoke_inbound_hooks(&mut bytes, origin, Some(self.correlation_id))
-        {
-            self.terminate_with_error(ClientError::HookRejected { origin, source });
-            return self.poll_after_termination(cx);
-        }
-
-        let result = self.process_frame(&bytes);
+        let result = self.process_frame(bytes);
         self.on_frame_received(frame_bytes, result.as_ref());
         match result {
             Some(Err(error)) => {
@@ -335,21 +326,23 @@ where
             return Poll::Ready(None);
         }
 
-        // Poll the underlying Framed transport directly. Framed<T, Codec> is
-        // Unpin when T: Unpin, which ClientStream guarantees.
-        match Pin::new(&mut this.client.framed).poll_next(cx) {
+        // The shared receive helper applies the assembly layers when they are
+        // enabled and otherwise polls exactly one physical frame.
+        match this.client.poll_logical_frame(
+            cx,
+            FrameOrigin::StreamResponse,
+            Some(this.correlation_id),
+        ) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(None) => {
                 this.terminate_with_error(ClientError::disconnected());
                 this.poll_after_termination(cx)
             }
-            Poll::Ready(Some(Err(e))) => {
-                this.terminate_with_error(ClientError::from(e));
+            Poll::Ready(Some(Err(error))) => {
+                this.terminate_with_error(error);
                 this.poll_after_termination(cx)
             }
-            Poll::Ready(Some(Ok(frame))) => {
-                this.handle_stream_bytes(F::into_payload_buffer(frame), cx)
-            }
+            Poll::Ready(Some(Ok(bytes))) => this.handle_stream_message(&bytes, cx),
         }
     }
 }

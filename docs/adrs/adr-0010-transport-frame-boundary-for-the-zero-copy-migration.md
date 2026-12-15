@@ -15,6 +15,9 @@ under roadmap item `11.2.2` and reviewed under `14.2.1`; and no new
 final outbound copy is removed under roadmap item `11.1.2`, and the sole-owner
 boundary is guarded under roadmap item `11.2.3`.
 
+Amended by ADR-0030 (2026-12-10). The removal claim is limited to the
+contract-forced serializer materialization; see [Amendments](#amendments).
+
 ## Date
 
 Proposed 2026-04-12. Accepted 2026-06-22.
@@ -308,3 +311,15 @@ decision; it is the copy roadmap item `11.1.1` removes, and it does not alter
 the transport-frame boundary. The per-seam counts and their assertions are
 recorded in
 [`zero-copy-benchmark-baselines.md`](../zero-copy-benchmark-baselines.md).
+
+## Amendments
+
+### Amendment by ADR-0030 (2026-12-10)
+
+[ADR 0030](adr-0030-removal-criteria-for-the-serializer-materialization.md)
+supersedes the sentence in the addendum of 2026-11-20 that item `11.1.2`
+"removes one allocation and one copy on the outbound default path". The removal
+is limited to the contract-forced serializer materialization: a serializer that
+returns a shared buffer stops copying, while the Bincode default path still
+encodes its typed message once. The transport-frame boundary decision above is
+unchanged.
