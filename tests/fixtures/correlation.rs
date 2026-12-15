@@ -12,7 +12,7 @@ use wireframe::{
     app::Envelope,
     connection::ConnectionActor,
     correlation::CorrelatableFrame,
-    response::FrameStream,
+    response::{FrameStream, Response},
 };
 /// Re-export `TestResult` from `wireframe_testing` for use in steps.
 pub use wireframe_testing::TestResult;
@@ -25,6 +25,9 @@ use crate::build_small_queues;
 /// The second frame carries its own identifier so the no-request-id scenario
 /// can prove that frame keeps it rather than having it cleared.
 const MULTI_PACKET_FRAMES: [(Option<u64>, u8); 2] = [(None, 1), (Some(99), 2)];
+
+/// Identifiers the follow-ups in the composed response carry.
+const FOLLOW_UP_IDS: [Option<u64>; 2] = [Some(99), None];
 
 #[derive(Debug, Default)]
 /// Test world capturing correlation expectations for frame emission.
@@ -97,6 +100,61 @@ impl CorrelationWorld {
             .run(&mut self.frames)
             .await
             .map_err(|e| format!("actor run failed: {e:?}"))?;
+        Ok(())
+    }
+
+    /// Run one composed response and collect its frames.
+    ///
+    /// # Errors
+    /// Returns an error if the scenario has no request correlation id or the
+    /// actor fails.
+    pub async fn process_follow_ups(&mut self) -> TestResult {
+        let expected = self
+            .expected
+            .ok_or("follow-up scenario requires a correlation id")?;
+        let response: Response<Envelope, ()> = Response::Single(Envelope::new(1, None, vec![1]))
+            .with_follow_ups(vec![
+                Envelope::new(2, Some(99), vec![2]),
+                Envelope::new(3, None, vec![3]),
+            ]);
+        self.frames =
+            wireframe::connection::test_support::install_response(response, Some(expected))
+                .await
+                .map_err(|error| format!("actor response failed: {error:?}"))?;
+        self.own_ids = FOLLOW_UP_IDS.to_vec();
+        Ok(())
+    }
+
+    /// Verify that the reply inherited the request id while each follow-up
+    /// kept the identifier it supplied.
+    ///
+    /// # Errors
+    /// Returns an error if the reply or any follow-up carries an unexpected
+    /// identifier.
+    pub fn verify_follow_ups(&self) -> TestResult {
+        let expected = self
+            .expected
+            .ok_or("follow-up scenario requires a correlation id")?;
+        let reply = self
+            .frames
+            .first()
+            .ok_or("the composed response wrote no reply")?;
+        if reply.correlation_id() != Some(expected) {
+            return Err(format!("the reply must use correlation id {expected}").into());
+        }
+        let observed: Vec<Option<u64>> = self
+            .frames
+            .iter()
+            .skip(1)
+            .map(CorrelatableFrame::correlation_id)
+            .collect();
+        if observed != self.own_ids {
+            return Err(format!(
+                "follow-ups changed their identifiers: {observed:?} != {:?}",
+                self.own_ids
+            )
+            .into());
+        }
         Ok(())
     }
 

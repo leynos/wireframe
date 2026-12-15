@@ -141,6 +141,7 @@ async fn an_expired_deadline_is_abandoned_before_delivery(
     let reply = ReplyDelivery {
         span: delivery,
         response: Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
+        follow_ups: Vec::new(),
     };
     let dispatch = {
         let mut ctx = harness.context();
@@ -161,6 +162,105 @@ async fn an_expired_deadline_is_abandoned_before_delivery(
     assert!(
         harness.close_control.is_aborting(),
         "the expiry must escalate to an immediate close"
+    );
+}
+
+/// A close composed with follow-ups survives a replacement, in either mode.
+///
+/// This is the mixed-wrapper case middleware creates. The handler returns
+/// `reply.close_after(mode).with_follow_ups(..)` or
+/// `reply.with_follow_ups(..).close_after(mode)`, so the close sits inside a
+/// follow-up wrapper; middleware then replaces the body with a plain response.
+/// The close the handler asked for must still be selected, and a graceful one
+/// must still be bounded from the handler's start.
+#[rstest::rstest]
+#[case::graceful_inside(CloseMode::graceful(std::time::Duration::from_secs(5)), true)]
+#[case::graceful_outside(CloseMode::graceful(std::time::Duration::from_secs(5)), false)]
+#[case::immediate_inside(CloseMode::Immediate, true)]
+#[case::immediate_outside(CloseMode::Immediate, false)]
+fn a_composed_close_survives_replacement(#[case] mode: CloseMode, #[case] inside: bool) {
+    let started = Instant::now();
+    let finished = started + std::time::Duration::from_secs(1);
+    let composed: Response<Envelope, ErasedProtocolError> = if inside {
+        Response::Single(Envelope::new(7, Some(3), vec![b'H']))
+            .close_after(mode)
+            .with_follow_ups([Envelope::new(8, Some(9), vec![b'F'])])
+    } else {
+        Response::Single(Envelope::new(7, Some(3), vec![b'H']))
+            .with_follow_ups([Envelope::new(8, Some(9), vec![b'F'])])
+            .close_after(mode)
+    };
+    let handler = composed.close_mode().map(|requested| (requested, started));
+
+    let close = effective_reply_close(None, handler, Some(started), finished);
+
+    assert_eq!(
+        close.mode(),
+        Some(mode),
+        "the composed close must survive a middleware replacement"
+    );
+    let expected = match mode {
+        CloseMode::Graceful { .. } => Some(started + std::time::Duration::from_secs(5)),
+        CloseMode::Immediate => None,
+    };
+    assert_eq!(
+        close.expires_at(),
+        expected,
+        "a graceful composed close stays bounded from the handler's start"
+    );
+}
+
+/// A close composed with follow-ups bounds delivery while middleware is pending.
+///
+/// Middleware can hold the handler's response while it awaits a slow step. The
+/// delivered value is the composition itself, so the close travels with it and
+/// the graceful deadline must still be measured from the handler's start; a
+/// deadline that has already passed abandons the reply before any frame.
+#[rstest::rstest]
+#[case::graceful(false)]
+#[case::immediate(true)]
+#[tokio::test(start_paused = true)]
+async fn a_composed_close_bounds_a_pending_reply(
+    #[case] applied_immediate: bool,
+    #[from(close_harness)] mut harness: CloseHarness,
+) {
+    let started = Instant::now();
+    let composed: Response<Envelope, ErasedProtocolError> =
+        Response::Single(Envelope::new(7, Some(3), vec![b'H']))
+            .with_follow_ups([Envelope::new(8, Some(9), vec![b'F'])])
+            .close_after(CloseMode::graceful(std::time::Duration::from_secs(5)));
+    let close = if applied_immediate {
+        ReplyClose::bounded(Some(CloseMode::Immediate), Some(started))
+    } else {
+        ReplyClose::new(composed.close_mode(), started)
+    };
+    let now = started + std::time::Duration::from_secs(6);
+    let delivery = DeliverySpan {
+        request_id: 7,
+        correlation_id: Some(3),
+        is_streaming: false,
+    };
+    let reply = ReplyDelivery {
+        span: delivery,
+        response: composed,
+        follow_ups: Vec::new(),
+    };
+
+    let dispatch = {
+        let mut ctx = harness.context();
+        deliver_then_close(&mut ctx, reply, close, now)
+            .await
+            .expect("an expired deadline is not a transport error")
+    };
+
+    assert_eq!(
+        dispatch,
+        Dispatch::Stop,
+        "a pending reply past its composed deadline must stop dispatch"
+    );
+    assert!(
+        harness.sink.frames.is_empty(),
+        "no reply or follow-up frame may be written after the deadline"
     );
 }
 
@@ -194,6 +294,7 @@ async fn a_slow_hook_past_the_reply_deadline_writes_nothing() {
     let reply = ReplyDelivery {
         span: delivery,
         response: Response::Single(Envelope::new(7, Some(3), vec![b'H'])),
+        follow_ups: Vec::new(),
     };
 
     let dispatch = {

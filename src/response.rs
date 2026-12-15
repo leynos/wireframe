@@ -1,8 +1,9 @@
 //! Response and error types for handler outputs.
 //!
 //! `Response` lets handlers return single frames, multiple frames, multi-packet
-//! channels or a stream of frames. `WireframeError` distinguishes transport
-//! errors from protocol errors when streaming.
+//! channels or a stream of frames, optionally followed by frames written after
+//! the reply. `WireframeError` distinguishes transport errors from protocol
+//! errors when streaming.
 //!
 //! # Examples
 //!
@@ -35,8 +36,11 @@ use futures::{Stream, StreamExt, stream};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::close::CloseMode;
 pub use crate::{NoProtocolError, WireframeError};
+use crate::{
+    close::CloseMode,
+    response_follow_up_stream::{FollowUpStreamState, next_follow_up_frame},
+};
 
 /// A type alias for a type-erased, dynamically dispatched stream of frames.
 ///
@@ -95,6 +99,41 @@ pub enum Response<F, E = NoProtocolError> {
     MultiPacket(mpsc::Receiver<F>),
     /// A response with no frames.
     Empty,
+    /// A reply followed by frames written after it.
+    ///
+    /// `reply` is delivered exactly like the response it wraps, including the
+    /// request's correlation identifier. `follow_ups` are written after the
+    /// reply and, for a streamed reply, after its protocol terminator. Each
+    /// follow-up keeps the correlation identifier it already carries,
+    /// including none; the request's identifier is never stamped onto it.
+    ///
+    /// This is the supported way for one handler to emit a correlated reply
+    /// and then uncorrelated notifications on its own connection, as protocols
+    /// such as Hotline require. Ordinary pushes to the connection's push
+    /// queues remain unordered relative to the reply; see
+    /// [`Response::with_follow_ups`].
+    ///
+    /// Only a reply that completes owes follow-ups. A reply that fails writes
+    /// none, and one abandoned by shutdown or the peer's idle grace stops at
+    /// the point it was abandoned. A failed reply still reports its protocol
+    /// error and still runs the completion hook, exactly as it would without
+    /// follow-ups; an abandoned write suppresses the hook because the
+    /// connection is closing.
+    ///
+    /// Middleware that returns a fresh
+    /// [`ServiceResponse`](crate::middleware::ServiceResponse) discards the
+    /// composition along with the rest of the deferred body.
+    ///
+    /// Each follow-up is written as one application frame, so the codec's
+    /// maximum frame length and the `before_send` hook's size rules apply
+    /// exactly as they do to a reply frame; a frame the codec rejects ends the
+    /// connection.
+    WithFollowUps {
+        /// The reply, delivered first.
+        reply: Box<Self>,
+        /// Frames written after the reply, in order.
+        follow_ups: Vec<F>,
+    },
     /// A reply after which the server closes the connection.
     ///
     /// The server delivers `reply` exactly as it would on its own, then closes
@@ -123,6 +162,11 @@ impl<F: std::fmt::Debug, E> std::fmt::Debug for Response<F, E> {
             Self::Stream(_) => f.write_str("Stream(..)"),
             Self::MultiPacket(_) => f.write_str("MultiPacket(..)"),
             Self::Empty => f.write_str("Empty"),
+            Self::WithFollowUps { reply, follow_ups } => f
+                .debug_struct("WithFollowUps")
+                .field("reply", reply)
+                .field("follow_ups", follow_ups)
+                .finish(),
             Self::CloseAfter { reply, mode } => f
                 .debug_struct("CloseAfter")
                 .field("reply", reply)
@@ -189,10 +233,18 @@ impl<F, E> Response<F, E> {
     /// Nested requests collapse to one: the outermost mode is the one the
     /// handler applied last, so it wins. This is the non-consuming twin of
     /// [`Self::split_close`].
+    ///
+    /// Follow-up wrappers are traversed, so a close composed either way round
+    /// — `reply.close_after(mode).with_follow_ups(frames)` or
+    /// `reply.with_follow_ups(frames).close_after(mode)` — is still visible to
+    /// the connection's deferred close slot. A handler's close must survive
+    /// middleware that replaces the response, and the slot is the only place
+    /// that sees it before the deferred body is taken.
     #[must_use]
     pub(crate) const fn close_mode(&self) -> Option<CloseMode> {
         match self {
             Self::CloseAfter { mode, .. } => Some(*mode),
+            Self::WithFollowUps { reply, .. } => reply.close_mode(),
             _ => None,
         }
     }
@@ -201,6 +253,7 @@ impl<F, E> Response<F, E> {
     ///
     /// Nested requests collapse to one: the outermost mode is the one the
     /// handler applied last, so it wins.
+    #[cfg(test)]
     pub(crate) fn split_close(self) -> (Self, Option<CloseMode>) {
         let mut response = self;
         let mut close = None;
@@ -269,6 +322,20 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
     /// stream. `Response::CloseAfter` yields its reply's frames; the close it
     /// asked for is dropped, because a frame stream has no connection.
     ///
+    /// # Flattening a composition loses its correlation distinction
+    ///
+    /// A [`Response::WithFollowUps`] yields its reply frames followed by its
+    /// follow-ups, all as plain frames. The stream carries no record of which
+    /// item was a reply and which was a follow-up, so installing the flattened
+    /// stream as [`Response::Stream`] erases the distinction: when the request
+    /// has a correlation identifier, that identifier is stamped onto every
+    /// item, including the former follow-ups, and the stream terminator
+    /// follows them instead of separating them from the reply. Without a
+    /// request identifier, each item keeps the identifier it already carries,
+    /// but the terminator still follows the former follow-ups. Use the
+    /// composition itself, rather than `into_stream`, when the follow-ups must
+    /// keep their own identifiers.
+    ///
     /// # Examples
     ///
     /// ```
@@ -298,6 +365,14 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
             // A stream of frames cannot carry the close, so only the reply
             // survives the conversion.
             Self::CloseAfter { reply, .. } => reply.into_stream(),
+            Self::WithFollowUps { reply, follow_ups } => stream::unfold(
+                FollowUpStreamState::Reply {
+                    stream: reply.into_stream(),
+                    follow_ups,
+                },
+                next_follow_up_frame::<F, E>,
+            )
+            .boxed(),
         }
     }
 }
@@ -305,3 +380,7 @@ impl<F: Send + 'static, E: Send + 'static> Response<F, E> {
 #[cfg(all(test, not(loom)))]
 #[path = "response_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(loom)))]
+#[path = "response_follow_ups_tests.rs"]
+mod follow_up_tests;
