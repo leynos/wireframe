@@ -4445,7 +4445,7 @@ Without message assembly, `WireframeClient::call_correlated` reads exactly one
 physical frame and compares its correlation identifier with the request's. With
 assembling enabled it reads one logical message, which may take several
 physical frames, before that comparison, so a fragmented reply is not mistaken
-for a follow-up. A follow-up is not demultiplexed for you: one that carries a
+for a follow-up. The client does not demultiplex follow-ups: one that carries a
 different identifier makes the call return `ClientError::CorrelationMismatch`,
 while one that carries the request's identifier is returned as the reply. A
 decoding failure is reported before the correlation check. An application that
