@@ -33,11 +33,12 @@ use super::{
     ConnectionActor,
     ConnectionChannels,
     UntrackedActorInit,
-    event::Event,
     multi_packet::MultiPacketContext,
     output::ActiveOutput,
-    state::ActorState,
 };
+// Re-exported for the sibling test modules that drive the actor's event loop
+// directly; the modules themselves are private to `connection`.
+pub(super) use super::{event::Event, state::ActorState};
 use crate::{
     NoProtocolError,
     app::Envelope,

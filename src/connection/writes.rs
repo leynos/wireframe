@@ -109,8 +109,10 @@ where
         self.dispatch_event(event, &mut step)?;
         if self.flush_or_cancel(pushes, frames, sink).await? == WriteOutcome::Cancelled {
             // A cancelled write abandons the response; clearing the output
-            // drops the stream or receiver and any follow-ups it still owed.
+            // drops the stream or receiver and any follow-ups it still owed,
+            // and the deferred hook must not run for it on a later write.
             self.active_output.clear();
+            self.discard_deferred_command_end();
             return Ok(Some(ResponseOutcome::Cancelled));
         }
         self.run_deferred_command_end();

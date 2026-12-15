@@ -8,16 +8,22 @@
 use std::{
     future::Future,
     io,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc,
+        Mutex,
+        PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use rstest::rstest;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::timeout};
+use tokio_util::sync::CancellationToken;
 
-use super::test_actor;
+use super::{ActorState, Event, test_actor, test_actor_with_shutdown};
 use crate::{
     app::Envelope,
-    connection::{FrameSink, PushSink},
+    connection::{FrameSink, PushSink, ResponseOutcome},
     hooks::{CustomProtocolHooks, ProtocolHooks},
     response::{FrameStream, Response},
 };
@@ -132,6 +138,104 @@ async fn completion_hook_runs_after_the_terminator_is_written(#[case] is_streami
         vec!["write", "write", "hook"],
         "the completion hook must run only after the terminator write"
     );
+}
+
+/// A cancelled response must not leave its completion hook pending.
+///
+/// A streamed reply schedules its hook before the terminator is written. When
+/// the write is abandoned, the pending flag must be cleared with the output;
+/// otherwise a later successful write on the same connection would run the
+/// cancelled response's `on_command_end` in its place.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_response_does_not_run_its_hook_on_a_later_write() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook_calls = Arc::clone(&calls);
+    let hooks = CustomProtocolHooks {
+        on_command_end: Some(Box::new(move |_ctx| {
+            hook_calls.fetch_add(1, Ordering::SeqCst);
+        })),
+        stream_end: Some(Box::new(|_ctx| Some(Envelope::new(9, None, vec![])))),
+        ..CustomProtocolHooks::default()
+    };
+    let shutdown = CancellationToken::new();
+    let mut actor =
+        test_actor_with_shutdown(shutdown.clone(), hooks.into()).expect("actor should build");
+    let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![Ok(
+        Envelope::new(1, None, vec![1]),
+    )]));
+    actor
+        .set_response(Some(stream))
+        .expect("a stream can be installed");
+
+    // Schedule the hook exactly as a terminator write does, then cancel the
+    // connection so the buffered frame's write is abandoned.
+    actor.defer_command_end();
+    shutdown.cancel();
+    let mut state = ActorState::new(true, false);
+    let cancelled = timeout(
+        std::time::Duration::from_secs(5),
+        actor.dispatch_and_write(
+            Event::Response(Some(Ok(Envelope::new(2, None, vec![2])))),
+            &mut state,
+            &mut GatedSink,
+        ),
+    )
+    .await
+    .expect("the cancellation must not hang")
+    .expect("cancellation is not a transport error");
+    assert_eq!(
+        cancelled,
+        Some(ResponseOutcome::Cancelled),
+        "the buffered write must be abandoned"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the cancellation branch must not run the deferred hook"
+    );
+
+    // A later successful write reaches run_deferred_command_end. If the flag
+    // survived the cancellation, it would run the cancelled response's hook.
+    let mut later_state = ActorState::new(false, false);
+    actor
+        .dispatch_and_write(Event::Idle, &mut later_state, &mut ReadySink)
+        .await
+        .expect("an idle event is not a transport error");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a later write must not run the cancelled response's completion hook"
+    );
+}
+
+/// Sink whose writes never resolve, so cancellation abandons them.
+struct GatedSink;
+
+impl FrameSink<Envelope> for GatedSink {
+    fn send_frame(&mut self, _frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::pending()
+    }
+}
+
+impl PushSink<Envelope> for GatedSink {
+    fn send_push(&mut self, _frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::pending()
+    }
+}
+
+/// Sink that accepts every write immediately.
+struct ReadySink;
+
+impl FrameSink<Envelope> for ReadySink {
+    fn send_frame(&mut self, _frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
+}
+
+impl PushSink<Envelope> for ReadySink {
+    fn send_push(&mut self, _frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
 }
 
 #[tokio::test]

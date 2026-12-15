@@ -115,6 +115,7 @@ where
                 event = self.next_event_in_bounded_drain(&state, watch_shutdown) => event,
                 () = grace.as_mut() => {
                     self.cancel_stalled_response();
+                    self.discard_deferred_command_end();
                     return Ok(ResponseOutcome::Cancelled);
                 }
             };
@@ -127,8 +128,10 @@ where
                 ResponseCancellationReason::Shutdown.record();
                 self.discard_push_lanes();
                 // The abandoned stream or receiver and its follow-ups must not
-                // outlive the response; clearing the output drops both.
+                // outlive the response; clearing the output drops both, and
+                // its deferred hook must not run for a later write.
                 self.active_output.clear();
+                self.discard_deferred_command_end();
                 return Ok(ResponseOutcome::Cancelled);
             }
             if shutdown_observed {
@@ -148,6 +151,7 @@ where
             self.dispatch_event(event, &mut step)?;
             if self.write_after_peer_close(output, sink).await? == WriteOutcome::Cancelled {
                 self.active_output.clear();
+                self.discard_deferred_command_end();
                 return Ok(ResponseOutcome::Cancelled);
             }
             self.run_deferred_command_end();

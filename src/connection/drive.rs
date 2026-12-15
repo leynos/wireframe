@@ -245,6 +245,16 @@ where
     /// fails.
     pub(super) const fn defer_command_end(&mut self) { self.command_end_pending = true; }
 
+    /// Discard a deferred completion hook for a response that is cancelled.
+    ///
+    /// A streamed reply schedules its hook before the terminator is written.
+    /// When the write is abandoned the hook must not run, and it must not
+    /// linger for a later successful write to run in the cancelled response's
+    /// place, so every cancellation path clears the flag alongside the output.
+    pub(super) const fn discard_deferred_command_end(&mut self) {
+        self.command_end_pending = false;
+    }
+
     /// Run a deferred completion hook once the final frame has been written.
     pub(super) fn run_deferred_command_end(&mut self) {
         if std::mem::take(&mut self.command_end_pending) {
