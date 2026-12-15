@@ -27,41 +27,48 @@ use crate::{
 /// The composed-close test needs the last follow-up's write to be pending while
 /// the earlier frames are already accepted, so it can prove no close is
 /// requested until that final frame is written.
-struct GateAfterFirstFollowUp {
+struct GateLastFollowUp {
     /// Released by the test to let the final follow-up write finish.
     gate: Arc<Notify>,
-    /// Records every accepted frame in order.
+    /// Records each frame when its write completes, not when it is attempted.
     frames: RecordingSink,
-    /// How many follow-up frames have been accepted so far.
-    follow_ups_seen: usize,
+    /// How many follow-up writes have started so far.
+    follow_ups_started: usize,
+    /// How many follow-ups the composition owes, so the gate targets the last.
+    follow_up_total: usize,
 }
 
-impl GateAfterFirstFollowUp {
-    /// Accept one frame, gating once the first follow-up has been recorded.
+impl GateLastFollowUp {
+    /// Accept one frame, gating the final follow-up until the test releases it.
     ///
     /// `is_follow_up` distinguishes the reply from the frames after it; the
-    /// reply is the only frame that carries the request correlation here.
+    /// reply is the only frame that carries the request correlation here. The
+    /// frame is recorded only once its send future resolves, so `frames()`
+    /// holds completed writes; the gate parks the last follow-up before it
+    /// records, leaving the earlier frames complete while that write pends.
     fn accept(
         &mut self,
         frame: &Envelope,
         is_follow_up: bool,
     ) -> impl Future<Output = io::Result<()>> + Send + use<> {
-        self.frames.record(frame);
         if is_follow_up {
-            self.follow_ups_seen += 1;
+            self.follow_ups_started += 1;
         }
         let gate = Arc::clone(&self.gate);
-        let should_wait = self.follow_ups_seen == 1 && is_follow_up;
+        let should_wait = is_follow_up && self.follow_ups_started == self.follow_up_total;
+        let frames = self.frames.clone();
+        let recorded = frame.clone();
         async move {
             if should_wait {
                 gate.notified().await;
             }
+            frames.record(&recorded);
             Ok(())
         }
     }
 }
 
-impl FrameSink<Envelope> for GateAfterFirstFollowUp {
+impl FrameSink<Envelope> for GateLastFollowUp {
     fn send_frame(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
         // The reply is the only frame stamped with the request correlation.
         let is_follow_up = frame.correlation_id() != Some(7);
@@ -69,7 +76,7 @@ impl FrameSink<Envelope> for GateAfterFirstFollowUp {
     }
 }
 
-impl PushSink<Envelope> for GateAfterFirstFollowUp {
+impl PushSink<Envelope> for GateLastFollowUp {
     fn send_push(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
         self.accept(&frame, true)
     }
@@ -132,10 +139,11 @@ async fn a_composed_reply_writes_follow_ups_before_an_immediate_close(
     // already accepted when the close decision could otherwise be taken.
     let frames = RecordingSink::default();
     let observed = frames.clone();
-    let mut sink = GateAfterFirstFollowUp {
+    let mut sink = GateLastFollowUp {
         gate: Arc::clone(&gate),
         frames,
-        follow_ups_seen: 0,
+        follow_ups_started: 0,
+        follow_up_total: 2,
     };
     let response = Response::Single(Envelope::new(1, None, vec![1]))
         .with_follow_ups([
