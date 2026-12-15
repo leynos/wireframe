@@ -4441,11 +4441,11 @@ the follow-ups, then close; the outermost `close_after` wins when both are
 given. The close is recorded when the handler publishes its response, so it
 still applies if middleware replaces the body.
 
-`WireframeClient::call_correlated` reads exactly one frame and compares its
-correlation identifier with the request's. With message assembly enabled it
-reads as many physical frames as the assembly needs to produce one logical
-message before that comparison, so a fragmented reply is not mistaken for a
-follow-up. A follow-up is not demultiplexed for you: one that carries a
+Without message assembly, `WireframeClient::call_correlated` reads exactly one
+physical frame and compares its correlation identifier with the request's. With
+assembling enabled it reads one logical message, which may take several
+physical frames, before that comparison, so a fragmented reply is not mistaken
+for a follow-up. A follow-up is not demultiplexed for you: one that carries a
 different identifier makes the call return `ClientError::CorrelationMismatch`,
 while one that carries the request's identifier is returned as the reply. A
 decoding failure is reported before the correlation check. An application that

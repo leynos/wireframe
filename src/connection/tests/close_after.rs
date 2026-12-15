@@ -9,12 +9,7 @@
 //! connection task to close, so there the reply is all that happens and the
 //! unrecordable close is returned to the caller.
 
-use std::{
-    future::Future,
-    io,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
-};
+use std::{future::Future, io, sync::Arc, time::Duration};
 
 use rstest::{fixture, rstest};
 use tokio::sync::Notify;
@@ -22,51 +17,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::{test_actor, test_actor_with_shutdown};
 use crate::{
-    app::{Envelope, Packet},
+    app::Envelope,
     close::{CloseControl, CloseError, CloseMode, ClosedGuard},
     connection::{ConnectionActor, FrameSink, PushSink, ResponseOutcome},
     hooks::ProtocolHooks,
     response::Response,
 };
-
-/// Sink that records each frame it was given, in order.
-#[derive(Clone, Default)]
-struct RecordingSink {
-    /// Frame identifiers written, in order.
-    frames: Arc<Mutex<Vec<u32>>>,
-}
-
-impl RecordingSink {
-    /// The identifiers written so far.
-    fn frames(&self) -> Vec<u32> {
-        self.frames
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// Record one frame identifier.
-    fn record(&self, frame: &Envelope) {
-        self.frames
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(frame.id());
-    }
-}
-
-impl FrameSink<Envelope> for RecordingSink {
-    fn send_frame(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
-        self.record(&frame);
-        std::future::ready(Ok(()))
-    }
-}
-
-impl PushSink<Envelope> for RecordingSink {
-    fn send_push(&mut self, frame: Envelope) -> impl Future<Output = io::Result<()>> + Send {
-        self.record(&frame);
-        std::future::ready(Ok(()))
-    }
-}
 
 /// Sink that records how many frames it was given.
 #[derive(Default)]
@@ -184,7 +140,7 @@ fn a_standalone_actor_reports_an_unrecordable_reply_close() {
 }
 
 /// An actor serving a connection whose close control the test can read.
-struct Served {
+pub(super) struct Served {
     /// Close control installed on the actor.
     control: Arc<CloseControl>,
     /// Token whose cancellation stops the actor's writes.
@@ -196,11 +152,11 @@ struct Served {
 }
 
 /// A served actor, or the reason its push queues could not be built.
-type ServedResult = Result<Served, crate::push::PushConfigError>;
+pub(super) type ServedResult = Result<Served, crate::push::PushConfigError>;
 
 /// Build an actor with an attached close control installed.
 #[fixture]
-fn served() -> ServedResult {
+pub(super) fn served() -> ServedResult {
     let control = Arc::new(CloseControl::new());
     let guard = ClosedGuard::attach(Arc::clone(&control));
     let shutdown = CancellationToken::new();
@@ -250,47 +206,6 @@ async fn a_served_connection_is_closed_once_the_reply_is_written(
         served.control.drain_deadline().is_some(),
         is_draining,
         "the close uses the mode the reply asked for"
-    );
-}
-
-/// A composed reply writes the reply and its follow-ups before the close.
-///
-/// The production path must deliver every frame the composition owes before an
-/// immediate close ends the connection, so a client sees the reply and its
-/// follow-ups and only then the end of the stream.
-#[rstest]
-#[tokio::test]
-async fn a_composed_reply_writes_follow_ups_before_an_immediate_close(
-    #[from(served)] built: ServedResult,
-) {
-    let mut served = built.expect("actor should build");
-    let mut sink = RecordingSink::default();
-    let response = Response::Single(Envelope::new(1, None, vec![1]))
-        .with_follow_ups([
-            Envelope::new(2, Some(9), vec![2]),
-            Envelope::new(3, None, vec![3]),
-        ])
-        .close_after(CloseMode::Immediate);
-
-    let outcome = served
-        .actor
-        .install_response(response, Some(7), &mut sink)
-        .await
-        .expect("the composed reply should be delivered");
-
-    assert_eq!(outcome, ResponseOutcome::Completed);
-    assert_eq!(
-        sink.frames(),
-        vec![1, 2, 3],
-        "the reply precedes its follow-ups, and both precede the close"
-    );
-    assert!(
-        served.actor.is_closing(),
-        "the immediate close applies only after every owed frame is written"
-    );
-    assert!(
-        served.control.drain_deadline().is_none(),
-        "an immediate close records no deadline"
     );
 }
 
@@ -374,3 +289,6 @@ async fn a_reply_that_cannot_be_written_requests_no_close(#[from(served)] built:
         "the transport error ends the connection; no close is recorded on top of it"
     );
 }
+
+#[path = "close_after_composed.rs"]
+mod composed;
