@@ -163,3 +163,118 @@ fn duplicate_identifiers_fail_across_documents() {
 
     assert!(error.contains("duplicate tested-example identifier `sample-1`"));
 }
+
+/// Every document that keeps `rust,ignore` fences, with the count it keeps.
+///
+/// The ledger is the contract behind the figure recorded in the developers'
+/// guide: a document that gains or loses an ignored fence must say so here, so
+/// the recorded figure and the tree cannot drift apart silently. The comment
+/// above each entry names that document's reason for keeping exemptions.
+const EXEMPTION_LEDGER: &[(&str, usize)] = &[
+    // Historical Cucumber guide: the workspace no longer builds cucumber.
+    ("docs/behavioural-testing-in-rust-with-cucumber.md", 9),
+    // Attribute and `#[path]` fragments whose structure lives in the test tree.
+    ("docs/developers-guide.md", 2),
+    // Out-of-inventory design documents and outlines.
+    ("docs/asynchronous-outbound-messaging-design.md", 2),
+    (
+        "docs/execplans/17-3-4-caller-supplied-asynchronous-connector.md",
+        1,
+    ),
+    (
+        "docs/rfcs/rfc-0001-protocol-agnostic-test-harness-lifecycle.md",
+        3,
+    ),
+    ("docs/rust-binary-router-library-design.md", 1),
+    ("docs/zero-copy-migration-guide-outline.md", 11),
+    // GPUI/TOML fragments awaiting an adapter the workspace does not build.
+    ("docs/hardening-wireframe-a-guide-to-production-resilience.md", 2),
+    ("docs/mocking-network-outages-in-rust.md", 5),
+    ("docs/rstest-bdd-users-guide.md", 33),
+    ("docs/rstest-bdd-v0-6-0-migration-guide.md", 22),
+    ("docs/rust-testing-with-rstest-fixtures.md", 6),
+    ("docs/v0-3-0-migration-guide.md", 11),
+    ("docs/whitaker-users-guide.md", 1),
+    ("docs/wireframe-rstest-bdd-users-guide.md", 17),
+    ("docs/wireframe-testing-crate.md", 6),
+];
+
+/// Count the `rust,ignore` fences in `source`.
+fn ignored_fence_count(source: &str) -> usize {
+    source
+        .lines()
+        .filter(|line| {
+            line.trim() == "```rust,ignore" || line.trim() == "~~~rust,ignore"
+        })
+        .count()
+}
+
+/// The ledger matches the tree, and prints the total for the guide's figure.
+#[test]
+fn the_exemption_ledger_matches_the_tree() -> Result<(), String> {
+    let mut offenders = Vec::new();
+    let mut total = 0;
+    for (document, expected) in EXEMPTION_LEDGER {
+        let source = repo_access::read_repo_file(document)
+            .map_err(|error| format!("{document} should be readable: {error}"))?;
+        let actual = ignored_fence_count(&source);
+        total += actual;
+        if actual != *expected {
+            offenders.push(format!(
+                "{document}: ledger says {expected} ignored fences, found {actual}"
+            ));
+        }
+    }
+    if !offenders.is_empty() {
+        return Err(offenders.join("\n"));
+    }
+    println!("rust,ignore exemptions: {total}");
+    Ok(())
+}
+
+/// No document outside the ledger keeps an ignored fence.
+#[test]
+fn no_unledgered_document_keeps_an_ignored_fence() -> Result<(), String> {
+    let dir = repo_access::repo_dir()
+        .map_err(|error| format!("repository root should open: {error}"))?;
+    let mut unledgered = Vec::new();
+    for directory in ["docs", "examples"] {
+        collect_ignored_documents(&dir, camino::Utf8Path::new(directory), &mut unledgered)
+            .map_err(|error| format!("{directory} should be readable: {error}"))?;
+    }
+    if unledgered.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "documents with ignored fences missing from EXEMPTION_LEDGER:\n{}",
+        unledgered.join("\n")
+    ))
+}
+
+/// Walk `directory`, collecting documents that hold an ignored fence but are
+/// absent from [`EXEMPTION_LEDGER`].
+fn collect_ignored_documents(
+    dir: &cap_std::fs_utf8::Dir,
+    directory: &camino::Utf8Path,
+    unledgered: &mut Vec<String>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let entries = dir.read_dir(directory)?;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name()?;
+        let path = directory.join(name);
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_ignored_documents(dir, &path, unledgered)?;
+        } else if path.extension() == Some("md") {
+            let source = dir.read_to_string(&path)?;
+            let ledgers = EXEMPTION_LEDGER
+                .iter()
+                .any(|(document, _)| *document == path.as_str());
+            if ignored_fence_count(&source) > 0 && !ledgers {
+                unledgered.push(path.to_string());
+            }
+        }
+    }
+    Ok(())
+}

@@ -377,19 +377,18 @@ operations without triggering diagnostics. This is useful for:
 **How to fix:** Replace `std::fs` with `cap_std`:
 
 <!-- tested-example: whitaker-users-guide-019 -->
-```rust,ignore
-// Before
-use std::fs;
-fn read_config() -> std::io::Result<String> {
-    fs::read_to_string("config.toml")
-}
+```rust
+// After: read through a directory capability instead of ambient `std::fs`.
+use std::io;
 
-// After
-use cap_std::fs::Dir;
 use camino::Utf8Path;
-fn read_config(config_dir: &Dir, path: &Utf8Path) -> std::io::Result<String> {
+use cap_std::fs::Dir;
+
+fn read_config(config_dir: &Dir, path: &Utf8Path) -> io::Result<String> {
     config_dir.read_to_string(path)
 }
+
+let _ = read_config;
 ```
 
 ______________________________________________________________________

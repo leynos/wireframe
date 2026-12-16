@@ -4326,8 +4326,8 @@ doctests are rebuilt.
 
 Prefer a compiling fence. Mark an excerpt `ignore` only when it depends on a
 crate the workspace does not build, an async runtime a doctest cannot start, or
-context the surrounding prose supplies; issue #881 tracks the remaining
-exemptions.
+context the surrounding prose supplies. Every remaining exemption names that
+reason in the prose beside it, and the count is held by a test described below.
 
 The shared style guide states the requirement without exceptions: every fenced
 example in a user-facing document is executable and exercised by the test
@@ -4347,8 +4347,40 @@ revised canonical text exists yet. The wording change is tracked upstream in
 [leynos/agent-helper-scripts#258](https://github.com/leynos/agent-helper-scripts/issues/258)
 and in that repository's guide-acceptance criteria; importing it here is a
 follow-up once it lands. Until then the enforcement above is the strongest form
-of the requirement this repository can apply, and issue #881 tracks the fences
-that still need a code change before they can compile.
+of the requirement this repository can apply.
+
+### The `rust,ignore` exemptions
+
+Adopting the shared guide brought the published documents into the Rustdoc
+suite, and the fences that cannot compile were labelled `rust,ignore` so they
+render without breaking the gate. Issue #881 reduced that set: examples needing
+only a little more context, or a runtime the workspace already builds, now
+compile, and every fence that remains carries its reason in the prose beside it.
+
+The count is not a number to keep current by hand.
+`tests/documentation_examples.rs` holds the exemption ledger: it lists each
+document whose fences are exempt along with the exact number of `rust,ignore`
+fences that document contains, and each entry carries the reason in a comment. Adding, removing or reclassifying a fence without
+updating the ledger fails that test, so the count recorded here and the count on
+disk cannot drift apart. Run `cargo test --test documentation_examples` after a
+documentation change to see the current figure; the test prints the total.
+
+The documents are exempt for four reasons, each recorded with its ledger entry:
+
+- A guide describes crates the workspace does not build. The Cucumber guide is
+  kept for historical context after Cucumber was replaced by `rstest-bdd`, so
+  its `cucumber`, `wiremock` and `reqwest` examples cannot compile here.
+- A guide teaches a framework the workspace does not depend on. The `rstest-bdd`
+  guides show Bevy and GPUI harness adapters, which need those frameworks.
+- A fence binds a Gherkin scenario. `#[scenario]` reads its feature file at
+  macro-expansion time, so a compiling form would need a matching file under
+  `tests/features` and the scenario, fixture and harness registrations the BDD
+  wiring contract requires; a documentation example must not create test
+  targets.
+- A fence is a fragment whose bindings the prose supplies, and completing it
+  would misrepresent the API it demonstrates. The design documents and the
+  zero-copy outline in this category are not in the Rustdoc inventory, so
+  `make test-doc` never compiles them.
 
 ### The documents a new user reads first
 
