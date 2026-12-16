@@ -184,12 +184,12 @@ async fn try_push_on_full_lane(state: SetupState, policy: PushPolicy) -> FullLan
 
     let result = handle.try_push(2, PushPriority::High, policy);
     // The DLQ has one slot. A refusal routes nothing; a drop routes the frame.
-    let reached_dlq = dlq_rx.try_recv().is_ok();
-    let queued = queues.recv().await;
+    let dead_letter_received = dlq_rx.try_recv().is_ok();
+    let still_queued = queues.recv().await;
     FullLaneOutcome {
         result,
-        reached_dlq,
-        queued,
+        reached_dlq: dead_letter_received,
+        queued: still_queued,
     }
 }
 
