@@ -1,9 +1,14 @@
 # Repository layout
 
-The repository is a Rust workspace with a root library, a verification crate,
-and shared test support. Its main areas are:
+The repository is a Rust workspace with a root library, a Loom model crate, a
+verification crate, and shared test support. Its main areas are:
 
 - `src/` contains the published `wireframe` library.
+- `crates/wireframe-loom/` contains Loom models of the synchronization the
+  connection actor shares with its producers. The package holds no library code
+  of its own: its integration tests compile only under `--cfg loom`, so an
+  ordinary `cargo test` skips them, and `make test-loom` runs them. See
+  [Loom models](developers-guide.md#loom-models).
 - `crates/wireframe-verification/` contains verification support.
 - `wireframe_testing/` contains shared test fixtures and helpers.
 - `tests/` contains integration and behaviour-driven tests. An
