@@ -66,9 +66,19 @@ implementation pass.
 - [x] Confirmed the runtime-ownership baselines need no edit: their statement
       about the full-queue clone is scoped to the #756 capture, which predates
       #640, so it is correct as history.
-- [ ] Run the deterministic count witnesses in
-      `tests/runtime_ownership_benchmark_helpers/`.
-- [ ] Decide whether a fresh benchmark capture is warranted.
+- [x] Run the deterministic count witnesses in
+      `tests/runtime_ownership_benchmark_helpers/`: 37 tests pass, both in CI's
+      `build-test` job and in a local run.
+- [x] Hosted CI green on the first published head: `build-test`, `package`,
+      MSRV, CodeQL, CodeScene, and the three CodeQL `Analyze` jobs all pass.
+- [x] CodeRabbit reviewed the first head and raised two minor findings, both
+      about branch conditions this addendum had flattened. Both are fixed in
+      0f06d14c and answered in their threads.
+- [ ] Obtain a review covering the fixed head. CodeRabbit auto-paused after the
+      checkpoint commits, so a `resume` is queued as `66085f7b`.
+- [x] Decided against a fresh benchmark capture: the host was carrying a load
+      average of 60-160 on 24 threads against the baselines' recorded ~16, so a
+      new capture would add a confound rather than evidence.
 
 ## Decision log
 
