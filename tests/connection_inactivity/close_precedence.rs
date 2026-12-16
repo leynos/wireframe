@@ -70,7 +70,7 @@ async fn bounded<T>(step: &str, future: impl std::future::Future<Output = T>) ->
 /// The body channel fills, so a later chunk cannot be admitted and the body
 /// stalls until the connection gives up on it.
 fn stalling_stream(started: Arc<Notify>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         let start_signal = Arc::clone(&started);
         Box::pin(async move {
             start_signal.notify_one();
@@ -83,7 +83,7 @@ fn stalling_stream(started: Arc<Notify>) -> StreamingHandler {
 
 /// Streaming handler that signals it started, then answers once released.
 fn releasable_stream(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, _body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, _body: RequestBodyStream, _| {
         let start_signal = Arc::clone(&started);
         let release_signal = Arc::clone(&release);
         Box::pin(async move {
@@ -96,7 +96,7 @@ fn releasable_stream(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHan
 
 /// Parked handler that signals it started, then closes after being released.
 fn closing_parked(entered: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let entered_signal = Arc::clone(&entered);
         let release_signal = Arc::clone(&release);
         let correlation = request.correlation_id();
@@ -114,7 +114,7 @@ fn touching_parked(
     captured: Captured<InactivityHandle>,
     touches: Arc<AtomicUsize>,
 ) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let deadline = captured.clone();
         let touch_count = Arc::clone(&touches);
         let correlation = request.correlation_id();

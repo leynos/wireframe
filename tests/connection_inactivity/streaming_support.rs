@@ -32,14 +32,14 @@ pub const WHOLE_MESSAGE_AT: Duration = Duration::from_secs(10);
 pub const HANDLER_DELAY: Duration = Duration::from_secs(20);
 
 /// Handler that accepts a request and replies with nothing.
-pub fn silent_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope| Box::pin(async {})) }
+pub fn silent_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope, _| Box::pin(async {})) }
 
 /// Streaming handler that answers after `delay` without reading its body.
 ///
 /// Depending on the test, the request may still be arriving when the reply is
 /// produced, or it may already be complete; the tests exercise both.
 pub fn early_replier(delay: Duration) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, _body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, _body: RequestBodyStream, _| {
         Box::pin(async move {
             sleep(delay).await;
             Some(Bytes::from_static(b"early"))

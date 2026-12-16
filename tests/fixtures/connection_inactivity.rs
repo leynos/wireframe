@@ -104,7 +104,7 @@ impl InactivityWorld {
         let protocol = ScriptedProtocol::new(&[InactivityDecision::Close], notice)
             .with_setup(move |_pushes, ctx| captured.set(ctx.inactivity().cloned()));
         let log = protocol.log();
-        let handler: Handler<Envelope> = Arc::new(|_env: &Envelope| Box::pin(async {}));
+        let handler: Handler<Envelope> = Arc::new(|_env: &Envelope, _| Box::pin(async {}));
         let app = InactivityApp::new()?
             .inactivity(InactivityConfig::new(PERIOD).rearm_on(self.rule))
             .route(ROUTE, handler)?

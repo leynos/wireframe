@@ -43,7 +43,7 @@ const JUST_BEFORE_PERIOD: Duration = Duration::from_millis(59_999);
 const NOTICE: &[u8] = b"idle";
 
 /// Handler that accepts a request and replies with nothing.
-fn silent_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope| Box::pin(async {})) }
+fn silent_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope, _| Box::pin(async {})) }
 
 /// Start a connection whose protocol answers expiries with `decisions`.
 async fn start(

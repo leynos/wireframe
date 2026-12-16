@@ -181,7 +181,7 @@ impl WireframeProtocol for LifecycleProtocol {
 /// output already waiting. On release it returns the reply with its ordered
 /// follow-ups.
 pub fn lifecycle_handler(state: Lifecycle) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let shared = state.clone();
         let correlation = request.correlation_id();
         Box::pin(async move {

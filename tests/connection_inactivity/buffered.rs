@@ -44,7 +44,7 @@ pub(super) const CHANNEL_CAPACITY: u32 = 16;
 /// Its body channel fills, so a later chunk cannot be admitted and the body
 /// stalls until the connection gives up on it.
 pub(super) fn stalled_handler() -> StreamingHandler {
-    Arc::new(|_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(|_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(async move {
             let _unread = body;
             std::future::pending::<()>().await;
@@ -124,12 +124,12 @@ const TOUCHING_ROUTE: u32 = 3;
 
 /// Handler that keeps the connection busy for `busy` before returning.
 fn slow_handler(busy: Duration) -> Handler<Envelope> {
-    Arc::new(move |_env: &Envelope| Box::pin(sleep(busy)))
+    Arc::new(move |_env: &Envelope, _| Box::pin(sleep(busy)))
 }
 
 /// Handler that re-arms the deadline it was given, as an application would.
 fn touching_handler(deadline: Captured<InactivityHandle>) -> Handler<Envelope> {
-    Arc::new(move |_env: &Envelope| {
+    Arc::new(move |_env: &Envelope, _| {
         let captured = deadline.clone();
         Box::pin(async move {
             if let Ok(handle) = captured.get() {
@@ -201,7 +201,7 @@ async fn a_request_buffered_while_a_parked_handler_runs_is_judged_by_its_arrival
 
 /// Streaming handler that ends after `delay` without reading or answering.
 fn silent_early_finisher(delay: Duration) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, _body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, _body: RequestBodyStream, _| {
         Box::pin(async move {
             sleep(delay).await;
             None

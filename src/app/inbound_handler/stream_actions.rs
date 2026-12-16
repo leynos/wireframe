@@ -213,7 +213,7 @@ where
     /// from re-arming a deadline that had already expired.
     pub(super) async fn settle_stalled_body(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
         now: tokio::time::Instant,
     ) -> io::Result<Option<Step>> {
@@ -230,7 +230,7 @@ where
     /// carries the close out first.
     pub(super) async fn settle_upkeep(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
         upkeep: Upkeep,
     ) -> io::Result<Option<Step>> {
@@ -243,7 +243,7 @@ where
     /// Settle the outcome of driving the admission wait.
     pub(super) async fn settle_admission(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         admission: AdmissionWait<F::Frame>,
         queued: QueuedBytes,
     ) -> io::Result<Option<Step>> {

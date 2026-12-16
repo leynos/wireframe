@@ -62,7 +62,7 @@ fn lifecycle_app(shared: &Lifecycle, teardowns: Arc<AtomicUsize>) -> TestResult<
     let app: WireframeApp = WireframeApp::<BincodeSerializer, ()>::new()?
         .route_response(ROUTE, lifecycle_handler(shared.clone()))?
         .with_protocol(LifecycleProtocol::new(shared.clone()))
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(move |()| {
             let teardown_count = Arc::clone(&teardowns);
             async move {

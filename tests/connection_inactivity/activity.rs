@@ -55,11 +55,11 @@ const STALLED_FOR: Duration = Duration::from_secs(20);
 const MALFORMED_FRAME: [u8; 5] = [0, 0, 0, 1, 0xff];
 
 /// Handler that accepts a request and replies with nothing.
-fn silent_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope| Box::pin(async {})) }
+fn silent_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope, _| Box::pin(async {})) }
 
 /// Handler that keeps the connection busy for `busy` before returning.
 fn slow_handler(busy: Duration) -> Handler<Envelope> {
-    Arc::new(move |_env: &Envelope| Box::pin(sleep(busy)))
+    Arc::new(move |_env: &Envelope, _| Box::pin(sleep(busy)))
 }
 
 /// Build an application whose connections expire under `rule`.

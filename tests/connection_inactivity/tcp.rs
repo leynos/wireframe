@@ -28,7 +28,7 @@ const NOTICE: &[u8] = b"idle";
 
 #[tokio::test]
 async fn a_server_closes_an_idle_tcp_connection_after_its_notice() -> TestResult {
-    let handler: Handler<Envelope> = Arc::new(|_env: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_env: &Envelope, _| Box::pin(async {}));
     let protocol = ScriptedProtocol::new(&[InactivityDecision::Close], Some(NOTICE));
     let log = protocol.log();
     let app = InactivityApp::new()?

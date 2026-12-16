@@ -23,7 +23,7 @@ use crate::inactivity_support::{Connection, InactivityApp, PERIOD, ROUTE, Script
 /// The peer stays silent for three periods and then closes, which ends a
 /// connection the script left open.
 async fn run_to_close(decisions: &[InactivityDecision]) -> TestResult {
-    let handler: Handler<Envelope> = Arc::new(|_env: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_env: &Envelope, _| Box::pin(async {}));
     let app = InactivityApp::new()?
         .inactivity(InactivityConfig::new(PERIOD))
         .route(ROUTE, handler)?

@@ -184,7 +184,7 @@ impl Connection {
         let teardowns = Arc::new(AtomicUsize::new(0));
         let tally = Arc::clone(&teardowns);
         let prepared = app
-            .on_connection_setup(|| async { 0_u8 })?
+            .on_connection_setup(|_| async { 0_u8 })?
             .on_connection_teardown(move |_state| {
                 let teardown_count = Arc::clone(&tally);
                 async move {
