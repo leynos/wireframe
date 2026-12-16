@@ -112,7 +112,7 @@ async fn stop_cancels_a_stalled_typed_rejection_handler() -> TestResult {
     let callback_started = Arc::clone(&entered);
     let dispatches = Arc::new(AtomicUsize::new(0));
     let app_dispatches = Arc::clone(&dispatches);
-    let app = TestApp::default().on_connection_setup(move || {
+    let app = TestApp::default().on_connection_setup(move |_connection| {
         let count = Arc::clone(&app_dispatches);
         async move {
             count.fetch_add(1, Ordering::SeqCst);
@@ -162,7 +162,7 @@ async fn stop_cancels_a_stalled_typed_rejection_handler() -> TestResult {
 async fn stop_releases_a_connection_waiting_for_a_typed_preamble() -> TestResult {
     let dispatches = Arc::new(AtomicUsize::new(0));
     let app_dispatches = Arc::clone(&dispatches);
-    let app = TestApp::default().on_connection_setup(move || {
+    let app = TestApp::default().on_connection_setup(move |_connection| {
         let count = Arc::clone(&app_dispatches);
         async move {
             count.fetch_add(1, Ordering::SeqCst);

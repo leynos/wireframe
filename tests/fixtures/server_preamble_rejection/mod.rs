@@ -115,7 +115,7 @@ impl ServerPreambleRejectionWorld {
     pub async fn start(&mut self) -> TestResult {
         let dispatches = Arc::clone(&self.dispatches);
         let app: WireframeApp = WireframeApp::default();
-        let configured_app = app.on_connection_setup(move || {
+        let configured_app = app.on_connection_setup(move |_connection| {
             let calls = Arc::clone(&dispatches);
             async move {
                 calls.fetch_add(1, Ordering::SeqCst);

@@ -106,7 +106,7 @@ fn replay_application(
     let app: WireframeApp = WireframeApp::default();
     Ok(app.route(
         7,
-        Arc::new(move |envelope: &Envelope| {
+        Arc::new(move |envelope: &Envelope, _connection| {
             request_matches.store(envelope == &expected_request, Ordering::SeqCst);
             let signal = Arc::clone(&route_signal);
             let calls = Arc::clone(&route_count);

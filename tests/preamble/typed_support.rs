@@ -65,7 +65,7 @@ pub(super) fn decode(bytes: &[u8]) -> PreambleDecodeStep<u8, Reason> {
 /// Count actual application setup so rejected peers cannot silently dispatch.
 pub(super) fn counted_app(counter: Arc<AtomicUsize>) -> TestResult<WireframeApp> {
     let app: WireframeApp = WireframeApp::default();
-    Ok(app.on_connection_setup(move || {
+    Ok(app.on_connection_setup(move |_connection| {
         let observed = Arc::clone(&counter);
         async move {
             observed.fetch_add(1, Ordering::SeqCst);
