@@ -1090,8 +1090,8 @@ contents directly as `&str` or `&[u8]` by specifying a mode, e.g.,
 `#[exclude("regex")]` can filter out paths matching a regular expression.
 
 The example below stays `rust,ignore`: `#[files]` runs its glob during macro
-expansion, so a compiling form needs real `tests/test_data/*.txt` and
-`*.json` files beside the doctest, which a published guide cannot ship.
+expansion, so a compiling form needs real `tests/test_data/*.txt` and `*.json`
+files beside the doctest, which a published guide cannot ship.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-022 -->
 ```rust,ignore

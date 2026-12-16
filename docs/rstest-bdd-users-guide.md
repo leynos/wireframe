@@ -209,8 +209,8 @@ fn catalogue_loaded(
 parameter cannot carry the fixture's own name — because that name is already
 taken at the call site, or because a shorter local name reads better.
 
-The block above stays `rust,ignore`: it shows two `#[from]` spellings on a
-step function, and the fixtures it binds (`DbPool` and `Cache`) belong to the
+The block above stays `rust,ignore`: it shows two `#[from]` spellings on a step
+function, and the fixtures it binds (`DbPool` and `Cache`) belong to the
 reader's own application. A compiling form would need those types plus their
 `#[fixture]` definitions, which would bury the two-line point in scaffolding.
 

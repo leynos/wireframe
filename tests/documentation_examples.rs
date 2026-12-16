@@ -188,7 +188,10 @@ const EXEMPTION_LEDGER: &[(&str, usize)] = &[
     ("docs/rust-binary-router-library-design.md", 1),
     ("docs/zero-copy-migration-guide-outline.md", 11),
     // Framework adapters, BDD scenarios and fragments the prose completes.
-    ("docs/hardening-wireframe-a-guide-to-production-resilience.md", 2),
+    (
+        "docs/hardening-wireframe-a-guide-to-production-resilience.md",
+        2,
+    ),
     ("docs/mocking-network-outages-in-rust.md", 8),
     ("docs/rstest-bdd-users-guide.md", 33),
     ("docs/rstest-bdd-v0-6-0-migration-guide.md", 23),
@@ -202,9 +205,7 @@ const EXEMPTION_LEDGER: &[(&str, usize)] = &[
 fn ignored_fence_count(source: &str) -> usize {
     source
         .lines()
-        .filter(|line| {
-            line.trim() == "```rust,ignore" || line.trim() == "~~~rust,ignore"
-        })
+        .filter(|line| line.trim() == "```rust,ignore" || line.trim() == "~~~rust,ignore")
         .count()
 }
 
@@ -234,8 +235,8 @@ fn the_exemption_ledger_matches_the_tree() -> Result<(), String> {
 /// No document outside the ledger keeps an ignored fence.
 #[test]
 fn no_unledgered_document_keeps_an_ignored_fence() -> Result<(), String> {
-    let dir = repo_access::repo_dir()
-        .map_err(|error| format!("repository root should open: {error}"))?;
+    let dir =
+        repo_access::repo_dir().map_err(|error| format!("repository root should open: {error}"))?;
     let mut unledgered = Vec::new();
     for directory in ["docs", "examples"] {
         collect_ignored_documents(&dir, camino::Utf8Path::new(directory), &mut unledgered)

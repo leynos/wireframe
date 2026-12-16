@@ -4358,15 +4358,16 @@ only a little more context, or a runtime the workspace already builds, now
 compile, and every fence that remains carries its reason in the prose beside it.
 
 At the time of writing, 134 `rust,ignore` fences remain, spread over eleven
-published guides, an RFC, an ExecPlan, a design document and an outline. The figure
-is not kept current by hand. `tests/documentation_examples.rs` holds the
+published guides, an RFC, an ExecPlan, a design document and an outline. The
+figure is not kept current by hand. `tests/documentation_examples.rs` holds the
 exemption ledger: it lists each document whose fences are exempt along with the
 exact number of `rust,ignore` fences that document contains, and each entry
-carries the reason in a comment. Adding, removing or reclassifying a fence without
-updating the ledger fails that test, so the count recorded here and the count on
-disk cannot drift apart. Run `cargo test --test documentation_examples` after a
-documentation change to see the current figure; the test prints the total, and
-the sentence above must be updated with it.
+carries the reason in a comment. Adding, removing or reclassifying a fence
+without updating the ledger fails that test, so the count recorded here and the
+count on disk cannot drift apart. Run
+`cargo test --test documentation_examples` after a documentation change to see
+the current figure; the test prints the total, and the sentence above must be
+updated with it.
 
 The documents are exempt for four reasons, each recorded with its ledger entry:
 
@@ -4620,11 +4621,11 @@ Scenario bindings take literal `path` and `name` arguments:
 )]
 ```
 
-This excerpt is the attribute alone, with no item to attach it to. `#[scenario]`
-reads its feature file at expansion time, so a compiling form would need both a
-real `tests/features/correlation.feature` scenario and a registered step set;
-the surrounding text already points at the working binding. It stays
-`rust,ignore` for that reason rather than to hide an error.
+This excerpt is the attribute alone, with no item to attach it to.
+`#[scenario]` reads its feature file at expansion time, so a compiling form
+would need both a real `tests/features/correlation.feature` scenario and a
+registered step set; the surrounding text already points at the working
+binding. It stays `rust,ignore` for that reason rather than to hide an error.
 
 The `path` must name the family's own feature file. Titles are read with the
 same `gherkin` parser that `rstest-bdd` uses, so every standard heading counts:
@@ -4998,9 +4999,9 @@ use fallible_check_equal::check_equal;
 
 The `#[path]` target exists only inside an integration-test crate, so a doctest
 cannot resolve it: `common/` is relative to `tests/`, and the module's
-`pub(super)` helpers resolve to that crate root. The excerpt stays `rust,ignore`
-because compiling it would need the whole test tree beside it, not because the
-code is wrong.
+`pub(super)` helpers resolve to that crate root. The excerpt stays
+`rust,ignore` because compiling it would need the whole test tree beside it,
+not because the code is wrong.
 
 The helpers are declared `pub(super)`, which resolves to crate visibility
 because the test file is the crate root. That is why the `#[path]` attribute
