@@ -123,7 +123,7 @@ async fn framed_outcome_continues_into_the_application() -> TestResult {
         let slot_for_handler = Arc::clone(&slot_for_factory);
         WireframeApp::default().route(
             1,
-            Arc::new(move |_request: &Envelope| {
+            Arc::new(move |_request: &Envelope, _| {
                 let slot = Arc::clone(&slot_for_handler);
                 Box::pin(async move {
                     if let Ok(mut guard) = slot.lock()

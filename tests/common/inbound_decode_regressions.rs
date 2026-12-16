@@ -40,7 +40,7 @@ async fn malformed_envelopes_never_reach_the_route(
         .with_codec(codec.clone())
         .route(
             1,
-            Arc::new(move |_: &Envelope| {
+            Arc::new(move |_: &Envelope, _| {
                 let call_counter = counter.clone();
                 Box::pin(async move {
                     call_counter.fetch_add(1, Ordering::SeqCst);

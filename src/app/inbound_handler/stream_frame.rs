@@ -41,7 +41,7 @@ mod outcome_tests;
 /// Decode one frame and route its outcome through the dispatch slot.
 pub(super) async fn dispatch_frame<S, E, K, F>(
     frame: &F::Frame,
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     mut handles: DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<Dispatch>
 where
@@ -67,7 +67,7 @@ struct DecodedFrame {
 /// Decode `frame` and measure the budget its routing needs.
 fn decode_frame<S, E, K, F>(
     frame: &F::Frame,
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     handles: &mut DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<DecodedFrame>
 where
@@ -97,7 +97,7 @@ where
 /// Hand one decoded outcome to the component that owns it.
 async fn route_outcome<S, E, K, F>(
     decoded: DecodedFrame,
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     mut handles: DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<Dispatch>
 where
@@ -172,7 +172,7 @@ where
 /// the loop admits the first chunk on a later step so a busy byte account
 /// cannot stall this frame's processing.
 fn start_stream(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     route_handler: Option<&StreamingHandler>,
     first: FirstChunk,
 ) {
@@ -186,7 +186,7 @@ fn start_stream(
 
 /// Queue a continuation chunk, discarding it when the body was abandoned.
 fn deliver_chunk(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     assembly: &mut Option<MessageAssemblyState>,
     offer: ChunkOffer,
 ) {
@@ -205,7 +205,7 @@ fn deliver_chunk(
 async fn dispatch_buffered<S, E, K, F>(
     env: Envelope,
     stream_live: bool,
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     handles: DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<Dispatch>
 where
@@ -238,6 +238,7 @@ where
             pipeline: handles.pipeline,
             codec: handles.ctx.codec,
             actor: handles.actor,
+            connection: &handles.ctx.connection,
         },
     )
     .await

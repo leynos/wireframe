@@ -4,10 +4,12 @@
 //! the underlying [`Service`]. Implement [`Transform`] to wrap services or use
 //! [`from_fn`] to create middleware from an async function.
 
+mod boxed;
 mod handler_service;
 #[cfg(all(test, not(loom)))]
 #[path = "handler_service_tests.rs"]
 mod handler_service_tests;
+mod service_request;
 mod service_response;
 #[cfg(all(test, not(loom)))]
 mod service_response_tests;
@@ -15,7 +17,13 @@ mod service_response_tests;
 use async_trait::async_trait;
 
 pub(crate) use self::service_response::DeferredSlot;
-pub use self::{handler_service::HandlerService, service_response::ServiceResponse};
+pub use self::{
+    boxed::{BoxedFnService, BoxedMiddlewareFuture, FromFnBoxed, from_fn_boxed},
+    handler_service::HandlerService,
+    service_request::ServiceRequest,
+    service_response::ServiceResponse,
+};
+use crate::app::ConnectionView;
 
 /// Generic container for request and response frame data.
 #[derive(Debug, Default)]
@@ -42,87 +50,6 @@ impl<F> FrameContainer<F> {
     pub fn into_inner(self) -> F { self.frame }
 }
 
-/// Incoming request wrapper passed through middleware.
-#[derive(Debug)]
-pub struct ServiceRequest {
-    /// Mutable payload presented to the middleware chain.
-    inner: FrameContainer<Vec<u8>>,
-    /// Correlation metadata preserved across middleware transformations.
-    correlation_id: Option<u64>,
-    /// Slot a response-building route publishes its reply through.
-    ///
-    /// The connection creates it so a handler's close deadline can start when
-    /// the handler returns, even while post-handler middleware still runs.
-    deferred: Option<DeferredSlot>,
-}
-
-impl ServiceRequest {
-    /// Create a new [`ServiceRequest`] from raw frame bytes.
-    #[must_use]
-    pub const fn new(frame: Vec<u8>, correlation_id: Option<u64>) -> Self {
-        Self {
-            inner: FrameContainer::new(frame),
-            correlation_id,
-            deferred: None,
-        }
-    }
-
-    /// Attach the slot a response-building route publishes its reply through.
-    #[must_use]
-    pub(crate) fn with_deferred_slot(mut self, slot: DeferredSlot) -> Self {
-        self.deferred = Some(slot);
-        self
-    }
-
-    /// Take the publish slot, leaving the request without one.
-    pub(crate) const fn take_deferred_slot(&mut self) -> Option<DeferredSlot> {
-        self.deferred.take()
-    }
-
-    /// Carry the connection's close slot from the request this one replaces.
-    ///
-    /// Middleware that rebuilds a [`ServiceRequest`] should call this so the
-    /// handler's close and its graceful deadline still reach the connection.
-    /// Without it, the rebuilt request carries no slot and the route service
-    /// reports the absence.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use wireframe::middleware::ServiceRequest;
-    ///
-    /// let original = ServiceRequest::new(vec![1], Some(7));
-    /// let mut rebuilt = ServiceRequest::new(vec![2], Some(7));
-    /// rebuilt.carry_close_from(&original);
-    /// ```
-    pub fn carry_close_from(&mut self, original: &Self) {
-        self.deferred.clone_from(&original.deferred);
-    }
-
-    /// Borrow the underlying frame bytes.
-    #[must_use]
-    pub const fn frame(&self) -> &[u8] { self.inner.frame().as_slice() }
-
-    /// Return the correlation identifier associated with this request, if any.
-    #[must_use]
-    pub const fn correlation_id(&self) -> Option<u64> { self.correlation_id }
-
-    /// Set or clear the correlation identifier on the request.
-    #[must_use]
-    pub const fn set_correlation_id(&mut self, correlation_id: Option<u64>) -> &mut Self {
-        self.correlation_id = correlation_id;
-        self
-    }
-
-    /// Mutable access to the inner frame bytes.
-    #[must_use]
-    pub const fn frame_mut(&mut self) -> &mut Vec<u8> { self.inner.frame_mut() }
-
-    /// Consume the request, returning the inner frame bytes.
-    #[must_use]
-    pub fn into_inner(self) -> Vec<u8> { self.inner.into_inner() }
-}
-
 /// Continuation used by middleware to call the next service in the chain.
 pub struct Next<'a, S>
 where
@@ -130,6 +57,8 @@ where
 {
     /// Borrowed next service; borrowing prevents continuation after its scope.
     service: &'a S,
+    /// Connection view re-attached to the forwarded request, when one is set.
+    connection: Option<ConnectionView<'a>>,
 }
 
 impl<'a, S> Next<'a, S>
@@ -147,7 +76,7 @@ where
     /// # #[async_trait]
     /// # impl Service for MyService {
     /// #     type Error = std::convert::Infallible;
-    /// #     async fn call(&self, _req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    /// #     async fn call(&self, _req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
     /// #         Ok(ServiceResponse::default())
     /// #     }
     /// # }
@@ -156,7 +85,65 @@ where
     /// ```
     #[inline]
     #[must_use]
-    pub const fn new(service: &'a S) -> Self { Self { service } }
+    pub const fn new(service: &'a S) -> Self {
+        Self {
+            service,
+            connection: None,
+        }
+    }
+
+    /// Carry `connection` to the next service on every forwarded request.
+    ///
+    /// [`from_fn`] middleware receives a request that is detached from its
+    /// connection, so the callback's future need not borrow the connection's
+    /// state. The continuation holds the view instead: the callback reads it
+    /// with [`connection`](Self::connection), and [`call`](Self::call) attaches
+    /// it to the request it forwards, so the wrapped service still sees the
+    /// connection the request arrived on.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::convert::Infallible;
+    ///
+    /// use async_trait::async_trait;
+    /// use wireframe::{
+    ///     app::ConnectionView,
+    ///     middleware::{Next, Service, ServiceRequest, ServiceResponse},
+    ///     session::ConnectionId,
+    /// };
+    ///
+    /// struct Inner;
+    ///
+    /// #[async_trait]
+    /// impl Service for Inner {
+    ///     type Error = Infallible;
+    ///
+    ///     async fn call(&self, _req: ServiceRequest<'_>) -> Result<ServiceResponse, Infallible> {
+    ///         Ok(ServiceResponse::default())
+    ///     }
+    /// }
+    ///
+    /// let inner = Inner;
+    /// let view = ConnectionView::detached().with_connection_id(ConnectionId::new(5));
+    /// let next = Next::new(&inner).with_connection(view);
+    /// assert_eq!(
+    ///     next.connection().connection_id(),
+    ///     Some(ConnectionId::new(5))
+    /// );
+    /// ```
+    #[must_use]
+    pub fn with_connection(mut self, connection: ConnectionView<'a>) -> Self {
+        self.connection = Some(connection);
+        self
+    }
+
+    /// Return the view of the connection the request arrived on.
+    ///
+    /// The view is detached unless [`with_connection`](Self::with_connection)
+    /// set one, which the [`from_fn`] adapter does for every request.
+    #[must_use]
+    pub fn connection(&self) -> ConnectionView<'a> { self.connection.clone().unwrap_or_default() }
 
     /// Call the next service with the provided request.
     ///
@@ -167,8 +154,11 @@ where
     /// Returns a response produced by the service, or an error if the service fails to handle the
     /// request.
     #[must_use = "await the returned future"]
-    pub async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, S::Error> {
-        self.service.call(req).await
+    pub async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, S::Error> {
+        match self.connection.clone() {
+            Some(connection) => self.service.call(req.with_connection(connection)).await,
+            None => self.service.call(req).await,
+        }
     }
 }
 
@@ -186,7 +176,10 @@ pub trait Service: Send + Sync {
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// Handle the incoming request and produce a response.
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error>;
+    ///
+    /// The request's lifetime is that of the connection state it may lend
+    /// through [`ServiceRequest::connection`].
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error>;
 }
 
 /// Factory for wrapping services with middleware.
@@ -208,6 +201,15 @@ where
 /// The function receives a [`ServiceRequest`] and a [`Next`] reference to invoke
 /// the remaining middleware chain. It must return a [`ServiceResponse`] wrapped
 /// in a [`Result`]. The error type is the same as the wrapped service.
+///
+/// The request is detached from its connection, so the function's future may
+/// own it without borrowing connection state. The connection's
+/// [`ConnectionView`] travels on the continuation and is read with
+/// [`Next::connection`].
+///
+/// The callback must name one future type for every call, so it cannot borrow
+/// the continuation across an await. A callback that forwards with
+/// [`Next::call`] borrows it, and uses [`from_fn_boxed`] instead.
 pub struct FromFn<F> {
     /// User callback invoked once for each request.
     f: F,
@@ -223,27 +225,38 @@ impl<F> FromFn<F> {
 /// # Examples
 ///
 /// ```
-/// use wireframe::middleware::{from_fn, ServiceRequest, ServiceResponse, Next};
+/// use wireframe::middleware::{Next, ServiceRequest, ServiceResponse, from_fn};
 ///
-/// async fn logging(req: ServiceRequest, next: Next<'_, MyService>)
-///     -> Result<ServiceResponse, std::convert::Infallible>
-/// {
-///     println!("request: {:?}", req);
-///     let res = next.call(req).await?;
-///     println!("response: {:?}", res);
-///     Ok(res)
-/// }
+/// // The closure's future must not capture `_next`: capturing the continuation
+/// // would make the future's type vary with its lifetime, and `from_fn` needs
+/// // one future type for every call. Forwarding needs `from_fn_boxed`.
+/// let mw = from_fn(
+///     |request: ServiceRequest<'static>, _next: Next<'_, MyService>| async move {
+///         Ok::<_, std::convert::Infallible>(ServiceResponse::new(
+///             request.into_inner(),
+///             None,
+///         ))
+///     },
+/// );
 ///
 /// # struct MyService;
 /// # #[async_trait::async_trait]
 /// # impl wireframe::middleware::Service for MyService {
 /// #     type Error = std::convert::Infallible;
-/// #     async fn call(&self, _req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+/// #     async fn call(&self, _req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
 /// #         Ok(ServiceResponse::default())
 /// #     }
 /// # }
-/// let mw = from_fn(logging);
+/// # futures::executor::block_on(async {
+/// #     use wireframe::middleware::{Service, Transform};
+/// #     let service = mw.transform(MyService).await;
+/// #     let _ = service
+/// #         .call(ServiceRequest::new(Vec::new(), None))
+/// #         .await;
+/// # });
 /// ```
+///
+/// For a callback that forwards, see [`from_fn_boxed`].
 pub const fn from_fn<F>(f: F) -> FromFn<F> { FromFn::new(f) }
 
 /// Service wrapper that applies a middleware function to requests.
@@ -262,14 +275,20 @@ pub struct FnService<S, F> {
 impl<S, F, Fut> Service for FnService<S, F>
 where
     S: Service + 'static,
-    F: for<'a> Fn(ServiceRequest, Next<'a, S>) -> Fut + Send + Sync + 'static,
+    F: for<'a> Fn(ServiceRequest<'static>, Next<'a, S>) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<ServiceResponse, S::Error>> + Send,
 {
     type Error = S::Error;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
-        let next = Next::new(&self.service);
-        (self.f)(req, next).await
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
+        // The request is handed over detached so the callback's future may own
+        // it; the continuation carries the view back to the wrapped service.
+        // A callback that forwards must borrow the continuation, and its
+        // future type would then vary with the request's lifetime. Such a
+        // callback uses `from_fn_boxed` instead.
+        let connection = req.connection().clone();
+        let next = Next::new(&self.service).with_connection(connection);
+        (self.f)(req.with_connection(ConnectionView::detached()), next).await
     }
 }
 
@@ -277,7 +296,7 @@ where
 impl<S, F, Fut> Transform<S> for FromFn<F>
 where
     S: Service + 'static,
-    F: for<'a> Fn(ServiceRequest, Next<'a, S>) -> Fut + Send + Sync + Clone + 'static,
+    F: for<'a> Fn(ServiceRequest<'static>, Next<'a, S>) -> Fut + Send + Sync + Clone + 'static,
     Fut: std::future::Future<Output = Result<ServiceResponse, S::Error>> + Send,
 {
     type Output = FnService<S, F>;

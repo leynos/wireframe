@@ -103,21 +103,23 @@ fn expiry_observer(
     first_chunk_seen: Arc<Notify>,
     first_chunk_delivered: Arc<AtomicBool>,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream| {
-        let shared_kinds = Arc::clone(&error_kinds);
-        let chunk_signal = Arc::clone(&first_chunk_seen);
-        let delivered = Arc::clone(&first_chunk_delivered);
-        Box::pin(async move {
-            let mut signal_slot = Some(chunk_signal);
-            while let Some(item) = body.next().await {
-                match item {
-                    Ok(_) => mark_first_chunk(&delivered, &mut signal_slot),
-                    Err(error) => record_error(&shared_kinds, &error),
+    Arc::new(
+        move |_parts: RequestParts, mut body: RequestBodyStream, _| {
+            let shared_kinds = Arc::clone(&error_kinds);
+            let chunk_signal = Arc::clone(&first_chunk_seen);
+            let delivered = Arc::clone(&first_chunk_delivered);
+            Box::pin(async move {
+                let mut signal_slot = Some(chunk_signal);
+                while let Some(item) = body.next().await {
+                    match item {
+                        Ok(_) => mark_first_chunk(&delivered, &mut signal_slot),
+                        Err(error) => record_error(&shared_kinds, &error),
+                    }
                 }
-            }
-            None
-        })
-    })
+                None
+            })
+        },
+    )
 }
 
 /// Flag the first delivered chunk and signal its observer once.

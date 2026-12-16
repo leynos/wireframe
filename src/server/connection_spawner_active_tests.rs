@@ -237,7 +237,7 @@ fn gauge_released_when_connection_task_panics() {
         let (mut client, stream) = connected_pair().await.expect("connect test pair");
         let app = Arc::new(
             WireframeApp::<crate::serializer::BincodeSerializer, (), Envelope>::default()
-                .on_connection_setup(|| async { panic!("connection setup panic") })
+                .on_connection_setup(|_| async { panic!("connection setup panic") })
                 .expect("install panicking setup callback")
                 .prepare()
                 .await

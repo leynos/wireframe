@@ -37,11 +37,11 @@ fn register(app: WireframeApp, kind: RouteKind) -> Result<WireframeApp, Wirefram
 }
 
 /// A handler that accepts an envelope without changing it.
-fn buffered_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope| Box::pin(async {})) }
+fn buffered_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope, _| Box::pin(async {})) }
 
 /// A handler that accepts a body stream and never replies.
 fn streaming_handler() -> StreamingHandler {
-    Arc::new(|_parts: RequestParts, _body: RequestBodyStream| Box::pin(async { None }))
+    Arc::new(|_parts: RequestParts, _body: RequestBodyStream, _| Box::pin(async { None }))
 }
 
 /// Registering one identifier in both kinds of route map is rejected.
@@ -69,7 +69,7 @@ fn registering_one_identifier_twice_is_rejected(
 
 /// A response handler that answers with no frames.
 fn fallback_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_: &Envelope| Box::pin(async { Response::Empty }))
+    Arc::new(|_: &Envelope, _| Box::pin(async { Response::Empty }))
 }
 
 /// Registering a fallback stores it without touching the route tables.
@@ -145,7 +145,7 @@ fn builder_rebuilds_keep_the_fallback() {
     );
 
     let hooked_app = serializer_app
-        .on_connection_setup(|| async { 0_u8 })
+        .on_connection_setup(|_| async { 0_u8 })
         .expect("the setup hook should register");
     assert!(
         hooked_app.fallback.is_some(),
@@ -213,7 +213,7 @@ where
     E: Packet,
     F: crate::codec::FrameCodec,
 {
-    app.on_connection_setup(|| async { 0_u8 })
+    app.on_connection_setup(|_| async { 0_u8 })
         .expect("the setup hook should register")
 }
 
@@ -283,7 +283,7 @@ fn route_response_accepts_an_inline_handler_without_an_error_type() {
         .expect("the default application should build")
         .route_response(
             ROUTE_ID,
-            Arc::new(|request: &Envelope| {
+            Arc::new(|request: &Envelope, _| {
                 Box::pin(async move { Response::Single(Envelope::new(request.id, None, vec![1])) })
             }),
         )
@@ -296,9 +296,9 @@ fn route_response_accepts_an_inline_handler_without_an_error_type() {
 #[test]
 fn route_fallible_response_registers_beside_route_response() {
     let typed: ResponseHandler<Envelope, std::num::ParseIntError> =
-        Arc::new(|_request: &Envelope| Box::pin(async { Response::Empty }));
+        Arc::new(|_request: &Envelope, _| Box::pin(async { Response::Empty }));
     let unit: ResponseHandler<Envelope> =
-        Arc::new(|_request: &Envelope| Box::pin(async { Response::Empty }));
+        Arc::new(|_request: &Envelope, _| Box::pin(async { Response::Empty }));
 
     let app: WireframeApp = WireframeApp::new()
         .expect("the default application should build")

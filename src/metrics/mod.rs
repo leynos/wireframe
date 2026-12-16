@@ -39,7 +39,8 @@ pub(crate) use client_pool::{
 mod decode_rejections;
 mod pool_scheduler;
 mod preamble_rejections;
-mod push_writes;
+/// Push and refusal counters, read by the queue lanes.
+pub(crate) mod push_writes;
 mod response_delivery;
 #[cfg(not(loom))]
 mod server_cancellation;
@@ -81,7 +82,7 @@ pub(crate) use pool_scheduler::inc_pool_scheduler_failure;
 pub use preamble_rejections::PREAMBLE_REJECTIONS;
 #[cfg(not(loom))]
 pub(crate) use preamble_rejections::{PreambleRejectionReason, inc_preamble_rejection};
-pub use push_writes::{PUSH_DROPS, PUSH_RATE_LIMITED, PUSH_WRITES_ABANDONED};
+pub use push_writes::{PUSH_DROPS, PUSH_RATE_LIMITED, PUSH_REFUSALS, PUSH_WRITES_ABANDONED};
 pub(crate) use push_writes::{PushDropOutcome, PushWriteAbandonReason, inc_push_rate_limited};
 pub use response_delivery::RESPONSE_CANCELLATIONS;
 pub(crate) use response_delivery::ResponseCancellationReason;

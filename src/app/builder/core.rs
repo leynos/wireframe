@@ -14,7 +14,7 @@ use crate::{
         builder_defaults::DEFAULT_READ_TIMEOUT_MS,
         envelope::{Envelope, Packet},
         error::Result,
-        lifecycle::{ConnectionSetup, ConnectionTeardown},
+        lifecycle::{ConnectionTeardown, SetupHook},
         memory_budgets::MemoryBudgets,
         message_assembly_config::MessageAssemblyConfig,
         middleware_types::{Middleware, ResponseHandler, StreamingHandler},
@@ -62,7 +62,7 @@ pub struct WireframeApp<
     ///
     /// Owned directly rather than through an `Arc`: the prepared root already
     /// keeps the callback definition alive for the connection that borrows it.
-    pub(in crate::app) on_connect: Option<Box<ConnectionSetup<C>>>,
+    pub(in crate::app) on_connect: Option<SetupHook<C>>,
     /// Optional asynchronous hook that releases state after processing once
     /// setup has produced it. It runs for clean completion, returned
     /// stream-processing errors, a caught handler panic, and cooperative

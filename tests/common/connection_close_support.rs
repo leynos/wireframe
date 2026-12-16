@@ -86,7 +86,7 @@ impl CloseFixture {
             .with_codec(LengthDelimitedFrameCodec::new(max_frame_length))
             .with_protocol(protocol.clone())
             .with_session_registry(Arc::clone(&registry))
-            .on_connection_setup(|| async {})?
+            .on_connection_setup(|_| async {})?
             .on_connection_teardown(move |()| {
                 let calls = Arc::clone(&teardown_calls);
                 async move {

@@ -225,7 +225,7 @@ impl CodecStatefulWorld {
     pub async fn start_server(&mut self, max_frame_length: usize) -> TestResult {
         let app = WireframeApp::<BincodeSerializer, (), Envelope, SeqFrameCodec>::new()?
             .with_codec(SeqFrameCodec::new(max_frame_length))
-            .route(1, std::sync::Arc::new(|_: &Envelope| Box::pin(async {})))?;
+            .route(1, std::sync::Arc::new(|_: &Envelope, _| Box::pin(async {})))?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let handle = tokio::spawn(async move {

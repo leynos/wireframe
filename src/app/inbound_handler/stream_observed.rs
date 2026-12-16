@@ -70,7 +70,7 @@ where
     /// keeps the connection alive with nobody left to answer.
     pub(super) async fn dispatch_observed(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
         action: ObservedAction<'_, F::Frame>,
     ) -> io::Result<Dispatch> {
@@ -139,7 +139,7 @@ where
     /// still bounds the handler and its writes.
     pub(super) async fn dispatch_terminal(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
         action: ObservedAction<'_, F::Frame>,
     ) -> io::Result<Dispatch> {
@@ -168,7 +168,7 @@ where
 /// Run one reply-producing action against the connection's handles.
 async fn run_action<S, E, K, F>(
     action: ObservedAction<'_, F::Frame>,
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     mut handles: DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<Dispatch>
 where

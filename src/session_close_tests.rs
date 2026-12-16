@@ -1,4 +1,10 @@
 //! Unit coverage for closing a connection through the registry.
+//!
+//! The registry maps a published `ConnectionId` to its push handle. These
+//! cases pin that an unknown identifier is a reported no-op, that an entry
+//! nobody drives is refused rather than silently dropped, and that a
+//! registered connection is closed through its identifier. The server-level
+//! close path lives in `tests/connection_close`.
 
 use std::time::Duration;
 

@@ -13,7 +13,7 @@ use wireframe::{
 
 #[tokio::main]
 async fn main() {
-    let handler: ResponseHandler<Envelope> = Arc::new(|_| {
+    let handler: ResponseHandler<Envelope> = Arc::new(|_, _| {
         Box::pin(async { Response::<Envelope, ()>::Empty })
     });
     let prepared = WireframeApp::<BincodeSerializer, (), Envelope>::new()

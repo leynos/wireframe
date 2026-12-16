@@ -290,7 +290,7 @@ async fn fixed_header_codec_round_trips_through_app() {
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build app")
         .with_codec(codec.clone())
-        .route(1, Arc::new(|_: &Envelope| Box::pin(async {})))
+        .route(1, Arc::new(|_: &Envelope, _| Box::pin(async {})))
         .expect("route handler");
 
     let (mut client, server) = tokio::io::duplex(256);

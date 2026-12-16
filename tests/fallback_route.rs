@@ -78,7 +78,7 @@ fn single_reply<'a>(request: &'a Envelope, payload: &'static [u8]) -> ReplyFutur
 
 /// A fallback that replies with the payload it received.
 fn echo_fallback() -> ResponseHandler<Envelope> {
-    Arc::new(|request: &Envelope| {
+    Arc::new(|request: &Envelope, _| {
         let payload = request.payload_bytes().to_vec();
         let reply = Envelope::new(request.id(), request.correlation_id(), payload);
         Box::pin(async move { Response::Single(reply) })
@@ -87,12 +87,12 @@ fn echo_fallback() -> ResponseHandler<Envelope> {
 
 /// A fallback that answers with no frames.
 fn empty_fallback() -> ResponseHandler<Envelope> {
-    Arc::new(|_: &Envelope| Box::pin(async { Response::Empty }))
+    Arc::new(|_: &Envelope, _| Box::pin(async { Response::Empty }))
 }
 
 /// A fallback that replies for one identifier and stays silent for another.
 fn socket_fallback() -> ResponseHandler<Envelope> {
-    Arc::new(|request: &Envelope| {
+    Arc::new(|request: &Envelope, _| {
         let reply = Envelope::new(request.id(), request.correlation_id(), b"unknown".to_vec());
         let silent = request.id() == EMPTY_ID;
         Box::pin(async move {
@@ -107,7 +107,7 @@ fn socket_fallback() -> ResponseHandler<Envelope> {
 
 /// A fallback that answers with two frames of its own.
 fn multi_frame_fallback() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             Response::Vec(vec![
                 Envelope::new(11, Some(1), b"one".to_vec()),
@@ -118,7 +118,7 @@ fn multi_frame_fallback() -> ResponseHandler<Envelope> {
 }
 
 /// A unit handler that leaves its request unchanged.
-fn unit_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope| Box::pin(async {})) }
+fn unit_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope, _| Box::pin(async {})) }
 
 /// A factory for an application whose fallback records requests and replies.
 fn recording_factory(
@@ -126,7 +126,7 @@ fn recording_factory(
 ) -> impl Fn() -> TestResult<TestApp> + Clone + Send + Sync + 'static {
     move || {
         let seen = recorder.clone();
-        let fallback: ResponseHandler<Envelope> = Arc::new(move |request: &Envelope| {
+        let fallback: ResponseHandler<Envelope> = Arc::new(move |request: &Envelope, _| {
             seen.record(request);
             single_reply(request, b"unknown")
         });

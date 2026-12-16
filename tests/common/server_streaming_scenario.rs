@@ -71,7 +71,7 @@ fn producer_handler(
     frame_count: u8,
     pause: Duration,
 ) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let results = Arc::new(Mutex::new(Vec::new()));
         let handles = Arc::clone(&producers);
         Box::pin(async move {
@@ -85,7 +85,7 @@ fn producer_handler(
 
 /// Handle a request with an immediately available single-frame response.
 fn fast_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async { Response::Single(Envelope::new(FAST_ROUTE, None, vec![b'F'])) })
     })
 }
@@ -119,7 +119,7 @@ pub(crate) async fn spawn_scenario() -> TestResult<Scenario> {
         .route_response(FAST_ROUTE, fast_handler())?
         // Teardown only runs for connections whose setup produced state, so
         // register a setup hook even though these scenarios need no state.
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(move |()| {
             let counter = Arc::clone(&teardown_counter);
             async move {

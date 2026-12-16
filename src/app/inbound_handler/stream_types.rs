@@ -16,6 +16,7 @@ use std::{collections::HashMap, io, time::Duration};
 use bytes::Bytes;
 
 use super::super::{
+    ConnectionView,
     envelope::Packet,
     memory_budgets::MemoryBudgets,
     middleware_types::{ResponseHandler, StreamingHandler},
@@ -51,6 +52,8 @@ where
     pub(super) effective_budgets: MemoryBudgets,
     /// Maximum interval to wait for the next inbound frame.
     pub(super) read_timeout_ms: u64,
+    /// View of this connection lent to every handler and middleware call.
+    pub(super) connection: ConnectionView<'a>,
 }
 
 /// What the loop should do after one step.

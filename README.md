@@ -111,7 +111,7 @@ where
 {
     type Error = Infallible;
 
-    async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+    async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Infallible> {
         let greeting = Greeting::from_bytes(request.frame()).map(|(greeting, _)| greeting);
         let mut response = self.inner.call(request).await?;
         if let Ok(greeting) = greeting {
@@ -136,7 +136,7 @@ impl Transform<HandlerService<Envelope>> for Greeter {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let handler: Handler<Envelope> = Arc::new(|_envelope: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_envelope: &Envelope, _| Box::pin(async {}));
     let app: WireframeApp = WireframeApp::new()?.route(GREET, handler)?.wrap(Greeter)?;
 
     // Port 0 asks the operating system for any free port.

@@ -139,7 +139,7 @@ fn dialect() -> wireframe::app::Result<DialectFixture> {
     let setups = SetupLog::default();
     let (counter, completed) = SetupCounter::new();
     let app = WireframeApp::new()?
-        .route(ROUTE, Arc::new(|_: &Envelope| Box::pin(async {})))?
+        .route(ROUTE, Arc::new(|_: &Envelope, _| Box::pin(async {})))?
         .with_protocol(DialectProtocol {
             setups: Arc::clone(&setups),
             completed: counter,

@@ -423,7 +423,7 @@ use wireframe::{app::{Envelope, WireframeApp}, Response};
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = WireframeApp::new()?
-        .route(1, Arc::new(|_: &Envelope| Box::pin(async {
+        .route(1, Arc::new(|_: &Envelope, _| Box::pin(async {
             Response::Stream(Box::pin(try_stream! {
                 yield b"ack".to_vec();
             }))

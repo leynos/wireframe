@@ -138,7 +138,7 @@ impl DispatchScenario {
     async fn prepare(&self) -> TestPrepared {
         let handler_started = Arc::clone(&self.started);
         let handler_release = Arc::clone(&self.release);
-        let handler: Handler<Envelope> = Arc::new(move |_: &Envelope| {
+        let handler: Handler<Envelope> = Arc::new(move |_: &Envelope, _| {
             let started_gate = Arc::clone(&handler_started);
             let release_gate = Arc::clone(&handler_release);
             Box::pin(async move {
@@ -152,7 +152,7 @@ impl DispatchScenario {
             .expect("build application")
             .route(1, handler)
             .expect("register route")
-            .on_connection_setup(|| async {})
+            .on_connection_setup(|_| async {})
             .expect("register setup hook")
             .on_connection_teardown(move |()| {
                 let recorded = teardown_events.clone();

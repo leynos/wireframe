@@ -39,7 +39,7 @@ struct Harness {
 /// Build the application, optionally cap it, and attach a duplex client.
 async fn start(cap: Option<NonZeroUsize>) -> TestResult<Harness> {
     let (tx, received) = mpsc::unbounded_channel();
-    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope| {
+    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope, _| {
         let sender = tx.clone();
         let payload = envelope.payload_bytes().to_vec();
         Box::pin(async move {

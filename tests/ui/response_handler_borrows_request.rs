@@ -23,7 +23,7 @@ async fn echo_after_yield(request: &Envelope) -> Response<Envelope, ()> {
 
 fn main() {
     let handler: ResponseHandler<Envelope> =
-        Arc::new(|request: &Envelope| Box::pin(echo_after_yield(request)));
+        Arc::new(|request: &Envelope, _| Box::pin(echo_after_yield(request)));
     let _app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("the application should build")
         .route_response(7, handler)

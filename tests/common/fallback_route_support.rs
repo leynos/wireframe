@@ -93,7 +93,7 @@ impl Recorder {
 
 /// A fallback that replies with `payload` and the request's own identity.
 pub(crate) fn replying_fallback(payload: &'static [u8]) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let reply = Envelope::new(request.id(), request.correlation_id(), payload.to_vec());
         Box::pin(async move { Response::Single(reply) })
     })
@@ -101,7 +101,7 @@ pub(crate) fn replying_fallback(payload: &'static [u8]) -> ResponseHandler<Envel
 
 /// A route response handler that replies with `payload`.
 pub(crate) fn replying_route(payload: &'static [u8]) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let reply = Envelope::new(request.id(), request.correlation_id(), payload.to_vec());
         Box::pin(async move { Response::Single(reply) })
     })

@@ -130,7 +130,7 @@ where
 {
     type Error = Infallible;
 
-    async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let handler_reply = self.inner.call(request).await?;
         self.observation.record_from(&handler_reply);
         if self.pending {
@@ -174,7 +174,7 @@ fn closing_handler(
     mode: CloseMode,
     placement: ClosePlacement,
 ) -> ResponseHandler<Envelope, ErasedProtocolError> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let id = request.id();
         Box::pin(async move {
             let reply = Response::Single(Envelope::new(id, None, vec![b'H']));

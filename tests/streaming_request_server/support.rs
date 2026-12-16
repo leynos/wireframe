@@ -257,7 +257,7 @@ pub(crate) fn progressing_handler(
     received: Arc<Mutex<Vec<Vec<u8>>>>,
     first_chunk_seen: Arc<Notify>,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(collect_body(
             body,
             Arc::clone(&received),
@@ -268,7 +268,7 @@ pub(crate) fn progressing_handler(
 
 /// Handler that collects the request body without reporting any progress.
 pub(crate) fn recording_handler(received: Arc<Mutex<Vec<Vec<u8>>>>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(collect_body(body, Arc::clone(&received), None))
     })
 }
@@ -298,7 +298,7 @@ pub(crate) async fn collect_body(
 
 /// Handler that records how the request body ended and never replies.
 pub(crate) fn observing_handler(observed: Arc<Mutex<Option<io::ErrorKind>>>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(observe_body_end(body, Arc::clone(&observed)))
     })
 }

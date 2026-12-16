@@ -51,11 +51,11 @@ use wireframe_testing::{TestResult, decode_frames, prepare_and_drive_with_frames
 type ResponseApp = wireframe::app::WireframeApp<BincodeSerializer, (), Envelope>;
 
 /// Handler that accepts an envelope without changing it.
-fn echo_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope| Box::pin(async {})) }
+fn echo_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope, _| Box::pin(async {})) }
 
 /// Handler that streams two frames before completing.
 fn two_frame_stream_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let frames: FrameStream<Envelope, ()> = Box::pin(stream::iter(vec![
                 Ok(Envelope::new(2, None, vec![1_u8])),
@@ -71,7 +71,7 @@ fn two_frame_stream_handler() -> ResponseHandler<Envelope> {
 /// The prepared connection's actor drains the channel, so these frames reach
 /// the transport sink through the same pipeline as streamed responses.
 fn two_frame_multi_packet_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let (tx, rx) = mpsc::channel(2);
             for payload in [vec![1_u8], vec![2_u8]] {
@@ -87,7 +87,7 @@ fn two_frame_multi_packet_handler() -> ResponseHandler<Envelope> {
 
 /// Handler that returns one explicit response frame.
 fn single_frame_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async { Response::Single(Envelope::new(1, None, b"resp".to_vec())) })
     })
 }

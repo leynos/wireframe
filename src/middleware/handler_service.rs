@@ -92,15 +92,16 @@ struct RouteService<E: Packet> {
 impl<E: Packet> Service for RouteService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         // The handler only borrows the envelope, allowing us to consume it
         // afterwards to extract the response payload.
+        let connection = req.connection().clone();
         let env = E::from_parts(PacketParts::new(
             self.id,
             req.correlation_id(),
             req.into_inner(),
         ));
-        (self.handler.as_ref())(&env).await;
+        (self.handler.as_ref())(&env, connection).await;
         let parts = env.into_parts();
         let correlation_id = parts.correlation_id();
         let payload = parts.into_payload();
@@ -122,23 +123,25 @@ struct ResponseRouteService<E: Packet> {
 impl<E: Packet> Service for ResponseRouteService<E> {
     type Error = Infallible;
 
-    async fn call(&self, mut req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         // The connection supplies the slot so it can read a close the handler
         // asks for while post-handler middleware is still running. A request
         // rebuilt by middleware must carry that slot explicitly; without one
         // the close cannot reach the connection, and the absence is reported
-        // here rather than silently replaced by an unobservable fallback. A
-        // public connection scope for middleware is tracked by #1014.
+        // here rather than silently replaced by an unobservable fallback. The
+        // connection view travels separately on the request, so a rebuild must
+        // copy that too with `ServiceRequest::with_connection`.
         let deferred = req.take_deferred_slot();
         let correlation_id = req.correlation_id();
+        let connection = req.connection().clone();
         let env = E::from_parts(PacketParts::new(self.id, correlation_id, req.into_inner()));
-        let response = (self.handler.as_ref())(&env).await;
+        let response = (self.handler.as_ref())(&env, connection).await;
         if deferred.is_none() && response.close_mode().is_some() {
             warn!(concat!(
                 "route call carries no connection close slot; the handler's ",
                 "close_after is not visible to the connection until the ",
                 "response is delivered, and a middleware replacement will ",
-                "drop it (#1014)"
+                "drop it"
             ));
         }
         let slot = deferred.unwrap_or_default();
@@ -152,7 +155,7 @@ impl<E: Packet> Service for ResponseRouteService<E> {
 impl<E: Packet> Service for HandlerService<E> {
     type Error = Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         self.svc.call(req).await
     }
 }

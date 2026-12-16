@@ -81,7 +81,7 @@ fn releasable_handler(
     release: Arc<Notify>,
     body_end: BodyEnd,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         let start_signal = Arc::clone(&started);
         let release_signal = Arc::clone(&release);
         let observed = body_end.clone();

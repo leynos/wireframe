@@ -23,6 +23,7 @@ mod handle;
 #[cfg(loom)]
 mod probe;
 pub(crate) mod seal;
+mod setup_hold;
 mod sync;
 mod waits;
 
@@ -222,6 +223,7 @@ impl<F: FrameLike> PushQueues<F> {
             waits: PushWaitCounts::default(),
             frame_limits,
             close: Arc::new(CloseControl::new()),
+            setup_hold: setup_hold::SetupHold::released(),
             #[cfg(test)]
             test_hook: std::sync::Mutex::new(None),
         };

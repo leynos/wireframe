@@ -42,7 +42,7 @@ type LoopPrepared = PreparedApp<BincodeSerializer, (), Envelope, LengthDelimited
 /// Serving a second connection after the panic proves that the loop, not only
 /// the connection task, survived the failure.
 fn panicking_once(calls: Arc<AtomicUsize>) -> Handler<Envelope> {
-    Arc::new(move |_: &Envelope| {
+    Arc::new(move |_: &Envelope, _| {
         let call_count = Arc::clone(&calls);
         Box::pin(async move {
             assert!(
@@ -61,7 +61,7 @@ fn panic_app(
     WireframeApp::<BincodeSerializer, (), Envelope>::default()
         .route(1, panicking_once(handler_calls))
         .expect("register route")
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook")
         .on_connection_teardown(counting_teardown(teardowns))
         .expect("register teardown hook")

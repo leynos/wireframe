@@ -305,6 +305,7 @@ async fn response_context_holds_references(harness: TestHarness) {
         pipeline: &mut pipeline,
         codec: &codec,
         actor: &mut actor,
+        connection: &crate::app::ConnectionView::detached(),
     };
 
     // Verify fields are accessible (compile-time check)

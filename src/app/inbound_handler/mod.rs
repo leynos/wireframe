@@ -6,17 +6,19 @@
 //! inputs for one connection: the middleware chains and streaming handlers,
 //! serializer, codec, assembly and fragmentation settings, protocol hooks, read
 //! timeout, the server stop token and drain signal, the push queue template, the
-//! [`SessionRegistry`], and the peer address. That function owns setup and
-//! teardown around the framed work, which it hands to `core`.
+//! [`SessionRegistry`], and the peer address. That function publishes the
+//! connection, then owns setup and teardown around the framed work, which it
+//! hands to `core`.
 //!
 //! [`process_connection`] and its inputs are split across the submodules by
 //! responsibility:
 //!
 //! - `core` prepares framing and the response actor for one connection, then hands the transport to
 //!   the streaming dispatch loop.
-//! - `actor` builds the response actor: `build_connection_actor` allocates the connection's
-//!   identifier and publishes its push handle in one step, and installs the guard that deregisters
-//!   that entry when the connection ends.
+//! - `actor` publishes the connection and builds the response actor: `publish_connection` allocates
+//!   the connection's identifier and publishes its push handle in one step, with the guard that
+//!   deregisters that entry when the connection ends, and `build_connection_actor` builds the actor
+//!   around that published value.
 //! - `frames` holds the buffered inbound frame and the read deadline, and runs the timeout's expiry
 //!   command.
 //! - `push_service` races queued pushes against the reader, writes the batch the actor hands over,
@@ -146,16 +148,25 @@ use std::{collections::HashMap, sync::Arc};
 
 #[cfg(feature = "test-support")]
 pub use dispatch::benchmark_decode_envelope;
-use process_support::{SetupOutcome, await_setup, report_outcome};
+use process_support::{
+    SetupOutcome,
+    SetupStops,
+    await_setup,
+    report_outcome,
+    report_setup_preemption,
+};
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) use self::actor::PublishedConnection;
+use self::actor::publish_connection;
 use super::{
     Route,
     builder::{WireframeApp, push::with_codec_frame_limit},
     connection_runtime::ConnectionRuntime,
+    connection_view::ConnectionView,
     envelope::{Envelope, Packet},
-    lifecycle::{ConnectionSetup, ConnectionTeardown},
+    lifecycle::{ConnectionTeardown, SetupHook},
     memory_budgets::MemoryBudgets,
     message_assembly_config::MessageAssemblyConfig,
     middleware_types::{Middleware, ResponseHandler, StreamingHandler},
@@ -167,6 +178,7 @@ use crate::{
     hooks::{ConnectionOrigin, ErasedProtocolError, ProtocolHooks},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
+    metrics::close::ClosePreemptionCause,
     middleware::HandlerService,
     push::PushQueuesBuilder,
     serializer::Serializer,
@@ -195,7 +207,7 @@ where
     /// Codec configuration shared by all frames on the connection.
     pub(crate) codec: &'a F,
     /// Optional hook that creates per-connection state.
-    pub(crate) on_connect: Option<&'a ConnectionSetup<C>>,
+    pub(crate) on_connect: Option<&'a SetupHook<C>>,
     /// Optional hook that releases per-connection state after processing.
     pub(crate) on_disconnect: Option<&'a ConnectionTeardown<C>>,
     /// Optional assembly strategy for multi-frame protocol messages.
@@ -236,6 +248,16 @@ where
 /// finalized and then re-raised so the connection-task supervisor still counts
 /// and logs it.
 ///
+/// The connection is published first: its push queues are built and its
+/// identifier claimed before setup runs, so the setup callback receives a
+/// [`ConnectionView`] that already names the connection and can find its push
+/// handle in the registry. A push-queue template that cannot be built
+/// therefore fails the connection before setup, and no teardown is owed.
+/// Preparation already rejects an unusable template with
+/// [`PrepareError::InvalidPushConfig`](crate::app::PrepareError::InvalidPushConfig),
+/// so that branch is a defensive backstop rather than a reachable
+/// configuration error.
+///
 /// Setup completes before any framing state is built, and the framed transport
 /// is released before teardown is awaited.
 pub(crate) async fn process_connection<S, C, E, F, W>(
@@ -255,18 +277,38 @@ where
     let setup = context.on_connect;
     let teardown = context.on_disconnect;
     let drain = context.drain;
-    let mut runtime = ConnectionRuntime::new(stream, context.into_inbound_config());
+    // Published before setup so the callback is told which connection it is
+    // building state for. The runtime owns the published value from here, so
+    // every early return below deregisters the connection.
+    let published = publish_connection(&context.push_queues, &context.session_registry)?;
+    let identity =
+        ConnectionView::from_origin(&context.origin).with_connection_id(published.connection_id());
+    let close = published.close_control();
+    let mut runtime = ConnectionRuntime::new(stream, context.into_inbound_config(published));
 
     // Setup runs before any frame is read. A setup panic or a dropped setup
     // future leaves the finalizer `NotSetUp`, so teardown is never invoked
     // without state. `ConnectionRuntime::new` only stages the transport: the
     // codec clone and frame-buffer reservation happen inside `run`, after this
     // await, so a pending setup cannot retain connection memory.
-    let SetupOutcome::Ready(setup_state) = await_setup(setup, drain).await else {
-        return Ok(());
+    let stops = SetupStops {
+        drain,
+        close: &close,
     };
-    if let Some(state) = setup_state {
-        runtime.arm_setup(state);
+    let connection_id = identity.connection_id();
+    let setup_state = match await_setup(setup, identity, stops).await {
+        SetupOutcome::Ready(state) => state,
+        SetupOutcome::Closed => {
+            report_setup_preemption(connection_id, ClosePreemptionCause::CloseRequest);
+            return Ok(());
+        }
+        SetupOutcome::Drained => {
+            report_setup_preemption(connection_id, ClosePreemptionCause::ServerDrain);
+            return Ok(());
+        }
+    };
+    if let (Some(state), Some(hook)) = (setup_state, setup) {
+        runtime.arm_setup(state, hook.lender());
     }
 
     report_outcome(runtime.run(teardown).await)

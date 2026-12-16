@@ -39,7 +39,7 @@ use crate::{
 };
 
 /// Return whether the slot reports a stall past `bound` at this instant.
-fn is_stalled(streams: &ConnectionStreams, bound: Duration) -> bool {
+fn is_stalled(streams: &ConnectionStreams<'_>, bound: Duration) -> bool {
     streams.stall_expired_at(bound, Instant::now())
 }
 
@@ -77,7 +77,7 @@ fn short_wait() -> Duration {
 /// One chunk is left unread in the channel. It charges bytes to the slot's
 /// account, so the four-byte pending chunk is refused outright rather than
 /// admitted by the empty-account exception.
-async fn stalled_stream() -> (ActiveStream, RequestBodyStream) {
+async fn stalled_stream() -> (ActiveStream<'static>, RequestBodyStream) {
     let (sender, body) = accounted_body_channel(2, QueuedBytes::new());
     sender
         .clone()

@@ -115,7 +115,7 @@ fn deadline_bound_handler(
     release: Arc<Notify>,
     deadline: Duration,
 ) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let correlation = request.correlation_id();
         let handler_entered = Arc::clone(&entered);
         let handler_release = Arc::clone(&release);
@@ -188,7 +188,7 @@ async fn gated_farewell(
 /// The pause is what lets a test queue a push while the handler is running,
 /// so the push is known to precede the close the handler asks for.
 fn gated_farewell_handler(entered: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         Box::pin(gated_farewell(
             request.correlation_id(),
             Arc::clone(&entered),
@@ -253,7 +253,7 @@ async fn a_graceful_deadline_bounds_a_reply_that_never_yields() -> TestResult {
     /// Deadline the handler gives its own close.
     const DEADLINE: Duration = Duration::from_millis(300);
     let (fixture, app) = CloseFixture::new()?;
-    let handler: ResponseHandler<Envelope> = Arc::new(|_request: &Envelope| {
+    let handler: ResponseHandler<Envelope> = Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let never: FrameStream<Envelope, ()> = Box::pin(futures::stream::pending());
             Response::Stream(never).close_after(CloseMode::graceful(DEADLINE))

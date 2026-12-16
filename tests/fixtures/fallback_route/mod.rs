@@ -282,7 +282,7 @@ fn is_unknown_warning(record: &logtest::Record, message_id: u32, correlation_id:
 
 /// Build the scenario application.
 fn build_app(mode: FallbackMode, seen: Arc<Mutex<Vec<SeenRequest>>>) -> TestResult<WireframeApp> {
-    let control: ResponseHandler<Envelope> = Arc::new(|request: &Envelope| {
+    let control: ResponseHandler<Envelope> = Arc::new(|request: &Envelope, _| {
         let reply = Envelope::new(request.id(), request.correlation_id(), b"known".to_vec());
         Box::pin(async move { Response::Single(reply) })
     });
@@ -299,7 +299,7 @@ fn recording_fallback(
     seen: Arc<Mutex<Vec<SeenRequest>>>,
     empty: bool,
 ) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         if let Ok(mut records) = seen.lock() {
             records.push(SeenRequest {
                 id: request.id(),

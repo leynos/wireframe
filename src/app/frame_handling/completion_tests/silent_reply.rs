@@ -43,6 +43,7 @@ async fn forward_silent_reply() -> Result<(EventLog, io::Result<Dispatch>), Push
             pipeline: &mut pipeline,
             codec: &codec,
             actor: &mut actor,
+            connection: &crate::app::ConnectionView::detached(),
         },
     )
     .await;

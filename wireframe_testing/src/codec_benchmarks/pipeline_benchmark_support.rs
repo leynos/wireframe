@@ -5,8 +5,8 @@
 //!
 //! - [`pipeline_middleware`](super::pipeline_middleware) measures middleware pass-through through a
 //!   chain built from the library's `Transform` and `Service` traits, mirroring `FnService`
-//!   dispatch. It does not use `from_fn`, which cannot accept a middleware that forwards to
-//!   `next.call`;
+//!   dispatch. It does not use the `from_fn` adapters because the forwarding one boxes its future,
+//!   and a box per call would be measured;
 //! - [`pipeline_hooks`](super::pipeline_hooks) measures request-hook dispatch through the client's
 //!   own before-send dispatch loop;
 //! - [`pipeline_outbound`](super::pipeline_outbound) measures outbound encode through the real

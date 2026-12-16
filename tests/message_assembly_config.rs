@@ -53,7 +53,7 @@ struct Harness {
 /// identical connection without them.
 async fn start(configure: impl FnOnce(WireframeApp) -> WireframeApp) -> TestResult<Harness> {
     let (tx, received) = mpsc::unbounded_channel();
-    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope| {
+    let handler: Handler<Envelope> = Arc::new(move |envelope: &Envelope, _| {
         let sender = tx.clone();
         let payload = envelope.payload_bytes().to_vec();
         Box::pin(async move {

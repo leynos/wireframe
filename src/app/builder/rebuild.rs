@@ -10,7 +10,7 @@ use super::WireframeApp;
 use crate::{
     app::{
         envelope::Packet,
-        lifecycle::ConnectionSetup,
+        lifecycle::SetupHook,
         memory_budgets::MemoryBudgets,
         message_assembly_config::MessageAssemblyConfig,
     },
@@ -102,7 +102,7 @@ where
     /// `on_connection_setup` when both hooks are needed for the same state.
     pub(super) fn rebuild_with_connection_state<C2>(
         self,
-        on_connect: Option<Box<ConnectionSetup<C2>>>,
+        on_connect: Option<SetupHook<C2>>,
     ) -> WireframeApp<S, C2, E, F>
     where
         C2: Send + 'static,

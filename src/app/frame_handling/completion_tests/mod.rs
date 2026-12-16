@@ -148,7 +148,7 @@ struct StreamService {
 impl Service for StreamService {
     type Error = Infallible;
 
-    async fn call(&self, _req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, _req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         Ok(ServiceResponse::with_deferred(
             Vec::new(),
             None,
@@ -252,6 +252,7 @@ where
             pipeline: &mut pipeline,
             codec: &codec,
             actor,
+            connection: &crate::app::ConnectionView::detached(),
         },
     )
     .await

@@ -11,15 +11,70 @@ use std::{
 };
 
 use leaky_bucket::RateLimiter;
-use log::debug;
+use log::{debug, warn};
 use tokio::{sync::mpsc, time::sleep};
 
 use super::{
-    super::{FrameLike, PushError, PushPriority, seal, waits::record_first_pending},
+    super::{FrameLike, PushError, PushPolicy, PushPriority, seal, waits::record_first_pending},
     PushHandle,
 };
+use crate::metrics::push_writes::{PushRefusalReason, inc_push_refusal};
 
 impl<F: FrameLike> PushHandle<F> {
+    /// Stop awaited pushes waiting for capacity until setup has finished.
+    ///
+    /// The server calls this before it publishes the handle, so no caller can
+    /// begin a wait that only the end of setup could satisfy.
+    pub(crate) fn hold_for_setup(&self) { self.0.setup_hold.hold(); }
+
+    /// Let awaited pushes wait for capacity again.
+    ///
+    /// Called once the connection is about to drain its queues.
+    pub(crate) fn release_after_setup(&self) { self.0.setup_hold.release(); }
+
+    /// Apply the configured policy to a frame refused by a full queue.
+    ///
+    /// The frame is still owned here, so the drop policies can route it to the
+    /// dead-letter queue rather than losing it without a trace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PushError::QueueFull`] when the policy is
+    /// [`PushPolicy::ReturnErrorIfFull`], or when a connection's setup callback
+    /// still holds the queues and a drop policy would have no drain to relieve.
+    pub(super) fn apply_full_policy(
+        &self,
+        frame: F,
+        priority: PushPriority,
+        policy: PushPolicy,
+    ) -> Result<(), PushError> {
+        // A full lane during setup can only free capacity once setup ends, and
+        // the drop policies exist to relieve a drain that is running. Applying
+        // one here would report `Ok` for a frame the caller believes was
+        // queued: nothing drains the lane, so the frame is dead-lettered or
+        // lost, and the return value cannot say which. Report the refusal so
+        // the caller can decide, matching the awaited helpers' setup contract.
+        // After setup the drop policies keep their usual meaning.
+        if self.0.setup_hold.is_held() {
+            inc_push_refusal(PushRefusalReason::Setup);
+            debug!("try_push refused during setup: priority={priority:?}, policy={policy:?}");
+            return Err(PushError::QueueFull);
+        }
+        match policy {
+            PushPolicy::ReturnErrorIfFull => Err(PushError::QueueFull),
+            PushPolicy::DropIfFull | PushPolicy::WarnAndDropIfFull => {
+                if matches!(policy, PushPolicy::WarnAndDropIfFull) {
+                    warn!(
+                        "push queue full: priority={priority:?}, policy={policy:?}, dlq={dlq}",
+                        dlq = self.0.dead_letter.has_queue()
+                    );
+                }
+                self.0.dead_letter.route_or_count(frame, priority, policy);
+                Ok(())
+            }
+        }
+    }
+
     /// Internal helper to push a frame with the requested priority.
     ///
     /// Capacity is reserved before a rate permit is drawn. A permit taken
@@ -74,7 +129,17 @@ impl<F: FrameLike> PushHandle<F> {
         self.0.waits.record_capacity_probe();
         let permit = match tx.try_reserve() {
             Ok(permit) => permit,
-            Err(mpsc::error::TrySendError::Full(())) => self.reserve_capacity(tx).await?,
+            Err(mpsc::error::TrySendError::Full(())) => {
+                // Nothing drains the lanes while the connection's setup runs,
+                // so capacity can only appear once setup ends. Waiting for it
+                // would strand the connection whenever setup is the caller.
+                if self.0.setup_hold.is_held() {
+                    inc_push_refusal(PushRefusalReason::Setup);
+                    debug!("push refused during setup: priority={priority:?}, queue full");
+                    return Err(PushError::QueueFull);
+                }
+                self.reserve_capacity(tx).await?
+            }
             Err(mpsc::error::TrySendError::Closed(())) => return Err(PushError::Closed),
         };
 

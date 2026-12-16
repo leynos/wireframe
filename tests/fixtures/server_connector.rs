@@ -306,7 +306,7 @@ impl Drop for ServerConnectorWorld {
 
 /// Build the routed application with the observable tagging codec.
 fn build_app() -> TestResult<ConnectorApp> {
-    let handler: Handler<Envelope> = Arc::new(|_request: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_request: &Envelope, _| Box::pin(async {}));
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::default()
         .route(ROUTE, handler)?
         .with_codec(TaggingCodec::new(MAX_FRAME_LENGTH));

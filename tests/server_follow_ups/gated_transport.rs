@@ -114,7 +114,7 @@ async fn collect_immediate_wire(
 fn response_handler(
     response_factory: fn() -> wireframe::response::Response<Envelope, ()>,
 ) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let build = response_factory;
         Box::pin(async move { build() })
     })

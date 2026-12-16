@@ -185,14 +185,17 @@ with `std::mem::take` and returned by the response, so no iteration allocates a
 payload. The timed region is chain traversal plus the middleware's frame
 borrow, and nothing else.
 
-The chain does not use the `from_fn` adapter. That adapter requires one future
-type across every continuation lifetime
+The chain does not use either `from_fn` adapter. The plain adapter requires one
+future type across every continuation lifetime
 (`F: for<'a> Fn(ServiceRequest, Next<'a, S>) -> Fut`), and a middleware that
 forwards to `next.call` returns a future borrowing `Next`, so its type varies
-with the lifetime and cannot satisfy the bound. The harness mirrors `FnService`
-instead: the same traits, the same `Send + Sync` bounds, and the same
-`Next::new(&self.inner)` dispatch, with only the per-request callback erased
-behind a policy trait. This is a documented exception, not a dropped row.
+with the lifetime and cannot satisfy the bound. The forwarding adapter,
+`from_fn_boxed`, accepts that future but boxes it, and one box per call would
+enter the timed region and distort the allocation measurements. The harness
+mirrors `FnService` instead: the same traits, the same `Send + Sync` bounds,
+and the same `Next::new(&self.inner)` dispatch, with only the per-request
+callback erased behind a policy trait. This is a documented exception, not a
+dropped row.
 
 ### Request-hook mutation
 

@@ -49,6 +49,13 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/response_follow_ups_construction.rs");
     t.compile_fail("tests/ui/response_follow_ups_exhaustive_match.rs");
     t.pass("tests/ui/fallback_borrows_request.rs");
+    t.pass("tests/ui/connection_view_route.rs");
+    t.pass("tests/ui/service_request_lifetime.rs");
+    t.compile_fail("tests/ui/connection_setup_return_requires_sync.rs");
+    t.compile_fail("tests/ui/connection_view_state_requires_send_sync.rs");
+    t.compile_fail("tests/ui/connection_view_cannot_escape_handler.rs");
+    t.compile_fail("tests/ui/from_fn_forwarding_rejected.rs");
+    t.pass("tests/ui/from_fn_boxed_forwarding.rs");
     t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
     t.pass("tests/ui/typed_protocol_error.rs");
     t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");

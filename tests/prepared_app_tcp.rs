@@ -168,7 +168,7 @@ async fn await_server_stop(
 
 /// Handler that panics on its first invocation and succeeds after.
 fn panicking_then_healthy_handler(calls: Arc<AtomicUsize>) -> Handler<Envelope> {
-    Arc::new(move |_: &Envelope| {
+    Arc::new(move |_: &Envelope, _| {
         let counter = Arc::clone(&calls);
         Box::pin(async move {
             assert!(counter.fetch_add(1, Ordering::SeqCst) != 0, "handler boom");
@@ -200,7 +200,7 @@ fn receipt_tracking_app(
 ) -> TestResult<WireframeApp<BincodeSerializer, u64, Envelope>> {
     Ok(WireframeApp::<BincodeSerializer, u64, Envelope>::new()?
         .route(1, panicking_then_healthy_handler(handler_calls))?
-        .on_connection_setup(move || {
+        .on_connection_setup(move |_| {
             let id = next_setup_id.fetch_add(1, Ordering::SeqCst);
             async move { id }
         })?

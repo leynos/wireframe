@@ -146,14 +146,14 @@ fn build_app(
     first_frame: Arc<Notify>,
 ) -> wireframe::Result<WireframeApp> {
     let call_gate = Arc::clone(&gate);
-    let call_handler: Handler<Envelope> = Arc::new(move |_request: &Envelope| {
+    let call_handler: Handler<Envelope> = Arc::new(move |_request: &Envelope, _| {
         let handler_gate = Arc::clone(&call_gate);
         Box::pin(async move {
             handler_gate.wait().await;
         })
     });
 
-    let stream_handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope| {
+    let stream_handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope, _| {
         let stream_gate = Arc::clone(&gate);
         let handler_first_frame = Arc::clone(&first_frame);
         Box::pin(async move {

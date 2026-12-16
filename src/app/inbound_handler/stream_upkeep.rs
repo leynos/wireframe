@@ -60,7 +60,7 @@ where
     /// Returns `true` when the connection must stop.
     pub(super) async fn fail_stalled_body(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
         now: Instant,
     ) -> io::Result<bool> {
@@ -89,7 +89,7 @@ where
     /// Returns `true` when the connection must stop.
     pub(super) async fn expire_bodies(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
     ) -> io::Result<bool> {
         // Bodies a quarantine pause evicted are failed here, like a timed purge.
@@ -113,7 +113,7 @@ where
     /// Returns `true` when the connection must stop.
     pub(super) async fn drain_parked(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         queued: QueuedBytes,
     ) -> io::Result<bool> {
         if state.streams.is_live() {
