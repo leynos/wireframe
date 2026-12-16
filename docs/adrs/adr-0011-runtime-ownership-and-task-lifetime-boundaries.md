@@ -579,3 +579,54 @@ issue is superseded by this ADR alone:
 - [#598](https://github.com/leynos/wireframe/issues/598)
 
 Each is dispositioned in those two records.
+
+### Addendum (2026-12-16): push send path borrows its sender
+
+This addendum supersedes two statements in the accepted text that describe a
+sender clone the implementation no longer performs. It supersedes the second
+bullet of [Context and problem statement](#context-and-problem-statement), and
+it supersedes the `PushHandle` sentence in the
+[R3 row of Rule disposition](#rule-disposition). No rule changes: this corrects
+the record of what the code does, and strengthens the R3 evidence.
+
+The Context bullet describes the tree at proposal time, and it names the
+per-send clone this record exists to remove. That bullet is therefore
+historical in the same way the `ProtocolHooks::from_protocol` example is. The
+per-send clone is gone, and
+[#640](https://github.com/leynos/wireframe/issues/640) removed it.
+
+The R3 row's claim that `PushHandle` "clones the sender only when the queue is
+full" was already inaccurate when the row was published.
+[#640](https://github.com/leynos/wireframe/issues/640) had removed the last
+sender clone from the awaited path, and
+[#875](https://github.com/leynos/wireframe/issues/875) later reorganized that
+path into `src/push/queues/handle/lane.rs`. Neither send path clones a sender
+today, so the rule is met more completely than the row claims:
+
+- `PushHandle::push_with_priority` probes the selected lane with
+  `try_reserve()`. While a connection's setup hold is active, a full lane
+  returns `PushError::QueueFull` immediately, because nothing drains the lanes
+  until setup ends. Only outside the hold does it call `reserve_capacity`,
+  which polls `sender.reserve()` through a borrowed `&mpsc::Sender<F>`; the
+  borrow is what names the future, so no second shared owner is created.
+- `PushHandle::try_push` probes with `try_reserve()` too. A successful
+  reservation goes to `send_reserved`, which sends through the permit. A full
+  lane goes to `apply_full_policy` instead, which applies the configured
+  `PushPolicy` and, during a setup hold, refuses with `PushError::QueueFull`.
+
+A push therefore takes no reference count at all: neither path clones the
+`Arc<PushHandleInner>` nor a `Sender`. The one remaining clone is
+`PushHandle`'s own `Clone`, which a producer calls to take an independently
+owned handle, and that is the R6 sharing this record requires to survive.
+`PushHandle::probe` clones the inner handle too, but it is compiled only under
+`cfg(loom)` for model checking and is not on any send path. A reader checking
+R3 should therefore expect zero clones of either kind inside a push, and treat
+a future `Sender::clone` before an `&self` send as the regression this rule
+forbids.
+
+The [runtime-ownership baselines](../runtime-ownership-baselines.md) describe
+the same path in a sentence that remains correct as history: it contrasts the
+tree at `d28b54e` with the tree the #756 corrected capture measured, and the
+full-queue clone still existed in the latter. That clone is what
+[#640](https://github.com/leynos/wireframe/issues/640) removed, so the
+baselines needed no edit; their statement is scoped to the capture it describes.
