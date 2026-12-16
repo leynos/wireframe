@@ -220,10 +220,11 @@ retained lease, and the issue's first reproduction at
 - ADR 013,
   `docs/adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md`,
   accepted text plus the 2026-12-05 addendum recording the #827 fix.
-- `docs/wireframe-client-design.md` §"pooled client leases".
-- `docs/developers-guide.md` §"client pool" (protocol gate and cancellation
-  guards).
-- `docs/users-guide.md` §"Client pool" (interrupted work discards the socket).
+- `docs/wireframe-client-design.md`, "Decision record for 17.2.1" (the lease's
+  protocol-gate and cancellation behaviour).
+- `docs/developers-guide.md`, "App inbound and outbound helper boundaries"
+  (each slot's protocol gate and the cancellation guards).
+- `docs/users-guide.md`, "Client pools" (interrupted work discards the socket).
 - Issue [#943](https://github.com/leynos/wireframe/issues/943) and the
   original-issue assessment it requires.
 
@@ -368,8 +369,10 @@ Red: cargo test --lib --all-features client::pool::lease
      -> the new rows time out at the second operation with the guard reverted
 Green: same command
      -> all lease cancellation cases pass
-Gates: make check-fmt; make lint; make test;
-       make markdownlint; make nixie; make spelling
+Local gates: make check-fmt; make lint (rustdoc, Clippy, Whitaker);
+             make markdownlint (runs make spelling); make test
+Hosted CI:   the build-test job runs make check-fmt, make lint, make test,
+             make test-doc, make test-ui, make test-feature-gate and the rest
 ```
 
 ## Validation and acceptance
@@ -426,9 +429,11 @@ and the existing `PoolTestServer` fixture.
   the negative-control timeout transcript, filled in
   `Outcomes & retrospective`, and set the status to complete. Addressed
   CodeRabbit's Developer Documentation pre-merge finding, which read the earlier
-  `IN PROGRESS` draft. `EP-M3` stays open until the repository gates and the
-  review round close.
-- 2026-12-16: Ticked the remaining progress items once `check-fmt`, lint
-  (rustdoc, Clippy, Whitaker), and `markdownlint` passed, and recorded that the
-  full `make test` runs on the hosted `build-test` job. This clears the
-  Developer Documentation check's "status and progress agree" requirement.
+  `IN PROGRESS` draft.
+- 2026-12-16: Ticked every remaining progress item, including `EP-M3`, once
+  `check-fmt`, lint (rustdoc, Clippy, Whitaker), `markdownlint` (which runs
+  `spelling`) passed and the focused and hosted `build-test` suites were green.
+  Corrected the conformance-basis citations to the real section headings and
+  dropped `make nixie` from the gate list, since a plan without Mermaid
+  diagrams has nothing for it to check. Progress and the revision note now
+  agree on `EP-M3`.
