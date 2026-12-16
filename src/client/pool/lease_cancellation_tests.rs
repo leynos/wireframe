@@ -66,15 +66,37 @@ async fn build_retained_lease_pool(
     .await
 }
 
-/// Run the selected follow-up operation under the shared grace bound.
+/// Run the selected follow-up operation and assert its terminal permit state.
+///
+/// The two follow-ups straddle the lease's protocol-gate lifecycle. A whole
+/// `call` completes its exchange and releases the gate, so the slot has its
+/// one permit free again. A split-phase `send` leaves a reply unread, so the
+/// lease keeps the gate held. Asserting the terminal state after each
+/// operation is what distinguishes a correct follow-up from one that made
+/// progress only because the gate was wrongly released.
 async fn run_follow_up(lease: &TestLease, operation: FollowUpOperation) -> TestResult {
+    let slot = lease.slot().ok_or("lease slot must resolve")?;
     match operation {
         FollowUpOperation::Call => {
             let response: Pong = timeout(GRACE, lease.call(&Ping(2))).await??;
             assert_eq!(response, Pong(2), "follow-up call must reach the fixture");
+            assert_eq!(
+                slot.available_protocol_permits(),
+                1,
+                "a completed whole call must release the protocol gate"
+            );
         }
         FollowUpOperation::Send => {
             timeout(GRACE, lease.send(&Ping(2))).await??;
+            assert_eq!(
+                slot.available_protocol_permits(),
+                0,
+                "a split-phase send leaves its reply unread, so the gate stays held"
+            );
+            assert!(
+                lease.pending_response_permit.lock().await.is_some(),
+                "the lease must keep the gate for the reply its send will receive"
+            );
         }
     }
     Ok(())
