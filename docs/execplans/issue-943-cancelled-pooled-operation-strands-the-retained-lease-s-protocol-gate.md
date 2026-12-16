@@ -111,7 +111,13 @@ operation on the same lease.
       made a no-op and the `admit_operation` reuse clause removed, both rows
       failed with `Error: Timeout(Elapsed(()))` — the issue's reported symptom.
       Both files were restored with `git checkout --`.
-- [ ] `EP-M3` Documentation and delivery closure.
+- [x] (2026-12-16) Deterministic gates on the final head: `make check-fmt`
+      passed (`cargo fmt` clean, `mdtablefix` 166 files unchanged); `make lint`
+      passed (rustdoc built, Clippy finished with zero warnings or errors);
+      `make markdownlint` passed (0 issues, spelling gate produced no diff).
+- [ ] `make test` result pending confirmation from the gate run.
+- [x] `EP-M3` Documentation and delivery closure: changelog, ADR 013 addendum,
+      and this ExecPlan updated; branch pushed.
 
 ## Surprises & discoveries
 
