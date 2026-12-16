@@ -4357,13 +4357,16 @@ render without breaking the gate. Issue #881 reduced that set: examples needing
 only a little more context, or a runtime the workspace already builds, now
 compile, and every fence that remains carries its reason in the prose beside it.
 
-The count is not a number to keep current by hand.
-`tests/documentation_examples.rs` holds the exemption ledger: it lists each
-document whose fences are exempt along with the exact number of `rust,ignore`
-fences that document contains, and each entry carries the reason in a comment. Adding, removing or reclassifying a fence without
+At the time of writing, 134 `rust,ignore` fences remain, spread over eleven
+published guides, an RFC, an ExecPlan, a design document and an outline. The figure
+is not kept current by hand. `tests/documentation_examples.rs` holds the
+exemption ledger: it lists each document whose fences are exempt along with the
+exact number of `rust,ignore` fences that document contains, and each entry
+carries the reason in a comment. Adding, removing or reclassifying a fence without
 updating the ledger fails that test, so the count recorded here and the count on
 disk cannot drift apart. Run `cargo test --test documentation_examples` after a
-documentation change to see the current figure; the test prints the total.
+documentation change to see the current figure; the test prints the total, and
+the sentence above must be updated with it.
 
 The documents are exempt for four reasons, each recorded with its ledger entry:
 
