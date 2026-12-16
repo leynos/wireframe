@@ -5,7 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IN PROGRESS
+Status: COMPLETE — verification delivered and validated on 16 December 2026
+(draft PR [#1100](https://github.com/leynos/wireframe/pull/1100)).
 
 Branch:
 `issue-943-cancelled-pooled-operation-strands-the-retained-lease-s-protocol-gate`
@@ -103,10 +104,14 @@ operation on the same lease.
 - [x] (2026-12-16) Rebased onto `origin/main` at `3e4da2f5` and pushed the
       branch; opened draft PR
       [#1100](https://github.com/leynos/wireframe/pull/1100).
-- [ ] `EP-M1` validation: run the focused lease tests and record the green
-      result. Blocked on a very long shared compile queue; the gate is running.
-- [ ] `EP-M2` Negative control: revert both halves of the fix, observe the red
-      result, restore.
+- [x] (2026-12-16) `EP-M1` validation: `cargo test --lib --all-features
+      client::pool::lease` passed, 8 tests, including both new rows
+      `cancelled_checked_out_call_allows_same_lease_to_progress::case_1_whole_call`
+      and `::case_2_split_phase_send`.
+- [x] (2026-12-16) `EP-M2` Negative control: with `ProtocolPermitGuard::drop`
+      made a no-op and the `admit_operation` reuse clause removed, both rows
+      failed with `Error: Timeout(Elapsed(()))` — the issue's reported symptom.
+      Both files were restored with `git checkout --`.
 - [ ] `EP-M3` Documentation and delivery closure.
 
 ## Surprises & discoveries
@@ -144,7 +149,19 @@ operation on the same lease.
 
 ## Outcomes & retrospective
 
-To be completed at `EP-M3`.
+The #827 fix is confirmed correct against the reproductions #943 records. The
+same-lease regression now covers a follow-up `call` and a follow-up `send` at
+`max_in_flight_per_socket(1)`, and every row also proves the cancelled socket
+was replaced. The negative control timed out at the second operation with both
+halves of the fix reverted, so the coverage detects the defect.
+
+Lesson: the #827 change added regressions but ran them at
+`max_in_flight_per_socket(2)` and only re-issued a `call`, so the issue's exact
+single-flight configuration and its `send` follow-up were covered only by
+inspection, not by a test. When a fix cites a reproduction, encode that
+reproduction's configuration literally.
+
+No upstream assumption was falsified, so the conformance basis is unchanged.
 
 ## Context and orientation
 
@@ -365,7 +382,31 @@ for `src/client/pool/lease/mod.rs`.
 
 ## Artefacts and notes
 
-To be recorded as milestones complete.
+`EP-M1` green run at `d6ad1341`:
+
+```plaintext
+running 8 tests
+test ...::cancelled_checked_out_call_allows_same_lease_to_progress::case_1_whole_call ... ok
+test ...::cancelled_checked_out_call_allows_same_lease_to_progress::case_2_split_phase_send ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 1771 filtered out; finished in 0.07s
+```
+
+`EP-M2` negative control, same command, with both halves of the #827 fix
+reverted:
+
+```plaintext
+running 2 tests
+test ...::cancelled_checked_out_call_allows_same_lease_to_progress::case_1_whole_call ... FAILED
+test ...::cancelled_checked_out_call_allows_same_lease_to_progress::case_2_split_phase_send ... FAILED
+---- ...::case_2_split_phase_send stdout ----
+Error: Timeout(Elapsed(()))
+---- ...::case_1_whole_call stdout ----
+Error: Timeout(Elapsed(()))
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 1777 filtered out
+```
+
+The timeout is the exact symptom the issue reports, so the table detects the
+defect rather than passing vacuously.
 
 ## Interfaces and dependencies
 
