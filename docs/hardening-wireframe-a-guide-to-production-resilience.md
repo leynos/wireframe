@@ -275,11 +275,11 @@ token-bucket algorithm is ideal.
 **Implementation Sketch:**
 
 <!-- tested-example: res-007 -->
-```rust,ignore
-use wireframe::push::{PushQueues, MAX_PUSH_RATE};
+```rust
+use wireframe::push::{MAX_PUSH_RATE, PushQueues};
 
 // Configure a connection to allow at most MAX_PUSH_RATE pushes per second.
-let (queues, handle) = PushQueues::<Frame>::builder()
+let (_queues, _handle) = PushQueues::<Vec<u8>>::builder()
     .high_capacity(8)
     .low_capacity(8)
     .rate(Some(MAX_PUSH_RATE))
@@ -287,23 +287,26 @@ let (queues, handle) = PushQueues::<Frame>::builder()
     .expect("rate within supported bounds");
 
 // Calling `unlimited` disables rate limiting entirely:
-let (_unlimited, _handle) = PushQueues::<Frame>::builder()
+let (_unlimited, _handle) = PushQueues::<Vec<u8>>::builder()
     .high_capacity(8)
     .low_capacity(8)
     .unlimited()
     .build()
     .expect("failed to build unlimited queues");
 
-// Inside PushHandle::push()
-async fn push(&self, frame: Frame) -> Result<(), PushError> {
-    // If a limiter is configured, wait for a token before queuing the frame.
-    if let Some(ref limiter) = self.limiter {
-        limiter.acquire(1).await;
+/// The shape of the send path once a limiter is configured: a token is
+/// awaited before the frame is queued, so a burst waits instead of failing.
+/// `leaky_bucket` is the crate `wireframe` itself uses for this counter.
+async fn push_when_permitted<T>(
+    limiter: Option<&leaky_bucket::RateLimiter>,
+    queue: tokio::sync::mpsc::Sender<T>,
+    frame: T,
+) -> Result<(), tokio::sync::mpsc::error::SendError<T>> {
+    if let Some(limiter) = limiter {
+        limiter.acquire_one().await;
     }
-
-    self.tx.send(frame).await.map_err(|_| /*...*/)
+    queue.send(frame).await
 }
-
 ```
 
 This throttles misbehaving producers gracefully without blocking the entire
