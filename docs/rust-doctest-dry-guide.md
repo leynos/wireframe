@@ -162,7 +162,7 @@ Termination trait, which is implemented for Result. The surrounding boilerplate
 can then be hidden from the rendered documentation.
 
 <!-- tested-example: rust-doctest-dry-guide-001 -->
-```rust,ignore
+```rust
 /// # Examples
 ///
 /// ```
@@ -175,6 +175,7 @@ can then be hidden from the rendered documentation.
 /// # Ok(())
 /// # }
 /// ```
+pub struct MyConfig;
 ```
 
 In this pattern, the reader only sees the core, fallible code, while the test
@@ -187,7 +188,7 @@ scenario. If a code block ends with the literal token (()), rustdoc will
 automatically wrap the code in a main function that returns a Result.
 
 <!-- tested-example: rust-doctest-dry-guide-002 -->
-```rust,ignore
+```rust
 /// # Examples
 ///
 /// ```
@@ -195,6 +196,7 @@ automatically wrap the code in a main function that returns a Result.
 /// assert_eq!(config.get("key"), Some("value"));
 /// (()) // Note: No whitespace between parentheses
 /// ```
+pub struct MyConfig;
 ```
 
 This is functionally equivalent to the explicit `main` but requires less
@@ -328,7 +330,7 @@ The typical implementation pattern is to create a private helper module within
 the library:
 
 <!-- tested-example: rust-doctest-dry-guide-003 -->
-```rust,ignore
+```rust
 // In lib.rs or a submodule
 
 /// A function that requires a complex environment to test.
@@ -452,7 +454,7 @@ This pattern involves placing a #\[cfg\] attribute directly on the code within
 the doctest itself.
 
 <!-- tested-example: rust-doctest-dry-guide-005 -->
-```rust,ignore
+```rust
 /// This example only runs if the "serde" feature is enabled.
 ///
 /// ```
@@ -463,6 +465,7 @@ the doctest itself.
 /// #   assert_eq!(json, "{}");
 /// # }
 /// ```
+pub struct MyStruct;
 ```
 
 When the `"serde"` feature is disabled, the code inside the block is compiled
@@ -477,14 +480,16 @@ conditionally add the ignore flag to the doctest's header. This is typically
 done with inner doc comments (//!).
 
 <!-- tested-example: rust-doctest-dry-guide-006 -->
-```rust,ignore
-//! #![cfg_attr(not(feature = "serde"), doc = "```ignore")]
-//! #![cfg_attr(feature = "serde", doc = "```")]
-//! // Example code that requires the "serde" feature.
-//! let my_struct = MyStruct::new();
-//! let json = serde_json::to_string(&my_struct).unwrap();
-//! assert_eq!(json, "{}");
-//! ```
+```rust
+mod serde_marker_docs {
+    //! #![cfg_attr(not(feature = "serde"), doc = "```ignore")]
+    //! #![cfg_attr(feature = "serde", doc = "```")]
+    //! // Example code that requires the "serde" feature.
+    //! let my_struct = MyStruct::new();
+    //! let json = serde_json::to_string(&my_struct).unwrap();
+    //! assert_eq!(json, "{}");
+    //! ```
+}
 ```
 
 With this pattern, if the `"serde"` feature is disabled, the test is marked as
@@ -502,7 +507,7 @@ feature-gated items in the generated documentation. This is achieved with the
 `#![feature(doc_cfg)]` feature gate at the crate root.
 
 <!-- tested-example: rust-doctest-dry-guide-007 -->
-```rust,ignore
+```rust
 // At the crate root (lib.rs)
 #![feature(doc_cfg)]
 
