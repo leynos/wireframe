@@ -100,6 +100,9 @@ operation on the same lease.
 - [x] (2026-12-16) `EP-M1` Mapped the issue's reproductions to existing
       coverage and added the uncovered shapes: the same-lease regression is now
       a `call`/`send` table at `max_in_flight_per_socket(1)`.
+- [x] (2026-12-16) Rebased onto `origin/main` at `3e4da2f5` and pushed the
+      branch; opened draft PR
+      [#1100](https://github.com/leynos/wireframe/pull/1100).
 - [ ] `EP-M1` validation: run the focused lease tests and record the green
       result. Blocked on a very long shared compile queue; the gate is running.
 - [ ] `EP-M2` Negative control: revert both halves of the fix, observe the red
@@ -126,9 +129,9 @@ operation on the same lease.
   table rather than adding tests under the issue's literal names.
   Rationale: the existing test already proves the same lease progresses after
   a cancelled `call`; duplicating it would add no evidence. The genuinely
-  uncovered shapes are the split-phase `send` follow-up and the
-  `max_in_flight_per_socket(1)` configuration, both of which the table now
-  covers.
+  uncovered shapes are the split-phase `send` follow-up, which becomes a second
+  row, and the `max_in_flight_per_socket(1)` configuration, which becomes the
+  builder value.
   Date/Author: 2026-12-16, agent.
 - D3. Decision: keep the `max_in_flight` dimension out of the table and set it
   once in the shared builder call.
