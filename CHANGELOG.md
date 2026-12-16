@@ -194,9 +194,9 @@ All notable changes to this project will be documented in this file.
   pending. ([#827](https://github.com/leynos/wireframe/issues/827))
 
 - Cover the retained-lease cancellation reproductions recorded in the follow-up
-  issue. The same-lease regression is now a table over the follow-up operation
-  (whole `call` or split-phase `send`) and `max_in_flight_per_socket` (1 or 2),
-  so the single-flight configuration is exercised directly. Each row also
+  issue. The same-lease regression is now a table over the follow-up operation,
+  a whole `call` or a split-phase `send`, and it runs at the reported
+  single-flight `max_in_flight_per_socket(1)` configuration. Each row also
   asserts the cancelled socket was discarded and replaced.
   ([#943](https://github.com/leynos/wireframe/issues/943))
 
