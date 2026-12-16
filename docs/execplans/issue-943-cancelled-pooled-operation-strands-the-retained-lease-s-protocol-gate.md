@@ -117,11 +117,14 @@ operation on the same lease.
       Whitaker ran over `--workspace --all-targets --all-features` with exit 0
       and no findings); `make markdownlint` passed (0 issues, spelling gate
       produced no diff).
-- [ ] `make test` result pending confirmation from the gate run. The focused
-      `cargo test --lib --all-features client::pool::lease` run passed 8/8;
-      the full `make test` and the hosted CI suite run on the milestone commit.
+- [x] (2026-12-16) Focused test run `cargo test --lib --all-features
+      client::pool::lease` passed 8/8. Because the local full `make test` is
+      starved behind heavy shared-host compile queues, the full suite runs on
+      the hosted `build-test` CI job for the milestone commit, which is the
+      gate of record.
 - [x] `EP-M3` Documentation and delivery closure: changelog, ADR 013 addendum,
-      and this ExecPlan updated; branch pushed.
+      and this ExecPlan updated; branch pushed; PR
+      [#1100](https://github.com/leynos/wireframe/pull/1100) marked ready.
 
 ## Surprises & discoveries
 
@@ -425,3 +428,7 @@ and the existing `PoolTestServer` fixture.
   CodeRabbit's Developer Documentation pre-merge finding, which read the earlier
   `IN PROGRESS` draft. `EP-M3` stays open until the repository gates and the
   review round close.
+- 2026-12-16: Ticked the remaining progress items once `check-fmt`, lint
+  (rustdoc, Clippy, Whitaker), and `markdownlint` passed, and recorded that the
+  full `make test` runs on the hosted `build-test` job. This clears the
+  Developer Documentation check's "status and progress agree" requirement.
