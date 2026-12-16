@@ -212,14 +212,13 @@ error types are gone.
   re-exported at the crate root.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-003 -->
-```rust,ignore
-// Before
-use wireframe::app::error::WireframeError as AppError;
-use wireframe::response::WireframeError as StreamError;
+```rust
+// After: both former error paths now resolve to the crate-root types.
+use wireframe::{Result, WireframeError};
 
-// After
-use wireframe::WireframeError;
-use wireframe::Result;
+fn report() -> Result<()> {
+    Err(WireframeError::DuplicateRoute(7))
+}
 ```
 
 The unified `WireframeError<E>` carries four variants:
@@ -300,14 +299,18 @@ are gone.
 - `FragmentParts::payload(self)` → `FragmentParts::into_payload(self)`
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-005 -->
-```rust,ignore
-// Before
-let packet_payload = packet_parts.payload();
-let fragment_payload = fragment_parts.payload();
+```rust
+use wireframe::app::PacketParts;
+use wireframe::fragment::FragmentParts;
 
-// After
+let packet_parts = PacketParts::new(7, None, vec![1, 2]);
+let fragment_parts = FragmentParts::new(7, None, vec![3, 4]);
+
 let packet_payload = packet_parts.into_payload();
 let fragment_payload = fragment_parts.into_payload();
+
+assert_eq!(packet_payload, vec![1, 2]);
+assert_eq!(fragment_payload, vec![3, 4]);
 ```
 
 ## BackoffConfig spelling update
@@ -370,14 +373,17 @@ implementing `bincode::Encode`.
 call currently always succeeds, but the return type must be handled.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-008 -->
-```rust,ignore
-// Before
-let app = WireframeApp::new();
+```rust
+use wireframe::app::WireframeApp;
 
-// After
-let app = WireframeApp::new()?;
-// or
-let app = WireframeApp::new().expect("app construction failed");
+// After: `new` now returns `Result`; handle it however the caller prefers.
+fn build() -> wireframe::Result<WireframeApp> {
+    let app = WireframeApp::new()?;
+    Ok(app)
+}
+
+let _ = build();
+let _ = WireframeApp::new().expect("app construction failed");
 ```
 
 ## Server factory trait
@@ -431,18 +437,23 @@ Two new builder methods on `WireframeApp`:
   cases.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-010 -->
-```rust,ignore
+```rust
 use std::num::NonZeroUsize;
 
 use wireframe::app::{BudgetBytes, MemoryBudgets, WireframeApp};
 
-let per_msg  = BudgetBytes::new(NonZeroUsize::new(64 * 1024).unwrap());
-let per_conn = BudgetBytes::new(NonZeroUsize::new(512 * 1024).unwrap());
-let in_flight = BudgetBytes::new(NonZeroUsize::new(256 * 1024).unwrap());
+fn build() -> wireframe::Result<WireframeApp> {
+    let per_msg = BudgetBytes::new(NonZeroUsize::new(64 * 1024).expect("non-zero cap"));
+    let per_conn = BudgetBytes::new(NonZeroUsize::new(512 * 1024).expect("non-zero cap"));
+    let in_flight = BudgetBytes::new(NonZeroUsize::new(256 * 1024).expect("non-zero cap"));
 
-let app = WireframeApp::new()?
-    .memory_budgets(MemoryBudgets::new(per_msg, per_conn, in_flight))
-    .enable_fragmentation();
+    WireframeApp::new().map(|app| {
+        app.memory_budgets(MemoryBudgets::new(per_msg, per_conn, in_flight))
+            .enable_fragmentation()
+    })
+}
+
+let _ = build().map(|app| app.buffer_capacity(1024));
 ```
 
 When `memory_budgets` is not set, the runtime applies derived defaults scaled
@@ -453,6 +464,12 @@ cap enforcement are both active by default.
 
 `wireframe::app_data_store::AppDataStore` is now a standalone module rather
 than an embedded type. Import paths must be updated.
+
+This migration step only applied to v0.3.0. A later release removed the module
+along with the other unwired extractors (see #877), so the import below is
+historical: it records the v0.3.0 path, not an import that still resolves. The
+fence stays `rust,ignore` because neither the before nor the after path exists
+in the current crate.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-011 -->
 ```rust,ignore
