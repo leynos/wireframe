@@ -40,6 +40,35 @@ async fn push(handle: &PushHandle<u8>, priority: PushPriority, frame: u8) -> Res
     }
 }
 
+/// Build single-slot queues with a dead-letter sink, held as a server holds them.
+///
+/// The `try_push` drop-policy tests need the dead-letter receiver to observe
+/// where a dropped frame goes, so this mirrors [`held_queues`] with a DLQ.
+fn dlq_held_queues() -> (
+    PushQueues<u8>,
+    PushHandle<u8>,
+    tokio::sync::mpsc::Receiver<u8>,
+) {
+    let (dlq_tx, dlq_rx) = tokio::sync::mpsc::channel(1);
+    let (queues, handle) = PushQueues::<u8>::builder()
+        .high_capacity(1)
+        .low_capacity(1)
+        .unlimited()
+        .dlq(Some(dlq_tx))
+        .build()
+        .expect("queue builds");
+    handle.hold_for_setup();
+    (queues, handle, dlq_rx)
+}
+
+/// Fill the high-priority lane so the next push meets a full queue.
+async fn fill_high_lane(handle: &PushHandle<u8>) {
+    handle
+        .push_high_priority(1)
+        .await
+        .expect("the first push fills the lane");
+}
+
 /// Below capacity, a held lane accepts an awaited push without waiting.
 #[rstest]
 #[case::high(PushPriority::High)]
@@ -125,92 +154,81 @@ async fn held_lane_refuses_a_push_at_capacity_without_waiting(#[case] priority: 
     }
 }
 
-/// A full, held lane refuses `try_push` under every policy.
-///
-/// A drop policy exists to relieve a running drain. With nothing draining,
-/// reporting `Ok(())` after dropping or dead-lettering the frame would hide
-/// the refusal from the caller, so a held full lane reports `QueueFull` under
-/// `DropIfFull` and `WarnAndDropIfFull` too, and the frame goes nowhere.
-#[rstest]
-#[case::drop(PushPolicy::DropIfFull)]
-#[case::warn_and_drop(PushPolicy::WarnAndDropIfFull)]
-#[case::return_error(PushPolicy::ReturnErrorIfFull)]
-#[tokio::test]
-async fn held_full_lane_try_push_reports_the_refusal_under_every_policy(
-    #[case] policy: PushPolicy,
-) {
-    let (dlq_tx, mut dlq_rx) = tokio::sync::mpsc::channel(1);
-    let (mut queues, handle) = PushQueues::<u8>::builder()
-        .high_capacity(1)
-        .low_capacity(1)
-        .unlimited()
-        .dlq(Some(dlq_tx))
-        .build()
-        .expect("queue builds");
-    handle.hold_for_setup();
-    handle
-        .push_high_priority(1)
-        .await
-        .expect("the first push fills the lane");
-
-    let refused = handle.try_push(2, PushPriority::High, policy);
-
-    assert_eq!(
-        refused,
-        Err(PushError::QueueFull),
-        "a full, held lane must refuse instead of reporting a drop as acceptance"
-    );
-    assert!(
-        dlq_rx.try_recv().is_err(),
-        "the refused frame must not reach the dead-letter queue"
-    );
-    assert_eq!(
-        queues.recv().await,
-        Some((PushPriority::High, 1)),
-        "only the accepted frame is queued for the connection"
-    );
+/// Whether setup still holds the queues when `try_push` runs.
+#[derive(Clone, Copy)]
+enum SetupState {
+    /// Setup is running: nothing drains a full lane, so it must refuse.
+    Held,
+    /// Setup has returned: a drop policy behaves as usual.
+    Released,
 }
 
-/// Once the hold is released, a full lane drops under a policy and reports `Ok`.
+/// What `try_push` on a full lane reported and where the frame ended up.
+struct FullLaneOutcome {
+    /// The `try_push` result.
+    result: Result<(), PushError>,
+    /// Whether the refused or dropped frame reached the dead-letter queue.
+    reached_dlq: bool,
+    /// The frame the connection still drains.
+    queued: Option<(PushPriority, u8)>,
+}
+
+/// Fill a single-slot lane under `state`, push one more frame under `policy`,
+/// and report what happened to that extra frame.
+async fn try_push_on_full_lane(state: SetupState, policy: PushPolicy) -> FullLaneOutcome {
+    let (mut queues, handle, mut dlq_rx) = dlq_held_queues();
+    fill_high_lane(&handle).await;
+    if matches!(state, SetupState::Released) {
+        handle.release_after_setup();
+    }
+
+    let result = handle.try_push(2, PushPriority::High, policy);
+    // The DLQ has one slot. A refusal routes nothing; a drop routes the frame.
+    let reached_dlq = dlq_rx.try_recv().is_ok();
+    let queued = queues.recv().await;
+    FullLaneOutcome {
+        result,
+        reached_dlq,
+        queued,
+    }
+}
+
+/// A full lane refuses during setup, but a drop policy applies once released.
 ///
-/// Setup is over, so a drain is running and the drop policy has its usual
-/// meaning: the frame is dead-lettered and `try_push` reports acceptance.
+/// Held, nothing drains the lane, so reporting `Ok(())` after a drop would
+/// hide the refusal and send the frame nowhere; the frame is refused instead.
+/// Released, a drain is running and the drop policies keep their meaning.
 #[rstest]
-#[case::drop(PushPolicy::DropIfFull)]
-#[case::warn_and_drop(PushPolicy::WarnAndDropIfFull)]
+#[case::held_drop(SetupState::Held, PushPolicy::DropIfFull)]
+#[case::held_warn_and_drop(SetupState::Held, PushPolicy::WarnAndDropIfFull)]
+#[case::held_return_error(SetupState::Held, PushPolicy::ReturnErrorIfFull)]
+#[case::released_drop(SetupState::Released, PushPolicy::DropIfFull)]
+#[case::released_warn_and_drop(SetupState::Released, PushPolicy::WarnAndDropIfFull)]
 #[tokio::test]
-async fn released_full_lane_try_push_applies_the_drop_policy(#[case] policy: PushPolicy) {
-    let (dlq_tx, mut dlq_rx) = tokio::sync::mpsc::channel(1);
-    let (mut queues, handle) = PushQueues::<u8>::builder()
-        .high_capacity(1)
-        .low_capacity(1)
-        .unlimited()
-        .dlq(Some(dlq_tx))
-        .build()
-        .expect("queue builds");
-    handle.hold_for_setup();
-    handle
-        .push_high_priority(1)
-        .await
-        .expect("the first push fills the lane");
-    handle.release_after_setup();
+async fn full_lane_try_push_follows_the_setup_hold(
+    #[case] state: SetupState,
+    #[case] policy: PushPolicy,
+) {
+    let outcome = try_push_on_full_lane(state, policy).await;
 
-    let accepted = handle.try_push(2, PushPriority::High, policy);
-
+    let (expected_result, expected_dlq) = match state {
+        // Held, a full lane refuses under every policy and routes nothing.
+        SetupState::Held => (Err(PushError::QueueFull), false),
+        // Released, a drop policy accepts the frame and dead-letters it.
+        SetupState::Released => (Ok(()), true),
+    };
     assert_eq!(
-        accepted,
-        Ok(()),
-        "after setup the drop policy reports acceptance, as before"
+        outcome.result, expected_result,
+        "try_push outcome for {state:?} with {policy:?}"
     );
     assert_eq!(
-        dlq_rx.recv().await,
-        Some(2),
-        "the dropped frame reaches the dead-letter queue"
+        outcome.reached_dlq, expected_dlq,
+        "dead-letter routing for {state:?} with {policy:?}"
     );
     assert_eq!(
-        queues.recv().await,
+        outcome.queued,
         Some((PushPriority::High, 1)),
-        "only the accepted frame is queued for the connection"
+        "only the accepted first frame is queued for the connection"
     );
 }
 
