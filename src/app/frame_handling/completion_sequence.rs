@@ -3,8 +3,10 @@
 //! A handler response on the prepared path ends with three callbacks in one
 //! fixed order: the protocol error, if the response failed; the protocol
 //! terminator, if the response completed and was streaming; and the completion
-//! hook, unless the response was cancelled. Naming that sequence here keeps the
-//! order in one place instead of leaving it implicit in the call order of
+//! hook, unless the response was cancelled. A completed reply's follow-ups are
+//! written between the terminator and the completion hook; a failed or
+//! cancelled reply writes none. Naming that sequence here keeps the order in
+//! one place instead of leaving it implicit in the call order of
 //! `write_response`, and it keeps every callback on the connection's single
 //! hook owner.
 

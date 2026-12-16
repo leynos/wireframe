@@ -36,6 +36,8 @@ use crate::{
     serializer::BincodeSerializer,
 };
 
+mod follow_ups;
+
 mod silent_reply;
 
 mod terminator_grace;

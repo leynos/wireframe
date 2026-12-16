@@ -21,3 +21,9 @@ fn multi_packet_correlation(correlation_world: CorrelationWorld) { let _ = corre
     name = "Multi-packet responses keep their own correlation ids without a request id"
 )]
 fn no_correlation(correlation_world: CorrelationWorld) { let _ = correlation_world; }
+
+#[scenario(
+    path = "tests/features/correlation.feature",
+    name = "Follow-ups keep their own correlation ids after the reply"
+)]
+fn follow_up_correlation(correlation_world: CorrelationWorld) { let _ = correlation_world; }

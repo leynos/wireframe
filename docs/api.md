@@ -30,3 +30,11 @@ let _env = Envelope::from(parts);
 
 `None` propagation ensures packets that originate on the server carry no
 accidental correlation identifier.
+
+`correlation_id` identifies the exchange a packet belongs to. A reply normally
+inherits the request's identifier; when the request has none, a reply keeps any
+identifier its producer supplied. The frames attached with
+`Response::with_follow_ups` keep the identifier each one already carries,
+including `None`, rather than inheriting the request's. A client call that
+reads the next frame can therefore receive a follow-up where it expected a
+reply, and must demultiplex by protocol.

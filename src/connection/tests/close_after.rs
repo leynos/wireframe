@@ -140,7 +140,7 @@ fn a_standalone_actor_reports_an_unrecordable_reply_close() {
 }
 
 /// An actor serving a connection whose close control the test can read.
-struct Served {
+pub(super) struct Served {
     /// Close control installed on the actor.
     control: Arc<CloseControl>,
     /// Token whose cancellation stops the actor's writes.
@@ -152,11 +152,11 @@ struct Served {
 }
 
 /// A served actor, or the reason its push queues could not be built.
-type ServedResult = Result<Served, crate::push::PushConfigError>;
+pub(super) type ServedResult = Result<Served, crate::push::PushConfigError>;
 
 /// Build an actor with an attached close control installed.
 #[fixture]
-fn served() -> ServedResult {
+pub(super) fn served() -> ServedResult {
     let control = Arc::new(CloseControl::new());
     let guard = ClosedGuard::attach(Arc::clone(&control));
     let shutdown = CancellationToken::new();
@@ -289,3 +289,6 @@ async fn a_reply_that_cannot_be_written_requests_no_close(#[from(served)] built:
         "the transport error ends the connection; no close is recorded on top of it"
     );
 }
+
+#[path = "close_after_composed.rs"]
+mod composed;
