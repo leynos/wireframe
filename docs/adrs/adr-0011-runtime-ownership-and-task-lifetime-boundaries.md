@@ -604,12 +604,15 @@ path into `src/push/queues/handle/lane.rs`. Neither send path clones a sender
 today, so the rule is met more completely than the row claims:
 
 - `PushHandle::push_with_priority` probes the selected lane with
-  `try_reserve()`. On the full-queue path it calls `reserve_capacity`, which
-  polls `sender.reserve()` through a borrowed `&mpsc::Sender<F>`; the borrow is
-  what names the future, so no second shared owner is created.
-- `PushHandle::try_push` also probes with `try_reserve()` and passes the
-  borrowed lane sender to `send_reserved`, which sends through the reserved
-  permit.
+  `try_reserve()`. While a connection's setup hold is active, a full lane
+  returns `PushError::QueueFull` immediately, because nothing drains the lanes
+  until setup ends. Only outside the hold does it call `reserve_capacity`,
+  which polls `sender.reserve()` through a borrowed `&mpsc::Sender<F>`; the
+  borrow is what names the future, so no second shared owner is created.
+- `PushHandle::try_push` probes with `try_reserve()` too. A successful
+  reservation goes to `send_reserved`, which sends through the permit. A full
+  lane goes to `apply_full_policy` instead, which applies the configured
+  `PushPolicy` and, during a setup hold, refuses with `PushError::QueueFull`.
 
 A push therefore takes no reference count at all: neither path clones the
 `Arc<PushHandleInner>` nor a `Sender`. The one remaining clone is
