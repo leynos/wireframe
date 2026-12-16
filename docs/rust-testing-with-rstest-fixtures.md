@@ -757,49 +757,57 @@ function as an `async fn`. `rstest` will recognize it as an async fixture and
 handle its execution accordingly when used in an async test.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-016 -->
-```rust,ignore
+```rust
 use rstest::*;
 use std::time::Duration;
 
 #[fixture]
 async fn async_data_fetcher() -> String {
-    // Simulate an async operation
-    async_std::task::sleep(Duration::from_millis(10)).await;
+    // Simulate an async operation. `rstest` is runtime-agnostic; the
+    // repository's tests use Tokio, so the example does too.
+    tokio::time::sleep(Duration::from_millis(10)).await;
     "Fetched async data".to_string()
 }
 
-// This fixture will be used in an async test later.
+// A doctest cannot run an async fixture without a runtime, so build one here
+// and resolve the future to show the fixture's value.
+fn main() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime");
+    assert_eq!(runtime.block_on(async_data_fetcher()), "Fetched async data");
+}
 ```
 
-The example above uses `async_std::task::sleep`, aligning with `rstest`'s
-default async runtime support, but the fixture logic can be any async code.
+The example above uses `tokio::time::sleep`; `rstest` is runtime-agnostic and
+the sleep could be any async code. The repository's tests run on Tokio, so the
+examples do too, which is also why they compile here.
 
 ### B. Writing Asynchronous Tests (`async fn` with `#[rstest]`)
 
 Test functions themselves can also be `async fn`. `rstest` will manage the
-execution of these async tests. By default, `rstest` often uses
-`#[async_std::test]` to annotate the generated async test functions. However,
-it is designed to be largely runtime-agnostic and can be integrated with other
-popular async runtimes like Tokio or Actix. This is typically done by adding
-the runtime's specific test attribute (e.g., `#[tokio::test]` or
-`#[actix_rt::test]`) alongside `#[rstest]`.
+execution of these async tests. It is largely runtime-agnostic: attach the
+runtime's own test attribute alongside `#[rstest]`, as the example does with
+`#[tokio::test]`. Any runtime with such an attribute works the same way.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-017 -->
-```rust,ignore
+```rust
 use rstest::*;
 use std::time::Duration;
 
 #[fixture]
 async fn async_fixture_value() -> u32 {
-    async_std::task::sleep(Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
     100
 }
 
+// `#[tokio::test]` supplies the runtime the async fixture and test body need.
 #[rstest]
-#[async_std::test] // Or #[tokio::test], #[actix_rt::test]
+#[tokio::test]
 async fn my_async_test(async_fixture_value: u32) {
     // Simulate further async work in the test
-    async_std::task::sleep(Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
     assert_eq!(async_fixture_value, 100);
 }
 ```

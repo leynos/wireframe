@@ -190,7 +190,11 @@ The solution is to store non-owning `Weak` pointers in the registry.
 1. **Define** `PushHandle` **around an** `Arc`**:**
 
    <!-- tested-example: res-004 -->
-   ```rust,ignore
+   ```rust
+   use std::sync::Arc;
+
+   use tokio::sync::mpsc;
+
    // The internal state shared by handles.
    struct PushHandleInner<F> {
        tx: mpsc::Sender<F>,
@@ -201,20 +205,31 @@ The solution is to store non-owning `Weak` pointers in the registry.
    #[derive(Clone)]
    pub struct PushHandle<F>(Arc<PushHandleInner<F>>);
 
-
+   impl<F> PushHandle<F> {
+       /// Wrap an already-upgraded strong reference in the public handle.
+       pub fn from_arc(inner: Arc<PushHandleInner<F>>) -> Self { Self(inner) }
+   }
    ```
 
 2. **Store** `Weak` **pointers in the** `SessionRegistry`**:**
 
    <!-- tested-example: res-005 -->
-   ```rust,ignore
-   use dashmap::DashMap;
+   ```rust
    use std::sync::{Arc, Weak};
+
+   use dashmap::DashMap;
+   use tokio::sync::mpsc;
+
+   /// Opaque connection identifier used as the registry key.
+   pub struct ConnectionId(u64);
+
+   /// The internal state a handle shares.
+   struct PushHandleInner<F> {
+       tx: mpsc::Sender<F>,
+   }
 
    // The registry holds non-owning weak pointers.
    pub struct SessionRegistry<F>(DashMap<ConnectionId, Weak<PushHandleInner<F>>>);
-
-
    ```
 
 3. **Access via** `upgrade()`**:** To use a handle, a task must "upgrade" the
@@ -222,7 +237,28 @@ The solution is to store non-owning `Weak` pointers in the registry.
    connection is gone, and the registry can perform just-in-time cleanup.
 
    <!-- tested-example: res-006 -->
-   ```rust,ignore
+   ```rust
+   use std::sync::{Arc, Weak};
+
+   use dashmap::DashMap;
+   use tokio::sync::mpsc;
+
+   /// Opaque connection identifier used as the registry key.
+   pub struct ConnectionId(u64);
+
+   struct PushHandleInner<F> {
+       tx: mpsc::Sender<F>,
+   }
+
+   #[derive(Clone)]
+   pub struct PushHandle<F>(Arc<PushHandleInner<F>>);
+
+   impl<F> PushHandle<F> {
+       pub fn from_arc(inner: Arc<PushHandleInner<F>>) -> Self { Self(inner) }
+   }
+
+   pub struct SessionRegistry<F>(DashMap<ConnectionId, Weak<PushHandleInner<F>>>);
+
    impl<F> SessionRegistry<F> {
        pub fn get(&self, id: &ConnectionId) -> Option<PushHandle<F>> {
            self.0.get(id)
@@ -235,8 +271,6 @@ The solution is to store non-owning `Weak` pointers in the registry.
            self.0.retain(|_id, weak_ref| weak_ref.strong_count() > 0);
        }
    }
-
-
    ```
 
 This pattern entirely prevents the registry from causing memory leaks.
