@@ -175,7 +175,7 @@ const EXEMPTION_LEDGER: &[(&str, usize)] = &[
     ("docs/behavioural-testing-in-rust-with-cucumber.md", 9),
     // Attribute and `#[path]` fragments whose structure lives in the test tree.
     ("docs/developers-guide.md", 2),
-    // Out-of-inventory design documents and outlines.
+    // Design documents, an RFC and an ExecPlan outside the doctest inventory.
     ("docs/asynchronous-outbound-messaging-design.md", 2),
     (
         "docs/execplans/17-3-4-caller-supplied-asynchronous-connector.md",
@@ -185,16 +185,14 @@ const EXEMPTION_LEDGER: &[(&str, usize)] = &[
         "docs/rfcs/rfc-0001-protocol-agnostic-test-harness-lifecycle.md",
         3,
     ),
-    ("docs/rust-binary-router-library-design.md", 1),
     ("docs/zero-copy-migration-guide-outline.md", 11),
-    // GPUI/TOML fragments awaiting an adapter the workspace does not build.
+    // Framework adapters, BDD scenarios and fragments the prose completes.
     ("docs/hardening-wireframe-a-guide-to-production-resilience.md", 2),
     ("docs/mocking-network-outages-in-rust.md", 5),
     ("docs/rstest-bdd-users-guide.md", 33),
     ("docs/rstest-bdd-v0-6-0-migration-guide.md", 22),
-    ("docs/rust-testing-with-rstest-fixtures.md", 6),
+    ("docs/rust-testing-with-rstest-fixtures.md", 5),
     ("docs/v0-3-0-migration-guide.md", 11),
-    ("docs/whitaker-users-guide.md", 1),
     ("docs/wireframe-rstest-bdd-users-guide.md", 17),
     ("docs/wireframe-testing-crate.md", 6),
 ];
