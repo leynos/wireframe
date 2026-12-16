@@ -113,9 +113,13 @@ operation on the same lease.
       Both files were restored with `git checkout --`.
 - [x] (2026-12-16) Deterministic gates on the final head: `make check-fmt`
       passed (`cargo fmt` clean, `mdtablefix` 166 files unchanged); `make lint`
-      passed (rustdoc built, Clippy finished with zero warnings or errors);
-      `make markdownlint` passed (0 issues, spelling gate produced no diff).
-- [ ] `make test` result pending confirmation from the gate run.
+      passed (rustdoc built, Clippy finished with zero warnings or errors,
+      Whitaker ran over `--workspace --all-targets --all-features` with exit 0
+      and no findings); `make markdownlint` passed (0 issues, spelling gate
+      produced no diff).
+- [ ] `make test` result pending confirmation from the gate run. The focused
+      `cargo test --lib --all-features client::pool::lease` run passed 8/8;
+      the full `make test` and the hosted CI suite run on the milestone commit.
 - [x] `EP-M3` Documentation and delivery closure: changelog, ADR 013 addendum,
       and this ExecPlan updated; branch pushed.
 
