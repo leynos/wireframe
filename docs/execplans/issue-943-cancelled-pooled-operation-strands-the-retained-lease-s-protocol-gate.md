@@ -409,3 +409,9 @@ and the existing `PoolTestServer` fixture.
 ## Revision note
 
 - 2026-12-16: Initial draft for verification-only delivery of #943.
+- 2026-12-16: Marked `EP-M1` and `EP-M2` complete with the focused green run and
+  the negative-control timeout transcript, filled in
+  `Outcomes & retrospective`, and set the status to complete. Addressed
+  CodeRabbit's Developer Documentation pre-merge finding, which read the earlier
+  `IN PROGRESS` draft. `EP-M3` stays open until the repository gates and the
+  review round close.
