@@ -220,7 +220,9 @@ The solution is to store non-owning `Weak` pointers in the registry.
    use dashmap::DashMap;
    use tokio::sync::mpsc;
 
-   /// Opaque connection identifier used as the registry key.
+   /// Opaque connection identifier used as the registry key. The registry is a
+   /// map, so the key must be hashable and comparable.
+   #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
    pub struct ConnectionId(u64);
 
    /// The internal state a handle shares.
@@ -244,6 +246,7 @@ The solution is to store non-owning `Weak` pointers in the registry.
    use tokio::sync::mpsc;
 
    /// Opaque connection identifier used as the registry key.
+   #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
    pub struct ConnectionId(u64);
 
    struct PushHandleInner<F> {

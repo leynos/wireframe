@@ -189,7 +189,11 @@ use wireframe::{
     serializer::Serializer,
 };
 
-fn assert_in_scope(_: Option<WireframeClient>, _: Option<Response>, _: Option<&dyn Serializer>) {}
+fn assert_in_scope(
+    _: Option<WireframeClient>,
+    _: Option<Response<Vec<u8>>>,
+    _: Option<&dyn Serializer>,
+) {}
 ```
 
 ## Test support visibility changes

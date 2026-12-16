@@ -383,7 +383,7 @@ fn build() -> wireframe::Result<WireframeApp> {
 }
 
 let _ = build();
-let _ = WireframeApp::new().expect("app construction failed");
+let _: WireframeApp = WireframeApp::new().expect("app construction failed");
 ```
 
 ## Server factory trait

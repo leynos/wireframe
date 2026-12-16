@@ -668,17 +668,12 @@ impl User {
 // `name` has no `#[default]`, so every caller must supply it; `age` and
 // `role` fall back to the defaults when `#[with]` omits them.
 #[fixture]
-fn user_fixture(name: &str, #[default(30)] age: u8, #[default("Viewer")] role: &str) -> User {
+fn user_fixture(
+    name: &str,
+    #[default(30)] age: u8,
+    #[default("Viewer")] role: &str,
+) -> User {
     User::new(name, age, role)
-}
-
-// A test that exercises the defaults alone, by calling the fixture directly
-// (`#[rstest]` tests only exist under `cargo test`).
-fn test_default_user() {
-    let user = user_fixture("DefaultUser");
-    assert_eq!(user.name, "DefaultUser");
-    assert_eq!(user.age, 30);
-    assert_eq!(user.role, "Viewer");
 }
 
 // `#[with(...)]` supplies positional values for the fixture's parameters,
@@ -699,8 +694,13 @@ fn test_custom_name_user(#[with("SpecificName")] user_fixture: User) {
     assert_eq!(user_fixture.role, "Viewer"); // Role uses default
 }
 
-fn main() {
-    test_default_user();
+// `#[default]` is applied by the `#[rstest]` expansion, so the example shows
+// the defaults through an injected test rather than a direct call.
+#[rstest]
+fn test_default_user(#[with("DefaultUser")] user_fixture: User) {
+    assert_eq!(user_fixture.name, "DefaultUser");
+    assert_eq!(user_fixture.age, 30);
+    assert_eq!(user_fixture.role, "Viewer");
 }
 ```
 
