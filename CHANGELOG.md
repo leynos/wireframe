@@ -193,6 +193,13 @@ All notable changes to this project will be documented in this file.
   blocked checkout keeps its reservation while a split-phase reply is still
   pending. ([#827](https://github.com/leynos/wireframe/issues/827))
 
+- Cover the retained-lease cancellation reproductions recorded in the follow-up
+  issue. The same-lease regression is now a table over the follow-up operation
+  (whole `call` or split-phase `send`) and `max_in_flight_per_socket` (1 or 2),
+  so the single-flight configuration is exercised directly. Each row also
+  asserts the cancelled socket was discarded and replaced.
+  ([#943](https://github.com/leynos/wireframe/issues/943))
+
 - **Breaking:** Allow a non-unit `ProtocolError` with
   `WireframeApp::with_protocol`. The builder no longer requires
   `ProtocolError = ()`: a handler registered with the new

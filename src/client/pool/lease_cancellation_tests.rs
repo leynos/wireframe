@@ -2,7 +2,8 @@
 //!
 //! A cancelled operation must not strand the lease-owned protocol permit.
 //! These tests keep the originating lease alive and prove that both it and a
-//! second lease on the same slot make progress afterwards.
+//! second lease on the same slot make progress afterwards, for each follow-up
+//! operation a caller can issue on the retained lease.
 
 use std::{
     pin::pin,
@@ -33,19 +34,72 @@ use crate::{
 /// Lease type produced by the shared pooled-client fixture.
 type TestLease = PooledClientLease<BincodeSerializer, ClientHello, ()>;
 
+/// Operation a test runs on the retained lease after a cancellation.
+///
+/// The issue requires that *any* operation succeed on the same lease after a
+/// cancellation. `receive` is excluded because it would legitimately block
+/// waiting for a reply the cancelled operation never completed; `call` and
+/// `send` both prove the protocol gate returned to the slot without the lease
+/// having to be dropped.
+#[derive(Clone, Copy, Debug)]
+enum FollowUpOperation {
+    /// Whole request-response exchange on the retained lease.
+    Call,
+    /// Split-phase send on the retained lease.
+    Send,
+}
+
 /// Build the single-slot pool shared by the retained-lease regressions.
 async fn build_retained_lease_pool(
     server: &PoolTestServer,
+    max_in_flight: usize,
     preamble_callback_count: Arc<AtomicUsize>,
 ) -> Result<TestClientPool, ClientError> {
     build_pooled_client(
         server.addr,
         ClientPoolConfig::default()
             .pool_size(1)
-            .max_in_flight_per_socket(2),
+            .max_in_flight_per_socket(max_in_flight),
         preamble_callback_count,
     )
     .await
+}
+
+/// Run the selected follow-up operation under the shared grace bound.
+async fn run_follow_up(lease: &TestLease, operation: FollowUpOperation) -> TestResult {
+    match operation {
+        FollowUpOperation::Call => {
+            let response: Pong = timeout(GRACE, lease.call(&Ping(2))).await??;
+            assert_eq!(response, Pong(2), "follow-up call must reach the fixture");
+        }
+        FollowUpOperation::Send => {
+            timeout(GRACE, lease.send(&Ping(2))).await??;
+        }
+    }
+    Ok(())
+}
+
+/// Assert the cancelled socket was discarded and replaced by a fresh one.
+///
+/// A replacement proves the cancelled exchange did not reach the next
+/// operation, and that the follow-up work ran over a newly established
+/// connection rather than the abandoned socket.
+fn assert_replacement_socket(server: &PoolTestServer, preamble_callback_count: &AtomicUsize) {
+    assert_eq!(
+        server.connection_count(),
+        2,
+        "cancellation must force a fresh physical connection"
+    );
+    assert_eq!(
+        server.preamble_count(),
+        2,
+        "the replacement socket must rerun the preamble"
+    );
+    assert_eq!(
+        preamble_callback_count.load(Ordering::SeqCst),
+        2,
+        "the preamble callback must run once per physical connection"
+    );
 }
 
 /// Deliver one call to the fixture, then cancel it after checkout.
@@ -83,38 +137,32 @@ async fn cancel_checked_out_call(server: &PoolTestServer, lease: &TestLease) -> 
 ///
 /// Regression for the deadlock where `SlotConnection::drop` cleared the
 /// pending count but left the permit in `pending_response_permit`, making the
-/// next `admit_operation` wait forever on the size-one protocol gate.
+/// next `admit_operation` wait forever on the size-one protocol gate. This is
+/// the configuration recorded in
+/// [#943](https://github.com/leynos/wireframe/issues/943): one pooled socket
+/// admitting one caller at a time.
+///
+/// The two rows differ in what the lease must do next, not merely in input.
+/// A follow-up `call` reserves the gate, completes a whole exchange, and
+/// releases it again, while a follow-up `send` takes a *new* reservation and
+/// must leave it held with the reply still unread. Both prove the cancellation
+/// returned the gate rather than leaving the lease to wait on itself.
 #[rstest]
+#[case::whole_call(FollowUpOperation::Call)]
+#[case::split_phase_send(FollowUpOperation::Send)]
 #[tokio::test]
-async fn cancelled_checked_out_call_allows_same_lease_to_progress() -> TestResult {
+async fn cancelled_checked_out_call_allows_same_lease_to_progress(
+    #[case] follow_up: FollowUpOperation,
+) -> TestResult {
     let server = PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?;
     let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    let pool = build_retained_lease_pool(&server, Arc::clone(&preamble_callback_count)).await?;
+    let pool = build_retained_lease_pool(&server, 1, Arc::clone(&preamble_callback_count)).await?;
     let lease = pool.acquire().await?;
 
     cancel_checked_out_call(&server, &lease).await?;
 
-    let response: Pong = timeout(GRACE, lease.call(&Ping(2))).await??;
-    assert_eq!(
-        response,
-        Pong(2),
-        "the retained lease must complete a fresh call after cancellation"
-    );
-    assert_eq!(
-        server.connection_count(),
-        2,
-        "cancellation must force a fresh physical connection"
-    );
-    assert_eq!(
-        server.preamble_count(),
-        2,
-        "the replacement socket must rerun the preamble"
-    );
-    assert_eq!(
-        preamble_callback_count.load(Ordering::SeqCst),
-        2,
-        "the preamble callback must run once per physical connection"
-    );
+    run_follow_up(&lease, follow_up).await?;
+    assert_replacement_socket(&server, &preamble_callback_count);
 
     Ok(())
 }
@@ -126,7 +174,7 @@ async fn cancelled_checked_out_call_allows_same_lease_to_progress() -> TestResul
 async fn cancelled_checked_out_call_allows_second_lease_to_progress() -> TestResult {
     let server = PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?;
     let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    let pool = build_retained_lease_pool(&server, Arc::clone(&preamble_callback_count)).await?;
+    let pool = build_retained_lease_pool(&server, 2, Arc::clone(&preamble_callback_count)).await?;
     let first_lease = pool.acquire().await?;
 
     cancel_checked_out_call(&server, &first_lease).await?;
@@ -138,11 +186,7 @@ async fn cancelled_checked_out_call_allows_second_lease_to_progress() -> TestRes
         Pong(2),
         "another lease on the same slot must complete after cancellation"
     );
-    assert_eq!(
-        server.connection_count(),
-        2,
-        "the replacement connection must serve the second lease"
-    );
+    assert_replacement_socket(&server, &preamble_callback_count);
     // Keep the cancelled lease alive until here: the second lease must not
     // depend on the first lease being dropped to regain the protocol gate.
     drop(first_lease);
@@ -157,7 +201,7 @@ async fn cancelled_checked_out_call_allows_second_lease_to_progress() -> TestRes
 async fn checkout_cancellation_without_pending_response_releases_protocol_permit() -> TestResult {
     let server = PoolTestServer::start().await?;
     let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    let pool = build_retained_lease_pool(&server, preamble_callback_count).await?;
+    let pool = build_retained_lease_pool(&server, 2, preamble_callback_count).await?;
     let lease = pool.acquire().await?;
     let slot = lease.slot().ok_or("lease slot must resolve")?;
     let held = slot.pool.get().await.map_err(|error| match error {
