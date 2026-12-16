@@ -1031,8 +1031,8 @@ closed by the #827 fix recorded in this addendum; see
 `cancelled_checked_out_call_allows_same_lease_to_progress` is a table over the
 follow-up operation, a whole-request `call` or a split-phase `send`, and it now
 builds its pool at `max_in_flight_per_socket(1)`, the single-flight
-configuration the issue reports, rather than only at the two-caller limit.
-Each row asserts the cancelled socket was discarded and replaced, keeping the
+configuration the issue reports, rather than only at the two-caller limit. Each
+row asserts the cancelled socket was discarded and replaced, keeping the
 socket-safety invariant recorded under #548. The complementary reservation case
 stays in `checkout_cancellation_keeps_pending_protocol_reservation` in
 `src/client/pool/lease_tests.rs`.

@@ -12,8 +12,7 @@ Branch:
 `issue-943-cancelled-pooled-operation-strands-the-retained-lease-s-protocol-gate`
 
 Roadmap item: none. This work closes the liveness follow-up recorded in ADR 013
-and tracked by
-[#943](https://github.com/leynos/wireframe/issues/943).
+and tracked by [#943](https://github.com/leynos/wireframe/issues/943).
 
 ## Purpose / big picture
 
@@ -21,20 +20,20 @@ A caller that acquires one `PooledClientLease` and reuses it for several
 operations must be able to cancel an operation and carry on with the same
 lease. Before the fix recorded under
 [#827](https://github.com/leynos/wireframe/issues/827), cancelling a
-whole-request `call` (or a `send`, or a `call` blocked in `slot.checkout`)
-left the slot's protocol-gate permit stored in the lease's
-`pending_response_permit` mutex. The next operation on that lease saw no
-pending reply, asked the size-one gate for a permit again, and waited on
-capacity the lease already held. Every other lease on the slot blocked behind
-it until the lease was dropped.
+whole-request `call` (or a `send`, or a `call` blocked in `slot.checkout`) left
+the slot's protocol-gate permit stored in the lease's `pending_response_permit`
+mutex. The next operation on that lease saw no pending reply, asked the
+size-one gate for a permit again, and waited on capacity the lease already
+held. Every other lease on the slot blocked behind it until the lease was
+dropped.
 
 The fix already landed: `ProtocolPermitGuard`
 (`src/client/pool/lease/permit_guard.rs`) releases the stored permit when a
 cancelled operation leaves `pending_responses == 0`, and `admit_operation`
 reuses a stored permit when no reply is pending. This plan is **verification
 only**. It establishes, with the reproductions named in the issue, that the
-retained lease makes progress after cancellation and that the gate is
-released rather than merely borrowed-and-returned on lease drop.
+retained lease makes progress after cancellation and that the gate is released
+rather than merely borrowed-and-returned on lease drop.
 
 Observable outcome: run
 
@@ -118,34 +117,31 @@ operation on the same lease.
 
 - Observation: the fix for this issue already exists on `main` as part of the
   #827 change (`8c780924`, PR #1036), including a dated ADR 013 addendum that
-  explicitly states the #943 follow-up is closed.
-  Evidence: `git log --oneline -- src/client/pool/lease/permit_guard.rs`.
-  Impact: the plan is verification only; no production edit is expected.
+  explicitly states the #943 follow-up is closed. Evidence:
+  `git log --oneline -- src/client/pool/lease/permit_guard.rs`. Impact: the
+  plan is verification only; no production edit is expected.
 
 ## Decision log
 
 - D1. Decision: treat this as a verification plan and add tests rather than
-  production code.
-  Rationale: the guard is present, correct, and documented; the remaining
-  obligation named by the issue is regression coverage for the retained lease,
-  which is exactly what the issue asks for.
-  Date/Author: 2026-12-16, agent.
+  production code. Rationale: the guard is present, correct, and documented;
+  the remaining obligation named by the issue is regression coverage for the
+  retained lease, which is exactly what the issue asks for. Date/Author:
+  2026-12-16, agent.
 - D2. Decision: extend the existing same-lease regression into an `rstest`
-  table rather than adding tests under the issue's literal names.
-  Rationale: the existing test already proves the same lease progresses after
-  a cancelled `call`; duplicating it would add no evidence. The genuinely
-  uncovered shapes are the split-phase `send` follow-up, which becomes a second
-  row, and the `max_in_flight_per_socket(1)` configuration, which becomes the
-  builder value.
+  table rather than adding tests under the issue's literal names. Rationale:
+  the existing test already proves the same lease progresses after a cancelled
+  `call`; duplicating it would add no evidence. The genuinely uncovered shapes
+  are the split-phase `send` follow-up, which becomes a second row, and the
+  `max_in_flight_per_socket(1)` configuration, which becomes the builder value.
   Date/Author: 2026-12-16, agent.
 - D3. Decision: keep the `max_in_flight` dimension out of the table and set it
-  once in the shared builder call.
-  Rationale: `admit_operation` and the permit guard do not branch on
-  `max_in_flight_per_socket`, so a per-row dimension over it would be vacuous.
-  The single-flight value is the issue's reproduction and is now the value the
-  same-lease test uses; the second-lease and checkout tests keep 2 because
-  they need two admitted callers.
-  Date/Author: 2026-12-16, agent.
+  once in the shared builder call. Rationale: `admit_operation` and the permit
+  guard do not branch on `max_in_flight_per_socket`, so a per-row dimension
+  over it would be vacuous. The single-flight value is the issue's reproduction
+  and is now the value the same-lease test uses; the second-lease and checkout
+  tests keep 2 because they need two admitted callers. Date/Author: 2026-12-16,
+  agent.
 
 ## Outcomes & retrospective
 
@@ -165,9 +161,9 @@ No upstream assumption was falsified, so the conformance basis is unchanged.
 
 ## Context and orientation
 
-`PooledClientLease` (`src/client/pool/lease/mod.rs`) holds four relevant
-pieces of state: an admission `_permit` for the lease's lifetime, an
-`AtomicUsize` `pending_responses` count of unread split-phase replies, and a
+`PooledClientLease` (`src/client/pool/lease/mod.rs`) holds four relevant pieces
+of state: an admission `_permit` for the lease's lifetime, an `AtomicUsize`
+`pending_responses` count of unread split-phase replies, and a
 `Mutex<Option<OwnedSemaphorePermit>>` `pending_response_permit` storing the
 slot's protocol-gate permit.
 
@@ -175,17 +171,17 @@ Each operation runs through `dispatch_on_connection`. It first creates a
 `ProtocolPermitGuard` around the locked permit slot, then calls
 `admit_operation`, which acquires the slot's protocol gate unless a reply is
 already pending or a permit is already stored. It then checks out the socket,
-runs the operation, disarms the connection, updates the pending count, and
-calls `finish_protocol_permit`, which drops the permit unless the socket must
-stay reserved for a pending reply.
+runs the operation, disarms the connection, updates the pending count, and calls
+`finish_protocol_permit`, which drops the permit unless the socket must stay
+reserved for a pending reply.
 
-Cancellation unwinds instead of reaching the completion path. Declaration
-order matters: the guard is created before the checkout binding, so dropping
-the future first drops the armed `SlotConnection`
-(`src/client/pool/slot.rs`), which marks the socket broken and clears
-`pending_responses`, and only then drops the guard, which releases the permit
-when the count is zero. A blocked checkout cancelled while a split-phase reply
-is pending keeps its positive count and therefore keeps the reservation.
+Cancellation unwinds instead of reaching the completion path. Declaration order
+matters: the guard is created before the checkout binding, so dropping the
+future first drops the armed `SlotConnection` (`src/client/pool/slot.rs`),
+which marks the socket broken and clears `pending_responses`, and only then
+drops the guard, which releases the permit when the count is zero. A blocked
+checkout cancelled while a split-phase reply is pending keeps its positive
+count and therefore keeps the reservation.
 
 Existing coverage in `src/client/pool/lease_cancellation_tests.rs`:
 
@@ -279,37 +275,34 @@ because the count is zero).
 
 - Obligation: `INV-gate`, `INV-progress` for a cancelled `call` followed by
   either a `call` or a split-phase `send` on the retained lease at
-  `max_in_flight_per_socket(1)`.
-  Method: parameterized `rstest` over a `Copy` operation selector.
-  Rationale: two rows that exercise different completion paths — a whole
-  exchange that releases the gate again, and a send that leaves it held — so
-  neither row is a restatement of the other. A selector enum avoids the
-  string-heavy ratio trap that duplicated `&str` cases create.
-  Domain: `{Call, Send}`.
-  Artefact: `cancelled_checked_out_call_allows_same_lease_to_progress` in
-  `src/client/pool/lease_cancellation_tests.rs`.
-  Evidence: passes after the change; the `call` row times out at the second
-  operation when the guard is reverted.
-  Non-vacuity: the fixture's delivery signal fires only after the request
-  reaches the server, so the cancellation provably happens with the connection
-  checked out; the `assert_replacement_socket` call then requires
+  `max_in_flight_per_socket(1)`. Method: parameterized `rstest` over a `Copy`
+  operation selector. Rationale: two rows that exercise different completion
+  paths — a whole exchange that releases the gate again, and a send that leaves
+  it held — so neither row is a restatement of the other. A selector enum
+  avoids the string-heavy ratio trap that duplicated `&str` cases create.
+  Domain: `{Call, Send}`. Artefact:
+  `cancelled_checked_out_call_allows_same_lease_to_progress` in
+  `src/client/pool/lease_cancellation_tests.rs`. Evidence: passes after the
+  change; the `call` row times out at the second operation when the guard is
+  reverted. Non-vacuity: the fixture's delivery signal fires only after the
+  request reaches the server, so the cancellation provably happens with the
+  connection checked out; the `assert_replacement_socket` call then requires
   `connection_count() == 2`, proving the socket was discarded rather than
   silently reused.
 - Obligation: `INV-reservation` under cancellation.
   Method: existing `checkout_cancellation_keeps_pending_protocol_reservation`.
   Rationale: already exercises the complementary branch and must keep passing;
-  no new artefact needed.
-  Evidence: `cargo test --lib --all-features client::pool::lease::tests`
-  remains green.
+  no new artefact needed. Evidence:
+  `cargo test --lib --all-features client::pool::lease::tests` remains green.
   Non-vacuity: the test asserts `available_protocol_permits() == 0` while the
   reply is pending, so the reservation claim is observable.
 
 ### Formal verification decision
 
-No model checking or proof is needed. The property is a single-lease
-counting invariant over two states, already exercised by deterministic
-current-thread tests; a Loom model of the client pool remains the deferred work
-recorded in ADR 013.
+No model checking or proof is needed. The property is a single-lease counting
+invariant over two states, already exercised by deterministic current-thread
+tests; a Loom model of the client pool remains the deferred work recorded in
+ADR 013.
 
 ### Suggested BDD features
 
@@ -377,8 +370,8 @@ passes for the final head.
 
 All steps are test additions and documentation edits; re-running them is safe.
 The negative control is the only mutating step and is restored with
-`git checkout -- src/client/pool/lease/permit_guard.rs` and the same command
-for `src/client/pool/lease/mod.rs`.
+`git checkout -- src/client/pool/lease/permit_guard.rs` and the same command for
+`src/client/pool/lease/mod.rs`.
 
 ## Artefacts and notes
 
