@@ -226,6 +226,12 @@ In the above pseudocode, we essentially mirrored the logic from
 stage for injecting **simulated failures** in tests by providing custom
 `reader` /`writer` types.
 
+The block above stays `rust,ignore` because it is `mxd`'s own pseudocode. It
+names `protocol`, `DbPool`, `TransactionReader` and `TransactionWriter`, none
+of which this repository ships, and it uses `anyhow`, which is not one of its
+dependencies. It is here to show the shape of the refactoring, not a program to
+run.
+
 ## Simulating Network Failures with `tokio-test::io::Builder`
 
 With the transport abstracted, we can create **dummy streams** to simulate
@@ -591,9 +597,14 @@ for mocking might be higher-level components:
 - **Accept Loop Simulation:** We could define a trait for the listener:
 
   <!-- tested-example: mocking-network-outages-in-rust-013 -->
-  ```rust,ignore
+  ```rust
+  use std::io;
+  use std::net::SocketAddr;
+
+  use tokio::net::TcpStream;
+
   trait AcceptListener {
-      async fn accept(&self) -> io::Result<(Box<dyn Stream>, SocketAddr)>;
+      async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)>;
   }
   ```
 
@@ -612,10 +623,17 @@ for mocking might be higher-level components:
   request handling. For example, introduce an interface:
 
   <!-- tested-example: mocking-network-outages-in-rust-014 -->
-  ```rust,ignore
+  ```rust
+  /// Stand-in for the transaction type this tutorial's server owns.
+  struct Transaction;
+
   trait RequestHandler {
-      async fn handle(&mut self, req: Transaction) -> Result<Transaction>;
+      async fn handle(&mut self, req: Transaction) -> Result<Transaction, TransactionError>;
   }
+
+  /// Stand-in for the tutorial's transaction error.
+  #[derive(Debug)]
+  struct TransactionError;
   ```
 
   implement it with the real logic for production, and use a mock in tests that
