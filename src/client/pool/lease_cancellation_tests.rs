@@ -2,8 +2,9 @@
 //!
 //! A cancelled operation must not strand the lease-owned protocol permit.
 //! These tests keep the originating lease alive and prove that both it and a
-//! second lease on the same slot make progress afterwards, for each follow-up
-//! operation a caller can issue on the retained lease.
+//! second lease on the same slot make progress afterwards, for each
+//! self-contained follow-up operation a caller can issue on the retained
+//! lease.
 
 use std::{
     pin::pin,

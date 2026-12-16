@@ -55,14 +55,14 @@ operation on the same lease.
 - Existing cancellation tests and the `client_pool.feature` scenario remain
   valid and keep passing.
 - `src/client/pool/lease/mod.rs` is 378 lines and `slot.rs` is 394; both sit
-  near the 400-line repository limit, so new tests go in
-  `src/client/pool/lease_cancellation_tests.rs` (205 lines) rather than in
-  production modules.
+  near the 400-line repository limit, so changes go in
+  `src/client/pool/lease_cancellation_tests.rs` rather than in production
+  modules.
 - Tests follow the repository rules: no in-process environment mutation, no
   `.expect()` in non-test helpers, `TestResult` returns rather than assertion
   panics where the harness requires it.
-- Markdown is wrapped at 80 columns; `make check-fmt`, `make markdownlint`,
-  and `make nospell` (via `make spelling`) gate documentation.
+- Markdown is wrapped at 80 columns; `make check-fmt` and `make markdownlint`
+  (which depends on `make spelling`) gate documentation.
 
 ## Tolerances (exception triggers)
 
@@ -97,9 +97,12 @@ operation on the same lease.
       `8c780924`, the ADR 013 addendum, and existing cancellation tests.
 - [x] (2026-12-16) Branch renamed and Lody session titled; session link posted
       to #943.
-- [ ] `EP-M1` Map the issue's reproductions to existing coverage and add the
-      uncovered shapes.
-- [ ] `EP-M2` Negative control: revert the guard locally, observe the red
+- [x] (2026-12-16) `EP-M1` Mapped the issue's reproductions to existing
+      coverage and added the uncovered shapes: the same-lease regression is now
+      a `call`/`send` table at `max_in_flight_per_socket(1)`.
+- [ ] `EP-M1` validation: run the focused lease tests and record the green
+      result. Blocked on a very long shared compile queue; the gate is running.
+- [ ] `EP-M2` Negative control: revert both halves of the fix, observe the red
       result, restore.
 - [ ] `EP-M3` Documentation and delivery closure.
 
@@ -119,12 +122,21 @@ operation on the same lease.
   obligation named by the issue is regression coverage for the retained lease,
   which is exactly what the issue asks for.
   Date/Author: 2026-12-16, agent.
-- D2. Decision: add new cases to
-  `src/client/pool/lease_cancellation_tests.rs` instead of the issue's literal
-  test names.
-  Rationale: two of the issue's cases already exist under names that describe
-  the same behaviour; duplicating them would not add evidence. New file-level
-  cases cover the shapes the issue names that no test covers yet.
+- D2. Decision: extend the existing same-lease regression into an `rstest`
+  table rather than adding tests under the issue's literal names.
+  Rationale: the existing test already proves the same lease progresses after
+  a cancelled `call`; duplicating it would add no evidence. The genuinely
+  uncovered shapes are the split-phase `send` follow-up and the
+  `max_in_flight_per_socket(1)` configuration, both of which the table now
+  covers.
+  Date/Author: 2026-12-16, agent.
+- D3. Decision: keep the `max_in_flight` dimension out of the table and set it
+  once in the shared builder call.
+  Rationale: `admit_operation` and the permit guard do not branch on
+  `max_in_flight_per_socket`, so a per-row dimension over it would be vacuous.
+  The single-flight value is the issue's reproduction and is now the value the
+  same-lease test uses; the second-lease and checkout tests keep 2 because
+  they need two admitted callers.
   Date/Author: 2026-12-16, agent.
 
 ## Outcomes & retrospective
@@ -158,7 +170,8 @@ is pending keeps its positive count and therefore keeps the reservation.
 Existing coverage in `src/client/pool/lease_cancellation_tests.rs`:
 
 - `cancelled_checked_out_call_allows_same_lease_to_progress` (cancelled `call`,
-  same lease, `max_in_flight_per_socket(2)`);
+  same lease; at the inspected base this ran only at
+  `max_in_flight_per_socket(2)` and only followed with another `call`);
 - `cancelled_checked_out_call_allows_second_lease_to_progress` (cancelled
   `call`, a second lease on the same slot);
 - `checkout_cancellation_without_pending_response_releases_protocol_permit`
@@ -301,9 +314,19 @@ server accepted two physical connections.
 
 ### `EP-M2` negative control
 
-Temporarily make `ProtocolPermitGuard::drop` a no-op, run the new test, record
-the timeout, and restore the file. This demonstrates the test detects the
-defect rather than passing vacuously.
+The fix has two halves: the guard that releases the permit, and the
+`admit_operation` clause that reuses a stored permit. Reverting only the guard
+does **not** reproduce the report, because the reuse clause then hands the
+stranded permit straight back to the same lease. Reproduce the original
+self-wait by reverting both:
+
+1. make `ProtocolPermitGuard::drop` a no-op, and
+2. restore `if !has_pending_response` in `admit_operation`, dropping the
+   `&& pending_response_permit.is_none()` reuse condition.
+
+Run the new test, record the timeout, and restore both files with
+`git checkout --`. This demonstrates the test detects the defect rather than
+passing vacuously.
 
 ### `EP-M3` documentation and delivery closure
 
@@ -334,7 +357,8 @@ passes for the final head.
 
 All steps are test additions and documentation edits; re-running them is safe.
 The negative control is the only mutating step and is restored with
-`git checkout -- src/client/pool/lease/permit_guard.rs`.
+`git checkout -- src/client/pool/lease/permit_guard.rs` and the same command
+for `src/client/pool/lease/mod.rs`.
 
 ## Artefacts and notes
 
