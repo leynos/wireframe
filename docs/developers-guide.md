@@ -4585,6 +4585,12 @@ Scenario bindings take literal `path` and `name` arguments:
 )]
 ```
 
+This excerpt is the attribute alone, with no item to attach it to. `#[scenario]`
+reads its feature file at expansion time, so a compiling form would need both a
+real `tests/features/correlation.feature` scenario and a registered step set;
+the surrounding text already points at the working binding. It stays
+`rust,ignore` for that reason rather than to hide an error.
+
 The `path` must name the family's own feature file. Titles are read with the
 same `gherkin` parser that `rstest-bdd` uses, so every standard heading counts:
 `Scenario`, `Example`, `Scenario Outline`, and `Scenario Template`. Scenarios
@@ -4954,6 +4960,12 @@ mod fallible_check_equal;
 
 use fallible_check_equal::check_equal;
 ```
+
+The `#[path]` target exists only inside an integration-test crate, so a doctest
+cannot resolve it: `common/` is relative to `tests/`, and the module's
+`pub(super)` helpers resolve to that crate root. The excerpt stays `rust,ignore`
+because compiling it would need the whole test tree beside it, not because the
+code is wrong.
 
 The helpers are declared `pub(super)`, which resolves to crate visibility
 because the test file is the crate root. That is why the `#[path]` attribute

@@ -646,33 +646,43 @@ override these defaults on a per-test basis.
   of the invoked fixture, overriding any defaults.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-014 -->
-```rust,ignore
+```rust
 use rstest::*;
 
-struct User { name: String, age: u8, role: String }
+struct User {
+    name: String,
+    age: u8,
+    role: String,
+}
 
 impl User {
     fn new(name: impl Into<String>, age: u8, role: impl Into<String>) -> Self {
-        User { name: name.into(), age, role: role.into() }
+        User {
+            name: name.into(),
+            age,
+            role: role.into(),
+        }
     }
 }
 
+// `name` has no `#[default]`, so every caller must supply it; `age` and
+// `role` fall back to the defaults when `#[with]` omits them.
 #[fixture]
-fn user_fixture(
-    # name: &str,
-    #[default(30)] age: u8,
-    #[default("Viewer")] role: &str,
-) -> User {
+fn user_fixture(name: &str, #[default(30)] age: u8, #[default("Viewer")] role: &str) -> User {
     User::new(name, age, role)
 }
 
-#[rstest]
-fn test_default_user(user_fixture: User) {
-    assert_eq!(user_fixture.name, "DefaultUser");
-    assert_eq!(user_fixture.age, 30);
-    assert_eq!(user_fixture.role, "Viewer");
+// A test that exercises the defaults alone, by calling the fixture directly
+// (`#[rstest]` tests only exist under `cargo test`).
+fn test_default_user() {
+    let user = user_fixture("DefaultUser");
+    assert_eq!(user.name, "DefaultUser");
+    assert_eq!(user.age, 30);
+    assert_eq!(user.role, "Viewer");
 }
 
+// `#[with(...)]` supplies positional values for the fixture's parameters,
+// overriding both defaults.
 #[rstest]
 fn test_admin_user(#[with("AdminUser", 42, "Admin")] user_fixture: User) {
     assert_eq!(user_fixture.name, "AdminUser");
@@ -680,15 +690,17 @@ fn test_admin_user(#[with("AdminUser", 42, "Admin")] user_fixture: User) {
     assert_eq!(user_fixture.role, "Admin");
 }
 
-// Example of overriding only specific arguments (syntax may vary based on rstest version for named overrides)
-// The provided snippets (e.g., `#[with(3)] second: i32`) suggest positional overrides.
-// For named overrides, one might need to define intermediate fixtures or check specific rstest version capabilities.
-// Assuming positional override for the first argument (name):
+// Overriding only the leading argument keeps the remaining defaults: `#[with]`
+// is positional, so a named override needs an intermediate fixture.
 #[rstest]
-fn test_custom_name_user(# user_fixture: User) {
+fn test_custom_name_user(#[with("SpecificName")] user_fixture: User) {
     assert_eq!(user_fixture.name, "SpecificName");
     assert_eq!(user_fixture.age, 30); // Age uses default
     assert_eq!(user_fixture.role, "Viewer"); // Role uses default
+}
+
+fn main() {
+    test_default_user();
 }
 ```
 

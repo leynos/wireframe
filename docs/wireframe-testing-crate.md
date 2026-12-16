@@ -388,14 +388,17 @@ The current helpers focus on the default length-delimited framing used by
 Wireframe tests:
 
 <!-- tested-example: wireframe-testing-crate-007 -->
-```rust,ignore
+```rust
 use tokio_util::codec::LengthDelimitedCodec;
+use wireframe_testing::{decode_frames, decode_frames_with_max, encode_frame};
 
-pub fn decode_frames(bytes: &[u8]) -> Vec<Vec<u8>>;
+let mut codec = LengthDelimitedCodec::new();
+let bytes = encode_frame(&mut codec, vec![1, 2, 3]).expect("frame encodes");
+let frames = decode_frames(&bytes).expect("frames decode");
+assert_eq!(frames, vec![vec![1, 2, 3]]);
 
-pub fn decode_frames_with_max(bytes: &[u8], max_len: usize) -> Vec<Vec<u8>>;
-
-pub fn encode_frame(codec: &mut LengthDelimitedCodec, bytes: Vec<u8>) -> Vec<u8>;
+// A lower ceiling rejects the same frame.
+assert!(decode_frames_with_max(&bytes, 2).is_err());
 ```
 
 ### Bincode convenience wrapper
