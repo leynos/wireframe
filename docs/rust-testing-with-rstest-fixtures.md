@@ -665,11 +665,11 @@ impl User {
     }
 }
 
-// `name` has no `#[default]`, so every caller must supply it; `age` and
-// `role` fall back to the defaults when `#[with]` omits them.
+// Every parameter carries a `#[default]`, so `#[rstest]` can call the fixture
+// with no arguments and `#[with]` overrides only the ones it names.
 #[fixture]
 fn user_fixture(
-    name: &str,
+    #[default("DefaultUser")] name: &str,
     #[default(30)] age: u8,
     #[default("Viewer")] role: &str,
 ) -> User {
