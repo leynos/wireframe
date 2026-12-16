@@ -155,7 +155,7 @@ async fn held_lane_refuses_a_push_at_capacity_without_waiting(#[case] priority: 
 }
 
 /// Whether setup still holds the queues when `try_push` runs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum SetupState {
     /// Setup is running: nothing drains a full lane, so it must refuse.
     Held,

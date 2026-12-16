@@ -66,7 +66,7 @@ fn queued_handler(
     build: fn() -> Response<Envelope, ()>,
 ) -> ResponseHandler<Envelope> {
     let shared = Arc::clone(recorder);
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let handler_log = Arc::clone(&shared);
         Box::pin(async move {
             let response = build();

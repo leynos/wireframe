@@ -137,7 +137,7 @@ async fn a_concurrent_push_interleaves_between_streamed_reply_frames() -> TestRe
     let capture = HandleCapture::default();
     let (release_tx, release_rx) = oneshot::channel();
     let release_slot = Arc::new(Mutex::new(Some(release_rx)));
-    let handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope| {
+    let handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope, _| {
         let taken = release_slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
