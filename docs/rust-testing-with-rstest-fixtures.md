@@ -1089,6 +1089,10 @@ contents directly as `&str` or `&[u8]` by specifying a mode, e.g.,
 `#[base_dir = "…"]` can specify a base directory for the glob, and
 `#[exclude("regex")]` can filter out paths matching a regular expression.
 
+The example below stays `rust,ignore`: `#[files]` runs its glob during macro
+expansion, so a compiling form needs real `tests/test_data/*.txt` and
+`*.json` files beside the doctest, which a published guide cannot ship.
+
 <!-- tested-example: rust-testing-with-rstest-fixtures-022 -->
 ```rust,ignore
 use rstest::*;
@@ -1143,16 +1147,13 @@ the definition of reusable test templates.
   defined template, effectively injecting its attributes.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-023 -->
-```rust,ignore
+```rust
 // Add to Cargo.toml: rstest_reuse = "0.7" (or latest)
-// In your test module or lib.rs/main.rs for crate-wide visibility if needed:
-// #[cfg(test)]
-// use rstest_reuse; // Important for template macro expansion
 
 use rstest::rstest;
-use rstest_reuse::{self, template, apply}; // Or use rstest_reuse::*;
+use rstest_reuse::{apply, template};
 
-// Define a template with common test cases
+// Define a template with common test cases.
 #[template]
 #[rstest]
 #[case(2, 2)]
@@ -1160,13 +1161,13 @@ use rstest_reuse::{self, template, apply}; // Or use rstest_reuse::*;
 #[case(6, 3 * 2)]
 fn common_math_cases(#[case] a: i32, #[case] b: i32) {}
 
-// Apply the template to a test function
+// Apply the template to a test function.
 #[apply(common_math_cases)]
 fn test_addition_is_commutative(#[case] a: i32, #[case] b: i32) {
     assert_eq!(a + b, b + a);
 }
 
-// Apply the template to another test function, possibly with additional cases
+// Apply the template to another test function, adding a case of its own.
 #[apply(common_math_cases)]
 #[case(10, 5 + 5)] // Composition: add more cases
 fn test_multiplication_by_one(#[case] a: i32, #[case] b: i32) {

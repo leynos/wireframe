@@ -30,6 +30,11 @@ Release guidance must describe the accepted ADR 009 shape until the amendment
 is accepted through roadmap item `11.1.2.1`. The amendment's status is also
 recorded in the [release plan](zero-copy-release-plan.md).
 
+Every `rust,ignore` fence below is exempt for one of two stated reasons. A
+**Current** example whose type still exists compiles alone once its bindings
+are supplied; a **Proposed** example cannot, because `PayloadBytes` and the
+`ServiceRequest` editor do not exist yet. The label above each pair says which.
+
 A second caveat applies to every example below: `PayloadBytes` does not exist
 in the source tree. `src/payload.rs` is absent, and the serializer, hooks, and
 middleware still use `Vec<u8>`. The type is specified by ADR 008 and by the
