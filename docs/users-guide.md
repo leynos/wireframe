@@ -1152,6 +1152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Both success methods write the same slot, so the last one called wins. Calling
 `with_preamble` again clears the slot.
+
 ### Select a reply with a typed rejection reason
 
 The decoder can reject three distinct input bytes with an enum reason. The
