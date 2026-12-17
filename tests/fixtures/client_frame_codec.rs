@@ -16,7 +16,7 @@ use std::{
 
 use futures::StreamExt;
 use rstest::fixture;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use tokio_util::codec::FramedRead;
 use wireframe::{
     client::{ClientError, ClientWireframeError, SendStreamingConfig, WireframeClient},
@@ -24,6 +24,7 @@ use wireframe::{
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
     server::WireframeServer,
+    test_helpers::ServerTaskGuard,
 };
 pub use wireframe_testing::TestResult;
 use wireframe_testing::{
@@ -48,7 +49,7 @@ pub struct ClientFrameCodecWorld {
     addr: Option<SocketAddr>,
     server: Option<RunningWireframeServer>,
     handled: Arc<AtomicUsize>,
-    recorder: Option<JoinHandle<io::Result<Vec<Vec<u8>>>>>,
+    recorder: Option<ServerTaskGuard<io::Result<Vec<Vec<u8>>>>>,
     client: Option<MysqlClient>,
     reply: Option<CommonTestEnvelope>,
     request: Option<CommonTestEnvelope>,
@@ -68,12 +69,15 @@ impl std::fmt::Debug for ClientFrameCodecWorld {
 }
 
 impl Drop for ClientFrameCodecWorld {
-    /// Request abortion of a recording peer that a failed scenario left
-    /// running. Abortion is not awaited.
+    /// Stop and await a recording peer that a failed scenario left running.
+    ///
+    /// `Drop` cannot report the peer's outcome, so the abort-and-join result is
+    /// discarded; awaiting still guarantees the task does not outlive the
+    /// world. The world's own runtime is used because it owns the task.
     fn drop(&mut self) {
         self.client.take();
-        if let Some(recorder) = self.recorder.take() {
-            recorder.abort();
+        if let Some(guard) = self.recorder.take() {
+            let _cleanup = self.runtime.block_on(guard.abort_and_join());
         }
     }
 }
@@ -139,7 +143,7 @@ impl ClientFrameCodecWorld {
     pub fn start_recording_peer(&mut self) -> TestResult {
         let listener = self.runtime.block_on(TcpListener::bind("127.0.0.1:0"))?;
         self.addr = Some(listener.local_addr()?);
-        self.recorder = Some(self.runtime.spawn(async move {
+        self.recorder = Some(ServerTaskGuard::new(self.runtime.spawn(async move {
             let (stream, _) = listener.accept().await?;
             let decoder = MysqlFrameCodec::new(PEER_FRAME_LIMIT).decoder();
             let mut frames = FramedRead::new(stream, decoder);
@@ -148,7 +152,7 @@ impl ClientFrameCodecWorld {
                 payloads.push(MysqlFrameCodec::frame_payload(&frame?).to_vec());
             }
             Ok(payloads)
-        }));
+        })));
         Ok(())
     }
 
@@ -209,7 +213,10 @@ impl ClientFrameCodecWorld {
         self.last_error = outcome.err();
 
         let recorder = self.recorder.take().ok_or("no recording peer")?;
-        self.recorded_payloads = self.runtime.block_on(recorder)??;
+        self.recorded_payloads = self
+            .runtime
+            .block_on(recorder.join())
+            .map_err(|error| format!("recording peer panicked: {error}"))??;
         Ok(())
     }
 

@@ -230,9 +230,14 @@ fn actor_with_completing_response(
 }
 
 /// Cancel and abort the actor after a failed wait.
-fn stop_actor(shutdown: &CancellationToken, join: &ActorTask) {
+///
+/// The aborted handle is awaited, so a failing wait stops the actor rather than
+/// leaving it detached. The actor's outcome is not asserted: the caller is
+/// already returning the wait failure that caused the abort.
+async fn stop_actor(shutdown: &CancellationToken, join: &mut ActorTask) {
     shutdown.cancel();
     join.abort();
+    let _stopped = join.await;
 }
 
 /// Push a follow-up frame and wait until it is written.
@@ -242,13 +247,13 @@ fn stop_actor(shutdown: &CancellationToken, join: &ActorTask) {
 async fn wait_for_follow_up(
     observations: &mut HookObservations,
     push_handle: &PushHandle<u8>,
-    join: &ActorTask,
+    join: &mut ActorTask,
     shutdown: &CancellationToken,
 ) -> TestResult<()> {
     if let Ok(result) = timeout(HOOK_WAIT, push_handle.push_high_priority(FOLLOW_UP_FRAME)).await {
         result.map_err(|error| format!("the follow-up push failed: {error}"))?;
     } else {
-        stop_actor(shutdown, join);
+        stop_actor(shutdown, join).await;
         return Err("the follow-up push stalled".into());
     }
     let written = timeout(
@@ -261,7 +266,7 @@ async fn wait_for_follow_up(
     if let Ok(result) = written {
         result.map_err(|_| "the before_send channel closed before the follow-up frame")?;
     } else {
-        stop_actor(shutdown, join);
+        stop_actor(shutdown, join).await;
         return Err("the follow-up frame was never written".into());
     }
     Ok(())
@@ -358,7 +363,7 @@ async fn completed_response_is_not_repolled(#[case] completion: Completion) -> T
         "the completed response must be cleared before the follow-up push"
     );
 
-    wait_for_follow_up(&mut observations, &push_handle, &join, &shutdown).await?;
+    wait_for_follow_up(&mut observations, &push_handle, &mut join, &shutdown).await?;
 
     assert!(
         !join.is_finished(),
@@ -369,7 +374,7 @@ async fn completed_response_is_not_repolled(#[case] completion: Completion) -> T
     let (result, out) = if let Ok(outcome) = join_result {
         outcome?
     } else {
-        join.abort();
+        stop_actor(&shutdown, &mut join).await;
         return Err("the actor did not stop after cancellation".into());
     };
     result.map_err(|error| format!("actor run failed: {error:?}"))?;

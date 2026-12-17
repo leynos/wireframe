@@ -87,6 +87,31 @@ error, an `abort_server`/`finish_server` step propagates a panicked server.
 - `tests/client_lifecycle.rs`: the three lifecycle tests run inside
   `run_and_join` and propagate both the body and the server result.
 
+### 4a. Abort-without-await sites found in the acceptance sweep
+
+Sweeping every `tokio::spawn` in `src/client/tests`, `tests/`, and
+`wireframe_testing/src` against the acceptance criteria turned up four more
+places where a spawned task was aborted and never awaited:
+
+- `tests/fixtures/client_fragmentation_assembly.rs`: `RawServer` owned a bare
+  `JoinHandle` and its `Drop` only aborted it. The handle is now a
+  `ServerTaskGuard`, `collect_server_frames` joins it, and the world's `Drop`
+  aborts and awaits it on the world's own runtime.
+- `tests/fixtures/client_frame_codec.rs`: the recording peer was aborted in
+  `Drop` without being awaited. It is now guarded, `stream_body` joins it, and
+  `Drop` aborts and awaits it on the fixture runtime.
+- `tests/message_assembly_config.rs`: the connection task was aborted and left
+  detached. It is now guarded and the scenario aborts and awaits it.
+- `tests/connection/response_completion.rs`: `stop_actor` aborted the actor and
+  returned. Attribution note: this is an actor task, not a server task, so it
+  is outside the issue's wording; it is included because the acceptance
+  criterion "every aborted handle is awaited" applies to the harness as a whole.
+
+`tests/client_multiplex/support.rs` also aborts its driver in `Drop` without
+awaiting. That is a client-multiplex driver rather than a spawned server, and
+`Drop` on a `Session` has no runtime in scope, so it keeps the abort-only
+fallback.
+
 ### 5. `WireframePair`
 
 `WireframePair` owns a `RunningWireframeServer`, not a spawned `JoinHandle`, so
@@ -110,6 +135,9 @@ cancelled startup aborts and the task is observed on the success path.
 - [x] Server-side lifecycle and terminator-observation tests.
 - [x] Preamble and lifecycle integration tests.
 - [x] `WireframePair` startup guard; developer-guide update.
+- [x] Acceptance sweep: `client_fragmentation_assembly`, `client_frame_codec`,
+      `message_assembly_config`, and `response_completion` now await the
+      handles they abort.
 - [x] `cargo check --workspace --all-targets` clean (zero errors, zero
       warnings); `make check-fmt` clean.
 - [x] `cargo clippy --workspace --all-targets --all-features -- -D warnings`
@@ -159,13 +187,25 @@ cancelled startup aborts and the task is observed on the success path.
   `drop(...)` on the `Option<()>` trips `dropping_copy_types`; use `let _ =`.
 - Whitaker's `module_max_lines` counts a file module's whole body span, so
   growing `src/test_helpers/server_task.rs` past 400 lines fails the gate once
-  the guard plus its tests cross the limit. Split it into
-  `server_task/mod.rs` (the guard) and `server_task/tests.rs` (the
-  `#[cfg(test)]` tests, declared with `#[path = "tests.rs"]`), keeping each file
-  under 400 lines.
+  the guard plus its tests cross the limit. Split it into `server_task/mod.rs`
+  (the guard) and `server_task/tests.rs` (the `#[cfg(test)]` tests, declared
+  with `#[path = "tests.rs"]`), keeping each file under 400 lines.
 - Three test modules crossed Whitaker's 400-line `module_max_lines` ceiling as
   the refactor grew them: `server_task`, plus `send_streaming` (407) and
   `unsolicited_stream` (424). Each was split into a child module file
   (`server_task/tests.rs`, `send_streaming_reports.rs`,
   `unsolicited_stream_burst.rs`, declared with `#[path = "..."]`), with the
   child using `use super::*;` so the parent's private imports stay visible.
+- `tests/fixtures/*.rs` modules *are* counted by `module_max_lines`, because the
+  `bdd` test target pulls them in through `#[path]`. A root-level `tests/*.rs`
+  file is not: `tests/server_streaming_backpressure_idle.rs` sits at 533 lines
+  on `main` and passes. `tests/message_assembly_config.rs` at 410 is therefore
+  fine, while `tests/fixtures/client_fragmentation_assembly.rs` had to stay at
+  399.
+- Editing a source file while a gate chain is running makes that chain test
+  stale sources, and starting a second chain only lengthens the shared compile
+  queue. Finish every edit, then run one sequential chain (`typecheck` →
+  `check-fmt` → `lint` → `test`) and let it run to completion.
+- `pgrep -f "make test"` matches every other agent's gate on this host, so a
+  watcher keyed on it never exits. Key watchers on the gate's own PID or on
+  per-gate rc/marker files instead.

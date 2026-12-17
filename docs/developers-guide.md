@@ -4876,7 +4876,7 @@ in `tests/fixtures/client_lifecycle.rs` and the precedent in
 `tests/fixtures/client_preamble/mod.rs`.
 
 **The server-task cleanup contract**, as implemented by `ServerTaskGuard` in
-`src/test_helpers/server_task.rs`: a helper that spawns a server moves the
+`src/test_helpers/server_task/mod.rs`: a helper that spawns a server moves the
 handle into the guard *before* it builds a client, so every exit path owns the
 task. `run_and_join` covers a server whose loop ends with the client: on
 success it joins the task and returns both the body and the server outcomes, so

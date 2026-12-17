@@ -111,8 +111,10 @@ async fn prepared_setup_holds_one_protocol_reference() -> TestResult<()> {
 
     let started = timeout(Duration::from_secs(2), entered_rx.recv()).await;
     if !matches!(started, Ok(Some(()))) {
-        // Do not leave the connection task running after the probe fails.
+        // Do not leave the connection task running after the probe fails:
+        // abort it and await the stop before reporting.
         connection.abort();
+        let _stopped = connection.await;
         return Err("setup did not start".into());
     }
     check_equal(
