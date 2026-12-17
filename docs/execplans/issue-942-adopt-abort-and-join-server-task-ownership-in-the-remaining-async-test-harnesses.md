@@ -116,7 +116,10 @@ cancelled startup aborts and the task is observed on the success path.
       clean (zero findings), after fixing the `shadow_reuse`,
       `excessive_nesting`, `let_unit_value`, `dropping_copy_types`, and
       `E0283` findings the refactor introduced.
-- [ ] Full gate chain (`make lint`, `make test`).
+- [x] Full `make lint` chain clean after the splits: `lint-doc`,
+      `lint-clippy`, `lint-whitaker`, `lint-python-docs`, `yamllint`,
+      `actionlint`.
+- [ ] `make test` (running).
 - [ ] CodeRabbit review, then draft PR.
 
 ## Lessons
