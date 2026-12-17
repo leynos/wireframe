@@ -209,7 +209,10 @@ fn ignored_fence_count(source: &str) -> usize {
         .count()
 }
 
-/// The ledger matches the tree, and prints the total for the guide's figure.
+/// The figure recorded in the developers' guide, which must match the tree.
+const DOCUMENTED_EXEMPTION_COUNT: usize = 134;
+
+/// The ledger and the guide's figure match the tree.
 #[test]
 fn the_exemption_ledger_matches_the_tree() -> Result<(), String> {
     let mut offenders = Vec::new();
@@ -225,11 +228,16 @@ fn the_exemption_ledger_matches_the_tree() -> Result<(), String> {
             ));
         }
     }
-    if !offenders.is_empty() {
-        return Err(offenders.join("\n"));
+    if total != DOCUMENTED_EXEMPTION_COUNT {
+        offenders.push(format!(
+            "the developers' guide records {DOCUMENTED_EXEMPTION_COUNT} exemptions, the tree has \
+             {total}"
+        ));
     }
-    println!("rust,ignore exemptions: {total}");
-    Ok(())
+    if offenders.is_empty() {
+        return Ok(());
+    }
+    Err(offenders.join("\n"))
 }
 
 /// No document outside the ledger keeps an ignored fence.
@@ -259,8 +267,8 @@ fn collect_ignored_documents(
     unledgered: &mut Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let entries = dir.read_dir(directory)?;
-    for entry in entries {
-        let entry = entry?;
+    for result in entries {
+        let entry = result?;
         let name = entry.file_name()?;
         let path = directory.join(name);
         let file_type = entry.file_type()?;
@@ -268,10 +276,10 @@ fn collect_ignored_documents(
             collect_ignored_documents(dir, &path, unledgered)?;
         } else if path.extension() == Some("md") {
             let source = dir.read_to_string(&path)?;
-            let ledgers = EXEMPTION_LEDGER
+            let is_ledgered = EXEMPTION_LEDGER
                 .iter()
                 .any(|(document, _)| *document == path.as_str());
-            if ignored_fence_count(&source) > 0 && !ledgers {
+            if ignored_fence_count(&source) > 0 && !is_ledgered {
                 unledgered.push(path.to_string());
             }
         }
