@@ -21,7 +21,7 @@ test onto the guard, so:
   behaviour, and error precedence.
 - Do not wrap a consuming join future in `tokio::time::timeout`: that drops the
   guard and stops the task without observing it. The bound belongs on the guard.
-- Keep tests deterministic with synchronisation signals and bounded waits; do
+- Keep tests deterministic with synchronization signals and bounded waits; do
   not rely on sleeps to prove cleanup.
 
 ## Approach
@@ -117,8 +117,11 @@ fallback.
 `WireframePair` owns a `RunningWireframeServer`, not a spawned `JoinHandle`, so
 there is no detached task to leak; the bounded drop cleanup the issue named is
 already gone after the harness delegation. The only spawned task — startup —
-now moves into `ServerTaskGuard` instead of a bespoke `AbortOnDrop`, so a
-cancelled startup aborts and the task is observed on the success path.
+keeps its bespoke `AbortOnDrop`: `wireframe_testing` builds against `wireframe`
+without `test-support`, so `ServerTaskGuard` is not compiled there (see the
+feature-boundary lesson below). That guard aborts the task when the awaiting
+future is cancelled, and the task is awaited on the success path, so a
+cancelled startup never detaches a task that still owns the listener.
 
 ### 6. Documentation
 
@@ -147,8 +150,10 @@ cancelled startup aborts and the task is observed on the success path.
 - [x] Full `make lint` chain clean after the splits: `lint-doc`,
       `lint-clippy`, `lint-whitaker`, `lint-python-docs`, `yamllint`,
       `actionlint`.
-- [ ] `make test` (running).
-- [ ] CodeRabbit review, then draft PR.
+- [x] `make test` clean: 3756 tests across 138 suites, zero failures.
+- [x] Draft PR opened; CodeRabbit review run and its two documentation
+      findings fixed (Oxford spelling, and a startup-ownership account that
+      contradicted the feature-boundary lesson).
 
 ## Lessons
 
