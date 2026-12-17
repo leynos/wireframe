@@ -2272,11 +2272,11 @@ whereas a custom codec must enforce the limit itself. The
 `connection_id()`, its `peer_addr()`, the handle to its
 [inactivity deadline](#closing-idle-connections), and the
 [preamble the server accepted](#using-the-preamble-after-the-handshake). It
-does not carry your setup value: that is lent to
+does not carry the value the setup hook returns: that is lent to
 [handlers and middleware](#reading-connection-state-in-a-handler), which read
-the same identifier from their `ConnectionView`. State inside your
-`WireframeProtocol` value is shared by every connection, so key anything a hook
-keeps per connection by the identifier.
+the same identifier from their `ConnectionView`. State held inside a
+`WireframeProtocol` value is shared by every connection, so a hook keys
+anything it keeps per connection by the identifier.
 
 **`on_command_end` is not a cleanup guarantee.** It does not run for a reply
 that was cancelled, or whose terminator could not be written. Use connection

@@ -185,13 +185,20 @@ where
             return self.close_gracefully(state).await;
         }
         let queued = state.streams.queued();
-        // One reading of the clock per step: the stall check and the drive cap
-        // then decide against the same instant.
+        // The stall check reads the clock here: it decides whether the body
+        // has already exceeded its bound.
         let now = Instant::now();
         if let Some(step) = self.settle_stalled_body(state, queued.clone(), now).await? {
             return Ok(step);
         }
-        let admission = self.drive_admission(state, queued.clone(), now).await?;
+        // Upkeep above awaits the failed body's handler and reply, which can
+        // outlast part of the admission stall bound. Sizing the drive from the
+        // pre-upkeep instant would then overstate the remaining budget, so the
+        // cap is measured against a fresh reading taken now.
+        let drive_at = Instant::now();
+        let admission = self
+            .drive_admission(state, queued.clone(), drive_at)
+            .await?;
         if let Some(step) = self
             .settle_admission(state, admission, queued.clone())
             .await?

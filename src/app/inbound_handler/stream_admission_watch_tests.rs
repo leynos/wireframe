@@ -74,14 +74,14 @@ const CONNECTION_BUDGET: usize = 500;
 ///
 /// The teardown bound is a whole read timeout, so a little slack is allowed on
 /// top for scheduling at one virtual instant.
-const END_WAIT: Duration = Duration::from_millis(200);
+pub(super) const END_WAIT: Duration = Duration::from_millis(200);
 
 /// Bound for a scenario that only settles once the stall bound has passed.
 ///
 /// The clock is paused, so reaching the bound costs no real time, and the
 /// slack lets the reply and the close arrive at the same virtual instant as
 /// the body that was abandoned for them.
-fn past_stall_bound() -> Duration { STALLED_BODY_BOUND + STEP_WAIT }
+pub(super) fn past_stall_bound() -> Duration { STALLED_BODY_BOUND + STEP_WAIT }
 
 /// Handler that announces itself and then never touches its body.
 ///
