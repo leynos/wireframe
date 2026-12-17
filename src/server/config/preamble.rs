@@ -4,7 +4,7 @@
 //! callback, and [`WireframeServer::on_preamble_decode_outcome`] installs an
 //! outcome callback that can continue with a framed application or hand the
 //! stream to a raw phase. Both fill the same success slot, so the last
-//! registration takes effect. [`PreambleOutcome`] and the hand-over types are
+//! registration takes effect. [`PreambleOutcome`](crate::server::PreambleOutcome) and the hand-over types are
 //! defined in `src/server/handover.rs`.
 //!
 //! This module also registers an opt-in typed decoder paired with its rejection
@@ -15,54 +15,12 @@
 use core::marker::PhantomData;
 use std::{io, sync::Arc, time::Duration};
 
-use bincode::error::DecodeError;
 use futures::future::BoxFuture;
 
 use super::WireframeServer;
-
-/// Callback that selects what follows a successfully decoded preamble.
-///
-/// This is the accepted-closure form of
-/// [`PreambleOutcomeHandler`](crate::server::PreambleOutcomeHandler): the
-/// setter wraps it in an `Arc`, so the bound names only the callable shape.
-pub trait OutcomeCallback<T>:
-    for<'a> Fn(&'a T, &'a mut PreambleWriteView<'a>) -> BoxFuture<'a, io::Result<PreambleOutcome>>
-    + Send
-    + Sync
-    + 'static
-{
-}
-
-impl<T, F> OutcomeCallback<T> for F where
-    F: for<'a> Fn(
-            &'a T,
-            &'a mut PreambleWriteView<'a>,
-        ) -> BoxFuture<'a, io::Result<PreambleOutcome>>
-        + Send
-        + Sync
-        + 'static
-{
-}
-
-/// Callback invoked when a legacy bincode preamble fails to decode.
-///
-/// This is the accepted-closure form of [`PreambleFailure`](crate::server::PreambleFailure),
-/// which the setter wraps in an `Arc`.
-pub trait FailureCallback:
-    for<'a> Fn(&'a DecodeError, &'a mut tokio::net::TcpStream) -> BoxFuture<'a, io::Result<()>>
-    + Send
-    + Sync
-    + 'static
-{
-}
-
-impl<F> FailureCallback for F where
-    F: for<'a> Fn(&'a DecodeError, &'a mut tokio::net::TcpStream) -> BoxFuture<'a, io::Result<()>>
-        + Send
-        + Sync
-        + 'static
-{
-}
+#[path = "preamble_callbacks.rs"]
+mod callbacks;
+pub use callbacks::{FailureCallback, OutcomeCallback};
 
 /// Default deadline for a connection preamble exchange.
 ///
@@ -89,10 +47,8 @@ use crate::{
     serializer::Serializer,
     server::{
         AppFactory,
-        PreambleOutcome,
         PreambleSuccessHandler,
         PreambleSuccessSlot,
-        PreambleWriteView,
         ServerState,
         preamble_strategy::paired_strategy,
     },
@@ -319,8 +275,9 @@ where
     ///
     /// Unlike [`on_preamble_decode_success`](Self::on_preamble_decode_success),
     /// whose only successful outcome is entering the framed application, this
-    /// handler returns a [`PreambleOutcome`]. It can finish the negotiation by
-    /// writing through the borrowed [`PreambleWriteView`] and then either
+    /// handler returns a [`PreambleOutcome`](crate::server::PreambleOutcome). It can finish the
+    /// negotiation by writing through the borrowed
+    /// [`PreambleWriteView`](crate::server::PreambleWriteView) and then either
     /// continue into the framed application ([`PreambleOutcome::Framed`]) or
     /// hand the owned stream and the exact unread bytes to application code
     /// ([`PreambleOutcome::Handover`]). The view cannot read, so the callback
