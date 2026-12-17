@@ -237,7 +237,11 @@ fn is_ignored_rust_fence(line: &str) -> bool {
         return false;
     };
     let attributes: Vec<&str> = info.split(',').map(str::trim).collect();
-    attributes.first() == Some(&"rust") && attributes.contains(&"ignore")
+    // Rustdoc treats `ignore` as an ignored Rust block whether it names the
+    // language first, last, or not at all, so match that rather than requiring
+    // a fixed order.
+    let names_rust = attributes.contains(&"rust") || attributes == ["ignore"];
+    names_rust && attributes.contains(&"ignore")
 }
 
 /// The figure recorded in the developers' guide, which must match the tree.
@@ -261,8 +265,11 @@ fn the_exemption_ledger_matches_the_tree() -> Result<(), String> {
     }
     if total != DOCUMENTED_EXEMPTION_COUNT {
         offenders.push(format!(
-            "the developers' guide records {DOCUMENTED_EXEMPTION_COUNT} exemptions, the tree has \
-             {total}"
+            concat!(
+                "the developers' guide records ",
+                "{} exemptions, the tree has {}"
+            ),
+            DOCUMENTED_EXEMPTION_COUNT, total
         ));
     }
     if offenders.is_empty() {
@@ -349,10 +356,11 @@ fn record_ignored_markdown(
 #[case::longer_delimiter("````rust,ignore", true)]
 #[case::indented_three("   ```rust,ignore", true)]
 #[case::indented_four("    ```rust,ignore", false)]
-#[case::attribute_first("```ignore,rust", false)]
+#[case::attribute_first("```ignore,rust", true)]
 #[case::extra_attribute("```rust,no_run,ignore", true)]
 #[case::plain_rust("```rust", false)]
 #[case::text_fence("```text", false)]
+#[case::bare_ignore("```ignore", true)]
 #[case::two_delimiters("``rust,ignore", false)]
 #[case::not_a_fence("use foo;", false)]
 fn ignored_fence_lines_obey_the_markdown_fence_rule(#[case] line: &str, #[case] expected: bool) {

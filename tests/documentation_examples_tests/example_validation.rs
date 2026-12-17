@@ -16,7 +16,14 @@ use super::{
 /// Rustdoc attributes a documented Rust fence may carry.
 ///
 /// `ignore` is absent on purpose: an ignored fence is an untested one.
-const ACCEPTED_RUST_INFO: &[&str] = &["rust", "rust,no_run", "rust,compile_fail"];
+const ACCEPTED_RUST_INFO: &[&str] = &[
+    "rust",
+    "rust,no_run",
+    "rust,compile_fail",
+    // Runs the fence under a test harness, so `#[test]` functions inside it
+    // execute instead of merely compiling.
+    "rust,test_harness",
+];
 
 /// Return the info string of an example's fence, including rustdoc attributes.
 /// For example, an indented `rust,no_run` fence still carries `rust,no_run`.

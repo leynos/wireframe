@@ -163,6 +163,44 @@ can then be hidden from the rendered documentation.
 
 <!-- tested-example: rust-doctest-dry-guide-001 -->
 ```rust
+use std::error::Error;
+use std::str::FromStr;
+
+/// A parsed configuration map.
+pub struct MyConfig;
+
+/// The error `MyConfig` reports for a malformed string.
+///
+/// It implements `Display` and `Error` so `?` can convert it into the
+/// examples' boxed error type.
+#[derive(Debug)]
+pub struct MyConfigError;
+
+impl std::fmt::Display for MyConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("malformed configuration entry")
+    }
+}
+
+impl std::error::Error for MyConfigError {}
+
+impl FromStr for MyConfig {
+    type Err = MyConfigError;
+
+    fn from_str(_: &str) -> Result<Self, Self::Err> {
+        Ok(MyConfig)
+    }
+}
+
+impl MyConfig {
+    /// Return the value stored under `key`.
+    pub fn get(&self, _key: &str) -> Option<&str> {
+        Some("value")
+    }
+}
+
+/// The pattern under discussion, as a doc comment on a real item.
+///
 /// # Examples
 ///
 /// ```
@@ -175,7 +213,16 @@ can then be hidden from the rendered documentation.
 /// # Ok(())
 /// # }
 /// ```
-pub struct MyConfig;
+pub fn documented() {}
+
+// Rustdoc tests a Markdown fence's own contents, not the examples nested in a
+// doc comment inside it, so the fence runs the same body directly. That keeps
+// the lesson compiled and executed rather than only compiled.
+fn main() -> Result<(), Box<dyn Error>> {
+    let config = "key=value".parse::<MyConfig>()?;
+    assert_eq!(config.get("key"), Some("value"));
+    Ok(())
+}
 ```
 
 In this pattern, the reader only sees the core, fallible code, while the test
@@ -195,8 +242,19 @@ use std::str::FromStr;
 pub struct MyConfig;
 
 /// The error `MyConfig` reports for a malformed string.
+///
+/// It implements `Display` and `Error` so `?` can convert it into the
+/// examples' boxed error type.
 #[derive(Debug)]
 pub struct MyConfigError;
+
+impl std::fmt::Display for MyConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("malformed configuration entry")
+    }
+}
+
+impl std::error::Error for MyConfigError {}
 
 impl FromStr for MyConfig {
     type Err = MyConfigError;
@@ -221,6 +279,14 @@ impl MyConfig {
 /// Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn parse_config() {}
+
+// The fence runs the body the doc comment shows, because rustdoc does not
+// extract examples nested inside another fence.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = "key=value".parse::<MyConfig>()?;
+    assert_eq!(config.get("key"), Some("value"));
+    Ok::<(), Box<dyn std::error::Error>>(())
+}
 ```
 
 The trailing `(())` is what rustdoc detects textually; it must be written as a
@@ -376,6 +442,16 @@ pub fn my_func_that_needs_env(ctx: &mut TestContext) -> Result<(), ()> {
     Ok(())
 }
 
+// Rustdoc does not extract examples nested in a fence, so the shared setup is
+// also driven from the fence itself. `doctest_helpers` is compiled only under
+// `cfg(doctest)`, so the fence names the body it would run rather than
+// linking the gated helper from a non-doctest build.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut ctx = TestContext {};
+    assert_eq!(my_func_that_needs_env(&mut ctx), Ok(()));
+    Ok(())
+}
+
 // This module and its contents are only compiled for doctests.
 #[cfg(doctest)]
 mod doctest_helpers {
@@ -395,8 +471,8 @@ mod doctest_helpers {
 }
 
 // A struct that might be needed by the public function signature.
-// It can be defined normally.
-pub struct TestContext { /*... */ }
+// It can be defined normally; it carries no state in this illustration.
+pub struct TestContext {}
 ```
 
 This pattern is the most effective way to achieve DRY doctests. It centralizes
@@ -480,7 +556,21 @@ the doctest itself.
 
 <!-- tested-example: rust-doctest-dry-guide-005 -->
 ```rust
-/// This example only runs if the "serde" feature is enabled.
+// The `#[cfg]` sits inside the doctest's body, so the block compiles to
+// nothing when the feature is off.
+#[cfg(feature = "serde")]
+fn exercise() {
+    let my_struct = MyStruct::new();
+    let json = serde_json::to_string(&my_struct).expect("serialize");
+    assert_eq!(json, "{}");
+}
+
+/// Only present when the `serde` feature is enabled.
+#[cfg(feature = "serde")]
+pub struct MyStruct;
+
+/// Builds the struct in a doctest that carries the same gate, so the test is
+/// compiled out rather than failed when the feature is off.
 ///
 /// ```
 /// # #[cfg(feature = "serde")]
@@ -490,7 +580,7 @@ the doctest itself.
 /// #   assert_eq!(json, "{}");
 /// # }
 /// ```
-pub struct MyStruct;
+pub struct Documented;
 ```
 
 When the `"serde"` feature is disabled, the code inside the block is compiled
@@ -506,15 +596,16 @@ done with inner doc comments (//!).
 
 <!-- tested-example: rust-doctest-dry-guide-006 -->
 ```rust
-mod serde_marker_docs {
-    //! #![cfg_attr(not(feature = "serde"), doc = "```ignore")]
-    //! #![cfg_attr(feature = "serde", doc = "```")]
-    //! // Example code that requires the "serde" feature.
-    //! let my_struct = MyStruct::new();
-    //! let json = serde_json::to_string(&my_struct).unwrap();
-    //! assert_eq!(json, "{}");
-    //! ```
-}
+// Each `cfg_attr` is a real attribute on the module, so the compiler selects
+// which document text to emit. With the feature off the corpus opens an
+// `ignore` fence; with it on it opens a plain fence and the body runs.
+#![cfg_attr(not(feature = "serde"), doc = "```ignore")]
+#![cfg_attr(feature = "serde", doc = "```")]
+//! // Example code that requires the "serde" feature.
+//! let my_struct = MyStruct::new();
+//! let json = serde_json::to_string(&my_struct).unwrap();
+//! assert_eq!(json, "{}");
+//! ```
 ```
 
 With this pattern, if the `"serde"` feature is disabled, the test is marked as

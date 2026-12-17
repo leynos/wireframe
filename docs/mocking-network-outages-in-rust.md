@@ -611,17 +611,27 @@ for mocking might be higher-level components:
       async fn accept(&self) -> io::Result<(Self::Stream, SocketAddr)>;
   }
 
-  /// The real listener accepts TCP streams.
-  struct TcpListener;
+  /// The real listener binds once and keeps accepting on that endpoint.
+  struct TcpListener {
+      inner: tokio::net::TcpListener,
+  }
+
+  impl TcpListener {
+      async fn bind(addr: SocketAddr) -> io::Result<Self> {
+          let inner = tokio::net::TcpListener::bind(addr).await?;
+          Ok(Self { inner })
+      }
+
+      fn local_addr(&self) -> io::Result<SocketAddr> {
+          self.inner.local_addr()
+      }
+  }
 
   impl AcceptListener for TcpListener {
       type Stream = tokio::net::TcpStream;
 
       async fn accept(&self) -> io::Result<(Self::Stream, SocketAddr)> {
-          tokio::net::TcpListener::bind("127.0.0.1:0")
-              .await?
-              .accept()
-              .await
+          self.inner.accept().await
       }
   }
   ```

@@ -646,7 +646,7 @@ override these defaults on a per-test basis.
   of the invoked fixture, overriding any defaults.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-014 -->
-```rust
+```rust,test_harness
 use rstest::*;
 
 struct User {
@@ -792,7 +792,7 @@ runtime's own test attribute alongside `#[rstest]`, as the example does with
 `#[tokio::test]`. Any runtime with such an attribute works the same way.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-017 -->
-```rust
+```rust,test_harness
 use rstest::*;
 use std::time::Duration;
 
@@ -803,9 +803,11 @@ async fn async_fixture_value() -> u32 {
 }
 
 // `#[tokio::test]` supplies the runtime the async fixture and test body need.
+// An `async` fixture is injected as a future, so `#[future(awt)]` awaits it
+// before the body sees the declared `u32`.
 #[rstest]
 #[tokio::test]
-async fn my_async_test(async_fixture_value: u32) {
+async fn my_async_test(#[future(awt)] async_fixture_value: u32) {
     // Simulate further async work in the test
     tokio::time::sleep(Duration::from_millis(5)).await;
     assert_eq!(async_fixture_value, 100);
@@ -1147,7 +1149,7 @@ the definition of reusable test templates.
   defined template, effectively injecting its attributes.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-023 -->
-```rust
+```rust,test_harness
 // Add to Cargo.toml: rstest_reuse = "0.7" (or latest)
 
 use rstest::rstest;
