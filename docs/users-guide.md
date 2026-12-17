@@ -1046,10 +1046,11 @@ Keep these in mind:
 - **Reads have a deadline by default.** The read is bounded by
   `DEFAULT_PREAMBLE_TIMEOUT` (10 seconds) by default. `preamble_timeout`
   replaces that, and `disable_preamble_timeout` removes it. `Duration::ZERO`
-  clamps to 1 ms. The deadline covers only the read.
+  clamps to 1 ms. The deadline covers only the read: a synchronous decoder that
+  does not return cannot be interrupted by a timeout or shutdown.
 - **An empty preamble reads nothing with the default bincode decoder.** Without
   `with_preamble`, or with a type that encodes to no bytes, the connection goes
-  straight to your application. A custom decoder may still request bytes. A
+  straight to the application. A custom decoder may still request bytes. A
   client may stay silent and wait for the server to speak first, through
   [a push](#server-connections-and-push-queues).
 - **The framework read buffer is small.** It is capped at 1 KiB; custom decoder

@@ -89,8 +89,8 @@ response before returning the error. The legacy failure callback is also
 asynchronous and receives the mutable stream so it can emit an error reply
 before the connection closes. Servers apply `DEFAULT_PREAMBLE_TIMEOUT` (10
 seconds) to the read by default; call `preamble_timeout` for a different
-deadline or `disable_preamble_timeout` to opt out. On the legacy path, timeout
-follows the failure callback; a typed handler receives
+deadline or `disable_preamble_timeout` to opt out. On the legacy path, a read
+timeout invokes the failure callback; a typed handler receives
 `PreambleRejection::TimedOut`. The deadline covers only the read, not callbacks
 or application handling. A `HotlinePreamble` struct illustrates the bincode
 pattern, but any type implementing `bincode::BorrowDecode` may be used.
