@@ -422,7 +422,9 @@ the library:
 
 <!-- tested-example: rust-doctest-dry-guide-003 -->
 ```rust
-// In lib.rs or a submodule
+// In lib.rs or a submodule.
+
+use crate::doctest_helpers::{TestContext, setup_test_environment};
 
 /// A function that requires a complex environment to test.
 ///
@@ -437,42 +439,42 @@ the library:
 /// # Ok(())
 /// # }
 /// ```
-pub fn my_func_that_needs_env(ctx: &mut TestContext) -> Result<(), ()> {
+pub fn my_func_that_needs_env(_ctx: &mut TestContext) -> Result<(), ()> {
     //... function logic...
     Ok(())
 }
 
 // Rustdoc does not extract examples nested in a fence, so the shared setup is
-// also driven from the fence itself. `doctest_helpers` is compiled only under
-// `cfg(doctest)`, so the fence names the body it would run rather than
-// linking the gated helper from a non-doctest build.
+// also driven from the fence itself, through the same helper the doc comment
+// names. The module is public so a separately linked doctest can reach it.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut ctx = TestContext {};
-    assert_eq!(my_func_that_needs_env(&mut ctx), Ok(()));
+    let mut ctx = setup_test_environment()?;
+    assert!(my_func_that_needs_env(&mut ctx).is_ok());
     Ok(())
 }
 
-// This module and its contents are only compiled for doctests.
-#[cfg(doctest)]
-mod doctest_helpers {
-    // Re-export any types needed for the function signatures above.
-    pub use super::TestContext;
+/// Helpers shared by the examples in this module.
+pub mod doctest_helpers {
+    //! Setup that every example in this module can reuse.
+
     use std::io::Result;
 
+    /// State a complex example needs before it runs.
+    #[derive(Debug, Default)]
     pub struct TestContext {
-        //... fields for the test context...
+        /// Whether the environment finished setting up.
+        pub ready: bool,
     }
 
+    /// Perform the shared setup once, returning the state examples need.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error that aborted setup.
     pub fn setup_test_environment() -> Result<TestContext> {
-        // All the complex, shared setup logic lives here once.
-        println!("Setting up test environment...");
-        Ok(TestContext { /*... */ })
+        Ok(TestContext { ready: true })
     }
 }
-
-// A struct that might be needed by the public function signature.
-// It can be defined normally; it carries no state in this illustration.
-pub struct TestContext {}
 ```
 
 This pattern is the most effective way to achieve DRY doctests. It centralizes
@@ -557,30 +559,48 @@ the doctest itself.
 <!-- tested-example: rust-doctest-dry-guide-005 -->
 ```rust
 // The `#[cfg]` sits inside the doctest's body, so the block compiles to
-// nothing when the feature is off.
-#[cfg(feature = "serde")]
+// nothing when the feature is off. `serializer-serde` is the feature this
+// workspace declares; a crate using the pattern names its own feature.
+#[cfg(feature = "serializer-serde")]
 fn exercise() {
     let my_struct = MyStruct::new();
     let json = serde_json::to_string(&my_struct).expect("serialize");
-    assert_eq!(json, "{}");
+    assert_eq!(json, r#"{"value":0}"#);
 }
 
-/// Only present when the `serde` feature is enabled.
-#[cfg(feature = "serde")]
-pub struct MyStruct;
+/// Only present when the feature is enabled.
+#[cfg(feature = "serializer-serde")]
+#[derive(serde::Serialize)]
+pub struct MyStruct {
+    /// A field so the serialized form is an object rather than null.
+    value: u8,
+}
+
+#[cfg(feature = "serializer-serde")]
+impl MyStruct {
+    /// Build the struct the example serializes.
+    pub fn new() -> Self { Self { value: 0 } }
+}
 
 /// Builds the struct in a doctest that carries the same gate, so the test is
 /// compiled out rather than failed when the feature is off.
 ///
 /// ```
-/// # #[cfg(feature = "serde")]
+/// # #[cfg(feature = "serializer-serde")]
 /// # {
 /// #   let my_struct = MyStruct::new();
 /// #   let json = serde_json::to_string(&my_struct).unwrap();
-/// #   assert_eq!(json, "{}");
+/// #   assert_eq!(json, r#"{"value":0}"#);
 /// # }
 /// ```
 pub struct Documented;
+
+// With the feature on, the gate admits the call; with it off, `exercise` is
+// compiled out and the empty `main` still gives the crate an entry point.
+fn main() {
+    #[cfg(feature = "serializer-serde")]
+    exercise();
+}
 ```
 
 When the `"serde"` feature is disabled, the code inside the block is compiled
@@ -599,12 +619,12 @@ done with inner doc comments (//!).
 // Each `cfg_attr` is a real attribute on the module, so the compiler selects
 // which document text to emit. With the feature off the corpus opens an
 // `ignore` fence; with it on it opens a plain fence and the body runs.
-#![cfg_attr(not(feature = "serde"), doc = "```ignore")]
-#![cfg_attr(feature = "serde", doc = "```")]
+#![cfg_attr(not(feature = "serializer-serde"), doc = "```ignore")]
+#![cfg_attr(feature = "serializer-serde", doc = "```")]
 //! // Example code that requires the "serde" feature.
 //! let my_struct = MyStruct::new();
 //! let json = serde_json::to_string(&my_struct).unwrap();
-//! assert_eq!(json, "{}");
+//! assert_eq!(json, r#"{"value":0}"#);
 //! ```
 ```
 

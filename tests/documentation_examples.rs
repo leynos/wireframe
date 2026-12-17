@@ -201,51 +201,145 @@ const EXEMPTION_LEDGER: &[(&str, usize)] = &[
     ("docs/wireframe-testing-crate.md", 6),
 ];
 
-/// Count the `rust,ignore` fences in `source`.
+/// A document's repository-relative path, as the ledger and helpers name it.
 ///
-/// Markdown lets a fence use any run of three or more backticks or tildes and
-/// allows up to three spaces of indentation, so the delimiter is parsed rather
-/// than matched as one fixed spelling.
-fn ignored_fence_count(source: &str) -> usize {
-    source
-        .lines()
-        .filter(|line| is_ignored_rust_fence(line))
-        .count()
+/// The wrapper keeps a path distinct from the free-form diagnostic text the
+/// helpers also handle, so a caller cannot pass one where the other is meant.
+#[derive(Clone, Copy)]
+struct DocumentPath<'a>(&'a str);
+
+impl<'a> DocumentPath<'a> {
+    /// Wrap a repository-relative path.
+    const fn new(path: &'a str) -> Self { Self(path) }
+
+    /// Read the named document from the repository.
+    fn read(self) -> Result<String, String> {
+        repo_access::read_repo_file(self.0)
+            .map_err(|error| format!("{} should be readable: {error}", self.0))
+    }
 }
 
-/// Report whether `line` opens a `rust,ignore` fence.
+/// An opening fence: its delimiter character, length and info string.
+struct OpeningFence<'a> {
+    marker: char,
+    length: usize,
+    info: &'a str,
+}
+
+/// Parse `line` as an opening fence, if it is one.
 ///
-/// An opening fence allows at most three leading spaces. After the run of
-/// delimiter characters the info string must begin with `rust` and carry the
-/// `ignore` attribute, which is the only spelling rustdoc skips compiling.
-fn is_ignored_rust_fence(line: &str) -> bool {
+/// Markdown allows at most three leading spaces and a run of three or more
+/// backticks or tildes. A backtick fence's info string may not contain a
+/// backtick.
+fn opening_fence(line: &str) -> Option<OpeningFence<'_>> {
+    let indented = line.trim_start_matches(' ');
+    if line.len() - indented.len() > 3 {
+        return None;
+    }
+    let marker = indented.chars().next()?;
+    if !matches!(marker, '`' | '~') {
+        return None;
+    }
+    let length = indented.chars().take_while(|c| *c == marker).count();
+    if length < 3 {
+        return None;
+    }
+    let info = indented.get(length..)?.trim();
+    if marker == '`' && info.contains('`') {
+        return None;
+    }
+    Some(OpeningFence {
+        marker,
+        length,
+        info,
+    })
+}
+
+/// Report whether `line` closes the fence opened by `open`.
+///
+/// A closing fence uses the same character, at least as many of them, and
+/// carries nothing but whitespace after them.
+fn closes_fence(line: &str, open: &OpeningFence<'_>) -> bool {
     let indented = line.trim_start_matches(' ');
     if line.len() - indented.len() > 3 {
         return false;
     }
-    let Some(first) = indented.chars().next() else {
-        return false;
-    };
-    if !matches!(first, '`' | '~') {
-        return false;
-    }
-    let delimiter_len = indented.chars().take_while(|c| *c == first).count();
-    if delimiter_len < 3 {
-        return false;
-    }
-    let Some(info) = indented.get(delimiter_len..) else {
-        return false;
-    };
-    let attributes: Vec<&str> = info.split(',').map(str::trim).collect();
-    // Rustdoc treats `ignore` as an ignored Rust block whether it names the
-    // language first, last, or not at all, so match that rather than requiring
-    // a fixed order.
+    let length = indented.chars().take_while(|c| *c == open.marker).count();
+    length >= open.length
+        && indented
+            .get(length..)
+            .is_some_and(|rest| rest.trim().is_empty())
+}
+
+/// Report whether `open`'s info string names an ignored Rust block.
+///
+/// Rustdoc treats `ignore` as an ignored Rust block whether the language comes
+/// first, last, or not at all, so the order does not matter.
+fn is_ignored_rust(open: &OpeningFence<'_>) -> bool {
+    let attributes: Vec<&str> = open.info.split(',').map(str::trim).collect();
     let names_rust = attributes.contains(&"rust") || attributes == ["ignore"];
     names_rust && attributes.contains(&"ignore")
 }
 
-/// The figure recorded in the developers' guide, which must match the tree.
-const DOCUMENTED_EXEMPTION_COUNT: usize = 134;
+/// Count the `rust,ignore` fences in `source`.
+///
+/// Only top-level fences count: a fence inside another block is literal
+/// content, not a Rust block, so the enclosing fence is skipped whole.
+fn ignored_fence_count(source: &str) -> usize {
+    let mut count = 0;
+    let mut enclosing: Option<OpeningFence<'_>> = None;
+    for line in source.lines() {
+        if let Some(outer) = &enclosing {
+            if closes_fence(line, outer) {
+                enclosing = None;
+            }
+        } else if let Some(open) = opening_fence(line) {
+            count += usize::from(is_ignored_rust(&open));
+            enclosing = Some(open);
+        }
+    }
+    count
+}
+
+/// Read the figure the developers' guide states for the exemption count.
+fn documented_count(guide: &str) -> Option<usize> {
+    guide.lines().find_map(|line| {
+        let rest = line.strip_prefix("At the time of writing, ")?;
+        rest.split(' ')
+            .next()
+            .and_then(|figure| figure.parse().ok())
+    })
+}
+
+/// The count in `document`, checked against the ledger's claim for it.
+fn count_offender(document: DocumentPath<'_>, expected: usize) -> Result<usize, String> {
+    let actual = ignored_fence_count(&document.read()?);
+    if actual == expected {
+        return Ok(actual);
+    }
+    Err(format!(
+        "{}: ledger says {expected} ignored fences, found {actual}",
+        document.0
+    ))
+}
+
+/// The figure the guide states, compared with the tree's total.
+fn figure_offender(total: usize) -> Result<(), String> {
+    let guide = DocumentPath::new("docs/developers-guide.md").read()?;
+    match documented_count(&guide) {
+        Some(recorded) if recorded == total => Ok(()),
+        Some(recorded) => Err(format!(
+            concat!(
+                "the developers' guide records {} exemptions, ",
+                "the tree has {}"
+            ),
+            recorded, total
+        )),
+        None => Err(String::from(
+            "docs/developers-guide.md no longer states the exemption count",
+        )),
+    }
+}
 
 /// The ledger and the guide's figure match the tree.
 #[test]
@@ -253,24 +347,13 @@ fn the_exemption_ledger_matches_the_tree() -> Result<(), String> {
     let mut offenders = Vec::new();
     let mut total = 0;
     for (document, expected) in EXEMPTION_LEDGER {
-        let source = repo_access::read_repo_file(document)
-            .map_err(|error| format!("{document} should be readable: {error}"))?;
-        let actual = ignored_fence_count(&source);
-        total += actual;
-        if actual != *expected {
-            offenders.push(format!(
-                "{document}: ledger says {expected} ignored fences, found {actual}"
-            ));
+        match count_offender(DocumentPath::new(document), *expected) {
+            Ok(actual) => total += actual,
+            Err(reason) => offenders.push(reason),
         }
     }
-    if total != DOCUMENTED_EXEMPTION_COUNT {
-        offenders.push(format!(
-            concat!(
-                "the developers' guide records ",
-                "{} exemptions, the tree has {}"
-            ),
-            DOCUMENTED_EXEMPTION_COUNT, total
-        ));
+    if let Err(reason) = figure_offender(total) {
+        offenders.push(reason);
     }
     if offenders.is_empty() {
         return Ok(());
@@ -364,7 +447,8 @@ fn record_ignored_markdown(
 #[case::two_delimiters("``rust,ignore", false)]
 #[case::not_a_fence("use foo;", false)]
 fn ignored_fence_lines_obey_the_markdown_fence_rule(#[case] line: &str, #[case] expected: bool) {
-    assert_eq!(is_ignored_rust_fence(line), expected);
+    let is_ignored = opening_fence(line).is_some_and(|open| is_ignored_rust(&open));
+    assert_eq!(is_ignored, expected);
 }
 
 /// A longer delimiter is counted, which a fixed spelling would miss.
@@ -373,4 +457,28 @@ fn longer_delimiters_are_counted() {
     let source = "````rust,ignore\nfn main() {}\n````\n\n```rust,ignore\n```\n";
 
     assert_eq!(ignored_fence_count(source), 2);
+}
+
+/// A fence inside another block is content, not a Rust block.
+#[test]
+fn nested_fences_do_not_count() {
+    let source = "````markdown\n```rust,ignore\nfn main() {}\n```\n````\n";
+
+    assert_eq!(ignored_fence_count(source), 0);
+}
+
+/// A shorter closer does not end a longer fence.
+#[test]
+fn a_shorter_closer_does_not_end_the_block() {
+    let source = "````text\n```\n```rust,ignore\n```\n````\n```rust,ignore\n```\n";
+
+    assert_eq!(ignored_fence_count(source), 1);
+}
+
+/// The figure is read from the guide's own sentence.
+#[test]
+fn the_documented_figure_is_parsed() {
+    let guide = "Prose.\n\nAt the time of writing, 134 `rust,ignore` fences remain.\n";
+
+    assert_eq!(documented_count(guide), Some(134));
 }
