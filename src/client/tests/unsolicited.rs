@@ -114,57 +114,47 @@ async fn call_ignores_frames_the_classifier_discards() {
     server.join().await.expect("scripted server joins");
 }
 
-#[tokio::test]
-async fn call_rejects_a_reply_classified_with_a_foreign_identifier() {
-    let frames = vec![terminator(Some(999))];
+/// Drive a routed call whose only frame cannot answer it, and return the error.
+async fn reject_unanswerable_frame(frames: Vec<TestStreamEnvelope>) -> ClientError {
     let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     // Claim every frame as a reply so the guard, rather than the classifier,
-    // decides that a foreign identifier cannot answer the call.
+    // decides whether the identifier can answer the call.
     let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
     let (mut router, _sink) = UnsolicitedRouter::with_classifier(classifier, NonZeroUsize::MIN);
 
     let error = client
         .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
         .await
-        .expect_err("a foreign identifier must not be accepted as the reply");
+        .expect_err("this frame must not be accepted as the reply");
+    drop(client);
+    server.join().await.expect("scripted server joins");
+    error
+}
 
+/// Assert the call failed with a correlation mismatch against `expected`.
+fn assert_correlation_mismatch(error: ClientError, received: Option<u64>, reason: &str) {
     match error {
-        ClientError::CorrelationMismatch { expected, received } => {
+        ClientError::CorrelationMismatch {
+            expected,
+            received: actual,
+        } => {
             assert_eq!(expected, Some(1), "the auto-generated request identifier");
-            assert_eq!(received, Some(999), "the foreign identifier");
+            assert_eq!(actual, received, "{reason}");
         }
         other => panic!("expected CorrelationMismatch, got {other:?}"),
     }
+}
 
-    drop(client);
-    server.join().await.expect("scripted server joins");
+#[tokio::test]
+async fn call_rejects_a_reply_classified_with_a_foreign_identifier() {
+    let error = reject_unanswerable_frame(vec![terminator(Some(999))]).await;
+    assert_correlation_mismatch(error, Some(999), "the foreign identifier");
 }
 
 #[tokio::test]
 async fn call_rejects_a_reply_with_no_identifier() {
-    let frames = vec![frame(REPLY_ID, None, &[10])];
-    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
-    let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
-    let (mut router, _sink) = UnsolicitedRouter::with_classifier(classifier, NonZeroUsize::MIN);
-
-    let error = client
-        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-        .await
-        .expect_err("an absent identifier must not be accepted as the reply");
-
-    match error {
-        ClientError::CorrelationMismatch { expected, received } => {
-            assert_eq!(expected, Some(1), "the auto-generated request identifier");
-            assert_eq!(
-                received, None,
-                "an absent identifier cannot answer the call"
-            );
-        }
-        other => panic!("expected CorrelationMismatch, got {other:?}"),
-    }
-
-    drop(client);
-    server.join().await.expect("scripted server joins");
+    let error = reject_unanswerable_frame(vec![frame(REPLY_ID, None, &[10])]).await;
+    assert_correlation_mismatch(error, None, "an absent identifier cannot answer the call");
 }
 
 #[test]

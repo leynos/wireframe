@@ -2,7 +2,7 @@
 
 use std::io::{self, Cursor};
 
-use futures::FutureExt;
+use futures::{FutureExt, future::BoxFuture};
 use rstest::rstest;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -114,26 +114,31 @@ fn over_limit_greeting() -> Vec<u8> {
     greeting
 }
 
-/// A server-first text greeting split across writes needs only the unit
-/// preamble and a reply handler.
-#[tokio::test]
-async fn unit_preamble_reads_a_split_server_greeting() -> TestResult {
+/// Bind a loopback listener, run `script` as the server, and drive a
+/// unit-preamble client with `handler` against it.
+///
+/// Both unit-preamble cases differ only in the server script and the reply
+/// handler, so the bind, guard, connect, close and join are shared here.
+async fn run_unit_preamble_case<S, H>(script: S, handler: H) -> TestResult
+where
+    S: FnOnce(TcpListener) -> BoxFuture<'static, io::Result<()>>,
+    H: for<'a> Fn(
+            &'a (),
+            &'a mut tokio::net::TcpStream,
+        ) -> BoxFuture<'a, Result<Vec<u8>, PreambleExchangeError>>
+        + Send
+        + Sync
+        + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await?;
-        stream.write_all(b"HELLO").await?;
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        stream.write_all(b"\n").await?;
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        Ok::<(), io::Error>(())
-    });
+    let server = tokio::spawn(script(listener));
 
     let ((), server_result) = ServerTaskGuard::new(server)
         .run_and_join(async move {
             let client = WireframeClient::builder()
                 .with_preamble(())
-                .on_preamble_reply(read_hello_greeting)
+                .on_preamble_reply(handler)
                 .connect(addr)
                 .await?;
 
@@ -143,6 +148,26 @@ async fn unit_preamble_reads_a_split_server_greeting() -> TestResult {
         .await?;
     server_result?;
     Ok(())
+}
+
+/// A server-first text greeting split across writes needs only the unit
+/// preamble and a reply handler.
+#[tokio::test]
+async fn unit_preamble_reads_a_split_server_greeting() -> TestResult {
+    run_unit_preamble_case(
+        |listener| {
+            Box::pin(async move {
+                let (mut stream, _) = listener.accept().await?;
+                stream.write_all(b"HELLO").await?;
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                stream.write_all(b"\n").await?;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                Ok(())
+            })
+        },
+        read_hello_greeting,
+    )
+    .await
 }
 
 /// A greeting coalesced with a frame must leave the frame for the framing
@@ -246,36 +271,32 @@ async fn greeting_read_failures_surface_as_preamble_read(
 /// A client-first text protocol can write a raw line from the reply handler.
 #[tokio::test]
 async fn unit_preamble_supports_a_client_first_raw_line() -> TestResult {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await?;
-        let mut hello = [0_u8; 6];
-        stream.read_exact(&mut hello).await?;
-        if hello != *b"HELLO\n" {
-            return Err(io::Error::other(format!(
-                "unexpected client greeting {hello:?}"
-            )));
-        }
-        stream.write_all(b"+OK\n").await?;
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        Ok::<(), io::Error>(())
-    });
+    run_unit_preamble_case(
+        |listener| Box::pin(serve_client_first_handshake(listener)),
+        client_first_handshake,
+    )
+    .await
+}
 
-    let ((), server_result) = ServerTaskGuard::new(server)
-        .run_and_join(async move {
-            let client = WireframeClient::builder()
-                .with_preamble(())
-                .on_preamble_reply(client_first_handshake)
-                .connect(addr)
-                .await?;
-
-            client.close().await;
-            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-        })
-        .await?;
-    server_result?;
+/// Expect the client's `HELLO\n` greeting, then answer `+OK\n`.
+async fn serve_client_first_handshake(listener: TcpListener) -> io::Result<()> {
+    let (mut stream, _) = listener.accept().await?;
+    let mut hello = [0_u8; 6];
+    stream.read_exact(&mut hello).await?;
+    expect_client_greeting(hello)?;
+    stream.write_all(b"+OK\n").await?;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     Ok(())
+}
+
+/// Reject a client greeting other than the expected `HELLO\n`.
+fn expect_client_greeting(hello: [u8; 6]) -> io::Result<()> {
+    if hello == *b"HELLO\n" {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "unexpected client greeting {hello:?}"
+    )))
 }
 
 /// Leftover greeting bytes replay before the source stream in order.

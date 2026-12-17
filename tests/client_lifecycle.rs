@@ -10,9 +10,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU32, AtomicUsize, Ordering},
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicUsize, Ordering},
+    },
 };
 
 #[path = "common/fallible_assertions/check.rs"]
@@ -162,82 +165,101 @@ async fn serve_preamble_ack(listener: TcpListener) -> TestResult<()> {
     Ok(())
 }
 
+/// The three callback counters a lifecycle-plus-preamble scenario observes.
+struct LifecycleCounters {
+    setup: Arc<AtomicUsize>,
+    teardown: Arc<AtomicUsize>,
+    preamble: Arc<AtomicUsize>,
+}
+
+impl LifecycleCounters {
+    fn new() -> Self {
+        Self {
+            setup: Arc::new(AtomicUsize::new(0)),
+            teardown: Arc::new(AtomicUsize::new(0)),
+            preamble: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+/// Connect with all three callbacks wired, assert them, then close.
+///
+/// Keeping the sequence in one helper leaves the test body short enough to
+/// read at a glance, which is what `CodeScene`'s function-length rule asks for.
+async fn drive_lifecycle_client(counters: &LifecycleCounters, addr: SocketAddr) -> TestResult {
+    use futures::FutureExt;
+
+    let (setup, teardown, preamble) = (
+        Arc::clone(&counters.setup),
+        Arc::clone(&counters.teardown),
+        Arc::clone(&counters.preamble),
+    );
+    let client = WireframeClient::builder()
+        .with_preamble(ClientHello { version: 1 })
+        .on_preamble_success(move |_preamble, stream| {
+            let preamble_for_callback = preamble.clone();
+            async move {
+                preamble_for_callback.fetch_add(1, Ordering::SeqCst);
+                let (ack, leftover) = read_preamble::<_, ServerAck>(stream).await.map_err(|e| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+                })?;
+                if !ack.accepted {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "server should accept preamble",
+                    ));
+                }
+                Ok(leftover)
+            }
+            .boxed()
+        })
+        .on_connection_setup(move || {
+            let setup_for_callback = setup.clone();
+            async move {
+                setup_for_callback.fetch_add(1, Ordering::SeqCst);
+                "session-state"
+            }
+        })
+        .on_connection_teardown(move |_: &str| {
+            let teardown_for_callback = teardown.clone();
+            async move {
+                teardown_for_callback.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .connect(addr)
+        .await?;
+
+    check_eq(
+        counters.preamble.load(Ordering::SeqCst),
+        1,
+        "preamble callback should run",
+    )?;
+    check_eq(
+        counters.setup.load(Ordering::SeqCst),
+        1,
+        "setup callback should run",
+    )?;
+
+    client.close().await;
+
+    check_eq(
+        counters.teardown.load(Ordering::SeqCst),
+        1,
+        "teardown callback should run",
+    )?;
+    Ok(())
+}
+
 /// Test that lifecycle hooks can be combined with preamble callbacks.
 #[tokio::test]
 async fn client_lifecycle_hooks_work_with_preamble() -> TestResult<()> {
-    use futures::FutureExt;
-
-    let setup_count = Arc::new(AtomicUsize::new(0));
-    let teardown_count = Arc::new(AtomicUsize::new(0));
-    let preamble_count = Arc::new(AtomicUsize::new(0));
-    let setup = setup_count.clone();
-    let teardown = teardown_count.clone();
-    let preamble = preamble_count.clone();
-
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-
     let server = tokio::spawn(serve_preamble_ack(listener));
+    let counters = LifecycleCounters::new();
 
     let ((), server_result) = ServerTaskGuard::new(server)
-        .run_and_join(async move {
-            let client = WireframeClient::builder()
-                .with_preamble(ClientHello { version: 1 })
-                .on_preamble_success(move |_preamble, stream| {
-                    let preamble_for_callback = preamble.clone();
-                    async move {
-                        preamble_for_callback.fetch_add(1, Ordering::SeqCst);
-                        let (ack, leftover) =
-                            read_preamble::<_, ServerAck>(stream).await.map_err(|e| {
-                                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
-                            })?;
-                        if !ack.accepted {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "server should accept preamble",
-                            ));
-                        }
-                        Ok(leftover)
-                    }
-                    .boxed()
-                })
-                .on_connection_setup(move || {
-                    let setup_for_callback = setup.clone();
-                    async move {
-                        setup_for_callback.fetch_add(1, Ordering::SeqCst);
-                        "session-state"
-                    }
-                })
-                .on_connection_teardown(move |_: &str| {
-                    let teardown_for_callback = teardown.clone();
-                    async move {
-                        teardown_for_callback.fetch_add(1, Ordering::SeqCst);
-                    }
-                })
-                .connect(addr)
-                .await?;
-
-            check_eq(
-                preamble_count.load(Ordering::SeqCst),
-                1,
-                "preamble callback should run",
-            )?;
-            check_eq(
-                setup_count.load(Ordering::SeqCst),
-                1,
-                "setup callback should run",
-            )?;
-
-            client.close().await;
-
-            check_eq(
-                teardown_count.load(Ordering::SeqCst),
-                1,
-                "teardown callback should run",
-            )?;
-            Ok::<(), wireframe::testkit::TestError>(())
-        })
+        .run_and_join(drive_lifecycle_client(&counters, addr))
         .await?;
-    server_result?;
-    Ok(())
+    server_result
 }

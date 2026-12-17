@@ -154,22 +154,29 @@ fn routed_stream_records_each_outcome_class() {
     assert_outcome(&observability, "ignore", 1);
 }
 
+/// Drive one routed call against a scripted server and return its error.
+///
+/// The sink-failure cases differ only in their frames and router, so the call,
+/// the client drop and the server join are shared here.
+async fn routed_call_error(frames: Vec<TestStreamEnvelope>, capacity: usize) -> ClientError {
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut router, _sink) = router(capacity);
+
+    let outcome = client
+        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+        .await;
+    drop(client);
+    server.join().await.expect("scripted server joins");
+    outcome.expect_err("the scripted sink must fail the routed call")
+}
+
 #[test]
 fn routed_call_records_a_full_sink_failure() {
-    let (observability, result) = with_recorder(async {
-        let frames = vec![push(None, &[1]), push(None, &[2]), reply(1, &[9])];
-        let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
-        let (mut router, _sink) = router(1);
+    let (observability, error) = with_recorder(routed_call_error(
+        vec![push(None, &[1]), push(None, &[2]), reply(1, &[9])],
+        1,
+    ));
 
-        let outcome = client
-            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-            .await;
-        drop(client);
-        server.join().await.expect("scripted server joins");
-        outcome
-    });
-
-    let error = result.expect_err("the second push overflows a capacity-one sink");
     assert!(
         matches!(
             error,
