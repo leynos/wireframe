@@ -97,10 +97,6 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     // present and the codec bound is what rejects the call.
     #[cfg(feature = "pool")]
     t.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
-    t.pass("tests/ui/server_preamble_legacy_callbacks.rs");
-    t.pass("tests/ui/server_preamble_typed_registration.rs");
-    t.pass("tests/ui/preamble_rejection_wildcard_match.rs");
-    t.compile_fail("tests/ui/preamble_rejection_exhaustive_match.rs");
 }
 
 /// Register the inactivity deadline fixtures.
@@ -108,6 +104,14 @@ fn register_inactivity_fixtures(t: &trybuild::TestCases) {
     t.compile_fail("tests/ui/inactivity_decision_is_non_exhaustive.rs");
     t.compile_fail("tests/ui/activity_rule_is_non_exhaustive.rs");
     t.pass("tests/ui/inactivity_const_api.rs");
+}
+
+/// Register the typed and legacy preamble fixtures.
+fn register_preamble_fixtures(t: &trybuild::TestCases) {
+    t.pass("tests/ui/server_preamble_legacy_callbacks.rs");
+    t.pass("tests/ui/server_preamble_typed_registration.rs");
+    t.pass("tests/ui/preamble_rejection_wildcard_match.rs");
+    t.compile_fail("tests/ui/preamble_rejection_exhaustive_match.rs");
 }
 
 /// Check public type contracts and reject a zero fixture budget at compile time.
@@ -153,6 +157,7 @@ fn compile_tests() {
     register_transport_fixtures(&t);
     register_app_fixtures(&t);
     register_inactivity_fixtures(&t);
+    register_preamble_fixtures(&t);
 }
 
 /// Pin the v0.6 fallible scenario signature and strict missing-step validation.
