@@ -160,3 +160,9 @@ cancelled startup aborts and the task is observed on the success path.
   `server_task/mod.rs` (the guard) and `server_task/tests.rs` (the
   `#[cfg(test)]` tests, declared with `#[path = "tests.rs"]`), keeping each file
   under 400 lines.
+- Three test modules crossed Whitaker's 400-line `module_max_lines` ceiling as
+  the refactor grew them: `server_task`, plus `send_streaming` (407) and
+  `unsolicited_stream` (424). Each was split into a child module file
+  (`server_task/tests.rs`, `send_streaming_reports.rs`,
+  `unsolicited_stream_burst.rs`, declared with `#[path = "..."]`), with the
+  child using `use super::*;` so the parent's private imports stay visible.
