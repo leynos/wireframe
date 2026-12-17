@@ -278,9 +278,10 @@ where
     /// handler returns a [`PreambleOutcome`](crate::server::PreambleOutcome). It can finish the
     /// negotiation by writing through the borrowed
     /// [`PreambleWriteView`](crate::server::PreambleWriteView) and then either
-    /// continue into the framed application ([`PreambleOutcome::Framed`]) or
+    /// continue into the framed application
+    /// ([`PreambleOutcome::Framed`](crate::server::PreambleOutcome::Framed)) or
     /// hand the owned stream and the exact unread bytes to application code
-    /// ([`PreambleOutcome::Handover`]). The view cannot read, so the callback
+    /// ([`PreambleOutcome::Handover`](crate::server::PreambleOutcome::Handover)). The view cannot read, so the callback
     /// cannot consume bytes that belong to the raw phase.
     ///
     /// A hand-over connection never enters `WireframeApp`. It remains counted
