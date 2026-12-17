@@ -121,39 +121,11 @@ fn register_preamble_fixtures(t: &trybuild::TestCases) {
 #[test]
 fn compile_tests() {
     let t = trybuild::TestCases::new();
-    t.pass("tests/ui/server_from_app.rs");
-    t.pass("tests/ui/server_factory_forms.rs");
-    t.pass("tests/ui/wireframe_result_default_no_protocol.rs");
-    t.pass("tests/ui/client_const_api.rs");
-    t.pass("tests/ui/client_request_hook_forms.rs");
-    t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
-    t.pass("tests/ui/client_multiplex_api.rs");
-    t.pass("tests/ui/codec_shared_const_api.rs");
-    t.pass("tests/ui/const_config_docs_example.rs");
-    t.pass("tests/ui/fragment_const_api.rs");
-    t.pass("tests/ui/streaming_route_const_api.rs");
-    t.compile_fail("tests/ui/streaming_route_rejects_non_send_handler.rs");
-    t.pass("tests/ui/app_const_api.rs");
-    t.pass("tests/ui/app_recovery_hook.rs");
-    t.pass("tests/ui/app_response_sends_const_api.rs");
-    t.pass("tests/ui/server_const_api.rs");
+    // The grouped helpers own the broad fixture lists; only the fixtures that
+    // belong to this test's own contract are registered directly here.
+    t.compile_fail("tests/ui/zero_test_budget.rs");
     t.pass("tests/ui/preamble_decode_step_wildcard_match.rs");
     t.compile_fail("tests/ui/preamble_decode_step_exhaustive_match.rs");
-    t.compile_fail("tests/ui/server_rejects_non_send_factory.rs");
-    t.compile_fail("tests/ui/wireframe_result_default_rejects_unit_protocol.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_route.rs");
-    t.compile_fail("tests/ui/removed_extractor_and_app_data.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_route_response.rs");
-    t.pass("tests/ui/codec_without_default_serializer.rs");
-    t.pass("tests/ui/prepared_app_owns_non_clone_serializer.rs");
-    t.pass("tests/ui/prepared_app_borrows_message_assembler.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_borrowed_serializer.rs");
-    t.pass("tests/ui/response_handler_borrows_request.rs");
-    t.pass("tests/ui/fallback_borrows_request.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
-    t.pass("tests/ui/typed_protocol_error.rs");
-    t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");
-    t.compile_fail("tests/ui/zero_test_budget.rs");
     register_transport_fixtures(&t);
     register_app_fixtures(&t);
     register_inactivity_fixtures(&t);
