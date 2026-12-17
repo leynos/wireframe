@@ -189,20 +189,45 @@ automatically wrap the code in a main function that returns a Result.
 
 <!-- tested-example: rust-doctest-dry-guide-002 -->
 ```rust
-/// # Examples
+use std::str::FromStr;
+
+/// A parsed configuration map.
+pub struct MyConfig;
+
+/// The error `MyConfig` reports for a malformed string.
+#[derive(Debug)]
+pub struct MyConfigError;
+
+impl FromStr for MyConfig {
+    type Err = MyConfigError;
+
+    fn from_str(_: &str) -> Result<Self, Self::Err> {
+        Ok(MyConfig)
+    }
+}
+
+impl MyConfig {
+    /// Return the value stored under `key`.
+    pub fn get(&self, _key: &str) -> Option<&str> {
+        Some("value")
+    }
+}
+
+/// Parses a `key=value` pair.
 ///
 /// ```
 /// let config = "key=value".parse::<MyConfig>()?;
 /// assert_eq!(config.get("key"), Some("value"));
-/// (()) // Note: No whitespace between parentheses
+/// Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub struct MyConfig;
+pub fn parse_config() {}
 ```
 
-This is functionally equivalent to the explicit `main` but requires less
-boilerplate. However, it is critical that the `(())` be written as a single,
-contiguous sequence of characters, as `rustdoc`'s detection mechanism is purely
-textual and will not recognize `( () )`.[^3]
+The trailing `(())` is what rustdoc detects textually; it must be written as a
+single contiguous sequence of characters, as `( () )` will not be recognized.
+The final expression then has to *be* the `Result`, so a typed `Ok` supplies
+both the value and an error type wide enough for whatever `?` can produce. A
+bare `(())` leaves that type ambiguous and does not compile.[^3]
 
 ### 2.4 The Power of Hidden Lines (`#`): Creating Clean Examples
 

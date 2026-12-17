@@ -601,10 +601,28 @@ for mocking might be higher-level components:
   use std::io;
   use std::net::SocketAddr;
 
-  use tokio::net::TcpStream;
+  use tokio::io::{AsyncRead, AsyncWrite};
 
+  /// A listener over any stream type, so a mock can accept simulated
+  /// connections instead of real sockets.
   trait AcceptListener {
-      async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)>;
+      type Stream: AsyncRead + AsyncWrite + Unpin + Send;
+
+      async fn accept(&self) -> io::Result<(Self::Stream, SocketAddr)>;
+  }
+
+  /// The real listener accepts TCP streams.
+  struct TcpListener;
+
+  impl AcceptListener for TcpListener {
+      type Stream = tokio::net::TcpStream;
+
+      async fn accept(&self) -> io::Result<(Self::Stream, SocketAddr)> {
+          tokio::net::TcpListener::bind("127.0.0.1:0")
+              .await?
+              .accept()
+              .await
+      }
   }
   ```
 

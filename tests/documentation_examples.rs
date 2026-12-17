@@ -202,11 +202,42 @@ const EXEMPTION_LEDGER: &[(&str, usize)] = &[
 ];
 
 /// Count the `rust,ignore` fences in `source`.
+///
+/// Markdown lets a fence use any run of three or more backticks or tildes and
+/// allows up to three spaces of indentation, so the delimiter is parsed rather
+/// than matched as one fixed spelling.
 fn ignored_fence_count(source: &str) -> usize {
     source
         .lines()
-        .filter(|line| line.trim() == "```rust,ignore" || line.trim() == "~~~rust,ignore")
+        .filter(|line| is_ignored_rust_fence(line))
         .count()
+}
+
+/// Report whether `line` opens a `rust,ignore` fence.
+///
+/// An opening fence allows at most three leading spaces. After the run of
+/// delimiter characters the info string must begin with `rust` and carry the
+/// `ignore` attribute, which is the only spelling rustdoc skips compiling.
+fn is_ignored_rust_fence(line: &str) -> bool {
+    let indented = line.trim_start_matches(' ');
+    if line.len() - indented.len() > 3 {
+        return false;
+    }
+    let Some(first) = indented.chars().next() else {
+        return false;
+    };
+    if !matches!(first, '`' | '~') {
+        return false;
+    }
+    let delimiter_len = indented.chars().take_while(|c| *c == first).count();
+    if delimiter_len < 3 {
+        return false;
+    }
+    let Some(info) = indented.get(delimiter_len..) else {
+        return false;
+    };
+    let attributes: Vec<&str> = info.split(',').map(str::trim).collect();
+    attributes.first() == Some(&"rust") && attributes.contains(&"ignore")
 }
 
 /// The figure recorded in the developers' guide, which must match the tree.
@@ -309,4 +340,29 @@ fn record_ignored_markdown(
     }
     unledgered.push(path.to_string());
     Ok(())
+}
+
+/// The info-string rule the ledger relies on.
+#[rstest]
+#[case::three_backticks("```rust,ignore", true)]
+#[case::three_tildes("~~~rust,ignore", true)]
+#[case::longer_delimiter("````rust,ignore", true)]
+#[case::indented_three("   ```rust,ignore", true)]
+#[case::indented_four("    ```rust,ignore", false)]
+#[case::attribute_first("```ignore,rust", false)]
+#[case::extra_attribute("```rust,no_run,ignore", true)]
+#[case::plain_rust("```rust", false)]
+#[case::text_fence("```text", false)]
+#[case::two_delimiters("``rust,ignore", false)]
+#[case::not_a_fence("use foo;", false)]
+fn ignored_fence_lines_obey_the_markdown_fence_rule(#[case] line: &str, #[case] expected: bool) {
+    assert_eq!(is_ignored_rust_fence(line), expected);
+}
+
+/// A longer delimiter is counted, which a fixed spelling would miss.
+#[test]
+fn longer_delimiters_are_counted() {
+    let source = "````rust,ignore\nfn main() {}\n````\n\n```rust,ignore\n```\n";
+
+    assert_eq!(ignored_fence_count(source), 2);
 }

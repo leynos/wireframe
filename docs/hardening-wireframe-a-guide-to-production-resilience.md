@@ -331,18 +331,29 @@ let (_unlimited, _handle) = PushQueues::<Vec<u8>>::builder()
     .build()
     .expect("failed to build unlimited queues");
 
-/// The shape of the send path once a limiter is configured: a token is
-/// awaited before the frame is queued, so a burst waits instead of failing.
+/// The shape of the send path once a limiter is configured.
+///
+/// Capacity is reserved before a permit is drawn, in that order and not the
+/// reverse: a token spent on a frame the queue then refuses would charge the
+/// budget with nothing queued. A full queue makes the producer wait for a slot
+/// before it waits for a token, so a resumed burst cannot enqueue together.
 /// `leaky_bucket` is the crate `wireframe` itself uses for this counter.
 async fn push_when_permitted<T>(
     limiter: Option<&leaky_bucket::RateLimiter>,
     queue: tokio::sync::mpsc::Sender<T>,
     frame: T,
 ) -> Result<(), tokio::sync::mpsc::error::SendError<T>> {
+    // `reserve` reports the closed channel without a frame, so the frame is
+    // handed back only on that path; the success path needs it still owned.
+    let permit = match queue.reserve().await {
+        Ok(permit) => permit,
+        Err(_) => return Err(tokio::sync::mpsc::error::SendError(frame)),
+    };
     if let Some(limiter) = limiter {
         limiter.acquire_one().await;
     }
-    queue.send(frame).await
+    permit.send(frame);
+    Ok(())
 }
 ```
 
