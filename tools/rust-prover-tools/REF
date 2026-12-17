@@ -1,4 +1,4 @@
 repository: https://github.com/leynos/rust-prover-tools.git
 branch: main
-ref: 592558f7183b554fc749696246984c5d7300d029
-verify: git ls-remote https://github.com/leynos/rust-prover-tools.git 592558f7183b554fc749696246984c5d7300d029
+ref: 74b3faf341f0f95199730e199d9f914e4fc1a125
+verify: git ls-remote https://github.com/leynos/rust-prover-tools.git 74b3faf341f0f95199730e199d9f914e4fc1a125
