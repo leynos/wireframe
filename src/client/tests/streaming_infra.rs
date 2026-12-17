@@ -176,6 +176,27 @@ impl TestServer {
         self.handle.join().await?;
         Ok(())
     }
+
+    /// Run `body` against the server's address, then join the server.
+    ///
+    /// Connection setup, the test's assertions and the client's last use all
+    /// belong inside `body`: that is what puts their errors and panics under
+    /// the guard. On a body error or panic the server is aborted and awaited
+    /// before the original outcome continues, so an early `?` never falls back
+    /// to the guard's abort-only `Drop`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's own error unchanged, or a [`TestError`] when the
+    /// server panicked after a successful body.
+    pub(super) async fn run<Fut, F>(self, body: F) -> TestResult
+    where
+        Fut: std::future::Future<Output = TestResult>,
+        F: FnOnce(SocketAddr) -> Fut,
+    {
+        let ((), ()) = self.handle.run_and_join(body(self.addr)).await?;
+        Ok(())
+    }
 }
 
 /// Serialize a `TestStreamEnvelope` to bytes for transmission.

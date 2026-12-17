@@ -31,8 +31,11 @@ use tokio::{
 /// The three outcomes are distinct because they call for different test
 /// failures: a finished server may still have failed, a panicked server must
 /// never pass, and an expired bound names a cleanup regression rather than a
-/// server fault.
+/// server fault. Discarding one silently would hide exactly those failures, so
+/// a bare `guard.join_within(bound).await;` is a warning; `let _ = ...` stays
+/// available as the explicit choice to ignore it.
 #[derive(Debug)]
+#[must_use = "a discarded outcome hides a failed or timed-out server"]
 pub enum JoinOutcome<T> {
     /// The server finished; the caller decides whether its value is a success.
     Finished(T),

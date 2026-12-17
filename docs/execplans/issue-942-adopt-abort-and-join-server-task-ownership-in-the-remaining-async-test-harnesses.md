@@ -201,12 +201,14 @@ cancelled startup never detaches a task that still owns the listener.
   (`server_task/tests.rs`, `send_streaming_reports.rs`,
   `unsolicited_stream_burst.rs`, declared with `#[path = "..."]`), with the
   child using `use super::*;` so the parent's private imports stay visible.
-- `tests/fixtures/*.rs` modules *are* counted by `module_max_lines`, because the
-  `bdd` test target pulls them in through `#[path]`. A root-level `tests/*.rs`
-  file is not: `tests/server_streaming_backpressure_idle.rs` sits at 533 lines
-  on `main` and passes. `tests/message_assembly_config.rs` at 410 is therefore
-  fine, while `tests/fixtures/client_fragmentation_assembly.rs` had to stay at
-  399.
+- The 400-line limit is a repository rule for every Rust file, not just the
+  ones the linter happens to reach. `tests/fixtures/*.rs` modules are counted by
+  `module_max_lines` because the `bdd` test target pulls them in through
+  `#[path]`, while a root-level `tests/*.rs` file is not — `main` carries
+  `tests/server_streaming_backpressure_idle.rs` at 533 lines and passes. A gap
+  in lint coverage is not an exemption: `tests/message_assembly_config.rs` was
+  split to `tests/message_assembly_config/expiry.rs` once it crossed 400, and
+  `tests/fixtures/client_fragmentation_assembly.rs` was trimmed to 399.
 - Editing a source file while a gate chain is running makes that chain test
   stale sources, and starting a second chain only lengthens the shared compile
   queue. Finish every edit, then run one sequential chain (`typecheck` →

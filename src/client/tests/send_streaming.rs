@@ -342,36 +342,32 @@ async fn clamps_chunk_size_to_available_capacity() -> TestResult {
 #[tokio::test]
 async fn invokes_error_hook_on_transport_failure() -> TestResult {
     let (server, shutdown_done) = spawn_dropping_server().await?;
-    let addr = server.addr;
 
-    // The client work runs while the dropping server's guard is alive; once it
-    // returns, the server task has already shut its write side and ends, so the
-    // guard joins it and surfaces any panic.
-    let (result, hook_invoked) = async {
-        let (mut client, hook_invoked) = create_send_client_with_error_hook(addr).await?;
+    // Setup, the shutdown wait and every assertion run under the guard, so an
+    // early `?` or a panicking assertion still aborts and awaits the server.
+    server
+        .run(|addr| async move {
+            let (mut client, hook_invoked) = create_send_client_with_error_hook(addr).await?;
 
-        // Wait for the server to accept and shut down the write side.
-        shutdown_done.notified().await;
+            // Wait for the server to accept and shut down the write side.
+            shutdown_done.notified().await;
 
-        // Use a large body to ensure we attempt multiple writes.
-        let body = test_body(10_000);
-        let config = SendStreamingConfig::default().with_chunk_size(100);
-        let result = client.send_streaming(b"\x01", &body[..], config).await;
+            // Use a large body to ensure we attempt multiple writes.
+            let body = test_body(10_000);
+            let config = SendStreamingConfig::default().with_chunk_size(100);
+            let result = client.send_streaming(b"\x01", &body[..], config).await;
 
-        drop(client);
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((result, hook_invoked))
-    }
-    .await?;
-    server.join().await?;
+            drop(client);
 
-    if result.is_ok() {
-        return Err("expected transport error, got Ok".into());
-    }
-    if !hook_invoked.load(Ordering::SeqCst) {
-        return Err("error hook should be invoked on transport failure".into());
-    }
-
-    Ok(())
+            if result.is_ok() {
+                return Err("expected transport error, got Ok".into());
+            }
+            if !hook_invoked.load(Ordering::SeqCst) {
+                return Err("error hook should be invoked on transport failure".into());
+            }
+            Ok(())
+        })
+        .await
 }
 
 #[path = "send_streaming_reports.rs"]
