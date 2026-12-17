@@ -1027,6 +1027,16 @@ closed by the #827 fix recorded in this addendum; see
 [#943](https://github.com/leynos/wireframe/issues/943) and
 [#827](https://github.com/leynos/wireframe/issues/827).
 
+**Follow-up status (2026-12-16):** #943's own reproductions are now covered.
+`cancelled_checked_out_call_allows_same_lease_to_progress` is a table over the
+follow-up operation, a whole-request `call` or a split-phase `send`, and it now
+builds its pool at `max_in_flight_per_socket(1)`, the single-flight
+configuration the issue reports, rather than only at the two-caller limit. Each
+row asserts the cancelled socket was discarded and replaced, keeping the
+socket-safety invariant recorded under #548. The complementary reservation case
+stays in `checkout_cancellation_keeps_pending_protocol_reservation` in
+`src/client/pool/lease_tests.rs`.
+
 ### Addendum (2026-12-06): weak core reference and review-fix verification
 
 This addendum supersedes the ownership and lifetime paragraph of the 2026-12-04
