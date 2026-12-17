@@ -112,7 +112,11 @@ cancelled startup aborts and the task is observed on the success path.
 - [x] `WireframePair` startup guard; developer-guide update.
 - [x] `cargo check --workspace --all-targets` clean (zero errors, zero
       warnings); `make check-fmt` clean.
-- [ ] Full commit gates (`make lint`, `make test`).
+- [x] `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+      clean (zero findings), after fixing the `shadow_reuse`,
+      `excessive_nesting`, `let_unit_value`, `dropping_copy_types`, and
+      `E0283` findings the refactor introduced.
+- [ ] Full gate chain (`make lint`, `make test`).
 - [ ] CodeRabbit review, then draft PR.
 
 ## Lessons
@@ -150,3 +154,9 @@ cancelled startup aborts and the task is observed on the success path.
   `Ok(())` leaves `E` ambiguous between `TestError` and `io::Error`, so annotate
   `Ok::<(), TestError>(())`. Also, `abort_and_join` returns `Option<T>`, so
   `drop(...)` on the `Option<()>` trips `dropping_copy_types`; use `let _ =`.
+- Whitaker's `module_max_lines` counts a file module's whole body span, so
+  growing `src/test_helpers/server_task.rs` past 400 lines fails the gate once
+  the guard plus its tests cross the limit. Split it into
+  `server_task/mod.rs` (the guard) and `server_task/tests.rs` (the
+  `#[cfg(test)]` tests, declared with `#[path = "tests.rs"]`), keeping each file
+  under 400 lines.
