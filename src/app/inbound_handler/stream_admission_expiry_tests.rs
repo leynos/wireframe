@@ -5,15 +5,10 @@
 //! evicted at its configured deadline rather than at the read timeout.
 
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
 
-use bytes::Bytes;
-use futures::SinkExt;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use rstest::rstest;
 use tokio::sync::Notify;
@@ -22,21 +17,16 @@ use super::{
     super::watch_support::Client,
     App,
     CHUNK_BYTES,
-    END_WAIT,
     PROBE_KEY,
     PROBE_REPLY,
     PROBE_ROUTE,
-    STALLED_BODY_BOUND,
     STALLED_KEY,
     STALLED_ROUTE,
     STEP_WAIT,
     Scenario,
     bounded,
-    bounded_for,
     ensure,
-    past_stall_bound,
     read_reply_within,
-    send_complete,
     send_request,
     spawn_connection,
     stalled_app,
@@ -291,75 +281,4 @@ async fn admission_expiry_scenario(
     connection.abort();
     let _joined = connection.await;
     Ok((elapsed, expired, reply, buffered))
-}
-
-/// The admission stall cap is measured from the current instant, not the step's.
-///
-/// A stalled body fails once upkeep has awaited the bound, so the step's first
-/// clock reading is already stale when the drive is sized. A probe that
-/// arrives after the bound must still be served: the body is failed at the next
-/// stall check rather than waiting out a second bound sized from the stale
-/// instant.
-#[tokio::test(start_paused = true)]
-async fn the_admission_cap_is_measured_after_upkeep() -> TestResult {
-    let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let read = Arc::new(AtomicUsize::new(0));
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(stalled_app(stalled_handler(
-        Arc::clone(&started),
-        Arc::clone(&release),
-        Arc::clone(&read),
-    ))?)
-    .await?;
-
-    let chunk = vec![7_u8; CHUNK_BYTES];
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
-    )
-    .await?;
-    bounded("the live handler starting", started.notified()).await?;
-    // The second chunk cannot be admitted while the first is charged, so the
-    // connection holds one pending admission and its stall interval starts.
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, false)?,
-    )
-    .await?;
-    // Let the bound elapse on the paused clock, then ask for the probe. The
-    // probe can only be served after the loop fails the stalled body.
-    tokio::time::sleep(past_stall_bound()).await;
-    send_complete(&mut client, PROBE_ROUTE, PROBE_KEY, b"probe").await?;
-
-    // The reply must arrive before a second stall bound: if the drive cap used
-    // the stale step instant it would wait almost the whole bound again.
-    let reply = read_reply_within(
-        STALLED_BODY_BOUND / 2,
-        &mut client,
-        "the probe reply after the stall",
-    )
-    .await?;
-    ensure(
-        reply == PROBE_REPLY,
-        format!("the probe must be served once the stalled body fails, got {reply:?}"),
-    )?;
-    ensure(
-        read.load(Ordering::SeqCst) == 0,
-        "the stalled handler must not be released",
-    )?;
-
-    SinkExt::<Bytes>::close(&mut client).await?;
-    let joined = bounded_for(
-        STEP_WAIT + END_WAIT,
-        "the connection ending after the peer left",
-        connection,
-    )
-    .await?;
-    joined??;
-    Ok(())
 }

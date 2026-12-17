@@ -44,6 +44,7 @@ use super::{
     stream_handles::{DispatchHandles, LoopState},
     stream_inactivity::Upkeep,
     stream_observed::ObservedAction,
+    stream_types::STALLED_BODY_BOUND,
 };
 use crate::{
     close::{CloseControl, DrainSignal},
@@ -191,11 +192,15 @@ where
         if let Some(step) = self.settle_stalled_body(state, queued.clone(), now).await? {
             return Ok(step);
         }
-        // Upkeep above awaits the failed body's handler and reply, which can
-        // outlast part of the admission stall bound. Sizing the drive from the
-        // pre-upkeep instant would then overstate the remaining budget, so the
-        // cap is measured against a fresh reading taken now.
+        // Upkeep above awaits work that can outlast the admission stall bound.
+        // Once the bound has passed, a drive would race a ready admission
+        // against a zero-duration cap and could admit a chunk the stall check
+        // is meant to refuse first. Return to the top so the check runs again
+        // against the fresh reading before any retry.
         let drive_at = Instant::now();
+        if state.streams.stall_expired_at(STALLED_BODY_BOUND, drive_at) {
+            return Ok(Step::Continue);
+        }
         let admission = self
             .drive_admission(state, queued.clone(), drive_at)
             .await?;
