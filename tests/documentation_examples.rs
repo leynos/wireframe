@@ -261,28 +261,52 @@ fn no_unledgered_document_keeps_an_ignored_fence() -> Result<(), String> {
 
 /// Walk `directory`, collecting documents that hold an ignored fence but are
 /// absent from [`EXEMPTION_LEDGER`].
+///
+/// Each entry's work is delegated, so the walk carries one fallible step at a
+/// time and the loop keeps a single responsibility.
 fn collect_ignored_documents(
     dir: &cap_std::fs_utf8::Dir,
     directory: &camino::Utf8Path,
     unledgered: &mut Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let entries = dir.read_dir(directory)?;
-    for result in entries {
-        let entry = result?;
-        let name = entry.file_name()?;
-        let path = directory.join(name);
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            collect_ignored_documents(dir, &path, unledgered)?;
-        } else if path.extension() == Some("md") {
-            let source = dir.read_to_string(&path)?;
-            let is_ledgered = EXEMPTION_LEDGER
-                .iter()
-                .any(|(document, _)| *document == path.as_str());
-            if ignored_fence_count(&source) > 0 && !is_ledgered {
-                unledgered.push(path.to_string());
-            }
-        }
+    for result in dir.read_dir(directory)? {
+        record_entry(dir, &result?, directory, unledgered)?;
     }
+    Ok(())
+}
+
+/// Record one entry below `directory`, descending when it names a directory.
+fn record_entry(
+    dir: &cap_std::fs_utf8::Dir,
+    entry: &cap_std::fs_utf8::DirEntry,
+    directory: &camino::Utf8Path,
+    unledgered: &mut Vec<String>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let path = directory.join(entry.file_name()?);
+    if entry.file_type()?.is_dir() {
+        return collect_ignored_documents(dir, &path, unledgered);
+    }
+    record_ignored_markdown(dir, &path, unledgered)
+}
+
+/// Record `path` when it is Markdown that keeps an unledgered ignored fence.
+fn record_ignored_markdown(
+    dir: &cap_std::fs_utf8::Dir,
+    path: &camino::Utf8Path,
+    unledgered: &mut Vec<String>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if path.extension() != Some("md") {
+        return Ok(());
+    }
+    if ignored_fence_count(&dir.read_to_string(path)?) == 0 {
+        return Ok(());
+    }
+    if EXEMPTION_LEDGER
+        .iter()
+        .any(|(document, _)| *document == path.as_str())
+    {
+        return Ok(());
+    }
+    unledgered.push(path.to_string());
     Ok(())
 }
