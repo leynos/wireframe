@@ -52,7 +52,7 @@ async fn stream_routes_a_push_between_two_reply_frames() {
         reply(TEST_CID, &[20]),
         terminator(Some(TEST_CID)),
     ];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, mut sink) = router(8);
 
     let mut stream = client
@@ -96,6 +96,10 @@ async fn stream_routes_a_push_between_two_reply_frames() {
         "the terminator ends the stream"
     );
     assert_eq!(stream.frame_count(), 2, "only reply frames are counted");
+    drop(stream);
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 /// How the terminator frame in a #833 case identifies itself.
@@ -131,7 +135,7 @@ async fn routed_terminator_rules(
     }
     frames.push(terminator(terminator_id));
 
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, _sink) = router(8);
     let mut stream = client
         .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut router)
@@ -163,6 +167,10 @@ async fn routed_terminator_rules(
         stream.next().await.is_none(),
         "the routed stream is fused after termination"
     );
+    drop(stream);
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
@@ -173,7 +181,7 @@ async fn stream_overflow_yields_one_error_then_fuses() {
         reply(TEST_CID, &[10]),
         terminator(Some(TEST_CID)),
     ];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, mut sink) = router(1);
     let mut stream = client
         .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut router)
@@ -192,17 +200,22 @@ async fn stream_overflow_yields_one_error_then_fuses() {
         stream.next().await.is_none(),
         "the sink error terminates and fuses the stream"
     );
+    // Release the stream's borrow of the router before mutating the router.
+    drop(stream);
     assert_eq!(
         router.take_rejected().expect("retained push").payload,
         vec![2],
         "the rejected push is retained"
     );
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
 async fn stream_reports_a_closed_sink() {
     let frames = vec![push(None, &[1])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (sender, receiver) = mpsc::channel(1);
     drop(receiver);
     let mut router = UnsolicitedRouter::new(CorrelationClassifier, sender);
@@ -215,17 +228,22 @@ async fn stream_reports_a_closed_sink() {
         Err(ClientError::UnsolicitedSink(UnsolicitedSinkError::Closed)) => {}
         other => panic!("expected a closed sink, got {other:?}"),
     }
+    // Release the stream's borrow of the router before mutating the router.
+    drop(stream);
     assert_eq!(
         router.take_rejected().expect("retained push").payload,
         vec![1],
         "the closed sink retains the push"
     );
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
 async fn stream_refuses_to_start_with_a_retained_packet() {
     let frames = vec![push(None, &[1])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (sender, receiver) = mpsc::channel(1);
     drop(receiver);
     let mut router = UnsolicitedRouter::new(CorrelationClassifier, sender);
@@ -239,6 +257,8 @@ async fn stream_refuses_to_start_with_a_retained_packet() {
         .await
         .expect("the push is read")
         .expect_err("the closed sink rejects the push");
+    // Release the first stream's borrow before opening the next one.
+    drop(stream);
 
     let Err(error) = client
         .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut router)
@@ -250,12 +270,15 @@ async fn stream_refuses_to_start_with_a_retained_packet() {
         ClientError::UnsolicitedSink(UnsolicitedSinkError::RejectedPending) => {}
         other => panic!("expected RejectedPending, got {other:?}"),
     }
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
 async fn routed_stream_supports_typed_with() {
     let frames = vec![reply(TEST_CID, &[10]), terminator(None)];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, _sink) = router(8);
     let stream = client
         .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut router)
@@ -273,6 +296,9 @@ async fn routed_stream_supports_typed_with() {
         vec![vec![10]],
         "typed_with accepts the routed stream"
     );
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 /// Build a client over an arbitrary in-memory transport.

@@ -18,6 +18,7 @@ use crate::{
     correlation::CorrelatableFrame,
     rewind_stream::RewindStream,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
     testkit::TestResult,
 };
 
@@ -141,22 +142,40 @@ impl TestStreamEnvelope {
 pub(super) type TestClient =
     WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>;
 
-/// Context for a streaming test: the server address and a handle to join the
-/// server task. Automatically aborts the server on drop.
+/// Context for a streaming test: the server address and guarded ownership of
+/// the server task.
+///
+/// The task is a scripted server whose serve loop ends when the client
+/// disconnects, so a test that finishes its frame reads and drops the client
+/// can reap it with [`TestServer::join`]. Dropping the server without joining
+/// falls back to the guard's abort-on-drop, which is the cancellation path for
+/// a test that never reached its own cleanup.
 pub(super) struct TestServer {
     pub addr: SocketAddr,
-    handle: tokio::task::JoinHandle<()>,
+    handle: ServerTaskGuard<()>,
 }
 
 impl TestServer {
     /// Construct a `TestServer` from a pre-spawned task handle.
     pub(super) fn from_handle(addr: SocketAddr, handle: tokio::task::JoinHandle<()>) -> Self {
-        Self { addr, handle }
+        Self {
+            addr,
+            handle: ServerTaskGuard::new(handle),
+        }
     }
-}
 
-impl Drop for TestServer {
-    fn drop(&mut self) { self.handle.abort(); }
+    /// Wait for the scripted server to finish, surfacing a task panic.
+    ///
+    /// Call this after the client is dropped: the serve loop has no other way
+    /// to end, so joining while the client is connected would block.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TestError`] when the server task panicked or was aborted.
+    pub(super) async fn join(self) -> TestResult {
+        self.handle.join().await?;
+        Ok(())
+    }
 }
 
 /// Serialize a `TestStreamEnvelope` to bytes for transmission.
@@ -207,7 +226,7 @@ pub(super) async fn spawn_test_server(
         }
     });
 
-    Ok(TestServer { addr, handle })
+    Ok(TestServer::from_handle(addr, handle))
 }
 
 /// Spawn a test server that sends a frame with a mismatched correlation ID.
@@ -239,7 +258,7 @@ pub(super) async fn spawn_mismatch_server(
         drop(transport.send(encoded).await);
     });
 
-    Ok(TestServer { addr, handle })
+    Ok(TestServer::from_handle(addr, handle))
 }
 
 /// Spawn a test server that sends invalid bytes (for decode-error testing).
@@ -264,7 +283,7 @@ pub(super) async fn spawn_malformed_server() -> TestResult<TestServer> {
         drop(transport.send(invalid_bytes).await);
     });
 
-    Ok(TestServer { addr, handle })
+    Ok(TestServer::from_handle(addr, handle))
 }
 
 /// Create a connected `WireframeClient` for the given address.

@@ -4895,20 +4895,43 @@ fallback for a cleanup future that is itself cancelled: cancellation cannot
 await, so the task stops but its outcome is discarded. It is not a substitute
 for the runners, because it observes nothing.
 
+A test that reads a response frame by frame cannot know how long the serve loop
+needs to finish, but it must still fail rather than hang if the loop stalls in
+cleanup. `join_within(bound)` is `join` with an upper bound: it returns
+`JoinOutcome::Finished`, `Failed`, or `TimedOut`, and the expired path aborts
+and awaits the task, so the caller reports the timeout knowing nothing is still
+running. Do not wrap a consuming `join` in `tokio::time::timeout`: cancelling
+that future drops the guard, and the task is stopped without being observed.
+The bound belongs on the guard, not on the future around it.
+
 The rule, by server lifetime: **join naturally a server whose loop is bounded
 by its client; abort and await a long-lived server once the body succeeds,
 because a natural join there has no disconnect to end it; and on the failure
-and panic paths always abort and await, whatever the server.**
+and panic paths always abort and await, whatever the server.** Where that join
+could stall, bound it with `join_within` instead of a timeout around the future.
 
-The contract covers `with_echo_client` in `src/client/tests/tracing.rs`,
+Every async harness and test that spawns a server task now follows this
+contract; the migration was tracked by
+[#942](https://github.com/leynos/wireframe/issues/942). That covers
+`with_echo_client` in `src/client/tests/tracing.rs`,
 `run_hook_test_with_server` in `src/client/tests/request_hooks_support.rs`, the
 messaging unit tests in `src/client/tests/messaging.rs`, the sample-server
-integration tests in `tests/client_runtime.rs`, and the `ClientMessagingWorld`
-and `ClientTracingWorld` BDD fixtures. Streaming `TestServer` guards, the
-send-streaming, streaming, and request-hooks BDD worlds,
-`src/test_helpers/pool_client.rs`, and the bounded drop cleanup in
-`WireframePair` still own their tasks directly; migrating them is tracked by
-[#942](https://github.com/leynos/wireframe/issues/942).
+integration tests in `tests/client_runtime.rs`, the streaming `TestServer`
+guards in `src/client/tests/streaming_infra.rs` and
+`src/client/tests/send_streaming_infra.rs`, the send-streaming, streaming, and
+request-hooks BDD worlds, the panic, codec-stateful, client-lifecycle, and
+client-preamble fixtures, the pooled-client fixture in
+`src/test_helpers/pool_client.rs`, the server-side lifecycle and
+terminator-observation tests, and the `ClientMessagingWorld` and
+`ClientTracingWorld` BDD fixtures.
+
+`WireframePair` needs no `ServerTaskGuard`: its server is owned by a
+`RunningWireframeServer`, not a spawned `JoinHandle`, so there is no detached
+serve-loop task to leak. Its startup task is aborted if the awaiting future is
+cancelled and awaited on success, and the pair's documented `shutdown` path
+closes the client and awaits the drain. It cannot use `ServerTaskGuard` because
+`wireframe_testing` builds against `wireframe` without the `test-support`
+feature, where `test_helpers` is not compiled.
 
 **Loopback server helpers** in `src/client/tests/helpers.rs` — `bind_loopback`,
 `spawn_listener`, `spawn_frame_server`, and `is_expected_disconnect` — provide

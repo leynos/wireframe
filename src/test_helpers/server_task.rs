@@ -17,10 +17,30 @@
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, resume_unwind},
+    time::Duration,
 };
 
 use futures::FutureExt as _;
-use tokio::task::{JoinError, JoinHandle};
+use tokio::{
+    task::{JoinError, JoinHandle},
+    time::timeout,
+};
+
+/// How a bounded join ended.
+///
+/// The three outcomes are distinct because they call for different test
+/// failures: a finished server may still have failed, a panicked server must
+/// never pass, and an expired bound names a cleanup regression rather than a
+/// server fault.
+#[derive(Debug)]
+pub enum JoinOutcome<T> {
+    /// The server finished; the caller decides whether its value is a success.
+    Finished(T),
+    /// The server panicked or was aborted before it finished.
+    Failed(JoinError),
+    /// The bound elapsed and the task was aborted and awaited.
+    TimedOut,
+}
 
 /// Panic payload recovered by [`futures::FutureExt::catch_unwind`].
 ///
@@ -67,6 +87,40 @@ impl<T> ServerTaskGuard<T> {
         let outcome = (&mut self.handle).await;
         self.should_abort_on_drop = false;
         outcome
+    }
+
+    /// Wait for the server, but stop waiting after `bound` and abort it.
+    ///
+    /// This is [`Self::join`] with an upper bound. A test that reads a
+    /// response frame by frame cannot know how long the serve loop needs to
+    /// finish, but it must still fail rather than hang if the loop stalls in
+    /// cleanup. Wrapping a consuming [`Self::join`] in
+    /// [`tokio::time::timeout`] would drop the only handle to the task, so the
+    /// bound lives on the guard instead: the elapsed path aborts and awaits the
+    /// task, exactly as [`Self::abort_and_join`] does.
+    ///
+    /// The three outcomes are distinguished so the caller can report the right
+    /// failure: [`JoinOutcome::Failed`] carries the task's [`JoinError`] when
+    /// it panicked, [`JoinOutcome::TimedOut`] reports an elapsed bound after
+    /// the task has been aborted and awaited, and [`JoinOutcome::Finished`]
+    /// carries the server's value for the caller to judge.
+    pub async fn join_within(mut self, bound: Duration) -> JoinOutcome<T> {
+        match timeout(bound, &mut self.handle).await {
+            Ok(Ok(value)) => {
+                self.should_abort_on_drop = false;
+                JoinOutcome::Finished(value)
+            }
+            Ok(Err(error)) => {
+                self.should_abort_on_drop = false;
+                JoinOutcome::Failed(error)
+            }
+            // The borrow of the handle ended with the expired wait, so the task
+            // can still be stopped and reaped by the guard itself.
+            Err(_elapsed) => {
+                let _cleanup = self.abort_and_join().await;
+                JoinOutcome::TimedOut
+            }
+        }
     }
 
     /// Abort the server, wait for it to stop, and report what it produced.
@@ -379,6 +433,47 @@ mod tests {
             outcome.is_err(),
             "a server panic must not be mistaken for a clean abort"
         );
+    }
+
+    #[tokio::test]
+    async fn join_within_returns_the_finished_value() {
+        let handle = tokio::spawn(async { 7_u32 });
+
+        let outcome = ServerTaskGuard::new(handle)
+            .join_within(Duration::from_secs(1))
+            .await;
+
+        let JoinOutcome::Finished(value) = outcome else {
+            panic!("a completed server must report its value, got {outcome:?}");
+        };
+        assert_eq!(value, 7, "the server value must be returned");
+    }
+
+    #[tokio::test]
+    async fn join_within_reports_a_panic_without_waiting_for_the_bound() {
+        let handle = tokio::spawn(async { panic!("server panicked") });
+
+        let outcome = ServerTaskGuard::new(handle)
+            .join_within(Duration::from_secs(1))
+            .await;
+
+        assert!(
+            matches!(outcome, JoinOutcome::Failed(_)),
+            "a panicking server must fail the bounded join, got {outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn join_within_aborts_and_reaps_a_server_that_outlives_the_bound() {
+        let (guard, mut receiver) = spawn_pending_server();
+
+        let outcome = guard.join_within(Duration::from_millis(1)).await;
+
+        assert!(
+            matches!(outcome, JoinOutcome::TimedOut),
+            "a server that outlives the bound must report a timeout, got {outcome:?}"
+        );
+        assert_reaped(&mut receiver, "expired bound");
     }
 
     #[tokio::test]

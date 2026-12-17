@@ -601,7 +601,10 @@ has started, the pair stops the server and awaits its drain before returning
 the client's own error; a cleanup failure cannot replace that error.
 `WireframePair` owns no abortable server task: dropping it drops the running
 handle, whose `ServerShutdown` control requests shutdown synchronously and
-releases the listener once the accept loops exit.
+releases the listener once the accept loops exit. The one task the pair *does*
+spawn — the startup that binds and reaches readiness — is aborted if the future
+awaiting it is cancelled, and awaited on the success path before the pair is
+returned.
 
 `shutdown()` returns `TestResult` rather than panicking or discarding server
 failures because a swallowed `ServerError` would let a broken server pass a

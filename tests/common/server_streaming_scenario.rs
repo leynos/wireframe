@@ -14,11 +14,12 @@ use std::{
 
 use bytes::Bytes;
 use futures::StreamExt;
-use tokio::{io::DuplexStream, task::JoinHandle, time::timeout};
+use tokio::{io::DuplexStream, task::JoinHandle};
 use wireframe::{
     app::{Envelope, ResponseHandler, WireframeApp},
     response::Response,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{TestError, TestResult};
 
@@ -94,8 +95,9 @@ fn fast_handler() -> ResponseHandler<Envelope> {
 pub(crate) struct Scenario {
     /// Client end of the duplex transport.
     pub(crate) client: DuplexStream,
-    /// Spawned server task driving the prepared connection.
-    pub(crate) connection: JoinHandle<io::Result<()>>,
+    /// Spawned server task driving the prepared connection, guarded so a
+    /// failed read or assertion still aborts and awaits it.
+    pub(crate) connection: ServerTaskGuard<io::Result<()>>,
     /// Producer tasks the handlers spawn.
     pub(crate) producers: ProducerHandles,
     /// Number of teardown hook invocations.
@@ -132,7 +134,9 @@ pub(crate) async fn spawn_scenario() -> TestResult<Scenario> {
         .map_err(|error| TestError::Msg(format!("prepare app: {error}")))?;
 
     let (client, server) = tokio::io::duplex(DUPLEX_CAPACITY);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        prepared.handle_connection_result(server).await
+    }));
     Ok(Scenario {
         client,
         connection,
@@ -178,22 +182,19 @@ where
 ///
 /// Successful frame delivery does not cover cleanup: a connection that serves
 /// every frame and then stalls would hang the test. The join is therefore
-/// bounded, and an expired join aborts the task and awaits its termination so
+/// bounded, and the guard aborts and awaits the task when the bound expires, so
 /// no detached task survives the failure.
-pub(crate) async fn finish(mut connection: JoinHandle<io::Result<()>>) -> TestResult {
-    let Ok(joined) = timeout(CONNECTION_SETTLE, &mut connection).await else {
-        connection.abort();
-        // Await the aborted task so it is provably gone before the test fails;
-        // its cancellation result is the expected one and carries no diagnosis.
-        drop(connection.await);
-        return Err(TestError::Msg(format!(
+pub(crate) async fn finish(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
+    match connection.join_within(CONNECTION_SETTLE).await {
+        JoinOutcome::Finished(outcome) => ensure(
+            outcome.is_ok(),
+            format!("the connection must not fail: {outcome:?}"),
+        ),
+        JoinOutcome::Failed(error) => {
+            Err(TestError::Msg(format!("connection task failed: {error}")))
+        }
+        JoinOutcome::TimedOut => Err(TestError::Msg(format!(
             "connection cleanup did not finish within {CONNECTION_SETTLE:?}"
-        )));
-    };
-    let outcome =
-        joined.map_err(|error| TestError::Msg(format!("connection task failed: {error}")))?;
-    ensure(
-        outcome.is_ok(),
-        format!("the connection must not fail: {outcome:?}"),
-    )
+        ))),
+    }
 }

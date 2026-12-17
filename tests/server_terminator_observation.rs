@@ -17,7 +17,6 @@ use bytes::Bytes;
 use futures::StreamExt;
 use tokio::{
     io::{AsyncWriteExt, DuplexStream},
-    task::JoinHandle,
     time::timeout,
 };
 use tokio_util::codec::Framed;
@@ -27,6 +26,7 @@ use wireframe::{
     hooks::{ConnectionContext, WireframeProtocol},
     response::{FrameStream, Response},
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{TestError, TestResult, encode_frame};
 
@@ -129,8 +129,9 @@ fn empty_stream_handler() -> ResponseHandler<Envelope> {
 struct Scenario {
     /// Client end of the duplex transport.
     client: DuplexStream,
-    /// Spawned server task driving the prepared connection.
-    connection: JoinHandle<io::Result<()>>,
+    /// Spawned server task driving the prepared connection, guarded so a
+    /// failed read or assertion still aborts and awaits it.
+    connection: ServerTaskGuard<io::Result<()>>,
 }
 
 /// Build the three-route app and spawn its prepared connection.
@@ -153,7 +154,9 @@ async fn spawn_scenario_with(capacity: usize) -> TestResult<Scenario> {
         .map_err(|error| TestError::Msg(format!("prepare app: {error}")))?;
 
     let (client, server) = tokio::io::duplex(capacity);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        prepared.handle_connection_result(server).await
+    }));
     Ok(Scenario { client, connection })
 }
 
@@ -216,25 +219,22 @@ where
 ///
 /// Frame reads are bounded individually, but the final join is not: a
 /// connection that delivers every frame and then stalls in cleanup would hang
-/// the test. An expired join aborts the task and awaits its termination, so a
-/// cleanup regression fails within a bounded interval and leaves nothing
-/// running behind it.
-async fn finish(mut connection: JoinHandle<io::Result<()>>) -> TestResult {
-    let Ok(joined) = timeout(CONNECTION_SETTLE, &mut connection).await else {
-        connection.abort();
-        // Await the aborted task so it is provably gone before the test fails;
-        // its cancellation result is the expected one and carries no diagnosis.
-        drop(connection.await);
-        return Err(TestError::Msg(format!(
+/// the test. The guard's bounded join aborts and awaits the task when the
+/// bound expires, so a cleanup regression fails within a bounded interval and
+/// leaves nothing running behind it.
+async fn finish(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
+    match connection.join_within(CONNECTION_SETTLE).await {
+        JoinOutcome::Finished(outcome) => ensure(
+            outcome.is_ok(),
+            format!("the connection must not fail: {outcome:?}"),
+        ),
+        JoinOutcome::Failed(error) => {
+            Err(TestError::Msg(format!("connection task failed: {error}")))
+        }
+        JoinOutcome::TimedOut => Err(TestError::Msg(format!(
             "connection cleanup did not finish within {CONNECTION_SETTLE:?}"
-        )));
-    };
-    let outcome =
-        joined.map_err(|error| TestError::Msg(format!("connection task failed: {error}")))?;
-    ensure(
-        outcome.is_ok(),
-        format!("the connection must not fail: {outcome:?}"),
-    )
+        ))),
+    }
 }
 
 /// A half-closed peer still receives every frame and the terminator.
@@ -314,22 +314,28 @@ async fn a_buffered_request_still_receives_the_stream_terminator() -> TestResult
 /// The peer never reads, so the terminator write cannot complete on its own.
 /// The clock is paused, so a bounded wait latches onto the grace timer: the
 /// connection must end there, neither earlier nor later.
-async fn finish_at_the_grace(connection: JoinHandle<io::Result<()>>) -> TestResult {
+async fn finish_at_the_grace(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
     let window_start = tokio::time::Instant::now();
-    let outcome = timeout(IDLE_GRACE + GRACE_TOLERANCE, connection)
-        .await
-        .map_err(|_| {
-            TestError::Msg("a blocked terminator pinned the connection past the idle grace".into())
-        })?;
+    let outcome = match connection.join_within(IDLE_GRACE + GRACE_TOLERANCE).await {
+        JoinOutcome::Finished(outcome) => outcome,
+        // The connection is expected to end *at* the grace, so a task that
+        // fails first is reported before the elapsed window is judged.
+        JoinOutcome::Failed(error) => {
+            return Err(TestError::Msg(format!("connection task failed: {error}")));
+        }
+        JoinOutcome::TimedOut => {
+            return Err(TestError::Msg(
+                "a blocked terminator pinned the connection past the idle grace".into(),
+            ));
+        }
+    };
 
     let elapsed = window_start.elapsed();
     ensure(
         elapsed >= IDLE_GRACE,
         format!("the blocked terminator must be released at the grace, not before: {elapsed:?}"),
     )?;
-    outcome
-        .map_err(|error| TestError::Msg(format!("connection task failed: {error}")))?
-        .map_err(|error| TestError::Msg(format!("the connection must not fail: {error}")))
+    outcome.map_err(|error| TestError::Msg(format!("the connection must not fail: {error}")))
 }
 
 /// A half-closed peer releases a terminator it never reads.

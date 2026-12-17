@@ -12,6 +12,7 @@ use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
 use wireframe::{
     client::{ClientError, WireframeClient},
     preamble::{DEFAULT_PREAMBLE_TIMEOUT, write_preamble},
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::TestResult;
 
@@ -47,12 +48,13 @@ async fn client_preamble_timeout_triggers_failure() -> TestResult {
         let addr = listener.local_addr()?;
         let (failure_holder, failure_rx) = channel_holder::<()>();
 
-        // Server task: accept but don't read (simulating slow server).
-        let server = tokio::spawn(async move {
+        // Server task: accept but don't read (simulating slow server). The
+        // guard owns it from spawn, so the timeout path still reaps it.
+        let server = ServerTaskGuard::new(tokio::spawn(async move {
             let (_stream, _) = listener.accept().await.expect("accept");
             // Hold the connection open but don't respond.
             tokio::time::sleep(Duration::from_secs(5)).await;
-        });
+        }));
 
         let result = WireframeClient::builder()
             .with_preamble(TestPreamble::new(1))
@@ -93,7 +95,7 @@ async fn client_preamble_timeout_triggers_failure() -> TestResult {
         )?;
         timeout(Duration::from_secs(1), failure_rx).await??;
 
-        server.abort();
+        let _ = server.abort_and_join().await?;
         Ok(())
     })
     .await
@@ -137,7 +139,7 @@ async fn default_preamble_deadline_bounds_a_silent_peer() -> TestResult {
             format!("the exchange outlived the default deadline by too much: {elapsed:?}"),
         )?;
 
-        server.abort();
+        let _ = server.abort_and_join().await?;
         Ok(())
     })
     .await
@@ -173,7 +175,7 @@ async fn failure_handler_observes_the_default_deadline() -> TestResult {
         )?;
         timeout(Duration::from_secs(1), failure_rx).await??;
 
-        server.abort();
+        let _ = server.abort_and_join().await?;
         Ok(())
     })
     .await
@@ -215,7 +217,7 @@ async fn disabled_deadline_waits_for_a_late_acknowledgement() -> TestResult {
             elapsed < late_reply + Duration::from_secs(1),
             format!("the exchange outlived the acknowledgement too long: {elapsed:?}"),
         )?;
-        server.await??;
+        server.join().await??;
         client.close().await;
         Ok(())
     })
@@ -263,7 +265,7 @@ async fn deadline_set_before_with_preamble_is_kept() -> TestResult {
             ),
         )?;
 
-        server.abort();
+        let _ = server.abort_and_join().await?;
         Ok(())
     })
     .await

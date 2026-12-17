@@ -10,7 +10,6 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt},
     net::{TcpListener, TcpStream},
     sync::oneshot,
-    task::JoinHandle,
 };
 use wireframe::{
     app::Envelope,
@@ -18,6 +17,7 @@ use wireframe::{
     client::{ClientError, PreambleExchangeError},
     preamble::read_preamble,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::TestResult;
 
@@ -182,11 +182,12 @@ pub(crate) fn frame_envelope(envelope: &Envelope) -> TestResult<Vec<u8>> {
     Ok(frame)
 }
 
-/// Address, preamble-read signal and task handle from [`spawn_preamble_reader`].
+/// Address, preamble-read signal and guarded task from
+/// [`spawn_preamble_reader`].
 pub(crate) type PreambleServer = (
     std::net::SocketAddr,
     oneshot::Receiver<()>,
-    JoinHandle<io::Result<()>>,
+    ServerTaskGuard<io::Result<()>>,
 );
 
 /// Spawn a server that reads one preamble, signals `seen`, then runs `after`.
@@ -210,7 +211,7 @@ where
         let _signal_sent = seen_tx.send(());
         after(stream).await
     });
-    Ok((addr, seen_rx, server))
+    Ok((addr, seen_rx, ServerTaskGuard::new(server)))
 }
 
 /// A reply handler that waits for one byte and reports end-of-stream as I/O.

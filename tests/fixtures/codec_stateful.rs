@@ -14,13 +14,13 @@ use rstest::fixture;
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
-    task::JoinHandle,
 };
 use tokio_util::codec::{Decoder, Encoder, Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{Envelope, WireframeApp},
     codec::FrameCodec,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 /// Re-export `TestResult` from `wireframe_testing` for use in steps.
 pub use wireframe_testing::TestResult;
@@ -154,7 +154,7 @@ impl FrameCodec for SeqFrameCodec {
 #[derive(Debug)]
 struct StatefulServer {
     addr: SocketAddr,
-    handle: JoinHandle<()>,
+    handle: ServerTaskGuard<()>,
 }
 
 /// Accept up to two connections and serve them through the stateful codec app.
@@ -185,11 +185,16 @@ pub struct CodecStatefulWorld {
 }
 
 impl Drop for CodecStatefulWorld {
-    /// Request abortion of a remaining server task without awaiting it.
+    /// Stop and await any remaining server task before the world goes away.
+    ///
+    /// `Drop` cannot report a panicking server, so the abort-and-join outcome
+    /// is discarded; awaiting still guarantees the task never outlives the
+    /// world's runtime.
     fn drop(&mut self) {
-        if let Some(server) = self.server.take() {
-            server.handle.abort();
-        }
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let _cleanup = self.runtime.block_on(server.handle.abort_and_join());
     }
 }
 
@@ -232,7 +237,10 @@ impl CodecStatefulWorld {
             serve_stateful_connections(listener, app).await;
         });
 
-        self.server = Some(StatefulServer { addr, handle });
+        self.server = Some(StatefulServer {
+            addr,
+            handle: ServerTaskGuard::new(handle),
+        });
         self.max_frame_length = max_frame_length;
         Ok(())
     }
@@ -313,6 +321,7 @@ impl CodecStatefulWorld {
         if let Some(server) = self.server.take() {
             server
                 .handle
+                .join()
                 .await
                 .map_err(|err| format!("server task failed: {err}"))?;
         }

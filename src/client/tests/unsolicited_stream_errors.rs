@@ -197,6 +197,10 @@ async fn hook_rejection_notifies_before_yielding_once() {
         )
     })
     .await;
+    drop(stream);
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
@@ -229,6 +233,10 @@ async fn peer_disconnect_notifies_before_yielding_once() {
         matches!(error, ClientError::Wireframe(crate::WireframeError::Io(_)))
     })
     .await;
+    drop(stream);
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
@@ -254,6 +262,10 @@ async fn decode_error_notifies_before_yielding_once() {
         )
     })
     .await;
+    drop(stream);
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
@@ -288,4 +300,8 @@ async fn sink_failure_notifies_before_yielding_once() {
         )
     })
     .await;
+    drop(stream);
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }

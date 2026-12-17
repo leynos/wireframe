@@ -13,10 +13,82 @@ use wireframe::{
     client::{ClientError, PreambleExchangeError, WireframeClient},
     correlation::CorrelatableFrame,
     rewind_stream::RewindStream,
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::TestResult;
 
 use crate::support::{check_eq, frame_envelope, read_greeting_line};
+
+/// Reply handler that reads a `HELLO\n` server greeting.
+///
+/// Extracted from the builder chain so the guarded body stays shallow enough
+/// for Clippy's `excessive_nesting`.
+fn read_hello_greeting<'a>(
+    _preamble: &'a (),
+    stream: &'a mut tokio::net::TcpStream,
+) -> futures::future::BoxFuture<'a, Result<Vec<u8>, PreambleExchangeError>> {
+    async move {
+        let (greeting, leftover) = read_greeting_line(stream, 64).await?;
+        expect_greeting(&greeting, b"HELLO\n")?;
+        Ok(leftover)
+    }
+    .boxed()
+}
+
+/// Reply handler for a client-first text protocol.
+///
+/// Writes the client greeting, then reads the `+OK\n` reply. Extracted for the
+/// same nesting reason as [`read_hello_greeting`].
+fn client_first_handshake<'a>(
+    _preamble: &'a (),
+    stream: &'a mut tokio::net::TcpStream,
+) -> futures::future::BoxFuture<'a, Result<Vec<u8>, PreambleExchangeError>> {
+    async move {
+        stream
+            .write_all(b"HELLO\n")
+            .await
+            .map_err(PreambleExchangeError::Io)?;
+        let (reply, leftover) = read_greeting_line(stream, 64).await?;
+        expect_greeting(&reply, b"+OK\n")?;
+        Ok(leftover)
+    }
+    .boxed()
+}
+
+/// Reply handler that checks a caller-supplied greeting, then replays any
+/// leftover bytes.
+fn expect_greeting_handler(
+    expected: Vec<u8>,
+) -> impl for<'a> Fn(
+    &'a (),
+    &'a mut tokio::net::TcpStream,
+) -> futures::future::BoxFuture<'a, Result<Vec<u8>, PreambleExchangeError>> {
+    move |_preamble, stream| {
+        let expected_line = expected.clone();
+        async move {
+            let (received_greeting, leftover) = read_greeting_line(stream, 64).await?;
+            expect_greeting(&received_greeting, &expected_line)?;
+            Ok(leftover)
+        }
+        .boxed()
+    }
+}
+
+/// Reply handler that reads a greeting under a caller-supplied byte limit.
+fn read_greeting_under_limit(
+    limit: usize,
+) -> impl for<'a> Fn(
+    &'a (),
+    &'a mut tokio::net::TcpStream,
+) -> futures::future::BoxFuture<'a, Result<Vec<u8>, PreambleExchangeError>> {
+    move |_preamble, stream| {
+        async move {
+            let (_greeting, leftover) = read_greeting_line(stream, limit).await?;
+            Ok(leftover)
+        }
+        .boxed()
+    }
+}
 
 /// Return a rejection when the greeting does not match `expected`.
 fn expect_greeting(greeting: &[u8], expected: &[u8]) -> Result<(), PreambleExchangeError> {
@@ -57,21 +129,19 @@ async fn unit_preamble_reads_a_split_server_greeting() -> TestResult {
         Ok::<(), io::Error>(())
     });
 
-    let client = WireframeClient::builder()
-        .with_preamble(())
-        .on_preamble_reply(|_preamble, stream| {
-            async move {
-                let (greeting, leftover) = read_greeting_line(stream, 64).await?;
-                expect_greeting(&greeting, b"HELLO\n")?;
-                Ok(leftover)
-            }
-            .boxed()
-        })
-        .connect(addr)
-        .await?;
+    let ((), server_result) = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let client = WireframeClient::builder()
+                .with_preamble(())
+                .on_preamble_reply(read_hello_greeting)
+                .connect(addr)
+                .await?;
 
-    client.close().await;
-    server.await??;
+            client.close().await;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await?;
+    server_result?;
     Ok(())
 }
 
@@ -97,35 +167,32 @@ async fn greeting_carries_a_coalesced_frame(#[case] greeting: Vec<u8>) -> TestRe
         Ok::<(), io::Error>(())
     });
 
-    let mut client = WireframeClient::builder()
-        .with_preamble(())
-        .on_preamble_reply(move |_preamble, stream| {
-            let expected = expected_line.clone();
-            async move {
-                let (received_greeting, leftover) = read_greeting_line(stream, 64).await?;
-                expect_greeting(&received_greeting, &expected)?;
-                Ok(leftover)
-            }
-            .boxed()
+    let ((), server_result) = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let mut client = WireframeClient::builder()
+                .with_preamble(())
+                .on_preamble_reply(expect_greeting_handler(expected_line))
+                .connect(addr)
+                .await?;
+
+            let received: Envelope = client.receive().await?;
+            check_eq(&received.id(), &7, "the replayed frame must keep its route")?;
+            check_eq(
+                &received.correlation_id(),
+                &Some(3),
+                "the replayed frame must keep its correlation identifier",
+            )?;
+            check_eq(
+                &received.payload_bytes(),
+                &[1, 2, 3].as_slice(),
+                "the replayed frame must keep its payload",
+            )?;
+
+            client.close().await;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
         })
-        .connect(addr)
         .await?;
-
-    let received: Envelope = client.receive().await?;
-    check_eq(&received.id(), &7, "the replayed frame must keep its route")?;
-    check_eq(
-        &received.correlation_id(),
-        &Some(3),
-        "the replayed frame must keep its correlation identifier",
-    )?;
-    check_eq(
-        &received.payload_bytes(),
-        &[1, 2, 3].as_slice(),
-        "the replayed frame must keep its payload",
-    )?;
-
-    client.close().await;
-    server.await??;
+    server_result?;
     Ok(())
 }
 
@@ -150,18 +217,18 @@ async fn greeting_read_failures_surface_as_preamble_read(
         Ok::<(), io::Error>(())
     });
 
-    let result = WireframeClient::builder()
-        .with_preamble(())
-        .on_preamble_reply(move |_preamble, stream| {
-            async move {
-                let (_greeting, leftover) = read_greeting_line(stream, limit).await?;
-                Ok(leftover)
-            }
-            .boxed()
+    let (result, server_result) = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let result = WireframeClient::builder()
+                .with_preamble(())
+                .on_preamble_reply(read_greeting_under_limit(limit))
+                .connect(addr)
+                .await;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(result)
         })
-        .connect(addr)
-        .await;
+        .await?;
 
+    server_result?;
     match result {
         Err(ClientError::PreambleRead(source)) => {
             check_eq(
@@ -173,7 +240,6 @@ async fn greeting_read_failures_surface_as_preamble_read(
         other => return Err(format!("expected PreambleRead, got {other:?}").into()),
     }
 
-    server.await??;
     Ok(())
 }
 
@@ -196,25 +262,19 @@ async fn unit_preamble_supports_a_client_first_raw_line() -> TestResult {
         Ok::<(), io::Error>(())
     });
 
-    let client = WireframeClient::builder()
-        .with_preamble(())
-        .on_preamble_reply(|_preamble, stream| {
-            async move {
-                stream
-                    .write_all(b"HELLO\n")
-                    .await
-                    .map_err(PreambleExchangeError::Io)?;
-                let (reply, leftover) = read_greeting_line(stream, 64).await?;
-                expect_greeting(&reply, b"+OK\n")?;
-                Ok(leftover)
-            }
-            .boxed()
-        })
-        .connect(addr)
-        .await?;
+    let ((), server_result) = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let client = WireframeClient::builder()
+                .with_preamble(())
+                .on_preamble_reply(client_first_handshake)
+                .connect(addr)
+                .await?;
 
-    client.close().await;
-    server.await??;
+            client.close().await;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await?;
+    server_result?;
     Ok(())
 }
 

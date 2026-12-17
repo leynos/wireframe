@@ -19,13 +19,14 @@ use std::{
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use rstest::fixture;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::Envelope,
     client::WireframeClient,
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
+    test_helpers::ServerTaskGuard,
 };
 /// Re-export `TestResult` from `wireframe_testing` for use in steps.
 pub use wireframe_testing::TestResult;
@@ -42,8 +43,8 @@ pub(crate) type TestClient =
 #[derive(Debug)]
 pub struct ClientRequestHooksWorld {
     pub(crate) addr: Option<SocketAddr>,
-    pub(crate) server: Option<JoinHandle<()>>,
-    pub(crate) capturing_server: Option<JoinHandle<Vec<Vec<u8>>>>,
+    pub(crate) server: Option<ServerTaskGuard<()>>,
+    pub(crate) capturing_server: Option<ServerTaskGuard<Vec<Vec<u8>>>>,
     pub(crate) client: Option<TestClient>,
     pub(crate) before_send_count: Arc<AtomicUsize>,
     pub(crate) after_receive_count: Arc<AtomicUsize>,
@@ -57,15 +58,20 @@ pub struct ClientRequestHooksWorld {
 }
 
 impl Drop for ClientRequestHooksWorld {
-    /// Drop the client and request abortion of remaining server tasks.
-    /// Task abortion is not awaited.
+    /// Drop the client, then stop and await any remaining server tasks.
+    ///
+    /// `Drop` cannot report a panicking server, so the abort-and-join outcomes
+    /// are discarded; awaiting still guarantees neither task outlives the
+    /// world. The scenario's runtime is used because it owns both tasks.
     fn drop(&mut self) {
         self.client.take();
-        if let Some(handle) = self.server.take() {
-            handle.abort();
+        // The two guards hold different values, so they are reaped one at a
+        // time rather than collected into one array.
+        if let Some(guard) = self.server.take() {
+            let _cleanup = self.runtime.block_on(guard.abort_and_join());
         }
-        if let Some(handle) = self.capturing_server.take() {
-            handle.abort();
+        if let Some(guard) = self.capturing_server.take() {
+            let _cleanup = self.runtime.block_on(guard.abort_and_join());
         }
     }
 }
@@ -126,7 +132,7 @@ impl ClientRequestHooksWorld {
         });
 
         self.addr = Some(addr);
-        self.server = Some(handle);
+        self.server = Some(ServerTaskGuard::new(handle));
         Ok(())
     }
 
@@ -155,7 +161,7 @@ impl ClientRequestHooksWorld {
         });
 
         self.addr = Some(addr);
-        self.capturing_server = Some(handle);
+        self.capturing_server = Some(ServerTaskGuard::new(handle));
         Ok(())
     }
 
@@ -321,7 +327,7 @@ impl ClientRequestHooksWorld {
             .capturing_server
             .take()
             .ok_or("capturing server missing")?;
-        let frames = handle.await?;
+        let frames = handle.join().await?;
         Ok(frames)
     }
 

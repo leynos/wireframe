@@ -13,10 +13,10 @@ use futures::{SinkExt, StreamExt};
 use tokio::{
     net::TcpListener,
     sync::{Mutex, Notify},
-    task::JoinHandle,
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
+use super::ServerTaskGuard;
 // The builder recipes now live in `pool_builders`, but external test-support
 // consumers address them through this module's original public path. Keep
 // that path working so the move stays source-compatible.
@@ -84,8 +84,14 @@ pub struct PoolTestServer {
     delayed_first_response_release: Arc<Notify>,
     /// Signals that the fixture has attempted the held reply's write.
     delayed_first_response_attempted: Arc<Notify>,
-    /// Background accept loop; aborting it makes dropping the fixture bounded.
-    handle: JoinHandle<()>,
+    /// Background accept loop, owned by the abort-and-join guard.
+    ///
+    /// No method consumes the guard: the fixture is used by synchronous test
+    /// bodies that drop it at the end, so the guard's abort-on-drop fallback is
+    /// the cleanup path. It stops the task, which is all a `Drop` can do. The
+    /// leading underscore records that the field is only ever read by its own
+    /// drop glue.
+    _handle: ServerTaskGuard<()>,
 }
 
 /// Per-server state shared with each spawned connection task.
@@ -153,7 +159,7 @@ impl PoolTestServer {
             delayed_first_response_started,
             delayed_first_response_release,
             delayed_first_response_attempted,
-            handle,
+            _handle: ServerTaskGuard::new(handle),
         })
     }
 
@@ -197,11 +203,15 @@ impl PoolTestServer {
 }
 
 impl Drop for PoolTestServer {
+    /// Unblock a held reply so the accept loop's guard can abort the task.
+    ///
+    /// The guard then aborts the accept loop synchronously, without awaiting
+    /// it. `Drop` cannot await, so this is the only cleanup a drop can perform;
+    /// the alternative would be to leak the task.
     fn drop(&mut self) {
         // Unblock a detached connection task when a test exits before it has
         // released the held reply.
         self.delayed_first_response_release.notify_one();
-        self.handle.abort();
     }
 }
 

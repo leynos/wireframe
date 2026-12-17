@@ -18,12 +18,13 @@ use std::{
 
 use futures::FutureExt;
 use rstest::fixture;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use wireframe::{
     client::{ClientError, WireframeClient},
     preamble::{read_preamble, write_preamble},
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
+    test_helpers::ServerTaskGuard,
 };
 /// Re-export `TestResult` from `wireframe_testing` for use in steps.
 pub use wireframe_testing::TestResult;
@@ -67,7 +68,7 @@ type TestClient = WireframeClient<BincodeSerializer, RewindStream<tokio::net::Tc
 pub struct ClientLifecycleWorld {
     runtime: tokio::runtime::Runtime,
     addr: Option<SocketAddr>,
-    server: Option<JoinHandle<TestResult>>,
+    server: Option<ServerTaskGuard<TestResult>>,
     client: Option<TestClient>,
     setup_count: Arc<AtomicUsize>,
     teardown_count: Arc<AtomicUsize>,
@@ -78,14 +79,16 @@ pub struct ClientLifecycleWorld {
 }
 
 impl Drop for ClientLifecycleWorld {
-    /// Aborts any server task a scenario did not explicitly finish.
+    /// Stops and awaits any server task a scenario did not explicitly finish.
     ///
-    /// This is a fallback: [`ClientLifecycleWorld::finish_server`] is the path
-    /// that actually observes the task's result.
+    /// This remains a fallback: [`ClientLifecycleWorld::finish_server`] is the
+    /// path that reports the task's result. `Drop` cannot, so the outcome is
+    /// discarded, but the await guarantees the task never outlives the world.
     fn drop(&mut self) {
-        if let Some(handle) = self.server.take() {
-            handle.abort();
-        }
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let _cleanup = self.runtime.block_on(server.abort_and_join());
     }
 }
 
@@ -126,7 +129,7 @@ impl ClientLifecycleWorld {
         });
 
         self.addr = Some(addr);
-        self.server = Some(handle);
+        self.server = Some(ServerTaskGuard::new(handle));
         Ok(())
     }
 
@@ -366,7 +369,7 @@ impl ClientLifecycleWorld {
     /// cancelled, or if the server itself failed.
     pub async fn finish_server(&mut self) -> TestResult {
         let handle = self.server.take().ok_or("server task missing")?;
-        handle.await??;
+        handle.join().await??;
         Ok(())
     }
 }

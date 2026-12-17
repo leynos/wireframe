@@ -9,11 +9,11 @@ use std::net::SocketAddr;
 
 use futures::StreamExt;
 use rstest::fixture;
-use tokio::task::JoinHandle;
 use wireframe::{
     client::{ClientError, StreamingResponseExt, WireframeClient},
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
+    test_helpers::ServerTaskGuard,
 };
 pub use wireframe_testing::TestResult;
 
@@ -30,7 +30,7 @@ pub struct ClientStreamingWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     addr: Option<SocketAddr>,
-    server: Option<JoinHandle<()>>,
+    server: Option<ServerTaskGuard<()>>,
     client: Option<WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>>,
     received_frames: Vec<StreamTestEnvelope>,
     typed_items: Vec<TypedStreamingItem>,
@@ -54,6 +54,25 @@ impl std::fmt::Debug for ClientStreamingWorld {
 #[fixture]
 pub fn client_streaming_world() -> ClientStreamingWorld {
     ClientStreamingWorld::new()
+}
+
+impl Drop for ClientStreamingWorld {
+    /// Drop the client, then stop and await any remaining server task.
+    ///
+    /// `Drop` cannot report a panicking server, so the abort-and-join outcome
+    /// is discarded; the await still guarantees the task never outlives the
+    /// world. The runtime is borrowed before the client is taken so the guard
+    /// can be awaited on the runtime its task belongs to.
+    fn drop(&mut self) {
+        self.client.take();
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        let _cleanup = runtime.block_on(server.abort_and_join());
+    }
 }
 
 impl ClientStreamingWorld {

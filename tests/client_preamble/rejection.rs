@@ -10,16 +10,19 @@ use tokio::{
 use wireframe::{
     client::{ClientError, PreambleExchangeError, WireframeClient},
     preamble::read_preamble,
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::TestResult;
 
 use crate::support::{RejectedGreeting, TestPreamble, check, check_eq};
 
-/// Bind a listener and return its address with the accepting task.
-async fn spawn_refusing_listener() -> TestResult<(
-    std::net::SocketAddr,
-    tokio::task::JoinHandle<io::Result<()>>,
-)> {
+/// Bind a listener and return its address with the guarded accepting task.
+///
+/// The server parks after refusing the preamble, so every test reaps it with
+/// [`ServerTaskGuard::abort_and_join`] rather than awaiting a task that can
+/// never end on its own.
+async fn spawn_refusing_listener()
+-> TestResult<(std::net::SocketAddr, ServerTaskGuard<io::Result<()>>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(async move {
@@ -31,7 +34,7 @@ async fn spawn_refusing_listener() -> TestResult<(
         std::future::pending::<()>().await;
         Ok::<(), io::Error>(())
     });
-    Ok((addr, server))
+    Ok((addr, ServerTaskGuard::new(server)))
 }
 
 /// A reply handler can reject with protocol-defined data, and the caller can
@@ -70,7 +73,9 @@ async fn reply_handler_rejection_surfaces_preamble_rejected() -> TestResult {
         other => return Err(format!("expected PreambleRejected, got {other:?}").into()),
     }
 
-    server.abort();
+    if let Some(server_result) = server.abort_and_join().await? {
+        server_result?;
+    }
     Ok(())
 }
 
@@ -102,7 +107,9 @@ async fn legacy_handler_io_error_stays_preamble_read() -> TestResult {
         other => return Err(format!("expected PreambleRead, got {other:?}").into()),
     }
 
-    server.abort();
+    if let Some(server_result) = server.abort_and_join().await? {
+        server_result?;
+    }
     Ok(())
 }
 
@@ -130,6 +137,8 @@ async fn reply_handler_io_error_maps_to_preamble_read() -> TestResult {
         other => return Err(format!("expected PreambleRead, got {other:?}").into()),
     }
 
-    server.abort();
+    if let Some(server_result) = server.abort_and_join().await? {
+        server_result?;
+    }
     Ok(())
 }

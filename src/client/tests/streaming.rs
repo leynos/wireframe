@@ -62,7 +62,7 @@ async fn response_stream_yields_data_frames_in_order(correlation_id: Correlation
         TestStreamEnvelope::terminator(cid),
     ];
 
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
 
     let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
     let mut stream = client
@@ -74,6 +74,7 @@ async fn response_stream_yields_data_frames_in_order(correlation_id: Correlation
     while let Some(result) = stream.next().await {
         received.push(result.expect("data frame should be Ok"));
     }
+    drop(stream);
 
     assert_eq!(received.len(), 3, "three data frames");
     assert_eq!(
@@ -91,7 +92,9 @@ async fn response_stream_yields_data_frames_in_order(correlation_id: Correlation
         vec![30],
         "third payload"
     );
-    Ok(())
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -103,7 +106,7 @@ async fn response_stream_terminates_on_terminator(correlation_id: CorrelationId)
         TestStreamEnvelope::terminator(cid),
     ];
 
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
 
     let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
     let mut stream = client
@@ -128,7 +131,10 @@ async fn response_stream_terminates_on_terminator(correlation_id: CorrelationId)
     assert!(third.is_none(), "stream must stay ended");
 
     assert!(stream.is_terminated(), "stream must be terminated");
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -162,7 +168,10 @@ async fn response_stream_validates_correlation_id(correlation_id: CorrelationId)
 
     let next = stream.next().await;
     assert!(next.is_none(), "no items after mismatch");
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -171,7 +180,7 @@ async fn response_stream_handles_empty_stream(correlation_id: CorrelationId) -> 
     let cid = correlation_id;
     let frames = vec![TestStreamEnvelope::terminator(cid)];
 
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
 
     let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
     let mut stream = client
@@ -182,7 +191,10 @@ async fn response_stream_handles_empty_stream(correlation_id: CorrelationId) -> 
     // Stream should immediately return None (only terminator was sent).
     let first = stream.next().await;
     assert!(first.is_none(), "empty stream must yield None");
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -215,7 +227,10 @@ async fn response_stream_handles_connection_close(correlation_id: CorrelationId)
         matches!(third, Some(Err(ClientError::Wireframe(_)))),
         "transport error on disconnect"
     );
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -242,7 +257,10 @@ async fn response_stream_surfaces_decode_error(correlation_id: CorrelationId) ->
     assert!(stream.is_terminated(), "terminated after decode error");
     let second = stream.next().await;
     assert!(second.is_none(), "no items after decode error");
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -256,7 +274,7 @@ async fn call_streaming_sends_request_and_returns_stream(
         TestStreamEnvelope::terminator(cid),
     ];
 
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
 
     // Use explicit correlation ID so server response matches.
     let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
@@ -266,7 +284,10 @@ async fn call_streaming_sends_request_and_returns_stream(
         .expect("call_streaming");
 
     assert_eq!(stream.correlation_id(), cid.get(), "stream correlation id");
-    verify_single_frame_stream(stream, vec![77]).await
+    verify_single_frame_stream(stream, vec![77]).await?;
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -277,7 +298,7 @@ async fn call_streaming_auto_generates_correlation_id() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
-    let _server = TestServer::from_handle(
+    let server = TestServer::from_handle(
         addr,
         tokio::spawn(async move {
             let Ok((tcp, _)) = listener.accept().await else {
@@ -337,7 +358,10 @@ async fn call_streaming_auto_generates_correlation_id() -> TestResult {
 
     let end = stream.next().await;
     assert!(end.is_none(), "stream must end");
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -351,7 +375,7 @@ async fn receive_streaming_works_with_pre_sent_request(
         TestStreamEnvelope::terminator(cid),
     ];
 
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
 
     // Send the request manually via send_envelope.
     let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
@@ -359,5 +383,8 @@ async fn receive_streaming_works_with_pre_sent_request(
 
     // Use receive_streaming to consume the response.
     let stream = client.receive_streaming::<TestStreamEnvelope>(sent_cid);
-    verify_single_frame_stream(stream, vec![55]).await
+    verify_single_frame_stream(stream, vec![55]).await?;
+
+    drop(client);
+    server.join().await
 }

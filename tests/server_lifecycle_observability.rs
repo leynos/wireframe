@@ -18,6 +18,7 @@ use tracing_test::traced_test;
 use wireframe::{
     metrics::{SERVER_ACCEPT_LOOPS_EXITED, SERVER_SUPERVISOR_CANCELLATIONS},
     server::WireframeServer,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
     ObservabilityHandle,
@@ -29,6 +30,13 @@ use wireframe_testing::{
 };
 
 const WORKERS: usize = 2;
+
+/// Upper bound on a graceful drain that was requested explicitly.
+///
+/// The bound keeps a stalled cleanup from hanging the test; the guard aborts
+/// and awaits the task when it expires, so the failure names a timeout rather
+/// than leaking a task.
+const GRACEFUL_SETTLE: Duration = Duration::from_secs(1);
 
 macro_rules! assert_trace_event {
     ($event:expr, $reason:expr) => {
@@ -129,7 +137,7 @@ async fn graceful_shutdown() -> TestResult {
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let span = tracing::Span::current();
-    let handle = tokio::spawn(
+    let handle = ServerTaskGuard::new(tokio::spawn(
         async move {
             server
                 .ready_signal(ready_tx)
@@ -139,16 +147,17 @@ async fn graceful_shutdown() -> TestResult {
                 .await
         }
         .instrument(span),
-    );
+    ));
 
     wait_for_server_readiness(ready_rx).await?;
     shutdown_tx
         .send(())
         .map_err(|()| "server shutdown receiver was dropped")?;
-    let server_result = timeout(Duration::from_secs(1), handle)
-        .await
-        .map_err(|_| "graceful server did not complete in time")??;
-    server_result?;
+    match handle.join_within(GRACEFUL_SETTLE).await {
+        JoinOutcome::Finished(result) => result?,
+        JoinOutcome::Failed(error) => return Err(format!("server task failed: {error}").into()),
+        JoinOutcome::TimedOut => return Err("graceful server did not complete in time".into()),
+    }
     wait_for_listener_release(addr).await
 }
 
@@ -212,7 +221,7 @@ async fn abort_supervisor() -> TestResult {
         .ok_or_else(|| "local address missing".to_owned())?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let span = tracing::Span::current();
-    let handle = tokio::spawn(
+    let supervisor = ServerTaskGuard::new(tokio::spawn(
         async move {
             server
                 .ready_signal(ready_tx)
@@ -220,18 +229,14 @@ async fn abort_supervisor() -> TestResult {
                 .await
         }
         .instrument(span),
-    );
+    ));
 
     wait_for_server_readiness(ready_rx).await?;
-    handle.abort();
-    let join_result = timeout(Duration::from_secs(1), handle)
-        .await
-        .map_err(|_| "aborted server did not finish in time")?;
-    let Err(error) = join_result else {
+    // A cancelled supervisor yields `None`; `Some(())` proves it completed on
+    // its own, which this case must reject.
+    let stopped = supervisor.abort_and_join().await?;
+    if stopped.is_some() {
         return Err("aborted server supervisor unexpectedly completed".into());
-    };
-    if !error.is_cancelled() {
-        return Err("server supervisor was not cancelled".into());
     }
     wait_for_listener_release(addr).await
 }

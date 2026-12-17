@@ -41,18 +41,26 @@ fn decode_envelope(frame: &[u8]) -> Result<Envelope, Box<dyn std::error::Error +
 
 #[tokio::test]
 async fn fragmented_request_emits_transport_fragments() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = WireframeClient::builder()
-        .enable_fragmentation()
-        .connect(server.addr)
-        .await?;
+    let server = spawn_receiving_server().await?;
 
     let payload = vec![0xa5_u8; 2048];
-    let request = Envelope::new(7, Some(3), payload.clone());
-    client.send(&request).await?;
+    let sent_payload = payload.clone();
+    let frames = server
+        .run_guarded(|addr| async move {
+            let mut client = WireframeClient::builder()
+                .enable_fragmentation()
+                .connect(addr)
+                .await?;
+            client
+                .send(&Envelope::new(7, Some(3), sent_payload))
+                .await?;
 
-    drop(client);
-    let frames = server.collect_frames().await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(())
+        })
+        .await?
+        .1;
     if frames.len() < 2 {
         return Err(format!("expected several fragments, got {} frames", frames.len()).into());
     }
@@ -133,6 +141,28 @@ async fn a_smaller_codec_rejects_a_config_sized_for_the_old_one() -> TestResult 
 #[tokio::test]
 async fn preparation_failure_notifies_the_error_hook() -> TestResult {
     let server = spawn_receiving_server().await?;
+
+    let ((error, notified), _frames) = server
+        .run_guarded(send_non_envelope_under_fragmentation)
+        .await?;
+    if !matches!(error, ClientError::FragmentPrepare(_)) {
+        return Err(format!("expected FragmentPrepare, got {error:?}").into());
+    }
+    if !notified.load(Ordering::SeqCst) {
+        return Err("the error hook must observe a preparation failure".into());
+    }
+    Ok(())
+}
+
+/// Connect a fragmenting client with an error hook, send a non-envelope, and
+/// report the send error plus whether the hook fired.
+///
+/// Kept as a named function so the guarded body stays shallow: nesting the
+/// builder and the callback inside `run_guarded`'s closure trips Clippy's
+/// `excessive_nesting`.
+async fn send_non_envelope_under_fragmentation(
+    addr: std::net::SocketAddr,
+) -> crate::testkit::TestResult<(ClientError, Arc<AtomicBool>)> {
     let notified = Arc::new(AtomicBool::new(false));
     let flag = notified.clone();
     let mut client = WireframeClient::builder()
@@ -143,18 +173,14 @@ async fn preparation_failure_notifies_the_error_hook() -> TestResult {
                 callback_flag.store(true, Ordering::SeqCst);
             }
         })
-        .connect(server.addr)
+        .connect(addr)
         .await?;
 
     let error = client
         .send(&NotAnEnvelope(1))
         .await
         .expect_err("a non-envelope message cannot be fragmented");
-    if !matches!(error, ClientError::FragmentPrepare(_)) {
-        return Err(format!("expected FragmentPrepare, got {error:?}").into());
-    }
-    if !notified.load(Ordering::SeqCst) {
-        return Err("the error hook must observe a preparation failure".into());
-    }
-    Ok(())
+    // Drop the client so the server observes EOF and can be joined.
+    drop(client);
+    Ok((error, notified))
 }

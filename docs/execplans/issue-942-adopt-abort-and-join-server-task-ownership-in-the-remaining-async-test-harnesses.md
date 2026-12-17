@@ -1,0 +1,152 @@
+# Adopt abort-and-join server task ownership in the remaining async test harnesses (#942)
+
+## Goal
+
+`ServerTaskGuard` (added for #651) owns a spawned server task and reaps it on
+every exit path, but it had not been adopted everywhere. Helpers, fixtures and
+tests still owned `JoinHandle`s directly, so a connection error or a callback
+panic could leave a spawned server task unowned, or abort it without awaiting.
+
+This change moves every remaining async test helper, fixture and server-side
+test onto the guard, so:
+
+- no helper leaves a spawned server task unowned after a connection error or a
+  callback panic;
+- every aborted server handle is awaited; and
+- server errors remain visible to the tests that need them.
+
+## Constraints
+
+- Preserve feature gates (`not(loom)`, `test-support`, `pool`), fixture
+  behaviour, and error precedence.
+- Do not wrap a consuming join future in `tokio::time::timeout`: that drops the
+  guard and stops the task without observing it. The bound belongs on the guard.
+- Keep tests deterministic with synchronisation signals and bounded waits; do
+  not rely on sleeps to prove cleanup.
+
+## Approach
+
+### 1. Extend the guard with a bounded join
+
+`ServerTaskGuard::join_within(bound)` is `join` with an upper bound. It returns
+`JoinOutcome::{Finished, Failed, TimedOut}`, and the expired path aborts and
+awaits the task before reporting the timeout. This replaces the two duplicated
+`timeout(&mut connection)` blocks in
+`tests/common/server_streaming_scenario.rs` and
+`tests/server_terminator_observation.rs`, which previously owned a bare
+`JoinHandle` and aborted-then-awaited by hand.
+
+`JoinOutcome` is re-exported beside `ServerTaskGuard` in
+`src/test_helpers/mod.rs`.
+
+### 2. Streaming `TestServer` guards
+
+- `src/client/tests/streaming_infra.rs`: `TestServer` now wraps
+  `ServerTaskGuard<()>` and gains `join()` (server loop ends with the client)
+  and `abort()` (server parked). Tests that read frames and drop the client call
+  `join()`; the rest fall back to the guard's abort-on-drop.
+- `src/client/tests/send_streaming_infra.rs`: `ReceivingServer` wraps
+  `ServerTaskGuard<Vec<Vec<u8>>>` and gains `run_guarded`, which owns the
+  client, the send and the assertions, then joins the server. `collect_frames`
+  and `abort` remain for the two-phase call sites.
+- Every `send_streaming*`, `fragmentation`, `frame_hooks_stream`,
+  `unsolicited*`, `streaming`, `streaming_parity` and `streaming_terminator`
+  site was moved onto these helpers so the client and its assertions run under
+  the guard.
+
+### 3. BDD fixtures
+
+Each world now stores `ServerTaskGuard<T>` rather than `JoinHandle<T>`, and its
+`Drop` stops and awaits the task on the world's own runtime (the outcome is
+discarded, because `Drop` cannot report it). Where a step can still return an
+error, an `abort_server`/`finish_server` step propagates a panicked server.
+
+- `tests/fixtures/client_send_streaming.rs`
+- `tests/fixtures/client_streaming/{mod,modes}.rs`
+- `tests/fixtures/client_request_hooks.rs`
+- `tests/fixtures/panic.rs` (a bounded `join_within` over the shutdown drain)
+- `tests/fixtures/codec_stateful.rs`
+- `tests/fixtures/client_lifecycle.rs`
+- `tests/fixtures/client_preamble/mod.rs`
+
+### 4. Integration tests
+
+- `tests/client_runtime.rs`: the three sample-server tests run their connect and
+  assertions inside `run_and_abort`, so a failed connect or panicking assertion
+  still reaps the server.
+- `src/client/tests/tracing.rs`: the three remaining handlers run inside
+  `run_and_join`.
+- `tests/server.rs`, `tests/server_lifecycle_model.rs`,
+  `tests/server_lifecycle_observability.rs`,
+  `tests/server_terminator_observation.rs`: supervisor handles move into the
+  guard; `abort_and_join` distinguishes a cancelled supervisor (`None`) from
+  one that completed (`Some(())`).
+- `tests/client_preamble/{basic,greetings,rejection,timeouts}.rs` and
+  `tests/client_preamble/support.rs`: the preamble server becomes a guarded
+  task; `abort_and_join` replaces bare `abort` in the parked cases.
+- `tests/client_lifecycle.rs`: the three lifecycle tests run inside
+  `run_and_join` and propagate both the body and the server result.
+
+### 5. `WireframePair`
+
+`WireframePair` owns a `RunningWireframeServer`, not a spawned `JoinHandle`, so
+there is no detached task to leak; the bounded drop cleanup the issue named is
+already gone after the harness delegation. The only spawned task — startup —
+now moves into `ServerTaskGuard` instead of a bespoke `AbortOnDrop`, so a
+cancelled startup aborts and the task is observed on the success path.
+
+### 6. Documentation
+
+`docs/developers-guide.md`, "The server-task cleanup contract", records the new
+`join_within` bound rule and the completed migration list.
+
+## Progress
+
+- [x] Guard `join_within` + `JoinOutcome`, with behavioural tests.
+- [x] Streaming `TestServer` and `ReceivingServer` guards and all their call
+      sites.
+- [x] BDD fixtures and their step definitions.
+- [x] Sample-server and tracing tests.
+- [x] Server-side lifecycle and terminator-observation tests.
+- [x] Preamble and lifecycle integration tests.
+- [x] `WireframePair` startup guard; developer-guide update.
+- [x] `cargo check --workspace --all-targets` clean (zero errors, zero
+      warnings); `make check-fmt` clean.
+- [ ] Full commit gates (`make lint`, `make test`).
+- [ ] CodeRabbit review, then draft PR.
+
+## Lessons
+
+- `run_and_join(...).await?` yields the *server's* value, so a server task that
+  itself returns `Result` needs
+  `let (value, server_result) = ...; server_result?` to keep its error visible.
+  `run_and_join::<_, BoxError, _>` with a `?` on the whole thing silently drops
+  it.
+- `Drop` cannot await, and `Handle::block_on` panics inside a runtime, so the
+  awaited cleanup belongs on the paths that can still `await`; the guard's
+  abort-on-drop fallback covers the rest.
+- The `loom` UI fixture pins the exact export surface, so adding a re-export
+  under `test_helpers` means regenerating a trybuild snapshot. Leaving the
+  fixture untouched keeps the surface stable; `JoinOutcome` is a return type,
+  not a separately gated export.
+- The shared compiler pool and package-cache lock can stall a workspace-wide
+  `cargo check` for a long time while other agents build. Gate runs queue
+  behind them; report the `build-limits-status` and keep editing.
+- `wireframe_testing` depends on `wireframe` with only the `testkit` feature, so
+  `wireframe::test_helpers` is not compiled in its default build. A shared
+  guard cannot be imported there; the pair keeps its local `AbortOnDrop` for
+  the startup task. The root crate's integration tests and `src/client/tests/*`
+  do see `test_helpers`, because the root dev-dependency enables `test-support`.
+- Moving a builder chain (`.on_error(...)`, `.on_preamble_reply(...)`) inside
+  a `run_guarded`/`run_and_join` body can trip Clippy's `excessive_nesting` at
+  the innermost `async move`. Extracting the callback body into a named helper
+  (a `fn` returning a `BoxFuture`, or a helper `async fn`) keeps the guarded
+  body shallow.
+- Rebinding `let body = body.as_slice();` before a closure trips
+  `shadow_reuse`/`shadow_unrelated`. Use a distinct name (`body_slice`) or pass
+  the slice inline.
+- `let ((), ()) = ...` trips `let_unit_value`; bind `let _ = ...` instead.
+- `run_and_join`/`run_guarded` closures need `E: From<JoinError>`; a bare
+  `Ok(())` leaves `E` ambiguous between `TestError` and `io::Error`, so annotate
+  `Ok::<(), TestError>(())`. Also, `abort_and_join` returns `Option<T>`, so
+  `drop(...)` on the `Option<()>` trips `dropping_copy_types`; use `let _ =`.

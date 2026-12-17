@@ -7,16 +7,28 @@ use std::net::SocketAddr;
 
 use rstest::fixture;
 use tokio::{net::TcpStream, sync::oneshot};
-use wireframe::server::WireframeServer;
+use wireframe::{
+    server::WireframeServer,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
+};
 /// `TestResult` for step definitions.
 pub use wireframe_testing::TestResult;
 use wireframe_testing::{TestApp, unused_listener};
 
+/// Upper bound on the panic server's shutdown drain.
+///
+/// The server signals readiness and shuts down on request, so a natural join
+/// ends with the shutdown signal. The bound exists only so a serve loop that
+/// fails to drain cannot hang the scenario; the guard aborts and awaits the
+/// task when it expires.
+const SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A server whose connection setup always panics, guarded until shutdown.
 #[derive(Debug)]
 struct PanicServer {
     addr: SocketAddr,
     shutdown: Option<oneshot::Sender<()>>,
-    handle: tokio::task::JoinHandle<()>,
+    handle: Option<ServerTaskGuard<()>>,
 }
 
 impl PanicServer {
@@ -55,24 +67,31 @@ impl PanicServer {
         Ok(Self {
             addr,
             shutdown: Some(tx_shutdown),
-            handle,
+            handle: Some(ServerTaskGuard::new(handle)),
         })
     }
-}
 
-impl Drop for PanicServer {
-    fn drop(&mut self) {
-        use std::{thread, time::Duration};
-
+    /// Signal shutdown and wait for the serve loop, bounded by [`SHUTDOWN_BOUND`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server task panicked, or if it failed to drain
+    /// within the bound. An expired bound has already aborted and awaited the
+    /// task, so the scenario fails knowing nothing is still running.
+    async fn shutdown_and_join(&mut self) -> TestResult {
         if let Some(tx) = self.shutdown.take() {
             let _signal_sent = tx.send(());
         }
-        let timeout = Duration::from_secs(5);
-        let handle = self.handle.abort_handle();
-        thread::spawn(move || {
-            thread::sleep(timeout);
-            handle.abort();
-        });
+        let Some(guard) = self.handle.take() else {
+            return Ok(());
+        };
+        match guard.join_within(SHUTDOWN_BOUND).await {
+            JoinOutcome::Finished(()) => Ok(()),
+            JoinOutcome::Failed(error) => Err(format!("panic server task failed: {error}").into()),
+            JoinOutcome::TimedOut => {
+                Err(format!("panic server did not drain within {SHUTDOWN_BOUND:?}").into())
+            }
+        }
     }
 }
 
@@ -132,18 +151,24 @@ impl PanicWorld {
     ///
     /// # Errors
     /// Returns an error if the connection attempts do not match the expected
-    /// count.
+    /// count, or if the server task failed or did not drain.
     pub async fn verify_and_shutdown(&mut self) -> TestResult {
         if self.attempts != 2 {
             return Err("expected two successful connection attempts".into());
         }
-        // dropping PanicServer will shut it down
-        self.server.take();
-        tokio::task::yield_now().await;
-        Ok(())
+        let Some(mut server) = self.server.take() else {
+            return Ok(());
+        };
+        server.shutdown_and_join().await
     }
 }
 
 impl Drop for PanicWorld {
-    fn drop(&mut self) { self.server.take(); }
+    /// Stop and await any remaining server task before the world goes away.
+    fn drop(&mut self) {
+        let Some(mut server) = self.server.take() else {
+            return;
+        };
+        let _cleanup = self.runtime.block_on(server.shutdown_and_join());
+    }
 }

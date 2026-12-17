@@ -94,11 +94,13 @@ struct Running {
 /// The server listens on a real loopback TCP socket so that compatibility
 /// assertions exercise the full network path.
 ///
-/// Call [`shutdown`](Self::shutdown) to stop the server gracefully. If the
-/// pair is dropped without an explicit shutdown, its server handle is dropped,
-/// which requests shutdown synchronously; the listener is then released once
-/// the accept loops exit, exactly as for a bare
-/// [`RunningWireframeServer`].
+/// Call [`shutdown`](Self::shutdown) to stop the server gracefully and observe
+/// its result. If the pair is dropped without an explicit shutdown, the running
+/// handle is dropped, which releases the client and requests shutdown
+/// synchronously; the listener is then released once the accept loops exit,
+/// exactly as for a bare [`RunningWireframeServer`]. No spawned `JoinHandle`
+/// is left detached: the guarded startup task was joined when the pair was
+/// built.
 ///
 /// [`WireframeServer`]: wireframe::server::WireframeServer
 /// [`WireframeClient`]: wireframe::client::WireframeClient

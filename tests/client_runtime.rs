@@ -147,24 +147,29 @@ async fn client_maps_decode_failures_to_wireframe_protocol_errors() {
             .expect("send invalid payload");
     });
 
-    let mut client = WireframeClient::builder()
-        .connect(addr)
+    // The connection and the assertion both run inside the guarded body, so a
+    // failed connect or a panicking assertion still reaps the server.
+    let ((), _server_value) = ServerTaskGuard::new(server)
+        .run_and_abort(async move {
+            let mut client = WireframeClient::builder().connect(addr).await?;
+
+            let request = Ping(7);
+            let result: Result<Ping, ClientError> = client.call(&request).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(ClientError::Wireframe(WireframeError::Protocol(
+                        ClientProtocolError::Deserialize(_)
+                    )))
+                ),
+                "client should map decode failures to WireframeError::Protocol"
+            );
+
+            drop(client);
+            Ok::<(), BodyError>(())
+        })
         .await
-        .expect("connect client");
-
-    let request = Ping(7);
-    let result: Result<Ping, ClientError> = client.call(&request).await;
-    assert!(
-        matches!(
-            result,
-            Err(ClientError::Wireframe(WireframeError::Protocol(
-                ClientProtocolError::Deserialize(_)
-            )))
-        ),
-        "client should map decode failures to WireframeError::Protocol"
-    );
-
-    server.await.expect("join server task");
+        .expect("the guarded decode-failure body must not fail");
 }
 
 #[tokio::test]
@@ -183,19 +188,22 @@ async fn client_maps_transport_disconnect_to_wireframe_io_error() {
         // Drop without sending a response.
     });
 
-    let mut client = WireframeClient::builder()
-        .connect(addr)
+    let ((), _server_value) = ServerTaskGuard::new(server)
+        .run_and_abort(async move {
+            let mut client = WireframeClient::builder().connect(addr).await?;
+
+            let payload = Ping(9);
+            let result: Result<Ping, ClientError> = client.call(&payload).await;
+            assert!(
+                matches!(result, Err(ClientError::Wireframe(WireframeError::Io(_)))),
+                "client should map transport disconnects to WireframeError::Io"
+            );
+
+            drop(client);
+            Ok::<(), BodyError>(())
+        })
         .await
-        .expect("connect client");
-
-    let payload = Ping(9);
-    let result: Result<Ping, ClientError> = client.call(&payload).await;
-    assert!(
-        matches!(result, Err(ClientError::Wireframe(WireframeError::Io(_)))),
-        "client should map transport disconnects to WireframeError::Io"
-    );
-
-    server.await.expect("join server task");
+        .expect("the guarded disconnect body must not fail");
 }
 
 #[tokio::test]
@@ -224,20 +232,27 @@ async fn client_surfaces_oversized_frame_failures_as_wireframe_io() {
         );
     });
 
-    let mut client = WireframeClient::builder()
-        .codec_config(ClientCodecConfig::default().max_frame_length(client_max_frame_length))
-        .connect(addr)
+    let ((), _server_value) = ServerTaskGuard::new(server)
+        .run_and_abort(async move {
+            let mut client = WireframeClient::builder()
+                .codec_config(
+                    ClientCodecConfig::default().max_frame_length(client_max_frame_length),
+                )
+                .connect(addr)
+                .await?;
+            let payload = ClientPayload {
+                data: vec![7_u8; oversized_payload_len],
+            };
+
+            let result: Result<ClientPayload, ClientError> = client.call(&payload).await;
+            assert!(
+                matches!(result, Err(ClientError::Wireframe(WireframeError::Io(_)))),
+                "client should map oversize transport failures to WireframeError::Io"
+            );
+
+            drop(client);
+            Ok::<(), BodyError>(())
+        })
         .await
-        .expect("connect client");
-    let payload = ClientPayload {
-        data: vec![7_u8; oversized_payload_len],
-    };
-
-    let result: Result<ClientPayload, ClientError> = client.call(&payload).await;
-    assert!(
-        matches!(result, Err(ClientError::Wireframe(WireframeError::Io(_)))),
-        "client should map oversize transport failures to WireframeError::Io"
-    );
-
-    server.await.expect("join server task");
+        .expect("the guarded oversized-frame body must not fail");
 }

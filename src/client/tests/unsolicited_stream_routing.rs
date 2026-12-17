@@ -28,7 +28,7 @@ async fn stream_rejects_a_reply_the_correlation_guard_does_not_accept(
     #[case] received: Option<u64>,
 ) {
     let frames = vec![frame(REPLY_ID, received, &[10])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     // Claim every frame as a reply so the stream's identifier guard, not the
     // classifier, rejects the data frame.
     let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
@@ -54,6 +54,10 @@ async fn stream_rejects_a_reply_the_correlation_guard_does_not_accept(
         stream.next().await.is_none(),
         "the stream is fused after the mismatch"
     );
+    drop(stream);
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
@@ -63,7 +67,7 @@ async fn stream_consumes_ignored_frames_without_yielding_or_routing_them() {
         reply(TEST_CID, &[20]),
         terminator(Some(TEST_CID)),
     ];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let classifier = |packet: &TestStreamEnvelope, expected: u64| {
         if packet.id == PUSH_ID {
             InboundClass::Ignore
@@ -95,4 +99,8 @@ async fn stream_consumes_ignored_frames_without_yielding_or_routing_them() {
         "the terminator ends the stream"
     );
     assert_eq!(stream.frame_count(), 1, "only the reply frame is counted");
+    drop(stream);
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }

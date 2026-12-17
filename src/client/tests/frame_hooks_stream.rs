@@ -93,7 +93,10 @@ where
         stream.next().await.is_none(),
         "the stream must terminate after yielding one error"
     );
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 #[tokio::test]
@@ -205,7 +208,10 @@ async fn pending_terminal_error_does_not_report_termination() -> TestResult {
         stream.is_terminated(),
         "termination is visible once the error is delivered"
     );
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 /// Assert the rejection's origin and that its notification ran first.

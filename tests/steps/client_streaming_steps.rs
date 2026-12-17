@@ -20,7 +20,9 @@ fn with_server_restart(
         &'a mut ClientStreamingWorld,
     ) -> Pin<Box<dyn Future<Output = TestResult> + 'a>>,
 ) -> TestResult {
-    world.abort_server();
+    // Abort in its own borrow so `server_starter` is called directly rather
+    // than captured by an `async move` block that would demand `'static`.
+    world.block_on(|w| Box::pin(w.abort_server()))??;
     world.block_on(|w| server_starter(w))??;
     world.block_on(|w| Box::pin(w.connect_client()))?
 }

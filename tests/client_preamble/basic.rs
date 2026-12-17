@@ -8,6 +8,7 @@ use tokio::{net::TcpListener, time::timeout};
 use wireframe::{
     client::WireframeClient,
     preamble::{read_preamble, write_preamble},
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::TestResult;
 
@@ -33,26 +34,32 @@ async fn client_sends_preamble_to_server() -> TestResult {
             .expect("write ack");
     });
 
-    // Client: connect with preamble.
-    let _client = WireframeClient::builder()
-        .with_preamble(TestPreamble::new(42))
-        .on_preamble_success(|_preamble, stream| {
-            async move {
-                // Read server acknowledgement.
-                let (ack, leftover) = read_preamble::<_, ServerAck>(stream)
-                    .await
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-                if !ack.accepted {
-                    return Err(io::Error::other("server should accept preamble"));
-                }
-                Ok(leftover)
-            }
-            .boxed()
+    // Client: connect with preamble. The client and its callback run inside
+    // the guarded body, so a failed connection or callback still reaps the
+    // server; on success the server is joined and its result propagated.
+    let _ = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let _client = WireframeClient::builder()
+                .with_preamble(TestPreamble::new(42))
+                .on_preamble_success(|_preamble, stream| {
+                    async move {
+                        // Read server acknowledgement.
+                        let (ack, leftover) =
+                            read_preamble::<_, ServerAck>(stream).await.map_err(|e| {
+                                io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+                            })?;
+                        if !ack.accepted {
+                            return Err(io::Error::other("server should accept preamble"));
+                        }
+                        Ok(leftover)
+                    }
+                    .boxed()
+                })
+                .connect(addr)
+                .await?;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
         })
-        .connect(addr)
         .await?;
-
-    server.await?;
     Ok(())
 }
 
@@ -72,29 +79,32 @@ async fn client_success_callback_receives_preamble() -> TestResult {
         drop(stream);
     });
 
-    let _client = WireframeClient::builder()
-        .with_preamble(TestPreamble::new(123))
-        .on_preamble_success({
-            let holder = preamble_holder.clone();
-            move |preamble, _stream| {
-                let signal_holder = holder.clone();
-                let clone = preamble.clone();
-                async move {
-                    if let Some(tx) = take_sender(&signal_holder) {
-                        drop(tx.send(clone));
+    let _ = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let _client = WireframeClient::builder()
+                .with_preamble(TestPreamble::new(123))
+                .on_preamble_success({
+                    let holder = preamble_holder.clone();
+                    move |preamble, _stream| {
+                        let signal_holder = holder.clone();
+                        let clone = preamble.clone();
+                        async move {
+                            if let Some(tx) = take_sender(&signal_holder) {
+                                drop(tx.send(clone));
+                            }
+                            Ok(Vec::new())
+                        }
+                        .boxed()
                     }
-                    Ok(Vec::new())
-                }
-                .boxed()
-            }
+                })
+                .connect(addr)
+                .await?;
+
+            let received = timeout(Duration::from_secs(1), preamble_rx).await??;
+            check_eq(&received.version, &123, "received.version should equal 123")?;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
         })
-        .connect(addr)
         .await?;
-
-    let received = timeout(Duration::from_secs(1), preamble_rx).await??;
-    check_eq(&received.version, &123, "received.version should equal 123")?;
-
-    server.await?;
     Ok(())
 }
 
@@ -110,10 +120,13 @@ async fn client_without_preamble_connects_normally() -> TestResult {
         tokio::time::sleep(Duration::from_millis(100)).await;
     });
 
-    // Connect without preamble.
-    let _client = WireframeClient::builder().connect(addr).await?;
-
-    server.await?;
+    // Connect without preamble. The guard reaps the server on every path.
+    let _ = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let _client = WireframeClient::builder().connect(addr).await?;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await?;
     Ok(())
 }
 
@@ -135,27 +148,32 @@ async fn client_preamble_write_only_no_response() -> TestResult {
         tokio::time::sleep(Duration::from_millis(100)).await;
     });
 
-    // Client: connect with preamble but no success callback (no response expected).
-    let _client = WireframeClient::builder()
-        .with_preamble(TestPreamble::new(99))
-        .on_preamble_success({
-            let holder = success_holder.clone();
-            move |_preamble, _stream| {
-                let signal_holder = holder.clone();
-                async move {
-                    // Don't read anything, just signal success.
-                    if let Some(tx) = take_sender(&signal_holder) {
-                        let _signal_sent = tx.send(());
+    // Client: connect with preamble but no success callback (no response
+    // expected). The guard reaps the server on every path.
+    let _ = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let _client = WireframeClient::builder()
+                .with_preamble(TestPreamble::new(99))
+                .on_preamble_success({
+                    let holder = success_holder.clone();
+                    move |_preamble, _stream| {
+                        let signal_holder = holder.clone();
+                        async move {
+                            // Don't read anything, just signal success.
+                            if let Some(tx) = take_sender(&signal_holder) {
+                                let _signal_sent = tx.send(());
+                            }
+                            Ok(Vec::new())
+                        }
+                        .boxed()
                     }
-                    Ok(Vec::new())
-                }
-                .boxed()
-            }
-        })
-        .connect(addr)
-        .await?;
+                })
+                .connect(addr)
+                .await?;
 
-    timeout(Duration::from_secs(1), success_rx).await??;
-    server.await?;
+            timeout(Duration::from_secs(1), success_rx).await??;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await?;
     Ok(())
 }
