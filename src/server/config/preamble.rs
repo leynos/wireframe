@@ -46,8 +46,8 @@ impl<T, F> OutcomeCallback<T> for F where
 
 /// Callback invoked when a legacy bincode preamble fails to decode.
 ///
-/// This is the accepted-closure form of [`PreambleFailure`], which the setter
-/// wraps in an `Arc`.
+/// This is the accepted-closure form of [`PreambleFailure`](crate::server::PreambleFailure),
+/// which the setter wraps in an `Arc`.
 pub trait FailureCallback:
     for<'a> Fn(&'a DecodeError, &'a mut tokio::net::TcpStream) -> BoxFuture<'a, io::Result<()>>
     + Send
