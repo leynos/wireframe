@@ -12,21 +12,18 @@
 //! pairs the hooks with the single [`ConnectionContext`] a connection reuses
 //! for its whole lifetime; that context is the designated home for such state.
 
-use std::{any::Any, net::SocketAddr};
-
 mod connection;
-
+mod connection_context;
 mod custom;
-
 mod dispatch;
-
 mod erased;
-
+#[path = "inactivity.rs"]
+mod inactivity;
 mod origin;
-
 mod protocol;
 
 pub(crate) use connection::ConnectionProtocol;
+pub use connection_context::ConnectionContext;
 pub use custom::CustomProtocolHooks;
 pub use dispatch::ProtocolDispatch;
 pub use erased::ErasedProtocolError;
@@ -36,139 +33,9 @@ pub use protocol::ProtocolHooks;
 
 use crate::{
     codec::EofError,
+    inactivity::{InactivityDecision, InactivityExpiry},
     push::{FrameLike, PushHandle},
-    session::ConnectionId,
 };
-
-/// Per-connection state passed to protocol callbacks.
-///
-/// The context is intentionally extensible. Future protocol features may
-/// require storing connection-local data without breaking existing APIs, so the
-/// struct is non-exhaustive and obtains the connection identifier from the
-/// server rather than from a public constructor.
-#[derive(Clone, Default)]
-#[non_exhaustive]
-pub struct ConnectionContext {
-    /// Identifier assigned by the server, absent for standalone actors.
-    connection_id: Option<ConnectionId>,
-    /// Peer address of the accepted socket, absent when it is not reported.
-    peer_addr: Option<SocketAddr>,
-    /// Preamble the server decoded and accepted, absent without a handshake.
-    preamble: Option<DecodedPreamble>,
-}
-
-impl ConnectionContext {
-    /// Attach the identifier the connection claimed when it published.
-    ///
-    /// The identifier is decided at publication, so a context built before the
-    /// connection registers cannot carry one.
-    pub(crate) const fn with_published_id(mut self, connection_id: ConnectionId) -> Self {
-        self.connection_id = Some(connection_id);
-        self
-    }
-
-    /// Build the context for a connection from what its accept side reported.
-    ///
-    /// Only a preamble the success callback accepted reaches an origin, so a
-    /// rejected or failed handshake never leaves a value in a context.
-    pub(crate) fn from_origin(origin: ConnectionOrigin) -> Self {
-        Self {
-            connection_id: None,
-            peer_addr: origin.peer_addr,
-            preamble: origin.preamble,
-        }
-    }
-
-    /// Return the identifier of the connection this context belongs to.
-    ///
-    /// The identifier is present for connections accepted by
-    /// [`crate::server::WireframeServer`] and absent for a
-    /// [`crate::connection::ConnectionActor`] driven directly by an
-    /// application or test.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use wireframe::hooks::ConnectionContext;
-    ///
-    /// assert_eq!(ConnectionContext::default().connection_id(), None);
-    /// ```
-    #[must_use]
-    pub const fn connection_id(&self) -> Option<ConnectionId> { self.connection_id }
-
-    /// Return the peer address of the accepted socket, when it is known.
-    ///
-    /// The address is present for connections accepted by
-    /// [`crate::server::WireframeServer`] and absent for standalone actors or
-    /// transports without a peer, so it can label connection diagnostics.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use wireframe::hooks::ConnectionContext;
-    ///
-    /// assert_eq!(ConnectionContext::default().peer_addr(), None);
-    /// ```
-    #[must_use]
-    pub const fn peer_addr(&self) -> Option<SocketAddr> { self.peer_addr }
-
-    /// Return the preamble this connection's handshake decoded, as `P`.
-    ///
-    /// [`crate::server::WireframeServer`] decodes the preamble type chosen
-    /// with [`with_preamble`](crate::server::WireframeServer::with_preamble),
-    /// offers it to the success callback, and then keeps it for the
-    /// connection that follows. A protocol whose opening exchange selects
-    /// per-connection behaviour reads it here instead of passing it through
-    /// global or task-local state. Wireframe does not interpret the value.
-    ///
-    /// The result is `None` when `P` is not the server's preamble type, and
-    /// for a connection that was not accepted by a server: a standalone
-    /// [`crate::connection::ConnectionActor`], or a stream handed directly to
-    /// [`crate::app::PreparedApp::handle_connection_result`]. A connection
-    /// whose preamble failed to decode, or whose success callback rejected
-    /// it, never reaches the application, so no context observes its value.
-    ///
-    /// The preamble is dropped when the connection ends. A clone of the
-    /// context shares it, so a hook that keeps a clone keeps the preamble
-    /// alive until the last clone is dropped.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use wireframe::hooks::{ConnectionContext, WireframeProtocol};
-    ///
-    /// #[derive(bincode::Decode)]
-    /// struct Hello {
-    ///     sub_version: u16,
-    /// }
-    ///
-    /// struct VersionedProtocol;
-    ///
-    /// impl WireframeProtocol for VersionedProtocol {
-    ///     type Frame = Vec<u8>;
-    ///     type ProtocolError = ();
-    ///
-    ///     fn before_send(&self, frame: &mut Vec<u8>, ctx: &mut ConnectionContext) {
-    ///         // Branch on what this connection's own handshake negotiated.
-    ///         if ctx
-    ///             .preamble::<Hello>()
-    ///             .is_some_and(|hello| hello.sub_version >= 2)
-    ///         {
-    ///             frame.push(0xff);
-    ///         }
-    ///     }
-    /// }
-    ///
-    /// // Outside a server connection there is no preamble to report.
-    /// assert!(ConnectionContext::default().preamble::<Hello>().is_none());
-    /// ```
-    #[must_use]
-    pub fn preamble<P: Any>(&self) -> Option<&P> {
-        self.preamble
-            .as_ref()
-            .and_then(DecodedPreamble::downcast_ref)
-    }
-}
 
 /// Trait encapsulating protocol-specific logic and callbacks.
 ///
@@ -213,7 +80,7 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// after the handle is published to the application's
     /// [`SessionRegistry`][crate::session::SessionRegistry] and before the
     /// actor starts, so frames queued here are delivered. The context carries
-    /// the server-allocated [`ConnectionId`].
+    /// the server-allocated [`ConnectionId`][crate::session::ConnectionId].
     /// Code that drives a [`ConnectionActor`][crate::connection::ConnectionActor]
     /// directly invokes the callback itself.
     fn on_connection_setup(&self, _handle: PushHandle<Self::Frame>, _ctx: &mut ConnectionContext) {}
@@ -359,4 +226,63 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// }
     /// ```
     fn on_eof(&self, _error: &EofError, _partial_data: &[u8], _ctx: &mut ConnectionContext) {}
+
+    /// Called when the connection's inactivity deadline expires.
+    ///
+    /// A prepared server connection calls this hook on its own task when the
+    /// deadline configured with
+    /// [`WireframeApp::inactivity`](crate::app::WireframeApp::inactivity) passes
+    /// without the activity that re-arms it. No frame is part-written when it
+    /// runs. The returned decision is applied to the deadline as soon as the
+    /// hook returns; frames queued on `expiry` are then written to this
+    /// connection, in order and through `before_send`. A re-armed period
+    /// therefore starts before the write, and a closing connection ends only
+    /// after the frames it owes have been written.
+    ///
+    /// The default closes the connection, which is also what happens when no
+    /// protocol is installed. Return [`InactivityDecision::Rearm`] to wait
+    /// another period, or [`InactivityDecision::Disarm`] to leave the deadline
+    /// silent until activity arms it again.
+    ///
+    /// A [`ConnectionActor`][crate::connection::ConnectionActor] driven
+    /// directly has no inactivity deadline and never calls this hook.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::{
+    ///     hooks::{ConnectionContext, WireframeProtocol},
+    ///     inactivity::{InactivityDecision, InactivityExpiry},
+    /// };
+    ///
+    /// struct Probing;
+    ///
+    /// impl WireframeProtocol for Probing {
+    ///     type Frame = Vec<u8>;
+    ///     type ProtocolError = ();
+    ///
+    ///     fn on_inactivity_expired(
+    ///         &self,
+    ///         expiry: &mut InactivityExpiry<Self::Frame>,
+    ///         _ctx: &mut ConnectionContext,
+    ///     ) -> InactivityDecision {
+    ///         // Ask the peer whether it is still there, then wait once more.
+    ///         expiry.push_frame(b"PING".to_vec());
+    ///         InactivityDecision::Rearm
+    ///     }
+    /// }
+    ///
+    /// let mut expiry = InactivityExpiry::new(std::time::Duration::from_secs(60));
+    /// let decision = Probing.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
+    ///
+    /// assert_eq!(decision, InactivityDecision::Rearm);
+    /// assert_eq!(expiry.into_frames(), vec![b"PING".to_vec()]);
+    /// ```
+    fn on_inactivity_expired(
+        &self,
+        _expiry: &mut InactivityExpiry<Self::Frame>,
+        _ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        InactivityDecision::Close
+    }
 }

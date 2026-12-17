@@ -137,6 +137,7 @@ where
         memory_budgets: prepared.memory_budgets,
         message_assembly: prepared.message_assembly,
         read_timeout_ms: prepared.read_timeout_ms,
+        inactivity: prepared.inactivity,
         shutdown,
         drain,
         push_queues: prepared.push_queues(),

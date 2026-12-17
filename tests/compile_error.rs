@@ -99,6 +99,13 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     t.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
 }
 
+/// Register the inactivity deadline fixtures.
+fn register_inactivity_fixtures(t: &trybuild::TestCases) {
+    t.compile_fail("tests/ui/inactivity_decision_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/activity_rule_is_non_exhaustive.rs");
+    t.pass("tests/ui/inactivity_const_api.rs");
+}
+
 /// Check public type contracts and reject a zero fixture budget at compile time.
 ///
 /// The zero-budget fixture is driven here, beside the grouped registrations,
@@ -109,6 +116,7 @@ fn compile_tests() {
     t.compile_fail("tests/ui/zero_test_budget.rs");
     register_transport_fixtures(&t);
     register_app_fixtures(&t);
+    register_inactivity_fixtures(&t);
 }
 
 /// Pin the v0.6 fallible scenario signature and strict missing-step validation.
