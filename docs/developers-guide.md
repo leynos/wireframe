@@ -4359,17 +4359,16 @@ compile, and every fence that remains carries its reason in the prose beside it.
 
 At the time of writing, 134 `rust,ignore` fences remain, spread over eleven
 published guides, an RFC, an ExecPlan, a design document and an outline,
-grouped by the four reasons listed below. `tests/documentation_examples.rs`
-holds the exemption ledger: it lists each exempt document with the exact number
-of `rust,ignore` fences that document contains, and each entry's comment gives
-that document's reason. Adding, removing or reclassifying a fence without
-updating the ledger fails that test, and so does a fence in a document the
-ledger does not name.
+grouped by the four reasons listed below.
+`tests/documentation_examples_tests/exemptions.rs` holds the exemption ledger:
+it lists each exempt document with the exact number of `rust,ignore` fences
+that document contains, and each entry's comment gives that document's reason.
+Adding, removing or reclassifying a fence without updating the ledger fails
+that test, and so does a fence in a document the ledger does not name.
 
-The total is `EXEMPTION_LEDGER`'s sum, which the test asserts equals
-`DOCUMENTED_EXEMPTION_COUNT`. That constant is the figure quoted here, so the
-two must be updated together; the test cannot read this sentence, and a change
-that edits both without touching this paragraph would still pass.
+The total is `EXEMPTION_LEDGER`'s sum, and the test reads the figure quoted in
+the paragraph above and compares it with that sum, so the number and the ledger
+must agree for the gate to pass.
 
 The documents are exempt for four reasons, each recorded with its ledger entry:
 

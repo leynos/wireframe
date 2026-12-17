@@ -652,24 +652,27 @@ for mocking might be higher-level components:
 
   <!-- tested-example: mocking-network-outages-in-rust-014 -->
   ```rust
-  /// Stand-in for the transaction type this tutorial's server owns.
+  /// Placeholder for the transaction type the server owns; the real type carries
+  /// the request payload, which this interface sketch omits.
   struct Transaction;
 
   trait RequestHandler {
       async fn handle(&mut self, req: Transaction) -> Result<Transaction, TransactionError>;
   }
 
-  /// Stand-in for the tutorial's transaction error.
+  /// Placeholder for the server's transaction error type.
   #[derive(Debug)]
   struct TransactionError;
   ```
 
-  implement it with the real logic for production, and use a mock in tests that
-  just returns a canned response. This way, in a test for a write failure, we
-  don’t invoke the real DB or commands at all – the mock could simply return a
-  simple “OK” response transaction when called. Then we only simulate the
-  network failing on sending that response. Such a mock ensures our test is
-  laser-focused on networking behaviour.
+  The `Transaction` and `TransactionError` types in this sketch stand in for
+  the server's own types; the unit `Transaction` omits the payload the real one
+  carries. Implement the trait with the real logic for production, and use a
+  mock in tests that just returns a canned response. This way, in a test for a
+  write failure, we don’t invoke the real DB or commands at all – the mock
+  could simply return a simple “OK” response transaction when called. Then we
+  only simulate the network failing on sending that response. Such a mock
+  ensures our test is laser-focused on networking behaviour.
 
 In summary, **use** `mockall` **when stubbing out parts of the system that are
 not the primary target of the test**. For testing network outages in `mxd`, the

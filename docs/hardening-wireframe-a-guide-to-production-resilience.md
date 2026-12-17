@@ -187,6 +187,9 @@ The solution is to store non-owning `Weak` pointers in the registry.
 
 **Implementation:**
 
+Each of the three examples below is a self-contained fence, so the declarations
+a step needs are repeated rather than shared between steps.
+
 1. **Define** `PushHandle` **around an** `Arc`**:**
 
    <!-- tested-example: res-004 -->

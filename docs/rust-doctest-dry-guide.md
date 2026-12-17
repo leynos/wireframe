@@ -616,15 +616,15 @@ done with inner doc comments (//!).
 
 <!-- tested-example: rust-doctest-dry-guide-006 -->
 ```rust
-// Each `cfg_attr` is a real attribute on the module, so the compiler selects
-// which document text to emit. With the feature off the corpus opens an
-// `ignore` fence; with it on it opens a plain fence and the body runs.
+// `cfg_attr(..., doc = ...)` emits document text; it is not itself a
+// conditionally compiled body. This fence shows the shape: the emitted text
+// opens either an `ignore` fence or a plain one, and the body that follows is
+// what rustdoc would then see.
 #![cfg_attr(not(feature = "serializer-serde"), doc = "```ignore")]
 #![cfg_attr(feature = "serializer-serde", doc = "```")]
-//! // Example code that requires the "serde" feature.
-//! let my_struct = MyStruct::new();
-//! let json = serde_json::to_string(&my_struct).unwrap();
-//! assert_eq!(json, r#"{"value":0}"#);
+//! // Example code that requires the feature.
+//! let value = 1;
+//! assert_eq!(value, 1);
 //! ```
 ```
 
