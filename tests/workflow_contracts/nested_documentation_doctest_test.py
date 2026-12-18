@@ -49,14 +49,6 @@ NESTED_MODULE_DOC = """\
 //! the crate checks the examples the fence embeds.
 """
 
-NESTED_REACHABILITY = """
-/// Calls the fence's demonstration entry point so dead-code analysis in the
-/// scratch library treats the example and its helpers as reachable.
-pub fn __documentation_fence_reaches_main() {
-    let _ = main();
-}
-"""
-
 NESTED_NON_COMPILING_SOURCE = """\
 /// A documented item whose example names an item the crate lacks.
 ///
@@ -223,13 +215,6 @@ def _nested_doc_fences(markdown: str) -> list[tuple[str, str]]:
     ]
 
 
-def _with_demo_entry_point(source: str) -> str:
-    """Append a public caller when the fence defines a demonstration main."""
-    if not re.search(r"^fn main\b", source, re.MULTILINE):
-        return source
-    return f"{source}{NESTED_REACHABILITY}"
-
-
 def _run_library_doctests(
     root: Path, source: str, *, enable_serde: bool
 ) -> subprocess.CompletedProcess[str]:
@@ -239,13 +224,17 @@ def _run_library_doctests(
     # The workspace lock resolves the optional serde crates offline.
     shutil.copyfile(REPOSITORY_ROOT / "Cargo.lock", root / "Cargo.lock")
     (root / "src" / "lib.rs").write_text(
-        f"{NESTED_MODULE_DOC}{_with_demo_entry_point(source)}",
-        encoding="utf-8",
+        f"{NESTED_MODULE_DOC}{source}", encoding="utf-8"
     )
     cargo = shutil.which("cargo")
     assert cargo is not None, "the nested doctest contract needs cargo on PATH"
     environment = os.environ.copy()
     environment["CARGO_TERM_COLOR"] = "never"
+    # The scratch library's demonstration main is unused, so this contract
+    # checks compilation and execution rather than inherited lint denials.
+    environment["RUSTFLAGS"] = ""
+    environment["RUSTDOCFLAGS"] = ""
+    environment.pop("CARGO_ENCODED_RUSTFLAGS", None)
     command = [cargo, "test", "--offline", "--doc", "--target-dir", str(NESTED_TARGET)]
     if enable_serde:
         command.extend(["--features", "serializer-serde"])
