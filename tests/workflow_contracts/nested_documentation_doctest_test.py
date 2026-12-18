@@ -18,9 +18,8 @@ import pytest
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 DOCTEST_GUIDE = REPOSITORY_ROOT / "docs" / "rust-doctest-dry-guide.md"
-# The nested examples import `mycrate`, their documented owner. Building the
-# scratch crate under the repository target keeps dependency artefacts out of
-# `/tmp` and lets repeated runs reuse serde.
+# The nested examples import `mycrate`; keeping the scratch target under the
+# repository reuses serde artefacts and avoids `/tmp` build output.
 NESTED_TARGET = REPOSITORY_ROOT / "target" / "nested-documentation-examples"
 
 NESTED_MANIFEST = """\
@@ -48,6 +47,14 @@ NESTED_MODULE_DOC = """\
 //!
 //! Rustdoc extracts the doc comments in this file as doctests, so compiling
 //! the crate checks the examples the fence embeds.
+"""
+
+NESTED_REACHABILITY = """
+/// Calls the fence's demonstration entry point so dead-code analysis in the
+/// scratch library treats the example and its helpers as reachable.
+pub fn __documentation_fence_reaches_main() {
+    let _ = main();
+}
 """
 
 NESTED_NON_COMPILING_SOURCE = """\
@@ -191,6 +198,8 @@ def _strip_attribute_blocks(info: str) -> str:
 def _is_rust_info(info: str) -> bool:
     """Return whether ``info`` labels a Rust fence under rustdoc's rules."""
     tokens = [t for t in re.split(r"[, \t]+", _strip_attribute_blocks(info)) if t]
+    if "custom" in tokens:
+        return False
     if not tokens:
         return True
     if "rust" in tokens:
@@ -214,6 +223,13 @@ def _nested_doc_fences(markdown: str) -> list[tuple[str, str]]:
     ]
 
 
+def _with_demo_entry_point(source: str) -> str:
+    """Append a public caller when the fence defines a demonstration main."""
+    if not re.search(r"^fn main\b", source, re.MULTILINE):
+        return source
+    return f"{source}{NESTED_REACHABILITY}"
+
+
 def _run_library_doctests(
     root: Path, source: str, *, enable_serde: bool
 ) -> subprocess.CompletedProcess[str]:
@@ -223,20 +239,14 @@ def _run_library_doctests(
     # The workspace lock resolves the optional serde crates offline.
     shutil.copyfile(REPOSITORY_ROOT / "Cargo.lock", root / "Cargo.lock")
     (root / "src" / "lib.rs").write_text(
-        f"{NESTED_MODULE_DOC}{source}", encoding="utf-8"
+        f"{NESTED_MODULE_DOC}{_with_demo_entry_point(source)}",
+        encoding="utf-8",
     )
     cargo = shutil.which("cargo")
     assert cargo is not None, "the nested doctest contract needs cargo on PATH"
     environment = os.environ.copy()
     environment["CARGO_TERM_COLOR"] = "never"
-    command = [
-        cargo,
-        "test",
-        "--offline",
-        "--doc",
-        "--target-dir",
-        str(NESTED_TARGET),
-    ]
+    command = [cargo, "test", "--offline", "--doc", "--target-dir", str(NESTED_TARGET)]
     if enable_serde:
         command.extend(["--features", "serializer-serde"])
     return subprocess.run(
@@ -374,6 +384,7 @@ def test_a_rewritten_fence_without_its_nested_import_fails_the_contract(
         ("   ~~~~rust no_run", True),
         ("```rust\tignore", True),
         ("```rust,{.example},ignore", True),
+        ("```rust,custom", False),
         ("    ```rust", False),
         ("```text ignore", False),
     ],
@@ -385,4 +396,4 @@ def test_nested_fence_discovery_follows_markdown_and_rustdoc_rules(
     selected = _nested_doc_fences(_fence_document(opener))
     assert [identifier for identifier, _ in selected] == (
         ["case"] if is_selected else []
-    )
+    ), f"{opener!r}: expected selection {is_selected}"
