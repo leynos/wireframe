@@ -20,6 +20,10 @@ use tracing::{Instrument, debug};
 mod raw_phase;
 use raw_phase::run_raw_phase;
 
+#[path = "connection_spawner_preamble_failure.rs"]
+mod preamble_failure;
+use preamble_failure::run_preamble_failure;
+
 use crate::{
     app::{Envelope, Packet, PreparedApp},
     close::ConnectionStop,
@@ -32,7 +36,6 @@ use crate::{
     rewind_stream::RewindStream,
     serializer::Serializer,
     server::{
-        PreambleFailure,
         PreambleOutcome,
         PreambleSuccessSlot,
         PreambleWriteView,
@@ -217,6 +220,10 @@ async fn read_handshake<T>(
 where
     T: Preamble,
 {
+    // A paired typed decoder owns the read, so delegate before the legacy path.
+    if hooks.strategy.is_some() {
+        return typed::read_handshake(stream, hooks, shutdown, peer_addr).await;
+    }
     let read = read_preamble_with_timeout::<T>(stream, hooks.timeout);
     match unless_stopping(shutdown, read).await? {
         Ok(result) => Some(result),
@@ -341,50 +348,8 @@ fn record_success_handler_error(e: io::Error, peer_addr: Option<SocketAddr>) -> 
     e
 }
 
-/// Record bounded preamble decode rejection metrics and diagnostics.
-fn record_preamble_rejection(err: &bincode::error::DecodeError, peer_addr: Option<SocketAddr>) {
-    let reason = if matches!(
-        err,
-        bincode::error::DecodeError::LimitExceeded
-            | bincode::error::DecodeError::Other(crate::preamble::PREAMBLE_TOO_LONG_ERROR)
-    ) {
-        crate::metrics::DecodeRejectionReason::LimitExceeded
-    } else {
-        crate::metrics::DecodeRejectionReason::DecodeError
-    };
-    crate::metrics::inc_decode_rejection(crate::metrics::DecodeRejectionPath::Preamble, reason);
-    tracing::warn!(
-        operation = "preamble_decode",
-        rejection_category = reason.as_str(),
-        ?peer_addr,
-        error = ?err,
-        "preamble rejected"
-    );
-}
-
-/// Invoke the failure callback and preserve diagnostics for rejected peers.
-async fn run_preamble_failure(
-    handler: Option<&PreambleFailure>,
-    err: bincode::error::DecodeError,
-    stream: &mut TcpStream,
-    peer_addr: Option<SocketAddr>,
-) {
-    record_preamble_rejection(&err, peer_addr);
-
-    if let Some(failure_handler) = handler {
-        if let Err(e) = failure_handler(&err, stream).await {
-            error!(
-                "preamble failure handler error: error={e}, error_debug={e:?}, \
-                 peer_addr={peer_addr:?}"
-            );
-        }
-    } else {
-        error!(
-            "preamble decode failed and no failure handler set: error={err:?}, \
-             peer_addr={peer_addr:?}"
-        );
-    }
-}
+#[path = "connection_spawner_typed.rs"]
+mod typed;
 
 #[cfg(all(test, feature = "metrics"))]
 #[path = "connection_spawner_metrics_tests.rs"]
@@ -397,3 +362,7 @@ mod active_tests;
 #[cfg(test)]
 #[path = "connection_spawner_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "metrics"))]
+#[path = "connection_spawner_typed_metrics_tests.rs"]
+mod typed_metrics_tests;

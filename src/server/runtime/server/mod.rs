@@ -1,147 +1,32 @@
 //! Running-server ownership and terminal observation.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::Instant;
 
 use futures::Future;
-use log::warn;
-use tokio::{
-    net::TcpListener,
-    sync::{oneshot, watch},
-};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use tracing::Instrument;
 
 use super::{
-    AcceptLoopOptions,
-    PreambleHooks,
-    accept_loop,
-    backoff::BackoffConfig,
     startup::{prepare_application, prepare_application_or_shutdown},
-    supervisor::{
-        SupervisorCancellationDropGuard,
-        SupervisorRuntime,
-        await_supervisor_termination,
-        run_with_panic_cleanup,
-    },
+    supervisor::{SupervisorCancellationDropGuard, SupervisorRuntime, run_with_panic_cleanup},
 };
 use crate::{
-    app::{Envelope, Packet, PreparedApp},
+    app::{Envelope, Packet},
     close::DrainSignal,
     codec::FrameCodec,
     frame::FrameMetadata,
     message::{DecodeWith, EncodeWith},
-    metrics::{ServerStartupOutcome, record_server_startup_duration},
     preamble::Preamble,
     serializer::Serializer,
-    server::{
-        AppFactory,
-        Bound,
-        PreambleFailure,
-        PreambleSuccessSlot,
-        ServerError,
-        ServerShutdown,
-        WireframeServer,
-    },
+    server::{AppFactory, Bound, ServerError, ServerShutdown, WireframeServer},
 };
 
+mod prepared;
+use prepared::PreparedServerRuntime;
+
 mod observer;
+
 pub(super) use observer::observe_supervisor_termination;
-
-/// State retained exclusively by the supervisor task after preparation.
-struct PreparedServerRuntime<
-    T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-> where
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
-{
-    /// Number of accept loops owned by this supervisor.
-    workers: usize,
-    /// Handler run after a successfully decoded connection preamble.
-    on_preamble_success: Option<PreambleSuccessSlot<T>>,
-    /// Handler run when a connection preamble cannot be decoded.
-    on_preamble_failure: Option<PreambleFailure>,
-    /// Optional readiness notification sent after accept loops are spawned.
-    ready_tx: Option<oneshot::Sender<()>>,
-    /// Listener shared with every accept loop; dropped once they hold clones.
-    listener: Arc<TcpListener>,
-    /// Retry policy copied into each accept loop.
-    backoff_config: BackoffConfig,
-    /// Optional deadline for decoding a connection preamble.
-    preamble_timeout: Option<Duration>,
-    /// Application template shared by independent connection tasks.
-    app: Arc<PreparedApp<Ser, Ctx, E, Codec>>,
-}
-
-impl<T, Ser, Ctx, E, Codec> PreparedServerRuntime<T, Ser, Ctx, E, Codec>
-where
-    T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
-{
-    /// Spawn accept loops, await their stop condition, and drain tracked work.
-    async fn run_with_shutdown<S>(
-        self,
-        shutdown: S,
-        supervisor: &SupervisorRuntime,
-        startup_started: Instant,
-    ) -> Result<(), ServerError>
-    where
-        S: Future<Output = ()>,
-    {
-        let preamble = PreambleHooks {
-            on_success: self.on_preamble_success,
-            on_failure: self.on_preamble_failure,
-            timeout: self.preamble_timeout,
-        };
-
-        for _ in 0..self.workers {
-            let worker_listener = Arc::clone(&self.listener);
-            let worker_app = Arc::clone(&self.app);
-            let preamble_hooks = preamble.clone();
-            let token = supervisor.accept_shutdown_token.clone();
-            let tracker_clone = supervisor.tracker.clone();
-            let span = tracing::Span::current();
-            supervisor.tracker.spawn(
-                accept_loop(
-                    worker_listener,
-                    AcceptLoopOptions {
-                        app: worker_app,
-                        preamble: preamble_hooks,
-                        shutdown: token,
-                        connections: supervisor.connection_stop(),
-                        tracker: tracker_clone,
-                        backoff: self.backoff_config,
-                        lifecycle: supervisor.lifecycle.clone(),
-                    },
-                )
-                .instrument(span),
-            );
-        }
-
-        drop(self.listener); // Every loop holds a clone; the socket dies with them.
-        record_server_startup_duration(ServerStartupOutcome::Success, startup_started.elapsed());
-
-        if let Some(tx) = self.ready_tx
-            && tx.send(()).is_err()
-        {
-            warn!("Failed to send readiness signal: receiver dropped");
-        }
-
-        supervisor.tracker.close();
-        await_supervisor_termination(shutdown, supervisor).await;
-        supervisor.tracker.wait().await;
-        Ok(())
-    }
-}
 
 impl<F, T, Ser, Ctx, E, Codec> WireframeServer<F, T, Bound, Ser, Ctx, E, Codec>
 where
@@ -241,6 +126,7 @@ where
             workers,
             on_preamble_success,
             on_preamble_failure,
+            preamble_strategy,
             ready_tx,
             state: Bound { listener },
             backoff_config,
@@ -256,6 +142,7 @@ where
             workers,
             on_preamble_success,
             on_preamble_failure,
+            preamble_strategy,
             ready_tx,
             listener,
             backoff_config,
@@ -350,6 +237,7 @@ where
             workers,
             on_preamble_success,
             on_preamble_failure,
+            preamble_strategy,
             ready_tx,
             state: Bound { listener },
             backoff_config,
@@ -362,6 +250,7 @@ where
             workers,
             on_preamble_success,
             on_preamble_failure,
+            preamble_strategy,
             ready_tx,
             listener,
             backoff_config,

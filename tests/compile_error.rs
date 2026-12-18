@@ -106,6 +106,14 @@ fn register_inactivity_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/inactivity_const_api.rs");
 }
 
+/// Register the typed and legacy preamble fixtures.
+fn register_preamble_fixtures(t: &trybuild::TestCases) {
+    t.pass("tests/ui/server_preamble_legacy_callbacks.rs");
+    t.pass("tests/ui/server_preamble_typed_registration.rs");
+    t.pass("tests/ui/preamble_rejection_wildcard_match.rs");
+    t.compile_fail("tests/ui/preamble_rejection_exhaustive_match.rs");
+}
+
 /// Check public type contracts and reject a zero fixture budget at compile time.
 ///
 /// The zero-budget fixture is driven here, beside the grouped registrations,
@@ -113,10 +121,15 @@ fn register_inactivity_fixtures(t: &trybuild::TestCases) {
 #[test]
 fn compile_tests() {
     let t = trybuild::TestCases::new();
+    // The grouped helpers own the broad fixture lists; only the fixtures that
+    // belong to this test's own contract are registered directly here.
     t.compile_fail("tests/ui/zero_test_budget.rs");
+    t.pass("tests/ui/preamble_decode_step_wildcard_match.rs");
+    t.compile_fail("tests/ui/preamble_decode_step_exhaustive_match.rs");
     register_transport_fixtures(&t);
     register_app_fixtures(&t);
     register_inactivity_fixtures(&t);
+    register_preamble_fixtures(&t);
 }
 
 /// Pin the v0.6 fallible scenario signature and strict missing-step validation.

@@ -113,6 +113,7 @@ const EXPECTED_EXAMPLE_IDS: &[&str] = &[
     "guide-server-preamble-context",
     "guide-server-push",
     "guide-server-raw-handover",
+    "guide-server-typed-preamble",
     "guide-session-registry",
     "guide-shared-state",
     "guide-state-max-concurrent-assemblies",

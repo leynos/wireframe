@@ -11,7 +11,8 @@ use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use rstest::rstest;
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{PreambleFailure, PreambleSuccessSlot, run_preamble_failure, run_preamble_success};
+use super::{PreambleSuccessSlot, preamble_failure::run_preamble_failure, run_preamble_success};
+use crate::server::PreambleFailure;
 
 #[tokio::test]
 async fn preamble_budget_rejections_are_counted_when_handler_succeeds() {
