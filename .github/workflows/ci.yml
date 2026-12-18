@@ -121,21 +121,6 @@ jobs:
       - name: Format
         run: make check-fmt
 
-      - name: Install Whitaker
-        # The shared action owns the installer version (whitaker-installer
-        # 0.2.12 at this shared-actions revision), the digest-verified download
-        # and the cache, and it takes the lint suite from the rolling release;
-        # it refuses a suite pin, so none is passed. The Makefile's
-        # `install-whitaker` target is the contributor's route, not CI's.
-        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
-      - name: Set up uv for the YAML lint tools
-        uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
-        with:
-          enable-cache: false
-      - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
-      - name: Lint
-        run: make lint
       - name: Setup uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
@@ -166,6 +151,21 @@ jobs:
         run: make spelling
       - name: Validate Mermaid diagrams
         run: make nixie
+      - name: Install Whitaker
+        # The shared action owns the installer version (whitaker-installer
+        # 0.2.12 at this shared-actions revision), the digest-verified download
+        # and the cache, and it takes the lint suite from the rolling release;
+        # it refuses a suite pin, so none is passed. The Makefile's
+        # `install-whitaker` target is the contributor's route, not CI's.
+        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+      - name: Set up uv for the YAML lint tools
+        uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
+        with:
+          enable-cache: false
+      - name: Install the YAML lint tools
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+      - name: Lint
+        run: make lint
       # This compiler-driven suite is bounded separately from runtime coverage.
       - name: Validate compile-time APIs
         timeout-minutes: 30
