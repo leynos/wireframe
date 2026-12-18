@@ -669,10 +669,10 @@ for mocking might be higher-level components:
   the server's own types; the unit `Transaction` omits the payload the real one
   carries. Implement the trait with the real logic for production, and use a
   mock in tests that just returns a canned response. This way, in a test for a
-  write failure, we don’t invoke the real DB or commands at all – the mock
-  could simply return a simple “OK” response transaction when called. Then we
-  only simulate the network failing on sending that response. Such a mock
-  ensures our test is laser-focused on networking behaviour.
+  write failure, the test does not invoke the real DB or commands at all – the
+  mock can simply return a simple “OK” response transaction when called. The
+  test then simulates the network failing on sending that response. Such a mock
+  keeps the test laser-focused on networking behaviour.
 
 In summary, **use** `mockall` **when stubbing out parts of the system that are
 not the primary target of the test**. For testing network outages in `mxd`, the

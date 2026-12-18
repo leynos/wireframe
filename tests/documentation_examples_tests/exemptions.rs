@@ -124,31 +124,36 @@ fn closes_fence(line: &str, open: &OpeningFence<'_>) -> bool {
 
 /// Report whether `open`'s info string names an ignored Rust block.
 ///
-/// Rustdoc treats `ignore` as an ignored Rust block whether the language comes
-/// first, last, or not at all, so the order does not matter.
+/// Rustdoc splits the info string on commas, spaces and tabs, and lets each
+/// token decide how later language tokens are read. Tracking the flags in
+/// token order follows that rule: `rust ignore` stays Rust, while `text ignore`
+/// names another language and is not compiled as Rust.
 fn is_ignored_rust(open: &OpeningFence<'_>) -> bool {
-    let attributes: Vec<&str> = open.info.split(',').map(str::trim).collect();
-    if !attributes.contains(&"ignore") {
-        return false;
+    let mut seen_rust_tags = false;
+    let mut seen_other_tags = false;
+    let mut seen_custom = false;
+    let mut ignored = false;
+    let tokens = open
+        .info
+        .split([',', ' ', '\t'])
+        .filter(|token| !token.is_empty());
+    for token in tokens {
+        match token {
+            "rust" => seen_rust_tags = true,
+            "ignore" => {
+                ignored = true;
+                seen_rust_tags = !seen_other_tags;
+            }
+            "no_run" | "should_panic" => seen_rust_tags = !seen_other_tags,
+            "test_harness" | "compile_fail" | "standalone_crate" => {
+                seen_rust_tags = !seen_other_tags || seen_rust_tags;
+            }
+            "custom" => seen_custom = true,
+            _ if token.starts_with("edition") => {}
+            _ => seen_other_tags = true,
+        }
     }
-    // With no language named, rustdoc applies its Rust defaults to these
-    // attributes; any other leading token names a different language.
-    attributes.contains(&"rust") || attributes.iter().all(|name| is_rustdoc_attribute(name))
-}
-
-/// Report whether `name` is a rustdoc attribute rather than a language.
-fn is_rustdoc_attribute(name: &str) -> bool {
-    matches!(
-        name,
-        "ignore"
-            | "no_run"
-            | "compile_fail"
-            | "should_panic"
-            | "test_harness"
-            | "edition2018"
-            | "edition2021"
-            | "edition2024"
-    )
+    ignored && !seen_custom && (!seen_other_tags || seen_rust_tags)
 }
 
 /// Count the `rust,ignore` fences in `source`.
@@ -280,6 +285,15 @@ fn record_entry(
     record_ignored_markdown(dir, &path, unledgered)
 }
 
+/// Report whether `path` and its Markdown `source` need a ledger entry.
+fn needs_ledger_entry(path: &camino::Utf8Path, source: &str) -> bool {
+    path.extension() == Some("md")
+        && ignored_fence_count(source) > 0
+        && !EXEMPTION_LEDGER
+            .iter()
+            .any(|(document, _)| *document == path.as_str())
+}
+
 /// Record `path` when it is Markdown that keeps an unledgered ignored fence.
 fn record_ignored_markdown(
     dir: &cap_std::fs_utf8::Dir,
@@ -289,16 +303,10 @@ fn record_ignored_markdown(
     if path.extension() != Some("md") {
         return Ok(());
     }
-    if ignored_fence_count(&dir.read_to_string(path)?) == 0 {
-        return Ok(());
+    let source = dir.read_to_string(path)?;
+    if needs_ledger_entry(path, &source) {
+        unledgered.push(path.to_string());
     }
-    if EXEMPTION_LEDGER
-        .iter()
-        .any(|(document, _)| *document == path.as_str())
-    {
-        return Ok(());
-    }
-    unledgered.push(path.to_string());
     Ok(())
 }
 
@@ -315,7 +323,11 @@ fn record_ignored_markdown(
 #[case::text_fence("```text", false)]
 #[case::bare_ignore("```ignore", true)]
 #[case::ignore_no_run("```ignore,no_run", true)]
+#[case::rust_space_ignore("```rust ignore", true)]
+#[case::rust_tab_ignore("```rust\tignore", true)]
+#[case::ignore_space_no_run("```ignore no_run", true)]
 #[case::text_ignore("```text,ignore", false)]
+#[case::text_space_ignore("```text ignore", false)]
 #[case::two_delimiters("``rust,ignore", false)]
 #[case::not_a_fence("use foo;", false)]
 fn ignored_fence_lines_obey_the_markdown_fence_rule(#[case] line: &str, #[case] expected: bool) {
@@ -353,4 +365,15 @@ fn the_documented_figure_is_parsed() {
     let guide = "Prose.\n\nAt the time of writing, 134 `rust,ignore` fences remain.\n";
 
     assert_eq!(documented_count(guide), Some(134));
+}
+
+/// A new document with a space- or tab-separated ignored fence needs an entry.
+#[rstest]
+#[case::comma("```rust,ignore\n```\n")]
+#[case::space("```rust ignore\n```\n")]
+#[case::tab("```rust\tignore\n```\n")]
+fn new_documents_report_ignored_fences(#[case] source: &str) {
+    let path = camino::Utf8Path::new("docs/new-guide.md");
+
+    assert!(needs_ledger_entry(path, source));
 }

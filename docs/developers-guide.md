@@ -4324,6 +4324,13 @@ from a shipped guide makes that command report the document path and
 borrows the repository's `target` directory, so only this crate and its
 doctests are rebuilt.
 
+The nested-example contract `test_the_guides_nested_doc_examples_compile` in
+the same module compiles each marked Rust fence in
+`docs/rust-doctest-dry-guide.md` that embeds a doc-comment code block as the
+root of a scratch `mycrate` library crate. Rustdoc then extracts and runs those
+embedded examples, so a missing import or a scope error fails the contract;
+`test_a_broken_nested_example_fails_the_library_doctests` proves that failure.
+
 Prefer a compiling fence. Mark an excerpt `ignore` only when it depends on a
 crate the workspace does not build, an async runtime a doctest cannot start, or
 context the surrounding prose supplies. Every remaining exemption names that
