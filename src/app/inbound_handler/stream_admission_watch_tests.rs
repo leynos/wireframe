@@ -46,6 +46,7 @@ use crate::{
     app::{
         BudgetBytes,
         Envelope,
+        MAX_MESSAGE_ASSEMBLY_EXPIRY,
         MemoryBudgets,
         MessageAssemblyConfig,
         ResponseHandler,
@@ -139,8 +140,9 @@ fn budget(bytes: usize) -> TestResult<BudgetBytes> {
 /// a paused Tokio clock never advances. Under the 30 second default, a scenario
 /// whose virtual time passes that mark sees the converted deadline overdue and
 /// the loop spins on it for 30 real seconds. No scenario relies on an assembly
-/// expiring, so the expiry lies beyond any virtual time they reach.
-const ASSEMBLY_EXPIRY: Duration = Duration::from_hours(48);
+/// expiring, so the expiry is the longest the configuration accepts, 24 hours,
+/// beyond any virtual time they reach.
+const ASSEMBLY_EXPIRY: Duration = MAX_MESSAGE_ASSEMBLY_EXPIRY;
 
 /// Build the application every scenario drives.
 fn stalled_app(handler: StreamingHandler) -> TestResult<App> {

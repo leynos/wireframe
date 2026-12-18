@@ -8,7 +8,13 @@ use std::{sync::Arc, time::Duration};
 use bytes::Bytes;
 use tokio::time::sleep;
 use wireframe::{
-    app::{Envelope, Handler, MessageAssemblyConfig, StreamingHandler},
+    app::{
+        Envelope,
+        Handler,
+        MAX_MESSAGE_ASSEMBLY_EXPIRY,
+        MessageAssemblyConfig,
+        StreamingHandler,
+    },
     inactivity::InactivityConfig,
     message_assembler::MessageKey,
     request::{RequestBodyStream, RequestParts},
@@ -25,9 +31,10 @@ use crate::inactivity_support::{InactivityApp, PERIOD, ROUTE, wire_frame};
 /// a paused Tokio clock never advances. With the 30 second default, a test whose
 /// virtual time passes that mark finds the converted deadline already overdue
 /// and the connection loop spins on it until 30 real seconds have gone by. An
-/// expiry beyond any virtual time a test reaches keeps the deadline in the
-/// future; no test here depends on an assembly expiring.
-pub const ASSEMBLY_EXPIRY: Duration = Duration::from_hours(48);
+/// expiry beyond any virtual time a test reaches (the longest the configuration
+/// accepts, 24 hours) keeps the deadline in the future; no test here depends on
+/// an assembly expiring.
+pub const ASSEMBLY_EXPIRY: Duration = MAX_MESSAGE_ASSEMBLY_EXPIRY;
 
 /// Assembly configuration that keeps a partial assembly alive for the whole test.
 #[must_use]
