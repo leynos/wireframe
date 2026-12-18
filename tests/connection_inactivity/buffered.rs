@@ -33,7 +33,14 @@ use crate::{
         ScriptedProtocol,
         wire_frame,
     },
-    streaming_support::{HANDLER_DELAY, STREAMING_ROUTE, app, assembly_frame, early_replier},
+    streaming_support::{
+        HANDLER_DELAY,
+        STREAMING_ROUTE,
+        app,
+        assembly_frame,
+        early_replier,
+        long_lived_assemblies,
+    },
 };
 
 /// Chunks the body channel holds before the next one stalls.
@@ -162,6 +169,7 @@ async fn a_request_buffered_while_a_parked_handler_runs_is_judged_by_its_arrival
     let app = InactivityApp::new()?
         .inactivity(InactivityConfig::new(PERIOD).rearm_on(ActivityRule::Manual))
         .with_message_assembler(TestAssembler)
+        .message_assembly(long_lived_assemblies())
         .streaming_route(STREAMING_ROUTE, early_replier(HANDLER_DELAY))?
         .route(ROUTE, slow_handler(parked_for))?
         .route(TOUCHING_ROUTE, touching_handler(deadline))?
@@ -257,6 +265,7 @@ async fn a_request_buffered_while_an_expiry_frame_is_written_is_judged_by_its_ar
     let app = InactivityApp::new()?
         .inactivity(InactivityConfig::new(period).rearm_on(ActivityRule::Manual))
         .with_message_assembler(TestAssembler)
+        .message_assembly(long_lived_assemblies())
         .streaming_route(STREAMING_ROUTE, silent_early_finisher(stream_ends_at))?
         .route(ROUTE, slow_handler(parked_for))?
         .route(TOUCHING_ROUTE, touching_handler(deadline))?
