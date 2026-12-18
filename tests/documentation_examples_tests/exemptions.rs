@@ -1,15 +1,8 @@
 //! The `rust,ignore` exemption ledger and the fence counting it relies on.
 //!
-//! The published guides render fences labelled `rust,ignore` without compiling
-//! them, so an ignored fence can drift from the API it claims to demonstrate.
-//! The ledger is the contract that keeps that set deliberate: it names each
-//! document that keeps exemptions, the count it keeps, and why. The tests here
-//! fail when the tree, the ledger, or the figure quoted in the developers'
-//! guide disagree.
-//!
-//! The fence parser follows Markdown's own rules so the count matches what a
-//! reader sees: any run of three or more backticks or tildes, at most three
-//! leading spaces, and no counting of a fence nested inside another block.
+//! Ignored fences render without compiling, so they can drift from the API;
+//! the ledger names each exempt document, count and reason, and the tests
+//! reject drift between tree, ledger and guide, using Markdown fence rules.
 
 use rstest::rstest;
 
@@ -122,6 +115,28 @@ fn closes_fence(line: &str, open: &OpeningFence<'_>) -> bool {
             .is_some_and(|rest| rest.trim().is_empty())
 }
 
+/// Remove rustdoc's brace attribute blocks such as `{.example}` and comments.
+fn strip_attribute_blocks(info: &str) -> String {
+    let mut stripped = String::with_capacity(info.len());
+    let mut rest = info;
+    while let Some((prefix, after)) = split_attribute_block(rest) {
+        stripped.push_str(prefix);
+        rest = after;
+    }
+    stripped.push_str(rest);
+    stripped
+}
+
+/// Split `info` before its first brace or parenthesis block, dropping the block.
+fn split_attribute_block(info: &str) -> Option<(&str, &str)> {
+    let start = info.find(['{', '('])?;
+    let (prefix, block) = info.split_at(start);
+    let opening = block.chars().next()?;
+    let closing = if opening == '{' { '}' } else { ')' };
+    let (_, after) = block.split_once(closing)?;
+    Some((prefix, after))
+}
+
 /// Report whether `open`'s info string names an ignored Rust block.
 ///
 /// Rustdoc splits the info string on commas, spaces and tabs, and lets each
@@ -133,11 +148,11 @@ fn is_ignored_rust(open: &OpeningFence<'_>) -> bool {
     let mut seen_other_tags = false;
     let mut seen_custom = false;
     let mut ignored = false;
-    let tokens = open
-        .info
+    let info = strip_attribute_blocks(open.info);
+    for token in info
         .split([',', ' ', '\t'])
-        .filter(|token| !token.is_empty());
-    for token in tokens {
+        .filter(|token| !token.is_empty())
+    {
         match token {
             "rust" => seen_rust_tags = true,
             "ignore" => {
@@ -328,6 +343,9 @@ fn record_ignored_markdown(
 #[case::ignore_space_no_run("```ignore no_run", true)]
 #[case::text_ignore("```text,ignore", false)]
 #[case::text_space_ignore("```text ignore", false)]
+#[case::class_attribute_ignored("```rust,{.example},ignore", true)]
+#[case::class_attribute_text("```text,{.example},ignore", false)]
+#[case::paren_comment("```rust,(note),ignore", true)]
 #[case::two_delimiters("``rust,ignore", false)]
 #[case::not_a_fence("use foo;", false)]
 fn ignored_fence_lines_obey_the_markdown_fence_rule(#[case] line: &str, #[case] expected: bool) {

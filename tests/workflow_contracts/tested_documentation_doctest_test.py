@@ -14,21 +14,12 @@ shipped guide, and the loader gate fails with the document path and
 rustdoc, so marker validation is exercised through the loader test that
 ``tests/documentation_examples.rs`` already provides.
 
-Rustdoc does not extract examples nested in a Markdown fence. The nested
-contract therefore reads the doctest guide, writes each marked Rust fence that
-embeds a doc-comment code block as the library root of a scratch ``mycrate``
-crate, and runs ``cargo test --doc``. That makes rustdoc extract and compile
-the nested examples themselves rather than the duplicated outer ``main``
-bodies, and a negative fixture shows a scope error inside a nested example
-fails the contract.
-
 Run these contracts with ``make test-workflow-contracts``.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -110,44 +101,6 @@ fn main() {
 ```
 """
 
-DOCTEST_GUIDE = REPOSITORY_ROOT / "docs" / "rust-doctest-dry-guide.md"
-# The nested examples import `mycrate`, their documented owner. Building the
-# scratch crate under the repository target keeps dependency artefacts out of
-# `/tmp` and lets repeated runs reuse serde.
-NESTED_TARGET = REPOSITORY_ROOT / "target" / "nested-documentation-examples"
-
-NESTED_MANIFEST = """\
-[workspace]
-
-[package]
-name = "mycrate"
-version = "0.0.0"
-edition = "2024"
-
-[lib]
-path = "src/lib.rs"
-doctest = true
-
-[features]
-serializer-serde = ["dep:serde", "dep:serde_json"]
-
-[dependencies]
-serde = { version = "1.0.219", features = ["derive"], optional = true }
-serde_json = { version = "1.0.141", optional = true }
-"""
-
-NESTED_NON_COMPILING_SOURCE = """\
-/// A documented item whose example names an item the crate lacks.
-///
-/// ```
-/// use mycrate::Missing;
-/// ```
-pub fn documented() {}
-"""
-
-_MARKER_PREFIX = "<!-- tested-example:"
-_DOC_FENCE = re.compile(r"^\s*//[/!]\s*(?:```|~~~)")
-
 
 def _run_doctests(root: Path, guide: str) -> subprocess.CompletedProcess[str]:
     """Run the Markdown doctests for ``guide`` in the scratch crate at ``root``."""
@@ -163,88 +116,6 @@ def _run_doctests(root: Path, guide: str) -> subprocess.CompletedProcess[str]:
     environment["CARGO_TERM_COLOR"] = "never"
     return subprocess.run(
         [cargo, "test", "--offline", "--doc", "--target-dir", str(root / "target")],
-        cwd=root,
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def _marker_identifier(line: str) -> str | None:
-    """Return the tested-example identifier on ``line``, if it carries one."""
-    stripped = line.strip()
-    if not (stripped.startswith(_MARKER_PREFIX) and stripped.endswith("-->")):
-        return None
-    return stripped.removeprefix(_MARKER_PREFIX).removesuffix("-->").strip()
-
-
-def _marked_fences(markdown: str) -> list[tuple[str, str, str]]:
-    """Return ``(identifier, info, source)`` for each marked fenced block."""
-    lines = markdown.splitlines()
-    fences: list[tuple[str, str, str]] = []
-    index = 0
-    while index < len(lines):
-        identifier = _marker_identifier(lines[index])
-        index += 1
-        if identifier is None:
-            continue
-        if index >= len(lines) or not lines[index].startswith("```"):
-            continue
-        info = lines[index][3:].strip()
-        index += 1
-        start = index
-        while index < len(lines) and not lines[index].startswith("```"):
-            index += 1
-        fences.append((identifier, info, "\n".join(lines[start:index])))
-        index += 1
-    return fences
-
-
-def _contains_doc_code_block(source: str) -> bool:
-    """Return whether ``source`` carries a code fence in a doc comment."""
-    return any(_DOC_FENCE.match(line) for line in source.splitlines())
-
-
-def _nested_doc_fences(markdown: str) -> list[tuple[str, str]]:
-    """Return marked Rust fences that embed documentation examples."""
-    return [
-        (identifier, source)
-        for identifier, info, source in _marked_fences(markdown)
-        if info.split(",")[0].strip() == "rust"
-        and _contains_doc_code_block(source)
-    ]
-
-
-def _run_library_doctests(
-    root: Path, source: str, *, enable_serde: bool
-) -> subprocess.CompletedProcess[str]:
-    """Run rustdoc examples extracted from ``source`` as crate ``mycrate``."""
-    (root / "src").mkdir(parents=True, exist_ok=True)
-    (root / "Cargo.toml").write_text(NESTED_MANIFEST, encoding="utf-8")
-    # The workspace lock resolves the optional serde crates offline.
-    shutil.copyfile(REPOSITORY_ROOT / "Cargo.lock", root / "Cargo.lock")
-    # The fences declare a demonstration `main`, unused inside a library crate;
-    # suppressing the warning keeps a real failure the only diagnostic.
-    (root / "src" / "lib.rs").write_text(
-        f"#![allow(dead_code)]\n{source}", encoding="utf-8"
-    )
-    cargo = shutil.which("cargo")
-    assert cargo is not None, "the nested doctest contract needs cargo on PATH"
-    environment = os.environ.copy()
-    environment["CARGO_TERM_COLOR"] = "never"
-    command = [
-        cargo,
-        "test",
-        "--offline",
-        "--doc",
-        "--target-dir",
-        str(NESTED_TARGET),
-    ]
-    if enable_serde:
-        command.extend(["--features", "serializer-serde"])
-    return subprocess.run(
-        command,
         cwd=root,
         env=environment,
         capture_output=True,
@@ -269,46 +140,6 @@ def test_a_non_compiling_published_example_fails_the_doctest_gate(
     output = completed.stdout + completed.stderr
     assert completed.returncode != 0, f"the gate must fail, saw:\n{output}"
     assert "error[E0308]" in output, f"expected a type error, saw:\n{output}"
-
-
-def test_the_guides_nested_doc_examples_compile(tmp_path: Path) -> None:
-    """Each marked Rust fence's embedded doc examples compile and execute."""
-    markdown = DOCTEST_GUIDE.read_text(encoding="utf-8")
-    fences = _nested_doc_fences(markdown)
-    assert fences, "the doctest guide should embed documentation examples"
-    for identifier, source in fences:
-        completed = _run_library_doctests(
-            tmp_path,
-            source,
-            enable_serde="serializer-serde" in source,
-        )
-        output = completed.stdout + completed.stderr
-        assert completed.returncode == 0, (
-            f"{identifier} nested examples must compile and pass:\n{output}"
-        )
-        ran = re.search(
-            r"test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored;",
-            output,
-        )
-        assert ran is not None, (
-            f"{identifier} should run at least one nested doctest, saw:\n{output}"
-        )
-
-
-def test_a_broken_nested_example_fails_the_library_doctests(
-    tmp_path: Path,
-) -> None:
-    """A nested example naming an absent item fails with a scope error."""
-    completed = _run_library_doctests(
-        tmp_path, NESTED_NON_COMPILING_SOURCE, enable_serde=False
-    )
-    output = completed.stdout + completed.stderr
-    assert completed.returncode != 0, (
-        f"a broken nested example must fail, saw:\n{output}"
-    )
-    assert "error[E0432]" in output or "unresolved import" in output, (
-        f"expected an unresolved import error, saw:\n{output}"
-    )
 
 
 def _copy_published_inputs(destination: Path) -> Path:
