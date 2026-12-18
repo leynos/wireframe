@@ -42,7 +42,9 @@ use super::{
     stream_actions::finish_step,
     stream_diagnostics,
     stream_handles::{DispatchHandles, LoopState},
+    stream_inactivity::Upkeep,
     stream_observed::ObservedAction,
+    stream_types::STALLED_BODY_BOUND,
 };
 use crate::{
     close::{CloseControl, DrainSignal},
@@ -50,6 +52,7 @@ use crate::{
     connection::ConnectionActor,
     frame::FrameMetadata,
     hooks::ErasedProtocolError,
+    inactivity::InactivityTimer,
     message::{DecodeWith, EncodeWith},
     request::QueuedBytes,
     serializer::Serializer,
@@ -117,6 +120,8 @@ where
     pub(super) recovery: RecoveryCoordinator<'a>,
     /// Maximum wait for a handler or a body send while teardown runs.
     pub(super) wait: Duration,
+    /// This connection's inactivity deadline, when one is configured.
+    pub(super) inactivity: Option<InactivityTimer>,
 }
 
 /// Read and process frames until the stream closes or an I/O error occurs.
@@ -181,29 +186,29 @@ where
             return self.close_gracefully(state).await;
         }
         let queued = state.streams.queued();
-        // One reading of the clock per step: the stall check and the drive cap
-        // then decide against the same instant.
+        // The stall check reads the clock here: it decides whether the body
+        // has already exceeded its bound.
         let now = Instant::now();
-        if self.fail_stalled_body(state, queued.clone(), now).await? {
-            return Ok(Step::Closed);
+        if let Some(step) = self.settle_stalled_body(state, queued.clone(), now).await? {
+            return Ok(step);
         }
-        if self.expire_bodies(state, queued.clone()).await? {
-            return Ok(Step::Closed);
+        // Upkeep above awaits work that can outlast the admission stall bound.
+        // Once the bound has passed, a drive would race a ready admission
+        // against a zero-duration cap and could admit a chunk the stall check
+        // is meant to refuse first. Return to the top so the check runs again
+        // against the fresh reading before any retry.
+        let drive_at = Instant::now();
+        if state.streams.stall_expired_at(STALLED_BODY_BOUND, drive_at) {
+            return Ok(Step::Continue);
         }
-        match self.drive_admission(state, queued.clone(), now).await? {
-            AdmissionWait::Handler(outcome) => {
-                // The handler's reply may stream for an unbounded time, so it is
-                // forwarded through the same peer-observed path as a frame's
-                // reply.
-                let dispatch = self
-                    .dispatch_observed(state, queued, ObservedAction::Handler(outcome))
-                    .await?;
-                return Ok(finish_step(dispatch));
-            }
-            // The read half settled the step, so it is handled exactly as an
-            // event read outside an admission would be.
-            AdmissionWait::Peer(event) => return self.handle_event(state, event, queued).await,
-            AdmissionWait::Continue => {}
+        let admission = self
+            .drive_admission(state, queued.clone(), drive_at)
+            .await?;
+        if let Some(step) = self
+            .settle_admission(state, admission, queued.clone())
+            .await?
+        {
+            return Ok(step);
         }
         if state.streams.has_pending_send() {
             // A chunk still waiting for admission cannot be joined by another:
@@ -213,8 +218,11 @@ where
             // admission is driven against a freshly measured budget.
             return Ok(Step::Continue);
         }
-        if self.drain_parked(state, queued.clone()).await? {
-            return Ok(Step::Closed);
+        if let Some(step) = self
+            .settle_upkeep(state, queued.clone(), Upkeep::Parked)
+            .await?
+        {
+            return Ok(step);
         }
         let event = self.next_event(state).await;
         self.handle_event(state, event, queued).await
@@ -239,7 +247,7 @@ where
     }
 
     /// Route one loop event to its handler.
-    async fn handle_event(
+    pub(super) async fn handle_event(
         &mut self,
         state: &mut LoopState<'_>,
         event: Event<F::Frame>,
@@ -256,9 +264,9 @@ where
                 Ok(Step::Continue)
             }
             Event::Pushes(pushes) => self.write_pushes(state, pushes, queued).await,
-            Event::LanesIdle => {
+            Event::LanesIdle | Event::InactivityDue => {
                 // Every push handle has been dropped, so only the inbound read
-                // can produce work from here on.
+                // can produce work; or the next step delivers a due expiry.
                 Ok(Step::Continue)
             }
             Event::Handler(outcome) => {

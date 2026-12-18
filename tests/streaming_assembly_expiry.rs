@@ -1,4 +1,4 @@
-//! Deterministic expiry of a streaming assembly during a connection read wait.
+//! Expiry of a streaming assembly during a connection read wait.
 //!
 //! The connection loop purges at the start of a step and waits for the next
 //! frame only until the earliest assembly deadline. This test drives a real
@@ -45,7 +45,9 @@ const ROUTE: u32 = 92;
 const BUFFER_CAPACITY: usize = 512;
 const CORRELATION_ID: Option<u64> = Some(31);
 const WAIT: Duration = Duration::from_secs(2);
-const DEADLINE: Duration = Duration::from_millis(1);
+// Assembly expiry uses the real standard-library clock. Leave scheduling
+// margin for first-chunk admission before testing expiry during the read wait.
+const DEADLINE: Duration = Duration::from_secs(1);
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -236,7 +238,12 @@ async fn run_continuation_body(
     send_assembly(client, &first).await?;
     timeout(WAIT, probe.first_chunk_seen.notified())
         .await
-        .map_err(|_| "the handler never received the first chunk")?;
+        .map_err(|_| {
+            format!(
+                "the handler never received the first chunk; observed={:?}",
+                probe.observed.lock(),
+            )
+        })?;
 
     // The loop has delivered the first chunk; wait until it parks on the
     // reader, which is the read wait the deadline must pass during.

@@ -38,7 +38,7 @@ async fn buffered_frame_signals_an_unobserved_peer() -> io::Result<()> {
         Ok(Dispatch::Continue)
     };
     let mut reader = stream::iter([Ok(1_u8)]);
-    let mut pending = None;
+    let mut pending: Option<Buffered<u8>> = None;
 
     let waited = timeout(
         Duration::from_secs(120),
@@ -60,7 +60,10 @@ async fn buffered_frame_signals_an_unobserved_peer() -> io::Result<()> {
     .map_err(|_| io::Error::other("a buffered frame pinned the response wait"))?;
     waited?;
 
-    ensure(pending == Some(1), "the pipelined frame stays buffered")?;
+    ensure(
+        pending.as_ref().map(|buffered| buffered.item) == Some(1),
+        "the pipelined frame stays buffered",
+    )?;
     ensure(
         cause.get() == Some(&UnobservedCause::BufferedRequest),
         "the cancellation warning must name the buffered request",
@@ -95,7 +98,10 @@ async fn a_frame_buffered_before_the_dispatch_is_signalled() -> io::Result<()> {
         Ok(Dispatch::Continue)
     };
     let mut reader = stream::pending::<io::Result<u8>>();
-    let mut pending = Some(1_u8);
+    let mut pending = Some(Buffered {
+        item: 1,
+        read_at: tokio::time::Instant::now(),
+    });
 
     let waited = timeout(
         Duration::from_secs(120),
@@ -117,7 +123,10 @@ async fn a_frame_buffered_before_the_dispatch_is_signalled() -> io::Result<()> {
     .map_err(|_| io::Error::other("a buffered frame pinned the response wait"))?;
     waited?;
 
-    ensure(pending == Some(1), "the pipelined frame stays buffered")?;
+    ensure(
+        pending.as_ref().map(|buffered| buffered.item) == Some(1),
+        "the pipelined frame stays buffered",
+    )?;
     ensure(
         cause.get() == Some(&UnobservedCause::BufferedRequest),
         "the cancellation warning must name the buffered request",
@@ -146,7 +155,7 @@ async fn clean_eof_signals_an_unobserved_peer() -> io::Result<()> {
         Ok(Dispatch::Continue)
     };
     let mut reader = stream::iter([]);
-    let mut pending: Option<u8> = None;
+    let mut pending: Option<Buffered<u8>> = None;
 
     let waited = timeout(
         Duration::from_secs(120),
@@ -200,7 +209,7 @@ async fn a_graceful_close_stops_reading_without_cancelling_the_response() -> io:
         Ok(Dispatch::Continue)
     };
     let mut reader = stream::iter([Ok(1_u8)]);
-    let mut pending = None;
+    let mut pending: Option<Buffered<u8>> = None;
 
     let dispatch = handle_watching_peer(
         handling,
@@ -242,7 +251,7 @@ async fn read_error_fails_the_connection() -> io::Result<()> {
     let cause = OnceLock::new();
     let handling = std::future::pending::<io::Result<Dispatch>>();
     let mut reader = stream::iter([Err(io::Error::other("peer read failed"))]);
-    let mut pending: Option<u8> = None;
+    let mut pending: Option<Buffered<u8>> = None;
 
     let error = handle_watching_peer(
         handling,

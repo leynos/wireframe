@@ -20,7 +20,11 @@ use super::{
     WireframeProtocol,
     dispatch::ProtocolDispatch,
 };
-use crate::{codec::EofError, push::PushHandle};
+use crate::{
+    codec::EofError,
+    inactivity::{InactivityDecision, InactivityExpiry},
+    push::PushHandle,
+};
 
 /// Callbacks used by the connection actor.
 ///
@@ -35,8 +39,8 @@ use crate::{codec::EofError, push::PushHandle};
 /// not one per hook. The protocol object itself may be shared by independent
 /// connections, so its own fields cannot hold per-connection state. Callbacks
 /// on one connection share a single [`ConnectionContext`], which is the
-/// designated home for that state; it is currently empty, so callbacks cannot
-/// store connection-local state yet.
+/// designated home for that state; it carries the connection's identity and
+/// inactivity handle, and callbacks cannot store their own state in it yet.
 /// Setup runs at most once per value; the remaining hooks run on every call.
 pub enum ProtocolHooks<F, E> {
     /// No hooks are installed.
@@ -120,6 +124,38 @@ impl<F, E> ProtocolHooks<F, E> {
             Self::None => {}
             Self::Protocol(dispatch) => dispatch.on_eof(error, partial_data, ctx),
             Self::Custom(custom) => custom.on_eof(error, partial_data, ctx),
+        }
+    }
+
+    /// Run the `on_inactivity_expired` hook, closing when none is registered.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use bytes::Bytes;
+    /// use wireframe::{
+    ///     hooks::{ConnectionContext, ProtocolHooks},
+    ///     inactivity::{InactivityDecision, InactivityExpiry},
+    /// };
+    ///
+    /// let mut hooks = ProtocolHooks::<Bytes, ()>::default();
+    /// let mut expiry = InactivityExpiry::new(Duration::from_secs(30));
+    ///
+    /// let decision = hooks.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
+    ///
+    /// assert_eq!(decision, InactivityDecision::Close);
+    /// ```
+    pub fn on_inactivity_expired(
+        &mut self,
+        expiry: &mut InactivityExpiry<F>,
+        ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        match self {
+            Self::None => InactivityDecision::default(),
+            Self::Protocol(dispatch) => dispatch.on_inactivity_expired(expiry, ctx),
+            Self::Custom(custom) => custom.on_inactivity_expired(expiry, ctx),
         }
     }
 

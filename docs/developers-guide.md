@@ -713,6 +713,58 @@ so a terminal first fragment follows the same index rule as a partial one. The
 [fragment design](generic-message-fragmentation-and-re-assembly-design.md)
 describes the surrounding reassembly boundary.
 
+### Inactivity deadline
+
+`src/inactivity/` owns the per-connection inactivity deadline recorded in
+[ADR 032](adrs/adr-0032-per-connection-inactivity-deadline.md). The deadline is
+one `Option<tokio::time::Instant>` in a `watch` channel. `InactivityHandle`
+writes it and `InactivityTimer`, which only the connection loop holds, reads it.
+`process_stream` arms the handle before protocol setup runs and stores it in
+the `ConnectionContext`, so the frame pipeline, which owns that context, is the
+one place that records activity:
+
+- `stream_frame::dispatch_frame` records `ActivityEvent::FrameDecoded` for every
+  decoded frame;
+- `core::decode_and_assemble` records `ActivityEvent::MessageCompleted` for an
+  outcome that completes a logical message; and
+- `FramePipeline::on_command_end` records `ActivityEvent::CommandEnded` after
+  the protocol's own completion hook.
+
+`ActivityRule::counts` decides which of those re-arm the deadline. Add a new
+kind of activity as an `ActivityEvent`, and decide in that one function which
+rules count it. `ConnectionProtocol` first asks the `ReplySubject` whether the
+event counts at all: `stream_close::forward_attributed` names the subject for
+the one reply it forwards, so the end of a streaming handler's reply to a body
+that is still arriving never reaches the deadline, and restores it afterwards.
+
+`stream_reads::read_event` races `inactivity::expired` against the wait for the
+transport, ahead of the read, and reports `Event::InactivityDue`. The race
+covers that wait alone: once an item has been read, resolving it may hold the
+connection in a decoder quarantine, which an expiry must not cut short. That
+event does no work: `Connection::expire_inactivity`, in `stream_inactivity`, is
+the only place an expiry is delivered, so a connection that never reaches the
+idle race still expires. It runs twice in a step, each time after awaited work
+that may have crossed the deadline and before a buffered frame can be
+dispatched: `upkeep` judges it once stalled and expired bodies have been failed
+(`Upkeep::Bodies`), and again once parked messages have been dispatched
+(`Upkeep::Parked`). It reads the clock itself for that reason, and it loops
+while an expiry's frames are written, because that write is awaited and can
+outlast the period it re-armed. The step checks a requested close before it
+judges the deadline, so a close already recorded wins at that same boundary;
+the idle race reports `Event::CloseRequested` ahead of `Event::InactivityDue`
+for the same reason. Any new await in the step that precedes a frame dispatch
+needs the same treatment. A frame buffered while the loop was busy carries its
+arrival instant in `InboundFrames::pending_since`: one read before the deadline
+passed is dispatched before the deadline is judged, and one read afterwards is
+not. The decision is applied to the deadline before writing anything. A
+connection that stays open writes the hook's frames through `write_pushes`; a
+closing one writes them through `close_with_pushes`, after the frames its push
+queues already held, with every write bounded by `PEER_CLOSED_RESPONSE_GRACE`.
+
+Tests drive the deadline with a paused Tokio clock and assert exact virtual
+instants; see `tests/connection_inactivity.rs` and
+`tests/features/connection_inactivity.feature`.
+
 ### Deferred handler responses
 
 A handler registered with `WireframeApp::route_response` returns a
@@ -1654,8 +1706,8 @@ Two former sources of nested sharing are gone rather than boxed:
 
 ### Preamble handshake boundary
 
-A connection task completes the preamble handshake before dispatch to
-`PreparedApp`, and the order is fixed:
+On the legacy/default path, a connection task completes the preamble handshake
+before dispatch to `PreparedApp`, in this order:
 
 1. `read_preamble_with_timeout` reads and decodes the optional preamble under
    `preamble_timeout`. Servers start with `DEFAULT_PREAMBLE_TIMEOUT` (10 s);
@@ -1724,6 +1776,40 @@ contract and is adapted to `PreambleExchangeError::Io`, so a legacy error is
 never interpreted as a rejection. A unit preamble with a reply handler is the
 supported route for text and server-first greetings until the negotiated
 transport entry point in RFC 0005 lands.
+
+#### Typed decoder path
+
+Registering `WireframeServer::with_preamble_decoder` selects an opt-in typed
+path. A synchronous `PreambleDecoder<T>` maps raw buffered bytes to
+`PreambleDecodeStep`: `NeedMore`, `Complete`, consumer `Reject`, or `Malformed`.
+`decode_bincode_prefix` adapts bincode to these steps, and
+`PreambleDecodeStep::try_map` can validate a completed value. The paired
+`PreambleRejectionHandler` receives `PreambleRejection<R>`, which keeps the
+consumer reason separate from framework timeout, I/O, size-limit, malformed,
+and invalid-boundary failures. See the
+[preamble validator guide](preamble-validator.md), the
+[server configuration guide](server/configuration.md), and
+[RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md).
+
+Internally, `src/server/preamble_strategy.rs` keeps the decoder and callback
+paired while erasing the rejection type.
+`src/server/connection_spawner_typed.rs` provides `read_handshake` and
+`run_failure`; prepared runtime state in
+`src/server/runtime/server/prepared.rs` carries the strategy into each
+connection. Registering a typed pair replaces the legacy read and failure
+stages above; the existing success callback, leftover replay, and application
+dispatch still follow successful decoding. Without a typed pair, the legacy
+path remains in use.
+
+Keep the read deadline limited to decoding, replay bytes after `consumed`, and
+preserve shutdown cancellation around both the read and best-effort rejection
+reply. Record metrics before invoking the callback: consumer rejections use
+`wireframe_preamble_rejections_total{reason="decoder_rejection"}`, while
+framework failures use `wireframe_decode_rejections_total{path="preamble"}`
+with the fixed `limit_exceeded` or `decode_error` reason. Record only the
+selected counter for each failure. At most one failure handler is invoked for a
+rejection; shutdown may cancel the task before the callback starts or abandon a
+best-effort reply. Consumer reason values must not become metric labels.
 
 ### Issue #640: local ownership hot paths
 

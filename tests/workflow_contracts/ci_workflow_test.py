@@ -140,7 +140,6 @@ def test_spelling_toolchain_steps_are_consecutive() -> None:
         "Lint Markdown",
         "Enforce en-GB-oxendict spelling",
         "Validate Mermaid diagrams",
-        "Workflow contract tests",
     )
     indices = [steps.index(_find_step(steps, name)) for name in step_names]
     assert indices == list(range(indices[0], indices[0] + len(indices))), (

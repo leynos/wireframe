@@ -9,10 +9,14 @@
 //! The type keeps the migration path from the former struct-of-closures
 //! representation explicit: existing callers replace a `ProtocolHooks { .. }`
 //! literal with `CustomProtocolHooks { .. }.into()`, while a protocol-based
-//! application keeps one strong owner instead of six forwarded closures.
+//! application keeps one strong owner instead of one forwarded closure per hook.
 
 use super::ConnectionContext;
-use crate::{codec::EofError, push::PushHandle};
+use crate::{
+    codec::EofError,
+    inactivity::{InactivityDecision, InactivityExpiry},
+    push::PushHandle,
+};
 
 /// Type alias for the `before_send` callback.
 type BeforeSendHook<F> = Box<dyn FnMut(&mut F, &mut ConnectionContext) + Send + 'static>;
@@ -33,6 +37,13 @@ type StreamEndHook<F> = Box<dyn FnMut(&mut ConnectionContext) -> Option<F> + Sen
 /// Type alias for the `on_eof` callback.
 type OnEofHook = Box<dyn FnMut(&EofError, &[u8], &mut ConnectionContext) + Send + 'static>;
 
+/// Type alias for the `on_inactivity_expired` callback.
+type OnInactivityExpiredHook<F> = Box<
+    dyn FnMut(&mut InactivityExpiry<F>, &mut ConnectionContext) -> InactivityDecision
+        + Send
+        + 'static,
+>;
+
 /// Independently registered protocol callbacks.
 ///
 /// Each slot is optional and runs only when a caller registers it. This is the
@@ -44,7 +55,7 @@ type OnEofHook = Box<dyn FnMut(&EofError, &[u8], &mut ConnectionContext) + Send 
 /// # Migration
 ///
 /// A value that previously used a structural `ProtocolHooks { .. }` literal is
-/// now a [`CustomProtocolHooks`] literal with the same six fields:
+/// now a [`CustomProtocolHooks`] literal with the same fields:
 ///
 /// ```
 /// use bytes::Bytes;
@@ -79,6 +90,9 @@ pub struct CustomProtocolHooks<F, E> {
     pub stream_end: Option<StreamEndHook<F>>,
     /// Callback for an EOF condition, run by [`super::ProtocolHooks::on_eof`].
     pub on_eof: Option<OnEofHook>,
+    /// Callback for an expired inactivity deadline, run by
+    /// [`super::ProtocolHooks::on_inactivity_expired`].
+    pub on_inactivity_expired: Option<OnInactivityExpiredHook<F>>,
 }
 
 impl<F, E> Default for CustomProtocolHooks<F, E> {
@@ -90,6 +104,7 @@ impl<F, E> Default for CustomProtocolHooks<F, E> {
             handle_error: None,
             stream_end: None,
             on_eof: None,
+            on_inactivity_expired: None,
         }
     }
 }
@@ -142,5 +157,16 @@ impl<F, E> CustomProtocolHooks<F, E> {
         if let Some(hook) = &mut self.on_eof {
             hook(error, partial_data, ctx);
         }
+    }
+
+    /// Run the `on_inactivity_expired` hook, closing when none is registered.
+    pub(super) fn on_inactivity_expired(
+        &mut self,
+        expiry: &mut InactivityExpiry<F>,
+        ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        self.on_inactivity_expired
+            .as_mut()
+            .map_or_else(InactivityDecision::default, |hook| hook(expiry, ctx))
     }
 }

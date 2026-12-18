@@ -43,7 +43,16 @@ use super::{
 #[cfg(feature = "metrics")]
 use crate::metrics::StreamingBodyOutcome;
 use crate::{
-    app::{BudgetBytes, Envelope, MemoryBudgets, ResponseHandler, StreamingHandler, WireframeApp},
+    app::{
+        BudgetBytes,
+        Envelope,
+        MAX_MESSAGE_ASSEMBLY_EXPIRY,
+        MemoryBudgets,
+        MessageAssemblyConfig,
+        ResponseHandler,
+        StreamingHandler,
+        WireframeApp,
+    },
     request::{RequestBodyStream, RequestParts},
     response::Response,
     test_helpers::{TestAssembler, continuation_frame_payload, first_frame_payload},
@@ -74,14 +83,14 @@ const CONNECTION_BUDGET: usize = 500;
 ///
 /// The teardown bound is a whole read timeout, so a little slack is allowed on
 /// top for scheduling at one virtual instant.
-const END_WAIT: Duration = Duration::from_millis(200);
+pub(super) const END_WAIT: Duration = Duration::from_millis(200);
 
 /// Bound for a scenario that only settles once the stall bound has passed.
 ///
 /// The clock is paused, so reaching the bound costs no real time, and the
 /// slack lets the reply and the close arrive at the same virtual instant as
 /// the body that was abandoned for them.
-fn past_stall_bound() -> Duration { STALLED_BODY_BOUND + STEP_WAIT }
+pub(super) fn past_stall_bound() -> Duration { STALLED_BODY_BOUND + STEP_WAIT }
 
 /// Handler that announces itself and then never touches its body.
 ///
@@ -125,6 +134,16 @@ fn budget(bytes: usize) -> TestResult<BudgetBytes> {
         .ok_or_else(|| format!("a budget of {bytes} bytes must be non-zero").into())
 }
 
+/// Expiry that keeps a partial assembly alive for a whole paused-clock test.
+///
+/// `MessageAssemblyState` stamps its deadlines with `std::time::Instant`, which
+/// a paused Tokio clock never advances. Under the 30 second default, a scenario
+/// whose virtual time passes that mark sees the converted deadline overdue and
+/// the loop spins on it for 30 real seconds. No scenario relies on an assembly
+/// expiring, so the expiry is the longest the configuration accepts, 24 hours,
+/// beyond any virtual time they reach.
+const ASSEMBLY_EXPIRY: Duration = MAX_MESSAGE_ASSEMBLY_EXPIRY;
+
 /// Build the application every scenario drives.
 fn stalled_app(handler: StreamingHandler) -> TestResult<App> {
     let budgets = MemoryBudgets::new(
@@ -134,6 +153,7 @@ fn stalled_app(handler: StreamingHandler) -> TestResult<App> {
     );
     WireframeApp::new()
         .map(|app| app.with_message_assembler(TestAssembler))
+        .map(|app| app.message_assembly(MessageAssemblyConfig::new().with_expiry(ASSEMBLY_EXPIRY)))
         .and_then(|app| app.streaming_route(STALLED_ROUTE, handler))
         .and_then(|app| app.route_response(PROBE_ROUTE, probe_reply()))
         .map(|app| app.memory_budgets(budgets))

@@ -4,16 +4,24 @@
 //! callback, and [`WireframeServer::on_preamble_decode_outcome`] installs an
 //! outcome callback that can continue with a framed application or hand the
 //! stream to a raw phase. Both fill the same success slot, so the last
-//! registration takes effect. [`PreambleOutcome`] and the hand-over types are
+//! registration takes effect. [`PreambleOutcome`](crate::server::PreambleOutcome) and the hand-over types are
 //! defined in `src/server/handover.rs`.
+//!
+//! This module also registers an opt-in typed decoder paired with its rejection
+//! handler. The connection spawner uses the typed pair in preference to legacy
+//! failure handling; selecting `with_preamble` clears the configured pair and
+//! legacy callbacks.
 
 use core::marker::PhantomData;
 use std::{io, sync::Arc, time::Duration};
 
-use bincode::error::DecodeError;
 use futures::future::BoxFuture;
 
 use super::WireframeServer;
+#[path = "preamble_callbacks.rs"]
+mod callbacks;
+pub use callbacks::{FailureCallback, OutcomeCallback};
+
 /// Default deadline for a connection preamble exchange.
 ///
 /// [`WireframeServer::new`] and [`WireframeServer::from_app`] install this
@@ -35,15 +43,14 @@ pub use crate::preamble::DEFAULT_PREAMBLE_TIMEOUT;
 use crate::{
     app::Packet,
     codec::FrameCodec,
-    preamble::Preamble,
+    preamble::{Preamble, PreambleDecoder, PreambleRejection},
     serializer::Serializer,
     server::{
         AppFactory,
-        PreambleOutcome,
         PreambleSuccessHandler,
         PreambleSuccessSlot,
-        PreambleWriteView,
         ServerState,
+        preamble_strategy::paired_strategy,
     },
 };
 
@@ -61,7 +68,7 @@ where
     /// [`crate::preamble::Preamble`] for incoming connections.
     ///
     /// Calling this method drops any previously configured preamble handlers
-    /// (both success and failure).
+    /// (both success and failure), including a paired typed decoder.
     ///
     /// # Examples
     ///
@@ -85,6 +92,7 @@ where
             workers: self.workers,
             on_preamble_success: None,
             on_preamble_failure: None,
+            preamble_strategy: None,
             ready_tx: self.ready_tx,
             backoff_config: self.backoff_config,
             preamble_timeout: self.preamble_timeout,
@@ -92,6 +100,63 @@ where
             _app: self._app,
             _preamble: PhantomData,
         }
+    }
+
+    /// Pair an opt-in preamble decoder with its typed rejection handler.
+    ///
+    /// The decoder receives raw bytes, starting with an empty buffer; the
+    /// framework owns bounded reads and leftover replay. The existing success
+    /// handler still runs after decoding. On rejection only this paired handler
+    /// runs, taking precedence over the legacy failure callback regardless of
+    /// registration order. Repeated calls replace the whole pair.
+    ///
+    /// Registration works before or after binding. Calling
+    /// [`with_preamble`](Self::with_preamble) clears this pair and both legacy
+    /// handlers. The preamble deadline covers reads only and is delivered as
+    /// [`PreambleRejection::TimedOut`]. Shutdown can cancel either the read or
+    /// the callback, abandoning a best-effort reply.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use wireframe::{
+    ///     app::WireframeApp,
+    ///     preamble::{PreambleRejection, decode_bincode_prefix},
+    ///     server::WireframeServer,
+    /// };
+    ///
+    /// let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+    ///     .with_preamble::<u8>()
+    ///     .with_preamble_decoder(
+    ///         |bytes: &[u8]| {
+    ///             decode_bincode_prefix::<u8, u8>(bytes).try_map(|version| {
+    ///                 if version == 1 {
+    ///                     Ok(version)
+    ///                 } else {
+    ///                     Err(version)
+    ///                 }
+    ///             })
+    ///         },
+    ///         |rejection: &PreambleRejection<u8>, _stream| {
+    ///             let _reason = rejection.reason();
+    ///             Box::pin(async { Ok(()) })
+    ///         },
+    ///     );
+    /// ```
+    #[must_use]
+    pub fn with_preamble_decoder<D, H>(mut self, decoder: D, handler: H) -> Self
+    where
+        D: PreambleDecoder<T>,
+        H: for<'a> Fn(
+                &'a PreambleRejection<D::Rejection>,
+                &'a mut tokio::net::TcpStream,
+            ) -> BoxFuture<'a, io::Result<()>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.preamble_strategy = Some(paired_strategy(decoder, Arc::new(handler)));
+        self
     }
 
     /// Configure a timeout for reading the connection preamble.
@@ -108,9 +173,11 @@ where
     /// call the opt-out to remove the bound.
     ///
     /// The deadline covers the whole read, including the wait for the first
-    /// byte, when the preamble is non-empty. A preamble that encodes to no
-    /// bytes, such as `()`, is decoded from an empty buffer without reading
-    /// anything, so this deadline is never reached for it. Any non-empty
+    /// byte, when the preamble is non-empty. With the default bincode decoder,
+    /// a preamble that encodes to no bytes, such as `()`, is decoded from an
+    /// empty buffer without reading anything, so the deadline is never reached
+    /// for it. A typed decoder follows its own decode steps and may request
+    /// bytes even for `()`. Any non-empty
     /// preamble is read before the server writes anything, so a client that
     /// waits for a server greeting blocks until an outer layer sends that
     /// greeting; the server does not speak first.
@@ -208,11 +275,13 @@ where
     ///
     /// Unlike [`on_preamble_decode_success`](Self::on_preamble_decode_success),
     /// whose only successful outcome is entering the framed application, this
-    /// handler returns a [`PreambleOutcome`]. It can finish the negotiation by
-    /// writing through the borrowed [`PreambleWriteView`] and then either
-    /// continue into the framed application ([`PreambleOutcome::Framed`]) or
+    /// handler returns a [`PreambleOutcome`](crate::server::PreambleOutcome). It can finish the
+    /// negotiation by writing through the borrowed
+    /// [`PreambleWriteView`](crate::server::PreambleWriteView) and then either
+    /// continue into the framed application
+    /// ([`PreambleOutcome::Framed`](crate::server::PreambleOutcome::Framed)) or
     /// hand the owned stream and the exact unread bytes to application code
-    /// ([`PreambleOutcome::Handover`]). The view cannot read, so the callback
+    /// ([`PreambleOutcome::Handover`](crate::server::PreambleOutcome::Handover)). The view cannot read, so the callback
     /// cannot consume bytes that belong to the raw phase.
     ///
     /// A hand-over connection never enters `WireframeApp`. It remains counted
@@ -253,13 +322,7 @@ where
     #[must_use]
     pub fn on_preamble_decode_outcome<H>(mut self, handler: H) -> Self
     where
-        H: for<'a> Fn(
-                &'a T,
-                &'a mut PreambleWriteView<'a>,
-            ) -> BoxFuture<'a, io::Result<PreambleOutcome>>
-            + Send
-            + Sync
-            + 'static,
+        H: OutcomeCallback<T>,
     {
         self.on_preamble_success = Some(PreambleSuccessSlot::Outcome(Arc::new(handler)));
         self
@@ -271,6 +334,11 @@ where
     /// [`tokio::net::TcpStream`] so it may emit a response before the
     /// connection is closed. This callback is awaited; if it returns an
     /// error, the error is logged and the connection is closed.
+    ///
+    /// While a typed decoder pair is installed by
+    /// [`with_preamble_decoder`](Self::with_preamble_decoder), this legacy
+    /// callback remains dormant regardless of registration order. Calling
+    /// [`with_preamble`](Self::with_preamble) clears both callbacks and the pair.
     ///
     /// # Examples
     ///
@@ -291,15 +359,9 @@ where
     #[must_use]
     pub fn on_preamble_decode_failure<H>(mut self, handler: H) -> Self
     where
-        H: for<'a> Fn(
-                &'a DecodeError,
-                &'a mut tokio::net::TcpStream,
-            ) -> BoxFuture<'a, io::Result<()>>
-            + Send
-            + Sync
-            + 'static,
+        H: FailureCallback,
     {
-        self.on_preamble_failure = Some(std::sync::Arc::new(handler));
+        self.on_preamble_failure = Some(Arc::new(handler));
         self
     }
 }

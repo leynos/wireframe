@@ -34,7 +34,7 @@ use futures::{Stream, StreamExt};
 use log::debug;
 use tokio_util::sync::CancellationToken;
 
-use super::super::frame_handling::Dispatch;
+use super::{super::frame_handling::Dispatch, frames::Buffered};
 use crate::connection::UnobservedCause;
 
 /// The two peer-state tokens one dispatch observes.
@@ -72,7 +72,7 @@ pub(super) struct PeerWatch<'a, 'b, R, F> {
     /// Peer-state tokens for this dispatch.
     pub(super) observation: PeerObservation<'b>,
     /// Buffer for at most one frame read during the action.
-    pub(super) pending_frame: &'a mut Option<F>,
+    pub(super) pending_frame: &'a mut Option<Buffered<F>>,
 }
 
 /// Await `handling` while watching the reader for a peer disconnect.
@@ -150,7 +150,7 @@ where
 /// wait through the actor; a read error simply fails the connection.
 async fn settle_read<H, F>(
     next: Option<io::Result<F>>,
-    pending_frame: &mut Option<F>,
+    pending_frame: &mut Option<Buffered<F>>,
     handling: Pin<&mut H>,
     observation: PeerObservation<'_>,
 ) -> io::Result<Dispatch>
@@ -164,7 +164,7 @@ where
     } = observation;
     match next {
         Some(Ok(frame)) => {
-            *pending_frame = Some(frame);
+            *pending_frame = Some(Buffered::new(frame));
             await_unobserved_peer(
                 handling,
                 unobserved,

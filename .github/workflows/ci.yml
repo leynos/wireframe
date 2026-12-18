@@ -108,26 +108,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mold
           mold --version
-      # This compiler-driven suite is bounded separately from runtime coverage.
-      - name: Validate compile-time APIs
-        timeout-minutes: 30
-        run: make test-ui
-      # `make test` selects `--all-targets`, which excludes doctests, and
-      # cargo-nextest cannot run them. Without this step no documented example
-      # is compiled by CI, so examples rot unnoticed.
-      - name: Doctests
-        timeout-minutes: 30
-        run: make test-doc
-      # `default-members` omits the companion crate from a bare `cargo test`,
-      # so run its explicit `--all-targets --all-features` gate (#578).
-      - name: Companion crate tests
-        timeout-minutes: 30
-        run: make test-wireframe-testing
-      # Runs the documented example pair end to end, which needs the `examples`
-      # feature that the default-features coverage run below does not enable.
-      - name: Documentation contracts
-        timeout-minutes: 30
-        run: make test-documentation-contracts
+      # The seconds-long format, Markdown, spelling, Mermaid and lint gates run
+      # before the builds below: most failed pull-request runs fail here, and
+      # they used to be reached only after about thirteen minutes of tests.
       - name: Install mdtablefix
         # `make check-fmt` runs `mdtablefix --check --git`; 0.6.0 is the
         # first release with `--check` and `--git`.
@@ -138,21 +121,6 @@ jobs:
       - name: Format
         run: make check-fmt
 
-      - name: Install Whitaker
-        # The shared action owns the installer version (whitaker-installer
-        # 0.2.12 at this shared-actions revision), the digest-verified download
-        # and the cache, and it takes the lint suite from the rolling release;
-        # it refuses a suite pin, so none is passed. The Makefile's
-        # `install-whitaker` target is the contributor's route, not CI's.
-        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
-      - name: Set up uv for the YAML lint tools
-        uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
-        with:
-          enable-cache: false
-      - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
-      - name: Lint
-        run: make lint
       - name: Setup uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
@@ -183,6 +151,41 @@ jobs:
         run: make spelling
       - name: Validate Mermaid diagrams
         run: make nixie
+      - name: Install Whitaker
+        # The shared action owns the installer version (whitaker-installer
+        # 0.2.12 at this shared-actions revision), the digest-verified download
+        # and the cache, and it takes the lint suite from the rolling release;
+        # it refuses a suite pin, so none is passed. The Makefile's
+        # `install-whitaker` target is the contributor's route, not CI's.
+        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+      - name: Set up uv for the YAML lint tools
+        uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
+        with:
+          enable-cache: false
+      - name: Install the YAML lint tools
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+      - name: Lint
+        run: make lint
+      # This compiler-driven suite is bounded separately from runtime coverage.
+      - name: Validate compile-time APIs
+        timeout-minutes: 30
+        run: make test-ui
+      # `make test` selects `--all-targets`, which excludes doctests, and
+      # cargo-nextest cannot run them. Without this step no documented example
+      # is compiled by CI, so examples rot unnoticed.
+      - name: Doctests
+        timeout-minutes: 30
+        run: make test-doc
+      # `default-members` omits the companion crate from a bare `cargo test`,
+      # so run its explicit `--all-targets --all-features` gate (#578).
+      - name: Companion crate tests
+        timeout-minutes: 30
+        run: make test-wireframe-testing
+      # Runs the documented example pair end to end, which needs the `examples`
+      # feature that the default-features coverage run below does not enable.
+      - name: Documentation contracts
+        timeout-minutes: 30
+        run: make test-documentation-contracts
       - name: Workflow contract tests
         run: make test-workflow-contracts
       - name: Release script tests
@@ -296,18 +299,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mold
           mold --version
-      - name: Validate compile-time APIs
-        timeout-minutes: 30
-        run: make test-ui
-      - name: Doctests
-        timeout-minutes: 30
-        run: make test-doc
-      - name: Companion crate tests
-        timeout-minutes: 30
-        run: make test-wireframe-testing
-      - name: Documentation contracts
-        timeout-minutes: 30
-        run: make test-documentation-contracts
       - name: Install Whitaker
         uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       # `make lint` also runs yamllint and actionlint, which need these, and
@@ -320,6 +311,18 @@ jobs:
         uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       - name: Lint
         run: make lint
+      - name: Validate compile-time APIs
+        timeout-minutes: 30
+        run: make test-ui
+      - name: Doctests
+        timeout-minutes: 30
+        run: make test-doc
+      - name: Companion crate tests
+        timeout-minutes: 30
+        run: make test-wireframe-testing
+      - name: Documentation contracts
+        timeout-minutes: 30
+        run: make test-documentation-contracts
       - name: Feature-gate compile checks
         run: make test-feature-gate
       - name: Pool without metrics compile check

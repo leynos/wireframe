@@ -68,6 +68,7 @@ where
             },
         ))),
         on_failure: None,
+        strategy: None,
         timeout: None,
     }
 }
