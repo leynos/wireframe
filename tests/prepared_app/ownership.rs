@@ -24,9 +24,9 @@ use wireframe::{
     app::{Envelope, Handler, PreparedApp, WireframeApp},
     message_assembler::MessageKey,
     serializer::BincodeSerializer,
-    test_helpers::first_frame_payload,
+    test_helpers::{JoinOutcome, ServerTaskGuard, first_frame_payload},
 };
-use wireframe_testing::{TestResult, drive_prepared_with_frames};
+use wireframe_testing::{TestError, TestResult, drive_prepared_with_frames};
 
 use super::{
     build_frame,
@@ -143,40 +143,45 @@ async fn connection_and_root_clone_keep_every_probe_alive() -> TestResult<()> {
         1,
         first_frame_payload(MessageKey::from(7), b"hello", true, None)?,
     )?;
-    let connection = tokio::spawn(async move {
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
         let (mut client, server) = duplex(1024);
         client.write_all(&frame).await.expect("write request");
         client.shutdown().await.expect("close request stream");
         drop(client);
         connection_root.handle_connection(server).await;
-    });
+    }));
 
-    // Bound the wait: a connection task that stops before dispatch would never
-    // notify, and an unbounded wait would hang the test rather than report it.
-    let entered_result = timeout(Duration::from_secs(2), entered.notified()).await;
-    if entered_result.is_err() {
-        connection.abort();
-        let joined = connection.await;
-        return Err(
-            format!("handler was not entered before the connection ended: {joined:?}").into(),
-        );
+    // The whole scenario runs under the guard, so an early error or panic
+    // aborts and awaits the connection task before propagating.
+    let ((), outcome) = connection
+        .run_and_join_within(Duration::from_secs(5), async {
+            // Bound the wait: a connection task that stops before dispatch
+            // would never notify, and an unbounded wait would hang the test.
+            let entered_result = timeout(Duration::from_secs(2), entered.notified()).await;
+            if entered_result.is_err() {
+                return Err("handler was not entered before the connection ended".into());
+            }
+            check_equal(
+                &ledger.is_empty(),
+                &true,
+                "no application-owned probe should drop while the connection runs",
+            )?;
+            check_equal(
+                &tokens.dropped_ids().is_empty(),
+                &true,
+                "connection state should stay alive while the handler runs",
+            )?;
+            release.notify_one();
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(()) => {}
+        JoinOutcome::Failed(error) => {
+            return Err(format!("connection task failed: {error}").into());
+        }
+        JoinOutcome::TimedOut => return Err("connection did not finish".into()),
     }
-    check_equal(
-        &ledger.is_empty(),
-        &true,
-        "no application-owned probe should drop while the connection runs",
-    )?;
-    check_equal(
-        &tokens.dropped_ids().is_empty(),
-        &true,
-        "connection state should stay alive while the handler runs",
-    )?;
-
-    release.notify_one();
-    timeout(Duration::from_secs(5), connection)
-        .await
-        .map_err(|_| "connection did not finish")?
-        .expect("connection task should not panic");
 
     let created = tokens.created_ids();
     check_equal(

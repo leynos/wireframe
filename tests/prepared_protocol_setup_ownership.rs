@@ -20,6 +20,7 @@ use wireframe::{
     app::{Envelope, Handler},
     hooks::{ConnectionContext, ErasedProtocolError, WireframeProtocol},
     push::PushHandle,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::TestResult;
 
@@ -104,34 +105,38 @@ async fn prepared_setup_holds_one_protocol_reference() -> TestResult<()> {
     )?;
 
     let (client, server) = tokio::io::duplex(64);
-    let connection = tokio::spawn({
+    let connection = ServerTaskGuard::new(tokio::spawn({
         let driven = Arc::clone(&root);
         async move { driven.handle_connection_result(server).await }
-    });
+    }));
 
-    let started = timeout(Duration::from_secs(2), entered_rx.recv()).await;
-    if !matches!(started, Ok(Some(()))) {
-        // Do not leave the connection task running after the probe fails:
-        // abort it and await the stop before reporting.
-        connection.abort();
-        let _stopped = connection.await;
-        return Err("setup did not start".into());
+    let ((), outcome) = connection
+        .run_and_join_within(Duration::from_secs(2), async {
+            let started = timeout(Duration::from_secs(2), entered_rx.recv()).await;
+            if !matches!(started, Ok(Some(()))) {
+                return Err("setup did not start".into());
+            }
+            check_equal(
+                    &Arc::strong_count(&probe),
+                    &3,
+                    "setup holds the template's reference, this probe, and the connection's \
+                     single                  hooks reference",
+                )?;
+            resume_tx
+                .send(())
+                .map_err(|_| "the test still holds the resume receiver")?;
+
+            drop(client);
+            Ok::<(), wireframe_testing::TestError>(())
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => result?,
+        JoinOutcome::Failed(error) => {
+            return Err(format!("the connection task failed: {error}").into());
+        }
+        JoinOutcome::TimedOut => return Err("the connection should finish".into()),
     }
-    check_equal(
-        &Arc::strong_count(&probe),
-        &3,
-        "setup holds the template's reference, this probe, and the connection's single hooks \
-         reference",
-    )?;
-    resume_tx
-        .send(())
-        .map_err(|_| "the test still holds the resume receiver")?;
-
-    drop(client);
-    let joined = timeout(Duration::from_secs(2), connection)
-        .await
-        .map_err(|_| "the connection should finish")?;
-    joined??;
     check_equal(
         &Arc::strong_count(&probe),
         &2,

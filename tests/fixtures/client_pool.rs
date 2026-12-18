@@ -23,6 +23,8 @@ use wireframe::{
 };
 pub use wireframe_testing::TestResult;
 
+use crate::pool_scenario_guard as guard;
+
 /// Bound on the cancellation scenario's waits and teardown.
 const CANCELLATION_GRACE: Duration = Duration::from_secs(1);
 
@@ -84,10 +86,37 @@ pub fn client_pool_world() -> ClientPoolWorld {
     ClientPoolWorld::default()
 }
 
+impl guard::HasPoolServer for ClientPoolWorld {
+    fn server_mut(&mut self) -> &mut Option<PoolTestServer> { &mut self.server }
+}
+
+/// Assert a fresh lease completes a call after the cancelled one drained.
+async fn assert_recovered_call(pool: &TestClientPool) -> TestResult {
+    let lease = timeout(CANCELLATION_GRACE, pool.acquire()).await??;
+    let response: Pong = lease.call(&Ping(2)).await?;
+    if response != Pong(2) {
+        return Err(format!("unexpected response after cancellation: {response:?}").into());
+    }
+    Ok(())
+}
+
 impl ClientPoolWorld {
     async fn start_server(&mut self) -> TestResult {
-        self.server = Some(PoolTestServer::start().await?);
-        Ok(())
+        guard::replace_pool_server(&mut self.server, PoolTestServer::start().await?).await
+    }
+
+    async fn start_late_server_and_pool(&mut self, max_in_flight: usize) -> TestResult {
+        guard::replace_pool_server(
+            &mut self.server,
+            PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?,
+        )
+        .await?;
+        self.connect_pool(
+            ClientPoolConfig::default()
+                .pool_size(1)
+                .max_in_flight_per_socket(max_in_flight),
+        )
+        .await
     }
 
     async fn connect_pool(&mut self, config: ClientPoolConfig) -> TestResult {
@@ -98,6 +127,10 @@ impl ClientPoolWorld {
     }
 
     pub async fn run_warm_reuse_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::warm_reuse_scenario).await
+    }
+
+    async fn warm_reuse_scenario(&mut self) -> TestResult {
         self.start_server().await?;
         self.connect_pool(ClientPoolConfig::default().pool_size(1))
             .await?;
@@ -120,6 +153,10 @@ impl ClientPoolWorld {
     }
 
     pub async fn run_in_flight_limit_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::in_flight_limit_scenario).await
+    }
+
+    async fn in_flight_limit_scenario(&mut self) -> TestResult {
         self.start_server().await?;
         self.connect_pool(
             ClientPoolConfig::default()
@@ -146,6 +183,10 @@ impl ClientPoolWorld {
     }
 
     pub async fn run_waiter_admission_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::waiter_admission_scenario).await
+    }
+
+    async fn waiter_admission_scenario(&mut self) -> TestResult {
         self.start_server().await?;
         self.connect_pool(ClientPoolConfig::default().pool_size(1).max_waiters(1))
             .await?;
@@ -174,6 +215,10 @@ impl ClientPoolWorld {
     }
 
     pub async fn run_idle_recycle_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::idle_recycle_scenario).await
+    }
+
+    async fn idle_recycle_scenario(&mut self) -> TestResult {
         tokio::time::pause();
         self.start_server().await?;
         let idle_timeout = Duration::from_millis(50);
@@ -209,27 +254,18 @@ impl ClientPoolWorld {
     /// The server only writes that late response after the client task is
     /// cancelled, so a reused socket would read a reply nobody asked for.
     pub async fn run_cancelled_call_scenario(&mut self) -> TestResult {
-        self.server =
-            Some(PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?);
-        self.connect_pool(
-            ClientPoolConfig::default()
-                .pool_size(1)
-                .max_in_flight_per_socket(1),
-        )
-        .await?;
+        guard::run_guarded_scenario(self, Self::cancelled_call_scenario).await
+    }
+
+    async fn cancelled_call_scenario(&mut self) -> TestResult {
+        self.start_late_server_and_pool(1).await?;
         let pool = self.pool.as_ref().ok_or("pool missing")?;
         let lease = pool.acquire().await?;
         let call_task = tokio::spawn(async move { lease.call::<Ping, Pong>(&Ping(1)).await });
         let server = self.server.as_ref().ok_or("server missing")?;
         timeout(CANCELLATION_GRACE, server.wait_for_delayed_first_response()).await?;
 
-        call_task.abort();
-        let Err(join_error) = timeout(CANCELLATION_GRACE, call_task).await? else {
-            return Err("cancelled pooled call completed instead of stopping".into());
-        };
-        if !join_error.is_cancelled() {
-            return Err("expected the pooled call task to be cancelled".into());
-        }
+        guard::abort_unfinished_call(call_task, CANCELLATION_GRACE).await?;
 
         server.release_delayed_first_response();
         timeout(
@@ -238,12 +274,8 @@ impl ClientPoolWorld {
         )
         .await?;
 
-        let reacquired_lease = timeout(CANCELLATION_GRACE, pool.acquire()).await??;
+        assert_recovered_call(pool).await?;
         self.cancelled_call_capacity = CancelledCallCapacity::Released;
-        let response: Pong = reacquired_lease.call(&Ping(2)).await?;
-        if response != Pong(2) {
-            return Err(format!("unexpected response after cancellation: {response:?}").into());
-        }
 
         Ok(())
     }
@@ -254,14 +286,11 @@ impl ClientPoolWorld {
     /// cancelled lease is still alive. Before the protocol-permit guard was
     /// added, the retained lease waited forever on the size-one gate.
     pub async fn run_retained_lease_recovery_scenario(&mut self) -> TestResult {
-        self.server =
-            Some(PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?);
-        self.connect_pool(
-            ClientPoolConfig::default()
-                .pool_size(1)
-                .max_in_flight_per_socket(2),
-        )
-        .await?;
+        guard::run_guarded_scenario(self, Self::retained_lease_recovery_scenario).await
+    }
+
+    async fn retained_lease_recovery_scenario(&mut self) -> TestResult {
+        self.start_late_server_and_pool(2).await?;
         let pool = self.pool.as_ref().ok_or("pool missing")?;
         let lease = pool.acquire().await?;
         {

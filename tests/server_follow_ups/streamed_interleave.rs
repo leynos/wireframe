@@ -24,7 +24,7 @@ use tokio_util::codec::Framed;
 use wireframe::{
     WireframeError,
     app::{Envelope, ResponseHandler, WireframeApp},
-    codec::{FrameCodec, LengthDelimitedDecoder},
+    codec::FrameCodec,
     correlation::CorrelatableFrame,
     response::{FrameStream, Response},
 };
@@ -112,8 +112,8 @@ async fn connect_prepared(
     handler: ResponseHandler<Envelope>,
     capture: &HandleCapture,
 ) -> TestResult<(
-    Framed<DuplexStream, LengthDelimitedDecoder>,
-    tokio::task::JoinHandle<std::io::Result<()>>,
+    DuplexStream,
+    wireframe::test_helpers::ServerTaskGuard<std::io::Result<()>>,
 )> {
     let app: WireframeApp = WireframeApp::default()
         .route_response(ROUTE, handler)
@@ -124,20 +124,17 @@ async fn connect_prepared(
         .await
         .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
     let prepared_template = Arc::new(prepared_app);
-    let (mut client, server) = duplex(GATED_BUFFER);
-    let connection =
-        tokio::spawn(async move { prepared_template.handle_connection_result(server).await });
-    client.write_all(&build_request(ROUTE)?).await?;
-    Ok((Framed::new(client, client_codec().decoder()), connection))
+    let (client, server) = duplex(GATED_BUFFER);
+    let connection = wireframe::test_helpers::ServerTaskGuard::new(tokio::spawn(async move {
+        prepared_template.handle_connection_result(server).await
+    }));
+    Ok((client, connection))
 }
 
-/// A push can interleave between two streamed reply frames, at the boundary.
-#[tokio::test]
-async fn a_concurrent_push_interleaves_between_streamed_reply_frames() -> TestResult {
-    let capture = HandleCapture::default();
-    let (release_tx, release_rx) = oneshot::channel();
+/// Build the handler whose reply stream pauses until its checkpoint releases.
+fn checkpoint_handler(release_rx: oneshot::Receiver<()>) -> ResponseHandler<Envelope> {
     let release_slot = Arc::new(Mutex::new(Some(release_rx)));
-    let handler: ResponseHandler<Envelope> = Arc::new(move |_request: &Envelope, _| {
+    Arc::new(move |_request: &Envelope, _| {
         let taken = release_slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -151,42 +148,72 @@ async fn a_concurrent_push_interleaves_between_streamed_reply_frames() -> TestRe
                 Envelope::new(ROUTE, None, vec![SECOND_FOLLOW_UP]),
             ])
         })
-    });
-    let (mut frames, connection) = connect_prepared(handler, &capture).await?;
-    let first_reply = next_frame(&mut frames).await?;
-
-    let handle = capture.handle()?;
-    tokio::spawn(async move {
-        handle
-            .push_high_priority(Bytes::from_static(CONCURRENT_PUSH))
-            .await
     })
-    .await
-    .map_err(|_| TestError::Msg("the push task panicked".into()))?
-    .map_err(|error| TestError::Msg(format!("the push was rejected: {error:?}")))?;
+}
 
-    // The stream is still paused, so the next frame can only be the push. Its
-    // arrival proves the interleave happened at a frame boundary.
-    let push = next_frame(&mut frames).await?;
-    release_tx
-        .send(())
-        .map_err(|()| TestError::Msg("the checkpoint was already released".into()))?;
+/// A push can interleave between two streamed reply frames, at the boundary.
+#[tokio::test]
+async fn a_concurrent_push_interleaves_between_streamed_reply_frames() -> TestResult {
+    let capture = HandleCapture::default();
+    let (release_tx, release_rx) = oneshot::channel();
+    let handler = checkpoint_handler(release_rx);
+    let (mut client, connection) = connect_prepared(handler, &capture).await?;
+    let (frames, outcome) = connection
+        .run_and_join_within(STEP_TIMEOUT, async move {
+            client.write_all(&build_request(ROUTE)?).await?;
+            let mut frames = Framed::new(client, client_codec().decoder());
+            let first_reply = next_frame(&mut frames).await?;
 
-    let second_reply = next_frame(&mut frames).await?;
-    let terminator = next_frame(&mut frames).await?;
-    let first_follow_up = next_frame(&mut frames).await?;
-    let second_follow_up = next_frame(&mut frames).await?;
-    frames.get_mut().shutdown().await?;
-    let end = timeout(STEP_TIMEOUT, frames.next())
-        .await
-        .map_err(|_| TestError::Msg("the connection did not close".into()))?
-        .transpose()
-        .map_err(TestError::from)?;
+            let handle = capture.handle()?;
+            tokio::spawn(async move {
+                handle
+                    .push_high_priority(Bytes::from_static(CONCURRENT_PUSH))
+                    .await
+            })
+            .await
+            .map_err(|_| TestError::Msg("the push task panicked".into()))?
+            .map_err(|error| TestError::Msg(format!("the push was rejected: {error:?}")))?;
 
-    timeout(STEP_TIMEOUT, connection)
-        .await
-        .map_err(|_| TestError::Msg("the connection task did not finish".into()))?
-        .map_err(|_| TestError::Msg("the connection task panicked".into()))??;
+            // The stream is still paused, so the next frame can only be the
+            // push. Its arrival proves the interleave happened at a frame
+            // boundary.
+            let push = next_frame(&mut frames).await?;
+            release_tx
+                .send(())
+                .map_err(|()| TestError::Msg("the checkpoint was already released".into()))?;
+
+            let second_reply = next_frame(&mut frames).await?;
+            let terminator = next_frame(&mut frames).await?;
+            let first_follow_up = next_frame(&mut frames).await?;
+            let second_follow_up = next_frame(&mut frames).await?;
+            frames.get_mut().shutdown().await?;
+            let end = timeout(STEP_TIMEOUT, frames.next())
+                .await
+                .map_err(|_| TestError::Msg("the connection did not close".into()))?
+                .transpose()
+                .map_err(TestError::from)?;
+            Ok::<_, TestError>((
+                first_reply,
+                push,
+                second_reply,
+                terminator,
+                first_follow_up,
+                second_follow_up,
+                end,
+            ))
+        })
+        .await?;
+    match outcome {
+        wireframe::test_helpers::JoinOutcome::Finished(result) => result?,
+        wireframe::test_helpers::JoinOutcome::Failed(_) => {
+            return Err(TestError::Msg("the connection task panicked".into()));
+        }
+        wireframe::test_helpers::JoinOutcome::TimedOut => {
+            return Err(TestError::Msg("the connection task did not finish".into()));
+        }
+    }
+    let (first_reply, push, second_reply, terminator, first_follow_up, second_follow_up, end) =
+        frames;
 
     assert_streamed_gated_frames(
         &[

@@ -13,6 +13,7 @@
 
 use std::{
     net::SocketAddr,
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{
         Arc,
         atomic::{AtomicU32, AtomicU64, Ordering},
@@ -21,10 +22,9 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use tokio::{
     sync::{Notify, oneshot},
-    task::JoinHandle,
     time::timeout,
 };
 use wireframe::{
@@ -33,6 +33,7 @@ use wireframe::{
     response::Response,
     serializer::BincodeSerializer,
     server::{ServerError, WireframeServer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
     TestResult,
@@ -185,9 +186,9 @@ struct ParkedServer {
     /// Address the server is listening on.
     address: SocketAddr,
     /// Trigger that asks the server to drain and stop.
-    shutdown: oneshot::Sender<()>,
+    shutdown: Option<oneshot::Sender<()>>,
     /// Supervisor task, so the test proves the server shut down cleanly.
-    task: JoinHandle<Result<(), ServerError>>,
+    task: Option<ServerTaskGuard<Result<(), ServerError>>>,
 }
 
 /// Build and spawn the parked-test application.
@@ -208,37 +209,73 @@ async fn serve(gate: Arc<Gate>) -> TestResult<ParkedServer> {
         .ok_or_else(|| "server did not report a bound address".to_owned())?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown, shutdown_rx) = oneshot::channel();
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
-    wait_for_server_readiness(ready_rx).await?;
+    }));
+    if let Err(error) = wait_for_server_readiness(ready_rx).await {
+        let _cleanup = task.abort_and_join().await;
+        return Err(error);
+    }
     Ok(ParkedServer {
         address,
-        shutdown,
-        task,
+        shutdown: Some(shutdown),
+        task: Some(task),
     })
 }
 
-/// Stop the server and wait for it to finish.
-async fn finish(server: ParkedServer) -> TestResult {
-    let ParkedServer {
-        address,
-        shutdown,
-        task,
-    } = server;
-    shutdown
-        .send(())
-        .map_err(|()| "the server shutdown receiver was dropped")?;
-    timeout(STEP_WAIT, task)
-        .await
-        .map_err(|_| "the server did not shut down".to_owned())???;
-    wait_for_listener_release(address).await?;
-    Ok(())
+impl ParkedServer {
+    /// Stop the server and wait for it to finish.
+    async fn stop(&mut self) -> TestResult {
+        let mut signal_error = None;
+        if let Some(shutdown) = self.shutdown.take()
+            && shutdown.send(()).is_err()
+        {
+            signal_error = Some("the server shutdown receiver was dropped");
+        }
+        let Some(task) = self.task.take() else {
+            return signal_error.map_or(Ok(()), |error| Err(error.into()));
+        };
+        match task.join_within(STEP_WAIT).await {
+            JoinOutcome::Finished(result) => {
+                result?;
+            }
+            JoinOutcome::Failed(error) => return Err(error.into()),
+            JoinOutcome::TimedOut => return Err("the server did not shut down".into()),
+        }
+        wait_for_listener_release(self.address).await?;
+        signal_error.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// Abort the supervisor and await its termination.
+    async fn abort(&mut self) {
+        let _ = self.shutdown.take();
+        if let Some(task) = self.task.take() {
+            let _cleanup = task.abort_and_join().await;
+        }
+    }
+
+    /// Run `body`, then stop and await the server.
+    async fn run<R>(mut self, body: impl AsyncFnOnce(&mut Self) -> TestResult<R>) -> TestResult<R> {
+        match AssertUnwindSafe(body(&mut self)).catch_unwind().await {
+            Ok(Ok(value)) => {
+                self.stop().await?;
+                Ok(value)
+            }
+            Ok(Err(error)) => {
+                self.abort().await;
+                Err(error)
+            }
+            Err(payload) => {
+                self.abort().await;
+                resume_unwind(payload);
+            }
+        }
+    }
 }
 
 /// Read one reply payload, bounding the wait.
@@ -281,8 +318,18 @@ fn check_report(report: &str, expect: &Expectation<'_>) -> TestResult {
 async fn a_parked_message_reads_its_own_connection() -> TestResult {
     let gate = Arc::new(Gate::default());
     let server = serve(Arc::clone(&gate)).await?;
-    let mut client = Client::connect(server.address).await?;
+    server
+        .run(async move |running| {
+            let mut client = Client::connect(running.address).await?;
+            park_behind_open_stream(&mut client, &gate).await?;
+            let replies = read_parked_replies(&mut client).await?;
+            check_parked_replies(&replies, client.local_addr)
+        })
+        .await
+}
 
+/// Hold the first stream open, park two later requests, then release it.
+async fn park_behind_open_stream(client: &mut Client, gate: &Gate) -> TestResult<()> {
     client.send(PARK_ROUTE, b"first").await?;
     timeout(STEP_WAIT, gate.started.notified())
         .await
@@ -293,20 +340,28 @@ async fn a_parked_message_reads_its_own_connection() -> TestResult {
     client.send(PING_ROUTE, b"").await?;
     tokio::time::sleep(PARK_WINDOW).await;
     gate.release.notify_one();
+    Ok(())
+}
 
-    let first = reply(&mut client).await?;
-    let parked_stream = reply(&mut client).await?;
-    let parked_ping = reply(&mut client).await?;
+/// Read the first and both parked replies in dispatch order.
+async fn read_parked_replies(client: &mut Client) -> TestResult<(String, String, String)> {
+    let first = reply(client).await?;
+    let parked_stream = reply(client).await?;
+    let parked_ping = reply(client).await?;
+    Ok((first, parked_stream, parked_ping))
+}
 
-    let first_id = require(&first, Field::Id)?;
+/// Assert all three replies name the same connection, peer, setup, surface.
+fn check_parked_replies(replies: &(String, String, String), peer: SocketAddr) -> TestResult<()> {
+    let (first, parked_stream, parked_ping) = replies;
+    let first_id = require(first, Field::Id)?;
     if first_id == "0" {
         return Err("the view reported no connection identifier".into());
     }
-    let peer = client.local_addr;
     for (surface, report) in [
-        (Surface::First, &first),
-        (Surface::ParkedStream(1), &parked_stream),
-        (Surface::Parked, &parked_ping),
+        (Surface::First, first),
+        (Surface::ParkedStream(1), parked_stream),
+        (Surface::Parked, parked_ping),
     ] {
         check_report(
             report,
@@ -317,7 +372,5 @@ async fn a_parked_message_reads_its_own_connection() -> TestResult {
             },
         )?;
     }
-
-    finish(server).await?;
     Ok(())
 }

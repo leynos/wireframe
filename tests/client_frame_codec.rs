@@ -17,7 +17,6 @@ use std::sync::{
 
 use bytes::{Bytes, BytesMut};
 use rstest::rstest;
-use tokio::{io::AsyncReadExt, net::TcpListener};
 use tokio_util::codec::{Decoder, Encoder};
 use wireframe::{
     client::{ClientCodecConfig, SendStreamingConfig, WireframeClient},
@@ -41,9 +40,12 @@ use wireframe_testing::{
     spawn_wireframe_server,
 };
 
+#[path = "common/byte_sink.rs"]
+mod byte_sink;
 #[path = "common/tagging_codec.rs"]
 mod tagging_codec;
 
+use byte_sink::ByteSink;
 use tagging_codec::{TaggingCodec, WRAP_TAG};
 
 /// Frame limit shared by both ends of each round trip.
@@ -115,23 +117,6 @@ async fn client_round_trips_through_the_server_default_codec() -> TestResult {
     round_trip(LengthDelimitedFrameCodec::new(FRAME_LIMIT)).await
 }
 
-/// Accept one connection and return every byte the peer writes before it
-/// closes.
-async fn spawn_byte_sink() -> TestResult<(
-    std::net::SocketAddr,
-    tokio::task::JoinHandle<std::io::Result<Vec<u8>>>,
-)> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let sink = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await?;
-        let mut received = Vec::new();
-        stream.read_to_end(&mut received).await?;
-        Ok(received)
-    });
-    Ok((addr, sink))
-}
-
 /// Bytes `codec` writes for one frame carrying `payload`.
 fn framed_bytes<F: FrameCodec>(codec: &F, payload: Vec<u8>) -> TestResult<Vec<u8>> {
     let mut wire = BytesMut::new();
@@ -144,19 +129,24 @@ fn framed_bytes<F: FrameCodec>(codec: &F, payload: Vec<u8>) -> TestResult<Vec<u8
 #[tokio::test]
 async fn client_writes_the_codecs_own_wire_format() -> TestResult {
     let codec = MysqlFrameCodec::new(FRAME_LIMIT);
-    let (addr, sink) = spawn_byte_sink().await?;
-    let mut client = WireframeClient::builder()
-        .with_codec(codec.clone())
-        .connect(addr)
+    let message = CommonTestEnvelope::new(1, Some(3), vec![0xab; 5]);
+    let expected = framed_bytes(&codec, BincodeSerializer.serialize(&message)?)?;
+
+    let ((), received) = ByteSink::spawn()
+        .await?
+        .run_and_collect(|addr| async move {
+            let mut client = WireframeClient::builder()
+                .with_codec(codec)
+                .connect(addr)
+                .await?;
+            client.send(&message).await?;
+            client.close().await;
+            Ok::<(), TestError>(())
+        })
         .await?;
 
-    let message = CommonTestEnvelope::new(1, Some(3), vec![0xab; 5]);
-    client.send(&message).await?;
-    client.close().await;
-
-    let expected = framed_bytes(&codec, BincodeSerializer.serialize(&message)?)?;
     ensure(
-        sink.await?? == expected,
+        received == expected,
         "the client must emit a MySQL header, not a length prefix",
     )
 }
@@ -187,23 +177,28 @@ async fn send_streaming_respects_the_codec_frame_limit(
 ) -> TestResult {
     const HEADER: &[u8] = b"\xca\xfe\xba\xbe";
     let body: Vec<u8> = (0..200_u8).collect();
-    let (addr, sink) = spawn_byte_sink().await?;
-    let mut client = WireframeClient::builder()
-        .with_codec(MysqlFrameCodec::new(64))
-        .connect(addr)
+    let ((frames_sent, sent_body), wire) = ByteSink::spawn()
+        .await?
+        .run_and_collect(|addr| async move {
+            let mut client = WireframeClient::builder()
+                .with_codec(MysqlFrameCodec::new(64))
+                .connect(addr)
+                .await?;
+
+            let config = requested_chunk_size
+                .into_iter()
+                .fold(SendStreamingConfig::default(), |config, size| {
+                    config.with_chunk_size(size)
+                });
+            let outcome = client
+                .send_streaming(HEADER, body.as_slice(), config)
+                .await?;
+            client.close().await;
+            Ok::<_, TestError>((outcome.frames_sent(), body))
+        })
         .await?;
 
-    let config = requested_chunk_size
-        .into_iter()
-        .fold(SendStreamingConfig::default(), |config, size| {
-            config.with_chunk_size(size)
-        });
-    let outcome = client
-        .send_streaming(HEADER, body.as_slice(), config)
-        .await?;
-    client.close().await;
-
-    let payloads = decoded_payloads(&MysqlFrameCodec::new(FRAME_LIMIT), &sink.await??)?;
+    let payloads = decoded_payloads(&MysqlFrameCodec::new(FRAME_LIMIT), &wire)?;
     let largest = payloads.iter().map(Vec::len).max().unwrap_or(0);
     let reassembled: Vec<u8> = payloads
         .iter()
@@ -218,9 +213,12 @@ async fn send_streaming_respects_the_codec_frame_limit(
         payloads.iter().all(|payload| payload.starts_with(HEADER)),
         "every frame must begin with the protocol header",
     )?;
-    ensure(reassembled == body, "the frames must reassemble the body")?;
     ensure(
-        usize::try_from(outcome.frames_sent())? == payloads.len(),
+        reassembled == sent_body,
+        "the frames must reassemble the body",
+    )?;
+    ensure(
+        usize::try_from(frames_sent)? == payloads.len(),
         "the outcome must count the frames that reached the wire",
     )
 }
@@ -233,18 +231,23 @@ async fn send_streaming_respects_the_codec_frame_limit(
 /// rejected as oversized.
 async fn stream_through_tagging_codec<F: FrameCodec>(codec: F, limit: usize) -> TestResult {
     let body: Vec<u8> = (0..200_u8).collect();
-    let (addr, sink) = spawn_byte_sink().await?;
-    let mut client = WireframeClient::builder()
-        .with_codec(codec)
-        .connect(addr)
+    let (sent_body, wire) = ByteSink::spawn()
+        .await?
+        .run_and_collect(|addr| async move {
+            let mut client = WireframeClient::builder()
+                .with_codec(codec)
+                .connect(addr)
+                .await?;
+
+            client
+                .send_streaming(&[], body.as_slice(), SendStreamingConfig::default())
+                .await?;
+            client.close().await;
+            Ok::<_, TestError>(body)
+        })
         .await?;
 
-    client
-        .send_streaming(&[], body.as_slice(), SendStreamingConfig::default())
-        .await?;
-    client.close().await;
-
-    let frames = decoded_payloads(&LengthDelimitedFrameCodec::new(FRAME_LIMIT), &sink.await??)?;
+    let frames = decoded_payloads(&LengthDelimitedFrameCodec::new(FRAME_LIMIT), &wire)?;
     let largest = frames.iter().map(Vec::len).max().unwrap_or(0);
     let reassembled: Vec<u8> = frames
         .iter()
@@ -259,7 +262,10 @@ async fn stream_through_tagging_codec<F: FrameCodec>(codec: F, limit: usize) -> 
         frames.iter().all(|frame| frame.ends_with(&[WRAP_TAG])),
         "every frame must carry the codec's tag",
     )?;
-    ensure(reassembled == body, "the frames must reassemble the body")
+    ensure(
+        reassembled == sent_body,
+        "the frames must reassemble the body",
+    )
 }
 
 #[tokio::test]
@@ -283,43 +289,54 @@ async fn send_streaming_fits_chunks_to_a_two_byte_length_prefix() -> TestResult 
         .length_format(LengthFormat::u16_be())
         .max_frame_length(100_000);
     let body: Vec<u8> = (0..=u8::MAX).cycle().take(70_000).collect();
-    let (addr, sink) = spawn_byte_sink().await?;
-    let mut client = WireframeClient::builder()
-        .codec_config(codec)
-        .connect(addr)
+    let (sent_body, wire) = ByteSink::spawn()
+        .await?
+        .run_and_collect(|addr| async move {
+            let mut client = WireframeClient::builder()
+                .codec_config(codec)
+                .connect(addr)
+                .await?;
+
+            client
+                .send_streaming(&[], body.as_slice(), SendStreamingConfig::default())
+                .await?;
+            client.close().await;
+            Ok::<_, TestError>(body)
+        })
         .await?;
 
-    client
-        .send_streaming(&[], body.as_slice(), SendStreamingConfig::default())
-        .await?;
-    client.close().await;
-
-    let frames = decoded_payloads(&codec, &sink.await??)?;
+    let frames = decoded_payloads(&codec, &wire)?;
     let largest = frames.iter().map(Vec::len).max().unwrap_or(0);
     ensure(
         largest == usize::from(u16::MAX),
         format!("largest frame was {largest} bytes, expected 65535"),
     )?;
     ensure(
-        frames.concat() == body,
+        frames.concat() == sent_body,
         "the frames must reassemble the body",
     )
 }
 
 #[tokio::test]
 async fn send_streaming_rejects_a_header_that_fills_the_codec_limit() -> TestResult {
-    let (addr, _sink) = spawn_byte_sink().await?;
-    let mut client = WireframeClient::builder()
-        .with_codec(MysqlFrameCodec::new(8))
-        .connect(addr)
+    let rejected = ByteSink::spawn()
+        .await?
+        .run_and_abort(|addr| async move {
+            let mut client = WireframeClient::builder()
+                .with_codec(MysqlFrameCodec::new(8))
+                .connect(addr)
+                .await?;
+
+            let result = client
+                .send_streaming(&[0_u8; 8], &b"body"[..], SendStreamingConfig::default())
+                .await;
+            drop(client);
+            Ok::<_, TestError>(result.is_err())
+        })
         .await?;
 
-    let result = client
-        .send_streaming(&[0_u8; 8], &b"body"[..], SendStreamingConfig::default())
-        .await;
-
     ensure(
-        result.is_err(),
+        rejected,
         "a header as long as the codec's limit leaves no room for body bytes",
     )
 }

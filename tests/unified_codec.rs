@@ -16,6 +16,7 @@ use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{Envelope, Packet, WireframeApp},
     fragment::{FragmentationConfig, decode_fragment_payload},
+    test_helpers::ServerTaskGuard,
 };
 
 #[path = "common/fragment_helpers/mod.rs"]
@@ -34,6 +35,7 @@ use crate::{
         fragmentation_config,
         make_handler,
         read_response_payload,
+        run_against_server,
         send_envelopes,
         spawn_app,
     },
@@ -46,7 +48,7 @@ const CAPACITY: usize = 512;
 /// Shared harness for unified codec integration tests.
 struct UnifiedCodecHarness {
     client: Framed<tokio::io::DuplexStream, LengthDelimitedCodec>,
-    server: tokio::task::JoinHandle<std::io::Result<()>>,
+    server: ServerTaskGuard<std::io::Result<()>>,
     rx: mpsc::UnboundedReceiver<Vec<u8>>,
 }
 
@@ -103,27 +105,29 @@ async fn handler_response_round_trips_through_pipeline() -> TestResult {
         mut rx,
     } = unfragmented_harness;
 
-    let payload = vec![1, 2, 3, 4, 5];
-    let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+    run_against_server(server, async {
+        let payload = vec![1, 2, 3, 4, 5];
+        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
 
-    send_one(&mut client, &request).await?;
-    client.get_mut().shutdown().await?;
+        send_one(&mut client, &request).await?;
+        client.get_mut().shutdown().await?;
 
-    // Handler received the payload
-    let observed = timeout(Duration::from_secs(1), rx.recv())
-        .await?
-        .ok_or(TestError::Setup("handler payload missing"))?;
-    assert_eq!(observed, payload, "handler should receive original payload");
+        // Handler received the payload
+        let observed = timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or(TestError::Setup("handler payload missing"))?;
+        assert_eq!(observed, payload, "handler should receive original payload");
 
-    // Response arrives back
-    let response = recv_one(&mut client).await?;
-    let response_payload = response.into_parts().into_payload();
-    assert_eq!(
-        response_payload, payload,
-        "response payload should match request"
-    );
-
-    server.await??;
+        // Response arrives back
+        let response = recv_one(&mut client).await?;
+        let response_payload = response.into_parts().into_payload();
+        assert_eq!(
+            response_payload, payload,
+            "response payload should match request"
+        );
+        Ok::<_, TestError>(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -144,35 +148,37 @@ async fn fragmented_response_passes_through_pipeline(
         mut rx,
     } = fragmented_harness?;
 
-    // Payload larger than fragment capacity to trigger fragmentation.
-    // Must also fragment the *request* so it fits in the codec frame.
-    let payload = vec![b'F'; 1_200];
-    let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
-    let envelopes = build_envelopes(request, &config, true)?;
+    run_against_server(server, async {
+        // Payload larger than fragment capacity to trigger fragmentation.
+        // Must also fragment the *request* so it fits in the codec frame.
+        let payload = vec![b'F'; 1_200];
+        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+        let envelopes = build_envelopes(request, &config, true)?;
 
-    send_envelopes(&mut client, &envelopes).await?;
-    SinkExt::<bytes::Bytes>::flush(&mut client).await?;
-    client.get_mut().shutdown().await?;
+        send_envelopes(&mut client, &envelopes).await?;
+        SinkExt::<bytes::Bytes>::flush(&mut client).await?;
+        client.get_mut().shutdown().await?;
 
-    // Handler received the reassembled payload
-    let observed = timeout(Duration::from_secs(1), rx.recv())
-        .await?
-        .ok_or(TestError::Setup("handler payload missing"))?;
-    assert_eq!(observed, payload, "handler should receive original payload");
+        // Handler received the reassembled payload
+        let observed = timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or(TestError::Setup("handler payload missing"))?;
+        assert_eq!(observed, payload, "handler should receive original payload");
 
-    // Read fragmented response and reassemble
-    let response = read_response_payload(&mut client, &config).await?;
-    assert_eq!(
-        response.payload, payload,
-        "reassembled response should match original payload"
-    );
-    assert!(
-        response.frame_count > 1,
-        "a payload past the fragment cap must cross several frames, saw {}",
-        response.frame_count
-    );
-
-    server.await??;
+        // Read fragmented response and reassemble
+        let response = read_response_payload(&mut client, &config).await?;
+        assert_eq!(
+            response.payload, payload,
+            "reassembled response should match original payload"
+        );
+        assert!(
+            response.frame_count > 1,
+            "a payload past the fragment cap must cross several frames, saw {}",
+            response.frame_count
+        );
+        Ok::<_, TestError>(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -191,33 +197,35 @@ async fn small_payload_passes_unfragmented(
         mut rx,
     } = fragmented_harness?;
 
-    let payload = vec![b'S'; 16];
-    let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+    run_against_server(server, async {
+        let payload = vec![b'S'; 16];
+        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
 
-    send_one(&mut client, &request).await?;
-    client.get_mut().shutdown().await?;
+        send_one(&mut client, &request).await?;
+        client.get_mut().shutdown().await?;
 
-    // Handler received the payload
-    let observed = timeout(Duration::from_secs(1), rx.recv())
-        .await?
-        .ok_or(TestError::Setup("handler payload missing"))?;
-    assert_eq!(observed, payload, "observed should equal payload");
+        // Handler received the payload
+        let observed = timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or(TestError::Setup("handler payload missing"))?;
+        assert_eq!(observed, payload, "observed should equal payload");
 
-    // Response should be unfragmented
-    let response = recv_one(&mut client).await?;
-    let response_payload = response.into_parts().into_payload();
+        // Response should be unfragmented
+        let response = recv_one(&mut client).await?;
+        let response_payload = response.into_parts().into_payload();
 
-    // Verify no fragment header present
-    assert!(
-        decode_fragment_payload(&response_payload)?.is_none(),
-        "small payload should not be fragmented"
-    );
-    assert_eq!(
-        response_payload, payload,
-        "response_payload should equal payload"
-    );
-
-    server.await??;
+        // Verify no fragment header present
+        assert!(
+            decode_fragment_payload(&response_payload)?.is_none(),
+            "small payload should not be fragmented"
+        );
+        assert_eq!(
+            response_payload, payload,
+            "response_payload should equal payload"
+        );
+        Ok::<_, TestError>(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -235,33 +243,35 @@ async fn multiple_sequential_requests_through_pipeline() -> TestResult {
         mut rx,
     } = unfragmented_harness;
 
-    let payloads: Vec<Vec<u8>> = (0..5).map(|i| vec![i; 8]).collect();
+    run_against_server(server, async {
+        let payloads: Vec<Vec<u8>> = (0..5).map(|i| vec![i; 8]).collect();
 
-    for payload in &payloads {
-        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
-        send_one(&mut client, &request).await?;
-    }
-    client.get_mut().shutdown().await?;
+        for payload in &payloads {
+            let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+            send_one(&mut client, &request).await?;
+        }
+        client.get_mut().shutdown().await?;
 
-    // All handlers should fire
-    for expected in &payloads {
-        let observed = timeout(Duration::from_secs(1), rx.recv())
-            .await?
-            .ok_or(TestError::Setup("handler payload missing"))?;
-        assert_eq!(&observed, expected, "&observed should equal expected");
-    }
+        // All handlers should fire
+        for expected in &payloads {
+            let observed = timeout(Duration::from_secs(1), rx.recv())
+                .await?
+                .ok_or(TestError::Setup("handler payload missing"))?;
+            assert_eq!(&observed, expected, "&observed should equal expected");
+        }
 
-    // All responses should arrive
-    for expected in &payloads {
-        let response = recv_one(&mut client).await?;
-        let response_payload = response.into_parts().into_payload();
-        assert_eq!(
-            &response_payload, expected,
-            "&response_payload should equal expected"
-        );
-    }
-
-    server.await??;
+        // All responses should arrive
+        for expected in &payloads {
+            let response = recv_one(&mut client).await?;
+            let response_payload = response.into_parts().into_payload();
+            assert_eq!(
+                &response_payload, expected,
+                "&response_payload should equal expected"
+            );
+        }
+        Ok::<_, TestError>(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -279,28 +289,30 @@ async fn pipeline_with_no_fragmentation_passes_large_payload() -> TestResult {
         mut rx,
     } = unfragmented_harness;
 
-    let payload = vec![b'L'; 256];
-    let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+    run_against_server(server, async {
+        let payload = vec![b'L'; 256];
+        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
 
-    send_one(&mut client, &request).await?;
-    client.get_mut().shutdown().await?;
+        send_one(&mut client, &request).await?;
+        client.get_mut().shutdown().await?;
 
-    let observed = timeout(Duration::from_secs(1), rx.recv())
-        .await?
-        .ok_or(TestError::Setup("handler payload missing"))?;
-    assert_eq!(observed, payload, "observed should equal payload");
+        let observed = timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or(TestError::Setup("handler payload missing"))?;
+        assert_eq!(observed, payload, "observed should equal payload");
 
-    let response = recv_one(&mut client).await?;
-    let response_payload = response.into_parts().into_payload();
-    assert_eq!(
-        response_payload, payload,
-        "response_payload should equal payload"
-    );
-    assert!(
-        decode_fragment_payload(&response_payload)?.is_none(),
-        "response should not contain fragment headers when fragmentation is disabled"
-    );
-
-    server.await??;
+        let response = recv_one(&mut client).await?;
+        let response_payload = response.into_parts().into_payload();
+        assert_eq!(
+            response_payload, payload,
+            "response_payload should equal payload"
+        );
+        assert!(
+            decode_fragment_payload(&response_payload)?.is_none(),
+            "response should not contain fragment headers when fragmentation is disabled"
+        );
+        Ok::<_, TestError>(())
+    })
+    .await?;
     Ok(())
 }

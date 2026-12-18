@@ -77,6 +77,27 @@ impl<T> ServerTaskGuard<T> {
         }
     }
 
+    /// Report whether the owned task has not yet completed.
+    ///
+    /// A test that asserts the server is *still* serving uses this instead of
+    /// awaiting: awaiting would block until the task ends, which is exactly
+    /// what such an assertion must rule out.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use wireframe::test_helpers::ServerTaskGuard;
+    ///
+    /// let server = tokio::spawn(async { std::future::pending::<()>().await });
+    /// let guard = ServerTaskGuard::new(server);
+    /// assert!(guard.is_running());
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn is_running(&self) -> bool { !self.handle.is_finished() }
+
     /// Wait for the server to finish and return its value.
     ///
     /// Use this for a server whose loop ends once the test client disconnects,
@@ -191,7 +212,37 @@ impl<T> ServerTaskGuard<T> {
         Fut: Future<Output = Result<R, E>>,
         E: From<JoinError>,
     {
-        self.run_guarded(body, Self::join).await
+        let (value, outcome) = self.run_guarded(body, Self::join).await?;
+        outcome.map_err(E::from).map(|server| (value, server))
+    }
+
+    /// Run `body`, then wait for the server up to `bound` before giving up.
+    ///
+    /// This is [`Self::run_and_join`] with a cleanup bound, for a server whose
+    /// loop ends with the client but may stall while draining. The expired path
+    /// aborts and awaits the task, exactly as [`Self::join_within`] does, so
+    /// the caller can report the timeout knowing nothing is still running. A
+    /// body error or panic aborts and awaits the server before being propagated,
+    /// so the body outcome still takes precedence over cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns `body`'s own error unchanged.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the payload when `body` panics, after the server task has been
+    /// aborted and awaited.
+    pub async fn run_and_join_within<R, E, Fut>(
+        self,
+        bound: Duration,
+        body: Fut,
+    ) -> Result<(R, JoinOutcome<T>), E>
+    where
+        Fut: Future<Output = Result<R, E>>,
+    {
+        self.run_guarded(body, |guard| guard.join_within(bound))
+            .await
     }
 
     /// Run `body`, then abort the server and return both outcomes.
@@ -215,25 +266,25 @@ impl<T> ServerTaskGuard<T> {
         Fut: Future<Output = Result<R, E>>,
         E: From<JoinError>,
     {
-        self.run_guarded(body, Self::abort_and_join).await
+        let (value, outcome) = self.run_guarded(body, Self::abort_and_join).await?;
+        outcome.map_err(E::from).map(|server| (value, server))
     }
 
     /// Drive `body` under the guard, reaping the server with `reap` on success.
     ///
-    /// The two public runners differ only in how they treat a successful body,
-    /// so that choice is the parameter and everything else is shared. `reap`
-    /// owns the guard only on the success path; a returned error or a resumed
-    /// panic stops and awaits the server first, so no path leaves it running.
+    /// The public runners differ only in how they treat a successful body, so
+    /// that choice is the parameter and everything else is shared. `reap` owns
+    /// the guard only on the success path; a returned error or a resumed panic
+    /// stops and awaits the server first, so no path leaves it running.
     async fn run_guarded<R, E, Fut, S, F, G>(self, body: Fut, reap: F) -> Result<(R, S), E>
     where
         Fut: Future<Output = Result<R, E>>,
-        E: From<JoinError>,
         F: FnOnce(Self) -> G,
-        G: Future<Output = Result<S, JoinError>>,
+        G: Future<Output = S>,
     {
         match AssertUnwindSafe(body).catch_unwind().await {
             Ok(Ok(value)) => {
-                let server = reap(self).await.map_err(E::from)?;
+                let server = reap(self).await;
                 Ok((value, server))
             }
             Ok(Err(error)) => {

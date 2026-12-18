@@ -4910,9 +4910,11 @@ because a natural join there has no disconnect to end it; and on the failure
 and panic paths always abort and await, whatever the server.** Where that join
 could stall, bound it with `join_within` instead of a timeout around the future.
 
-Every async harness and test that spawns a server task now follows this
-contract; the migration was tracked by
-[#942](https://github.com/leynos/wireframe/issues/942). That covers
+New and changed async harnesses that spawn a server task must follow this
+contract. Adoption across the existing suite was tracked by
+[#942](https://github.com/leynos/wireframe/issues/942), and does not cover
+every helper task: a short-lived producer or client driver owned by a test is
+not a server task. Harnesses that follow the contract include
 `with_echo_client` in `src/client/tests/tracing.rs`,
 `run_hook_test_with_server` in `src/client/tests/request_hooks_support.rs`, the
 messaging unit tests in `src/client/tests/messaging.rs`, the sample-server
@@ -4923,7 +4925,19 @@ request-hooks BDD worlds, the panic, codec-stateful, client-lifecycle, and
 client-preamble fixtures, the pooled-client fixture in
 `src/test_helpers/pool_client.rs`, the server-side lifecycle and
 terminator-observation tests, and the `ClientMessagingWorld` and
-`ClientTracingWorld` BDD fixtures.
+`ClientTracingWorld` BDD fixtures. Other harnesses may still contain ad hoc
+server spawns; when touching one, move it onto the guard rather than copying
+its local pattern.
+
+`PoolTestServer` stops its accept loop through an awaited `shutdown` method and
+drains every accepted connection task before returning. Scenario wrappers call
+that method on success, error, and panic, so a pool test does not depend on
+`Drop` to stop its server.
+
+The paired harness catches panics in its client configuration and connector
+callbacks, awaits `shutdown`, and then resumes the panic. Dropping
+`RunningWireframeServer` only requests shutdown; it does not await drain, so
+the catch is what keeps a panic path from leaving the server mid-drain.
 
 `WireframePair` needs no `ServerTaskGuard`: its server is owned by a
 `RunningWireframeServer`, not a spawned `JoinHandle`, so there is no detached

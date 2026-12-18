@@ -4,7 +4,7 @@ use std::io;
 
 use futures::FutureExt;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
 use wireframe::{
@@ -37,29 +37,41 @@ async fn spawn_refusing_listener()
     Ok((addr, ServerTaskGuard::new(server)))
 }
 
-/// A reply handler can reject with protocol-defined data, and the caller can
-/// match it without downcasting an I/O error.
-#[tokio::test]
-async fn reply_handler_rejection_surfaces_preamble_rejected() -> TestResult {
-    let (addr, server) = spawn_refusing_listener().await?;
+/// Read the six-byte refusal line and return the protocol status digit.
+async fn reject_with_status(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> Result<Vec<u8>, PreambleExchangeError> {
+    let mut reply = [0_u8; 6];
+    if let Err(error) = stream.read_exact(&mut reply).await {
+        return Err(PreambleExchangeError::Io(error));
+    }
+    let status = reply
+        .get(4)
+        .copied()
+        .map_or(0, |byte| byte.wrapping_sub(b'0'));
+    Err(PreambleExchangeError::rejected(RejectedGreeting(status)))
+}
 
+/// Read the six bytes, then return a legacy refusal I/O error.
+async fn refuse_with_io(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8>> {
+    let mut reply = [0_u8; 6];
+    stream.read_exact(&mut reply).await?;
+    Err(io::Error::other("legacy refusal"))
+}
+
+/// Join the parked refusing server and preserve its error when aborted.
+fn check_aborted_server(outcome: Option<io::Result<()>>) -> TestResult {
+    match outcome {
+        None | Some(Ok(())) => Ok(()),
+        Some(Err(error)) => Err(format!("server failed: {error}").into()),
+    }
+}
+
+/// Exercise a reply handler that rejects with protocol-defined status data.
+async fn exercise_reply_handler_rejection(addr: std::net::SocketAddr) -> TestResult {
     let result = WireframeClient::builder()
         .with_preamble(TestPreamble::new(11))
-        .on_preamble_reply(|_preamble, stream| {
-            async move {
-                let mut reply = [0_u8; 6];
-                stream
-                    .read_exact(&mut reply)
-                    .await
-                    .map_err(PreambleExchangeError::Io)?;
-                let status = reply
-                    .get(4)
-                    .copied()
-                    .map_or(0, |byte| byte.wrapping_sub(b'0'));
-                Err(PreambleExchangeError::rejected(RejectedGreeting(status)))
-            }
-            .boxed()
-        })
+        .on_preamble_reply(|_preamble, stream| reject_with_status(stream).boxed())
         .connect(addr)
         .await;
 
@@ -72,28 +84,14 @@ async fn reply_handler_rejection_surfaces_preamble_rejected() -> TestResult {
         }
         other => return Err(format!("expected PreambleRejected, got {other:?}").into()),
     }
-
-    if let Some(server_result) = server.abort_and_join().await? {
-        server_result?;
-    }
     Ok(())
 }
 
-/// A legacy `io::Error` handler must not quietly gain the rejection meaning.
-#[tokio::test]
-async fn legacy_handler_io_error_stays_preamble_read() -> TestResult {
-    let (addr, server) = spawn_refusing_listener().await?;
-
+/// Exercise a legacy handler whose I/O error must stay a preamble read error.
+async fn exercise_legacy_handler_io_error(addr: std::net::SocketAddr) -> TestResult {
     let result = WireframeClient::builder()
         .with_preamble(TestPreamble::new(12))
-        .on_preamble_success(|_preamble, stream| {
-            async move {
-                let mut reply = [0_u8; 6];
-                stream.read_exact(&mut reply).await?;
-                Err(io::Error::other("legacy refusal"))
-            }
-            .boxed()
-        })
+        .on_preamble_success(|_preamble, stream| refuse_with_io(stream).boxed())
         .connect(addr)
         .await;
 
@@ -106,19 +104,11 @@ async fn legacy_handler_io_error_stays_preamble_read() -> TestResult {
         }
         other => return Err(format!("expected PreambleRead, got {other:?}").into()),
     }
-
-    if let Some(server_result) = server.abort_and_join().await? {
-        server_result?;
-    }
     Ok(())
 }
 
-/// A reply handler's I/O failure maps to the read error, as a legacy handler's
-/// does.
-#[tokio::test]
-async fn reply_handler_io_error_maps_to_preamble_read() -> TestResult {
-    let (addr, server) = spawn_refusing_listener().await?;
-
+/// Exercise a reply handler whose I/O error maps to the preamble read error.
+async fn exercise_reply_handler_io_error(addr: std::net::SocketAddr) -> TestResult {
     let result = WireframeClient::builder()
         .with_preamble(TestPreamble::new(13))
         .on_preamble_reply(|_preamble, _stream| {
@@ -136,9 +126,37 @@ async fn reply_handler_io_error_maps_to_preamble_read() -> TestResult {
         }
         other => return Err(format!("expected PreambleRead, got {other:?}").into()),
     }
-
-    if let Some(server_result) = server.abort_and_join().await? {
-        server_result?;
-    }
     Ok(())
+}
+
+/// A reply handler can reject with protocol-defined data, and the caller can
+/// match it without downcasting an I/O error.
+#[tokio::test]
+async fn reply_handler_rejection_surfaces_preamble_rejected() -> TestResult {
+    let (addr, server) = spawn_refusing_listener().await?;
+    let ((), joined) = server
+        .run_and_abort(async move { exercise_reply_handler_rejection(addr).await })
+        .await?;
+    check_aborted_server(joined)
+}
+
+/// A legacy `io::Error` handler must not quietly gain the rejection meaning.
+#[tokio::test]
+async fn legacy_handler_io_error_stays_preamble_read() -> TestResult {
+    let (addr, server) = spawn_refusing_listener().await?;
+    let ((), joined) = server
+        .run_and_abort(async move { exercise_legacy_handler_io_error(addr).await })
+        .await?;
+    check_aborted_server(joined)
+}
+
+/// A reply handler's I/O failure maps to the read error, as a legacy handler's
+/// does.
+#[tokio::test]
+async fn reply_handler_io_error_maps_to_preamble_read() -> TestResult {
+    let (addr, server) = spawn_refusing_listener().await?;
+    let ((), joined) = server
+        .run_and_abort(async move { exercise_reply_handler_io_error(addr).await })
+        .await?;
+    check_aborted_server(joined)
 }

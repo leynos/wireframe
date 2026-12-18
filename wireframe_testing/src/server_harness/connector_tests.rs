@@ -3,9 +3,9 @@
 //! The module is a child of `connector`, so it can drive the private
 //! ready-handle operation with a real server and a bounded drain.
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{future::Ready, io, net::SocketAddr, panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
-use futures::{StreamExt, stream};
+use futures::{FutureExt, StreamExt, stream};
 use proptest::prelude::*;
 use rstest::rstest;
 use tokio::{
@@ -28,6 +28,7 @@ use crate::{
     TestError,
     TestResult,
     encode_frame,
+    spawn_wireframe_server,
     spawn_wireframe_server_with_options,
     wait_for_listener_release,
 };
@@ -369,5 +370,25 @@ async fn a_timed_out_drain_reports_both_causes() -> TestResult {
         .ok_or_else(|| TestError::Msg("the connector must fail".to_owned()))?;
     assert_dual_failure(failure)?;
     finish_parked_peer(peer, &release).await?;
+    wait_for_listener_release(addr).await
+}
+
+/// Panic synchronously before returning the connector's future.
+fn panic_connector(_addr: SocketAddr) -> Ready<TestResult<()>> {
+    panic!("connector panic");
+}
+
+/// A connector that panics while being called still drains the server.
+#[tokio::test]
+async fn a_panic_connector_drains_the_server() -> TestResult {
+    let server = WireframeServer::new(|| -> ParkedApp { ParkedApp::default() }).workers(1);
+    let handle = spawn_wireframe_server(server).await?;
+    let addr = handle.local_addr();
+    let outcome = AssertUnwindSafe(connect_ready(handle, panic_connector))
+        .catch_unwind()
+        .await;
+    if outcome.is_ok() {
+        return Err("a panicking connector must resume its panic".into());
+    }
     wait_for_listener_release(addr).await
 }

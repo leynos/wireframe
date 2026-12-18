@@ -29,7 +29,7 @@ use tokio::{
     sync::Notify,
     time::{Instant, timeout},
 };
-use wireframe::server::WireframeServer;
+use wireframe::{server::WireframeServer, test_helpers::ServerTaskGuard};
 use wireframe_testing::{
     RunningWireframeServer,
     ServerHarnessOptions,
@@ -214,21 +214,23 @@ async fn generous_shutdown_case(
     release: &Arc<Notify>,
 ) -> TestResult {
     let gate = Arc::clone(release);
-    let releaser = tokio::spawn(async move {
+    let releaser = ServerTaskGuard::new(tokio::spawn(async move {
         tokio::time::sleep(NOT_YET).await;
         gate.notify_one();
-    });
-    let result = timeout(STEP_TIMEOUT, handle.shutdown())
-        .await
-        .map_err(|_| TestError::Msg("a generous bound must not time out".into()))?;
-    result?;
-    releaser
-        .await
-        .map_err(|error| TestError::Msg(format!("the releasing task failed: {error}")))?;
-    ensure(
-        handle.shutdown_outcome() == Some(ShutdownOutcome::Completed),
-        "a generous bound must record completion",
-    )?;
-    drop(client);
+    }));
+    let ((), _releaser_outcome) = releaser
+        .run_and_abort(async move {
+            let result = timeout(STEP_TIMEOUT, handle.shutdown())
+                .await
+                .map_err(|_| TestError::Msg("a generous bound must not time out".into()))?;
+            result?;
+            ensure(
+                handle.shutdown_outcome() == Some(ShutdownOutcome::Completed),
+                "a generous bound must record completion",
+            )?;
+            drop(client);
+            Ok::<(), TestError>(())
+        })
+        .await?;
     Ok(())
 }

@@ -67,6 +67,8 @@ pub use connection_startup::{
     noop_handler,
 };
 pub use frame_codec::{CloneCountingCodec, TestAdapter, TestCodec, TestFrame};
+#[cfg(all(feature = "pool", not(loom), feature = "testkit"))]
+pub use pool_builders::run_pool_server_scenario;
 #[cfg(all(feature = "pool", not(loom)))]
 pub use pool_builders::{
     ContextualPoolControls,

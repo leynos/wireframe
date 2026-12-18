@@ -209,7 +209,7 @@ impl ClientUnsolicitedWorld {
         let Some(server) = self.server.take() else {
             return Ok(());
         };
-        server.abort_and_join().await?;
+        let _cleanup = server.abort_and_join().await?;
         Ok(())
     }
 

@@ -3,6 +3,8 @@
 //! Kept apart from [`super::pool_client`] so the pooled fixture server and the
 //! pooled client recipes each stay within the module size limit.
 
+#[cfg(feature = "testkit")]
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::{
     net::SocketAddr,
     sync::{
@@ -13,10 +15,13 @@ use std::{
     },
 };
 
+#[cfg(feature = "testkit")]
 use futures::FutureExt;
 use tokio::sync::mpsc;
 
-use super::pool_client::{ClientHello, PoolTestServer, TestClientPool, read_server_ack};
+#[cfg(feature = "testkit")]
+use super::pool_client::PoolServerBehavior;
+use super::pool_client::{ClientHello, PoolTestServer, ServerAck, TestClientPool};
 use crate::{
     client::{
         ClientError,
@@ -27,6 +32,18 @@ use crate::{
     },
     serializer::BincodeSerializer,
 };
+
+/// Decode the fixture's handshake response and return any buffered bytes.
+async fn read_server_ack(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+    let (ack, leftover) = crate::preamble::read_preamble::<_, ServerAck>(stream)
+        .await
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    if ack.accepted {
+        Ok(leftover)
+    } else {
+        Err(std::io::Error::other("server rejected preamble"))
+    }
+}
 
 /// Connection state recorded by the lifecycle fixture: the generation number
 /// assigned to a physical connection when it is established.
@@ -83,9 +100,14 @@ pub async fn build_preamble_pool(
     config: ClientPoolConfig,
 ) -> Result<(PoolTestServer, TestClientPool, Arc<AtomicUsize>), ClientError> {
     let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    let server = PoolTestServer::start().await?;
-    let pool = build_pooled_client(server.addr, config, preamble_callback_count.clone()).await?;
-    Ok((server, pool, preamble_callback_count))
+    let mut server = PoolTestServer::start().await?;
+    match build_pooled_client(server.addr, config, preamble_callback_count.clone()).await {
+        Ok(pool) => Ok((server, pool, preamble_callback_count)),
+        Err(error) => {
+            let _cleanup = server.shutdown().await;
+            Err(error)
+        }
+    }
 }
 
 /// Build a pooled client whose lifecycle hooks record connection generations.
@@ -281,4 +303,44 @@ pub async fn build_stateless_rejecting_pool(
         .await?;
 
     Ok((pool, reject_next_request))
+}
+
+/// Run an async scenario against a fresh pooled test server, then shut it down.
+///
+/// Every pool test needs the same lifecycle: start the fixture, run the client
+/// work, and stop the accept loop plus its connection tasks even when the
+/// scenario returns early or panics. The returned value is the body's result;
+/// the fixture's accept-loop join is surfaced as a test failure after a clean
+/// body.
+///
+/// # Errors
+///
+/// Returns the body's error, or the accept loop's join error after a clean
+/// body.
+///
+/// # Panics
+///
+/// Resumes the body's panic after the server has been shut down and joined.
+#[cfg(feature = "testkit")]
+pub async fn run_pool_server_scenario<R, F>(
+    behaviour: PoolServerBehavior,
+    body: F,
+) -> crate::testkit::TestResult<R>
+where
+    F: AsyncFnOnce(&PoolTestServer) -> crate::testkit::TestResult<R>,
+{
+    let mut server = PoolTestServer::start_with_behavior(behaviour).await?;
+    let result = AssertUnwindSafe(body(&server)).catch_unwind().await;
+    let shutdown = server.shutdown().await;
+    match result {
+        Ok(Ok(value)) => {
+            shutdown?;
+            Ok(value)
+        }
+        Ok(Err(error)) => Err(error),
+        Err(payload) => {
+            let _cleanup = shutdown;
+            resume_unwind(payload);
+        }
+    }
 }

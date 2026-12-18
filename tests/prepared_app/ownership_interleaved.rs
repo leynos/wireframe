@@ -4,8 +4,14 @@
 //! connection's reassembly state must stay its own while both connections
 //! reach the one prepared serializer and the one prepared assembler.
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{
+    error::Error,
+    panic::{AssertUnwindSafe, resume_unwind},
+    sync::Arc,
+    time::Duration,
+};
 
+use futures::FutureExt;
 use tokio::{
     io::{AsyncWriteExt, duplex},
     sync::mpsc,
@@ -17,7 +23,7 @@ use wireframe::{
     message::{DecodeWith, EncodeWith},
     message_assembler::{FrameSequence, MessageKey},
     serializer::{BincodeSerializer, Serializer},
-    test_helpers::{continuation_frame_payload, first_frame_payload},
+    test_helpers::{JoinOutcome, ServerTaskGuard, continuation_frame_payload, first_frame_payload},
 };
 use wireframe_testing::TestResult;
 
@@ -56,9 +62,9 @@ struct Interleaved {
     /// Assembled payloads in the order the handler delivered them.
     received: mpsc::UnboundedReceiver<Vec<u8>>,
     /// Task driving the first connection.
-    task_a: tokio::task::JoinHandle<()>,
+    task_a: ServerTaskGuard<()>,
     /// Task driving the second connection.
-    task_b: tokio::task::JoinHandle<()>,
+    task_b: ServerTaskGuard<()>,
 }
 
 impl Interleaved {
@@ -107,6 +113,9 @@ impl Interleaved {
     }
 
     /// Close both clients and await both connection tasks.
+    ///
+    /// Every shutdown and join is attempted before any failure is returned, so
+    /// a failure on one connection cannot leave the other task unjoined.
     async fn finish(self) -> TestResult<()> {
         let Self {
             mut client_a,
@@ -115,10 +124,14 @@ impl Interleaved {
             task_b,
             ..
         } = self;
-        client_a.shutdown().await?;
-        client_b.shutdown().await?;
-        finish_connection(task_a).await?;
-        finish_connection(task_b).await
+        let shutdown_a = client_a.shutdown().await;
+        let shutdown_b = client_b.shutdown().await;
+        let join_a = finish_connection(task_a).await;
+        let join_b = finish_connection(task_b).await;
+        shutdown_a?;
+        shutdown_b?;
+        join_a?;
+        join_b
     }
 }
 
@@ -185,60 +198,91 @@ async fn overlapping_connections_share_one_assembler_and_serializer() -> TestRes
         task_a,
         task_b,
     };
-    let (payload_a, payload_b) = interleaved.exchange_fragments(&assembler_recorder).await?;
-    interleaved.finish().await?;
+    let exchange = AssertUnwindSafe(interleaved.exchange_fragments(&assembler_recorder))
+        .catch_unwind()
+        .await;
+    let finish = interleaved.finish().await;
+    let (payload_a, payload_b) = match exchange {
+        Ok(Ok(pair)) => {
+            finish?;
+            pair
+        }
+        Ok(Err(error)) => {
+            let _cleanup = finish;
+            return Err(error);
+        }
+        Err(payload) => {
+            let _cleanup = finish;
+            resume_unwind(payload);
+        }
+    };
 
+    assert_interleaved_payloads(&payload_a, &payload_b)?;
+    assert_shared_probes(&assembler_recorder, &serializer_recorder)?;
+
+    drop(root);
+    assert_released_once(&ledger)?;
+    Ok(())
+}
+
+/// Assert each connection assembled its own payload.
+fn assert_interleaved_payloads(payload_a: &[u8], payload_b: &[u8]) -> TestResult<()> {
     check_equal(
-        &payload_a,
+        payload_a,
         &b"onetwo".to_vec(),
         "connection A assembled its message",
     )?;
-    check_equal(
-        &payload_b,
+    Ok(check_equal(
+        payload_b,
         &b"redblu".to_vec(),
         "connection B assembled its message",
-    )?;
-    let parsed_all_fragments = assembler_recorder.calls() >= 4;
+    )?)
+}
+
+/// Assert both connections reached the one prepared assembler and serializer.
+fn assert_shared_probes(assembler: &CallRecorder, serializer: &CallRecorder) -> TestResult<()> {
+    let parsed_all_fragments = assembler.calls() >= 4;
     check_equal(
         &parsed_all_fragments,
         &true,
         "both connections should parse their first and final fragments",
     )?;
-    let one_assembler = assembler_recorder.single_address().is_some();
+    let one_assembler = assembler.single_address().is_some();
     check_equal(
         &one_assembler,
         &true,
         "every connection should reach the one prepared assembler",
     )?;
-    let one_serializer = serializer_recorder.single_address().is_some();
-    check_equal(
+    let one_serializer = serializer.single_address().is_some();
+    Ok(check_equal(
         &one_serializer,
         &true,
         "every connection should reach the one prepared serializer",
-    )?;
+    )?)
+}
 
-    drop(root);
-    check_equal(
+/// Assert dropping the root released both probed components once.
+fn assert_released_once(ledger: &DropLedger) -> TestResult<()> {
+    Ok(check_equal(
         &sorted(ledger.dropped()),
         &sorted(vec![SERIALIZER_ID, ASSEMBLER_ID]),
         "dropping the root should release the serializer and assembler once",
-    )?;
-    Ok(())
+    )?)
 }
 
 /// Spawn one connection task that owns a clone of the shared root.
 pub(super) fn spawn_connection<S, C>(
     root: Arc<PreparedApp<S, C, Envelope>>,
     stream: tokio::io::DuplexStream,
-) -> tokio::task::JoinHandle<()>
+) -> ServerTaskGuard<()>
 where
     S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     C: Send + 'static,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    tokio::spawn(async move {
+    ServerTaskGuard::new(tokio::spawn(async move {
         root.handle_connection(stream).await;
-    })
+    }))
 }
 
 /// Receive one assembled payload with a bounded wait.
@@ -249,11 +293,11 @@ async fn recv_payload(receiver: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> TestRe
         .ok_or_else(|| "handler channel closed".into())
 }
 
-/// Await a connection task and surface a panic as a test error.
-pub(super) async fn finish_connection(task: tokio::task::JoinHandle<()>) -> TestResult<()> {
-    timeout(Duration::from_secs(2), task)
-        .await
-        .map_err(|_| "connection task did not finish")?
-        .map_err(|error| -> Box<dyn Error + Send + Sync> { Box::new(error) })?;
-    Ok(())
+/// Await a connection task and surface a panic or timeout as a test error.
+pub(super) async fn finish_connection(task: ServerTaskGuard<()>) -> TestResult<()> {
+    match task.join_within(Duration::from_secs(2)).await {
+        JoinOutcome::Finished(()) => Ok(()),
+        JoinOutcome::Failed(error) => Err(format!("connection task failed: {error}").into()),
+        JoinOutcome::TimedOut => Err("connection task did not finish".into()),
+    }
 }

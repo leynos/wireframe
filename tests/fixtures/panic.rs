@@ -28,7 +28,7 @@ const SHUTDOWN_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 struct PanicServer {
     addr: SocketAddr,
     shutdown: Option<oneshot::Sender<()>>,
-    handle: Option<ServerTaskGuard<()>>,
+    handle: Option<ServerTaskGuard<Result<(), wireframe::server::ServerError>>>,
 }
 
 impl PanicServer {
@@ -51,23 +51,39 @@ impl PanicServer {
         let (tx_shutdown, rx_shutdown) = oneshot::channel();
         let (tx_ready, rx_ready) = oneshot::channel();
 
-        let handle = tokio::spawn(async move {
-            if let Err(err) = server
+        // The task returns the serve loop's own result, so `shutdown_and_join`
+        // can report a server-side failure instead of a bare success.
+        let guard = ServerTaskGuard::new(tokio::spawn(async move {
+            server
                 .ready_signal(tx_ready)
                 .run_with_shutdown(async {
                     drop(rx_shutdown.await);
                 })
                 .await
-            {
-                tracing::error!("server task failed: {err}");
-            }
-        });
-        rx_ready.await.map_err(|_| "Server did not signal ready")?;
+        }));
+
+        // The guard exists before the readiness wait, so a cancelled or failed
+        // wait cannot lose ownership of the task.
+        if let Err(error) = rx_ready.await {
+            let cleanup = guard.abort_and_join().await;
+            let message = match cleanup {
+                Ok(Some(Err(server_error))) => format!(
+                    "Server did not signal ready ({error}); serve loop failed: {server_error}"
+                ),
+                Ok(_) => format!("Server did not signal ready: {error}"),
+                Err(join_error) => {
+                    format!(
+                        "Server did not signal ready ({error}); server task failed: {join_error}"
+                    )
+                }
+            };
+            return Err(message.into());
+        }
 
         Ok(Self {
             addr,
             shutdown: Some(tx_shutdown),
-            handle: Some(ServerTaskGuard::new(handle)),
+            handle: Some(guard),
         })
     }
 
@@ -86,7 +102,9 @@ impl PanicServer {
             return Ok(());
         };
         match guard.join_within(SHUTDOWN_BOUND).await {
-            JoinOutcome::Finished(()) => Ok(()),
+            JoinOutcome::Finished(outcome) => {
+                outcome.map_err(|error| format!("panic server serve loop failed: {error}").into())
+            }
             JoinOutcome::Failed(error) => Err(format!("panic server task failed: {error}").into()),
             JoinOutcome::TimedOut => {
                 Err(format!("panic server did not drain within {SHUTDOWN_BOUND:?}").into())
@@ -130,8 +148,11 @@ impl PanicWorld {
     /// Returns an error if building the app factory or binding the server
     /// fails.
     pub async fn start_panic_server(&mut self) -> TestResult {
-        let server = PanicServer::spawn().await?;
-        self.server.replace(server);
+        // Reap any server a previous scenario left behind before replacing it.
+        if let Some(mut previous) = self.server.take() {
+            previous.shutdown_and_join().await?;
+        }
+        self.server = Some(PanicServer::spawn().await?);
         Ok(())
     }
 

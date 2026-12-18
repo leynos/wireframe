@@ -116,9 +116,16 @@ impl ClientSendStreamingWorld {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
     ) -> TestResult<T> {
         let rt = self.runtime.take().ok_or("runtime unavailable")?;
-        let result = rt.block_on(f(self));
+        // Restore the runtime before resuming a panic, so the world's `Drop`
+        // can still await the guarded server task. Without this the runtime
+        // would be dropped with the unwind, leaving teardown unable to reap.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(f(self))));
         self.runtime = Some(rt);
-        Ok(result)
+        match result {
+            Ok(value) => Ok(value),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     /// Start a receiving server that collects all frames sent by the client.
@@ -127,6 +134,7 @@ impl ClientSendStreamingWorld {
     /// disconnects. Call [`collect_server_frames`] after the send to
     /// retrieve them.
     pub async fn start_receiving_server(&mut self) -> TestResult {
+        self.abort_server().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         self.addr = Some(listener.local_addr()?);
 
@@ -145,6 +153,7 @@ impl ClientSendStreamingWorld {
 
     /// Start a server that accepts and immediately resets the connection.
     pub async fn start_dropping_server(&mut self) -> TestResult {
+        self.abort_server().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         self.addr = Some(listener.local_addr()?);
 
@@ -188,8 +197,10 @@ impl ClientSendStreamingWorld {
         let Some(server) = self.server.take() else {
             return Ok(());
         };
-        drop(server.abort_and_join().await?);
-        Ok(())
+        match server.abort_and_join().await? {
+            Some(Err(error)) => Err(format!("server task failed: {error}").into()),
+            _ => Ok(()),
+        }
     }
 
     /// Perform a streaming send with the given parameters.

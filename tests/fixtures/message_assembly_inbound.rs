@@ -4,7 +4,7 @@ use std::{fmt, future::Future, num::NonZeroUsize, time::Duration};
 
 use futures::SinkExt;
 use rstest::fixture;
-use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle, time::timeout};
+use tokio::{io::DuplexStream, sync::mpsc, time::timeout};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{Envelope, Handler, MemoryBudgets, WireframeApp},
@@ -32,7 +32,7 @@ pub struct MessageAssemblyInboundWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     client: Option<Framed<DuplexStream, LengthDelimitedCodec>>,
-    server: Option<JoinHandle<std::io::Result<()>>>,
+    server: Option<super::server_guard::ConnectionGuard>,
     observed_rx: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
     processed_rx: Option<mpsc::UnboundedReceiver<()>>,
     observed_payloads: Vec<Vec<u8>>,
@@ -53,40 +53,27 @@ impl fmt::Debug for MessageAssemblyInboundWorld {
 impl Default for MessageAssemblyInboundWorld {
     /// Create the world and retain runtime initialization errors for its fixture.
     fn default() -> Self {
-        match tokio::runtime::Builder::new_current_thread()
+        let (runtime, runtime_error) = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
         {
-            Ok(runtime) => Self {
-                runtime: Some(runtime),
-                runtime_error: None,
-                client: None,
-                server: None,
-                observed_rx: None,
-                processed_rx: None,
-                observed_payloads: Vec::new(),
-                last_send_error: None,
-            },
-            Err(err) => Self {
-                runtime: None,
-                runtime_error: Some(format!("failed to create runtime: {err}")),
-                client: None,
-                server: None,
-                observed_rx: None,
-                processed_rx: None,
-                observed_payloads: Vec::new(),
-                last_send_error: None,
-            },
+            Ok(runtime) => (Some(runtime), None),
+            Err(err) => (None, Some(format!("failed to create runtime: {err}"))),
+        };
+        Self {
+            runtime,
+            runtime_error,
+            client: None,
+            server: None,
+            observed_rx: None,
+            processed_rx: None,
+            observed_payloads: Vec::new(),
+            last_send_error: None,
         }
     }
 }
 
-/// Construct and return a default [`MessageAssemblyInboundWorld`] for BDD
-/// test scenarios exercising inbound message assembly integration.
-///
-/// Injected by rstest into each `#[scenario]` function so that step
-/// definitions can drive `WireframeApp::handle_connection_result` through
-/// the full assembly pipeline.
+/// Construct a default world for inbound assembly BDD scenarios.
 ///
 /// # Errors
 ///
@@ -182,10 +169,15 @@ impl MessageAssemblyInboundWorld {
 
         // Pause Tokio's clock for server timers. `wait_millis` still sleeps in
         // wall-clock time for `std::time::Instant`-based expiry.
+        let mut previous = self.server.take();
+        let reaped = self.block_on(super::server_guard::reap_connection(&mut previous));
+        self.server = previous;
+        reaped??;
         self.block_on(async { tokio::time::pause() })?;
-        let server = self
-            .runtime()?
-            .spawn(async move { app.handle_connection_result(server_stream).await });
+        let server = super::server_guard::guard_connection(
+            self.runtime()?
+                .spawn(async move { app.handle_connection_result(server_stream).await }),
+        );
 
         self.client = Some(client);
         self.server = Some(server);
@@ -395,5 +387,11 @@ impl MessageAssemblyInboundWorld {
             }
         })?;
         Ok(())
+    }
+}
+
+impl Drop for MessageAssemblyInboundWorld {
+    fn drop(&mut self) {
+        super::server_guard::abort_connection(self.runtime.as_ref(), self.server.take());
     }
 }

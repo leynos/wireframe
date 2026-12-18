@@ -79,6 +79,9 @@ impl Drop for ClientFrameCodecWorld {
         if let Some(guard) = self.recorder.take() {
             let _cleanup = self.runtime.block_on(guard.abort_and_join());
         }
+        if let Some(mut server) = self.server.take() {
+            let _cleanup = self.runtime.block_on(server.shutdown());
+        }
     }
 }
 
@@ -121,6 +124,7 @@ impl ClientFrameCodecWorld {
     ///
     /// Returns an error if the server fails to start.
     pub fn start_echo_server(&mut self) -> TestResult {
+        self.reap_previous()?;
         let handler = echo_handler(&self.handled);
         let factory = move || -> TestResult<_> {
             Ok(CommonTestApp::new()?
@@ -141,6 +145,7 @@ impl ClientFrameCodecWorld {
     ///
     /// Returns an error if the listener cannot be bound.
     pub fn start_recording_peer(&mut self) -> TestResult {
+        self.reap_previous()?;
         let listener = self.runtime.block_on(TcpListener::bind("127.0.0.1:0"))?;
         self.addr = Some(listener.local_addr()?);
         self.recorder = Some(ServerTaskGuard::new(self.runtime.spawn(async move {
@@ -154,6 +159,21 @@ impl ClientFrameCodecWorld {
             Ok(payloads)
         })));
         Ok(())
+    }
+
+    /// Stop and await any server or recording peer a previous scenario left.
+    fn reap_previous(&mut self) -> TestResult {
+        if let Some(mut server) = self.server.take() {
+            self.runtime.block_on(server.shutdown())?;
+        }
+        let Some(guard) = self.recorder.take() else {
+            return Ok(());
+        };
+        match self.runtime.block_on(guard.abort_and_join()) {
+            Ok(Some(Err(error))) => Err(format!("recording peer failed: {error}").into()),
+            Ok(_) => Ok(()),
+            Err(error) => Err(format!("recording peer panicked: {error}").into()),
+        }
     }
 
     /// Connect a client framing with a `MySQL` codec of the given limit.

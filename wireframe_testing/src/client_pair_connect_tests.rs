@@ -8,7 +8,15 @@
 //! before returning and keeps the client's own error rather than a combined
 //! message.
 
-use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    io,
+    net::SocketAddr,
+    panic::AssertUnwindSafe,
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use futures::{FutureExt, poll};
 use tokio::{
@@ -248,4 +256,33 @@ async fn public_path_preamble_failure_returns_the_client_error() -> TestResult {
             "expected the preamble client error, got {other:?}"
         ))),
     }
+}
+
+/// Configure a client by panicking before returning a builder.
+fn panicking_configuration(
+    _builder: WireframeClientBuilder<BincodeSerializer, (), ()>,
+) -> WireframeClientBuilder<BincodeSerializer, (), ()> {
+    panic!("client configuration panic");
+}
+
+/// A panicking client configuration drains the server before resuming.
+#[tokio::test]
+async fn a_panicking_configuration_drains_the_server() -> TestResult {
+    let listener = unused_listener()?;
+    let addr = listener.local_addr()?;
+    let attempt = AssertUnwindSafe(start_pair_with(
+        PairStart {
+            app_factory: || -> WireframeApp { WireframeApp::default() },
+            listener,
+            options: ServerHarnessOptions::default(),
+        },
+        panicking_configuration,
+        |builder, ready| async move { Ok::<_, TestError>(builder.connect(ready).await?) },
+    ));
+    if attempt.catch_unwind().await.is_ok() {
+        return Err(TestError::Msg(
+            "a panicking configuration must resume its panic".to_owned(),
+        ));
+    }
+    wait_for_listener_release(addr).await
 }

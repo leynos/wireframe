@@ -6,7 +6,7 @@
 
 use std::{io, time::Duration};
 
-use futures::FutureExt;
+use futures::{FutureExt, future::BoxFuture};
 use rstest::rstest;
 use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
 use wireframe::{
@@ -14,9 +14,10 @@ use wireframe::{
     preamble::{DEFAULT_PREAMBLE_TIMEOUT, write_preamble},
     test_helpers::ServerTaskGuard,
 };
-use wireframe_testing::TestResult;
+use wireframe_testing::{TestError, TestResult};
 
 use crate::support::{
+    Holder,
     ServerAck,
     TestPreamble,
     channel_holder,
@@ -40,233 +41,284 @@ where
     timeout(Duration::from_secs(120), scenario).await?
 }
 
+/// Check that the failure callback observed the timeout and signal once.
+fn check_timeout_failure(err: &ClientError, holder: &Holder<()>) -> io::Result<()> {
+    if !matches!(err, ClientError::PreambleTimeout) {
+        return Err(io::Error::other(format!(
+            "expected PreambleTimeout, got {err:?}"
+        )));
+    }
+    if let Some(tx) = take_sender(holder) {
+        let _signal_sent = tx.send(());
+    }
+    Ok(())
+}
+
+/// Build the failure handler that checks the timeout error and signals once.
+fn timeout_failure_handler(
+    holder: Holder<()>,
+) -> impl for<'a> Fn(&'a ClientError, &'a mut tokio::net::TcpStream) -> BoxFuture<'a, io::Result<()>>
+{
+    move |err, _stream| std::future::ready(check_timeout_failure(err, &holder)).boxed()
+}
+
+/// Connect with a short deadline and observe the timeout failure callback.
+async fn run_timeout_exchange(
+    addr: std::net::SocketAddr,
+    failure_holder: Holder<()>,
+    failure_rx: tokio::sync::oneshot::Receiver<()>,
+) -> TestResult {
+    let result = WireframeClient::builder()
+        .with_preamble(TestPreamble::new(1))
+        .preamble_timeout(Duration::from_millis(50))
+        .on_preamble_success(|_preamble, stream| {
+            async move {
+                // Try to read server response - this should timeout.
+                let mut buf = [0u8; 1];
+                stream.read_exact(&mut buf).await?;
+                Ok(Vec::new())
+            }
+            .boxed()
+        })
+        .on_preamble_failure(timeout_failure_handler(failure_holder))
+        .connect(addr)
+        .await;
+
+    check(
+        matches!(&result, Err(ClientError::PreambleTimeout)),
+        "expected PreambleTimeout error",
+    )?;
+    timeout(Duration::from_secs(1), failure_rx).await??;
+    Ok(())
+}
+
 #[rstest]
 #[tokio::test]
 async fn client_preamble_timeout_triggers_failure() -> TestResult {
-    under_watchdog(async {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let (failure_holder, failure_rx) = channel_holder::<()>();
+    under_watchdog(Box::pin(client_preamble_timeout_triggers_failure_scenario())).await
+}
 
-        // Server task: accept but don't read (simulating slow server). The
-        // guard owns it from spawn, so the timeout path still reaps it.
-        let server = ServerTaskGuard::new(tokio::spawn(async move {
-            let (_stream, _) = listener.accept().await.expect("accept");
-            // Hold the connection open but don't respond.
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }));
+async fn client_preamble_timeout_triggers_failure_scenario() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (failure_holder, failure_rx) = channel_holder::<()>();
 
-        let result = WireframeClient::builder()
-            .with_preamble(TestPreamble::new(1))
-            .preamble_timeout(Duration::from_millis(50))
-            .on_preamble_success(|_preamble, stream| {
-                async move {
-                    // Try to read server response - this should timeout.
-                    let mut buf = [0u8; 1];
-                    stream.read_exact(&mut buf).await?;
-                    Ok(Vec::new())
-                }
-                .boxed()
-            })
-            .on_preamble_failure({
-                let holder = failure_holder.clone();
-                move |err, _stream| {
-                    let signal_holder = holder.clone();
-                    async move {
-                        if !matches!(err, ClientError::PreambleTimeout) {
-                            return Err(io::Error::other(format!(
-                                "expected PreambleTimeout, got {err:?}"
-                            )));
-                        }
-                        if let Some(tx) = take_sender(&signal_holder) {
-                            let _signal_sent = tx.send(());
-                        }
-                        Ok(())
-                    }
-                    .boxed()
-                }
-            })
-            .connect(addr)
-            .await;
+    // Server task: accept but don't read (simulating slow server). The
+    // guard owns it from spawn, so the timeout path still reaps it.
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await?;
+        // Hold the connection open but don't respond.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        Ok::<(), io::Error>(())
+    }));
 
-        check(
-            matches!(&result, Err(ClientError::PreambleTimeout)),
-            "expected PreambleTimeout error",
-        )?;
-        timeout(Duration::from_secs(1), failure_rx).await??;
-
-        let _ = server.abort_and_join().await?;
-        Ok(())
-    })
-    .await
+    let ((), server_result) = server
+        .run_and_abort(async move {
+            Box::pin(run_timeout_exchange(addr, failure_holder, failure_rx)).await
+        })
+        .await?;
+    if let Some(server_outcome) = server_result {
+        server_outcome?;
+    }
+    Ok(())
 }
 
 /// A peer that accepts, reads the preamble, and then never answers must be
 /// bounded by the default deadline.
 #[tokio::test]
 async fn default_preamble_deadline_bounds_a_silent_peer() -> TestResult {
-    under_watchdog(async {
-        let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
-            let _stream = stream;
-            std::future::pending::<io::Result<()>>().await
+    under_watchdog(default_preamble_deadline_bounds_a_silent_peer_scenario()).await
+}
+
+async fn default_preamble_deadline_bounds_a_silent_peer_scenario() -> TestResult {
+    let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
+        let _stream = stream;
+        std::future::pending::<io::Result<()>>().await
+    })
+    .await?;
+
+    let ((), server_result) = server
+        .run_and_abort(async move {
+            let started = tokio::time::Instant::now();
+            let connect = tokio::spawn(async move {
+                WireframeClient::builder()
+                    .with_preamble(TestPreamble::new(7))
+                    .on_preamble_success(read_reply_byte)
+                    .connect(addr)
+                    .await
+            });
+
+            seen_rx.await?;
+            tokio::time::pause();
+            let result = connect.await?;
+            let elapsed = started.elapsed();
+
+            check(
+                matches!(&result, Err(ClientError::PreambleTimeout)),
+                format!("expected the default deadline to fire, got {result:?}"),
+            )?;
+            check(
+                elapsed >= DEFAULT_PREAMBLE_TIMEOUT,
+                format!("the exchange ended at {elapsed:?}, before the default deadline"),
+            )?;
+            check(
+                elapsed < DEFAULT_PREAMBLE_TIMEOUT + Duration::from_secs(1),
+                format!("the exchange outlived the default deadline by too much: {elapsed:?}"),
+            )?;
+            Ok::<(), TestError>(())
         })
         .await?;
-
-        let started = tokio::time::Instant::now();
-        let connect = tokio::spawn(async move {
-            WireframeClient::builder()
-                .with_preamble(TestPreamble::new(7))
-                .on_preamble_success(read_reply_byte)
-                .connect(addr)
-                .await
-        });
-
-        seen_rx.await?;
-        tokio::time::pause();
-        let result = connect.await?;
-        let elapsed = started.elapsed();
-
-        check(
-            matches!(&result, Err(ClientError::PreambleTimeout)),
-            format!("expected the default deadline to fire, got {result:?}"),
-        )?;
-        check(
-            elapsed >= DEFAULT_PREAMBLE_TIMEOUT,
-            format!("the exchange ended at {elapsed:?}, before the default deadline"),
-        )?;
-        check(
-            elapsed < DEFAULT_PREAMBLE_TIMEOUT + Duration::from_secs(1),
-            format!("the exchange outlived the default deadline by too much: {elapsed:?}"),
-        )?;
-
-        let _ = server.abort_and_join().await?;
-        Ok(())
-    })
-    .await
+    if let Some(server_outcome) = server_result {
+        server_outcome?;
+    }
+    Ok(())
 }
 
 /// The failure callback must observe the deadline failure.
 #[tokio::test]
 async fn failure_handler_observes_the_default_deadline() -> TestResult {
-    under_watchdog(async {
-        let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
-            let _stream = stream;
-            std::future::pending::<io::Result<()>>().await
+    under_watchdog(failure_handler_observes_the_default_deadline_scenario()).await
+}
+
+async fn failure_handler_observes_the_default_deadline_scenario() -> TestResult {
+    let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
+        let _stream = stream;
+        std::future::pending::<io::Result<()>>().await
+    })
+    .await?;
+    let (failure_holder, failure_rx) = channel_holder::<()>();
+
+    let ((), server_result) = server
+        .run_and_abort(async move {
+            let connect = tokio::spawn(async move {
+                WireframeClient::builder()
+                    .with_preamble(TestPreamble::new(8))
+                    .on_preamble_success(read_reply_byte)
+                    .on_preamble_failure(signalling_failure_handler(failure_holder))
+                    .connect(addr)
+                    .await
+            });
+
+            seen_rx.await?;
+            tokio::time::pause();
+            let result = connect.await?;
+
+            check(
+                matches!(&result, Err(ClientError::PreambleTimeout)),
+                format!("expected the default deadline to fire, got {result:?}"),
+            )?;
+            timeout(Duration::from_secs(1), failure_rx).await??;
+            Ok::<(), TestError>(())
         })
         .await?;
-        let (failure_holder, failure_rx) = channel_holder::<()>();
-
-        let connect = tokio::spawn(async move {
-            WireframeClient::builder()
-                .with_preamble(TestPreamble::new(8))
-                .on_preamble_success(read_reply_byte)
-                .on_preamble_failure(signalling_failure_handler(failure_holder))
-                .connect(addr)
-                .await
-        });
-
-        seen_rx.await?;
-        tokio::time::pause();
-        let result = connect.await?;
-
-        check(
-            matches!(&result, Err(ClientError::PreambleTimeout)),
-            format!("expected the default deadline to fire, got {result:?}"),
-        )?;
-        timeout(Duration::from_secs(1), failure_rx).await??;
-
-        let _ = server.abort_and_join().await?;
-        Ok(())
-    })
-    .await
+    if let Some(server_outcome) = server_result {
+        server_outcome?;
+    }
+    Ok(())
 }
 
 /// Opting out must allow an acknowledgement later than the default deadline.
 #[tokio::test]
 async fn disabled_deadline_waits_for_a_late_acknowledgement() -> TestResult {
-    under_watchdog(async {
-        let late_reply = Duration::from_secs(30);
-        let (addr, seen_rx, server) = spawn_preamble_reader(move |mut stream| async move {
-            tokio::time::sleep(late_reply).await;
-            write_preamble(&mut stream, &ServerAck { accepted: true })
-                .await
-                .map_err(io::Error::other)
+    under_watchdog(disabled_deadline_waits_for_a_late_acknowledgement_scenario()).await
+}
+
+async fn disabled_deadline_waits_for_a_late_acknowledgement_scenario() -> TestResult {
+    let late_reply = Duration::from_secs(30);
+    let (addr, seen_rx, server) = spawn_preamble_reader(move |mut stream| async move {
+        tokio::time::sleep(late_reply).await;
+        write_preamble(&mut stream, &ServerAck { accepted: true })
+            .await
+            .map_err(io::Error::other)
+    })
+    .await?;
+
+    let ((), server_result) = server
+        .run_and_join(async move {
+            let started = tokio::time::Instant::now();
+            let connect = tokio::spawn(async move {
+                WireframeClient::builder()
+                    .with_preamble(TestPreamble::new(9))
+                    .disable_preamble_timeout()
+                    .on_preamble_success(read_acknowledgement)
+                    .connect(addr)
+                    .await
+            });
+
+            seen_rx.await?;
+            tokio::time::pause();
+            let client = connect.await??;
+            let elapsed = started.elapsed();
+
+            check(
+                elapsed >= late_reply,
+                format!(
+                    "the exchange ended at {elapsed:?}, before the acknowledgement was written"
+                ),
+            )?;
+            check(
+                elapsed < late_reply + Duration::from_secs(1),
+                format!("the exchange outlived the acknowledgement too long: {elapsed:?}"),
+            )?;
+            client.close().await;
+            Ok::<(), TestError>(())
         })
         .await?;
-
-        let started = tokio::time::Instant::now();
-        let connect = tokio::spawn(async move {
-            WireframeClient::builder()
-                .with_preamble(TestPreamble::new(9))
-                .disable_preamble_timeout()
-                .on_preamble_success(read_acknowledgement)
-                .connect(addr)
-                .await
-        });
-
-        seen_rx.await?;
-        tokio::time::pause();
-        let client = connect.await??;
-        let elapsed = started.elapsed();
-
-        check(
-            elapsed >= late_reply,
-            format!("the exchange ended at {elapsed:?}, before the acknowledgement was written"),
-        )?;
-        check(
-            elapsed < late_reply + Duration::from_secs(1),
-            format!("the exchange outlived the acknowledgement too long: {elapsed:?}"),
-        )?;
-        server.join().await??;
-        client.close().await;
-        Ok(())
-    })
-    .await
+    server_result?;
+    Ok(())
 }
 
 /// A deadline set before `with_preamble` must still bound the exchange.
 #[tokio::test]
 async fn deadline_set_before_with_preamble_is_kept() -> TestResult {
-    under_watchdog(async {
-        let custom_deadline = Duration::from_secs(2);
-        let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
-            let _stream = stream;
-            std::future::pending::<io::Result<()>>().await
+    under_watchdog(deadline_set_before_with_preamble_is_kept_scenario()).await
+}
+
+async fn deadline_set_before_with_preamble_is_kept_scenario() -> TestResult {
+    let custom_deadline = Duration::from_secs(2);
+    let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
+        let _stream = stream;
+        std::future::pending::<io::Result<()>>().await
+    })
+    .await?;
+
+    let ((), server_result) = server
+        .run_and_abort(async move {
+            let started = tokio::time::Instant::now();
+            let connect = tokio::spawn(async move {
+                WireframeClient::builder()
+                    .preamble_timeout(custom_deadline)
+                    .with_preamble(TestPreamble::new(10))
+                    .on_preamble_success(read_reply_byte)
+                    .connect(addr)
+                    .await
+            });
+
+            seen_rx.await?;
+            tokio::time::pause();
+            let result = connect.await?;
+            let elapsed = started.elapsed();
+
+            check(
+                matches!(&result, Err(ClientError::PreambleTimeout)),
+                format!("expected the configured deadline to fire, got {result:?}"),
+            )?;
+            check(
+                elapsed >= custom_deadline,
+                format!("the exchange ended at {elapsed:?}, before the configured deadline"),
+            )?;
+            check(
+                elapsed < DEFAULT_PREAMBLE_TIMEOUT,
+                format!(
+                    "the exchange used the default deadline instead of the configured one: \
+                     {elapsed:?}"
+                ),
+            )?;
+            Ok::<(), TestError>(())
         })
         .await?;
-
-        let started = tokio::time::Instant::now();
-        let connect = tokio::spawn(async move {
-            WireframeClient::builder()
-                .preamble_timeout(custom_deadline)
-                .with_preamble(TestPreamble::new(10))
-                .on_preamble_success(read_reply_byte)
-                .connect(addr)
-                .await
-        });
-
-        seen_rx.await?;
-        tokio::time::pause();
-        let result = connect.await?;
-        let elapsed = started.elapsed();
-
-        check(
-            matches!(&result, Err(ClientError::PreambleTimeout)),
-            format!("expected the configured deadline to fire, got {result:?}"),
-        )?;
-        check(
-            elapsed >= custom_deadline,
-            format!("the exchange ended at {elapsed:?}, before the configured deadline"),
-        )?;
-        check(
-            elapsed < DEFAULT_PREAMBLE_TIMEOUT,
-            format!(
-                "the exchange used the default deadline instead of the configured one: {elapsed:?}"
-            ),
-        )?;
-
-        let _ = server.abort_and_join().await?;
-        Ok(())
-    })
-    .await
+    if let Some(server_outcome) = server_result {
+        server_outcome?;
+    }
+    Ok(())
 }

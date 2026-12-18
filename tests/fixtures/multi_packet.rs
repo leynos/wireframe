@@ -3,12 +3,16 @@
 //! Provides test fixtures to verify message ordering, back-pressure handling,
 //! and channel lifecycle.
 
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, time::Duration};
 
 use rstest::fixture;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio_util::sync::CancellationToken;
-use wireframe::{connection::ConnectionActor, response::Response};
+use wireframe::{
+    connection::ConnectionActor,
+    response::Response,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
+};
 /// Re-export `TestResult` from `wireframe_testing` for use in steps.
 pub use wireframe_testing::TestResult;
 
@@ -76,10 +80,22 @@ impl MultiPacketWorld {
         };
 
         let payload = messages.to_vec();
-        let producer = tokio::spawn(Self::send_payload(sender, payload));
+        let producer = ServerTaskGuard::new(tokio::spawn(Self::send_payload(sender, payload)));
 
-        let frames = Self::collect_frames_from(rx).await?;
-        producer.await?;
+        let frames = match Self::collect_frames_from(rx).await {
+            Ok(frames) => frames,
+            Err(error) => {
+                let _cleanup = producer.abort_and_join().await;
+                return Err(error);
+            }
+        };
+        match producer.join_within(Duration::from_secs(2)).await {
+            JoinOutcome::Finished(()) => {}
+            JoinOutcome::Failed(error) => return Err(error.into()),
+            JoinOutcome::TimedOut => {
+                return Err("multi-packet producer did not finish".into());
+            }
+        }
         self.messages = frames;
         self.is_overflow_error = false;
         Ok(())
@@ -124,11 +140,22 @@ impl MultiPacketWorld {
         sender.try_send(1)?;
         let overflow_error = matches!(sender.try_send(2), Err(TrySendError::Full(2)));
 
-        let producer = tokio::spawn(Self::send_with_backpressure(sender, 2));
+        let producer = ServerTaskGuard::new(tokio::spawn(Self::send_with_backpressure(sender, 2)));
 
-        let frames = Self::collect_frames_from(rx).await?;
-        // Unwrap JoinError from await, then the task's Result
-        producer.await??;
+        let frames = match Self::collect_frames_from(rx).await {
+            Ok(frames) => frames,
+            Err(error) => {
+                let _cleanup = producer.abort_and_join().await;
+                return Err(error);
+            }
+        };
+        match producer.join_within(Duration::from_secs(2)).await {
+            JoinOutcome::Finished(result) => result?,
+            JoinOutcome::Failed(error) => return Err(error.into()),
+            JoinOutcome::TimedOut => {
+                return Err("multi-packet producer did not finish".into());
+            }
+        }
 
         self.messages = frames;
         self.is_overflow_error = overflow_error;

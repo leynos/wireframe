@@ -159,9 +159,15 @@ impl ClientStreamingWorld {
             .as_deref()
             .unwrap_or("runtime unavailable");
         let rt = self.runtime.take().ok_or(err_msg)?;
-        let result = rt.block_on(f(self));
+        // Restore the runtime before resuming a panic, so the world's `Drop`
+        // can still await the guarded server task.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(f(self))));
         self.runtime = Some(rt);
-        Ok(result)
+        match result {
+            Ok(value) => Ok(value),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     /// Connect a client to the server.

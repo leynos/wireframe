@@ -95,8 +95,8 @@ impl Drop for ClientFragmentationAssemblyWorld {
         if let (Some(server), Some(runtime)) = (self.server.take(), self.runtime.as_ref()) {
             let _cleanup = runtime.block_on(server.handle.abort_and_join());
         }
-        if let Some(pair) = self.pair.take() {
-            drop(pair);
+        if let (Some(mut pair), Some(runtime)) = (self.pair.take(), self.runtime.as_ref()) {
+            drop(runtime.block_on(pair.shutdown()));
         }
     }
 }
@@ -107,26 +107,18 @@ impl Drop for ClientFragmentationAssemblyWorld {
 ///
 /// Returns an error if the Tokio runtime cannot be created.
 #[fixture]
+#[rustfmt::skip]
 pub fn client_fragmentation_assembly_world() -> TestResult<ClientFragmentationAssemblyWorld> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
         .map_err(|error| format!("client fragmentation fixture setup failed: {error}"))?;
     Ok(ClientFragmentationAssemblyWorld {
-        runtime: Some(runtime),
-        pair: None,
-        server: None,
-        client: None,
-        reply: None,
-        error: None,
-        received_frames: Vec::new(),
-        frames_sent: None,
-        generated_header_budget: 0,
+        runtime: Some(runtime), pair: None, server: None, client: None, reply: None,
+        error: None, received_frames: Vec::new(), frames_sent: None, generated_header_budget: 0,
     })
 }
 
 impl ClientFragmentationAssemblyWorld {
-    /// Run a future on the world's runtime.
+    /// Run a future on the world's runtime, restoring it before a panic resumes.
     pub fn block_on<T>(
         &mut self,
         f: impl for<'a> FnOnce(
@@ -134,13 +126,17 @@ impl ClientFragmentationAssemblyWorld {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
     ) -> TestResult<T> {
         let runtime = self.runtime.take().ok_or("runtime unavailable")?;
-        let result = runtime.block_on(f(self));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(f(self))));
         self.runtime = Some(runtime);
-        Ok(result)
+        Ok(result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
     }
 
     /// Start a fragmenting echo server and a fragmenting client.
     pub async fn start_fragmenting_pair(&mut self) -> TestResult {
+        if let Some(mut previous) = self.pair.take() {
+            previous.shutdown().await?;
+        }
         let counter = Arc::new(AtomicUsize::new(0));
         let handler = echo_handler(&counter);
         let factory = move || -> TestResult<CommonTestApp> {
@@ -341,6 +337,11 @@ impl ClientFragmentationAssemblyWorld {
 
     /// Bind a loopback listener and start the scripted server.
     async fn start_raw_server(&mut self, mode: RawMode) -> TestResult {
+        if let Some(previous) = self.server.take()
+            && let Some(Err(error)) = previous.handle.abort_and_join().await?
+        {
+            return Err(format!("previous raw server failed: {error}").into());
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let guard = ServerTaskGuard::new(tokio::spawn(run_raw_server(listener, mode)));

@@ -26,6 +26,8 @@ use wireframe::{
 };
 pub use wireframe_testing::TestResult;
 
+use crate::pool_scenario_guard as guard;
+
 pub struct ClientPoolHandleWorld {
     pool: Option<TestClientPool>,
     server: Option<PoolTestServer>,
@@ -56,6 +58,10 @@ pub fn client_pool_handle_world() -> ClientPoolHandleWorld {
     ClientPoolHandleWorld::default()
 }
 
+impl guard::HasPoolServer for ClientPoolHandleWorld {
+    fn server_mut(&mut self) -> &mut Option<PoolTestServer> { &mut self.server }
+}
+
 impl ClientPoolHandleWorld {
     async fn connect_handle_pool(&mut self, fairness_policy: PoolFairnessPolicy) -> TestResult {
         self.start_server().await?;
@@ -78,8 +84,7 @@ impl ClientPoolHandleWorld {
     }
 
     async fn start_server(&mut self) -> TestResult {
-        self.server = Some(PoolTestServer::start().await?);
-        Ok(())
+        guard::replace_pool_server(&mut self.server, PoolTestServer::start().await?).await
     }
 
     async fn connect_pool(&mut self, config: ClientPoolConfig) -> TestResult {
@@ -100,6 +105,10 @@ impl ClientPoolHandleWorld {
     }
 
     pub async fn run_round_robin_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::round_robin_scenario).await
+    }
+
+    async fn round_robin_scenario(&mut self) -> TestResult {
         self.connect_handle_pool(PoolFairnessPolicy::RoundRobin)
             .await?;
         let pool = self.pool.as_ref().ok_or("pool missing")?;
@@ -123,6 +132,10 @@ impl ClientPoolHandleWorld {
     }
 
     pub async fn run_fifo_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::fifo_scenario).await
+    }
+
+    async fn fifo_scenario(&mut self) -> TestResult {
         self.connect_handle_pool(PoolFairnessPolicy::Fifo).await?;
         let pool = self.pool.as_ref().ok_or("pool missing")?;
         let blocker = pool.acquire().await?;
@@ -137,6 +150,10 @@ impl ClientPoolHandleWorld {
     }
 
     pub async fn run_back_pressure_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::back_pressure_scenario).await
+    }
+
+    async fn back_pressure_scenario(&mut self) -> TestResult {
         self.start_server().await?;
         self.connect_pool(ClientPoolConfig::default().pool_size(1))
             .await?;
@@ -165,6 +182,16 @@ impl ClientPoolHandleWorld {
     /// without a yield, which puts its probe inside the window where the
     /// post-probe re-check must reject it.
     pub async fn run_waiter_priority_scenario(
+        &mut self,
+        fairness_policy: PoolFairnessPolicy,
+    ) -> TestResult {
+        guard::run_guarded_scenario(self, async move |world| {
+            world.waiter_priority_scenario(fairness_policy).await
+        })
+        .await
+    }
+
+    async fn waiter_priority_scenario(
         &mut self,
         fairness_policy: PoolFairnessPolicy,
     ) -> TestResult {
@@ -200,6 +227,10 @@ impl ClientPoolHandleWorld {
     }
 
     pub async fn run_warm_reuse_then_idle_recycle_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::warm_reuse_then_idle_recycle_scenario).await
+    }
+
+    async fn warm_reuse_then_idle_recycle_scenario(&mut self) -> TestResult {
         tokio::time::pause();
         self.start_server().await?;
         let idle_timeout = Duration::from_millis(50);

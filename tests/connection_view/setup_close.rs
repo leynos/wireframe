@@ -13,6 +13,7 @@
 
 use std::{
     io,
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{
         Arc,
         Mutex,
@@ -23,10 +24,10 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures::FutureExt;
 use tokio::{
     io::{DuplexStream, duplex},
     sync::Notify,
-    task::JoinHandle,
     time::{Instant, timeout},
 };
 use wireframe::{
@@ -35,8 +36,9 @@ use wireframe::{
     push::PushHandle,
     serializer::BincodeSerializer,
     session::{ConnectionId, SessionRegistry},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
-use wireframe_testing::TestResult;
+use wireframe_testing::{TestError, TestResult};
 
 /// Longest any step may take before the test fails.
 ///
@@ -61,7 +63,7 @@ struct PendingConnection {
     /// Handle the registry published for this connection.
     handle: PushHandle<Bytes>,
     /// Supervised connection task.
-    connection: JoinHandle<io::Result<()>>,
+    connection: ServerTaskGuard<io::Result<()>>,
 }
 
 /// Build an application whose setup never finishes by itself.
@@ -104,18 +106,25 @@ async fn start_pending_setup(
     pending: &PendingSetup,
 ) -> TestResult<PendingConnection> {
     let (client, server) = duplex(64);
-    let connection = tokio::spawn(async move { app.handle_connection_result(server).await });
-    timeout(STEP_BOUND, pending.entered.notified())
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        app.handle_connection_result(server).await
+    }));
+    if timeout(STEP_BOUND, pending.entered.notified())
         .await
-        .map_err(|_| "connection setup never started")?;
+        .is_err()
+    {
+        let _cleanup = connection.abort_and_join().await;
+        return Err("connection setup never started".into());
+    }
     let connection_id = pending
         .connection_id
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .ok_or("setup observed no connection identifier")?;
-    let handle = registry
-        .get(&connection_id)
-        .ok_or("the connection should be published while setup runs")?;
+    let Some(handle) = registry.get(&connection_id) else {
+        let _cleanup = connection.abort_and_join().await;
+        return Err("the connection should be published while setup runs".into());
+    };
     Ok(PendingConnection {
         client,
         connection_id,
@@ -138,13 +147,22 @@ async fn immediate_close_during_setup_ends_the_connection_without_teardown() -> 
         connection,
     } = start_pending_setup(Arc::clone(&registry), app, &pending).await?;
 
-    timeout(STEP_BOUND, handle.close(CloseMode::Immediate))
-        .await
-        .map_err(|_| "the close was not observed while setup was pending")?
-        .map_err(|error| format!("the close request was refused: {error}"))?;
-    timeout(STEP_BOUND, connection)
-        .await
-        .map_err(|_| "the connection task outlived its close")???;
+    let ((), outcome) = connection
+        .run_and_join_within(STEP_BOUND, async move {
+            timeout(STEP_BOUND, handle.close(CloseMode::Immediate))
+                .await
+                .map_err(|_| "the close was not observed while setup was pending")?
+                .map_err(|error| format!("the close request was refused: {error}"))?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => {
+            result?;
+        }
+        JoinOutcome::Failed(error) => return Err(error.into()),
+        JoinOutcome::TimedOut => return Err("the connection task outlived its close".into()),
+    }
     drop(client);
 
     if registry.get(&connection_id).is_some() {
@@ -179,25 +197,47 @@ async fn graceful_close_during_setup_waits_for_its_deadline_without_teardown() -
     } = start_pending_setup(Arc::clone(&registry), app, &pending).await?;
 
     let started = Instant::now();
-    let request = handle
-        .request_close(CloseMode::graceful(DEADLINE))
-        .map_err(|error| format!("the close request was refused: {error}"))?;
-    if request != CloseRequest::Accepted {
-        return Err(format!("the graceful close should be accepted, got {request:?}").into());
-    }
-    // A graceful close is a deadline, not an instruction to abandon setup.
-    // The clock is paused, so only the explicit advance can let the deadline
-    // pass; a busy host cannot race this check.
-    tokio::time::advance(EARLY_STEP).await;
-    if connection.is_finished() {
-        return Err("a graceful close ended setup before its deadline passed".into());
+    let prepared = AssertUnwindSafe(async {
+        let request = handle
+            .request_close(CloseMode::graceful(DEADLINE))
+            .map_err(|error| format!("the close request was refused: {error}"))?;
+        if request != CloseRequest::Accepted {
+            return Err(format!("the graceful close should be accepted, got {request:?}").into());
+        }
+        // A graceful close is a deadline, not an instruction to abandon setup.
+        // The clock is paused, so only the explicit advance can let the deadline
+        // pass; a busy host cannot race this check.
+        tokio::time::advance(EARLY_STEP).await;
+        if !connection.is_running() {
+            return Err("a graceful close ended setup before its deadline passed".into());
+        }
+        Ok::<(), TestError>(())
+    })
+    .catch_unwind()
+    .await;
+    match prepared {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _cleanup = connection.abort_and_join().await;
+            return Err(error);
+        }
+        Err(payload) => {
+            let _cleanup = connection.abort_and_join().await;
+            resume_unwind(payload);
+        }
     }
     // No further manual advance: awaiting the connection lets the paused clock
     // auto-advance to the deadline it is waiting for, so the elapsed time is
     // the deadline itself rather than whatever this test chose to jump to.
-    timeout(STEP_BOUND, connection)
-        .await
-        .map_err(|_| "the connection outlived its graceful deadline")???;
+    match connection.join_within(STEP_BOUND).await {
+        JoinOutcome::Finished(result) => {
+            result?;
+        }
+        JoinOutcome::Failed(error) => return Err(error.into()),
+        JoinOutcome::TimedOut => {
+            return Err("the connection outlived its graceful deadline".into());
+        }
+    }
     let elapsed = started.elapsed();
     if elapsed < DEADLINE {
         return Err(

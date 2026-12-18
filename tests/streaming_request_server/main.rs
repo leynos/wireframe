@@ -26,8 +26,10 @@
 #[path = "../common/tagging.rs"]
 mod tagging;
 
+mod assertions;
 mod back_pressure;
 mod delivery;
+mod exchange;
 mod expiry;
 mod fallback;
 mod fallback_silence;

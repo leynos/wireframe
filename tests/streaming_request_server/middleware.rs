@@ -26,7 +26,6 @@ use super::{
         assert_payload,
         close_client,
         connect,
-        finish_server,
         read_reply,
         recording_handler,
         send_envelope,
@@ -65,14 +64,18 @@ async fn a_streaming_route_bypasses_the_middleware_chain() -> TestResult {
         }
     })
     .await?;
-    let mut client = connect(server.address).await?;
+    let (stream_reply, buffered_reply) = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
 
-    send_envelope(&mut client, STREAM_ROUTE, b"Y").await?;
-    let stream_reply = read_reply(&mut client).await?;
-    send_envelope(&mut client, BUFFER_ROUTE, b"X").await?;
-    let buffered_reply = read_reply(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+            send_envelope(&mut client, STREAM_ROUTE, b"Y").await?;
+            let stream_reply = read_reply(&mut client).await?;
+            send_envelope(&mut client, BUFFER_ROUTE, b"X").await?;
+            let buffered_reply = read_reply(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok((stream_reply, buffered_reply))
+        })
+        .await?;
     let chunks = received
         .lock()
         .map_err(|_| "handler buffer poisoned")?

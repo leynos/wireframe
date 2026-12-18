@@ -16,13 +16,12 @@ use rstest::fixture;
 use tokio::{
     io::DuplexStream,
     sync::{Semaphore, mpsc},
-    task::JoinHandle,
     time::timeout,
 };
 use wireframe::{
     app::{Envelope, Handler, StreamingHandler, WireframeApp},
     fragment::FragmentationConfig,
-    test_helpers,
+    test_helpers::{self, JoinOutcome},
 };
 pub use wireframe_testing::TestResult;
 
@@ -77,7 +76,7 @@ pub struct StreamingDispatchWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     client: Option<DuplexStream>,
-    server: Option<JoinHandle<io::Result<()>>>,
+    server: Option<super::server_guard::ConnectionGuard>,
     events: Option<mpsc::UnboundedReceiver<DispatchEvent>>,
     observed: Vec<DispatchEvent>,
     /// Number of observed chunks already matched by an assertion.
@@ -183,6 +182,18 @@ impl StreamingDispatchWorld {
         reason = "fixture covers the legacy builder connection API"
     )]
     pub fn start(&mut self, mode: HandlerMode, timeout_ms: Option<u64>) -> TestResult {
+        if let Some(previous) = self.server.take() {
+            let runtime = self.runtime()?;
+            match runtime.block_on(previous.abort_and_join()) {
+                Ok(Some(Err(error))) => {
+                    return Err(format!("previous server task failed: {error}").into());
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    return Err(format!("previous server task panicked: {error}").into());
+                }
+            }
+        }
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let gate = Arc::new(Semaphore::new(0));
 
@@ -192,9 +203,10 @@ impl StreamingDispatchWorld {
         let app = build_app(buffered, streaming, timeout_ms)?;
 
         let (client, server_stream) = tokio::io::duplex(4096);
-        let server = self
-            .runtime()?
-            .spawn(async move { app.handle_connection_result(server_stream).await });
+        let server = super::server_guard::guard_connection(
+            self.runtime()?
+                .spawn(async move { app.handle_connection_result(server_stream).await }),
+        );
 
         self.client = Some(client);
         self.server = Some(server);
@@ -248,21 +260,21 @@ impl StreamingDispatchWorld {
         let Some(server) = self.server.take() else {
             return Err("server not initialized".into());
         };
-        let outcome = self.block_on(async { timeout(Duration::from_secs(2), server).await });
-        match outcome? {
-            Ok(Ok(Ok(()))) => {
+        let outcome = self.block_on(server.join_within(super::server_guard::STEP_TIMEOUT))?;
+        match outcome {
+            JoinOutcome::Finished(Ok(())) => {
                 self.server_outcome = Some("ok".to_owned());
                 self.collect_events_for(Duration::from_millis(COLLECT_TIMEOUT_MS))
             }
-            Ok(Ok(Err(error))) => {
+            JoinOutcome::Finished(Err(error)) => {
                 self.server_outcome = Some(format!("connection error: {error}"));
                 Ok(())
             }
-            Ok(Err(join_error)) => {
+            JoinOutcome::Failed(join_error) => {
                 self.server_outcome = Some(format!("server task failed: {join_error}"));
                 Ok(())
             }
-            Err(_) => Err("server did not finish within two seconds".into()),
+            JoinOutcome::TimedOut => Err("server did not finish within two seconds".into()),
         }
     }
 
@@ -364,4 +376,10 @@ pub fn streaming_dispatch_world() -> TestResult<StreamingDispatchWorld> {
     let world = StreamingDispatchWorld::default();
     world.runtime()?;
     Ok(world)
+}
+
+impl Drop for StreamingDispatchWorld {
+    fn drop(&mut self) {
+        super::server_guard::abort_connection(self.runtime.as_ref(), self.server.take());
+    }
 }

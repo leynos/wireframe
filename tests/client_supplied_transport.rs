@@ -30,7 +30,10 @@ use tokio::{
     time::timeout,
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
-use wireframe::client::{ClientError, WireframeClient};
+use wireframe::{
+    client::{ClientError, WireframeClient},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
+};
 use wireframe_testing::TestResult;
 
 /// Preamble sent by the client before framing starts.
@@ -122,15 +125,23 @@ impl AsyncWrite for FailingFlushStream {
 #[tokio::test]
 async fn client_runs_a_request_and_reply_over_a_duplex_stream() -> TestResult {
     let (client_stream, peer) = duplex(4096);
-    let peer_task = tokio::spawn(echo_frames(peer));
+    let peer_task = ServerTaskGuard::new(tokio::spawn(echo_frames(peer)));
 
     let builder = WireframeClient::builder().for_stream::<DuplexStream>();
-    let mut client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
-    let reply: Ping = timeout(STEP_TIMEOUT, client.call(&Ping(7))).await??;
-    assert_eq!(reply, Ping(7), "the duplex peer must echo the request");
-
-    client.close().await;
-    timeout(STEP_TIMEOUT, peer_task).await???;
+    let ((), outcome) = peer_task
+        .run_and_join_within(STEP_TIMEOUT, async {
+            let mut client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
+            let reply: Ping = timeout(STEP_TIMEOUT, client.call(&Ping(7))).await??;
+            assert_eq!(reply, Ping(7), "the duplex peer must echo the request");
+            client.close().await;
+            Ok::<(), wireframe_testing::TestError>(())
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => result?,
+        JoinOutcome::Failed(error) => return Err(format!("peer task failed: {error}").into()),
+        JoinOutcome::TimedOut => return Err("the duplex peer did not finish".into()),
+    }
     Ok(())
 }
 
@@ -150,12 +161,12 @@ async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
     let mut first_write = encode_wire(ServerAck(1))?;
     first_write.extend_from_slice(RAW_TAIL);
     let (handover_tx, handover_rx) = oneshot::channel::<()>();
-    let peer_task = tokio::spawn(verify_preamble_and_write(
+    let peer_task = ServerTaskGuard::new(tokio::spawn(verify_preamble_and_write(
         peer,
         expected_preamble,
         first_write,
         handover_rx,
-    ));
+    )));
 
     let builder = WireframeClient::builder()
         .for_stream::<DuplexStream>()
@@ -168,26 +179,35 @@ async fn client_recovers_the_transport_with_preamble_leftovers() -> TestResult {
                 counter.fetch_add(1, Ordering::SeqCst);
             }
         });
-    let client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
-    let (mut stream, unread) = timeout(STEP_TIMEOUT, client.into_transport()).await??;
-    assert_eq!(
-        unread, RAW_TAIL,
-        "unread bytes must be replayed exactly once"
-    );
-    assert_eq!(
-        teardown_runs.load(Ordering::SeqCst),
-        1,
-        "recovering the transport must run teardown once"
-    );
+    let ((), outcome) = peer_task
+        .run_and_join_within(STEP_TIMEOUT, async move {
+            let client = timeout(STEP_TIMEOUT, builder.connect_with(client_stream)).await??;
+            let (mut stream, unread) = timeout(STEP_TIMEOUT, client.into_transport()).await??;
+            assert_eq!(
+                unread, RAW_TAIL,
+                "unread bytes must be replayed exactly once"
+            );
+            assert_eq!(
+                teardown_runs.load(Ordering::SeqCst),
+                1,
+                "recovering the transport must run teardown once"
+            );
 
-    let _sent = handover_tx.send(());
-    let mut tail = vec![0_u8; RAW_AFTER_HANDOVER.len()];
-    timeout(STEP_TIMEOUT, stream.read_exact(&mut tail)).await??;
-    assert_eq!(
-        tail, RAW_AFTER_HANDOVER,
-        "the recovered stream must continue where the framed client stopped"
-    );
-    timeout(STEP_TIMEOUT, peer_task).await???;
+            let _sent = handover_tx.send(());
+            let mut tail = vec![0_u8; RAW_AFTER_HANDOVER.len()];
+            timeout(STEP_TIMEOUT, stream.read_exact(&mut tail)).await??;
+            assert_eq!(
+                tail, RAW_AFTER_HANDOVER,
+                "the recovered stream must continue where the framed client stopped"
+            );
+            Ok::<(), wireframe_testing::TestError>(())
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => result?,
+        JoinOutcome::Failed(error) => return Err(format!("peer task failed: {error}").into()),
+        JoinOutcome::TimedOut => return Err("the scripted peer did not finish".into()),
+    }
     Ok(())
 }
 

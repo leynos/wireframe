@@ -109,6 +109,7 @@ impl ClientRequestHooksWorld {
     /// # Errors
     /// Returns an error if binding fails.
     pub async fn start_echo_server(&mut self) -> TestResult {
+        self.reap_existing_servers().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
 
@@ -141,6 +142,7 @@ impl ClientRequestHooksWorld {
     /// # Errors
     /// Returns an error if binding fails.
     pub async fn start_capturing_server(&mut self) -> TestResult {
+        self.reap_existing_servers().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
 
@@ -162,6 +164,17 @@ impl ClientRequestHooksWorld {
 
         self.addr = Some(addr);
         self.capturing_server = Some(ServerTaskGuard::new(handle));
+        Ok(())
+    }
+
+    /// Stop and await any servers this world already owns.
+    async fn reap_existing_servers(&mut self) -> TestResult {
+        if let Some(guard) = self.server.take() {
+            let _cleanup = guard.abort_and_join().await?;
+        }
+        if let Some(guard) = self.capturing_server.take() {
+            let _cleanup = guard.abort_and_join().await?;
+        }
         Ok(())
     }
 

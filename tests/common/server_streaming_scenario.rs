@@ -8,13 +8,13 @@
 
 use std::{
     io,
-    sync::{Arc, Mutex, PoisonError, atomic::AtomicUsize},
+    sync::{Arc, Mutex, atomic::AtomicUsize},
     time::Duration,
 };
 
 use bytes::Bytes;
 use futures::StreamExt;
-use tokio::{io::DuplexStream, task::JoinHandle};
+use tokio::io::DuplexStream;
 use wireframe::{
     app::{Envelope, ResponseHandler, WireframeApp},
     response::Response,
@@ -23,7 +23,10 @@ use wireframe::{
 };
 use wireframe_testing::{TestError, TestResult};
 
-use crate::streaming_io::{ProducerHandles, stream_frames};
+use crate::streaming_io::{
+    producers::{ProducerHandles, retain_producer, run_with_producers},
+    stream_frames,
+};
 
 /// Route whose producer paces each frame below the idle grace.
 pub(crate) const PACED_ROUTE: u32 = 50;
@@ -56,14 +59,6 @@ pub(crate) fn ensure(condition: bool, message: impl Into<String>) -> TestResult 
     } else {
         Err(TestError::Msg(message.into()))
     }
-}
-
-/// Retain a spawned producer so the test can await it before asserting.
-fn retain_producer(producers: &ProducerHandles, producer: JoinHandle<()>) {
-    producers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(producer);
 }
 
 /// Handle a request by streaming frames through a response channel.
@@ -178,17 +173,42 @@ where
     Ok(payloads)
 }
 
-/// Await the connection task within [`CONNECTION_SETTLE`], rejecting failures.
+/// Run `body` against the scenario's client, then bound-join the connection.
 ///
-/// Successful frame delivery does not cover cleanup: a connection that serves
-/// every frame and then stalls would hang the test. The join is therefore
-/// bounded, and the guard aborts and awaits the task when the bound expires, so
-/// no detached task survives the failure.
-pub(crate) async fn finish(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
-    match connection.join_within(CONNECTION_SETTLE).await {
-        JoinOutcome::Finished(outcome) => ensure(
-            outcome.is_ok(),
-            format!("the connection must not fail: {outcome:?}"),
+/// The client's setup, the reads and the assertions all belong inside `body`:
+/// that is what puts their errors and panics under the guard, so an early `?`
+/// aborts and awaits the connection instead of falling back to abort-on-drop.
+/// `body` must drop the client before returning, or the natural join has no
+/// disconnect to end the serve loop.
+///
+/// # Errors
+///
+/// Returns the body's own error unchanged, or a connection failure or timeout
+/// reported when the bounded cleanup completes.
+pub(crate) async fn run_guarded<Fut, F>(scenario: Scenario, body: F) -> TestResult
+where
+    F: FnOnce(DuplexStream, ProducerHandles) -> Fut,
+    Fut: std::future::Future<Output = TestResult>,
+{
+    let Scenario {
+        client,
+        connection,
+        producers,
+        ..
+    } = scenario;
+    let producers_for_body = Arc::clone(&producers);
+    let ((), outcome) = connection
+        .run_and_join_within(
+            CONNECTION_SETTLE,
+            run_with_producers(producers, async move |_| {
+                body(client, producers_for_body).await
+            }),
+        )
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(server_result) => ensure(
+            server_result.is_ok(),
+            format!("the connection must not fail: {server_result:?}"),
         ),
         JoinOutcome::Failed(error) => {
             Err(TestError::Msg(format!("connection task failed: {error}")))

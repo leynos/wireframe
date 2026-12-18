@@ -228,6 +228,9 @@ impl CodecStatefulWorld {
     /// # Errors
     /// Returns an error if binding or spawning the server fails.
     pub async fn start_server(&mut self, max_frame_length: usize) -> TestResult {
+        if let Some(server) = self.server.take() {
+            let _cleanup = server.handle.abort_and_join().await?;
+        }
         let app = WireframeApp::<BincodeSerializer, (), Envelope, SeqFrameCodec>::new()?
             .with_codec(SeqFrameCodec::new(max_frame_length))
             .route(1, std::sync::Arc::new(|_: &Envelope, _| Box::pin(async {})))?;

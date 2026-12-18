@@ -149,11 +149,16 @@ async fn graceful_shutdown() -> TestResult {
         .instrument(span),
     ));
 
-    wait_for_server_readiness(ready_rx).await?;
-    shutdown_tx
-        .send(())
-        .map_err(|()| "server shutdown receiver was dropped")?;
-    match handle.join_within(GRACEFUL_SETTLE).await {
+    let ((), outcome) = handle
+        .run_and_join_within(GRACEFUL_SETTLE, async {
+            wait_for_server_readiness(ready_rx).await?;
+            shutdown_tx
+                .send(())
+                .map_err(|()| "server shutdown receiver was dropped")?;
+            Ok::<(), wireframe_testing::TestError>(())
+        })
+        .await?;
+    match outcome {
         JoinOutcome::Finished(result) => result?,
         JoinOutcome::Failed(error) => return Err(format!("server task failed: {error}").into()),
         JoinOutcome::TimedOut => return Err("graceful server did not complete in time".into()),
@@ -231,10 +236,14 @@ async fn abort_supervisor() -> TestResult {
         .instrument(span),
     ));
 
-    wait_for_server_readiness(ready_rx).await?;
     // A cancelled supervisor yields `None`; `Some(())` proves it completed on
     // its own, which this case must reject.
-    let stopped = supervisor.abort_and_join().await?;
+    let ((), stopped) = supervisor
+        .run_and_abort(async {
+            wait_for_server_readiness(ready_rx).await?;
+            Ok::<(), wireframe_testing::TestError>(())
+        })
+        .await?;
     if stopped.is_some() {
         return Err("aborted server supervisor unexpectedly completed".into());
     }

@@ -23,6 +23,11 @@ use wireframe_testing::{
     client_pair::{WireframePair, spawn_wireframe_pair},
 };
 
+#[path = "../common/server_producers.rs"]
+mod producers;
+
+use producers::{ProducerHandles, abort_producers, retain_producer, run_with_producers};
+
 use crate::fixtures::client_streaming::{MessageId, Payload, StreamTestEnvelope, TERMINATOR_ID};
 
 /// Route identifier for a lazily streamed response.
@@ -39,6 +44,7 @@ pub struct ServerStreamingWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     pair: Option<WireframePair>,
+    producers: ProducerHandles,
     received: Vec<StreamTestEnvelope>,
     last_error: Option<TestError>,
     terminated_cleanly: bool,
@@ -78,6 +84,7 @@ impl ServerStreamingWorld {
             runtime,
             runtime_error,
             pair: None,
+            producers: ProducerHandles::default(),
             received: Vec::new(),
             last_error: None,
             terminated_cleanly: false,
@@ -94,9 +101,12 @@ impl ServerStreamingWorld {
             .as_deref()
             .unwrap_or("runtime unavailable");
         let runtime = self.runtime.take().ok_or(error)?;
-        let result = runtime.block_on(f(self));
+        // Restore the runtime even when the future panics, so world teardown
+        // can still await the paired server before the panic resumes.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(f(self))));
         self.runtime = Some(runtime);
-        Ok(result)
+        Ok(result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
     }
 
     /// Start the paired server and client.
@@ -104,9 +114,15 @@ impl ServerStreamingWorld {
         self.received.clear();
         self.last_error = None;
         self.terminated_cleanly = false;
-        let pair = spawn_wireframe_pair(build_app, |builder| {
-            builder.max_frame_length(MAX_FRAME_LENGTH)
-        })
+        if let Some(mut previous) = self.pair.take() {
+            previous.shutdown().await?;
+        }
+        abort_producers(&self.producers).await?;
+        let producers = ProducerHandles::clone(&self.producers);
+        let pair = spawn_wireframe_pair(
+            move || build_app(ProducerHandles::clone(&producers)),
+            |builder| builder.max_frame_length(MAX_FRAME_LENGTH),
+        )
         .await?;
         self.pair = Some(pair);
         Ok(())
@@ -123,8 +139,12 @@ impl ServerStreamingWorld {
             correlation_id: None,
             payload: Payload::new(Vec::new()),
         };
-        let client = pair.client_mut()?;
-        let result = collect_stream(client, request).await;
+        let producers = ProducerHandles::clone(&self.producers);
+        let result = run_with_producers(producers, async move |_producers| {
+            let client = pair.client_mut()?;
+            collect_stream(client, request).await
+        })
+        .await;
         match result {
             Ok(frames) => {
                 self.received = frames;
@@ -178,12 +198,31 @@ impl ServerStreamingWorld {
     }
 }
 
+impl Drop for ServerStreamingWorld {
+    /// Shut down the paired server so no serve loop outlives the world.
+    fn drop(&mut self) {
+        let Some(runtime) = self.runtime.take() else {
+            return;
+        };
+        let pair = self.pair.take();
+        let producers = ProducerHandles::clone(&self.producers);
+        runtime.block_on(async move {
+            if let Some(mut previous_pair) = pair {
+                let _pair_cleanup = previous_pair.shutdown().await;
+            }
+            let _producer_cleanup = abort_producers(&producers).await;
+        });
+    }
+}
+
 /// Build the application whose routes return explicit responses.
-fn build_app() -> wireframe::Result<WireframeApp<BincodeSerializer, (), StreamTestEnvelope>> {
+fn build_app(
+    producers: ProducerHandles,
+) -> wireframe::Result<WireframeApp<BincodeSerializer, (), StreamTestEnvelope>> {
     Ok(
         WireframeApp::<BincodeSerializer, (), StreamTestEnvelope>::default()
             .route_response(STREAM_ROUTE, stream_handler())?
-            .route_response(MULTI_ROUTE, multi_handler())?
+            .route_response(MULTI_ROUTE, multi_handler(producers))?
             .route_response(EMPTY_ROUTE, empty_handler())?
             .with_protocol(TerminatingProtocol),
     )
@@ -218,11 +257,13 @@ async fn send_payloads(sender: mpsc::Sender<Envelope>, payloads: impl IntoIterat
 }
 
 /// Handler that streams two frames from a spawned producer.
-fn multi_handler() -> ResponseHandler<StreamTestEnvelope> {
-    Arc::new(|_request: &StreamTestEnvelope, _| {
-        Box::pin(async {
+fn multi_handler(producers: ProducerHandles) -> ResponseHandler<StreamTestEnvelope> {
+    Arc::new(move |_request: &StreamTestEnvelope, _| {
+        let handler_producers = ProducerHandles::clone(&producers);
+        Box::pin(async move {
             let (sender, response) = Response::with_channel(2);
-            tokio::spawn(send_payloads(sender, [1_u8, 2]));
+            let producer = tokio::spawn(send_payloads(sender, [1_u8, 2]));
+            retain_producer(&handler_producers, producer);
             response
         })
     })

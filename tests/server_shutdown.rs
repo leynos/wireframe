@@ -247,28 +247,62 @@ async fn apply_shutdown_operation(
 /// Require every drain observer to finish normally and the listener to be
 /// released within one second.
 async fn await_observers_and_listener_release(
-    observers: Vec<tokio::task::JoinHandle<Result<(), ServerError>>>,
+    mut observers: Vec<tokio::task::JoinHandle<Result<(), ServerError>>>,
     addr: SocketAddr,
 ) -> TestCaseResult {
-    timeout(Duration::from_secs(1), async {
-        for (index, result) in join_all(observers).await.into_iter().enumerate() {
-            let outcome = result.map_err(|error| {
-                TestCaseError::fail(format!("drain observer {index} task failed: {error}"))
-            })?;
-            prop_assert!(
-                outcome.is_ok(),
-                "drain observer {index} returned an abnormal outcome: {outcome:?}"
-            );
-        }
+    let completed = timeout(Duration::from_secs(1), async {
+        await_observer_results(&mut observers).await?;
         wait_for_listener_release(addr)
             .await
             .map_err(|error| TestCaseError::fail(format!("listener was not released: {error}")))?;
         Ok(())
     })
-    .await
-    .map_err(|_| TestCaseError::fail("server shutdown did not complete within one second"))??;
+    .await;
 
+    if let Ok(outcome) = completed {
+        outcome
+    } else {
+        abort_observers(observers).await
+    }
+}
+
+/// Require every drain observer to finish normally.
+async fn await_observer_results(
+    observers: &mut [tokio::task::JoinHandle<Result<(), ServerError>>],
+) -> TestCaseResult {
+    for (index, result) in join_all(observers.iter_mut()).await.into_iter().enumerate() {
+        let outcome = result.map_err(|error| {
+            TestCaseError::fail(format!("drain observer {index} task failed: {error}"))
+        })?;
+        prop_assert!(
+            outcome.is_ok(),
+            "drain observer {index} returned an abnormal outcome: {outcome:?}"
+        );
+    }
     Ok(())
+}
+
+/// Abort every observer and await it, reporting cleanup failures.
+async fn abort_observers(
+    mut observers: Vec<tokio::task::JoinHandle<Result<(), ServerError>>>,
+) -> TestCaseResult {
+    for observer in &mut observers {
+        observer.abort();
+    }
+    let mut abort_failures = Vec::new();
+    for observer in observers {
+        if let Err(error) = observer.await {
+            abort_failures.push(error.to_string());
+        }
+    }
+    let detail = if abort_failures.is_empty() {
+        String::new()
+    } else {
+        format!("; observer cleanup failed: {}", abort_failures.join(", "))
+    };
+    Err(TestCaseError::fail(format!(
+        "server shutdown did not complete within one second{detail}"
+    )))
 }
 
 fn select_shutdown_handle<'a>(

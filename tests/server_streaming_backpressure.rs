@@ -27,9 +27,14 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::StreamExt;
-use streaming_io::{ProducerHandles, join_producers, request_bytes, stream_frames, write_frame};
-use tokio::{task::JoinHandle, time::advance};
+use futures::{FutureExt, StreamExt};
+use streaming_io::{
+    producers::{ProducerHandles, join_producers, retain_producer, run_with_producers},
+    request_bytes,
+    stream_frames,
+    write_frame,
+};
+use tokio::time::advance;
 use tokio_util::codec::Framed;
 use wireframe::{
     app::{Envelope, Packet, ResponseHandler, WireframeApp},
@@ -37,6 +42,7 @@ use wireframe::{
     hooks::{ConnectionContext, WireframeProtocol},
     response::Response,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
     SlowIoConfig,
@@ -60,6 +66,8 @@ const READER_CHUNK_BYTES: usize = 4;
 const READER_CHUNK_DELAY: Duration = Duration::from_millis(10);
 /// Duplex capacity deliberately smaller than one response frame.
 const DUPLEX_CAPACITY: usize = 8;
+/// Upper bound for a connection or drive task that must make progress or stop.
+const CONNECTION_SETTLE: Duration = Duration::from_secs(120);
 
 /// Protocol that terminates every response stream with an id-zero frame.
 struct TerminatingProtocol;
@@ -102,10 +110,7 @@ fn channel_handler(
                 frame_count,
                 Some(PRODUCER_PACING),
             ));
-            handles
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(producer);
+            retain_producer(&handles, producer);
             response
         })
     })
@@ -155,11 +160,31 @@ fn decode_envelope(bytes: &[u8]) -> TestResult<Envelope> {
 }
 
 /// Assert the paced reader is still holding the streamed response back.
-fn assert_drive_is_pending(drive: &JoinHandle<std::io::Result<Vec<Vec<u8>>>>) {
+fn assert_drive_is_pending(drive: &ServerTaskGuard<std::io::Result<Vec<Vec<u8>>>>) {
     assert!(
-        !drive.is_finished(),
+        drive.is_running(),
         "a paced reader must hold the streamed response back"
     );
+}
+
+/// Abort and await a drive task that is still held after a failed scenario.
+async fn abort_drive(slot: &mut Option<ServerTaskGuard<std::io::Result<Vec<Vec<u8>>>>>) {
+    if let Some(guard) = slot.take() {
+        let _cleanup = guard.abort_and_join().await;
+    }
+}
+
+/// Convert a bounded drive join into its payloads or a test failure.
+fn drive_outcome(outcome: JoinOutcome<std::io::Result<Vec<Vec<u8>>>>) -> TestResult<Vec<Vec<u8>>> {
+    match outcome {
+        JoinOutcome::Finished(result) => {
+            result.map_err(|error| TestError::Msg(format!("drive task failed: {error}")))
+        }
+        JoinOutcome::Failed(error) => Err(TestError::Msg(format!("drive task failed: {error}"))),
+        JoinOutcome::TimedOut => Err(TestError::Msg(
+            "drive task did not finish within its bound".into(),
+        )),
+    }
 }
 
 /// Assert the capacity-one channel delivered ordered frames and a terminator.
@@ -236,24 +261,43 @@ async fn capacity_one_channel_streams_under_reader_pressure() -> TestResult {
         .validate()?;
     let request = request_bytes(SLOW_ROUTE, REQUEST_CORRELATION)?;
 
-    let drive = tokio::spawn(async move {
+    let drive = ServerTaskGuard::new(tokio::spawn(async move {
         drive_with_slow_codec_payloads(app, &codec, vec![request], config).await
-    });
-    tokio::task::yield_now().await;
-    assert_drive_is_pending(&drive);
+    }));
+    run_with_producers(producers, async move |_producers| {
+        let mut drive_slot = Some(drive);
+        let scenario = std::panic::AssertUnwindSafe(async {
+            tokio::task::yield_now().await;
+            let pending = drive_slot.as_ref().ok_or("drive task missing")?;
+            assert_drive_is_pending(pending);
 
-    // Advancing the paused clock releases every reader pause in turn.
-    advance(Duration::from_secs(1)).await;
-    let payloads = drive.await.expect("drive task joined")?;
-    let envelopes = payloads
-        .iter()
-        .map(|payload| decode_envelope(payload))
-        .collect::<TestResult<Vec<Envelope>>>()?;
-
-    join_producers(&producers).await?;
-    let send_outcomes = send_results.lock().expect("read send outcomes").clone();
-    assert_capacity_one_stream(&envelopes, &send_outcomes);
-    Ok(())
+            // Advancing the paused clock releases every reader pause in turn.
+            advance(Duration::from_secs(1)).await;
+            let joined = drive_slot.take().ok_or("drive task missing")?;
+            let payloads = drive_outcome(joined.join_within(CONNECTION_SETTLE).await)?;
+            let envelopes = payloads
+                .iter()
+                .map(|payload| decode_envelope(payload))
+                .collect::<TestResult<Vec<Envelope>>>()?;
+            let send_outcomes = send_results.lock().expect("read send outcomes").clone();
+            assert_capacity_one_stream(&envelopes, &send_outcomes);
+            Ok::<(), TestError>(())
+        })
+        .catch_unwind()
+        .await;
+        match scenario {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                abort_drive(&mut drive_slot).await;
+                Err(error)
+            }
+            Err(payload) => {
+                abort_drive(&mut drive_slot).await;
+                std::panic::resume_unwind(payload);
+            }
+        }
+    })
+    .await
 }
 
 /// Disconnecting the peer surfaces an I/O error, fails the next producer send,
@@ -274,38 +318,58 @@ async fn disconnecting_peer_stops_the_stream_and_tears_down_once() -> TestResult
         .map_err(|error| TestError::Msg(format!("prepare app: {error}")))?;
 
     let (mut client, server) = tokio::io::duplex(DUPLEX_CAPACITY);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        prepared.handle_connection_result(server).await
+    }));
 
-    write_frame(
-        &mut client,
-        &request_bytes(DROP_ROUTE, REQUEST_CORRELATION)?,
-    )
-    .await?;
+    run_with_producers(producers, async move |retained| {
+        let (first_payload, joined_outcome) = connection
+            .run_and_join_within(CONNECTION_SETTLE, async {
+                write_frame(
+                    &mut client,
+                    &request_bytes(DROP_ROUTE, REQUEST_CORRELATION)?,
+                )
+                .await?;
 
-    let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
-    let mut framed = Framed::new(client, codec.decoder());
-    let first = framed
-        .next()
-        .await
-        .transpose()
-        .map_err(|error| TestError::Msg(format!("read first frame: {error}")))?
-        .ok_or("stream ended before the first frame")?;
-    let first_payload = decode_envelope(&first)?.payload_bytes().to_vec();
+                let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
+                let mut framed = Framed::new(client, codec.decoder());
+                let first = framed
+                    .next()
+                    .await
+                    .transpose()
+                    .map_err(|error| TestError::Msg(format!("read first frame: {error}")))?
+                    .ok_or("stream ended before the first frame")?;
+                let first_payload = decode_envelope(&first)?.payload_bytes().to_vec();
 
-    // Dropping the client half closes the duplex, so the actor's next write
-    // fails and the connection handler reports an I/O error.
-    drop(framed);
-    let outcome = connection
-        .await
-        .map_err(|error| TestError::Msg(format!("connection task failed: {error}")))?;
+                // Dropping the client half closes the duplex, so the actor's
+                // next write fails and the connection handler reports an I/O
+                // error.
+                drop(framed);
+                Ok::<_, TestError>(first_payload)
+            })
+            .await
+            .map_err(|error| TestError::Msg(format!("connection task failed: {error}")))?;
+        let outcome = match joined_outcome {
+            JoinOutcome::Finished(result) => result,
+            JoinOutcome::Failed(error) => {
+                return Err(TestError::Msg(format!("connection task failed: {error}")));
+            }
+            JoinOutcome::TimedOut => {
+                return Err(TestError::Msg(format!(
+                    "connection cleanup did not finish within {CONNECTION_SETTLE:?}"
+                )));
+            }
+        };
 
-    join_producers(&producers).await?;
-    let results = send_results.lock().expect("read send outcomes").clone();
-    assert_disconnect_behaviour(
-        &first_payload,
-        &outcome,
-        &results,
-        teardowns.load(Ordering::SeqCst),
-    );
-    Ok(())
+        join_producers(retained).await?;
+        let results = send_results.lock().expect("read send outcomes").clone();
+        assert_disconnect_behaviour(
+            &first_payload,
+            &outcome,
+            &results,
+            teardowns.load(Ordering::SeqCst),
+        );
+        Ok(())
+    })
+    .await
 }

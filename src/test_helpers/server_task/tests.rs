@@ -192,6 +192,94 @@ async fn join_within_aborts_and_reaps_a_server_that_outlives_the_bound() {
 }
 
 #[tokio::test]
+async fn run_and_join_within_returns_body_and_finished_outcome() {
+    let handle = tokio::spawn(async { 7_u32 });
+
+    let (body_value, outcome) = ServerTaskGuard::new(handle)
+        .run_and_join_within(Duration::from_secs(1), async { Ok::<_, BodyError>(5_u32) })
+        .await
+        .expect("a completed body must return its value");
+
+    assert_eq!(body_value, 5, "the body value must be returned");
+    let JoinOutcome::Finished(server_value) = outcome else {
+        panic!("a completed server must report its value, got {outcome:?}");
+    };
+    assert_eq!(server_value, 7, "the server value must be returned");
+}
+
+#[tokio::test]
+async fn run_and_join_within_reports_a_server_panic() {
+    let handle = tokio::spawn(async { panic!("server panicked") });
+
+    let ((), outcome) = ServerTaskGuard::new(handle)
+        .run_and_join_within(Duration::from_secs(1), async { Ok::<_, BodyError>(()) })
+        .await
+        .expect("a clean body must return the server outcome");
+
+    assert!(
+        matches!(outcome, JoinOutcome::Failed(_)),
+        "a panicking server must fail the bounded runner, got {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn run_and_join_within_aborts_and_reaps_a_server_that_outlives_the_bound() {
+    let (guard, mut receiver) = spawn_pending_server();
+
+    let ((), outcome) = guard
+        .run_and_join_within(Duration::from_millis(1), async { Ok::<_, BodyError>(()) })
+        .await
+        .expect("the body itself succeeded");
+
+    assert!(
+        matches!(outcome, JoinOutcome::TimedOut),
+        "a server that outlives the bound must report a timeout, got {outcome:?}"
+    );
+    assert_reaped(&mut receiver, "expired bound");
+}
+
+#[tokio::test]
+async fn run_and_join_within_aborts_and_reaps_the_server_on_body_error() {
+    let (guard, mut receiver) = spawn_pending_server();
+
+    let outcome = guard
+        .run_and_join_within(Duration::from_secs(1), async {
+            Err::<(), _>(std::io::Error::other("body failed"))
+        })
+        .await;
+
+    let error = outcome.expect_err("a body error must be returned");
+    assert_eq!(
+        error.to_string(),
+        "body failed",
+        "the body error must survive"
+    );
+    assert_reaped(&mut receiver, "body error");
+}
+
+#[tokio::test]
+async fn run_and_join_within_resumes_a_body_panic_after_reaping_the_server() {
+    let (guard, mut receiver) = spawn_pending_server();
+
+    let outcome = AssertUnwindSafe(
+        guard.run_and_join_within::<(), BodyError, _>(Duration::from_secs(1), async {
+            panic!("body panicked")
+        }),
+    )
+    .catch_unwind()
+    .await;
+
+    let payload = outcome.expect_err("a body panic must be resumed");
+    let message = payload.downcast_ref::<&str>().copied();
+    assert_eq!(
+        message,
+        Some("body panicked"),
+        "the original panic payload must be resumed"
+    );
+    assert_reaped(&mut receiver, "body panic");
+}
+
+#[tokio::test]
 async fn abort_on_drop_stops_an_unreaped_server() {
     let (guard, mut receiver) = spawn_pending_server();
 

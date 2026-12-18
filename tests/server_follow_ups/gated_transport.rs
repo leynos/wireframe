@@ -13,7 +13,6 @@ use futures::StreamExt;
 use tokio::{
     io::{AsyncWriteExt, DuplexStream, duplex},
     sync::oneshot,
-    task::JoinHandle,
     time::timeout,
 };
 use tokio_util::codec::Framed;
@@ -21,6 +20,7 @@ use wireframe::{
     app::{Envelope, ResponseHandler, WireframeApp},
     codec::{FrameCodec, LengthDelimitedDecoder},
     correlation::CorrelatableFrame,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{TestError, TestResult};
 
@@ -58,14 +58,27 @@ async fn run_immediate_gated_case(
     let handler = response_handler(response_factory);
     let (gate, reached) = ReleaseGate::new();
     let gate_threshold = expected_reply_frame_len()?.div_euclid(2).max(1);
-    let (frames, connection) =
+    let (mut client, connection) =
         connect_gated(handler, &capture, gate_threshold, Arc::clone(&gate)).await?;
-    await_prefix(reached).await?;
-    queue_concurrent_push(&capture).await?;
-    gate.release();
-
-    let (wire, end) = collect_immediate_wire(frames).await?;
-    join_connection(connection).await?;
+    let ((wire, end), outcome) = connection
+        .run_and_join_within(STEP_TIMEOUT, async move {
+            client.write_all(&build_request(ROUTE)?).await?;
+            let frames = Framed::new(client, client_codec().decoder());
+            await_prefix(reached).await?;
+            queue_concurrent_push(&capture).await?;
+            gate.release();
+            collect_immediate_wire(frames).await
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => result?,
+        JoinOutcome::Failed(_) => {
+            return Err(TestError::Msg("the connection task panicked".into()));
+        }
+        JoinOutcome::TimedOut => {
+            return Err(TestError::Msg("the connection task did not finish".into()));
+        }
+    }
     assert_gated_frames(
         &[
             &wire.reply,
@@ -126,10 +139,7 @@ async fn connect_gated(
     capture: &HandleCapture,
     gate_threshold: usize,
     gate: Arc<ReleaseGate>,
-) -> TestResult<(
-    Framed<DuplexStream, LengthDelimitedDecoder>,
-    JoinHandle<io::Result<()>>,
-)> {
+) -> TestResult<(DuplexStream, ServerTaskGuard<io::Result<()>>)> {
     let app: WireframeApp = WireframeApp::default()
         .route_response(ROUTE, handler)
         .map_err(|error| TestError::Msg(format!("register the route: {error}")))?
@@ -139,12 +149,12 @@ async fn connect_gated(
         .await
         .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
     let prepared_template = Arc::new(prepared_app);
-    let (mut client, server) = duplex(GATED_BUFFER);
+    let (client, server) = duplex(GATED_BUFFER);
     let writer = GatedWriter::new(server, gate_threshold, gate);
-    let connection =
-        tokio::spawn(async move { prepared_template.handle_connection_result(writer).await });
-    client.write_all(&build_request(ROUTE)?).await?;
-    Ok((Framed::new(client, client_codec().decoder()), connection))
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        prepared_template.handle_connection_result(writer).await
+    }));
+    Ok((client, connection))
 }
 
 /// Wait until the transport accepted the gated prefix.
@@ -179,15 +189,6 @@ async fn await_connection_close(
         .map_err(|_| TestError::Msg("the connection did not close".into()))?
         .transpose()
         .map_err(TestError::from)
-}
-
-/// Wait for the connection task to finish.
-async fn join_connection(connection: JoinHandle<io::Result<()>>) -> TestResult {
-    timeout(STEP_TIMEOUT, connection)
-        .await
-        .map_err(|_| TestError::Msg("the connection task did not finish".into()))?
-        .map_err(|_| TestError::Msg("the connection task panicked".into()))??;
-    Ok(())
 }
 
 /// Require intact frames, the declared order, and exactly one push.

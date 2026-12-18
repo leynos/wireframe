@@ -154,6 +154,47 @@ cancelled startup never detaches a task that still owns the listener.
 - [x] Draft PR opened; CodeRabbit review run and its two documentation
       findings fixed (Oxford spelling, and a startup-ownership account that
       contradicted the feature-boundary lesson).
+- [x] CodeRabbit's original-issue assessment (Assessment-ID
+      `issue942-original-20261217-a`) returned "incomplete" with eight findings;
+      all eight are repaired. See "Assessment round two" below.
+- [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint` and `make nixie` chain clean on the repaired tree
+      (run 26: `make test` exit 0 after 2105 s, every target and all 74
+      trybuild fixtures green).
+
+## Assessment round two
+
+CodeRabbit's original-issue assessment (Assessment-ID
+`issue942-original-20261217-a`) judged the PR incomplete. Each finding and its
+repair:
+
+1. **Pool tasks.** `run_pool_test_accept_loop` now owns its connections in a
+   `JoinSet`, reaps finished ones as it runs, and aborts and awaits the rest
+   when the accept loop ends.
+2. **Pair connector panic.** `connect_ready` catches a panicking connector,
+   drains the server, then resumes the payload.
+3. **Streaming assertions.** `server_streaming_scenario` gains `run_guarded`,
+   and the half-close and terminator tests now run setup, reads and assertions
+   under it.
+4. **BDD runtime restore.** `block_on` in the send-streaming, streaming and
+   fragmentation-assembly worlds restores the runtime before resuming a panic.
+5. **Server replacement.** The lifecycle, preamble and panic fixtures reap the
+   previous guard before installing a replacement.
+6. **Wider audit.** `client_fragmentation_assembly/support.rs`,
+   `server_streaming_backpressure_idle`, `message_assembly_concurrency_cap`,
+   `prepared_app/tcp` and `fixtures/client_runtime` now guard their tasks. The
+   client frame-codec tests use a guarded `ByteSink` helper
+   (`tests/common/byte_sink.rs`) so a failed exchange aborts and awaits the
+   recording peer. The slow-I/O fixture reaps a completed drive before starting
+   a replacement, and the generated shutdown test aborts and awaits its drain
+   observers when its deadline expires. `build_preamble_pool` and the benchmark
+   pool harness shut their server down when construction or warm-up fails, and
+   the in-flight harness guards its releasing task.
+7. **Panic fixture.** The guard is created before the readiness wait and the
+   task returns the serve loop's result, so a server error is no longer
+   swallowed.
+8. **Documentation.** The developers' guide now says migrated harnesses *should*
+   follow the contract and lists what has been migrated.
 
 ## Lessons
 
@@ -186,6 +227,9 @@ cancelled startup never detaches a task that still owns the listener.
   `shadow_reuse`/`shadow_unrelated`. Use a distinct name (`body_slice`) or pass
   the slice inline.
 - `let ((), ()) = ...` trips `let_unit_value`; bind `let _ = ...` instead.
+- Clippy's `let_underscore_must_use` denies `let _ =` for a `Result`; bind a
+  named `_cleanup` variable or `drop` the value explicitly. `Option` values
+  such as `shutdown.take()` may still use `let _ =`.
 - `run_and_join`/`run_guarded` closures need `E: From<JoinError>`; a bare
   `Ok(())` leaves `E` ambiguous between `TestError` and `io::Error`, so annotate
   `Ok::<(), TestError>(())`. Also, `abort_and_join` returns `Option<T>`, so
@@ -216,3 +260,8 @@ cancelled startup never detaches a task that still owns the listener.
 - `pgrep -f "make test"` matches every other agent's gate on this host, so a
   watcher keyed on it never exits. Key watchers on the gate's own PID or on
   per-gate rc/marker files instead.
+- Extracting a drain helper must preserve who owns the peer. Passing
+  `&mut DuplexStream` into `Framed::new` made `drop(framed)` drop only a
+  borrow, so the client stayed open, the server never saw EOF, and the
+  connection join timed out after 120 s. The helper now takes the client by
+  value, matching the original inline `drop(framed)` that closed the transport.

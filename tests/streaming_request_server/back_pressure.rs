@@ -25,26 +25,28 @@ use wireframe::{
     app::{BudgetBytes, MemoryBudgets, StreamingHandler},
     request::{RequestBodyStream, RequestParts},
     test_helpers,
-    test_helpers::retained_bytes,
+    test_helpers::{JoinOutcome, ServerTaskGuard, retained_bytes},
 };
-use wireframe_testing::TestResult;
+use wireframe_testing::{TestError, TestResult};
 
-use super::support::{
-    AppLimits,
-    Client,
-    LIVE_KEY,
-    STREAM_ROUTE,
-    assert_blocked,
-    assert_count,
-    assert_payload,
-    bounded,
-    bounded_for,
-    close_client,
-    connect,
-    finish_server,
-    read_reply,
-    send_envelope,
-    serve_routes_within,
+use super::{
+    exchange::with_guarded_exchange,
+    support::{
+        AppLimits,
+        Client,
+        LIVE_KEY,
+        RunningServer,
+        STREAM_ROUTE,
+        assert_blocked,
+        assert_count,
+        assert_payload,
+        bounded,
+        close_client,
+        connect,
+        read_reply,
+        send_envelope,
+        serve_routes_within,
+    },
 };
 
 /// Largest frame the stall scenario's codec accepts.
@@ -194,14 +196,28 @@ async fn send_bulk_body(
     Ok(reply)
 }
 
-/// A stalled handler stops the connection reading, so the peer blocks writing.
-#[tokio::test]
-async fn a_stalled_handler_stops_the_connection_reading_further_frames() -> TestResult {
-    let chunks = Arc::new(AtomicUsize::new(0));
-    let out_of_order = Arc::new(AtomicBool::new(false));
-    let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let server = serve_routes_within(
+/// Shared handles for the stalled streaming-handler scenarios.
+struct StallProbe {
+    chunks: Arc<AtomicUsize>,
+    out_of_order: Arc<AtomicBool>,
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl StallProbe {
+    fn new() -> Self {
+        Self {
+            chunks: Arc::new(AtomicUsize::new(0)),
+            out_of_order: Arc::new(AtomicBool::new(false)),
+            started: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+        }
+    }
+}
+
+/// Start a server whose streaming handler stalls until released.
+async fn serve_stalled(probe: &StallProbe) -> TestResult<RunningServer> {
+    serve_routes_within(
         AppLimits {
             frame_budget: PRESSURE_FRAME_BUDGET,
             budgets: Some(pressure_budgets()?),
@@ -210,14 +226,18 @@ async fn a_stalled_handler_stops_the_connection_reading_further_frames() -> Test
         vec![(
             STREAM_ROUTE,
             stalling_handler(
-                Arc::clone(&chunks),
-                Arc::clone(&out_of_order),
-                Arc::clone(&started),
-                Arc::clone(&release),
+                Arc::clone(&probe.chunks),
+                Arc::clone(&probe.out_of_order),
+                Arc::clone(&probe.started),
+                Arc::clone(&probe.release),
             ),
         )],
     )
-    .await?;
+    .await
+}
+
+/// Observe a stalled connection, then release it and check the reply.
+async fn run_stalled_exchange(server: &mut RunningServer, probe: &StallProbe) -> TestResult {
     let mut client = connect(server.address).await?;
 
     let chunk = vec![b'x'; BULK_CHUNK];
@@ -228,90 +248,87 @@ async fn a_stalled_handler_stops_the_connection_reading_further_frames() -> Test
         None,
     )?;
     send_envelope(&mut client, STREAM_ROUTE, &first).await?;
-    bounded("the stalled handler starting", started.notified()).await?;
+    bounded("the stalled handler starting", probe.started.notified()).await?;
 
     // Observe what the connection holds while the handler refuses to read.
     retained_bytes::arm(PRESSURE_CONNECTION_BUDGET);
 
     // The sender runs in its own task so the test never cancels a partially
     // written frame: it either finishes all thirty-two megabytes quickly,
-    // proving there is no back-pressure, or stays blocked until the handler is
-    // released.
+    // proving there is no back-pressure, or stays blocked until release.
     let (sent_tx, sent_rx) = oneshot::channel();
-    let exchange = tokio::spawn(send_bulk_body(client, chunk, sent_tx));
+    let exchange = ServerTaskGuard::new(tokio::spawn(send_bulk_body(client, chunk, sent_tx)));
 
-    // A sender that finished, or that died because the connection aborted,
-    // both mean the stalled handler did not hold the reader back.
-    let outcome = timeout(PRESSURE_WAIT, sent_rx).await;
-    assert_blocked(outcome.is_err(), &outcome);
-    let peak = retained_bytes::peak();
-    retained_bytes::disarm();
+    with_guarded_exchange(exchange, async move |task_slot| {
+        // A sender that finished, or died because the connection aborted,
+        // both mean the stalled handler did not hold the reader back.
+        let outcome = timeout(PRESSURE_WAIT, sent_rx).await;
+        assert_blocked(outcome.is_err(), &outcome);
+        let peak = retained_bytes::peak();
+        retained_bytes::disarm();
 
-    // A single chunk is admitted into an empty account whatever its size, so
-    // the bound is the aggregate budget plus the chunk waiting beside it. The
-    // total spans queued and reserved chunks, assembly and fragment bytes,
-    // parked messages, and the pending chunk itself.
-    let ceiling = PRESSURE_CONNECTION_BUDGET + BULK_CHUNK;
-    if peak == 0 || peak > ceiling {
-        return Err(format!(
-            "a stalled connection must retain at most {ceiling} bytes, recorded {peak}"
-        )
-        .into());
-    }
+        // A single chunk is admitted into an empty account whatever its size,
+        // so the bound is the aggregate budget plus the chunk waiting beside
+        // it.
+        let ceiling = PRESSURE_CONNECTION_BUDGET + BULK_CHUNK;
+        if peak == 0 || peak > ceiling {
+            return Err(format!(
+                "a stalled connection must retain at most {ceiling} bytes, recorded {peak}"
+            )
+            .into());
+        }
 
-    release.notify_one();
-    let joined = bounded_for(DRAIN_WAIT, "the streaming exchange finishing", exchange).await?;
-    let reply = joined??;
+        probe.release.notify_one();
+        let task = task_slot.take().ok_or("exchange task missing")?;
+        let reply = match task.join_within(DRAIN_WAIT).await {
+            JoinOutcome::Finished(result) => result?,
+            JoinOutcome::Failed(error) => {
+                return Err(format!("the streaming exchange failed: {error}").into());
+            }
+            JoinOutcome::TimedOut => {
+                return Err(
+                    format!("the streaming exchange did not finish within {DRAIN_WAIT:?}").into(),
+                );
+            }
+        };
 
-    assert_payload(
-        &reply,
-        b"done",
-        "the handler should answer once its body drains",
-    );
-    assert_count(
-        chunks.load(Ordering::SeqCst),
-        TOTAL_CHUNKS,
-        "every chunk held back by the stall should reach the handler once it resumes",
-    );
-    if out_of_order.load(Ordering::SeqCst) {
-        return Err(
-            "a chunk queued behind an admission must not be discarded or reordered"
-                .to_owned()
-                .into(),
+        assert_payload(
+            &reply,
+            b"done",
+            "the handler should answer once its body drains",
         );
-    }
-    finish_server(server).await
+        assert_count(
+            probe.chunks.load(Ordering::SeqCst),
+            TOTAL_CHUNKS,
+            "every chunk held back by the stall should reach the handler once it resumes",
+        );
+        if probe.out_of_order.load(Ordering::SeqCst) {
+            return Err(
+                "a chunk queued behind an admission must not be discarded or reordered"
+                    .to_owned()
+                    .into(),
+            );
+        }
+        Ok(())
+    })
+    .await
 }
 
-/// A server shutdown ends a connection stalled on a chunk admission.
-///
-/// The loop cannot read while a chunk waits for budget, so the cancelled server
-/// token is the one event that can still end the connection. Without that check
-/// the admission is retried forever: the connection outlives the server's
-/// drain, and [`finish_server`]'s bounded join is what fails.
+/// A stalled handler stops the connection reading, so the peer blocks writing.
 #[tokio::test]
-async fn a_server_shutdown_ends_a_connection_stalled_on_a_chunk_admission() -> TestResult {
-    let chunks = Arc::new(AtomicUsize::new(0));
-    let out_of_order = Arc::new(AtomicBool::new(false));
-    let started = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let server = serve_routes_within(
-        AppLimits {
-            frame_budget: PRESSURE_FRAME_BUDGET,
-            budgets: Some(pressure_budgets()?),
-            reassembly_timeout: None,
-        },
-        vec![(
-            STREAM_ROUTE,
-            stalling_handler(
-                Arc::clone(&chunks),
-                Arc::clone(&out_of_order),
-                Arc::clone(&started),
-                Arc::clone(&release),
-            ),
-        )],
-    )
-    .await?;
+async fn a_stalled_handler_stops_the_connection_reading_further_frames() -> TestResult {
+    let probe = StallProbe::new();
+    let server = serve_stalled(&probe).await?;
+    server
+        .run(async move |running| run_stalled_exchange(running, &probe).await)
+        .await
+}
+
+/// Stop a stalled server and confirm its connection task ends without replying.
+async fn run_shutdown_stalled_exchange(
+    server: &mut RunningServer,
+    probe: &StallProbe,
+) -> TestResult {
     let mut client = connect(server.address).await?;
 
     let chunk = vec![b'x'; BULK_CHUNK];
@@ -322,20 +339,47 @@ async fn a_server_shutdown_ends_a_connection_stalled_on_a_chunk_admission() -> T
         None,
     )?;
     send_envelope(&mut client, STREAM_ROUTE, &first).await?;
-    bounded("the stalled handler starting", started.notified()).await?;
+    bounded("the stalled handler starting", probe.started.notified()).await?;
 
     let (sent_tx, sent_rx) = oneshot::channel();
-    let exchange = tokio::spawn(send_bulk_body(client, chunk, sent_tx));
-    // A blocked peer proves the connection is stalled on an admission, so the
-    // test cannot pass by shutting down a connection that was merely idle.
-    let blocked = timeout(PRESSURE_WAIT, sent_rx).await.is_err();
-    assert_blocked(blocked, &blocked);
+    let exchange = ServerTaskGuard::new(tokio::spawn(send_bulk_body(client, chunk, sent_tx)));
 
-    // The handler never reads and the peer never stops writing, so only the
-    // shutdown signal can end this connection. The join inside `finish_server`
-    // is bounded: a connection that retries its admission forever fails here.
-    let finished = finish_server(server).await;
-    exchange.abort();
-    let _cancelled = exchange.await;
-    finished
+    with_guarded_exchange(exchange, async move |task_slot| {
+        // A blocked peer proves the connection is stalled on an admission, so
+        // the test cannot pass by shutting down a merely idle connection.
+        let blocked = timeout(PRESSURE_WAIT, sent_rx).await.is_err();
+        assert_blocked(blocked, &blocked);
+
+        // The handler never reads and the peer never stops writing, so only
+        // the shutdown signal can end this connection. The stop is bounded:
+        // a connection that retries its admission forever fails here.
+        server.stop().await?;
+        let task = task_slot.take().ok_or("exchange task missing")?;
+        let outcome = task
+            .abort_and_join()
+            .await
+            .map_err(|error| TestError::Msg(format!("exchange task failed: {error}")))?;
+        // A stopped server stops the exchange, so an I/O error is expected;
+        // an aborted task yields `None`.
+        if let Some(Ok(_)) = outcome {
+            return Err("the exchange completed despite the server shutdown".into());
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A server shutdown ends a connection stalled on a chunk admission.
+///
+/// The loop cannot read while a chunk waits for budget, so the cancelled
+/// server token is the one event that can still end the connection. Without
+/// that check the admission is retried forever: the connection outlives the
+/// server's drain, and [`finish_server`]'s bounded join is what fails.
+#[tokio::test]
+async fn a_server_shutdown_ends_a_connection_stalled_on_a_chunk_admission() -> TestResult {
+    let probe = StallProbe::new();
+    let server = serve_stalled(&probe).await?;
+    server
+        .run(async move |running| run_shutdown_stalled_exchange(running, &probe).await)
+        .await
 }

@@ -11,7 +11,8 @@ use tokio::{
     net::{TcpListener, TcpStream},
     time::timeout,
 };
-use wireframe_testing::TestResult;
+use wireframe::test_helpers::{JoinOutcome, ServerTaskGuard};
+use wireframe_testing::{TestError, TestResult};
 
 use super::{
     ConnectionStartupCounts,
@@ -79,21 +80,36 @@ async fn prepared_app_serves_real_tcp_connection_without_retransforming() -> Tes
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let server = tokio::spawn(serve_one_prepared_tcp_connection(listener, prepared));
+    let server = ServerTaskGuard::new(tokio::spawn(serve_one_prepared_tcp_connection(
+        listener, prepared,
+    )));
 
-    let payload = exchange_one_tcp_frame(address, build_frame(1, vec![b'X'])?).await?;
-    // The request gains tags A then B in wrap order; the response unwinds them.
-    check_equal(
-        &payload,
-        b"XABBA",
-        "the real TCP response should follow middleware order",
-    )?;
-
-    let joined = timeout(TCP_OPERATION_TIMEOUT, server)
-        .await
-        .map_err(|_| "prepared TCP accept task did not finish".to_owned())?;
-    // Surfaces both a failed join and a failed connection-processing result.
-    joined??;
+    let frame = build_frame(1, vec![b'X'])?;
+    // The exchange and its assertion run under the guard, so an early error
+    // or panic aborts and awaits the accept task. The bounded join aborts and
+    // awaits on expiry and surfaces both join and connection-processing errors.
+    let ((), outcome) = server
+        .run_and_join_within(TCP_OPERATION_TIMEOUT, async move {
+            let payload = exchange_one_tcp_frame(address, frame).await?;
+            // The request gains tags A then B in wrap order; the response
+            // unwinds them.
+            check_equal(
+                &payload,
+                b"XABBA",
+                "the real TCP response should follow middleware order",
+            )?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(value) => value?,
+        JoinOutcome::Failed(error) => {
+            return Err(format!("prepared TCP accept task failed: {error}").into());
+        }
+        JoinOutcome::TimedOut => {
+            return Err("prepared TCP accept task did not finish".into());
+        }
+    }
     // Preparation transformed each route once; the connection added none.
     check_equal(
         &instrumentation.snapshot(),

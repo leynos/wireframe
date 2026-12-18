@@ -12,7 +12,7 @@ use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use log::warn;
 use rstest::fixture;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     WireframeError,
@@ -21,6 +21,7 @@ use wireframe::{
     message::Message,
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
+    test_helpers::ServerTaskGuard,
 };
 
 #[path = "../../examples/support/echo_login_contract.rs"]
@@ -40,7 +41,7 @@ pub struct ClientRuntimeWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     addr: Cell<Option<SocketAddr>>,
-    server: RefCell<Option<JoinHandle<()>>>,
+    server: RefCell<Option<ServerTaskGuard<()>>>,
     client:
         RefCell<Option<WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>>>,
     payload: RefCell<Option<ClientPayload>>,
@@ -52,39 +53,26 @@ pub struct ClientRuntimeWorld {
 impl ClientRuntimeWorld {
     /// Build a new runtime-backed client world.
     pub fn new() -> Self {
-        match tokio::runtime::Runtime::new() {
-            Ok(runtime) => Self {
-                runtime: Some(runtime),
-                runtime_error: None,
-                addr: Cell::new(None),
-                server: RefCell::new(None),
-                client: RefCell::new(None),
-                payload: RefCell::new(None),
-                response: RefCell::new(None),
-                login_ack: RefCell::new(None),
-                last_error: RefCell::new(None),
-            },
-            Err(err) => Self {
-                runtime: None,
-                runtime_error: Some(format!("failed to create runtime: {err}")),
-                addr: Cell::new(None),
-                server: RefCell::new(None),
-                client: RefCell::new(None),
-                payload: RefCell::new(None),
-                response: RefCell::new(None),
-                login_ack: RefCell::new(None),
-                last_error: RefCell::new(None),
-            },
+        let (runtime, runtime_error) = tokio::runtime::Runtime::new().map_or_else(
+            |err| (None, Some(format!("failed to create runtime: {err}"))),
+            |rt| (Some(rt), None),
+        );
+        Self {
+            runtime,
+            runtime_error,
+            addr: Cell::new(None),
+            server: RefCell::new(None),
+            client: RefCell::new(None),
+            payload: RefCell::new(None),
+            response: RefCell::new(None),
+            login_ack: RefCell::new(None),
+            last_error: RefCell::new(None),
         }
     }
 
+    #[rustfmt::skip]
     fn runtime(&self) -> TestResult<&tokio::runtime::Runtime> {
-        self.runtime.as_ref().ok_or_else(|| {
-            self.runtime_error
-                .clone()
-                .unwrap_or_else(|| "runtime unavailable".to_owned())
-                .into()
-        })
+        self.runtime.as_ref().ok_or_else(|| self.runtime_error.clone().unwrap_or_default().into())
     }
 
     fn block_on<F, T>(&self, future: F) -> TestResult<T>
@@ -96,6 +84,28 @@ impl ClientRuntimeWorld {
         }
         let runtime = self.runtime()?;
         Ok(runtime.block_on(future))
+    }
+
+    /// Stop and await any server the world already owns.
+    fn reap_server(&self) -> TestResult {
+        if let Some(guard) = self.server.borrow_mut().take() {
+            let _cleanup = self.block_on(guard.abort_and_join())??;
+        }
+        Ok(())
+    }
+
+    /// Install a freshly spawned, immediately guarded server.
+    fn replace_server(&self, guard: ServerTaskGuard<()>) {
+        *self.server.borrow_mut() = Some(guard);
+    }
+}
+
+impl Drop for ClientRuntimeWorld {
+    fn drop(&mut self) {
+        self.client.get_mut().take();
+        if let (Some(guard), Some(rt)) = (self.server.get_mut().take(), self.runtime.as_ref()) {
+            let _cleanup = rt.block_on(guard.abort_and_join());
+        }
     }
 }
 
@@ -118,9 +128,10 @@ impl ClientRuntimeWorld {
     /// # Errors
     /// Returns an error if binding or spawning the server fails.
     pub fn start_server(&self, max_frame_length: usize) -> TestResult {
+        self.reap_server()?;
         let listener = self.block_on(async { TcpListener::bind("127.0.0.1:0").await })??;
         let addr = listener.local_addr()?;
-        let handle = self.runtime()?.spawn(async move {
+        let handle = ServerTaskGuard::new(self.runtime()?.spawn(async move {
             let Ok((stream, _)) = listener.accept().await else {
                 warn!("client runtime server failed to accept connection");
                 return;
@@ -140,10 +151,10 @@ impl ClientRuntimeWorld {
             if let Err(err) = framed.send(frame.freeze()).await {
                 warn!("client runtime server failed to send response: {err:?}");
             }
-        });
+        }));
 
         self.addr.set(Some(addr));
-        *self.server.borrow_mut() = Some(handle);
+        self.replace_server(handle);
         Ok(())
     }
 
@@ -152,9 +163,10 @@ impl ClientRuntimeWorld {
     /// # Errors
     /// Returns an error if binding or spawning the server fails.
     pub fn start_malformed_response_server(&self) -> TestResult {
+        self.reap_server()?;
         let listener = self.block_on(async { TcpListener::bind("127.0.0.1:0").await })??;
         let addr = listener.local_addr()?;
-        let handle = self.runtime()?.spawn(async move {
+        let handle = ServerTaskGuard::new(self.runtime()?.spawn(async move {
             let Ok((stream, _)) = listener.accept().await else {
                 warn!("client runtime malformed server failed to accept connection");
                 return;
@@ -174,10 +186,10 @@ impl ClientRuntimeWorld {
             {
                 warn!("client runtime malformed server failed to send invalid frame: {err:?}");
             }
-        });
+        }));
 
         self.addr.set(Some(addr));
-        *self.server.borrow_mut() = Some(handle);
+        self.replace_server(handle);
         Ok(())
     }
 
@@ -186,9 +198,10 @@ impl ClientRuntimeWorld {
     /// # Errors
     /// Returns an error if binding or spawning the server fails.
     pub fn start_tls_mismatch_server(&self) -> TestResult {
+        self.reap_server()?;
         let listener = self.block_on(async { TcpListener::bind("127.0.0.1:0").await })??;
         let addr = listener.local_addr()?;
-        let handle = self.runtime()?.spawn(async move {
+        let handle = ServerTaskGuard::new(self.runtime()?.spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
             let Ok((mut stream, _)) = listener.accept().await else {
@@ -210,10 +223,10 @@ impl ClientRuntimeWorld {
             if let Err(err) = stream.shutdown().await {
                 warn!("client runtime TLS-mismatch server failed to shutdown: {err:?}");
             }
-        });
+        }));
 
         self.addr.set(Some(addr));
-        *self.server.borrow_mut() = Some(handle);
+        self.replace_server(handle);
         Ok(())
     }
 
@@ -378,14 +391,10 @@ impl ClientRuntimeWorld {
         Ok(())
     }
 
+    #[rustfmt::skip]
     fn await_server(&self) -> TestResult {
-        if let Some(handle) = self.server.borrow_mut().take() {
-            self.block_on(async {
-                handle
-                    .await
-                    .map_err(|err| format!("server task failed: {err}"))
-            })??;
-        }
+        let Some(guard) = self.server.borrow_mut().take() else { return Ok(()); };
+        self.block_on(async { guard.join().await.map_err(|err| format!("server failed: {err}")) })??;
         Ok(())
     }
 }

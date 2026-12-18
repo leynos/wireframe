@@ -7,7 +7,7 @@ use std::io;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use rstest::rstest;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     WireframeError,
@@ -36,11 +36,11 @@ struct Metrics {
     values: Vec<u16>,
 }
 
-async fn spawn_sample_echo_server() -> io::Result<(std::net::SocketAddr, JoinHandle<()>)> {
+async fn spawn_sample_echo_server() -> io::Result<(std::net::SocketAddr, ServerTaskGuard<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         let Ok((stream, _)) = listener.accept().await else {
             return;
         };
@@ -51,7 +51,7 @@ async fn spawn_sample_echo_server() -> io::Result<(std::net::SocketAddr, JoinHan
                 break;
             }
         }
-    });
+    }));
 
     Ok((addr, task))
 }
@@ -69,7 +69,7 @@ async fn client_round_trips_multiple_message_types_through_sample_server() {
     // never depends on the serve loop ending on its own. Connection setup and
     // every assertion run inside the guarded body: a failed round-trip still
     // reaps the server, and its panic is resumed afterwards.
-    let ((), _server_value) = ServerTaskGuard::new(server)
+    let ((), _server_value) = server
         .run_and_abort(async move {
             let mut client = WireframeClient::builder().connect(addr).await?;
 
@@ -105,7 +105,7 @@ async fn client_decodes_echoed_login_acknowledgement(#[case] username: &str) {
         .await
         .expect("spawn sample echo server");
 
-    let ((), _server_value) = ServerTaskGuard::new(server)
+    let ((), _server_value) = server
         .run_and_abort(async move {
             let mut client = WireframeClient::builder().connect(addr).await?;
 
@@ -137,7 +137,7 @@ async fn client_maps_decode_failures_to_wireframe_protocol_errors() {
         .local_addr()
         .expect("read local address for test listener");
 
-    let server = tokio::spawn(async move {
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("server accepts connection");
         let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
         let _request = framed.next().await;
@@ -145,11 +145,11 @@ async fn client_maps_decode_failures_to_wireframe_protocol_errors() {
             .send(Bytes::from_static(&[0xff, 0xff, 0xff, 0xff]))
             .await
             .expect("send invalid payload");
-    });
+    }));
 
     // The connection and the assertion both run inside the guarded body, so a
     // failed connect or a panicking assertion still reaps the server.
-    let ((), _server_value) = ServerTaskGuard::new(server)
+    let ((), _server_value) = server
         .run_and_abort(async move {
             let mut client = WireframeClient::builder().connect(addr).await?;
 
@@ -181,14 +181,14 @@ async fn client_maps_transport_disconnect_to_wireframe_io_error() {
         .local_addr()
         .expect("read local address for test listener");
 
-    let server = tokio::spawn(async move {
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("server accepts connection");
         let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
         let _request = framed.next().await;
         // Drop without sending a response.
-    });
+    }));
 
-    let ((), _server_value) = ServerTaskGuard::new(server)
+    let ((), _server_value) = server
         .run_and_abort(async move {
             let mut client = WireframeClient::builder().connect(addr).await?;
 
@@ -219,7 +219,7 @@ async fn client_surfaces_oversized_frame_failures_as_wireframe_io() {
         .local_addr()
         .expect("read local address for test listener");
 
-    let server = tokio::spawn(async move {
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("server accepts connection");
         let codec = LengthDelimitedCodec::builder()
             .max_frame_length(server_max_frame_length)
@@ -230,9 +230,9 @@ async fn client_surfaces_oversized_frame_failures_as_wireframe_io() {
             matches!(result, Some(Err(_))),
             "server should reject oversized frame"
         );
-    });
+    }));
 
-    let ((), _server_value) = ServerTaskGuard::new(server)
+    let ((), _server_value) = server
         .run_and_abort(async move {
             let mut client = WireframeClient::builder()
                 .codec_config(

@@ -11,7 +11,11 @@
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -52,8 +56,6 @@ const DUPLEX_CAPACITY: usize = 4096;
 const BLOCKED_CAPACITY: usize = 1;
 /// Upper bound for a frame that must already be in flight.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(20);
-/// Upper bound for the connection task to finish once its frames are written.
-const CONNECTION_SETTLE: Duration = Duration::from_secs(120);
 /// Pause between streamed frames, so a pipelined request is read first.
 const FRAME_PAUSE: Duration = Duration::from_millis(50);
 /// Payload of the protocol terminator frame.
@@ -68,6 +70,8 @@ const IDLE_GRACE: Duration = Duration::from_secs(30);
 /// scheduling at the same virtual instant. It deliberately stays far below the
 /// grace itself, so a longer deadline cannot satisfy the upper bound.
 const GRACE_TOLERANCE: Duration = Duration::from_millis(1);
+/// Upper bound for a connection whose loop ends when the client disconnects.
+const CONNECTION_SETTLE: Duration = Duration::from_secs(120);
 
 /// Require `condition`, reporting `message` as the test failure otherwise.
 fn ensure(condition: bool, message: impl Into<String>) -> TestResult {
@@ -75,6 +79,22 @@ fn ensure(condition: bool, message: impl Into<String>) -> TestResult {
         Ok(())
     } else {
         Err(TestError::Msg(message.into()))
+    }
+}
+
+/// Judge the bounded cleanup of a connection that must end with its client.
+fn judge_connection(outcome: JoinOutcome<io::Result<()>>) -> TestResult {
+    match outcome {
+        JoinOutcome::Finished(result) => ensure(
+            result.is_ok(),
+            format!("the connection must not fail: {result:?}"),
+        ),
+        JoinOutcome::Failed(error) => {
+            Err(TestError::Msg(format!("connection task failed: {error}")))
+        }
+        JoinOutcome::TimedOut => Err(TestError::Msg(format!(
+            "connection cleanup did not finish within {CONNECTION_SETTLE:?}"
+        ))),
     }
 }
 
@@ -215,28 +235,6 @@ where
     Ok(payloads)
 }
 
-/// Await the connection task, rejecting a transport failure or a stalled join.
-///
-/// Frame reads are bounded individually, but the final join is not: a
-/// connection that delivers every frame and then stalls in cleanup would hang
-/// the test. The guard's bounded join aborts and awaits the task when the
-/// bound expires, so a cleanup regression fails within a bounded interval and
-/// leaves nothing running behind it.
-async fn finish(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
-    match connection.join_within(CONNECTION_SETTLE).await {
-        JoinOutcome::Finished(outcome) => ensure(
-            outcome.is_ok(),
-            format!("the connection must not fail: {outcome:?}"),
-        ),
-        JoinOutcome::Failed(error) => {
-            Err(TestError::Msg(format!("connection task failed: {error}")))
-        }
-        JoinOutcome::TimedOut => Err(TestError::Msg(format!(
-            "connection cleanup did not finish within {CONNECTION_SETTLE:?}"
-        ))),
-    }
-}
-
 /// A half-closed peer still receives every frame and the terminator.
 ///
 /// The peer stops sending but keeps reading, so the actor observes EOF and
@@ -245,27 +243,33 @@ async fn finish(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
 #[tokio::test]
 async fn a_half_closed_peer_still_receives_the_stream_terminator() -> TestResult {
     let Scenario { client, connection } = spawn_scenario().await?;
+    // Setup, the reads and every assertion run under the guard, so an early
+    // `?` or a panicking assertion still aborts and awaits the connection.
+    let ((), outcome) = connection
+        .run_and_join_within(CONNECTION_SETTLE, async move {
+            let (reader, mut writer) = tokio::io::split(client);
+            writer.write_all(&request_bytes(STREAM_ROUTE)?).await?;
+            // Close only the sending half: the peer still reads every frame.
+            writer.shutdown().await?;
 
-    let (reader, mut writer) = tokio::io::split(client);
-    writer.write_all(&request_bytes(STREAM_ROUTE)?).await?;
-    // Close only the sending half: the peer still reads every response frame.
-    writer.shutdown().await?;
+            let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
+            let mut framed = Framed::new(reader, codec.decoder());
+            let payloads = read_payloads(&mut framed, FRAME_COUNT).await?;
+            ensure(
+                payloads == vec![vec![1], vec![2]],
+                format!("every frame must be delivered in order: {payloads:?}"),
+            )?;
+            let terminator = next_frame(&mut framed).await?;
+            ensure(
+                terminator.as_ref() == TERMINATOR,
+                format!("a half-close must not drop the terminator: {terminator:?}"),
+            )?;
 
-    let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
-    let mut framed = Framed::new(reader, codec.decoder());
-    let payloads = read_payloads(&mut framed, FRAME_COUNT).await?;
-    ensure(
-        payloads == vec![vec![1], vec![2]],
-        format!("every frame must be delivered in order: {payloads:?}"),
-    )?;
-    let terminator = next_frame(&mut framed).await?;
-    ensure(
-        terminator.as_ref() == TERMINATOR,
-        format!("a half-close must not drop the terminator: {terminator:?}"),
-    )?;
-
-    drop(framed);
-    finish(connection).await
+            drop(framed);
+            Ok::<(), wireframe::testkit::TestError>(())
+        })
+        .await?;
+    judge_connection(outcome)
 }
 
 /// A pipelined request still receives the first response's terminator.
@@ -277,60 +281,65 @@ async fn a_half_closed_peer_still_receives_the_stream_terminator() -> TestResult
 #[tokio::test]
 async fn a_buffered_request_still_receives_the_stream_terminator() -> TestResult {
     let Scenario { client, connection } = spawn_scenario().await?;
+    let ((), outcome) = connection
+        .run_and_join_within(CONNECTION_SETTLE, async move {
+            let (reader, mut writer) = tokio::io::split(client);
+            writer.write_all(&request_bytes(STREAM_ROUTE)?).await?;
+            writer.write_all(&request_bytes(FOLLOW_UP_ROUTE)?).await?;
 
-    let (reader, mut writer) = tokio::io::split(client);
-    writer.write_all(&request_bytes(STREAM_ROUTE)?).await?;
-    writer.write_all(&request_bytes(FOLLOW_UP_ROUTE)?).await?;
+            let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
+            let mut framed = Framed::new(reader, codec.decoder());
+            let payloads = read_payloads(&mut framed, FRAME_COUNT).await?;
+            ensure(
+                payloads == vec![vec![1], vec![2]],
+                format!("every frame must be delivered in order: {payloads:?}"),
+            )?;
+            let terminator = next_frame(&mut framed).await?;
+            ensure(
+                terminator.as_ref() == TERMINATOR,
+                format!("a buffered request must not drop the terminator: {terminator:?}"),
+            )?;
+            let follow_up = decode_envelope(&next_frame(&mut framed).await?)?
+                .payload_bytes()
+                .to_vec();
+            ensure(
+                follow_up == vec![b'F'],
+                format!("the buffered request must still be served: {follow_up:?}"),
+            )?;
 
-    let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
-    let mut framed = Framed::new(reader, codec.decoder());
-    let payloads = read_payloads(&mut framed, FRAME_COUNT).await?;
-    ensure(
-        payloads == vec![vec![1], vec![2]],
-        format!("every frame must be delivered in order: {payloads:?}"),
-    )?;
-    let terminator = next_frame(&mut framed).await?;
-    ensure(
-        terminator.as_ref() == TERMINATOR,
-        format!("a buffered request must not drop the terminator: {terminator:?}"),
-    )?;
-    let follow_up = decode_envelope(&next_frame(&mut framed).await?)?
-        .payload_bytes()
-        .to_vec();
-    ensure(
-        follow_up == vec![b'F'],
-        format!("the buffered request must still be served: {follow_up:?}"),
-    )?;
-
-    // The connection stays open for a further request until the peer stops
-    // sending, so close the sending half before waiting for it to end.
-    writer.shutdown().await?;
-    drop(framed);
-    finish(connection).await
+            // The connection stays open until the peer stops sending, so close
+            // the sending half before returning.
+            writer.shutdown().await?;
+            drop(framed);
+            Ok::<(), wireframe::testkit::TestError>(())
+        })
+        .await?;
+    judge_connection(outcome)
 }
 
-/// Await the connection task, requiring it to end at the idle grace.
+/// Judge a connection that had to end at the idle grace after its writes.
 ///
 /// The peer never reads, so the terminator write cannot complete on its own.
-/// The clock is paused, so a bounded wait latches onto the grace timer: the
+/// The clock is paused, and `window_start` is recorded once the peer has
+/// stopped writing, so the elapsed window latches onto the grace timer: the
 /// connection must end there, neither earlier nor later.
-async fn finish_at_the_grace(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
-    let window_start = tokio::time::Instant::now();
-    let outcome = match connection.join_within(IDLE_GRACE + GRACE_TOLERANCE).await {
-        JoinOutcome::Finished(outcome) => outcome,
+fn judge_at_the_grace(
+    window_start: &OnceLock<tokio::time::Instant>,
+    joined: JoinOutcome<io::Result<()>>,
+) -> TestResult {
+    let outcome = match joined {
+        JoinOutcome::Finished(result) => result,
         // The connection is expected to end *at* the grace, so a task that
         // fails first is reported before the elapsed window is judged.
-        JoinOutcome::Failed(error) => {
-            return Err(TestError::Msg(format!("connection task failed: {error}")));
-        }
-        JoinOutcome::TimedOut => {
-            return Err(TestError::Msg(
-                "a blocked terminator pinned the connection past the idle grace".into(),
-            ));
-        }
+        JoinOutcome::Failed(error) => return Err(format!("connection failed: {error}").into()),
+        JoinOutcome::TimedOut => return Err("terminator outlived the idle grace".into()),
     };
 
-    let elapsed = window_start.elapsed();
+    let start = window_start
+        .get()
+        .copied()
+        .ok_or(TestError::Msg("grace start was not recorded".into()))?;
+    let elapsed = start.elapsed();
     ensure(
         elapsed >= IDLE_GRACE,
         format!("the blocked terminator must be released at the grace, not before: {elapsed:?}"),
@@ -347,14 +356,21 @@ async fn finish_at_the_grace(connection: ServerTaskGuard<io::Result<()>>) -> Tes
 #[tokio::test(start_paused = true)]
 async fn a_half_closed_peer_releases_a_blocked_terminator() -> TestResult {
     let Scenario { client, connection } = spawn_scenario_with(BLOCKED_CAPACITY).await?;
-
     let (reader, mut writer) = tokio::io::split(client);
-    writer.write_all(&request_bytes(EMPTY_ROUTE)?).await?;
-    writer.shutdown().await?;
-
-    // Kept alive but never polled, so the terminator write stays blocked.
+    // Kept alive but never polled, so the terminator write stays blocked
+    // until the connection's idle grace releases it.
     let _unread = reader;
-    finish_at_the_grace(connection).await
+    let window_start = Arc::new(OnceLock::new());
+    let recorded_start = Arc::clone(&window_start);
+    let ((), outcome) = connection
+        .run_and_join_within(IDLE_GRACE + GRACE_TOLERANCE, async move {
+            writer.write_all(&request_bytes(EMPTY_ROUTE)?).await?;
+            writer.shutdown().await?;
+            let _recorded = recorded_start.set(tokio::time::Instant::now());
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    judge_at_the_grace(&window_start, outcome)
 }
 
 /// A buffered request releases a terminator the peer never reads.
@@ -366,12 +382,19 @@ async fn a_half_closed_peer_releases_a_blocked_terminator() -> TestResult {
 #[tokio::test(start_paused = true)]
 async fn a_buffered_request_releases_a_blocked_terminator() -> TestResult {
     let Scenario { client, connection } = spawn_scenario_with(BLOCKED_CAPACITY).await?;
-
     let (reader, mut writer) = tokio::io::split(client);
-    writer.write_all(&request_bytes(EMPTY_ROUTE)?).await?;
-    writer.write_all(&request_bytes(FOLLOW_UP_ROUTE)?).await?;
-
-    // Kept alive but never polled, so the terminator write stays blocked.
+    // Kept alive but never polled, so the terminator write stays blocked
+    // until the connection's idle grace releases it.
     let _unread = reader;
-    finish_at_the_grace(connection).await
+    let window_start = Arc::new(OnceLock::new());
+    let recorded_start = Arc::clone(&window_start);
+    let ((), outcome) = connection
+        .run_and_join_within(IDLE_GRACE + GRACE_TOLERANCE, async move {
+            writer.write_all(&request_bytes(EMPTY_ROUTE)?).await?;
+            writer.write_all(&request_bytes(FOLLOW_UP_ROUTE)?).await?;
+            let _recorded = recorded_start.set(tokio::time::Instant::now());
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    judge_at_the_grace(&window_start, outcome)
 }

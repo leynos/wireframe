@@ -37,7 +37,11 @@
 //! # }
 //! ```
 
-use std::{future::Future, net::SocketAddr};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
 
 use tokio::net::TcpStream;
 use wireframe::{
@@ -305,7 +309,7 @@ where
     // if this future is cancelled, so a cancelled startup drops the bound
     // server instead of detaching a task that still owns the listener.
     let mut startup = AbortOnDrop(tokio::spawn(start_bound(bound, addr, ready_rx, options)));
-    let running_server = match (&mut startup.0).await {
+    let mut running_server = match (&mut startup.0).await {
         Err(join_error) => {
             return Err(TestError::Msg(format!(
                 "server task failed to start: {join_error}"
@@ -314,7 +318,17 @@ where
         Ok(result) => result.map_err(map_pair_startup_error)?,
     };
 
-    let builder = configure_client(WireframeClientBuilder::new());
+    // `configure_client` is caller code that can panic. Drain the started
+    // server first, so the panic cannot leave a serve loop running behind it.
+    let builder = match catch_unwind(AssertUnwindSafe(|| {
+        configure_client(WireframeClientBuilder::new())
+    })) {
+        Ok(builder) => builder,
+        Err(payload) => {
+            drop(running_server.shutdown().await);
+            resume_unwind(payload);
+        }
+    };
     let (running, client) = connect_ready(running_server, move |ready| connect(builder, ready))
         .await
         .map_err(ConnectFailure::into_primary)?;

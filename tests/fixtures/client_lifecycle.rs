@@ -121,15 +121,22 @@ impl ClientLifecycleWorld {
         F: FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = TestResult> + Send,
     {
+        // Reap any server a previous scenario left behind before spawning the
+        // replacement; dropping it would only abort, never await.
+        if let Some(previous) = self.server.take()
+            && let Some(Err(error)) = previous.abort_and_join().await?
+        {
+            return Err(format!("previous server failed: {error}").into());
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let handle = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
             behaviour(stream).await
         });
-
+        let guard = ServerTaskGuard::new(handle);
         self.addr = Some(addr);
-        self.server = Some(ServerTaskGuard::new(handle));
+        self.server = Some(guard);
         Ok(())
     }
 

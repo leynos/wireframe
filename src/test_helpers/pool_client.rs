@@ -12,7 +12,8 @@ use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, Notify},
+    sync::{Mutex, Notify, oneshot},
+    task::{JoinError, JoinSet},
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
@@ -36,9 +37,9 @@ pub struct ClientHello {
 
 #[derive(Debug, Clone, PartialEq, Eq, bincode::Encode, bincode::Decode)]
 /// Internal server response used to complete the preamble handshake.
-struct ServerAck {
+pub(super) struct ServerAck {
     /// Whether the fixture accepts the client's preamble.
-    accepted: bool,
+    pub(super) accepted: bool,
 }
 
 /// Test request message used by pooled-client fixtures.
@@ -71,12 +72,11 @@ pub enum PoolServerBehavior {
 pub struct PoolTestServer {
     /// Socket address the test server is listening on.
     pub addr: SocketAddr,
-    /// Count of client preambles decoded by `read_preamble`, regardless of
-    /// whether the subsequent `write_preamble` acknowledgement succeeds.
+    /// Decoded client preambles, whether or not the ack write succeeded.
     preamble_count: Arc<AtomicUsize>,
-    /// Count of physical TCP connections accepted by the fixture.
+    /// Physical TCP connections accepted by the fixture.
     connection_count: Arc<AtomicUsize>,
-    /// Count of connections that have served at least one well-formed reply.
+    /// Connections that served at least one well-formed reply.
     serviced_connection_count: Arc<AtomicUsize>,
     /// Signals that a held first reply is blocking the fixture.
     delayed_first_response_started: Arc<Notify>,
@@ -84,17 +84,14 @@ pub struct PoolTestServer {
     delayed_first_response_release: Arc<Notify>,
     /// Signals that the fixture has attempted the held reply's write.
     delayed_first_response_attempted: Arc<Notify>,
-    /// Background accept loop, owned by the abort-and-join guard.
-    ///
-    /// No method consumes the guard: the fixture is used by synchronous test
-    /// bodies that drop it at the end, so the guard's abort-on-drop fallback is
-    /// the cleanup path. It stops the task, which is all a `Drop` can do. The
-    /// leading underscore records that the field is only ever read by its own
-    /// drop glue.
-    _handle: ServerTaskGuard<()>,
+    /// Background accept loop; [`Self::shutdown`] consumes it to await the loop.
+    handle: Option<ServerTaskGuard<()>>,
+    /// Signals the accept loop to stop accepting and drain its connections.
+    shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
 /// Per-server state shared with each spawned connection task.
+#[derive(Clone)]
 struct PoolServerState {
     /// Shared successful-handshake counter.
     preamble_count: Arc<AtomicUsize>,
@@ -149,7 +146,8 @@ impl PoolTestServer {
             behaviour,
         };
 
-        let handle = tokio::spawn(run_pool_test_accept_loop(listener, state));
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let handle = tokio::spawn(run_pool_test_accept_loop(listener, state, shutdown_rx));
 
         Ok(Self {
             addr,
@@ -159,8 +157,23 @@ impl PoolTestServer {
             delayed_first_response_started,
             delayed_first_response_release,
             delayed_first_response_attempted,
-            _handle: ServerTaskGuard::new(handle),
+            handle: Some(ServerTaskGuard::new(handle)),
+            shutdown_tx: Some(shutdown_tx),
         })
+    }
+
+    /// Stop accepting, abort and await every connection, then join the loop.
+    /// Counters remain readable afterwards and a second call is harmless.
+    /// # Errors
+    /// Returns the accept loop's [`JoinError`] if its task panicked.
+    pub async fn shutdown(&mut self) -> Result<(), JoinError> {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _signal_sent = tx.send(());
+        }
+        match self.handle.take() {
+            Some(handle) => handle.join().await,
+            None => Ok(()),
+        }
     }
 
     /// Return the number of successful preamble exchanges.
@@ -203,15 +216,17 @@ impl PoolTestServer {
 }
 
 impl Drop for PoolTestServer {
-    /// Unblock a held reply so the accept loop's guard can abort the task.
+    /// Unblock a held reply and stop background tasks when no shutdown ran.
     ///
-    /// The guard then aborts the accept loop synchronously, without awaiting
-    /// it. `Drop` cannot await, so this is the only cleanup a drop can perform;
-    /// the alternative would be to leak the task.
+    /// `shutdown` is the awaited path tests should use; this fallback only
+    /// matters if a scenario returns without calling it. Dropping the guard
+    /// aborts the accept loop even though `Drop` cannot await it.
     fn drop(&mut self) {
-        // Unblock a detached connection task when a test exits before it has
-        // released the held reply.
         self.delayed_first_response_release.notify_one();
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _signal_sent = tx.send(());
+        }
+        drop(self.handle.take());
     }
 }
 
@@ -235,25 +250,33 @@ pub async fn acquire_and_record(
     Ok(())
 }
 
-/// Accept connections until the listener is closed or its task is aborted.
-async fn run_pool_test_accept_loop(listener: TcpListener, state: PoolServerState) {
+/// Accept connections until `shutdown` or listener close, then abort and join them.
+async fn run_pool_test_accept_loop(
+    listener: TcpListener,
+    state: PoolServerState,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let mut connections = JoinSet::new();
     loop {
-        let accept_result = listener.accept().await;
-        let Ok((stream, _)) = accept_result else {
-            break;
-        };
-        let connection_state = PoolServerState {
-            preamble_count: state.preamble_count.clone(),
-            connection_count: state.connection_count.clone(),
-            serviced_connection_count: state.serviced_connection_count.clone(),
-            special_response_handled: state.special_response_handled.clone(),
-            delayed_first_response_started: state.delayed_first_response_started.clone(),
-            delayed_first_response_release: state.delayed_first_response_release.clone(),
-            delayed_first_response_attempted: state.delayed_first_response_attempted.clone(),
-            behaviour: state.behaviour,
-        };
-        tokio::spawn(handle_pool_test_connection(stream, connection_state));
+        // Reap finished connections as they come, so the set cannot grow
+        // without bound over a long scenario.
+        while connections.try_join_next().is_some() {}
+        tokio::select! {
+            biased;
+            _ = &mut stop => break,
+            accept_result = listener.accept() => {
+                let Ok((stream, _)) = accept_result else {
+                    break;
+                };
+                let _connection = connections.spawn(handle_pool_test_connection(
+                    stream,
+                    state.clone(),
+                ));
+            }
+        }
     }
+    connections.abort_all();
+    while connections.join_next().await.is_some() {}
 }
 
 /// Perform one fixture handshake and echo length-delimited ping frames.
@@ -368,16 +391,6 @@ async fn send_pool_test_response(
     send_result.is_ok()
 }
 
-/// Decode the fixture's handshake response and return any buffered bytes.
-pub(super) async fn read_server_ack(
-    stream: &mut tokio::net::TcpStream,
-) -> std::io::Result<Vec<u8>> {
-    let (ack, leftover) = read_preamble::<_, ServerAck>(stream)
-        .await
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    if ack.accepted {
-        Ok(leftover)
-    } else {
-        Err(std::io::Error::other("server rejected preamble"))
-    }
-}
+#[cfg(test)]
+#[path = "pool_client_tests.rs"]
+mod tests;
