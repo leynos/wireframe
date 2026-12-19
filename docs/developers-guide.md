@@ -3831,11 +3831,14 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 `examples/resp_codec_impl/line.rs`, and the dependency stays out of the runtime
 `[dependencies]` table, which
 `tests/workflow_contracts/dependency_scoping_test.py` enforces. `rstest_reuse`
-(`0.7.2`) and `tempfile` (`3.20.0`) are root `[dev-dependencies]` for the
-fixture guide's examples: the template and temporary-file examples in
-`docs/rust-testing-with-rstest-fixtures.md` use `rstest_reuse` and `tempfile`.
-The workspace builds both crates so guide fences can compile and run against
-them instead of being rendered untested.
+(`0.7.2`), `tempfile` (`3.20.0`) and `rstest-bdd-harness` (`0.6.0`) are root
+`[dev-dependencies]` for documentation examples: the template and
+temporary-file examples in `docs/rust-testing-with-rstest-fixtures.md` use
+`rstest_reuse` and `tempfile`, and the standalone harness examples in
+`docs/rstest-bdd-users-guide.md` and
+`docs/rstest-bdd-v0-6-0-migration-guide.md` use `rstest-bdd-harness`. The
+workspace builds these crates so guide fences can compile and run against them
+instead of being rendered untested.
 
 The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
 the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
@@ -4377,7 +4380,7 @@ render without breaking the gate. Issue #881 reduced that set: examples needing
 only a little more context, or a runtime the workspace already builds, now
 compile, and every fence that remains carries its reason in the prose beside it.
 
-At the time of writing, 138 `rust,ignore` fences remain, spread over ten
+At the time of writing, 123 `rust,ignore` fences remain, spread over ten
 published guides, two design documents, an RFC, an ExecPlan, an outline and an
 example source file, grouped by the five reasons listed below.
 `tests/documentation_examples_tests/exemptions.rs` holds the exemption ledger:
@@ -4397,9 +4400,9 @@ The listed files are exempt for five reasons:
 - A guide describes crates the workspace does not build or does not expose to
   its doctests. The Cucumber guide is kept for historical context after
   Cucumber was replaced by `rstest-bdd`, so its `cucumber`, `wiremock` and
-  `reqwest` examples cannot compile here. The `rstest-bdd` harness, server and
-  locale examples likewise name `rstest-bdd-harness`, `rstest-bdd-server` and
-  `unic_langid`, which are not direct doctest dependencies of this workspace.
+  `reqwest` examples cannot compile here. The `rstest-bdd` server and locale
+  examples likewise name `rstest-bdd-server` and `unic_langid`, which are not
+  direct doctest dependencies of this workspace.
 - A guide teaches a framework the workspace does not depend on. The `rstest-bdd`
   guides show Bevy and GPUI harness adapters, which need those frameworks.
 - A fence binds a Gherkin scenario. `#[scenario]` reads its feature file at
@@ -4407,10 +4410,10 @@ The listed files are exempt for five reasons:
   `tests/features` and the scenario, fixture and harness registrations the BDD
   wiring contract requires; a documentation example must not create test
   targets.
-- A fence is a fragment whose bindings the prose supplies, and completing it
-  would misrepresent the API it demonstrates. The ExecPlan, design documents,
-  RFC and zero-copy outline in this category are not in the Rustdoc inventory,
-  so `make test-doc` never compiles them.
+- A fence is a fragment whose bindings the prose supplies, or shows a superseded
+  API, and completing it would misrepresent the API it demonstrates. The
+  ExecPlan, design documents, RFC and zero-copy outline in this category are
+  not in the Rustdoc inventory, so `make test-doc` never compiles them.
 - A Rustdoc example in an example source file names crate-private items
   that a standalone doctest cannot import. The four fences in
   `examples/packet_enum_impl/preflight.rs` each state the crate-private item

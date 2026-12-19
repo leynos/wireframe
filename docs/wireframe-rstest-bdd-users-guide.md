@@ -255,16 +255,25 @@ fn keeps_value(cart_state: CartState) { let _ = cart_state; }
 
 #### Mixed approach
 
-This BDD example stays `rust,ignore` because its application types and the
-surrounding test target's feature-file scenarios, step registrations and
-harness wiring cannot be supplied by a published doctest.
+The `ScenarioState` derive accepts only `Slot<T>` fields. A world that mixes
+plain fields with slots implements `ScenarioState` manually so the slots reset
+between scenarios while the plain field keeps its ordinary lifetime:
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-006 -->
-```rust,ignore
-#[derive(Default, ScenarioState)]
+```rust,no_run
+use rstest_bdd::{ScenarioState, Slot};
+use rstest_bdd_macros::{then, when};
+
+#[derive(Default)]
 struct ReportWorld {
     total: usize,
     last_input: Slot<String>,
+}
+
+impl ScenarioState for ReportWorld {
+    fn reset(&self) {
+        self.last_input.clear();
+    }
 }
 
 #[when("the total increases by {value:usize}")]
@@ -1231,12 +1240,13 @@ Scenario: capture table and docstring
     """
 ```
 
-This BDD example stays `rust,ignore` because its application types and the
-surrounding test target's feature-file scenarios, step registrations and
-harness wiring cannot be supplied by a published doctest.
+The example compiles with the step macros imported; its generated wrappers run
+only inside a scenario test.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-028 -->
-```rust,ignore
+```rust,no_run
+use rstest_bdd_macros::{given, then, when};
+
 #[given("the following numbers:")]
 fn capture_table(datatable: Vec<Vec<String>>) {
     // ...
@@ -1428,26 +1438,29 @@ runtime reporting modules. `rstest_bdd::reporting::json` offers helper
 functions that serialize the collector snapshot into a predictable schema with
 lowercase status labels:
 
-This reporting fragment stays `rust,ignore` because `buffer` or `xml` and the
-snapshot setup are supplied by the surrounding application.
+This fragment opens and closes its own buffer but performs no filesystem I/O,
+so doctests compile it without running it:
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-033 -->
-```rust,ignore
-let mut buffer = Vec::new();
-rstest_bdd::reporting::json::write_snapshot(&mut buffer)?;
+```rust,no_run
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut buffer = Vec::new();
+    rstest_bdd::reporting::json::write_snapshot(&mut buffer)?;
+    Ok(())
+}
 ```
 
 The companion `rstest_bdd::reporting::junit` module renders the same snapshot
 as JUnit XML. Each skipped scenario emits a `<skipped>` element with an optional
 `message` attribute so continuous integration (CI) servers surface the reason:
 
-This reporting fragment stays `rust,ignore` because `buffer` or `xml` and the
-snapshot setup are supplied by the surrounding application.
-
 <!-- tested-example: wireframe-rstest-bdd-users-guide-034 -->
-```rust,ignore
-let mut xml = String::new();
-rstest_bdd::reporting::junit::write_snapshot(&mut xml)?;
+```rust,no_run
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut xml = String::new();
+    rstest_bdd::reporting::junit::write_snapshot(&mut xml)?;
+    Ok(())
+}
 ```
 
 Both writers accept explicit `&[ScenarioRecord]` slices when callers want to

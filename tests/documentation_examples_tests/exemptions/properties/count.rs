@@ -9,7 +9,7 @@
 use proptest::prelude::*;
 
 use super::{
-    super::{ignored_fence_count, ignored_rustdoc_fence_count},
+    super::{Source, ignored_fence_count, ignored_rustdoc_fence_count},
     reference::reference_ignored_fence_count,
 };
 
@@ -304,7 +304,7 @@ fn prefixed_lines(source: &str, prefix: &str) -> String {
 proptest! {
     #[test]
     fn ignored_fence_count_matches_the_reference_scanner((source, expected) in markdown_cases()) {
-        let actual = ignored_fence_count(&source);
+        let actual = ignored_fence_count(Source(&source));
         let reference = reference_ignored_fence_count(&source);
 
         prop_assert_eq!(actual, expected, "generated source:\n{}", source);
@@ -316,7 +316,7 @@ proptest! {
         let docs = prefixed_lines(&source, "/// ");
         let comments = prefixed_lines(&source, "// ");
 
-        prop_assert_eq!(ignored_rustdoc_fence_count(&docs), expected);
-        prop_assert_eq!(ignored_rustdoc_fence_count(&comments), 0);
+        prop_assert_eq!(ignored_rustdoc_fence_count(Source(&docs)), expected);
+        prop_assert_eq!(ignored_rustdoc_fence_count(Source(&comments)), 0);
     }
 }

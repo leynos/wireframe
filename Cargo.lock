@@ -3776,6 +3776,7 @@ dependencies = [
  "proptest",
  "rstest",
  "rstest-bdd",
+ "rstest-bdd-harness",
  "rstest-bdd-macros",
  "rstest_reuse",
  "serde",

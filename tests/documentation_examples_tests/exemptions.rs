@@ -44,34 +44,36 @@ pub(super) const EXEMPTION_LEDGER: &[(&str, usize)] = &[
         2,
     ),
     ("docs/mocking-network-outages-in-rust.md", 12),
-    ("docs/rstest-bdd-users-guide.md", 33),
-    ("docs/rstest-bdd-v0-6-0-migration-guide.md", 23),
+    ("docs/rstest-bdd-users-guide.md", 28),
+    ("docs/rstest-bdd-v0-6-0-migration-guide.md", 17),
     ("docs/rust-testing-with-rstest-fixtures.md", 2),
     ("docs/v0-3-0-migration-guide.md", 11),
-    ("docs/wireframe-rstest-bdd-users-guide.md", 17),
+    ("docs/wireframe-rstest-bdd-users-guide.md", 13),
     ("docs/wireframe-testing-crate.md", 5),
     // Example source: crate-private items cannot resolve in a standalone
     // doctest.
     ("examples/packet_enum_impl/preflight.rs", 4),
 ];
 
-/// A document's repository-relative path, as the ledger and helpers name it.
-///
-/// The wrapper keeps a path distinct from the free-form diagnostic text the
-/// helpers also handle, so a caller cannot pass one where the other is meant.
+/// A repository-relative document path, distinct from diagnostic text.
 #[derive(Clone, Copy)]
 struct DocumentPath<'a>(&'a str);
 
-impl<'a> DocumentPath<'a> {
-    /// Wrap a repository-relative path.
-    const fn new(path: &'a str) -> Self { Self(path) }
-
+impl DocumentPath<'_> {
     /// Read the named document from the repository.
     fn read(self) -> Result<String, String> {
         repo_access::read_repo_file(self.0)
             .map_err(|error| format!("{} should be readable: {error}", self.0))
     }
 }
+
+/// A source line borrowed from a Markdown document or Rust source file.
+#[derive(Clone, Copy)]
+pub(super) struct Line<'a>(pub(super) &'a str);
+
+/// A complete Markdown document or Rust source file.
+#[derive(Clone, Copy)]
+pub(super) struct Source<'a>(pub(super) &'a str);
 
 /// An opening fence: its delimiter character, length and info string.
 struct OpeningFence<'a> {
@@ -80,14 +82,12 @@ struct OpeningFence<'a> {
     info: &'a str,
 }
 
-/// Parse `line` as an opening fence, if it is one.
-///
-/// Markdown allows at most three leading spaces and a run of three or more
-/// backticks or tildes. A backtick fence's info string may not contain a
-/// backtick.
-fn opening_fence(line: &str) -> Option<OpeningFence<'_>> {
-    let indented = line.trim_start_matches(' ');
-    if line.len() - indented.len() > 3 {
+/// Parse `line` as an opening fence: at most three spaces, then three or more
+/// backticks or tildes; a backtick fence's info string cannot contain backticks.
+fn opening_fence(line: Line<'_>) -> Option<OpeningFence<'_>> {
+    let text = line.0;
+    let indented = text.trim_start_matches(' ');
+    if text.len() - indented.len() > 3 {
         return None;
     }
     let marker = indented.chars().next()?;
@@ -113,9 +113,10 @@ fn opening_fence(line: &str) -> Option<OpeningFence<'_>> {
 ///
 /// A closing fence uses the same character, at least as many of them, and
 /// carries nothing but whitespace after them.
-fn closes_fence(line: &str, open: &OpeningFence<'_>) -> bool {
-    let indented = line.trim_start_matches(' ');
-    if line.len() - indented.len() > 3 {
+fn closes_fence(line: Line<'_>, open: &OpeningFence<'_>) -> bool {
+    let text = line.0;
+    let indented = text.trim_start_matches(' ');
+    if text.len() - indented.len() > 3 {
         return false;
     }
     let length = indented.chars().take_while(|c| *c == open.marker).count();
@@ -182,7 +183,7 @@ fn is_ignored_rust(open: &OpeningFence<'_>) -> bool {
 }
 
 /// Count the `rust,ignore` fences in the supplied Markdown lines.
-fn ignored_fence_count_in_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> usize {
+fn ignored_fence_count_in_lines<'a>(lines: impl IntoIterator<Item = Line<'a>>) -> usize {
     let mut count = 0;
     let mut enclosing: Option<OpeningFence<'a>> = None;
     for line in lines {
@@ -202,30 +203,30 @@ fn ignored_fence_count_in_lines<'a>(lines: impl IntoIterator<Item = &'a str>) ->
 ///
 /// Only top-level fences count: a fence inside another block is literal
 /// content, not a Rust block, so the enclosing fence is skipped whole.
-pub(super) fn ignored_fence_count(source: &str) -> usize {
-    ignored_fence_count_in_lines(source.lines())
+pub(super) fn ignored_fence_count(source: Source<'_>) -> usize {
+    ignored_fence_count_in_lines(source.0.lines().map(Line))
 }
 
 /// Extract the Markdown text of a Rustdoc comment line.
-fn rustdoc_comment_line(line: &str) -> Option<&str> {
-    let trimmed = line.trim_start();
+fn rustdoc_comment_line(line: Line<'_>) -> Option<Line<'_>> {
+    let trimmed = line.0.trim_start();
     let rest = trimmed
         .strip_prefix("///")
         .or_else(|| trimmed.strip_prefix("//!"))?;
     if rest.starts_with('/') {
         return None;
     }
-    Some(rest.strip_prefix(' ').unwrap_or(rest))
+    Some(Line(rest.strip_prefix(' ').unwrap_or(rest)))
 }
 
 /// Count the `rust,ignore` fences in Rustdoc comments in a Rust source file.
-pub(super) fn ignored_rustdoc_fence_count(source: &str) -> usize {
-    ignored_fence_count_in_lines(source.lines().filter_map(rustdoc_comment_line))
+pub(super) fn ignored_rustdoc_fence_count(source: Source<'_>) -> usize {
+    ignored_fence_count_in_lines(source.0.lines().map(Line).filter_map(rustdoc_comment_line))
 }
 
 /// Read the figure the developers' guide states for the exemption count.
-fn documented_count(guide: &str) -> Option<usize> {
-    guide.lines().find_map(|line| {
+fn documented_count(guide: Source<'_>) -> Option<usize> {
+    guide.0.lines().find_map(|line| {
         let rest = line.strip_prefix("At the time of writing, ")?;
         rest.split(' ')
             .next()
@@ -247,8 +248,8 @@ fn count_offender(document: DocumentPath<'_>, expected: usize) -> Result<usize, 
 
 /// The figure the guide states, compared with the tree's total.
 fn figure_offender(total: usize) -> Result<(), String> {
-    let guide = DocumentPath::new("docs/developers-guide.md").read()?;
-    match documented_count(&guide) {
+    let guide = DocumentPath("docs/developers-guide.md").read()?;
+    match documented_count(Source(&guide)) {
         Some(recorded) if recorded == total => Ok(()),
         Some(recorded) => Err(format!(
             concat!(
@@ -269,7 +270,7 @@ fn the_exemption_ledger_matches_the_tree() -> Result<(), String> {
     let mut offenders = Vec::new();
     let mut total = 0;
     for (document, expected) in EXEMPTION_LEDGER {
-        match count_offender(DocumentPath::new(document), *expected) {
+        match count_offender(DocumentPath(document), *expected) {
             Ok(actual) => total += actual,
             Err(reason) => offenders.push(reason),
         }
@@ -326,7 +327,7 @@ fn no_unledgered_document_keeps_an_ignored_fence() -> Result<(), String> {
 #[case::two_delimiters("``rust,ignore", false)]
 #[case::not_a_fence("use foo;", false)]
 fn ignored_fence_lines_obey_the_markdown_fence_rule(#[case] line: &str, #[case] expected: bool) {
-    let is_ignored = opening_fence(line).is_some_and(|open| is_ignored_rust(&open));
+    let is_ignored = opening_fence(Line(line)).is_some_and(|open| is_ignored_rust(&open));
     assert_eq!(is_ignored, expected);
 }
 
@@ -335,7 +336,7 @@ fn ignored_fence_lines_obey_the_markdown_fence_rule(#[case] line: &str, #[case] 
 fn longer_delimiters_are_counted() {
     let source = "````rust,ignore\nfn main() {}\n````\n\n```rust,ignore\n```\n";
 
-    assert_eq!(ignored_fence_count(source), 2);
+    assert_eq!(ignored_fence_count(Source(source)), 2);
 }
 
 /// A fence inside another block is content, not a Rust block.
@@ -343,7 +344,7 @@ fn longer_delimiters_are_counted() {
 fn nested_fences_do_not_count() {
     let source = "````markdown\n```rust,ignore\nfn main() {}\n```\n````\n";
 
-    assert_eq!(ignored_fence_count(source), 0);
+    assert_eq!(ignored_fence_count(Source(source)), 0);
 }
 
 /// A shorter closer does not end a longer fence.
@@ -351,7 +352,7 @@ fn nested_fences_do_not_count() {
 fn a_shorter_closer_does_not_end_the_block() {
     let source = "````text\n```\n```rust,ignore\n```\n````\n```rust,ignore\n```\n";
 
-    assert_eq!(ignored_fence_count(source), 1);
+    assert_eq!(ignored_fence_count(Source(source)), 1);
 }
 
 /// The figure is read from the guide's own sentence.
@@ -359,7 +360,7 @@ fn a_shorter_closer_does_not_end_the_block() {
 fn the_documented_figure_is_parsed() {
     let guide = "Prose.\n\nAt the time of writing, 134 `rust,ignore` fences remain.\n";
 
-    assert_eq!(documented_count(guide), Some(134));
+    assert_eq!(documented_count(Source(guide)), Some(134));
 }
 
 /// A new document with a space- or tab-separated ignored fence needs an entry.
@@ -386,7 +387,7 @@ fn ignored_rustdoc_fences_count_in_doc_comments_only() {
         "//! ```\n",
     );
 
-    assert_eq!(ignored_rustdoc_fence_count(source), 2);
+    assert_eq!(ignored_rustdoc_fence_count(Source(source)), 2);
 }
 
 /// An example source file with a Rustdoc ignore fence needs a ledger entry.

@@ -98,9 +98,9 @@ than surfacing as opaque panics.
 
 Before:
 
-This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
-direct dev-dependency of this workspace, so a standalone doctest cannot import
-it.
+This before snippet stays `rust,ignore` because it shows the pre-v0.6
+`HarnessAdapter::run` signature returning `T`; the current trait returns
+`HarnessResult<T>`, as the after snippet shows.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-003 -->
 ```rust,ignore
@@ -119,15 +119,11 @@ impl HarnessAdapter for MyHarness {
 
 After:
 
-This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
-direct dev-dependency of this workspace, so a standalone doctest cannot import
-it.
-
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-004 -->
-```rust,ignore
+```rust
 use rstest_bdd_harness::{HarnessAdapter, HarnessResult, StdScenarioRunRequest};
 
-struct MyHarness;
+pub struct MyHarness;
 
 impl HarnessAdapter for MyHarness {
     type Context = ();
@@ -144,15 +140,11 @@ impl HarnessAdapter for MyHarness {
 Harnesses that build runtimes or other infrastructure should map construction
 errors into `HarnessError` and use `?`:
 
-This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
-direct dev-dependency of this workspace, so a standalone doctest cannot import
-it.
-
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-005 -->
-```rust,ignore
+```rust
 use rstest_bdd_harness::{HarnessError, HarnessResult};
 
-fn build_runtime() -> HarnessResult<tokio::runtime::Runtime> {
+pub fn build_runtime() -> HarnessResult<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -189,8 +181,9 @@ dropped. It now returns `InsertOutcome`, which names all three.
 Where the old `Option` was used only to recover the displaced override, call
 `into_previous()`:
 
-This migration fragment stays `rust,ignore` because `ctx` and `InsertOutcome`
-come from the surrounding fixture and context module.
+This migration fragment stays `rust,ignore` because its `Before` half shows the
+pre-v0.6 `Option` return of `StepContext::insert_value`, which no longer
+matches the current return type.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-006 -->
 ```rust,ignore
@@ -203,13 +196,15 @@ let previous = ctx.insert_value(Box::new(7_u32)).into_previous();
 
 Where the distinction matters, match the outcome instead:
 
-This migration fragment stays `rust,ignore` because `ctx` and `InsertOutcome`
-come from the surrounding fixture and context module.
-
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-007 -->
-```rust,ignore
+```rust,no_run
+use rstest_bdd::{InsertOutcome, StepContext};
+
+let mut ctx = StepContext::default();
 match ctx.insert_value(Box::new(7_u32)) {
-    InsertOutcome::Inserted(previous) => { /* recorded; `previous` displaced */ }
+    InsertOutcome::Inserted(previous) => {
+        let _ = previous; /* recorded; `previous` displaced */
+    }
     InsertOutcome::NoMatch => { /* no fixture has this type; value dropped */ }
     InsertOutcome::AmbiguousIgnored => { /* several match; value dropped */ }
 }
@@ -256,9 +251,8 @@ Both are replaced by a single function taking a `BypassedScenario` descriptor
 plus the steps. The descriptor borrows its tags, so the reason the second entry
 point existed no longer applies:
 
-This before/after fragment stays `rust,ignore` because `record_bypassed_steps`,
-`StepKeyword` and the scenario descriptors come from the surrounding BDD
-runtime.
+This before/after fragment stays `rust,ignore` because its `Before` half shows
+the removed six-argument `record_bypassed_steps` signature.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-009 -->
 ```rust,ignore
@@ -284,12 +278,10 @@ record_bypassed_steps(
 `with_tags` and `with_reason` are optional. A scenario with neither needs only
 the constructor:
 
-This before/after fragment stays `rust,ignore` because `record_bypassed_steps`,
-`StepKeyword` and the scenario descriptors come from the surrounding BDD
-runtime.
-
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-010 -->
-```rust,ignore
+```rust,no_run
+use rstest_bdd::{record_bypassed_steps, BypassedScenario, StepKeyword};
+
 record_bypassed_steps(
     BypassedScenario::new("tests/features/skip.feature", "skips", 7),
     [(StepKeyword::Given, "a bypassed step")],
@@ -456,19 +448,15 @@ use `Result<T, E>` or `StepResult<T, E>` by value rather than `&Result<T, E>` or
 Harnesses that provide framework or application state should expose it through
 `HarnessAdapter::Context` and call `request.run(context)`:
 
-This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
-direct dev-dependency of this workspace, so a standalone doctest cannot import
-it.
-
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-012 -->
-```rust,ignore
+```rust
 use rstest_bdd_harness::{HarnessAdapter, HarnessResult, ScenarioRunRequest};
 
 #[derive(Default)]
-struct AppHarness;
+pub struct AppHarness;
 
-struct AppContext {
-    counter: usize,
+pub struct AppContext {
+    pub counter: usize,
 }
 
 impl HarnessAdapter for AppHarness {
@@ -485,13 +473,13 @@ impl HarnessAdapter for AppHarness {
 
 Step functions request the harness-provided context with `#[from(...)]`:
 
-This BDD example stays `rust,ignore` because its application types and the
-surrounding test target's feature-file scenarios, step registrations and
-harness wiring cannot be supplied by a published doctest.
-
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-013 -->
-```rust,ignore
+```rust,no_run
 use rstest_bdd_macros::given;
+
+pub struct AppContext {
+    pub counter: usize,
+}
 
 #[given("the app counter starts at {n}")]
 fn starts_at(
@@ -507,9 +495,8 @@ fn starts_at(
 The v0.6.1 beta adds `#[harness_context]` as a readable way to request the
 harness-provided context. Replace the legacy spelling above with:
 
-This BDD example stays `rust,ignore` because its application types and the
-surrounding test target's feature-file scenarios, step registrations and
-harness wiring cannot be supplied by a published doctest.
+This example stays `rust,ignore` because the workspace pins runtime and macro
+crates at 0.6.0, which do not yet provide the `#[harness_context]` marker.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-014 -->
 ```rust,ignore

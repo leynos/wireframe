@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 
-use super::super::{is_ignored_rust, opening_fence};
+use super::super::{Line, is_ignored_rust, opening_fence};
 
 /// A token or attribute block that can appear in a fence info string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,8 +120,11 @@ proptest! {
     #[test]
     fn info_strings_match_the_rustdoc_ignore_rule((pieces, info) in info_cases()) {
         let expected = oracle_ignored_rust(&pieces);
-        let backticks = opening_fence(&format!("```{info}")).map(|open| is_ignored_rust(&open));
-        let tildes = opening_fence(&format!("~~~{info}")).map(|open| is_ignored_rust(&open));
+        let backtick_line = format!("```{info}");
+        let tilde_line = format!("~~~{info}");
+        let backticks =
+            opening_fence(Line(&backtick_line)).map(|open| is_ignored_rust(&open));
+        let tildes = opening_fence(Line(&tilde_line)).map(|open| is_ignored_rust(&open));
 
         prop_assert_eq!(backticks, Some(expected), "backtick info: {:?}", info);
         prop_assert_eq!(tildes, Some(expected), "tilde info: {:?}", info);

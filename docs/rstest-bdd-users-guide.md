@@ -390,16 +390,25 @@ fn keeps_value(_cart_state: CartState) {}
 
 #### Mixed approach
 
-This BDD example stays `rust,ignore` because its application types and the
-surrounding test target's feature-file scenarios, step registrations and
-harness wiring cannot be supplied by a published doctest.
+The `ScenarioState` derive accepts only `Slot<T>` fields. A world that mixes
+plain fields with slots implements `ScenarioState` manually so the slots reset
+between scenarios while the plain field keeps its ordinary lifetime:
 
 <!-- tested-example: rstest-bdd-users-guide-010 -->
-```rust,ignore
-#[derive(Default, ScenarioState)]
+```rust,no_run
+use rstest_bdd::{ScenarioState, Slot};
+use rstest_bdd_macros::{then, when};
+
+#[derive(Default)]
 struct ReportWorld {
     total: usize,
     last_input: Slot<String>,
+}
+
+impl ScenarioState for ReportWorld {
+    fn reset(&self) {
+        self.last_input.clear();
+    }
 }
 
 #[when("the total increases by {value:usize}")]
@@ -1186,13 +1195,11 @@ parameter, and cannot be combined with `#[from]`, `#[datatable]`, or
 
 The adapter may also publish an attribute policy. This keeps the framework's
 native test attribute beside the harness crate instead of teaching the macro
-crate about the framework dependency:
-
-This Bevy example stays `rust,ignore` because the workspace does not build Bevy
-or the `rstest-bdd-harness-bevy` adapter.
+crate about the framework dependency. The core policy trait compiles without
+the framework adapter:
 
 <!-- tested-example: rstest-bdd-users-guide-023 -->
-```rust,ignore
+```rust
 use rstest_bdd_harness::{AttributePolicy, TestAttribute};
 
 pub struct BevyAttributePolicy;
@@ -2501,12 +2508,8 @@ Use `HarnessAdapter` with `ScenarioRunRequest<'a, C, T>` and
 `ScenarioRunner<'a, C, T>` to execute one scenario closure inside the harness
 environment. `C` is the harness-specific context type:
 
-This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
-direct dev-dependency of this workspace, so a standalone doctest cannot import
-it.
-
 <!-- tested-example: rstest-bdd-users-guide-053 -->
-```rust,ignore
+```rust
 use rstest_bdd_harness::{
     HarnessAdapter, HarnessResult, ScenarioMetadata, ScenarioRunRequest, ScenarioRunner,
 };
@@ -2556,12 +2559,8 @@ particular the path-based first-party policy mapping and the associated
 `AttributePolicy` supplies test attributes that macro expansion should apply.
 The default policy emits only `#[rstest::rstest]`:
 
-This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
-direct dev-dependency of this workspace, so a standalone doctest cannot import
-it.
-
 <!-- tested-example: rstest-bdd-users-guide-054 -->
-```rust,ignore
+```rust
 use rstest_bdd_harness::{AttributePolicy, DefaultAttributePolicy};
 
 let attrs = DefaultAttributePolicy::test_attributes();
@@ -2580,12 +2579,8 @@ policy paths fall back to `#[rstest::rstest]`.
 `rstest-bdd-harness` ships the conformance check every adapter policy is
 expected to pass. Supply the attributes the policy should render, in order:
 
-This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
-direct dev-dependency of this workspace, so a standalone doctest cannot import
-it.
-
 <!-- tested-example: rstest-bdd-users-guide-055 -->
-```rust,ignore
+```rust
 use rstest_bdd_harness::DefaultAttributePolicy;
 use rstest_bdd_harness::policy_conformance::assert_attribute_policy_conformance;
 

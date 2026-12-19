@@ -3,7 +3,7 @@
 //! Markdown code fences and Rustdoc fences inside `.rs` files both count, so
 //! a new exemption in either file kind fails until the ledger records it.
 
-use super::{EXEMPTION_LEDGER, ignored_fence_count, ignored_rustdoc_fence_count};
+use super::{EXEMPTION_LEDGER, Source, ignored_fence_count, ignored_rustdoc_fence_count};
 
 /// Walk `directory`, collecting files that hold an ignored fence but are
 /// absent from [`EXEMPTION_LEDGER`].
@@ -38,8 +38,8 @@ fn record_entry(
 /// Count the ignored fences in `source`, following the rules for `path`.
 pub(super) fn count_ignored_fences(path: &str, source: &str) -> usize {
     match camino::Utf8Path::new(path).extension() {
-        Some("md") => ignored_fence_count(source),
-        Some("rs") => ignored_rustdoc_fence_count(source),
+        Some("md") => ignored_fence_count(Source(source)),
+        Some("rs") => ignored_rustdoc_fence_count(Source(source)),
         _ => 0,
     }
 }
