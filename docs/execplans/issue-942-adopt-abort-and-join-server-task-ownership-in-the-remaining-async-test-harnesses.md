@@ -177,6 +177,12 @@ cancelled startup never detaches a task that still owns the listener.
 - [x] Refreshed `wireframe_testing/tests/ui/loom_non_loom_exports.stderr` for
       the re-exported `JoinOutcome`, repairing the `build-test` compile-time
       API check.
+- [x] Made `pool_builders`' `futures::FutureExt` import unconditional so the
+      standalone feature-gate consumer compiles without `testkit`;
+      `make test-feature-gate` and `make test-pool-no-metrics` pass.
+- [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint` and `make nixie` chain clean on the feature-gate
+      repair tree (all six targets exit 0).
 
 ## Assessment round two
 
@@ -341,3 +347,9 @@ and its repair:
   and captured `Arc` bindings. Rename the outer binding or captured clone when
   introducing an async closure parameter, and run workspace Clippy before the
   long test gate rather than after it.
+- The local six-target gate chain does not run the standalone feature-gate
+  consumer (`make test-feature-gate`) or `make test-pool-no-metrics`, both of
+  which CI's `build-test` runs. A `#[cfg(feature = "testkit")]` import that
+  also serves a non-testkit helper compiles in the workspace but fails the
+  consumer's all-features Clippy build. Run those two targets before pushing any
+  `src/test_helpers` feature-gating change.

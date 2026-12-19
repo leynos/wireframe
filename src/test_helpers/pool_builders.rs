@@ -15,7 +15,6 @@ use std::{
     },
 };
 
-#[cfg(feature = "testkit")]
 use futures::FutureExt;
 use tokio::sync::mpsc;
 
