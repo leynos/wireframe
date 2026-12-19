@@ -57,17 +57,20 @@ async fn oversized_request_and_reply_are_reassembled() -> TestResult {
 #[rstest]
 #[tokio::test]
 async fn a_small_request_still_uses_the_plain_wire_form() -> TestResult {
-    let mut server = spawn_receiver().await?;
-    let mut client = WireframeClient::builder()
-        .enable_fragmentation()
-        .connect(server.addr)
+    let server = spawn_receiver().await?;
+    let (request, frames) = server
+        .run_and_collect(|addr| async move {
+            let mut client = WireframeClient::builder()
+                .enable_fragmentation()
+                .connect(addr)
+                .await?;
+
+            let request = CommonTestEnvelope::new(1, Some(3), b"ping".to_vec());
+            client.send(&request).await?;
+            drop(client);
+            Ok(request)
+        })
         .await?;
-
-    let request = CommonTestEnvelope::new(1, Some(3), b"ping".to_vec());
-    client.send(&request).await?;
-
-    drop(client);
-    let frames = server.collect_frames().await?;
     if frames.len() != 1 {
         return Err(format!("a small request must be one frame, got {}", frames.len()).into());
     }

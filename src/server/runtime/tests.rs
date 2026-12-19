@@ -36,6 +36,8 @@ use crate::{
         ServerError,
         test_util::{bind_server, factory, free_listener},
     },
+    test_helpers::ServerTaskGuard,
+    testkit::TestError,
 };
 
 #[rstest]
@@ -63,16 +65,20 @@ async fn test_server_graceful_shutdown_with_ctrl_c_simulation(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let server = bind_server(factory, free_listener?)?;
     let (tx, rx) = oneshot::channel();
-    let handle = tokio::spawn(async move {
+    let supervisor = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .run_with_shutdown(async {
                 drop(rx.await);
             })
             .await
-            .expect("server run failed");
-    });
-    let _shutdown_sent = tx.send(());
-    handle.await.expect("server join error");
+    }));
+    let ((), server_result) = supervisor
+        .run_and_join(async move {
+            let _shutdown_sent = tx.send(());
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    server_result.map_err(TestError::from)?;
     Ok(())
 }
 
@@ -87,23 +93,25 @@ async fn test_graceful_shutdown_releases_listener(
     let server = bind_server(factory, listener)?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let handle = tokio::spawn(async move {
+    let supervisor = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
+    }));
 
-    timeout(Duration::from_secs(1), ready_rx)
-        .await
-        .expect("server did not reach readiness")
-        .expect("server dropped readiness sender");
-    shutdown_tx
-        .send(())
-        .expect("server shutdown receiver was dropped");
-    assert!(handle.await?.is_ok(), "graceful shutdown failed");
+    let ((), server_result) = supervisor
+        .run_and_join(async move {
+            timeout(Duration::from_secs(1), ready_rx).await??;
+            shutdown_tx
+                .send(())
+                .map_err(|()| TestError::Msg("server shutdown receiver was dropped".into()))?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    server_result.map_err(TestError::from)?;
 
     let release_result = timeout(Duration::from_secs(1), async {
         loop {
@@ -191,34 +199,36 @@ async fn readiness_waits_for_application_preparation(
     let server = WireframeServer::new(factory).bind_existing_listener(free_listener?)?;
     let (ready_tx, mut ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server_task = tokio::spawn(async move {
+    let supervisor = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
+    }));
 
-    timeout(Duration::from_secs(1), entered.notified())
-        .await
-        .expect("application preparation did not start");
-    assert!(
-        timeout(Duration::from_millis(20), &mut ready_rx)
-            .await
-            .is_err(),
-        "assertion failed: timeout(Duration::from_millis(20), &mut ready_rx) .await .is_err()"
-    );
+    let ((), server_result) = supervisor
+        .run_and_join(async move {
+            timeout(Duration::from_secs(1), entered.notified())
+                .await
+                .map_err(|_| TestError::Msg("application preparation did not start".into()))?;
+            assert!(
+                timeout(Duration::from_millis(20), &mut ready_rx)
+                    .await
+                    .is_err(),
+                "server signalled readiness before preparation completed"
+            );
 
-    barrier.wait().await;
-    timeout(Duration::from_secs(1), &mut ready_rx)
-        .await
-        .expect("server did not signal readiness after preparation")
-        .expect("server dropped readiness sender after preparation");
-    shutdown_tx
-        .send(())
-        .expect("server shutdown receiver was dropped");
-    server_task.await??;
+            barrier.wait().await;
+            timeout(Duration::from_secs(1), &mut ready_rx).await??;
+            shutdown_tx
+                .send(())
+                .map_err(|()| TestError::Msg("server shutdown receiver was dropped".into()))?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    server_result.map_err(TestError::from)?;
     Ok(())
 }
 

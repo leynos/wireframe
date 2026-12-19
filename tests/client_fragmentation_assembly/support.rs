@@ -1,15 +1,20 @@
 //! Shared fixtures for the client fragmentation and assembly TCP tests.
 
-use std::{io, net::SocketAddr, sync::Arc};
+use std::{
+    io,
+    net::SocketAddr,
+    panic::{AssertUnwindSafe, resume_unwind},
+    sync::Arc,
+};
 
-use futures::{SinkExt, StreamExt};
-use tokio::{net::TcpListener, task::JoinHandle};
+use futures::{FutureExt, SinkExt, StreamExt};
+use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     client::WireframeClient,
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
-    test_helpers::TestAssembler,
+    test_helpers::{ServerTaskGuard, TestAssembler},
 };
 use wireframe_testing::{CommonTestApp, CommonTestEnvelope, TestResult, echo_handler};
 
@@ -40,42 +45,101 @@ pub(crate) enum ServerOutcome {
 pub(crate) struct RawServer {
     /// Address the client connects to.
     pub(crate) addr: SocketAddr,
-    handle: Option<JoinHandle<io::Result<ServerOutcome>>>,
+    handle: Option<ServerTaskGuard<io::Result<ServerOutcome>>>,
 }
 
 impl RawServer {
-    /// Abort the server task if it is still running.
-    pub(crate) fn abort(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
-    }
-
-    /// Await the server task and return every frame it received.
+    /// Run `body`, then abort and await the server task.
     ///
-    /// The caller must drop the client first so the server observes
-    /// end-of-input and completes.
+    /// A writing server may still be holding the connection open, so the
+    /// success path aborts and awaits it. A body error or panic also aborts
+    /// and awaits it before propagating, keeping the body outcome.
     ///
     /// # Errors
     ///
-    /// Returns an error if the server task panicked or its connection failed.
-    pub(crate) async fn collect_frames(&mut self) -> TestResult<Vec<Vec<u8>>> {
-        let handle = self
+    /// Returns `body`'s error, or a server panic observed during cleanup.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the server has been reaped.
+    pub(crate) async fn run_and_abort<R>(
+        self,
+        body: impl AsyncFnOnce(SocketAddr) -> TestResult<R>,
+    ) -> TestResult<R> {
+        let addr = self.addr;
+        let mut this = self;
+        let result = AssertUnwindSafe(body(addr)).catch_unwind().await;
+        let cleanup = this.abort().await;
+        match result {
+            Ok(Ok(value)) => {
+                cleanup?;
+                Ok(value)
+            }
+            Ok(Err(error)) => {
+                let _cleanup = cleanup;
+                Err(error)
+            }
+            Err(payload) => {
+                let _cleanup = cleanup;
+                resume_unwind(payload)
+            }
+        }
+    }
+
+    /// Run `body`, then join the server and return the frames it received.
+    ///
+    /// The body must drop its client before returning, so the receiving
+    /// server observes end-of-input and finishes.
+    ///
+    /// # Errors
+    ///
+    /// Returns `body`'s error, or a server panic or connection failure.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the server has been reaped.
+    pub(crate) async fn run_and_collect<R>(
+        mut self,
+        body: impl AsyncFnOnce(SocketAddr) -> TestResult<R>,
+    ) -> TestResult<(R, Vec<Vec<u8>>)> {
+        let result = AssertUnwindSafe(body(self.addr)).catch_unwind().await;
+        let guard = self
             .handle
             .take()
             .ok_or("server handle already collected")?;
-        match handle
-            .await
-            .map_err(|error| format!("server task panicked: {error}"))??
-        {
-            ServerOutcome::Received(frames) => Ok(frames),
-            ServerOutcome::Wrote => Err("the server was not receiving".into()),
+        match result {
+            Ok(Ok(value)) => {
+                let outcome = guard
+                    .join()
+                    .await
+                    .map_err(|error| format!("server task panicked: {error}"))??;
+                match outcome {
+                    ServerOutcome::Received(frames) => Ok((value, frames)),
+                    ServerOutcome::Wrote => Err("the server was not receiving".into()),
+                }
+            }
+            Ok(Err(error)) => {
+                let _cleanup = guard.abort_and_join().await;
+                Err(error)
+            }
+            Err(payload) => {
+                let _cleanup = guard.abort_and_join().await;
+                resume_unwind(payload)
+            }
         }
     }
-}
 
-impl Drop for RawServer {
-    fn drop(&mut self) { self.abort(); }
+    /// Abort and await the server task, reporting panics and server errors.
+    async fn abort(&mut self) -> TestResult {
+        let Some(guard) = self.handle.take() else {
+            return Ok(());
+        };
+        match guard.abort_and_join().await {
+            Ok(Some(Err(error))) => Err(format!("server failed before abort: {error}").into()),
+            Ok(_) => Ok(()),
+            Err(error) => Err(format!("server task panicked before abort: {error}").into()),
+        }
+    }
 }
 
 /// Start a server that writes `frames` as length-delimited payloads.
@@ -86,7 +150,7 @@ impl Drop for RawServer {
 pub(crate) async fn spawn_writer(frames: Vec<Vec<u8>>, hold_open: bool) -> TestResult<RawServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let handle = tokio::spawn(async move {
+    let handle = ServerTaskGuard::new(tokio::spawn(async move {
         let (tcp, _peer) = listener.accept().await?;
         let mut transport = Framed::new(tcp, LengthDelimitedCodec::new());
         for frame in frames {
@@ -101,7 +165,7 @@ pub(crate) async fn spawn_writer(frames: Vec<Vec<u8>>, hold_open: bool) -> TestR
             std::future::pending::<()>().await;
         }
         Ok(ServerOutcome::Wrote)
-    });
+    }));
     Ok(RawServer {
         addr,
         handle: Some(handle),
@@ -114,7 +178,7 @@ pub(crate) async fn spawn_writer(frames: Vec<Vec<u8>>, hold_open: bool) -> TestR
 pub(crate) async fn spawn_receiver() -> TestResult<RawServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let handle = tokio::spawn(async move {
+    let handle = ServerTaskGuard::new(tokio::spawn(async move {
         let (tcp, _peer) = listener.accept().await?;
         let mut transport = Framed::new(tcp, LengthDelimitedCodec::new());
         let mut received = Vec::new();
@@ -122,7 +186,7 @@ pub(crate) async fn spawn_receiver() -> TestResult<RawServer> {
             received.push(frame?.to_vec());
         }
         Ok(ServerOutcome::Received(received))
-    });
+    }));
     Ok(RawServer {
         addr,
         handle: Some(handle),

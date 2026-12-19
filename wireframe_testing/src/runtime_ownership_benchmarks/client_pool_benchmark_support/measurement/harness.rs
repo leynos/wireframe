@@ -52,8 +52,9 @@ pub struct PoolHarness {
     /// connection — after an idle recycle, say — would fail. Nothing in a
     /// measurement reconnects today, but tying the peer's lifetime to the
     /// pool's keeps that a property of the types instead of a coincidence of
-    /// the current timings.
-    _server: PoolTestServer,
+    /// the current timings. Closing awaits its accept loop and connection
+    /// tasks before this harness returns.
+    server: PoolTestServer,
     /// The pool every measurement runs against.
     pool: phase::TestPool,
     /// Read-only view of the pool's task-churn counters.
@@ -82,33 +83,46 @@ impl PoolHarness {
         workload.validate()?;
 
         let started = Instant::now();
-        let (server, pool, _preamble) =
+        let (mut server, pool, _preamble) =
             wireframe::test_helpers::pool_client::build_preamble_pool(pool_config(workload))
                 .await
                 .map_err(|err| format!("failed to build pooled client: {err}"))?;
         let construction = started.elapsed();
 
         let observer = pool.task_churn_observer();
-        let mut warmup_handle = pool.handle();
-        acquire_round(&mut warmup_handle, WARMUP_ACQUISITIONS)
-            .await
-            .map_err(|err| format!("pool warm-up acquire failed: {err}"))?;
-        // Let the tasks the warm-up touched settle before the measured phase
-        // starts, so any task it finished with is not charged to the first
-        // measured iteration. The gauge is sampled after that settle, which is
-        // what makes the seed's opening reading comparable with the first
-        // phase's closing one.
-        //
-        // The settle is the only thing the warm-up contributes to the
-        // measurement. Its churn is deliberately *not* folded into the totals:
-        // it happened before every counted window opened, so including it would
-        // put out-of-window work into a figure that claims to be the measured
-        // phases' delta — and the pool's construction-time scheduler spawn
-        // would then be reported as acquisition cost.
-        settled_alive_tasks().await?;
+        let warmup = async {
+            let mut warmup_handle = pool.handle();
+            acquire_round(&mut warmup_handle, WARMUP_ACQUISITIONS)
+                .await
+                .map_err(|err| format!("pool warm-up acquire failed: {err}"))?;
+            // Let the tasks the warm-up touched settle before the measured phase
+            // starts, so any task it finished with is not charged to the first
+            // measured iteration. The gauge is sampled after that settle, which is
+            // what makes the seed's opening reading comparable with the first
+            // phase's closing one.
+            //
+            // The settle is the only thing the warm-up contributes to the
+            // measurement. Its churn is deliberately *not* folded into the totals:
+            // it happened before every counted window opened, so including it would
+            // put out-of-window work into a figure that claims to be the measured
+            // phases' delta — and the pool's construction-time scheduler spawn
+            // would then be reported as acquisition cost.
+            settled_alive_tasks().await?;
+            Ok::<(), String>(())
+        }
+        .await;
+        if let Err(error) = warmup {
+            let cleanup = server.shutdown().await;
+            return Err(match cleanup {
+                Ok(()) => error,
+                Err(shutdown_error) => {
+                    format!("{error}; pool test server shutdown failed: {shutdown_error}")
+                }
+            });
+        }
 
         Ok(Self {
-            _server: server,
+            server,
             pool,
             observer,
             construction,
@@ -203,6 +217,18 @@ impl PoolHarness {
         Ok(latency)
     }
 
-    /// Close the pool and drop its warm sockets.
-    pub async fn close(self) { self.pool.close().await; }
+    /// Close the pool, await its warm sockets' teardown, and stop the peer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description of the test server's accept-loop or connection
+    /// task failing to stop. The pool itself has already been closed before
+    /// this is reported, so a failed shutdown cannot keep the pool open.
+    pub async fn close(mut self) -> Result<(), String> {
+        self.pool.close().await;
+        self.server
+            .shutdown()
+            .await
+            .map_err(|error| format!("pool test server shutdown failed: {error}"))
+    }
 }

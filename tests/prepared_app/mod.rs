@@ -38,6 +38,9 @@ mod tcp;
 #[path = "teardown.rs"]
 mod teardown;
 
+#[path = "server_runtime.rs"]
+mod server_runtime;
+
 use std::{
     sync::{
         Arc,
@@ -57,24 +60,17 @@ use common::{
     tagging::TransformCountingMiddleware,
 };
 use fallible_check_equal::check_equal;
+use server_runtime::run_server_connections;
 use tokio::{
     io::AsyncWriteExt,
-    net::TcpStream,
-    sync::{Barrier, oneshot},
+    sync::Barrier,
     time::{sleep, timeout},
 };
 use wireframe::{
     app::{Envelope, Handler, PreparedApp},
     serializer::BincodeSerializer,
-    server::{ServerError, WireframeServer},
 };
-use wireframe_testing::{
-    TestResult,
-    drive_prepared_with_frames,
-    unused_listener,
-    wait_for_listener_release,
-    wait_for_server_readiness,
-};
+use wireframe_testing::{TestResult, drive_prepared_with_frames};
 
 const ROUTES: usize = 2;
 
@@ -153,80 +149,6 @@ async fn wait_for_counts(
         )
     })?;
     Ok(())
-}
-
-/// A running test server: its address, shutdown trigger and supervisor task.
-struct RunningServer {
-    address: std::net::SocketAddr,
-    shutdown_tx: oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<Result<(), ServerError>>,
-}
-
-/// Starts a single-worker server and waits until it reports readiness.
-async fn start_ready_server(
-    app_factory: impl Fn() -> TestResult<TestApp> + Clone + Send + Sync + 'static,
-) -> TestResult<RunningServer> {
-    let server = WireframeServer::new(app_factory)
-        .workers(1)
-        .bind_existing_listener(unused_listener()?)?;
-    let address = server
-        .local_addr()
-        .ok_or_else(|| "server did not report a bound address".to_owned())?;
-    let (ready_tx, ready_rx) = oneshot::channel();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server_task = tokio::spawn(async move {
-        server
-            .ready_signal(ready_tx)
-            .run_with_shutdown(async {
-                drop(shutdown_rx.await);
-            })
-            .await
-    });
-
-    wait_for_server_readiness(ready_rx).await?;
-    Ok(RunningServer {
-        address,
-        shutdown_tx,
-        task: server_task,
-    })
-}
-
-/// Opens the test connections and sends each one a startup frame.
-async fn open_startup_connections(address: std::net::SocketAddr) -> TestResult<Vec<TcpStream>> {
-    let frame = build_frame(1, Vec::new())?;
-    let mut connections = Vec::with_capacity(CONNECTIONS);
-    for _ in 0..CONNECTIONS {
-        let mut connection = TcpStream::connect(address).await?;
-        connection.write_all(&frame).await?;
-        connections.push(connection);
-    }
-    Ok(connections)
-}
-
-/// Runs server connections and waits for their startup instrumentation.
-async fn run_server_connections(
-    app_factory: impl Fn() -> TestResult<TestApp> + Clone + Send + Sync + 'static,
-    instrumentation: &ConnectionStartupInstrumentation,
-    expected: &ConnectionStartupCounts,
-) -> TestResult<()> {
-    let RunningServer {
-        address,
-        shutdown_tx,
-        task: server_task,
-    } = start_ready_server(app_factory).await?;
-    let connections = open_startup_connections(address).await?;
-    let counts_result = wait_for_counts(instrumentation, expected).await;
-    drop(connections);
-    let shutdown_result = shutdown_tx
-        .send(())
-        .map_err(|()| "server shutdown receiver was dropped");
-    let server_result = server_task.await;
-    let listener_result = wait_for_listener_release(address).await;
-
-    counts_result?;
-    shutdown_result?;
-    server_result??;
-    listener_result
 }
 
 #[tokio::test]

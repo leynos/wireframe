@@ -27,8 +27,9 @@ use wireframe::{
     metrics::close::CLOSE_PREEMPTIONS,
     serializer::BincodeSerializer,
     session::{ConnectionId, SessionRegistry},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
-use wireframe_testing::{ObservabilityHandle, TestResult};
+use wireframe_testing::{ObservabilityHandle, TestError, TestResult};
 
 /// Longest any step may take before the test fails.
 const STEP_BOUND: Duration = Duration::from_secs(10);
@@ -65,25 +66,43 @@ async fn close_during_setup(
         .await
         .map_err(|error| format!("prepare app: {error}"))?;
     let (client, server) = duplex(64);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        prepared.handle_connection_result(server).await
+    }));
 
-    timeout(STEP_BOUND, pending.entered.notified())
-        .await
-        .map_err(|_| "connection setup never started")?;
-    let connection_id = pending
-        .connection_id
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .ok_or("setup observed no connection identifier")?;
-    let handle = registry
-        .get(&connection_id)
-        .ok_or("the connection should be published while setup runs")?;
-    handle
-        .request_close(CloseMode::Immediate)
-        .map_err(|error| format!("the close request was refused: {error}"))?;
-    timeout(STEP_BOUND, connection)
-        .await
-        .map_err(|_| "the connection outlived its close")???;
+    let (connection_id, outcome) = connection
+        .run_and_join_within(STEP_BOUND, async {
+            timeout(STEP_BOUND, pending.entered.notified())
+                .await
+                .map_err(|_| TestError::Msg("connection setup never started".into()))?;
+            let connection_id = pending
+                .connection_id
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ok_or_else(|| TestError::Msg("setup observed no connection identifier".into()))?;
+            let handle = registry.get(&connection_id).ok_or_else(|| {
+                TestError::Msg("the connection should be published while setup runs".into())
+            })?;
+            handle
+                .request_close(CloseMode::Immediate)
+                .map_err(|error| {
+                    TestError::Msg(format!("the close request was refused: {error}"))
+                })?;
+            Ok::<ConnectionId, TestError>(connection_id)
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(Ok(())) => {}
+        JoinOutcome::Finished(Err(error)) => {
+            return Err(format!("the connection task failed: {error}").into());
+        }
+        JoinOutcome::Failed(error) => {
+            return Err(format!("the connection task panicked: {error}").into());
+        }
+        JoinOutcome::TimedOut => {
+            return Err("the connection outlived its close".into());
+        }
+    }
     drop(client);
     Ok(connection_id)
 }

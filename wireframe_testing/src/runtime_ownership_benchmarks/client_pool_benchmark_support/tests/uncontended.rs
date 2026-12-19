@@ -151,7 +151,7 @@ async fn uncontended_acquisition_records_no_capacity_waits(
 #[case(16)]
 #[tokio::test]
 async fn a_pool_starts_exactly_one_scheduler_task(#[case] pool_size: usize) {
-    let (_server, pool, _preamble) = wireframe::test_helpers::pool_client::build_preamble_pool(
+    let (mut server, pool, _preamble) = wireframe::test_helpers::pool_client::build_preamble_pool(
         wireframe::client::ClientPoolConfig::default().pool_size(pool_size),
     )
     .await
@@ -184,6 +184,7 @@ async fn a_pool_starts_exactly_one_scheduler_task(#[case] pool_size: usize) {
         "the default pool must grant every uncontended acquisition from the caller"
     );
     pool.close().await;
+    server.shutdown().await.expect("pool test server shutdown");
 }
 
 /// The bracketed region excludes pool construction.

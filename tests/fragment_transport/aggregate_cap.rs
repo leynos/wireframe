@@ -2,7 +2,7 @@
 
 use std::{io, num::NonZeroUsize, time::Duration};
 
-use tokio::{sync::mpsc, time::timeout};
+use tokio::sync::mpsc;
 use wireframe::{
     app::Envelope,
     fragment::{
@@ -12,6 +12,7 @@ use wireframe::{
         MessageId,
         encode_fragment_payload,
     },
+    test_helpers::JoinOutcome,
 };
 
 use crate::fragment_helpers::{
@@ -56,31 +57,61 @@ async fn unique_partial_flood_aborts_at_aggregate_byte_cap() -> TestResult {
 async fn assert_partial_flood_aborts(config: FragmentationConfig) -> TestResult {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let app = make_app(CAPACITY, config, &tx)?;
-    let (mut client, mut server) = spawn_app(app);
+    let (mut client, server) = spawn_app(app);
 
     let fragments = (0..PARTIAL_COUNT)
         .map(partial_envelope)
         .collect::<TestResult<Vec<_>>>()?;
-
     let (admitted, excess) = fragments.split_at(ADMITTED_PARTIALS);
-    send_envelopes(&mut client, admitted).await?;
-    if timeout(Duration::from_millis(100), &mut server)
-        .await
-        .is_ok()
-    {
-        return Err(TestError::Assertion(
-            "connection closed before the cap".into(),
-        ));
-    }
-    send_envelopes(&mut client, excess).await?;
 
-    let outcome = timeout(Duration::from_secs(5), server).await??;
+    if let Err(error) = send_envelopes(&mut client, admitted).await {
+        let _cleanup = server.abort_and_join().await;
+        return Err(error);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if !server.is_running() {
+        let outcome = server.join_within(FLOOD_BOUND).await;
+        return Err(match outcome {
+            JoinOutcome::Finished(Ok(())) => {
+                TestError::Assertion("connection closed before the cap".into())
+            }
+            JoinOutcome::Finished(Err(error)) => {
+                TestError::Assertion(format!("connection closed before the cap: {error}"))
+            }
+            JoinOutcome::Failed(error) => {
+                TestError::Assertion(format!("connection task failed: {error}"))
+            }
+            JoinOutcome::TimedOut => TestError::Assertion("connection task did not finish".into()),
+        });
+    }
+    let send_result = send_envelopes(&mut client, excess).await;
+    let outcome = if let Err(error) = send_result {
+        let _cleanup = server.abort_and_join().await;
+        return Err(error);
+    } else {
+        server.join_within(FLOOD_BOUND).await
+    };
     match outcome {
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
-        other => {
+        JoinOutcome::Finished(Ok(())) => {
+            return Err(TestError::Assertion(
+                "expected InvalidData, got a clean close".into(),
+            ));
+        }
+        JoinOutcome::Finished(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {}
+        JoinOutcome::Finished(Err(other)) => {
             return Err(TestError::Assertion(format!(
                 "expected InvalidData, got {other:?}"
             )));
+        }
+        JoinOutcome::Failed(error) => {
+            return Err(TestError::Assertion(format!(
+                "connection task failed: {error}"
+            )));
+        }
+        JoinOutcome::TimedOut => {
+            return Err(TestError::Assertion(
+                "connection did not close within the bound".into(),
+            ));
         }
     }
     if rx.try_recv().is_ok() {
@@ -90,6 +121,9 @@ async fn assert_partial_flood_aborts(config: FragmentationConfig) -> TestResult 
     }
     Ok(())
 }
+
+/// Bound on the connection reaching its rejection outcome.
+const FLOOD_BOUND: Duration = Duration::from_secs(5);
 
 /// Encode a one-byte non-final fragment envelope for message `id`.
 fn partial_envelope(id: u64) -> TestResult<Envelope> {

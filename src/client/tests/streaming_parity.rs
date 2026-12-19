@@ -237,7 +237,7 @@ async fn call_streaming_preserves_interleaved_fairness_order(
     correlation_id: CorrelationId,
 ) -> TestResult {
     let frames = collect_interleaved_fairness_frames(correlation_id).await?;
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
 
     let mut stream = client
         .call_streaming::<TestStreamEnvelope>(request_with_correlation(correlation_id))
@@ -254,7 +254,10 @@ async fn call_streaming_preserves_interleaved_fairness_order(
         vec![vec![1], vec![2], vec![3], vec![4], vec![10], vec![11]],
         "interleaved high/low fairness ordering regressed",
     );
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }
 
 #[rstest]
@@ -268,7 +271,7 @@ async fn call_streaming_preserves_shared_rate_limit_across_priorities(
         "expected second push to block under shared cross-priority rate limiting",
     );
 
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
     let mut stream = client
         .call_streaming::<TestStreamEnvelope>(request_with_correlation(correlation_id))
         .await?;
@@ -284,5 +287,8 @@ async fn call_streaming_preserves_shared_rate_limit_across_priorities(
         vec![vec![1], vec![2]],
         "shared rate limiting should not allow low-priority bypass",
     );
-    Ok(())
+    drop(stream);
+
+    drop(client);
+    server.join().await
 }

@@ -52,6 +52,7 @@ pub mod request_parts;
 pub mod result_alias_dispatch;
 pub mod serializer_boundaries;
 pub mod server_connector;
+pub(crate) mod server_guard;
 pub mod server_harness_lifecycle;
 pub mod server_preamble_rejection;
 pub mod server_streaming;

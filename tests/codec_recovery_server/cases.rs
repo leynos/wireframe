@@ -74,44 +74,41 @@ fn expect_policies(
     }
 }
 
-/// Start a one-worker server for `app` and connect a client to it.
+/// Start a one-worker server for `app`.
 async fn connect_app<Codec>(
     app: WireframeApp<BincodeSerializer, (), Envelope, Codec>,
-) -> TestResult<(RunningServer, TcpStream)>
+) -> TestResult<RunningServer>
 where
     Codec: FrameCodec,
 {
-    let server = start_server(app).await?;
-    let client = TcpStream::connect(server.address).await?;
-    Ok((server, client))
+    start_server(app).await
 }
 
-/// Connect to a server whose hook selects `policy`.
+/// Start a server whose hook selects `policy`.
 async fn connect_with_hook(
     policy: RecoveryPolicy,
     max_consecutive_drops: u32,
-) -> TestResult<(
-    RunningServer,
-    TcpStream,
-    mpsc::UnboundedReceiver<RecoveryEvent>,
-)> {
+) -> TestResult<(RunningServer, mpsc::UnboundedReceiver<RecoveryEvent>)> {
     let (hook, events) = recording_hook(policy);
-    let (server, client) = connect_app(test_app(Some(hook), max_consecutive_drops)?).await?;
-    Ok((server, client, events))
+    let server = connect_app(test_app(Some(hook), max_consecutive_drops)?).await?;
+    Ok((server, events))
 }
 
 /// Send a malformed frame then a valid one, asserting the connection survives.
 async fn continuing_case(policy: RecoveryPolicy) -> TestResult {
-    let (server, mut client, mut events) = connect_with_hook(policy, 10).await?;
-    let client_addr = client.local_addr()?;
-    client.write_all(&malformed_frame()).await?;
-    client.write_all(&envelope_frame(VALID_PAYLOAD)?).await?;
-    let reply = read_reply(&mut client).await?;
-    // Measured after the reply arrives so the pause spans the whole gap
-    // between the failure callback and the next delivered frame.
-    let received_at = Instant::now();
-    drop(client);
-    server.stop().await?;
+    let (server, mut events) = connect_with_hook(policy, 10).await?;
+    let (reply, client_addr, received_at) = server
+        .run(async move |_server, client| {
+            let client_addr = client.local_addr()?;
+            client.write_all(&malformed_frame()).await?;
+            client.write_all(&envelope_frame(VALID_PAYLOAD)?).await?;
+            let reply = read_reply(client).await?;
+            // Measured after the reply arrives so the pause spans the whole gap
+            // between the failure callback and the next delivered frame.
+            let received_at = Instant::now();
+            Ok((reply, client_addr, received_at))
+        })
+        .await?;
 
     expect_payload(&reply_payload(&reply)?)?;
     let recorded = drain_events(&mut events);
@@ -140,14 +137,17 @@ async fn closing_case(
     frames: usize,
     expected: &[RecoveryPolicy],
 ) -> TestResult {
-    let (server, mut client, mut events) = connect_with_hook(policy, max_drops).await?;
-    let client_addr = client.local_addr()?;
-    for _ in 0..frames {
-        client.write_all(&malformed_frame()).await?;
-    }
-    expect_closed(&mut client).await?;
-    drop(client);
-    server.stop().await?;
+    let (server, mut events) = connect_with_hook(policy, max_drops).await?;
+    let client_addr = server
+        .run(async move |_server, client| {
+            let client_addr = client.local_addr()?;
+            for _ in 0..frames {
+                client.write_all(&malformed_frame()).await?;
+            }
+            expect_closed(client).await?;
+            Ok(client_addr)
+        })
+        .await?;
     let recorded = expect_policies(&mut events, expected)?;
     expect_peer_on_all(&recorded, client_addr)
 }
@@ -165,11 +165,13 @@ async fn disconnect_case() -> TestResult {
 
 /// Connect without a hook and assert the default disconnect behaviour.
 async fn no_hook_case() -> TestResult {
-    let (server, mut client) = connect_app(test_app(None, 10)?).await?;
-    client.write_all(&malformed_frame()).await?;
-    expect_closed(&mut client).await?;
-    drop(client);
-    server.stop().await
+    let server = connect_app(test_app(None, 10)?).await?;
+    server
+        .run(async move |_server, client| {
+            client.write_all(&malformed_frame()).await?;
+            expect_closed(client).await
+        })
+        .await
 }
 
 /// Exhaust a one-frame drop budget and assert the second failure disconnects.
@@ -190,14 +192,17 @@ async fn drop_budget_case() -> TestResult {
 /// `Drop` escalates to a disconnect.
 async fn oversized_built_in_frame_case() -> TestResult {
     let (hook, mut events) = recording_hook(RecoveryPolicy::Drop);
-    let (server, mut client) = connect_app(built_in_app(hook)?).await?;
-    let client_addr = client.local_addr()?;
-    client
-        .write_all(&oversized_frame(BUILT_IN_MAX_FRAME_LENGTH))
+    let server = connect_app(built_in_app(hook)?).await?;
+    let client_addr = server
+        .run(async move |_server, client| {
+            let client_addr = client.local_addr()?;
+            client
+                .write_all(&oversized_frame(BUILT_IN_MAX_FRAME_LENGTH))
+                .await?;
+            expect_closed(client).await?;
+            Ok(client_addr)
+        })
         .await?;
-    expect_closed(&mut client).await?;
-    drop(client);
-    server.stop().await?;
 
     let recorded = drain_events(&mut events);
     let event = exactly_one(&recorded)?;
@@ -219,13 +224,16 @@ async fn oversized_built_in_frame_case() -> TestResult {
 /// budgeted drop: the frame boundary is unrecoverable, so the policy escalates
 /// to a disconnect.
 async fn truncated_frame_case() -> TestResult {
-    let (server, mut client, mut events) = connect_with_hook(RecoveryPolicy::Drop, 10).await?;
-    let client_addr = client.local_addr()?;
-    client.write_all(&truncated_frame()).await?;
-    client.shutdown().await?;
-    expect_closed(&mut client).await?;
-    drop(client);
-    server.stop().await?;
+    let (server, mut events) = connect_with_hook(RecoveryPolicy::Drop, 10).await?;
+    let client_addr = server
+        .run(async move |_server, client| {
+            let client_addr = client.local_addr()?;
+            client.write_all(&truncated_frame()).await?;
+            client.shutdown().await?;
+            expect_closed(client).await?;
+            Ok(client_addr)
+        })
+        .await?;
 
     let recorded = drain_events(&mut events);
     let event = exactly_one(&recorded)?;

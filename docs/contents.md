@@ -150,6 +150,9 @@ reference when navigating the project's design and architecture material.
   migrations, verification work, and documentation follow-up tasks.
 - [Migrate rstest-bdd to v0.6.0](execplans/adopt-rstest-bdd-v0-6-0.md)
   Implementation and validation plan for the published framework migration.
+- [Adopt abort-and-join server task ownership](execplans/issue-942-adopt-abort-and-join-server-task-ownership-in-the-remaining-async-test-harnesses.md)
+  Execution plan for moving the remaining async harnesses onto
+  `ServerTaskGuard`.
 
 ## Roadmaps
 

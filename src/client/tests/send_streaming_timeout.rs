@@ -34,25 +34,29 @@ const TIMEOUT_WATCHDOG: Duration = Duration::from_secs(2);
 /// end-of-stream that completes the loop before the deadline fires.
 #[tokio::test]
 async fn timeout_returns_timed_out() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
+    let server = spawn_receiving_server().await?;
 
-    let (reader, _tx) = blocking_reader();
+    let (result, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let (reader, _tx) = blocking_reader();
 
-    let config = SendStreamingConfig::default()
-        .with_chunk_size(10)
-        .with_timeout(Duration::from_millis(50));
+            let config = SendStreamingConfig::default()
+                .with_chunk_size(10)
+                .with_timeout(Duration::from_millis(50));
+            let result = timeout(
+                TIMEOUT_WATCHDOG,
+                client.send_streaming(b"\x01", reader, config),
+            )
+            .await
+            .map_err(|_| "send_streaming ignored its configured timeout")?;
 
-    let result = timeout(
-        TIMEOUT_WATCHDOG,
-        client.send_streaming(b"\x01", reader, config),
-    )
-    .await
-    .map_err(|_| "send_streaming ignored its configured timeout")?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(result)
+        })
+        .await?;
     assert_io_error(result, io::ErrorKind::TimedOut)?;
-
-    drop(client);
-    let received = server.collect_frames().await?;
     if !received.is_empty() {
         return Err(format!(
             "a timeout before the first read must emit no frames, got {received:?}"
@@ -70,35 +74,41 @@ async fn timeout_returns_timed_out() -> TestResult {
 /// count depend on scheduling instead of on the code under test.
 #[tokio::test]
 async fn timeout_after_partial_progress_stops_further_frames() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
-
+    let server = spawn_receiving_server().await?;
     let chunk_size = 10;
     let first_chunk = Bytes::from(test_body(chunk_size));
-    let (reader, sender) = blocking_reader();
 
-    // One complete chunk is queued, so the first read succeeds and emits its
-    // frame. Keeping the sender alive leaves every later read pending.
-    sender
-        .send(Ok(first_chunk.clone()))
-        .await
-        .map_err(|_| "the pre-queued chunk should be accepted")?;
+    let queued_chunk = first_chunk.clone();
+    let (result, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let (reader, sender) = blocking_reader();
 
-    let config = SendStreamingConfig::default()
-        .with_chunk_size(chunk_size)
-        .with_timeout(Duration::from_millis(200));
+            // One complete chunk is queued, so the first read succeeds and
+            // emits its frame. Keeping the sender alive leaves every later
+            // read pending.
+            sender
+                .send(Ok(queued_chunk))
+                .await
+                .map_err(|_| "the pre-queued chunk should be accepted")?;
 
-    let result = timeout(
-        TIMEOUT_WATCHDOG,
-        client.send_streaming(b"\x01", reader, config),
-    )
-    .await
-    .map_err(|_| "send_streaming ignored its configured timeout")?;
+            let config = SendStreamingConfig::default()
+                .with_chunk_size(chunk_size)
+                .with_timeout(Duration::from_millis(200));
+            let outcome = timeout(
+                TIMEOUT_WATCHDOG,
+                client.send_streaming(b"\x01", reader, config),
+            )
+            .await
+            .map_err(|_| "send_streaming ignored its configured timeout")?;
+
+            drop(sender);
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(outcome)
+        })
+        .await?;
     assert_io_error(result, io::ErrorKind::TimedOut)?;
-
-    drop(sender);
-    drop(client);
-    let received = server.collect_frames().await?;
 
     // Collected frames prove the decoded count only. Cancellation can truncate
     // a frame that was partly written, so this does not prove the absence of
@@ -125,22 +135,30 @@ async fn timeout_after_partial_progress_stops_further_frames() -> TestResult {
 #[tokio::test]
 async fn invokes_error_hook_on_timeout() -> TestResult {
     let server = spawn_receiving_server().await?;
-    let (mut client, hook_invoked) = create_send_client_with_error_hook(server.addr).await?;
 
-    let (reader, _tx) = blocking_reader();
+    let ((result, hook_invoked), _frames) = server
+        .run_guarded(|addr| async move {
+            let (mut client, hook_invoked) = create_send_client_with_error_hook(addr).await?;
+            let (reader, _tx) = blocking_reader();
 
-    let config = SendStreamingConfig::default()
-        .with_chunk_size(10)
-        .with_timeout(Duration::from_millis(50));
+            let config = SendStreamingConfig::default()
+                .with_chunk_size(10)
+                .with_timeout(Duration::from_millis(50));
 
-    // Without this bound a `send_streaming` that ignores its deadline blocks
-    // forever, turning a mutation failure into an apparent test hang.
-    let result = timeout(
-        TIMEOUT_WATCHDOG,
-        client.send_streaming(b"\x01", reader, config),
-    )
-    .await
-    .map_err(|_| "send_streaming ignored its configured timeout")?;
+            // Without this bound a `send_streaming` that ignores its deadline
+            // blocks forever, turning a mutation failure into an apparent hang.
+            let result = timeout(
+                TIMEOUT_WATCHDOG,
+                client.send_streaming(b"\x01", reader, config),
+            )
+            .await
+            .map_err(|_| "send_streaming ignored its configured timeout")?;
+
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok((result, hook_invoked))
+        })
+        .await?;
 
     if result.is_ok() {
         return Err("expected timeout error, got Ok".into());

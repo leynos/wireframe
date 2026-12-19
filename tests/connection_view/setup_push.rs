@@ -12,6 +12,7 @@
 //! the refusal to setup, tore down once, and left no registry entry behind.
 
 use std::{
+    io,
     sync::{
         Arc,
         Mutex,
@@ -30,8 +31,9 @@ use wireframe::{
     push::{PushError, PushHandle, PushQueues},
     serializer::BincodeSerializer,
     session::{ConnectionId, SessionRegistry},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
-use wireframe_testing::TestResult;
+use wireframe_testing::{TestError, TestResult};
 
 /// Longest the whole connection may take before the test fails.
 ///
@@ -168,6 +170,18 @@ fn build_held_app(
     Ok(app)
 }
 
+/// Require the guarded connection to finish cleanly within its bound.
+fn check_connection(outcome: JoinOutcome<io::Result<()>>, timeout_message: &str) -> TestResult {
+    match outcome {
+        JoinOutcome::Finished(result) => {
+            result?;
+            Ok(())
+        }
+        JoinOutcome::Failed(error) => Err(error.into()),
+        JoinOutcome::TimedOut => Err(timeout_message.to_owned().into()),
+    }
+}
+
 /// Fill a held lane, then require the next push to be refused at once.
 fn refuse_on_a_full_held_lane(handle: &PushHandle<Bytes>) -> TestResult {
     // Room in the lane is usable, whether or not setup is running.
@@ -203,43 +217,51 @@ async fn a_second_task_pushing_during_setup_is_refused_at_once_on_a_full_lane() 
         .await
         .map_err(|error| format!("prepare app: {error}"))?;
     let (client_io, server) = duplex(1024);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        prepared.handle_connection_result(server).await
+    }));
 
-    timeout(CONNECTION_BOUND, held.entered.notified())
-        .await
-        .map_err(|_| "connection setup never started")?;
-    let connection_id = held
-        .connection_id
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .ok_or("setup observed no connection identifier")?;
-    let handle = registry
-        .get(&connection_id)
-        .ok_or("the connection should be published while setup runs")?;
+    let (connection_id, outcome) = connection
+        .run_and_join_within(CONNECTION_BOUND, async {
+            timeout(CONNECTION_BOUND, held.entered.notified())
+                .await
+                .map_err(|_| "connection setup never started")?;
+            let connection_id = held
+                .connection_id
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ok_or("setup observed no connection identifier")?;
+            let handle = registry
+                .get(&connection_id)
+                .ok_or("the connection should be published while setup runs")?;
 
-    refuse_on_a_full_held_lane(&handle)?;
-    held.release.notify_one();
+            refuse_on_a_full_held_lane(&handle)?;
+            held.release.notify_one();
 
-    let mut client = Framed::new(client_io, LengthDelimitedCodec::new());
-    let delivered = timeout(CONNECTION_BOUND, client.next())
-        .await
-        .map_err(|_| "the connection never started after setup was released")?
-        .ok_or("the connection closed before delivering the accepted frame")??;
-    if delivered.as_ref() != b"accepted" {
-        return Err(format!("expected the accepted frame, got {delivered:?}").into());
-    }
-    // Closing the sending half lets the connection finish; any frame read
-    // before the end of the stream would be the one the hold refused.
-    SinkExt::<Bytes>::close(&mut client).await?;
-    if let Some(frame) = timeout(CONNECTION_BOUND, client.next())
-        .await
-        .map_err(|_| "the connection did not close after its peer left")?
-    {
-        return Err(format!("a refused frame must not be delivered, got {frame:?}").into());
-    }
-    timeout(CONNECTION_BOUND, connection)
-        .await
-        .map_err(|_| "the connection task was stranded after its peer left")???;
+            let mut client = Framed::new(client_io, LengthDelimitedCodec::new());
+            let delivered = timeout(CONNECTION_BOUND, client.next())
+                .await
+                .map_err(|_| "the connection never started after setup was released")?
+                .ok_or("the connection closed before delivering the accepted frame")??;
+            if delivered.as_ref() != b"accepted" {
+                return Err(format!("expected the accepted frame, got {delivered:?}").into());
+            }
+            // Closing the sending half lets the connection finish; any frame
+            // read before the end of the stream would be the refused one.
+            SinkExt::<Bytes>::close(&mut client).await?;
+            if let Some(frame) = timeout(CONNECTION_BOUND, client.next())
+                .await
+                .map_err(|_| "the connection did not close after its peer left")?
+            {
+                return Err(format!("a refused frame must not be delivered, got {frame:?}").into());
+            }
+            Ok::<_, TestError>(connection_id)
+        })
+        .await?;
+    check_connection(
+        outcome,
+        "the connection task was stranded after its peer left",
+    )?;
 
     if setups.load(Ordering::SeqCst) != 1 {
         return Err("setup should run once".into());
@@ -263,19 +285,26 @@ async fn setup_push_past_a_full_queue_is_refused_and_the_connection_starts() -> 
         .await
         .map_err(|error| format!("prepare app: {error}"))?;
     let (client_io, server) = duplex(1024);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
-    let mut client = Framed::new(client_io, LengthDelimitedCodec::new());
-
-    // The frame setup queued is written once the connection starts, which it
-    // can only do if setup returned.
-    let delivered = timeout(CONNECTION_BOUND, client.next())
-        .await
-        .map_err(|_| "the connection never started: setup is stranded on its own queue")?
-        .ok_or("the connection closed before delivering the queued frame")??;
-    drop(client);
-    timeout(CONNECTION_BOUND, connection)
-        .await
-        .map_err(|_| "the connection task was stranded after its peer left")???;
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        prepared.handle_connection_result(server).await
+    }));
+    let (delivered, outcome) = connection
+        .run_and_join_within(CONNECTION_BOUND, async {
+            let mut client = Framed::new(client_io, LengthDelimitedCodec::new());
+            // The frame setup queued is written once the connection starts,
+            // which it can only do if setup returned.
+            let delivered = timeout(CONNECTION_BOUND, client.next())
+                .await
+                .map_err(|_| "the connection never started: setup is stranded on its own queue")?
+                .ok_or("the connection closed before delivering the queued frame")??;
+            drop(client);
+            Ok::<_, TestError>(delivered)
+        })
+        .await?;
+    check_connection(
+        outcome,
+        "the connection task was stranded after its peer left",
+    )?;
 
     if delivered.as_ref() != b"accepted" {
         return Err(format!("expected the accepted frame, got {delivered:?}").into());

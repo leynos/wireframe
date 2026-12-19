@@ -37,10 +37,17 @@ pub(crate) fn run_pool_acquisition(
 ) -> Result<Duration, String> {
     let harness = runtime.block_on(PoolHarness::build(workload))?;
     let started = Instant::now();
-    let measured = runtime.block_on(harness.measure(iterations));
-    let elapsed = started.elapsed();
-    runtime.block_on(harness.close());
-    measured.map(|_| elapsed).map_err(|error| error.to_string())
+    let measurement = runtime.block_on(harness.measure(iterations));
+    let elapsed_time = started.elapsed();
+    let closed = runtime.block_on(harness.close());
+    let outcome = measurement
+        .map(|_| elapsed_time)
+        .map_err(|error| error.to_string());
+    match (outcome, closed) {
+        (Ok(duration), Ok(())) => Ok(duration),
+        (Ok(_), Err(error)) | (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(close)) => Err(format!("{error}; pool harness shutdown failed: {close}")),
+    }
 }
 
 /// Count the allocations of one pool scope, with construction outside the window.
@@ -84,9 +91,11 @@ pub(crate) fn count_pool_acquisition_window(
             })
     });
     // Outside the window: teardown.
-    runtime.block_on(harness.close());
+    let closed = runtime.block_on(harness.close());
     match counted {
-        Ok(allocations) => Ok(allocations),
+        Ok(allocations) => closed
+            .map(|()| allocations)
+            .map_err(MeasurementError::Failed),
         Err(message) => Err(failure.unwrap_or(MeasurementError::Failed(message))),
     }
 }

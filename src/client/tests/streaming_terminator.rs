@@ -63,7 +63,7 @@ async fn response_stream_validates_terminator_correlation(
         TestStreamEnvelope::data(MessageId::new(2), cid, Payload::new(vec![20])),
         terminator.frame(cid),
     ];
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
 
     let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
     let mut stream = client
@@ -101,6 +101,10 @@ async fn response_stream_validates_terminator_correlation(
     assert!(stream.is_terminated(), "the stream has ended");
     let further = stream.next().await;
     assert!(further.is_none(), "no items after the stream ends");
+    drop(stream);
+
+    drop(client);
+    server.join().await?;
     Ok(())
 }
 
@@ -114,7 +118,7 @@ async fn receive_streaming_rejects_a_foreign_terminator(
     let cid = correlation_id;
     let foreign = CorrelationId::new(MISMATCHED_TERMINATOR_CORRELATION);
     let frames = vec![TestStreamEnvelope::terminator(foreign)];
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    let (mut client, server) = setup_streaming_test(frames).await?;
 
     let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
     let sent_cid = client.send_envelope(request).await.expect("send");
@@ -134,5 +138,9 @@ async fn receive_streaming_rejects_a_foreign_terminator(
     assert!(stream.is_terminated(), "the stream has ended");
     let further = stream.next().await;
     assert!(further.is_none(), "no items after the mismatch");
+    drop(stream);
+
+    drop(client);
+    server.join().await?;
     Ok(())
 }

@@ -14,9 +14,11 @@ use crate::{
         ContextualPoolControls,
         Ping,
         Pong,
+        PoolServerBehavior,
         PoolTestServer,
         build_contextual_pool,
         build_stateless_rejecting_pool,
+        run_pool_server_scenario,
     },
     testkit::TestResult,
 };
@@ -60,47 +62,49 @@ impl StatefulRejection {
 #[case::mutated(StatefulRejection::Mutated)]
 #[tokio::test]
 async fn stateful_request_rejection_recycles(#[case] scenario: StatefulRejection) -> TestResult {
-    let server = PoolTestServer::start().await?;
-    let (pool, controls) =
-        build_contextual_pool(server.addr, ClientPoolConfig::default().pool_size(1)).await?;
+    run_pool_server_scenario(PoolServerBehavior::EchoPong, async |server| {
+        let (pool, controls) =
+            build_contextual_pool(server.addr, ClientPoolConfig::default().pool_size(1)).await?;
 
-    if scenario.mutates() {
-        controls.mutate_next_request.store(true, Ordering::SeqCst);
-    }
-    controls.reject_next_request.store(true, Ordering::SeqCst);
+        if scenario.mutates() {
+            controls.mutate_next_request.store(true, Ordering::SeqCst);
+        }
+        controls.reject_next_request.store(true, Ordering::SeqCst);
 
-    let first_lease = pool.acquire().await?;
-    let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
-        .await?
-        .expect_err("the hook must reject the first call");
-    assert!(
-        matches!(
-            error,
-            ClientError::HookRejected {
-                origin: FrameOrigin::Request,
-                ..
-            }
-        ),
-        "expected a request hook rejection, got {error:?}"
-    );
-    assert!(
-        error.should_recycle_connection(),
-        "every hook rejection must discard the connection"
-    );
-    assert_eq!(
-        controls.signing_sequence.load(Ordering::SeqCst),
-        1,
-        "the earlier hook advanced captured state before the rejection"
-    );
-    drop(first_lease);
+        let first_lease = pool.acquire().await?;
+        let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
+            .await?
+            .expect_err("the hook must reject the first call");
+        assert!(
+            matches!(
+                error,
+                ClientError::HookRejected {
+                    origin: FrameOrigin::Request,
+                    ..
+                }
+            ),
+            "expected a request hook rejection, got {error:?}"
+        );
+        assert!(
+            error.should_recycle_connection(),
+            "every hook rejection must discard the connection"
+        );
+        assert_eq!(
+            controls.signing_sequence.load(Ordering::SeqCst),
+            1,
+            "the earlier hook advanced captured state before the rejection"
+        );
+        drop(first_lease);
 
-    let second_lease = pool.acquire().await?;
-    let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
-    assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
-    drop(second_lease);
+        let second_lease = pool.acquire().await?;
+        let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
+        assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
+        drop(second_lease);
 
-    assert_replacement_connection(&server, &controls, scenario);
-    Ok(())
+        assert_replacement_connection(server, &controls, scenario);
+        Ok(())
+    })
+    .await
 }
 
 /// Assert a rejection forced a fresh connection with fresh setup state.
@@ -144,104 +148,108 @@ fn assert_replacement_connection(
 #[rstest]
 #[tokio::test]
 async fn stateless_request_rejection_recycles() -> TestResult {
-    let server = PoolTestServer::start().await?;
-    let (pool, reject_next_request) =
-        build_stateless_rejecting_pool(server.addr, ClientPoolConfig::default().pool_size(1))
-            .await?;
+    run_pool_server_scenario(PoolServerBehavior::EchoPong, async |server| {
+        let (pool, reject_next_request) =
+            build_stateless_rejecting_pool(server.addr, ClientPoolConfig::default().pool_size(1))
+                .await?;
 
-    reject_next_request.store(true, Ordering::SeqCst);
+        reject_next_request.store(true, Ordering::SeqCst);
 
-    let first_lease = pool.acquire().await?;
-    let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
-        .await?
-        .expect_err("the hook must reject the first call");
-    assert!(
-        matches!(
-            error,
-            ClientError::HookRejected {
-                origin: FrameOrigin::Request,
-                ..
-            }
-        ),
-        "expected a request hook rejection, got {error:?}"
-    );
-    assert!(
-        error.should_recycle_connection(),
-        "a stateless rejection must not leave the socket in the pool"
-    );
-    drop(first_lease);
+        let first_lease = pool.acquire().await?;
+        let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
+            .await?
+            .expect_err("the hook must reject the first call");
+        assert!(
+            matches!(
+                error,
+                ClientError::HookRejected {
+                    origin: FrameOrigin::Request,
+                    ..
+                }
+            ),
+            "expected a request hook rejection, got {error:?}"
+        );
+        assert!(
+            error.should_recycle_connection(),
+            "a stateless rejection must not leave the socket in the pool"
+        );
+        drop(first_lease);
 
-    let second_lease = pool.acquire().await?;
-    let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
-    assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
-    drop(second_lease);
+        let second_lease = pool.acquire().await?;
+        let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
+        assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
+        drop(second_lease);
 
-    assert_eq!(
-        server.connection_count(),
-        2,
-        "even a stateless rejection must force a replacement connection"
-    );
-    assert_eq!(
-        server.preamble_count(),
-        2,
-        "a replacement connection replays the preamble"
-    );
-    Ok(())
+        assert_eq!(
+            server.connection_count(),
+            2,
+            "even a stateless rejection must force a replacement connection"
+        );
+        assert_eq!(
+            server.preamble_count(),
+            2,
+            "a replacement connection replays the preamble"
+        );
+        Ok(())
+    })
+    .await
 }
 
 #[rstest]
 #[tokio::test]
 async fn response_rejection_reconnects_with_fresh_state() -> TestResult {
-    let server = PoolTestServer::start().await?;
-    let (pool, controls) =
-        build_contextual_pool(server.addr, ClientPoolConfig::default().pool_size(1)).await?;
+    run_pool_server_scenario(PoolServerBehavior::EchoPong, async |server| {
+        let (pool, controls) =
+            build_contextual_pool(server.addr, ClientPoolConfig::default().pool_size(1)).await?;
 
-    controls.reject_next_response.store(true, Ordering::SeqCst);
+        controls.reject_next_response.store(true, Ordering::SeqCst);
 
-    let first_lease = pool.acquire().await?;
-    let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
-        .await?
-        .expect_err("the inbound hook must reject the first response");
-    assert!(
-        matches!(
-            error,
-            ClientError::HookRejected {
-                origin: FrameOrigin::Response,
-                ..
-            }
-        ),
-        "expected a response hook rejection, got {error:?}"
-    );
-    assert!(
-        error.should_recycle_connection(),
-        "a consumed inbound frame must discard the socket"
-    );
-    drop(first_lease);
+        let first_lease = pool.acquire().await?;
+        let error = timeout(PROMPT, first_lease.call::<Ping, Pong>(&Ping(1)))
+            .await?
+            .expect_err("the inbound hook must reject the first response");
+        assert!(
+            matches!(
+                error,
+                ClientError::HookRejected {
+                    origin: FrameOrigin::Response,
+                    ..
+                }
+            ),
+            "expected a response hook rejection, got {error:?}"
+        );
+        assert!(
+            error.should_recycle_connection(),
+            "a consumed inbound frame must discard the socket"
+        );
+        drop(first_lease);
 
-    let second_lease = pool.acquire().await?;
-    let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
-    assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
-    drop(second_lease);
+        let second_lease = pool.acquire().await?;
+        let reply: Pong = timeout(PROMPT, second_lease.call(&Ping(2))).await??;
+        assert_eq!(reply, Pong(2), "a fresh socket must serve the next call");
+        drop(second_lease);
 
-    assert_eq!(
-        server.connection_count(),
-        2,
-        "the rejected response must force a replacement connection"
-    );
-    assert_eq!(
-        server.preamble_count(),
-        2,
-        "a replacement connection replays the preamble"
-    );
-    assert_eq!(
-        controls.setup_count.load(Ordering::SeqCst),
-        2,
-        "connection setup must run again for the replacement socket"
-    );
-    assert_eq!(
-        observed_generations(&controls),
-        vec![1, 2],
-        "the replacement socket must expose a fresh setup generation"
-    );
-    Ok(())
+        assert_eq!(
+            server.connection_count(),
+            2,
+            "the rejected response must force a replacement connection"
+        );
+        assert_eq!(
+            server.preamble_count(),
+            2,
+            "a replacement connection replays the preamble"
+        );
+        assert_eq!(
+            controls.setup_count.load(Ordering::SeqCst),
+            2,
+            "connection setup must run again for the replacement socket"
+        );
+        assert_eq!(
+            observed_generations(&controls),
+            vec![1, 2],
+            "the replacement socket must expose a fresh setup generation"
+        );
+        Ok(())
+    })
+    .await
 }

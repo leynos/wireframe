@@ -17,7 +17,7 @@ mod errors;
 #[path = "transport.rs"]
 mod transport;
 
-pub use app::{make_app, make_handler, spawn_app};
+pub use app::{make_app, make_handler, run_against_server, spawn_app};
 pub use assertions::assert_handler_observed;
 pub use config::{fragmentation_config, fragmentation_config_with_timeout};
 pub use envelopes::{build_envelopes, fragment_envelope};

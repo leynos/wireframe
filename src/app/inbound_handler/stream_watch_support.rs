@@ -7,11 +7,16 @@
 //! scenario, because the bound that releases a stalled reply is the actor's
 //! thirty-second peer-close grace and no test may wait for it in real time.
 
-use std::{future::Future, io, time::Duration};
+use std::{
+    future::Future,
+    io,
+    panic::{AssertUnwindSafe, resume_unwind},
+    time::Duration,
+};
 
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
-use tokio::{io::DuplexStream, sync::Notify, task::JoinHandle, time::timeout};
+use futures::{FutureExt as _, SinkExt, StreamExt};
+use tokio::{io::DuplexStream, sync::Notify, time::timeout};
 use tokio_util::{
     codec::{Framed, LengthDelimitedCodec},
     sync::CancellationToken,
@@ -21,7 +26,7 @@ use super::super::{ConnectionProcessingContext, process_connection};
 use crate::{
     app::{Envelope, PreparedApp, WireframeApp},
     serializer::{BincodeSerializer, Serializer},
-    test_helpers::first_frame_payload,
+    test_helpers::{JoinOutcome, ServerTaskGuard, first_frame_payload},
     testkit::{TestError, TestResult},
 };
 
@@ -62,13 +67,111 @@ pub(super) fn ensure(condition: bool, message: impl Into<String>) -> TestResult 
 pub(super) struct Scenario {
     /// Client end of the in-memory transport.
     pub(super) client: Client,
-    /// Task driving the production connection loop.
-    pub(super) connection: JoinHandle<io::Result<()>>,
+    /// Task driving the production connection loop, guarded so a failed
+    /// assertion still aborts and awaits it.
+    pub(super) connection: ServerTaskGuard<io::Result<()>>,
+}
+
+impl Scenario {
+    /// Run `body` against the client, then join the connection within `wait`.
+    ///
+    /// A body error or panic aborts and awaits the connection task before
+    /// propagating. A successful body joins the connection within `wait`; an
+    /// expired join aborts and awaits the task before failing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error, the connection task's panic or I/O error, or
+    /// an error when the task does not finish within `wait`.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the connection task is aborted and
+    /// awaited.
+    pub(super) async fn run_within<R, F>(self, wait: Duration, body: F) -> TestResult<(R, Client)>
+    where
+        F: AsyncFnOnce(&mut Client) -> TestResult<R>,
+    {
+        let Self {
+            mut client,
+            connection,
+        } = self;
+        let (value, outcome) = connection
+            .run_and_join_within(wait, body(&mut client))
+            .await?;
+        settle_outcome(wait, outcome)?;
+        Ok((value, client))
+    }
+
+    /// Run `body` against the client, then abort and await the connection.
+    ///
+    /// A body error or panic aborts and awaits the connection task before
+    /// propagating. A connection that had already completed still has its I/O
+    /// error surfaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error, the connection task's panic, or an I/O error
+    /// the connection produced before it could be cancelled.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the connection task is aborted and
+    /// awaited.
+    pub(super) async fn run_and_abort<R, F>(self, body: F) -> TestResult<(R, Client)>
+    where
+        F: AsyncFnOnce(&mut Client) -> TestResult<R>,
+    {
+        let Self {
+            mut client,
+            connection,
+        } = self;
+        let (value, outcome) = connection.run_and_abort(body(&mut client)).await?;
+        if let Some(result) = outcome {
+            result?;
+        }
+        Ok((value, client))
+    }
 }
 
 /// Prepare `app` and spawn its connection over an in-memory transport.
 pub(super) async fn spawn_connection(app: App) -> TestResult<Scenario> {
     spawn_connection_buffering(app, DUPLEX_CAPACITY).await
+}
+
+/// Run fallible setup against `scenario` and return the still-guarded scenario.
+///
+/// A setup error or panic aborts and awaits the connection task before being
+/// propagated, so a helper that builds scenario state does not leak the task
+/// when its setup fails or unwinds.
+///
+/// # Errors
+///
+/// Returns the setup error, or the connection task's panic.
+///
+/// # Panics
+///
+/// Resumes the setup's panic after the connection task is aborted and awaited.
+pub(super) async fn run_setup<R, F>(mut scenario: Scenario, setup: F) -> TestResult<(Scenario, R)>
+where
+    F: AsyncFnOnce(&mut Scenario) -> TestResult<R>,
+{
+    let outcome = AssertUnwindSafe(async { setup(&mut scenario).await })
+        .catch_unwind()
+        .await;
+    match outcome {
+        Ok(Ok(value)) => Ok((scenario, value)),
+        Ok(Err(error)) => {
+            let Scenario { connection, .. } = scenario;
+            let _cleanup = connection.abort_and_join().await;
+            Err(error)
+        }
+        Err(payload) => {
+            let Scenario { connection, .. } = scenario;
+            let _cleanup = connection.abort_and_join().await;
+            resume_unwind(payload)
+        }
+    }
 }
 
 /// Prepare `app` and spawn its connection over a transport that buffers
@@ -97,13 +200,13 @@ pub(super) async fn spawn_stoppable_connection(
         .map_err(|error| format!("prepare the application: {error}"))?;
     let (client, server) = tokio::io::duplex(capacity);
     let shutdown = CancellationToken::new();
-    let connection = tokio::spawn({
+    let connection = ServerTaskGuard::new(tokio::spawn({
         let observed = shutdown.clone();
         async move {
             let drain = crate::close::DrainSignal::never();
             process_connection(server, context(&prepared, &observed, &drain)).await
         }
-    });
+    }));
     Ok((
         Scenario {
             client: Framed::new(client, LengthDelimitedCodec::new()),
@@ -220,6 +323,36 @@ pub(super) async fn open_body(
 /// Await `future`, bounding it by [`STEP_WAIT`].
 pub(super) async fn bounded<T>(step: &str, future: impl Future<Output = T>) -> TestResult<T> {
     bounded_for(STEP_WAIT, step, future).await
+}
+
+/// Join the scenario's connection task within `wait`.
+///
+/// The bound lives on the guard rather than around the join future, so an
+/// expired wait aborts and awaits the task before reporting the timeout.
+///
+/// # Errors
+///
+/// Returns an error when the connection task panicked, ended with an I/O
+/// error, or did not finish within `wait`.
+pub(super) async fn settle_connection(
+    wait: Duration,
+    connection: ServerTaskGuard<io::Result<()>>,
+) -> TestResult {
+    settle_outcome(wait, connection.join_within(wait).await)
+}
+
+/// Interpret a bounded join of the connection task.
+fn settle_outcome(wait: Duration, outcome: JoinOutcome<io::Result<()>>) -> TestResult {
+    match outcome {
+        JoinOutcome::Finished(result) => {
+            result?;
+            Ok(())
+        }
+        JoinOutcome::Failed(error) => Err(error.into()),
+        JoinOutcome::TimedOut => {
+            Err(format!("the connection task did not finish within {wait:?}").into())
+        }
+    }
 }
 
 /// Await `future`, bounding it by `wait`.

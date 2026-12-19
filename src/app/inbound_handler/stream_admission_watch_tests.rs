@@ -30,9 +30,7 @@ use super::{
     watch_support::{
         App,
         STEP_WAIT,
-        Scenario,
         bounded,
-        bounded_for,
         ensure,
         read_reply_within,
         send_complete,
@@ -171,41 +169,34 @@ async fn a_peer_leaving_while_a_chunk_waits_is_observed() -> TestResult {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let read = Arc::new(AtomicUsize::new(0));
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(stalled_app(stalled_handler(
+    let scenario = spawn_connection(stalled_app(stalled_handler(
         Arc::clone(&started),
         Arc::clone(&release),
         Arc::clone(&read),
     ))?)
     .await?;
 
-    let chunk = vec![7_u8; CHUNK_BYTES];
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
-    )
-    .await?;
-    bounded("the live handler starting", started.notified()).await?;
-    // The second chunk cannot be admitted while the first is charged, so the
-    // connection is left holding one pending admission.
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, false)?,
-    )
-    .await?;
-    SinkExt::<Bytes>::close(&mut client).await?;
-
-    let joined = bounded_for(
-        STEP_WAIT + END_WAIT,
-        "the connection ending after the peer left",
-        connection,
-    )
-    .await?;
-    joined??;
+    scenario
+        .run_within(STEP_WAIT + END_WAIT, async |client| {
+            let chunk = vec![7_u8; CHUNK_BYTES];
+            send_request(
+                client,
+                STALLED_ROUTE,
+                &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
+            )
+            .await?;
+            bounded("the live handler starting", started.notified()).await?;
+            // The second chunk cannot be admitted while the first is charged,
+            // so the connection is left holding one pending admission.
+            send_request(
+                client,
+                STALLED_ROUTE,
+                &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, false)?,
+            )
+            .await?;
+            Ok(SinkExt::<Bytes>::close(client).await?)
+        })
+        .await?;
     ensure(
         read.load(Ordering::SeqCst) == 0,
         "the stalled handler must not be released",
@@ -252,50 +243,43 @@ async fn stalled_final_chunk_scenario() -> TestResult {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let read = Arc::new(AtomicUsize::new(0));
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(stalled_app(stalled_handler(
+    let scenario = spawn_connection(stalled_app(stalled_handler(
         Arc::clone(&started),
         Arc::clone(&release),
         Arc::clone(&read),
     ))?)
     .await?;
 
-    let chunk = vec![7_u8; CHUNK_BYTES];
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
-    )
-    .await?;
-    bounded("the live handler starting", started.notified()).await?;
-    // This chunk ends the body, and cannot be admitted while the first is
-    // charged, so closing the exchange has to decide its fate.
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, true)?,
-    )
-    .await?;
-    // Buffered while the final chunk waits, so a step still runs after the
-    // stalled body closes and the memory budget is checked again.
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &continuation_frame_payload(STALLED_KEY.into(), 2_u32.into(), &chunk, false)?,
-    )
-    .await?;
-    send_complete(&mut client, PROBE_ROUTE, PROBE_KEY, b"probe").await?;
-    SinkExt::<Bytes>::close(&mut client).await?;
-
-    let joined = bounded_for(
-        past_stall_bound() + END_WAIT,
-        "the connection ending after the stalled final chunk",
-        connection,
-    )
-    .await?;
-    joined??;
+    scenario
+        .run_within(past_stall_bound() + END_WAIT, async |client| {
+            let chunk = vec![7_u8; CHUNK_BYTES];
+            send_request(
+                client,
+                STALLED_ROUTE,
+                &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
+            )
+            .await?;
+            bounded("the live handler starting", started.notified()).await?;
+            // This chunk ends the body, and cannot be admitted while the first
+            // is charged, so closing the exchange has to decide its fate.
+            send_request(
+                client,
+                STALLED_ROUTE,
+                &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, true)?,
+            )
+            .await?;
+            // Buffered while the final chunk waits, so a step still runs after
+            // the stalled body closes and the memory budget is checked again.
+            send_request(
+                client,
+                STALLED_ROUTE,
+                &continuation_frame_payload(STALLED_KEY.into(), 2_u32.into(), &chunk, false)?,
+            )
+            .await?;
+            send_complete(client, PROBE_ROUTE, PROBE_KEY, b"probe").await?;
+            Ok(SinkExt::<Bytes>::close(client).await?)
+        })
+        .await?;
     ensure(
         read.load(Ordering::SeqCst) == 0,
         "the stalled handler must not be released",
@@ -322,59 +306,53 @@ async fn a_chunk_stalled_behind_a_buffered_frame_ends_its_body() -> TestResult {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let read = Arc::new(AtomicUsize::new(0));
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(stalled_app(stalled_handler(
+    let scenario = spawn_connection(stalled_app(stalled_handler(
         Arc::clone(&started),
         Arc::clone(&release),
         Arc::clone(&read),
     ))?)
     .await?;
 
-    let chunk = vec![7_u8; CHUNK_BYTES];
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
-    )
-    .await?;
-    bounded("the live handler starting", started.notified()).await?;
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, false)?,
-    )
-    .await?;
-    // Read while the second chunk waits for admission, so it is buffered
-    // rather than dispatched. The probe behind it stays in the socket until
-    // the loop reaches the reader again.
-    send_request(
-        &mut client,
-        STALLED_ROUTE,
-        &continuation_frame_payload(STALLED_KEY.into(), 2_u32.into(), &chunk, false)?,
-    )
-    .await?;
-    send_complete(&mut client, PROBE_ROUTE, PROBE_KEY, b"probe").await?;
+    scenario
+        .run_within(STEP_WAIT + END_WAIT, async |client| {
+            let chunk = vec![7_u8; CHUNK_BYTES];
+            send_request(
+                client,
+                STALLED_ROUTE,
+                &first_frame_payload(STALLED_KEY.into(), &chunk, false, None)?,
+            )
+            .await?;
+            bounded("the live handler starting", started.notified()).await?;
+            send_request(
+                client,
+                STALLED_ROUTE,
+                &continuation_frame_payload(STALLED_KEY.into(), 1_u32.into(), &chunk, false)?,
+            )
+            .await?;
+            // Read while the second chunk waits for admission, so it is
+            // buffered rather than dispatched. The probe behind it stays in
+            // the socket until the loop reaches the reader again.
+            send_request(
+                client,
+                STALLED_ROUTE,
+                &continuation_frame_payload(STALLED_KEY.into(), 2_u32.into(), &chunk, false)?,
+            )
+            .await?;
+            send_complete(client, PROBE_ROUTE, PROBE_KEY, b"probe").await?;
 
-    let reply = read_reply_within(past_stall_bound(), &mut client, "the probe reply").await?;
-    ensure(
-        reply == PROBE_REPLY,
-        format!("the probe must be served once the stalled body fails, got {reply:?}"),
-    )?;
-    ensure(
-        read.load(Ordering::SeqCst) == 0,
-        "the stalled handler must not be released",
-    )?;
+            let reply = read_reply_within(past_stall_bound(), client, "the probe reply").await?;
+            ensure(
+                reply == PROBE_REPLY,
+                format!("the probe must be served once the stalled body fails, got {reply:?}"),
+            )?;
+            ensure(
+                read.load(Ordering::SeqCst) == 0,
+                "the stalled handler must not be released",
+            )?;
 
-    SinkExt::<Bytes>::close(&mut client).await?;
-    let joined = bounded_for(
-        STEP_WAIT + END_WAIT,
-        "the connection ending after the peer left",
-        connection,
-    )
-    .await?;
-    joined??;
+            Ok(SinkExt::<Bytes>::close(client).await?)
+        })
+        .await?;
     Ok(())
 }
 

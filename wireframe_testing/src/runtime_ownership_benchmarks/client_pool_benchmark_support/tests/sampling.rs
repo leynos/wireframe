@@ -131,13 +131,12 @@ async fn sampled_bursts_report_this_runs_churn() {
 /// pool's permit is usable again.
 #[tokio::test]
 async fn a_failed_burst_leaves_no_contender_behind() {
-    let (server, pool, _preamble) =
+    let (mut server, pool, _preamble) =
         build_preamble_pool(ClientPoolConfig::default().pool_size(1).max_waiters(1))
             .await
             .expect("the probe pool must be constructible");
     // Keep the peer alive for the whole test so the permit probe can reuse the
     // warm socket.
-    let _server = server;
     let observer = pool.task_churn_observer();
     let witness = ContenderWitness::new();
     let workload = PoolWorkload {
@@ -182,6 +181,7 @@ async fn a_failed_burst_leaves_no_contender_behind() {
         .expect("the probe acquisition must succeed");
     drop(lease);
     pool.close().await;
+    server.shutdown().await.expect("pool test server shutdown");
 
     // Keep the compiler from treating the pool counter as unused on the early
     // failure path; the assertion below documents that the burst was refused
@@ -200,10 +200,10 @@ async fn a_failed_burst_leaves_no_contender_behind() {
 /// wrapper.
 #[tokio::test]
 async fn a_production_timeout_reaps_every_contender() {
-    let (server, pool, _preamble) = build_preamble_pool(ClientPoolConfig::default().pool_size(1))
-        .await
-        .expect("the timeout pool must be constructible");
-    let _server = server;
+    let (mut server, pool, _preamble) =
+        build_preamble_pool(ClientPoolConfig::default().pool_size(1))
+            .await
+            .expect("the timeout pool must be constructible");
     let witness = ContenderWitness::new();
     let workload = PoolWorkload {
         pool_size: 1,
@@ -239,6 +239,7 @@ async fn a_production_timeout_reaps_every_contender() {
         .expect("the probe acquisition must succeed");
     drop(lease);
     pool.close().await;
+    server.shutdown().await.expect("pool test server shutdown");
 }
 
 /// A cleanup timeout retains the handles and reports a fatal cleanup error.
@@ -247,10 +248,10 @@ async fn a_production_timeout_reaps_every_contender() {
 /// contenders may still be running.
 #[tokio::test]
 async fn a_cleanup_timeout_keeps_the_handles_and_stops_the_run() {
-    let (server, pool, _preamble) = build_preamble_pool(ClientPoolConfig::default().pool_size(1))
-        .await
-        .expect("the cleanup pool must be constructible");
-    let _server = server;
+    let (mut server, pool, _preamble) =
+        build_preamble_pool(ClientPoolConfig::default().pool_size(1))
+            .await
+            .expect("the cleanup pool must be constructible");
     let mut holder = pool.handle();
     let held = holder
         .acquire()
@@ -273,6 +274,8 @@ async fn a_cleanup_timeout_keeps_the_handles_and_stops_the_run() {
         "a timed-out cleanup must leave its handles available rather than losing them"
     );
     drop(held);
+    pool.close().await;
+    server.shutdown().await.expect("pool test server shutdown");
 }
 
 /// A timed-out burst must abort and await every contender before returning.
@@ -284,10 +287,10 @@ async fn a_cleanup_timeout_keeps_the_handles_and_stops_the_run() {
 /// contender could still compete in the next sample.
 #[tokio::test]
 async fn a_timed_out_burst_reaps_every_contender() {
-    let (server, pool, _preamble) = build_preamble_pool(ClientPoolConfig::default().pool_size(1))
-        .await
-        .expect("the timeout pool must be constructible");
-    let _server = server;
+    let (mut server, pool, _preamble) =
+        build_preamble_pool(ClientPoolConfig::default().pool_size(1))
+            .await
+            .expect("the timeout pool must be constructible");
     let mut holder = pool.handle();
     let held = holder
         .acquire()
@@ -326,4 +329,5 @@ async fn a_timed_out_burst_reaps_every_contender() {
         .expect("the probe acquisition must succeed");
     drop(lease);
     pool.close().await;
+    server.shutdown().await.expect("pool test server shutdown");
 }

@@ -249,3 +249,6 @@ async fn public_path_preamble_failure_returns_the_client_error() -> TestResult {
         ))),
     }
 }
+
+#[path = "client_pair_panic_tests.rs"]
+mod panic_tests;

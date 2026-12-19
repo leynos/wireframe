@@ -14,6 +14,7 @@ use wireframe::{
     app::{Envelope, Handler},
     middleware::{HandlerService, Service, ServiceRequest, ServiceResponse, Transform},
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::{TestResult, decode_frames, encode_frame};
 
@@ -76,11 +77,18 @@ async fn middleware_applied_in_reverse_order() -> TestResult<()> {
     client.write_all(&frame).await?;
     client.shutdown().await?;
 
-    let handle = tokio::spawn(async move { app.handle_connection_result(server).await });
+    let handle = ServerTaskGuard::new(tokio::spawn(async move {
+        app.handle_connection_result(server).await
+    }));
 
-    let mut out = Vec::new();
-    client.read_to_end(&mut out).await?;
-    handle.await??;
+    let (out, server_result) = handle
+        .run_and_join(async {
+            let mut out = Vec::new();
+            client.read_to_end(&mut out).await?;
+            Ok::<_, wireframe_testing::TestError>(out)
+        })
+        .await?;
+    server_result?;
 
     let frames = decode_frames(&out)?;
     let [first] = frames.as_slice() else {

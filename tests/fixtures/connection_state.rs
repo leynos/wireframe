@@ -68,15 +68,31 @@ pub fn connection_state_world() -> TestResult<ConnectionStateWorld> {
     })
 }
 
+impl Drop for ConnectionStateWorld {
+    /// Abort and await any server a scenario left running.
+    fn drop(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            self.runtime.block_on(server.abort());
+        }
+    }
+}
+
 impl ConnectionStateWorld {
     /// Return a handle for driving async steps on the scenario's runtime.
     pub fn handle(&self) -> tokio::runtime::Handle { self.runtime.handle().clone() }
 
     /// Start the session-keeping server.
     ///
+    /// Any server a previous scenario left running is stopped and awaited
+    /// before the replacement is installed.
+    ///
     /// # Errors
-    /// Returns an error if the server cannot be built or bound.
+    /// Returns an error if the previous server fails or the new one cannot be
+    /// built or bound.
     pub async fn start_server(&mut self) -> TestResult {
+        if let Some(mut previous) = self.server.take() {
+            finish(&mut previous).await?;
+        }
         self.server = Some(serve().await?);
         Ok(())
     }
@@ -127,17 +143,22 @@ impl ConnectionStateWorld {
     /// # Errors
     /// Returns an error if a request fails or teardown never runs.
     pub async fn run_one_session(&mut self, name: &'static str) -> TestResult {
-        let address = self.server()?.address;
-        let mut client = Client::connect(address).await?;
-        client.request(LOGIN_ROUTE, name.as_bytes()).await?;
-        client.request(WHOAMI_ROUTE, b"").await?;
-        client.close().await?;
         let server = self
             .server
             .take()
             .ok_or("the server has not been started")?;
-        wait_for_teardowns(&server.torn_down, 1).await?;
-        self.torn_down = finish(server).await?;
+        let sessions = server
+            .run(async move |running| {
+                let address = running.address;
+                let mut client = Client::connect(address).await?;
+                client.request(LOGIN_ROUTE, name.as_bytes()).await?;
+                client.request(WHOAMI_ROUTE, b"").await?;
+                client.close().await?;
+                wait_for_teardowns(&running.torn_down, 1).await?;
+                finish(running).await
+            })
+            .await?;
+        self.torn_down = sessions;
         Ok(())
     }
 

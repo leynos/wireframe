@@ -4,16 +4,19 @@ use std::{io, net::SocketAddr, time::Duration};
 
 use futures::StreamExt;
 use rstest::fixture;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
-use wireframe::client::{ClientError, SendStreamingConfig, WireframeClient};
+use wireframe::{
+    client::{ClientError, SendStreamingConfig, WireframeClient},
+    test_helpers::ServerTaskGuard,
+};
 pub use wireframe_testing::TestResult;
 
 /// Test world for outbound streaming send scenarios.
 pub struct ClientSendStreamingWorld {
     runtime: Option<tokio::runtime::Runtime>,
     addr: Option<SocketAddr>,
-    server: Option<JoinHandle<io::Result<Vec<Vec<u8>>>>>,
+    server: Option<ServerTaskGuard<io::Result<Vec<Vec<u8>>>>>,
     server_closed: Option<tokio::sync::oneshot::Receiver<()>>,
     client: Option<
         WireframeClient<
@@ -28,13 +31,21 @@ pub struct ClientSendStreamingWorld {
 }
 
 impl Drop for ClientSendStreamingWorld {
-    /// Drop the client and request abortion of any remaining server task.
-    /// Task abortion is not awaited.
+    /// Drop the client, then stop and await any remaining server task.
+    ///
+    /// `Drop` cannot report a panicking server, so the abort-and-join outcome
+    /// is discarded; the await still guarantees the task never outlives the
+    /// world. The world's own runtime drives the await, since that is the
+    /// runtime the task belongs to.
     fn drop(&mut self) {
         self.client.take();
-        if let Some(server) = self.server.take() {
-            server.abort();
-        }
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        let _cleanup = runtime.block_on(server.abort_and_join());
     }
 }
 
@@ -105,9 +116,16 @@ impl ClientSendStreamingWorld {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
     ) -> TestResult<T> {
         let rt = self.runtime.take().ok_or("runtime unavailable")?;
-        let result = rt.block_on(f(self));
+        // Restore the runtime before resuming a panic, so the world's `Drop`
+        // can still await the guarded server task. Without this the runtime
+        // would be dropped with the unwind, leaving teardown unable to reap.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(f(self))));
         self.runtime = Some(rt);
-        Ok(result)
+        match result {
+            Ok(value) => Ok(value),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     /// Start a receiving server that collects all frames sent by the client.
@@ -116,10 +134,11 @@ impl ClientSendStreamingWorld {
     /// disconnects. Call [`collect_server_frames`] after the send to
     /// retrieve them.
     pub async fn start_receiving_server(&mut self) -> TestResult {
+        self.abort_server().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         self.addr = Some(listener.local_addr()?);
 
-        self.server = Some(tokio::spawn(async move {
+        self.server = Some(ServerTaskGuard::new(tokio::spawn(async move {
             let mut collected = Vec::new();
             let (tcp, _) = listener.accept().await?;
             let mut transport = Framed::new(tcp, LengthDelimitedCodec::new());
@@ -127,18 +146,19 @@ impl ClientSendStreamingWorld {
                 collected.push(frame?.to_vec());
             }
             Ok(collected)
-        }));
+        })));
 
         Ok(())
     }
 
     /// Start a server that accepts and immediately resets the connection.
     pub async fn start_dropping_server(&mut self) -> TestResult {
+        self.abort_server().await?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         self.addr = Some(listener.local_addr()?);
 
         let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
-        self.server = Some(tokio::spawn(async move {
+        self.server = Some(ServerTaskGuard::new(tokio::spawn(async move {
             let (tcp, _) = listener.accept().await?;
             socket2::SockRef::from(&tcp).set_linger(Some(Duration::ZERO))?;
             drop(tcp);
@@ -146,7 +166,7 @@ impl ClientSendStreamingWorld {
                 .send(())
                 .map_err(|()| io::Error::other("client closed signal receiver was dropped"))?;
             Ok(Vec::new())
-        }));
+        })));
         self.server_closed = Some(closed_rx);
 
         Ok(())
@@ -167,10 +187,19 @@ impl ClientSendStreamingWorld {
         Ok(())
     }
 
-    /// Abort the existing server handle.
-    pub fn abort_server(&mut self) {
-        if let Some(handle) = self.server.take() {
-            handle.abort();
+    /// Abort the existing server task and await its termination.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server task panicked before the abort took
+    /// effect, so a server fault is never mistaken for a clean restart.
+    pub async fn abort_server(&mut self) -> TestResult {
+        let Some(server) = self.server.take() else {
+            return Ok(());
+        };
+        match server.abort_and_join().await? {
+            Some(Err(error)) => Err(format!("server task failed: {error}").into()),
+            _ => Ok(()),
         }
     }
 
@@ -230,11 +259,18 @@ impl ClientSendStreamingWorld {
     }
 
     /// Drop the client and await the server task to collect received frames.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server task panicked or its accept loop failed.
+    /// A server fault is surfaced rather than discarded, so a failed accept is
+    /// never reported as a transport assertion elsewhere.
     pub async fn collect_server_frames(&mut self) -> TestResult {
         // Drop the client so the server sees EOF.
         self.client.take();
         if let Some(handle) = self.server.take() {
             self.received_frames = handle
+                .join()
                 .await
                 .map_err(|e| format!("server task panicked: {e}"))??;
         }

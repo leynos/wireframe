@@ -15,7 +15,6 @@ use bytes::{BufMut, BytesMut};
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
     sync::mpsc,
-    task::JoinHandle,
 };
 use wireframe::{
     app::Envelope,
@@ -23,8 +22,8 @@ use wireframe::{
 };
 use wireframe_testing::{TestError, TestResult};
 
-/// Spawned producer tasks retained so tests can await them.
-pub(crate) type ProducerHandles = Arc<Mutex<Vec<JoinHandle<()>>>>;
+#[path = "server_producers.rs"]
+pub(crate) mod producers;
 
 /// Encode a request envelope as the frame payload the client would send.
 ///
@@ -78,19 +77,4 @@ pub(crate) async fn stream_frames(
             tokio::time::sleep(delay).await;
         }
     }
-}
-
-/// Await every producer task the handler spawned.
-pub(crate) async fn join_producers(producers: &ProducerHandles) -> TestResult {
-    let handles: Vec<JoinHandle<()>> = producers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .drain(..)
-        .collect();
-    for handle in handles {
-        handle
-            .await
-            .map_err(|error| TestError::Msg(format!("producer task failed: {error}")))?;
-    }
-    Ok(())
 }

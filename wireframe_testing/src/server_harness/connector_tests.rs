@@ -371,3 +371,6 @@ async fn a_timed_out_drain_reports_both_causes() -> TestResult {
     finish_parked_peer(peer, &release).await?;
     wait_for_listener_release(addr).await
 }
+
+#[path = "connector_panic_tests.rs"]
+mod panic_tests;

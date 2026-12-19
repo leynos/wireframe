@@ -4,8 +4,16 @@
 //! the pieces live here so each scenario reads as the ending it drives and
 //! the scheduler stays small enough to review.
 
-use super::*;
-use crate::session::SessionRegistry;
+use std::{
+    future::Future,
+    panic::{AssertUnwindSafe, resume_unwind},
+};
+
+use futures::FutureExt as _;
+use wireframe::test_helpers::JoinOutcome;
+
+use super::{super::watch_support::run_setup, *};
+use crate::{session::SessionRegistry, test_helpers::ServerTaskGuard, testkit::TestError};
 
 /// What a streaming handler does once its body is released.
 #[derive(Clone, Copy)]
@@ -92,8 +100,8 @@ pub(super) async fn park_one(client: &mut Client, key: u64, body: &[u8]) -> Test
 pub(super) struct Paired {
     /// Client end of the connection under test.
     pub(super) client: Client,
-    /// Task driving it, so an ending can abort or await it.
-    pub(super) connection: JoinHandle<io::Result<()>>,
+    /// Task driving it, guarded so an ending can abort or await it.
+    pub(super) connection: ServerTaskGuard<io::Result<()>>,
     /// Frees the live handler when notified.
     pub(super) release: Arc<Notify>,
     /// Signalled when the drain reaches the gated parked reply.
@@ -102,6 +110,107 @@ pub(super) struct Paired {
     pub(super) gate_release: Arc<Notify>,
     /// Registry the connection publishes its handle to.
     pub(super) registry: Arc<SessionRegistry<Bytes>>,
+}
+
+/// How a scenario expects its paired connection to end.
+#[derive(Clone, Copy)]
+pub(super) enum PairedEnding {
+    /// The connection finishes normally within the step wait.
+    Join,
+    /// The scenario cancels the connection task and awaits it.
+    Abort,
+    /// A handler panic ends the connection task.
+    HandlerPanic,
+}
+
+impl Paired {
+    /// Run `body` against the pair, then reap the connection with `ending`.
+    ///
+    /// A body error or panic aborts and awaits the connection task before
+    /// being propagated, so no path drops the guard without awaiting it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error, the connection task's panic or I/O error, or
+    /// an error when the ending does not match what the connection did.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the connection task is aborted and
+    /// awaited.
+    pub(super) async fn run<R, F>(mut self, ending: PairedEnding, body: F) -> TestResult<R>
+    where
+        F: AsyncFnOnce(&mut Self) -> TestResult<R>,
+    {
+        let outcome = AssertUnwindSafe(async { body(&mut self).await })
+            .catch_unwind()
+            .await;
+        let connection = self.connection;
+        settle_outcome(outcome, connection, |guard, value| async move {
+            finish_paired(ending, guard).await?;
+            Ok(value)
+        })
+        .await
+    }
+}
+
+/// Settle a guarded body against `connection`, aborting and awaiting it before
+/// propagating a body error or panic.
+async fn settle_outcome<T, R, S, SFut>(
+    outcome: Result<TestResult<T>, Box<dyn std::any::Any + Send>>,
+    connection: ServerTaskGuard<io::Result<()>>,
+    on_success: S,
+) -> TestResult<R>
+where
+    S: FnOnce(ServerTaskGuard<io::Result<()>>, T) -> SFut,
+    SFut: Future<Output = TestResult<R>>,
+{
+    match outcome {
+        Ok(Ok(value)) => on_success(connection, value).await,
+        Ok(Err(error)) => {
+            let _cleanup = connection.abort_and_join().await;
+            Err(error)
+        }
+        Err(payload) => {
+            let _cleanup = connection.abort_and_join().await;
+            resume_unwind(payload)
+        }
+    }
+}
+
+/// Reap the paired connection according to how the scenario expects it to end.
+async fn finish_paired(
+    ending: PairedEnding,
+    connection: ServerTaskGuard<io::Result<()>>,
+) -> TestResult {
+    match ending {
+        PairedEnding::Join => settle_connection(STEP_WAIT, connection).await,
+        PairedEnding::Abort => abort_paired(connection).await,
+        PairedEnding::HandlerPanic => join_handler_panic(connection).await,
+    }
+}
+
+/// Abort and await the connection, requiring that the task was running.
+async fn abort_paired(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
+    match connection.abort_and_join().await {
+        Ok(None) => Ok(()),
+        Ok(Some(Ok(()))) => Err("the connection task must end because it was cancelled".into()),
+        Ok(Some(Err(error))) => Err(error.into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Join the connection, requiring that a handler panic ended its task.
+async fn join_handler_panic(connection: ServerTaskGuard<io::Result<()>>) -> TestResult {
+    match connection.join_within(STEP_WAIT).await {
+        JoinOutcome::Failed(error) if error.is_panic() => Ok(()),
+        JoinOutcome::Failed(error) => Err(error.into()),
+        JoinOutcome::Finished(result) => {
+            result?;
+            Err("the handler panic must end the connection task".into())
+        }
+        JoinOutcome::TimedOut => Err("the connection task did not finish within STEP_WAIT".into()),
+    }
 }
 
 /// Spawn the connection under test and park two messages behind its body.
@@ -120,13 +229,13 @@ pub(super) async fn parked_pair(finish: AfterRelease) -> TestResult<Paired> {
         Arc::clone(&gate_release),
     )?
     .with_session_registry(Arc::clone(&registry));
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(app).await?;
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    park_one(&mut client, FIRST_KEY, GATED_PAYLOAD).await?;
-    park_one(&mut client, SECOND_KEY, SECOND_PAYLOAD).await?;
+    let spawned = spawn_connection(app).await?;
+    let (Scenario { client, connection }, ()) = run_setup(spawned, async |scenario| {
+        open_body(&mut scenario.client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+        park_one(&mut scenario.client, FIRST_KEY, GATED_PAYLOAD).await?;
+        park_one(&mut scenario.client, SECOND_KEY, SECOND_PAYLOAD).await
+    })
+    .await?;
     Ok(Paired {
         client,
         connection,
@@ -179,15 +288,60 @@ pub(super) async fn answer_parked_pair(paired: &mut Paired) -> TestResult {
 /// Its parked count is the baseline every scenario measures against. Without
 /// it, an extra release on the connection under test would take the gauge to
 /// zero, which is where a gauge saturates: the mistake would be invisible. The
-/// connection is held for the rest of the scenario because dropping it would
-/// end the connection and release the sentinel's count.
+/// connection is held for the rest of the scenario and reaped explicitly by
+/// [`Self::reap`], because dropping it would end the connection and release
+/// the sentinel's count.
 pub(super) struct Sentinel {
-    /// The parked connection; dropped only after the assertions.
-    _connection: Scenario,
+    /// The parked connection, reaped after the body finishes.
+    connection: Scenario,
     /// Live handler's start signal, held so the body stays open.
     _started: Arc<Notify>,
     /// Release signal, deliberately never notified.
     _release: Arc<Notify>,
+}
+
+impl Sentinel {
+    /// Run `body` while the sentinel stays parked, then reap the sentinel.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error, or the sentinel connection's panic or I/O
+    /// error after a clean body.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the sentinel connection is aborted and
+    /// awaited.
+    pub(super) async fn run<R, F, Fut>(self, body: F) -> TestResult<R>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = TestResult<R>>,
+    {
+        let Self {
+            connection:
+                Scenario {
+                    connection: sentinel,
+                    ..
+                },
+            _started,
+            _release,
+        } = self;
+        let outcome = AssertUnwindSafe(body()).catch_unwind().await;
+        settle_outcome(outcome, sentinel, |guard, value| async move {
+            reap_connection(guard).await?;
+            Ok(value)
+        })
+        .await
+    }
+}
+
+/// Abort and await the sentinel connection and surface its I/O result.
+async fn reap_connection(connection: ServerTaskGuard<io::Result<()>>) -> TestResult<()> {
+    match connection.abort_and_join().await {
+        Ok(None | Some(Ok(()))) => Ok(()),
+        Ok(Some(Err(error))) => Err(error.into()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Spawn the sentinel connection and park one message on it.
@@ -203,17 +357,20 @@ pub(super) async fn parked_sentinel() -> TestResult<Sentinel> {
         Arc::new(Notify::new()),
         Arc::new(Notify::new()),
     )?;
-    let mut connection = spawn_connection(app).await?;
-    open_body(
-        &mut connection.client,
-        LIVE_ROUTE,
-        SENTINEL_LIVE_KEY,
-        &started,
-    )
+    let spawned = spawn_connection(app).await?;
+    let (connection, ()) = run_setup(spawned, async |scenario| {
+        open_body(
+            &mut scenario.client,
+            LIVE_ROUTE,
+            SENTINEL_LIVE_KEY,
+            &started,
+        )
+        .await?;
+        park_one(&mut scenario.client, SENTINEL_PARKED_KEY, b"sentinel").await
+    })
     .await?;
-    park_one(&mut connection.client, SENTINEL_PARKED_KEY, b"sentinel").await?;
     Ok(Sentinel {
-        _connection: connection,
+        connection,
         _started: started,
         _release: release,
     })

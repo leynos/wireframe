@@ -234,6 +234,10 @@ pub async fn measure_pool_acquisition(
     // Close before deciding what to report, so an unsuccessful run still tears
     // its pool down. The measurement is already complete, so closing first
     // cannot affect it.
-    harness.close().await;
-    measured
+    let closed = harness.close().await;
+    match (measured, closed) {
+        (Ok(measurement), Ok(())) => Ok(measurement),
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(MeasurementError::Failed(error)),
+    }
 }

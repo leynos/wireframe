@@ -16,6 +16,8 @@ use wireframe::{
 };
 pub use wireframe_testing::{TestError, TestResult};
 
+use crate::pool_scenario_guard as guard;
+
 /// Physical slots configured by every rotation scenario.
 const SLOT_COUNT: usize = 2;
 /// Bound on proving that an acquisition is still waiting for capacity.
@@ -120,6 +122,10 @@ pub fn client_pool_rotation_world() -> ClientPoolRotationWorld {
     ClientPoolRotationWorld::default()
 }
 
+impl guard::HasPoolServer for ClientPoolRotationWorld {
+    fn server_mut(&mut self) -> &mut Option<PoolTestServer> { &mut self.server }
+}
+
 impl ClientPoolRotationWorld {
     /// Start a live server and connect a two-slot pool with one permit each.
     ///
@@ -131,7 +137,7 @@ impl ClientPoolRotationWorld {
             .pool_size(SLOT_COUNT)
             .max_in_flight_per_socket(1);
         let (server, pool, _preamble_callback_count) = build_preamble_pool(config).await?;
-        self.server = Some(server);
+        guard::replace_pool_server(&mut self.server, server).await?;
         self.pool = Some(Arc::new(pool));
         Ok(())
     }
@@ -152,6 +158,10 @@ impl ClientPoolRotationWorld {
     /// Releasing one lease is the only capacity change, so the resumed waiter
     /// must receive that released slot whatever the cursor's position.
     pub async fn run_multi_slot_rotation_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::multi_slot_rotation_scenario).await
+    }
+
+    async fn multi_slot_rotation_scenario(&mut self) -> TestResult {
         self.start_rotation_pool().await?;
         let pool = Arc::clone(self.pool()?);
         self.rotation.slot_count = pool.pool_size();
@@ -259,6 +269,10 @@ impl ClientPoolRotationWorld {
     /// walking past the occupied starting point to the free slot. The retained
     /// lease is then exercised to show the skip did not disturb its capacity.
     pub async fn run_saturated_start_skip_scenario(&mut self) -> TestResult {
+        guard::run_guarded_scenario(self, Self::saturated_start_skip_scenario).await
+    }
+
+    async fn saturated_start_skip_scenario(&mut self) -> TestResult {
         self.start_rotation_pool().await?;
         let pool = Arc::clone(self.pool()?);
         let churn = pool.task_churn_observer();

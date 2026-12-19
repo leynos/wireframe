@@ -17,10 +17,33 @@
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, resume_unwind},
+    time::Duration,
 };
 
 use futures::FutureExt as _;
-use tokio::task::{JoinError, JoinHandle};
+use tokio::{
+    task::{JoinError, JoinHandle},
+    time::timeout,
+};
+
+/// How a bounded join ended.
+///
+/// The three outcomes are distinct because they call for different test
+/// failures: a finished server may still have failed, a panicked server must
+/// never pass, and an expired bound names a cleanup regression rather than a
+/// server fault. Discarding one silently would hide exactly those failures, so
+/// a bare `guard.join_within(bound).await;` is a warning; `let _ = ...` stays
+/// available as the explicit choice to ignore it.
+#[derive(Debug)]
+#[must_use = "a discarded outcome hides a failed or timed-out server"]
+pub enum JoinOutcome<T> {
+    /// The server finished; the caller decides whether its value is a success.
+    Finished(T),
+    /// The server panicked or was aborted before it finished.
+    Failed(JoinError),
+    /// The bound elapsed and the task was aborted and awaited.
+    TimedOut,
+}
 
 /// Panic payload recovered by [`futures::FutureExt::catch_unwind`].
 ///
@@ -54,6 +77,27 @@ impl<T> ServerTaskGuard<T> {
         }
     }
 
+    /// Report whether the owned task has not yet completed.
+    ///
+    /// A test that asserts the server is *still* serving uses this instead of
+    /// awaiting: awaiting would block until the task ends, which is exactly
+    /// what such an assertion must rule out.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use wireframe::test_helpers::ServerTaskGuard;
+    ///
+    /// let server = tokio::spawn(async { std::future::pending::<()>().await });
+    /// let guard = ServerTaskGuard::new(server);
+    /// assert!(guard.is_running());
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn is_running(&self) -> bool { !self.handle.is_finished() }
+
     /// Wait for the server to finish and return its value.
     ///
     /// Use this for a server whose loop ends once the test client disconnects,
@@ -67,6 +111,40 @@ impl<T> ServerTaskGuard<T> {
         let outcome = (&mut self.handle).await;
         self.should_abort_on_drop = false;
         outcome
+    }
+
+    /// Wait for the server, but stop waiting after `bound` and abort it.
+    ///
+    /// This is [`Self::join`] with an upper bound. A test that reads a
+    /// response frame by frame cannot know how long the serve loop needs to
+    /// finish, but it must still fail rather than hang if the loop stalls in
+    /// cleanup. Wrapping a consuming [`Self::join`] in
+    /// [`tokio::time::timeout`] would drop the only handle to the task, so the
+    /// bound lives on the guard instead: the elapsed path aborts and awaits the
+    /// task, exactly as [`Self::abort_and_join`] does.
+    ///
+    /// The three outcomes are distinguished so the caller can report the right
+    /// failure: [`JoinOutcome::Failed`] carries the task's [`JoinError`] when
+    /// it panicked, [`JoinOutcome::TimedOut`] reports an elapsed bound after
+    /// the task has been aborted and awaited, and [`JoinOutcome::Finished`]
+    /// carries the server's value for the caller to judge.
+    pub async fn join_within(mut self, bound: Duration) -> JoinOutcome<T> {
+        match timeout(bound, &mut self.handle).await {
+            Ok(Ok(value)) => {
+                self.should_abort_on_drop = false;
+                JoinOutcome::Finished(value)
+            }
+            Ok(Err(error)) => {
+                self.should_abort_on_drop = false;
+                JoinOutcome::Failed(error)
+            }
+            // The borrow of the handle ended with the expired wait, so the task
+            // can still be stopped and reaped by the guard itself.
+            Err(_elapsed) => {
+                let _cleanup = self.abort_and_join().await;
+                JoinOutcome::TimedOut
+            }
+        }
     }
 
     /// Abort the server, wait for it to stop, and report what it produced.
@@ -134,7 +212,37 @@ impl<T> ServerTaskGuard<T> {
         Fut: Future<Output = Result<R, E>>,
         E: From<JoinError>,
     {
-        self.run_guarded(body, Self::join).await
+        let (value, outcome) = self.run_guarded(body, Self::join).await?;
+        outcome.map_err(E::from).map(|server| (value, server))
+    }
+
+    /// Run `body`, then wait for the server up to `bound` before giving up.
+    ///
+    /// This is [`Self::run_and_join`] with a cleanup bound, for a server whose
+    /// loop ends with the client but may stall while draining. The expired path
+    /// aborts and awaits the task, exactly as [`Self::join_within`] does, so
+    /// the caller can report the timeout knowing nothing is still running. A
+    /// body error or panic aborts and awaits the server before being propagated,
+    /// so the body outcome still takes precedence over cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns `body`'s own error unchanged.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the payload when `body` panics, after the server task has been
+    /// aborted and awaited.
+    pub async fn run_and_join_within<R, E, Fut>(
+        self,
+        bound: Duration,
+        body: Fut,
+    ) -> Result<(R, JoinOutcome<T>), E>
+    where
+        Fut: Future<Output = Result<R, E>>,
+    {
+        self.run_guarded(body, |guard| guard.join_within(bound))
+            .await
     }
 
     /// Run `body`, then abort the server and return both outcomes.
@@ -158,25 +266,25 @@ impl<T> ServerTaskGuard<T> {
         Fut: Future<Output = Result<R, E>>,
         E: From<JoinError>,
     {
-        self.run_guarded(body, Self::abort_and_join).await
+        let (value, outcome) = self.run_guarded(body, Self::abort_and_join).await?;
+        outcome.map_err(E::from).map(|server| (value, server))
     }
 
     /// Drive `body` under the guard, reaping the server with `reap` on success.
     ///
-    /// The two public runners differ only in how they treat a successful body,
-    /// so that choice is the parameter and everything else is shared. `reap`
-    /// owns the guard only on the success path; a returned error or a resumed
-    /// panic stops and awaits the server first, so no path leaves it running.
+    /// The public runners differ only in how they treat a successful body, so
+    /// that choice is the parameter and everything else is shared. `reap` owns
+    /// the guard only on the success path; a returned error or a resumed panic
+    /// stops and awaits the server first, so no path leaves it running.
     async fn run_guarded<R, E, Fut, S, F, G>(self, body: Fut, reap: F) -> Result<(R, S), E>
     where
         Fut: Future<Output = Result<R, E>>,
-        E: From<JoinError>,
         F: FnOnce(Self) -> G,
-        G: Future<Output = Result<S, JoinError>>,
+        G: Future<Output = S>,
     {
         match AssertUnwindSafe(body).catch_unwind().await {
             Ok(Ok(value)) => {
-                let server = reap(self).await.map_err(E::from)?;
+                let server = reap(self).await;
                 Ok((value, server))
             }
             Ok(Err(error)) => {
@@ -227,167 +335,5 @@ impl<T> Drop for ServerTaskGuard<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Behavioural tests for the guard's success, error, panic, and drop paths.
-
-    use tokio::sync::oneshot;
-
-    use super::*;
-
-    /// Error type used by the guarded bodies in these tests.
-    type BodyError = Box<dyn std::error::Error + Send + Sync>;
-
-    /// Spawn a server that never finishes and report when its task is dropped.
-    ///
-    /// Holding the sender inside the task keeps the channel open for exactly as
-    /// long as the task runs, so the receiver closes when the guard reaps it.
-    fn spawn_pending_server() -> (ServerTaskGuard<()>, oneshot::Receiver<()>) {
-        let (sender, receiver) = oneshot::channel();
-        let handle = tokio::spawn(async move {
-            let _keep_alive = sender;
-            std::future::pending::<()>().await;
-        });
-        (ServerTaskGuard::new(handle), receiver)
-    }
-
-    /// Whether the task holding the channel's sender has been dropped.
-    fn is_reaped(receiver: &mut oneshot::Receiver<()>) -> bool {
-        matches!(
-            receiver.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
-        )
-    }
-
-    /// Yield until an abort has taken effect and its task has been dropped.
-    ///
-    /// `abort` only marks the task, so the scheduler needs a turn before the
-    /// task's future, and the sender it holds, are dropped.
-    async fn wait_until_reaped(receiver: &mut oneshot::Receiver<()>) {
-        for _ in 0..64 {
-            if is_reaped(receiver) {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    }
-
-    /// Assert that the guarded server task has finished and released its state.
-    fn assert_reaped(receiver: &mut oneshot::Receiver<()>, context: &str) {
-        let outcome = receiver.try_recv();
-        assert!(
-            matches!(outcome, Err(oneshot::error::TryRecvError::Closed)),
-            "{context}: the server task must be dropped once the guard reaps it, got {outcome:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn run_and_join_returns_the_body_and_server_values() {
-        let handle = tokio::spawn(async { 7_u32 });
-
-        let (body_value, server_value) = ServerTaskGuard::new(handle)
-            .run_and_join(async { Ok::<_, BodyError>(5_u32) })
-            .await
-            .expect("join a completed server");
-
-        assert_eq!(body_value, 5, "the body value must be returned");
-        assert_eq!(server_value, 7, "the server value must be returned");
-    }
-
-    #[tokio::test]
-    async fn run_and_join_returns_a_body_error_and_reaps_the_server() {
-        let (guard, mut receiver) = spawn_pending_server();
-
-        let outcome = guard
-            .run_and_join(async { Err::<(), _>(std::io::Error::other("body failed")) })
-            .await;
-
-        let error = outcome.expect_err("a body error must be returned");
-        assert_eq!(
-            error.to_string(),
-            "body failed",
-            "the body error must survive"
-        );
-        assert_reaped(&mut receiver, "body error");
-    }
-
-    #[tokio::test]
-    async fn run_and_join_resumes_a_body_panic_after_reaping_the_server() {
-        let (guard, mut receiver) = spawn_pending_server();
-
-        let outcome = AssertUnwindSafe(
-            guard.run_and_join::<(), BodyError, _>(async { panic!("body panicked") }),
-        )
-        .catch_unwind()
-        .await;
-
-        let payload = outcome.expect_err("a body panic must be resumed");
-        let message = payload.downcast_ref::<&str>().copied();
-        assert_eq!(
-            message,
-            Some("body panicked"),
-            "the original panic payload must be resumed"
-        );
-        assert_reaped(&mut receiver, "body panic");
-    }
-
-    #[tokio::test]
-    async fn run_and_join_surfaces_a_server_panic_after_body_success() {
-        // The panic is deliberate and the runtime reports it to stderr.
-        let handle = tokio::spawn(async { panic!("server panicked") });
-
-        let outcome = ServerTaskGuard::new(handle)
-            .run_and_join(async { Ok::<_, BodyError>(()) })
-            .await;
-
-        assert!(
-            outcome.is_err(),
-            "a server panic must fail the runner instead of reporting success"
-        );
-    }
-
-    #[tokio::test]
-    async fn run_and_abort_treats_cancellation_as_clean() {
-        let (guard, mut receiver) = spawn_pending_server();
-
-        let ((), server_value) = guard
-            .run_and_abort(async { Ok::<_, BodyError>(()) })
-            .await
-            .expect("aborting a pending server is a clean outcome");
-
-        assert!(server_value.is_none(), "an aborted server reports no value");
-        assert_reaped(&mut receiver, "aborted server");
-    }
-
-    #[tokio::test]
-    async fn run_and_abort_surfaces_a_server_panic() {
-        // An abort can pre-empt a task that has not run yet, in which case the
-        // panic never happens and the outcome is a clean cancellation. Wait for
-        // the task to start so the panic is guaranteed to precede the abort.
-        // The panic is deliberate and the runtime reports it to stderr.
-        let (started, has_started) = oneshot::channel();
-        let handle = tokio::spawn(async move {
-            let _signalled = started.send(());
-            panic!("server panicked");
-        });
-        has_started.await.expect("the server task must start");
-
-        let outcome = ServerTaskGuard::new(handle)
-            .run_and_abort(async { Ok::<_, BodyError>(()) })
-            .await;
-
-        assert!(
-            outcome.is_err(),
-            "a server panic must not be mistaken for a clean abort"
-        );
-    }
-
-    #[tokio::test]
-    async fn abort_on_drop_stops_an_unreaped_server() {
-        let (guard, mut receiver) = spawn_pending_server();
-
-        drop(guard);
-        wait_until_reaped(&mut receiver).await;
-
-        assert_reaped(&mut receiver, "dropped guard");
-    }
-}
+#[path = "tests.rs"]
+mod tests;

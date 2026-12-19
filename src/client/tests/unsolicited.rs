@@ -36,7 +36,7 @@ use crate::{
 #[tokio::test]
 async fn call_routes_none_and_foreign_pushes_before_the_reply() {
     let frames = vec![push(None, &[1]), push(Some(999), &[2]), reply(1, &[9])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, mut sink) = router(8);
 
     let response = client
@@ -56,12 +56,15 @@ async fn call_routes_none_and_foreign_pushes_before_the_reply() {
         "the foreign-identifier push arrives second"
     );
     assert!(sink.try_recv().is_err(), "no third frame is routed");
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
 async fn call_uses_the_classifier_for_coincident_identifiers() {
     let frames = vec![push(Some(1), &[1]), reply(1, &[9])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, mut sink) =
         UnsolicitedRouter::with_classifier(notification_classifier, NonZeroUsize::MIN);
 
@@ -76,12 +79,15 @@ async fn call_uses_the_classifier_for_coincident_identifiers() {
         vec![1],
         "a notification with the same numeric identifier must not answer the call"
     );
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
 async fn call_ignores_frames_the_classifier_discards() {
     let frames = vec![frame(PUSH_ID, Some(1), &[1]), reply(1, &[9])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let classifier = |packet: &TestStreamEnvelope, expected: u64| {
         if packet.id == PUSH_ID {
             InboundClass::Ignore
@@ -103,53 +109,52 @@ async fn call_ignores_frames_the_classifier_discards() {
         sink.try_recv().is_err(),
         "ignored frames are consumed without delivery"
     );
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
+}
+
+/// Drive a routed call whose only frame cannot answer it, and return the error.
+async fn reject_unanswerable_frame(frames: Vec<TestStreamEnvelope>) -> ClientError {
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
+    // Claim every frame as a reply so the guard, rather than the classifier,
+    // decides whether the identifier can answer the call.
+    let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
+    let (mut router, _sink) = UnsolicitedRouter::with_classifier(classifier, NonZeroUsize::MIN);
+
+    let error = client
+        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+        .await
+        .expect_err("this frame must not be accepted as the reply");
+    drop(client);
+    server.join().await.expect("scripted server joins");
+    error
+}
+
+/// Assert the call failed with a correlation mismatch against `expected`.
+fn assert_correlation_mismatch(error: ClientError, received: Option<u64>, reason: &str) {
+    match error {
+        ClientError::CorrelationMismatch {
+            expected,
+            received: actual,
+        } => {
+            assert_eq!(expected, Some(1), "the auto-generated request identifier");
+            assert_eq!(actual, received, "{reason}");
+        }
+        other => panic!("expected CorrelationMismatch, got {other:?}"),
+    }
 }
 
 #[tokio::test]
 async fn call_rejects_a_reply_classified_with_a_foreign_identifier() {
-    let frames = vec![terminator(Some(999))];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
-    // Claim every frame as a reply so the guard, rather than the classifier,
-    // decides that a foreign identifier cannot answer the call.
-    let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
-    let (mut router, _sink) = UnsolicitedRouter::with_classifier(classifier, NonZeroUsize::MIN);
-
-    let error = client
-        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-        .await
-        .expect_err("a foreign identifier must not be accepted as the reply");
-
-    match error {
-        ClientError::CorrelationMismatch { expected, received } => {
-            assert_eq!(expected, Some(1), "the auto-generated request identifier");
-            assert_eq!(received, Some(999), "the foreign identifier");
-        }
-        other => panic!("expected CorrelationMismatch, got {other:?}"),
-    }
+    let error = reject_unanswerable_frame(vec![terminator(Some(999))]).await;
+    assert_correlation_mismatch(error, Some(999), "the foreign identifier");
 }
 
 #[tokio::test]
 async fn call_rejects_a_reply_with_no_identifier() {
-    let frames = vec![frame(REPLY_ID, None, &[10])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
-    let classifier = |_packet: &TestStreamEnvelope, _expected: u64| InboundClass::Reply;
-    let (mut router, _sink) = UnsolicitedRouter::with_classifier(classifier, NonZeroUsize::MIN);
-
-    let error = client
-        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-        .await
-        .expect_err("an absent identifier must not be accepted as the reply");
-
-    match error {
-        ClientError::CorrelationMismatch { expected, received } => {
-            assert_eq!(expected, Some(1), "the auto-generated request identifier");
-            assert_eq!(
-                received, None,
-                "an absent identifier cannot answer the call"
-            );
-        }
-        other => panic!("expected CorrelationMismatch, got {other:?}"),
-    }
+    let error = reject_unanswerable_frame(vec![frame(REPLY_ID, None, &[10])]).await;
+    assert_correlation_mismatch(error, None, "an absent identifier cannot answer the call");
 }
 
 #[test]
@@ -172,7 +177,7 @@ fn channel_clamps_capacity_to_tokio_limit() {
 #[tokio::test]
 async fn call_reuses_the_router_across_successive_operations() {
     let frames = vec![reply(1, &[9]), reply(2, &[8])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, _sink) = router(8);
 
     let first = client
@@ -190,12 +195,15 @@ async fn call_reuses_the_router_across_successive_operations() {
         vec![8],
         "the same router serves the next operation"
     );
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
 async fn call_overflow_retains_the_rejected_packet_and_recycles() {
     let frames = vec![push(None, &[1]), push(None, &[2]), reply(1, &[9])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, mut sink) = router(1);
 
     let error = client
@@ -226,12 +234,15 @@ async fn call_overflow_retains_the_rejected_packet_and_recycles() {
         "the rejected packet can be recovered without loss"
     );
     assert!(!router.has_rejected(), "recovery clears the rejection slot");
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
 async fn call_refuses_to_start_with_a_retained_packet() {
     let frames = vec![push(None, &[1]), push(None, &[2]), reply(1, &[9])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (mut router, _sink) = router(1);
 
     client
@@ -251,12 +262,15 @@ async fn call_refuses_to_start_with_a_retained_packet() {
         !error.should_recycle_connection(),
         "a retained packet the caller can still recover does not damage the socket"
     );
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[tokio::test]
 async fn call_reports_a_closed_sink() {
     let frames = vec![push(None, &[1]), reply(1, &[9])];
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("scripted server");
+    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
     let (sender, receiver) = mpsc::channel(2);
     drop(receiver);
     let mut router = UnsolicitedRouter::new(CorrelationClassifier, sender);
@@ -279,6 +293,9 @@ async fn call_reports_a_closed_sink() {
         vec![1],
         "a closed sink still retains the rejected packet"
     );
+
+    drop(client);
+    server.join().await.expect("scripted server joins");
 }
 
 #[test]

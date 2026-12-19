@@ -10,13 +10,13 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     sync::oneshot,
-    task::JoinHandle,
 };
 use wireframe::{
     client::{ClientError, WireframeClient},
     preamble::{read_preamble, write_preamble},
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
+    test_helpers::ServerTaskGuard,
 };
 /// `TestResult` for step definitions.
 pub use wireframe_testing::TestResult;
@@ -107,7 +107,7 @@ fn make_failure_signal_callback(
 #[derive(Debug)]
 pub struct ClientPreambleWorld {
     addr: Option<SocketAddr>,
-    server: Option<JoinHandle<std::io::Result<()>>>,
+    server: Option<ServerTaskGuard<std::io::Result<()>>>,
     client: Option<WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>>,
     server_preamble_rx: Option<oneshot::Receiver<TestPreamble>>,
     server_received_preamble: Option<TestPreamble>,
@@ -119,13 +119,17 @@ pub struct ClientPreambleWorld {
 }
 
 impl Drop for ClientPreambleWorld {
-    /// Drop the client and request abortion of any remaining server task.
-    /// Task abortion is not awaited.
+    /// Drop the client, then stop and await any remaining server task.
+    ///
+    /// `Drop` cannot report a panicking server, so the abort-and-join outcome
+    /// is discarded; awaiting still guarantees the task never outlives the
+    /// runtime it belongs to.
     fn drop(&mut self) {
         self.client.take();
-        if let Some(server) = self.server.take() {
-            server.abort();
-        }
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let _cleanup = self.runtime.block_on(server.abort_and_join());
     }
 }
 
@@ -163,14 +167,22 @@ impl ClientPreambleWorld {
         F: FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = std::io::Result<()>> + Send,
     {
+        // Reap any server a previous scenario left behind before spawning the
+        // replacement; dropping it would only abort, never await.
+        if let Some(previous) = self.server.take()
+            && let Some(Err(error)) = previous.abort_and_join().await?
+        {
+            return Err(format!("previous server failed: {error}").into());
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let handle = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
             handler(stream).await
         });
+        let guard = ServerTaskGuard::new(handle);
         self.addr = Some(addr);
-        self.server = Some(handle);
+        self.server = Some(guard);
         Ok(())
     }
 
@@ -292,14 +304,23 @@ impl ClientPreambleWorld {
     /// an I/O failure.
     pub async fn finish_server(&mut self) -> TestResult {
         let handle = self.server.take().ok_or("server task missing")?;
-        handle.await??;
+        handle.join().await??;
         Ok(())
     }
 
-    /// Abort the server task.
-    pub fn abort_server(&mut self) {
-        if let Some(handle) = self.server.take() {
-            handle.abort();
+    /// Abort the server task and await its termination.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server task panicked before the abort took
+    /// effect, so a server fault is never mistaken for a clean teardown.
+    pub async fn abort_server(&mut self) -> TestResult {
+        let Some(server) = self.server.take() else {
+            return Ok(());
+        };
+        match server.abort_and_join().await? {
+            Some(Err(error)) => Err(format!("server task failed: {error}").into()),
+            _ => Ok(()),
         }
     }
 }

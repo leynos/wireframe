@@ -1,0 +1,343 @@
+# Adopt abort-and-join server task ownership in the remaining async test harnesses (#942)
+
+## Goal
+
+`ServerTaskGuard` (added for #651) owns a spawned server task and reaps it on
+every exit path, but it had not been adopted everywhere. Helpers, fixtures and
+tests still owned `JoinHandle`s directly, so a connection error or a callback
+panic could leave a spawned server task unowned, or abort it without awaiting.
+
+This change moves every remaining async test helper, fixture and server-side
+test onto the guard, so:
+
+- no helper leaves a spawned server task unowned after a connection error or a
+  callback panic;
+- every aborted server handle is awaited; and
+- server errors remain visible to the tests that need them.
+
+## Constraints
+
+- Preserve feature gates (`not(loom)`, `test-support`, `pool`), fixture
+  behaviour, and error precedence.
+- Do not wrap a consuming join future in `tokio::time::timeout`: that drops the
+  guard and stops the task without observing it. The bound belongs on the guard.
+- Keep tests deterministic with synchronization signals and bounded waits; do
+  not rely on sleeps to prove cleanup.
+
+## Approach
+
+### 1. Extend the guard with a bounded join
+
+`ServerTaskGuard::join_within(bound)` is `join` with an upper bound. It returns
+`JoinOutcome::{Finished, Failed, TimedOut}`, and the expired path aborts and
+awaits the task before reporting the timeout. This replaces the two duplicated
+`timeout(&mut connection)` blocks in
+`tests/common/server_streaming_scenario.rs` and
+`tests/server_terminator_observation.rs`, which previously owned a bare
+`JoinHandle` and aborted-then-awaited by hand.
+
+`JoinOutcome` is re-exported beside `ServerTaskGuard` in
+`src/test_helpers/mod.rs`.
+
+### 2. Streaming `TestServer` guards
+
+- `src/client/tests/streaming_infra.rs`: `TestServer` now wraps
+  `ServerTaskGuard<()>` and gains `join()` (server loop ends with the client)
+  and `abort()` (server parked). Tests that read frames and drop the client call
+  `join()`; the rest fall back to the guard's abort-on-drop.
+- `src/client/tests/send_streaming_infra.rs`: `ReceivingServer` wraps
+  `ServerTaskGuard<Vec<Vec<u8>>>` and gains `run_guarded`, which owns the
+  client, the send and the assertions, then joins the server. `collect_frames`
+  and `abort` remain for the two-phase call sites.
+- Every `send_streaming*`, `fragmentation`, `frame_hooks_stream`,
+  `unsolicited*`, `streaming`, `streaming_parity` and `streaming_terminator`
+  site was moved onto these helpers so the client and its assertions run under
+  the guard.
+
+### 3. BDD fixtures
+
+Each world now stores `ServerTaskGuard<T>` rather than `JoinHandle<T>`, and its
+`Drop` stops and awaits the task on the world's own runtime (the outcome is
+discarded, because `Drop` cannot report it). Where a step can still return an
+error, an `abort_server`/`finish_server` step propagates a panicked server.
+
+- `tests/fixtures/client_send_streaming.rs`
+- `tests/fixtures/client_streaming/{mod,modes}.rs`
+- `tests/fixtures/client_request_hooks.rs`
+- `tests/fixtures/panic.rs` (a bounded `join_within` over the shutdown drain)
+- `tests/fixtures/codec_stateful.rs`
+- `tests/fixtures/client_lifecycle.rs`
+- `tests/fixtures/client_preamble/mod.rs`
+
+### 4. Integration tests
+
+- `tests/client_runtime.rs`: the three sample-server tests run their connect and
+  assertions inside `run_and_abort`, so a failed connect or panicking assertion
+  still reaps the server.
+- `src/client/tests/tracing.rs`: the three remaining handlers run inside
+  `run_and_join`.
+- `tests/server.rs`, `tests/server_lifecycle_model.rs`,
+  `tests/server_lifecycle_observability.rs`,
+  `tests/server_terminator_observation.rs`: supervisor handles move into the
+  guard; `abort_and_join` distinguishes a cancelled supervisor (`None`) from
+  one that completed (`Some(())`).
+- `tests/client_preamble/{basic,greetings,rejection,timeouts}.rs` and
+  `tests/client_preamble/support.rs`: the preamble server becomes a guarded
+  task; `abort_and_join` replaces bare `abort` in the parked cases.
+- `tests/client_lifecycle.rs`: the three lifecycle tests run inside
+  `run_and_join` and propagate both the body and the server result.
+
+### 4a. Abort-without-await sites found in the acceptance sweep
+
+Sweeping every `tokio::spawn` in `src/client/tests`, `tests/`, and
+`wireframe_testing/src` against the acceptance criteria turned up four more
+places where a spawned task was aborted and never awaited:
+
+- `tests/fixtures/client_fragmentation_assembly.rs`: `RawServer` owned a bare
+  `JoinHandle` and its `Drop` only aborted it. The handle is now a
+  `ServerTaskGuard`, `collect_server_frames` joins it, and the world's `Drop`
+  aborts and awaits it on the world's own runtime.
+- `tests/fixtures/client_frame_codec.rs`: the recording peer was aborted in
+  `Drop` without being awaited. It is now guarded, `stream_body` joins it, and
+  `Drop` aborts and awaits it on the fixture runtime.
+- `tests/message_assembly_config.rs`: the connection task was aborted and left
+  detached. It is now guarded and the scenario aborts and awaits it.
+- `tests/connection/response_completion.rs`: `stop_actor` aborted the actor and
+  returned. Attribution note: this is an actor task, not a server task, so it
+  is outside the issue's wording; it is included because the acceptance
+  criterion "every aborted handle is awaited" applies to the harness as a whole.
+
+`tests/client_multiplex/support.rs` also aborts its driver in `Drop` without
+awaiting. That is a client-multiplex driver rather than a spawned server, and
+`Drop` on a `Session` has no runtime in scope, so it keeps the abort-only
+fallback.
+
+### 5. `WireframePair`
+
+`WireframePair` owns a `RunningWireframeServer`, not a spawned `JoinHandle`, so
+there is no detached task to leak; the bounded drop cleanup the issue named is
+already gone after the harness delegation. The only spawned task — startup —
+keeps its bespoke `AbortOnDrop`: `wireframe_testing` builds against `wireframe`
+without `test-support`, so `ServerTaskGuard` is not compiled there (see the
+feature-boundary lesson below). That guard aborts the task when the awaiting
+future is cancelled, and the task is awaited on the success path, so a
+cancelled startup never detaches a task that still owns the listener.
+
+### 6. Documentation
+
+`docs/developers-guide.md`, "The server-task cleanup contract", records the new
+`join_within` bound rule and the completed migration list.
+
+## Progress
+
+- [x] Guard `join_within` + `JoinOutcome`, with behavioural tests.
+- [x] Streaming `TestServer` and `ReceivingServer` guards and all their call
+      sites.
+- [x] BDD fixtures and their step definitions.
+- [x] Sample-server and tracing tests.
+- [x] Server-side lifecycle and terminator-observation tests.
+- [x] Preamble and lifecycle integration tests.
+- [x] `WireframePair` startup guard; developer-guide update.
+- [x] Acceptance sweep: `client_fragmentation_assembly`, `client_frame_codec`,
+      `message_assembly_config`, and `response_completion` now await the
+      handles they abort.
+- [x] `cargo check --workspace --all-targets` clean (zero errors, zero
+      warnings); `make check-fmt` clean.
+- [x] `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+      clean (zero findings), after fixing the `shadow_reuse`,
+      `excessive_nesting`, `let_unit_value`, `dropping_copy_types`, and
+      `E0283` findings the refactor introduced.
+- [x] Full `make lint` chain clean after the splits: `lint-doc`,
+      `lint-clippy`, `lint-whitaker`, `lint-python-docs`, `yamllint`,
+      `actionlint`.
+- [x] `make test` clean: 3756 tests across 138 suites, zero failures.
+- [x] Draft PR opened; CodeRabbit review run and its two documentation
+      findings fixed (Oxford spelling, and a startup-ownership account that
+      contradicted the feature-boundary lesson).
+- [x] CodeRabbit's original-issue assessment (Assessment-ID
+      `issue942-original-20261217-a`) returned "incomplete" with eight findings;
+      all eight are repaired. See "Assessment round two" below.
+- [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint` and `make nixie` chain clean on the repaired tree
+      (run 26: `make test` exit 0 after 2105 s, every target and all 74
+      trybuild fixtures green).
+- [x] Merged `origin/main` and guarded the newly added harnesses: the
+      inactivity connection fixture, the typed preamble lifecycle support, the
+      graceful-close task, the inbound-handler watch scenarios and parked-gauge
+      scenarios, and the server-runtime unit tests.
+- [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint` and `make nixie` chain clean on the merged tree
+      (`make test` exit 0 across 140 test binaries).
+- [x] CodeRabbit's original-issue reassessment (Assessment-ID
+      `issue942-original-20261218-b`) returned "not yet clear" with four
+      findings; all four are repaired. See "Assessment round three" below.
+- [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint` and `make nixie` chain clean on the round-three tree
+      (all six targets exit 0).
+- [x] Refreshed `wireframe_testing/tests/ui/loom_non_loom_exports.stderr` for
+      the re-exported `JoinOutcome`, repairing the `build-test` compile-time
+      API check.
+
+## Assessment round two
+
+CodeRabbit's original-issue assessment (Assessment-ID
+`issue942-original-20261217-a`) judged the PR incomplete. Each finding and its
+repair:
+
+1. **Pool tasks.** `run_pool_test_accept_loop` now owns its connections in a
+   `JoinSet`, reaps finished ones as it runs, and aborts and awaits the rest
+   when the accept loop ends.
+2. **Pair connector panic.** `connect_ready` catches a panicking connector,
+   drains the server, then resumes the payload.
+3. **Streaming assertions.** `server_streaming_scenario` gains `run_guarded`,
+   and the half-close and terminator tests now run setup, reads and assertions
+   under it.
+4. **BDD runtime restore.** `block_on` in the send-streaming, streaming and
+   fragmentation-assembly worlds restores the runtime before resuming a panic.
+5. **Server replacement.** The lifecycle, preamble and panic fixtures reap the
+   previous guard before installing a replacement.
+6. **Wider audit.** `client_fragmentation_assembly/support.rs`,
+   `server_streaming_backpressure_idle`, `message_assembly_concurrency_cap`,
+   `prepared_app/tcp` and `fixtures/client_runtime` now guard their tasks. The
+   client frame-codec tests use a guarded `ByteSink` helper
+   (`tests/common/byte_sink.rs`) so a failed exchange aborts and awaits the
+   recording peer. The slow-I/O fixture reaps a completed drive before starting
+   a replacement, and the generated shutdown test aborts and awaits its drain
+   observers when its deadline expires. `build_preamble_pool` and the benchmark
+   pool harness shut their server down when construction or warm-up fails, and
+   the in-flight harness guards its releasing task.
+7. **Panic fixture.** The guard is created before the readiness wait and the
+   task returns the serve loop's result, so a server error is no longer
+   swallowed.
+8. **Documentation.** The developers' guide now says migrated harnesses *should*
+   follow the contract and lists what has been migrated.
+
+## Assessment round three
+
+CodeRabbit's original-issue reassessment (Assessment-ID
+`issue942-original-20261218-b`) still judged the PR incomplete. Each finding
+and its repair:
+
+1. **Inactivity harness bodies.** `Connection` in
+   `tests/common/inactivity_support.rs` now exposes `ConnectionPeer` and
+   `run`/`run_within`, which drive the entire fallible setup, reads and
+   assertions inside the guarded server join. The TCP fixture also catches
+   unwinds, stops the listener on every exit, and resumes the payload after
+   cleanup.
+2. **Watch and parked-gauge reaping.** The inbound-handler `Scenario` helpers
+   gained guarded `run_within`/`run_and_abort` bodies and an unwind-safe
+   `run_setup`, so failed setup or assertions abort and await the connection.
+   `Sentinel` is reaped on every exit, and `Paired::run` settles each ending
+   through the shared `settle_outcome` helper. Guarded bodies use `AsyncFnOnce`
+   closures so edition-2024 async closures type-check.
+3. **Prepared-frame construction.** `tests/prepared_app/tcp.rs` builds the
+   frame before binding and spawning the server, leaving only the guarded
+   exchange and dispatch after the spawn.
+4. **Pair panic oracles.** The client-configuration panic test in
+   `wireframe_testing/src/client_pair_panic_tests.rs` and the connector panic
+   test in `wireframe_testing/src/server_harness/connector_panic_tests.rs` hold
+   a request in flight, poll the caught attempt to prove cleanup remains
+   pending, release both handler and peer, then assert one teardown completed
+   before the panic resumes. Both oracle tests also release and await the held
+   attempt when a polling assertion fails, and the connector setup shuts down
+   its handle if peer setup fails. The panic connector test moved to its own
+   child module and the configuration panic helpers to a `#[path]` child module
+   so each file stays under 400 lines.
+5. **CodeScene.** Decomposed the changed helpers into small named functions;
+   every changed file now scores 10.00 locally.
+
+## Lessons
+
+- `run_and_join(...).await?` yields the *server's* value, so a server task that
+  itself returns `Result` needs
+  `let (value, server_result) = ...; server_result?` to keep its error visible.
+  `run_and_join::<_, BoxError, _>` with a `?` on the whole thing silently drops
+  it.
+- `Drop` cannot await, and `Handle::block_on` panics inside a runtime, so the
+  awaited cleanup belongs on the paths that can still `await`; the guard's
+  abort-on-drop fallback covers the rest.
+- The `loom` UI fixture pins the exact export surface, so adding a re-export
+  under `test_helpers` means regenerating a trybuild snapshot. Leaving the
+  fixture untouched keeps the surface stable; `JoinOutcome` is a return type,
+  not a separately gated export.
+- The shared compiler pool and package-cache lock can stall a workspace-wide
+  `cargo check` for a long time while other agents build. Gate runs queue
+  behind them; report the `build-limits-status` and keep editing.
+- `wireframe_testing` depends on `wireframe` with only the `testkit` feature, so
+  `wireframe::test_helpers` is not compiled in its default build. A shared
+  guard cannot be imported there; the pair keeps its local `AbortOnDrop` for
+  the startup task. The root crate's integration tests and `src/client/tests/*`
+  do see `test_helpers`, because the root dev-dependency enables `test-support`.
+- Moving a builder chain (`.on_error(...)`, `.on_preamble_reply(...)`) inside
+  a `run_guarded`/`run_and_join` body can trip Clippy's `excessive_nesting` at
+  the innermost `async move`. Extracting the callback body into a named helper
+  (a `fn` returning a `BoxFuture`, or a helper `async fn`) keeps the guarded
+  body shallow.
+- Rebinding `let body = body.as_slice();` before a closure trips
+  `shadow_reuse`/`shadow_unrelated`. Use a distinct name (`body_slice`) or pass
+  the slice inline.
+- `let ((), ()) = ...` trips `let_unit_value`; bind `let _ = ...` instead.
+- Clippy's `let_underscore_must_use` denies `let _ =` for a `Result`; bind a
+  named `_cleanup` variable or `drop` the value explicitly. `Option` values
+  such as `shutdown.take()` may still use `let _ =`.
+- `run_and_join`/`run_guarded` closures need `E: From<JoinError>`; a bare
+  `Ok(())` leaves `E` ambiguous between `TestError` and `io::Error`, so annotate
+  `Ok::<(), TestError>(())`. Also, `abort_and_join` returns `Option<T>`, so
+  `drop(...)` on the `Option<()>` trips `dropping_copy_types`; use `let _ =`.
+- Whitaker's `module_max_lines` counts a file module's whole body span, so
+  growing `src/test_helpers/server_task.rs` past 400 lines fails the gate once
+  the guard plus its tests cross the limit. Split it into `server_task/mod.rs`
+  (the guard) and `server_task/tests.rs` (the `#[cfg(test)]` tests, declared
+  with `#[path = "tests.rs"]`), keeping each file under 400 lines.
+- Three test modules crossed Whitaker's 400-line `module_max_lines` ceiling as
+  the refactor grew them: `server_task`, plus `send_streaming` (407) and
+  `unsolicited_stream` (424). Each was split into a child module file
+  (`server_task/tests.rs`, `send_streaming_reports.rs`,
+  `unsolicited_stream_burst.rs`, declared with `#[path = "..."]`), with the
+  child using `use super::*;` so the parent's private imports stay visible.
+- The 400-line limit is a repository rule for every Rust file, not just the
+  ones the linter happens to reach. `tests/fixtures/*.rs` modules are counted by
+  `module_max_lines` because the `bdd` test target pulls them in through
+  `#[path]`, while a root-level `tests/*.rs` file is not — `main` carries
+  `tests/server_streaming_backpressure_idle.rs` at 533 lines and passes. A gap
+  in lint coverage is not an exemption: `tests/message_assembly_config.rs` was
+  split to `tests/message_assembly_config/expiry.rs` once it crossed 400, and
+  `tests/fixtures/client_fragmentation_assembly.rs` was trimmed to 399.
+- Editing a source file while a gate chain is running makes that chain test
+  stale sources, and starting a second chain only lengthens the shared compile
+  queue. Finish every edit, then run one sequential chain (`typecheck` →
+  `check-fmt` → `lint` → `test`) and let it run to completion.
+- `pgrep -f "make test"` matches every other agent's gate on this host, so a
+  watcher keyed on it never exits. Key watchers on the gate's own PID or on
+  per-gate rc/marker files instead.
+- Extracting a drain helper must preserve who owns the peer. Passing
+  `&mut DuplexStream` into `Framed::new` made `drop(framed)` drop only a
+  borrow, so the client stayed open, the server never saw EOF, and the
+  connection join timed out after 120 s. The helper now takes the client by
+  value, matching the original inline `drop(framed)` that closed the transport.
+- A guarded body bounded as `F: FnOnce(&mut T) -> Fut` rejects an edition-2024
+  `async |peer| ...` closure with `E0271`. Bound the callback as
+  `F: AsyncFnOnce(&mut T) -> TestResult<R>` instead.
+- A trailing `check(...)` inside an async closure returns `Result<(), String>`,
+  which does not coerce to `TestResult<()>`; wrap it as `Ok(check(...)?)` or add
+  `; Ok(())`.
+- A panic-safety oracle needs more than a panic outcome: hold a connection in
+  flight, poll the caught operation to show it stays pending across yields,
+  release the peer, and only then assert the teardown count and resumed panic.
+  Without the in-flight hold the test can pass even when cleanup does not wait.
+- Move fallible setup (such as `build_frame`) before the spawn boundary so an
+  early `?` cannot return while a server guard still owns a running task.
+- CodeScene flags duplicated `catch_unwind` settlement blocks as code
+  duplication; extracting one `settle_outcome` helper that aborts and awaits on
+  error or panic removes the duplication cleanly.
+- Root-level `tests/*.rs` files are not covered by Whitaker's
+  `module_max_lines`, but `wireframe_testing/src/*.rs` modules are. Splitting a
+  large test module into a `#[path]` child file requires module-level `//!`
+  docs in the child and explicit imports from `super`.
+- `make test` does not catch a stale trybuild `loom_non_loom_exports.stderr`
+  snapshot: that fixture compiles only under `--cfg=loom` in `make test-ui` and
+  CI. Refresh the expected diagnostic whenever the non-loom export list changes.
+- Clippy's `shadow_reuse`/`shadow_unrelated` also applies to closure parameters
+  and captured `Arc` bindings. Rename the outer binding or captured clone when
+  introducing an async closure parameter, and run workspace Clippy before the
+  long test gate rather than after it.

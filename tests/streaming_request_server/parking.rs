@@ -5,7 +5,10 @@
 //! slot frees, and these tests observe that through the socket: the peer is not
 //! answered early, and the parked reply arrives after the live one.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -18,6 +21,7 @@ use wireframe::{
 use wireframe_testing::TestResult;
 
 use super::support::{
+    Client,
     LIVE_KEY,
     STREAM_ROUTE,
     assert_chunks,
@@ -26,13 +30,51 @@ use super::support::{
     bounded,
     close_client,
     connect,
-    finish_server,
     read_reply,
     recording_handler,
     reply_within,
     send_envelope,
     serve_routes,
 };
+
+/// Drive the live body and the parked message end to end.
+async fn run_parked_script(
+    address: SocketAddr,
+    started: &Notify,
+    release: &Notify,
+) -> TestResult<(Vec<u8>, Vec<u8>)> {
+    let mut client = connect(address).await?;
+    send_live_start_and_parked(&mut client, started).await?;
+    finish_live_and_read_replies(&mut client, release).await
+}
+
+/// Open the live body and park a complete streaming message behind it.
+async fn send_live_start_and_parked(client: &mut Client, started: &Notify) -> TestResult<()> {
+    let first = test_helpers::first_frame_payload(LIVE_KEY.into(), b"start", false, None)?;
+    send_envelope(client, STREAM_ROUTE, &first).await?;
+    bounded("the live handler starting", started.notified()).await?;
+
+    let whole = test_helpers::first_frame_payload(PARKED_KEY.into(), b"whole", true, None)?;
+    send_envelope(client, PARKED_ROUTE, &whole).await?;
+    assert_not_answered_early(reply_within(client, SETTLE_WAIT).await?);
+    Ok(())
+}
+
+/// Release the live handler, complete its body, and read both replies.
+async fn finish_live_and_read_replies(
+    client: &mut Client,
+    release: &Notify,
+) -> TestResult<(Vec<u8>, Vec<u8>)> {
+    // Release the live handler before completing its body: it must be
+    // draining when the final frame arrives, exactly as a real upload would be.
+    release.notify_one();
+    let last = test_helpers::continuation_frame_payload(LIVE_KEY.into(), 1.into(), b"end", true)?;
+    send_envelope(client, STREAM_ROUTE, &last).await?;
+    let live_reply = read_reply(client).await?;
+    let parked_reply = read_reply(client).await?;
+    close_client(client).await?;
+    Ok((live_reply, parked_reply))
+}
 
 /// Route identifier for the message parked behind a live body.
 const PARKED_ROUTE: u32 = 91;
@@ -78,25 +120,9 @@ async fn a_message_parked_behind_a_live_body_is_answered_after_it_finishes() -> 
         (PARKED_ROUTE, recording_handler(Arc::clone(&parked_chunks))),
     ])
     .await?;
-    let mut client = connect(server.address).await?;
-
-    let first = test_helpers::first_frame_payload(LIVE_KEY.into(), b"start", false, None)?;
-    send_envelope(&mut client, STREAM_ROUTE, &first).await?;
-    bounded("the live handler starting", started.notified()).await?;
-
-    let whole = test_helpers::first_frame_payload(PARKED_KEY.into(), b"whole", true, None)?;
-    send_envelope(&mut client, PARKED_ROUTE, &whole).await?;
-    assert_not_answered_early(reply_within(&mut client, SETTLE_WAIT).await?);
-
-    // Release the live handler before completing its body: it must be draining
-    // when the final frame arrives, exactly as a real upload would be.
-    release.notify_one();
-    let last = test_helpers::continuation_frame_payload(LIVE_KEY.into(), 1.into(), b"end", true)?;
-    send_envelope(&mut client, STREAM_ROUTE, &last).await?;
-    let live_reply = read_reply(&mut client).await?;
-    let parked_reply = read_reply(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+    let (live_reply, parked_reply) = server
+        .run(async move |running| run_parked_script(running.address, &started, &release).await)
+        .await?;
     let chunks = parked_chunks
         .lock()
         .map_err(|_| "handler buffer poisoned")?

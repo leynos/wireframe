@@ -174,7 +174,7 @@ impl ClientTracingWorld {
         let Some(previous) = self.server.take() else {
             return Ok(());
         };
-        previous.abort_and_join().await?;
+        let _cleanup = previous.abort_and_join().await?;
         Ok(())
     }
 

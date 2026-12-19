@@ -8,6 +8,7 @@ use wireframe::{
     app::{Envelope, WireframeApp},
     codec::examples::FixedHeaderFrameCodec,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 pub use wireframe_testing::TestResult;
 use wireframe_testing::{SlowIoConfig, SlowIoPacing, drive_with_slow_codec_payloads};
@@ -17,7 +18,7 @@ use wireframe_testing::{SlowIoConfig, SlowIoPacing, drive_with_slow_codec_payloa
 pub struct SlowIoBackpressureWorld {
     runtime: tokio::runtime::Runtime,
     max_frame_length: Option<usize>,
-    task: Option<tokio::task::JoinHandle<io::Result<Vec<Vec<u8>>>>>,
+    task: Option<ServerTaskGuard<io::Result<Vec<Vec<u8>>>>>,
     outputs: Option<Vec<Vec<u8>>>,
 }
 
@@ -196,8 +197,13 @@ impl SlowIoBackpressureWorld {
     }
 
     fn start_drive(&mut self, payload_len: usize, config: SlowIoConfig) -> TestResult {
-        if self.task.as_ref().is_some_and(|task| !task.is_finished()) {
+        if self.task.as_ref().is_some_and(ServerTaskGuard::is_running) {
             return Err("slow-io drive is already running".into());
+        }
+        // A completed drive still owns a task result; join it before
+        // replacing the guard so a server error is not silently discarded.
+        if self.task.is_some() {
+            self.take_outputs_from_task()?;
         }
 
         let app = self.build_app()?;
@@ -208,9 +214,9 @@ impl SlowIoBackpressureWorld {
         let payload = Self::serialize_request(payload_len)?;
 
         self.outputs = None;
-        self.task = Some(self.runtime.spawn(async move {
+        self.task = Some(ServerTaskGuard::new(self.runtime.spawn(async move {
             drive_with_slow_codec_payloads(app, &codec, vec![payload], config).await
-        }));
+        })));
         Ok(())
     }
 
@@ -222,14 +228,14 @@ impl SlowIoBackpressureWorld {
             .task
             .take()
             .ok_or("slow-io drive has not been started")?;
-        if !task.is_finished() {
+        if task.is_running() {
             self.task = Some(task);
             return Err(
                 "slow-io drive is still pending; advance Tokio time before collecting outputs"
                     .into(),
             );
         }
-        let join_result = self.block_on(task)?;
+        let join_result = self.block_on(task.join())?;
         let outputs = join_result.map_err(|error| format!("join failed: {error}"))??;
         self.outputs = Some(outputs);
         Ok(())
@@ -302,7 +308,7 @@ impl SlowIoBackpressureWorld {
             .task
             .as_ref()
             .ok_or("slow-io drive has not been started")?;
-        if task.is_finished() {
+        if !task.is_running() {
             return Err("expected slow-io drive to remain pending".into());
         }
         Ok(())
@@ -350,5 +356,14 @@ impl SlowIoBackpressureWorld {
             );
         }
         Ok(())
+    }
+}
+
+impl Drop for SlowIoBackpressureWorld {
+    /// Abort and await a drive task left pending by a failed scenario.
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            let _cleanup = self.runtime.block_on(task.abort_and_join());
+        }
     }
 }

@@ -20,7 +20,7 @@ use std::{io, process::Command, sync::Arc, time::Duration};
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
-use tokio::{sync::Notify, task::JoinHandle};
+use tokio::sync::Notify;
 
 use super::watch_support::{
     App,
@@ -33,6 +33,7 @@ use super::watch_support::{
     read_reply,
     send_complete,
     send_request,
+    settle_connection,
     spawn_connection,
 };
 use crate::{
