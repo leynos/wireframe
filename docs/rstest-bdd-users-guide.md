@@ -129,9 +129,9 @@ workflow for Japanese:
 
 Step definitions use the same Unicode phrases:
 
-This BDD example stays `rust,ignore` because its application types and the
-surrounding test target's feature-file scenarios, step registrations and
-harness wiring cannot be supplied by a published doctest.
+This BDD example stays `rust,ignore` because `japanese_ledger::HouseholdLedger`
+belongs to the separate `examples/japanese-ledger` crate, which is not a
+dependency of this workspace's doctests.
 
 <!-- tested-example: rstest-bdd-users-guide-004 -->
 ```rust,ignore
@@ -395,7 +395,7 @@ plain fields with slots implements `ScenarioState` manually so the slots reset
 between scenarios while the plain field keeps its ordinary lifetime:
 
 <!-- tested-example: rstest-bdd-users-guide-010 -->
-```rust,no_run
+```rust
 use rstest_bdd::{ScenarioState, Slot};
 use rstest_bdd_macros::{then, when};
 

@@ -197,7 +197,7 @@ let previous = ctx.insert_value(Box::new(7_u32)).into_previous();
 Where the distinction matters, match the outcome instead:
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-007 -->
-```rust,no_run
+```rust
 use rstest_bdd::{InsertOutcome, StepContext};
 
 let mut ctx = StepContext::default();
@@ -279,7 +279,7 @@ record_bypassed_steps(
 the constructor:
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-010 -->
-```rust,no_run
+```rust
 use rstest_bdd::{record_bypassed_steps, BypassedScenario, StepKeyword};
 
 record_bypassed_steps(
@@ -474,7 +474,7 @@ impl HarnessAdapter for AppHarness {
 Step functions request the harness-provided context with `#[from(...)]`:
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-013 -->
-```rust,no_run
+```rust
 use rstest_bdd_macros::given;
 
 pub struct AppContext {

@@ -4400,9 +4400,10 @@ The listed files are exempt for five reasons:
 - A guide describes crates the workspace does not build or does not expose to
   its doctests. The Cucumber guide is kept for historical context after
   Cucumber was replaced by `rstest-bdd`, so its `cucumber`, `wiremock` and
-  `reqwest` examples cannot compile here. The `rstest-bdd` server and locale
-  examples likewise name `rstest-bdd-server` and `unic_langid`, which are not
-  direct doctest dependencies of this workspace.
+  `reqwest` examples cannot compile here. The `rstest-bdd` server, locale and
+  Japanese-ledger examples likewise name `rstest-bdd-server`, `unic_langid` and
+  the example crate's `japanese_ledger::HouseholdLedger`, which are not direct
+  doctest dependencies of this workspace.
 - A guide teaches a framework the workspace does not depend on. The `rstest-bdd`
   guides show Bevy and GPUI harness adapters, which need those frameworks.
 - A fence binds a Gherkin scenario. `#[scenario]` reads its feature file at

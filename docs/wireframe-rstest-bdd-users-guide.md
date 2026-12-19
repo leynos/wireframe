@@ -104,9 +104,9 @@ workflow for Japanese:
 
 Step definitions use the same Unicode phrases:
 
-This BDD example stays `rust,ignore` because its application types and the
-surrounding test target's feature-file scenarios, step registrations and
-harness wiring cannot be supplied by a published doctest.
+This BDD example stays `rust,ignore` because `japanese_ledger::HouseholdLedger`
+belongs to the separate `examples/japanese-ledger` crate, which is not a
+dependency of this workspace's doctests.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-003 -->
 ```rust,ignore
@@ -260,7 +260,7 @@ plain fields with slots implements `ScenarioState` manually so the slots reset
 between scenarios while the plain field keeps its ordinary lifetime:
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-006 -->
-```rust,no_run
+```rust
 use rstest_bdd::{ScenarioState, Slot};
 use rstest_bdd_macros::{then, when};
 
@@ -1244,7 +1244,7 @@ The example compiles with the step macros imported; its generated wrappers run
 only inside a scenario test.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-028 -->
-```rust,no_run
+```rust
 use rstest_bdd_macros::{given, then, when};
 
 #[given("the following numbers:")]
@@ -1438,11 +1438,8 @@ runtime reporting modules. `rstest_bdd::reporting::json` offers helper
 functions that serialize the collector snapshot into a predictable schema with
 lowercase status labels:
 
-This fragment opens and closes its own buffer but performs no filesystem I/O,
-so doctests compile it without running it:
-
 <!-- tested-example: wireframe-rstest-bdd-users-guide-033 -->
-```rust,no_run
+```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut buffer = Vec::new();
     rstest_bdd::reporting::json::write_snapshot(&mut buffer)?;
@@ -1455,7 +1452,7 @@ as JUnit XML. Each skipped scenario emits a `<skipped>` element with an optional
 `message` attribute so continuous integration (CI) servers surface the reason:
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-034 -->
-```rust,no_run
+```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut xml = String::new();
     rstest_bdd::reporting::junit::write_snapshot(&mut xml)?;
