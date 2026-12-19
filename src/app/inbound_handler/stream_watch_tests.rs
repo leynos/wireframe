@@ -23,12 +23,12 @@ use super::watch_support::{
     App,
     GRACE_SLACK,
     Scenario,
-    bounded_for,
     ensure,
     open_body,
     read_reply,
     send_complete,
     send_request,
+    settle_connection,
     spawn_connection,
 };
 use crate::{
@@ -136,13 +136,7 @@ async fn a_parked_reply_observes_a_peer_that_half_closes_while_it_streams() -> T
     // The producer has stopped yielding, so only the half-close can release it.
     SinkExt::<Bytes>::close(&mut client).await?;
     let window = Instant::now();
-    let joined = bounded_for(
-        PEER_CLOSED_RESPONSE_GRACE + GRACE_SLACK,
-        "the connection ending after the peer half-closed",
-        connection,
-    )
-    .await?;
-    joined??;
+    settle_connection(PEER_CLOSED_RESPONSE_GRACE + GRACE_SLACK, connection).await?;
     let elapsed = window.elapsed();
 
     ensure(
@@ -187,13 +181,7 @@ async fn a_parked_reply_is_bounded_when_the_peer_closes_before_it_drains() -> Te
         read_reply(&mut client, "the parked reply's first frame").await? == vec![1],
         "the parked reply must start streaming after the truncated body fails",
     )?;
-    let joined = bounded_for(
-        PEER_CLOSED_RESPONSE_GRACE + GRACE_SLACK,
-        "the connection ending after the peer closed",
-        connection,
-    )
-    .await?;
-    joined??;
+    settle_connection(PEER_CLOSED_RESPONSE_GRACE + GRACE_SLACK, connection).await?;
 
     ensure(
         client.next().await.is_none(),

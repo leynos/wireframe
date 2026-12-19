@@ -10,7 +10,14 @@ use std::{sync::Arc, time::Duration};
 use bytes::Bytes;
 use tokio::time::Instant;
 
-use super::watch_support::{App, Scenario, bounded, ensure, spawn_connection_buffering};
+use super::watch_support::{
+    App,
+    STEP_WAIT,
+    Scenario,
+    ensure,
+    settle_connection,
+    spawn_connection_buffering,
+};
 use crate::{
     app::WireframeApp,
     close::{CloseMode, CloseOutcome},
@@ -86,6 +93,6 @@ async fn a_close_pre_empts_a_stalled_push_write(
         waited < PEER_CLOSED_RESPONSE_GRACE,
         format!("the close must pre-empt the write before its idle grace; waited {waited:?}"),
     )?;
-    bounded("the connection task", connection).await???;
+    settle_connection(STEP_WAIT, connection).await?;
     Ok(())
 }

@@ -32,11 +32,11 @@ use super::{
         STEP_WAIT,
         Scenario,
         bounded,
-        bounded_for,
         ensure,
         read_reply_within,
         send_complete,
         send_request,
+        settle_connection,
         spawn_connection,
     },
 };
@@ -199,13 +199,7 @@ async fn a_peer_leaving_while_a_chunk_waits_is_observed() -> TestResult {
     .await?;
     SinkExt::<Bytes>::close(&mut client).await?;
 
-    let joined = bounded_for(
-        STEP_WAIT + END_WAIT,
-        "the connection ending after the peer left",
-        connection,
-    )
-    .await?;
-    joined??;
+    settle_connection(STEP_WAIT + END_WAIT, connection).await?;
     ensure(
         read.load(Ordering::SeqCst) == 0,
         "the stalled handler must not be released",
@@ -289,13 +283,7 @@ async fn stalled_final_chunk_scenario() -> TestResult {
     send_complete(&mut client, PROBE_ROUTE, PROBE_KEY, b"probe").await?;
     SinkExt::<Bytes>::close(&mut client).await?;
 
-    let joined = bounded_for(
-        past_stall_bound() + END_WAIT,
-        "the connection ending after the stalled final chunk",
-        connection,
-    )
-    .await?;
-    joined??;
+    settle_connection(past_stall_bound() + END_WAIT, connection).await?;
     ensure(
         read.load(Ordering::SeqCst) == 0,
         "the stalled handler must not be released",
@@ -368,13 +356,7 @@ async fn a_chunk_stalled_behind_a_buffered_frame_ends_its_body() -> TestResult {
     )?;
 
     SinkExt::<Bytes>::close(&mut client).await?;
-    let joined = bounded_for(
-        STEP_WAIT + END_WAIT,
-        "the connection ending after the peer left",
-        connection,
-    )
-    .await?;
-    joined??;
+    settle_connection(STEP_WAIT + END_WAIT, connection).await?;
     Ok(())
 }
 

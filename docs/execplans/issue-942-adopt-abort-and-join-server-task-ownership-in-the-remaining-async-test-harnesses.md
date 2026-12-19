@@ -161,6 +161,13 @@ cancelled startup never detaches a task that still owns the listener.
       `make markdownlint` and `make nixie` chain clean on the repaired tree
       (run 26: `make test` exit 0 after 2105 s, every target and all 74
       trybuild fixtures green).
+- [x] Merged `origin/main` and guarded the newly added harnesses: the
+      inactivity connection fixture, the typed preamble lifecycle support, the
+      graceful-close task, the inbound-handler watch scenarios and parked-gauge
+      scenarios, and the server-runtime unit tests.
+- [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint` and `make nixie` chain clean on the merged tree
+      (`make test` exit 0 across 140 test binaries).
 
 ## Assessment round two
 

@@ -19,11 +19,13 @@ use tokio::{io::AsyncWriteExt, sync::Notify, time::Instant};
 use super::watch_support::{
     App,
     DUPLEX_CAPACITY,
+    STEP_WAIT,
     Scenario,
     bounded,
     ensure,
     open_body,
     read_reply,
+    settle_connection,
     spawn_connection,
     spawn_connection_buffering,
     spawn_stoppable_connection,
@@ -161,7 +163,7 @@ async fn a_graceful_close_lets_a_running_streaming_handler_reply() -> TestResult
     )?;
     let end = bounded("the end of the stream", client.next()).await?;
     ensure(end.is_none(), "the connection should end after the reply")?;
-    bounded("the connection task", connection).await???;
+    settle_connection(STEP_WAIT, connection).await?;
     Ok(())
 }
 
@@ -198,7 +200,7 @@ async fn a_graceful_close_abandons_a_streaming_handler_at_its_deadline() -> Test
     )?;
     let end = bounded("the end of the stream", client.next()).await?;
     ensure(end.is_none(), "no reply follows an abandoned handler")?;
-    bounded("the connection task", connection).await???;
+    settle_connection(STEP_WAIT, connection).await?;
     Ok(())
 }
 
@@ -234,7 +236,7 @@ async fn a_stop_arriving_with_a_graceful_close_does_not_wait_for_the_handler() -
         format!("the close request should be recorded: {request:?}"),
     )?;
 
-    bounded("the connection task", connection).await???;
+    settle_connection(STEP_WAIT, connection).await?;
     ensure(
         requested.elapsed() < DEADLINE,
         "a stopped connection must not wait out the close deadline for a handler",
@@ -274,7 +276,7 @@ async fn a_stop_ends_a_hung_terminal_handler_wait() -> TestResult {
     bounded("the terminal body error", body_end.observed.notified()).await?;
 
     stop.cancel();
-    bounded("the connection task", connection).await???;
+    settle_connection(STEP_WAIT, connection).await?;
     ensure(
         requested.elapsed() < DEADLINE,
         "a stop must end the terminal handler wait instead of waiting out the deadline",
@@ -342,6 +344,6 @@ async fn a_drain_during_a_push_write_does_not_flush_a_live_exchange() -> TestRes
         outcome == CloseOutcome::Abandoned,
         format!("an aborted live exchange must report an abandonment: {outcome:?}"),
     )?;
-    bounded("the connection task", connection).await???;
+    settle_connection(STEP_WAIT, connection).await?;
     Ok(())
 }

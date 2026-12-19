@@ -11,7 +11,7 @@ use std::{future::Future, io, time::Duration};
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
-use tokio::{io::DuplexStream, sync::Notify, task::JoinHandle, time::timeout};
+use tokio::{io::DuplexStream, sync::Notify, time::timeout};
 use tokio_util::{
     codec::{Framed, LengthDelimitedCodec},
     sync::CancellationToken,
@@ -21,7 +21,7 @@ use super::super::{ConnectionProcessingContext, process_connection};
 use crate::{
     app::{Envelope, PreparedApp, WireframeApp},
     serializer::{BincodeSerializer, Serializer},
-    test_helpers::first_frame_payload,
+    test_helpers::{JoinOutcome, ServerTaskGuard, first_frame_payload},
     testkit::{TestError, TestResult},
 };
 
@@ -62,8 +62,9 @@ pub(super) fn ensure(condition: bool, message: impl Into<String>) -> TestResult 
 pub(super) struct Scenario {
     /// Client end of the in-memory transport.
     pub(super) client: Client,
-    /// Task driving the production connection loop.
-    pub(super) connection: JoinHandle<io::Result<()>>,
+    /// Task driving the production connection loop, guarded so a failed
+    /// assertion still aborts and awaits it.
+    pub(super) connection: ServerTaskGuard<io::Result<()>>,
 }
 
 /// Prepare `app` and spawn its connection over an in-memory transport.
@@ -97,13 +98,13 @@ pub(super) async fn spawn_stoppable_connection(
         .map_err(|error| format!("prepare the application: {error}"))?;
     let (client, server) = tokio::io::duplex(capacity);
     let shutdown = CancellationToken::new();
-    let connection = tokio::spawn({
+    let connection = ServerTaskGuard::new(tokio::spawn({
         let observed = shutdown.clone();
         async move {
             let drain = crate::close::DrainSignal::never();
             process_connection(server, context(&prepared, &observed, &drain)).await
         }
-    });
+    }));
     Ok((
         Scenario {
             client: Framed::new(client, LengthDelimitedCodec::new()),
@@ -220,6 +221,31 @@ pub(super) async fn open_body(
 /// Await `future`, bounding it by [`STEP_WAIT`].
 pub(super) async fn bounded<T>(step: &str, future: impl Future<Output = T>) -> TestResult<T> {
     bounded_for(STEP_WAIT, step, future).await
+}
+
+/// Join the scenario's connection task within `wait`.
+///
+/// The bound lives on the guard rather than around the join future, so an
+/// expired wait aborts and awaits the task before reporting the timeout.
+///
+/// # Errors
+///
+/// Returns an error when the connection task panicked, ended with an I/O
+/// error, or did not finish within `wait`.
+pub(super) async fn settle_connection(
+    wait: Duration,
+    connection: ServerTaskGuard<io::Result<()>>,
+) -> TestResult {
+    match connection.join_within(wait).await {
+        JoinOutcome::Finished(result) => {
+            result?;
+            Ok(())
+        }
+        JoinOutcome::Failed(error) => Err(error.into()),
+        JoinOutcome::TimedOut => {
+            Err(format!("the connection task did not finish within {wait:?}").into())
+        }
+    }
 }
 
 /// Await `future`, bounding it by `wait`.

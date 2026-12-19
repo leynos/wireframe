@@ -4,12 +4,14 @@ use std::{
     fmt::Debug,
     future::Future,
     net::SocketAddr,
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
+use futures::FutureExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -22,8 +24,9 @@ use wireframe::{
     preamble::{Preamble, PreambleDecodeStep, PreambleRejection},
     serializer::BincodeSerializer,
     server::{AppFactory, Bound, WireframeServer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
-use wireframe_testing::{TestResult, unused_listener, wait_for_server_readiness};
+use wireframe_testing::{TestError, TestResult, unused_listener, wait_for_server_readiness};
 
 /// Consumer reasons selecting silence or one of two protocol replies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -130,11 +133,24 @@ where
     Fut: Future<Output = TestResult>,
 {
     let control = server.spawn().await?;
-    wait_for_server_readiness(ready_rx).await?;
-    let result = block(address).await;
+    let body = AssertUnwindSafe(async move {
+        wait_for_server_readiness(ready_rx).await?;
+        block(address).await
+    })
+    .catch_unwind()
+    .await;
     control.stop();
-    timeout(OBSERVE, control.drained()).await??;
-    result
+    let drained = timeout(OBSERVE, control.drained()).await;
+    match body {
+        Ok(result) => {
+            drained??;
+            result
+        }
+        Err(payload) => {
+            let _cleanup = drained;
+            resume_unwind(payload)
+        }
+    }
 }
 
 /// Own the foreground supervisor until a stop signal and bounded join complete.
@@ -151,14 +167,24 @@ where
     Fut: Future<Output = TestResult>,
 {
     let (stop_tx, stop_rx) = oneshot::channel();
-    let task = tokio::spawn(server.run_with_shutdown(async move {
+    let guard = ServerTaskGuard::new(tokio::spawn(server.run_with_shutdown(async move {
         let _stopped = stop_rx.await;
-    }));
-    wait_for_server_readiness(ready_rx).await?;
-    let result = block(address).await;
-    let _stopped = stop_tx.send(());
-    timeout(OBSERVE, task).await???;
-    result
+    })));
+    let ((), outcome) = guard
+        .run_and_join_within(OBSERVE, async move {
+            wait_for_server_readiness(ready_rx).await?;
+            let result = block(address).await;
+            let _stopped = stop_tx.send(());
+            result
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => result.map_err(TestError::from),
+        JoinOutcome::Failed(error) => Err(error.into()),
+        JoinOutcome::TimedOut => {
+            Err(format!("foreground server did not stop within {OBSERVE:?}").into())
+        }
+    }
 }
 
 /// Send a preamble, half-close, and observe exactly the bytes before server close.

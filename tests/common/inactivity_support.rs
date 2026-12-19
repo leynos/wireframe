@@ -22,7 +22,6 @@ use std::{
 use bytes::Bytes;
 use tokio::{
     io::{AsyncReadExt, DuplexStream, duplex},
-    task::JoinHandle,
     time::{Instant, timeout},
 };
 use wireframe::{
@@ -31,6 +30,7 @@ use wireframe::{
     inactivity::{InactivityDecision, InactivityExpiry},
     push::PushHandle,
     serializer::BincodeSerializer,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{TestResult, encode_frame};
 
@@ -161,8 +161,9 @@ impl WireframeProtocol for ScriptedProtocol {
 pub struct Connection {
     /// The peer's end of the stream.
     pub client: DuplexStream,
-    /// Task running the server side of the connection.
-    server: JoinHandle<io::Result<()>>,
+    /// Task running the server side of the connection, guarded so a failed
+    /// assertion still aborts and awaits it.
+    server: ServerTaskGuard<io::Result<()>>,
     /// Number of times the application's teardown callback ran.
     teardowns: Arc<AtomicUsize>,
     /// Virtual instant at which the connection started.
@@ -196,8 +197,9 @@ impl Connection {
             .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
         let (client, server_stream) = duplex(buffer);
         let started = Instant::now();
-        let server =
-            tokio::spawn(async move { prepared.handle_connection_result(server_stream).await });
+        let server = ServerTaskGuard::new(tokio::spawn(async move {
+            prepared.handle_connection_result(server_stream).await
+        }));
         Ok(Self {
             client,
             server,
@@ -225,15 +227,37 @@ impl Connection {
         Ok((received, self.elapsed()))
     }
 
-    /// Wait for the server side to finish and return its teardown count.
+    /// Wait for the server side to finish within [`CLOSE_BOUND`] and return
+    /// its teardown count.
     ///
     /// # Errors
     ///
-    /// Returns an error when the connection task panicked or the connection
-    /// ended with an I/O error: an inactivity close is a normal completion.
-    pub async fn finish(self) -> TestResult<usize> {
-        self.server.await??;
-        Ok(self.teardowns.load(Ordering::SeqCst))
+    /// Returns an error when the connection task panicked, ended with an I/O
+    /// error, or did not finish within [`CLOSE_BOUND`]: an inactivity close is
+    /// a normal completion.
+    pub async fn finish(self) -> TestResult<usize> { self.finish_within(CLOSE_BOUND).await }
+
+    /// Wait for the server side to finish within `bound`.
+    ///
+    /// The bound lives on the guard rather than around this future, so an
+    /// expired wait aborts and awaits the connection task before reporting the
+    /// failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the connection task panicked, ended with an I/O
+    /// error, or did not finish within `bound`.
+    pub async fn finish_within(self, bound: Duration) -> TestResult<usize> {
+        match self.server.join_within(bound).await {
+            JoinOutcome::Finished(result) => {
+                result?;
+                Ok(self.teardowns.load(Ordering::SeqCst))
+            }
+            JoinOutcome::Failed(error) => Err(error.into()),
+            JoinOutcome::TimedOut => {
+                Err(format!("the connection did not finish within {bound:?}").into())
+            }
+        }
     }
 }
 

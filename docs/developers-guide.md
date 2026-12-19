@@ -5010,7 +5010,12 @@ guards in `src/client/tests/streaming_infra.rs` and
 request-hooks BDD worlds, the panic, codec-stateful, client-lifecycle, and
 client-preamble fixtures, the pooled-client fixture in
 `src/test_helpers/pool_client.rs`, the server-side lifecycle and
-terminator-observation tests, and the `ClientMessagingWorld` and
+terminator-observation tests, the typed preamble lifecycle support in
+`tests/preamble/typed_support.rs`, the inactivity connection fixture in
+`tests/common/inactivity_support.rs`, the connection-lifecycle composition test
+in `tests/connection_lifecycle/graceful_close_wins.rs`, the streaming watch
+support in `src/app/inbound_handler/stream_watch_support.rs`, the
+server-runtime unit tests, and the `ClientMessagingWorld` and
 `ClientTracingWorld` BDD fixtures. Other harnesses may still contain ad hoc
 server spawns; when touching one, move it onto the guard rather than copying
 its local pattern.

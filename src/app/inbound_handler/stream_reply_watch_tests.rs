@@ -32,6 +32,7 @@ use super::watch_support::{
     ensure,
     open_body,
     send_complete,
+    settle_connection,
     spawn_connection_buffering,
 };
 use crate::{
@@ -154,16 +155,10 @@ fn expiry_app(started: Arc<Notify>) -> TestResult<App> {
 /// loop observes it, so the upper bound allows a whole step for that to happen.
 /// A connection that waits for the peer to finish reading instead never ends.
 async fn ends_at_the_grace(
-    connection: tokio::task::JoinHandle<std::io::Result<()>>,
+    connection: crate::test_helpers::ServerTaskGuard<std::io::Result<()>>,
     window: Instant,
 ) -> TestResult {
-    let joined = bounded_for(
-        PEER_CLOSED_RESPONSE_GRACE + STEP_WAIT,
-        "the connection ending after the peer half-closed",
-        connection,
-    )
-    .await?;
-    joined??;
+    settle_connection(PEER_CLOSED_RESPONSE_GRACE + STEP_WAIT, connection).await?;
     let elapsed = window.elapsed();
     ensure(
         elapsed >= PEER_CLOSED_RESPONSE_GRACE,

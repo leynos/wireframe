@@ -278,7 +278,6 @@ async fn admission_expiry_scenario(
     release.notify_one();
     let reply = read_reply_within(STEP_WAIT, &mut client, "the buffered probe reply").await?;
     drop(client);
-    connection.abort();
-    let _joined = connection.await;
+    let _cleanup = connection.abort_and_join().await;
     Ok((elapsed, expired, reply, buffered))
 }

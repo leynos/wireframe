@@ -5,7 +5,7 @@
 //! the scheduler stays small enough to review.
 
 use super::*;
-use crate::session::SessionRegistry;
+use crate::{session::SessionRegistry, test_helpers::ServerTaskGuard};
 
 /// What a streaming handler does once its body is released.
 #[derive(Clone, Copy)]
@@ -92,8 +92,8 @@ pub(super) async fn park_one(client: &mut Client, key: u64, body: &[u8]) -> Test
 pub(super) struct Paired {
     /// Client end of the connection under test.
     pub(super) client: Client,
-    /// Task driving it, so an ending can abort or await it.
-    pub(super) connection: JoinHandle<io::Result<()>>,
+    /// Task driving it, guarded so an ending can abort or await it.
+    pub(super) connection: ServerTaskGuard<io::Result<()>>,
     /// Frees the live handler when notified.
     pub(super) release: Arc<Notify>,
     /// Signalled when the drain reaches the gated parked reply.

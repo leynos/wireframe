@@ -8,7 +8,10 @@
 use std::time::Duration;
 
 use super::{support::*, *};
-use crate::close::{CloseMode, CloseRequest};
+use crate::{
+    close::{CloseMode, CloseRequest},
+    test_helpers::JoinOutcome,
+};
 
 /// Full module path of these scenarios, as libtest names them.
 pub(super) const MODULE: &str = module_path!();
@@ -49,8 +52,7 @@ async fn child_normal_exit() -> TestResult {
     println!("scenario={} drained_both=1", Ending::NormalExit.label());
 
     SinkExt::<Bytes>::close(&mut paired.client).await?;
-    let joined = bounded_for(STEP_WAIT, "the connection ending", paired.connection).await?;
-    joined??;
+    settle_connection(STEP_WAIT, paired.connection).await?;
     ensure(
         gauge_reads(&snapshotter, 1.0),
         format!(
@@ -77,10 +79,9 @@ async fn child_task_abort() -> TestResult {
     await_gauge(&snapshotter, 3.0).await?;
     println!("scenario={} parked=3", Ending::TaskAbort.label());
 
-    paired.connection.abort();
-    let joined = bounded_for(STEP_WAIT, "the aborted task ending", paired.connection).await?;
+    let joined = paired.connection.abort_and_join().await;
     ensure(
-        joined.is_err_and(|error| error.is_cancelled()),
+        joined.is_ok_and(|outcome| outcome.is_none()),
         "the connection task must end because it was cancelled",
     )?;
     ensure(
@@ -112,9 +113,9 @@ async fn child_handler_panic() -> TestResult {
 
     // Free the live handler, whose configured ending is to panic.
     paired.release.notify_one();
-    let joined = bounded_for(STEP_WAIT, "the panicking handler ending", paired.connection).await?;
+    let joined = paired.connection.join_within(STEP_WAIT).await;
     ensure(
-        joined.is_err_and(|error| error.is_panic()),
+        matches!(joined, JoinOutcome::Failed(error) if error.is_panic()),
         "the handler panic must end the connection task",
     )?;
     ensure(
@@ -169,8 +170,7 @@ async fn child_close_during_drain() -> TestResult {
         end.is_none(),
         "the second parked message must not be dispatched after the close",
     )?;
-    let joined = bounded_for(STEP_WAIT, "the connection ending", paired.connection).await?;
-    joined??;
+    settle_connection(STEP_WAIT, paired.connection).await?;
     ensure(
         gauge_reads(&snapshotter, 1.0),
         format!(
