@@ -3830,7 +3830,13 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 `memchr::memmem::find` for its bounded CRLF search in
 `examples/resp_codec_impl/line.rs`, and the dependency stays out of the runtime
 `[dependencies]` table, which
-`tests/workflow_contracts/dependency_scoping_test.py` enforces.
+`tests/workflow_contracts/dependency_scoping_test.py` enforces. `rstest_reuse`
+(`0.7.2`) and `tokio-test` (`0.4.5`) are root `[dev-dependencies]` for the
+guides' examples: the template example in
+`docs/rust-testing-with-rstest-fixtures.md` uses `rstest_reuse`, and
+`docs/mocking-network-outages-in-rust.md` uses `tokio_test::io::Builder` for
+simulated transports. The workspace builds both crates so guide fences can
+compile against them instead of being rendered untested.
 
 The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
 the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
@@ -4276,6 +4282,12 @@ an empty first token, and it rejects `ignore`, `no_run`, `compile_fail` and
 `should_panic` used alone, because a fence whose only info is a Rustdoc
 attribute names no language. Write `rust,ignore` for an excerpt that must not
 be compiled and `rust,no_run` for one that must compile without running.
+
+The accepted Rust fence labels are listed in
+`tests/documentation_examples_tests/example_validation.rs`: `rust`,
+`rust,no_run`, `rust,compile_fail` and `rust,test_harness`. A
+`rust,test_harness` fence runs under a test harness, so its `#[test]` functions
+execute instead of merely compiling.
 
 The published-document inventory and shared loader live in
 `tests/common/tested_examples.rs`. The integration test and the

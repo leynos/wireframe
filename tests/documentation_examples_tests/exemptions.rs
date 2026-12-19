@@ -8,6 +8,9 @@ use rstest::rstest;
 
 use crate::repo_access;
 
+#[path = "exemptions/properties.rs"]
+mod properties;
+
 /// Every document that keeps `rust,ignore` fences, with the count it keeps.
 ///
 /// The ledger is the contract behind the figure recorded in the developers'
