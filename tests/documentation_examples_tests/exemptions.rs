@@ -12,6 +12,9 @@ use crate::repo_access;
 #[path = "exemptions/properties.rs"]
 mod properties;
 
+#[path = "exemptions/rustdoc.rs"]
+mod rustdoc;
+
 #[path = "exemptions/scan.rs"]
 mod scan;
 
@@ -207,21 +210,9 @@ pub(super) fn ignored_fence_count(source: Source<'_>) -> usize {
     ignored_fence_count_in_lines(source.0.lines().map(Line))
 }
 
-/// Extract the Markdown text of a Rustdoc comment line.
-fn rustdoc_comment_line(line: Line<'_>) -> Option<Line<'_>> {
-    let trimmed = line.0.trim_start();
-    let rest = trimmed
-        .strip_prefix("///")
-        .or_else(|| trimmed.strip_prefix("//!"))?;
-    if rest.starts_with('/') {
-        return None;
-    }
-    Some(Line(rest.strip_prefix(' ').unwrap_or(rest)))
-}
-
 /// Count the `rust,ignore` fences in Rustdoc comments in a Rust source file.
 pub(super) fn ignored_rustdoc_fence_count(source: Source<'_>) -> usize {
-    ignored_fence_count_in_lines(source.0.lines().map(Line).filter_map(rustdoc_comment_line))
+    ignored_fence_count_in_lines(rustdoc::comment_lines(source))
 }
 
 /// Read the figure the developers' guide states for the exemption count.
