@@ -347,40 +347,34 @@ fn judge_at_the_grace(
     outcome.map_err(|error| TestError::Msg(format!("the connection must not fail: {error}")))
 }
 
+/// How the peer stops observing a terminator it never reads.
+#[derive(Clone, Copy)]
+enum BlockedPeer {
+    /// The peer half-closes its sending side.
+    HalfClosed,
+    /// The peer buffers a second request without closing.
+    Buffered,
+}
+
 /// A half-closed peer releases a terminator it never reads.
 ///
-/// The peer stops sending and never reads, and the transport holds less than
-/// one frame, so the terminator write cannot complete. The half-close must
-/// bound that write: the connection ends at the idle grace rather than pinning
-/// the connection task.
+/// The half-close bounds the blocked write at the idle grace.
 #[tokio::test(start_paused = true)]
 async fn a_half_closed_peer_releases_a_blocked_terminator() -> TestResult {
-    let Scenario { client, connection } = spawn_scenario_with(BLOCKED_CAPACITY).await?;
-    let (reader, mut writer) = tokio::io::split(client);
-    // Kept alive but never polled, so the terminator write stays blocked
-    // until the connection's idle grace releases it.
-    let _unread = reader;
-    let window_start = Arc::new(OnceLock::new());
-    let recorded_start = Arc::clone(&window_start);
-    let ((), outcome) = connection
-        .run_and_join_within(IDLE_GRACE + GRACE_TOLERANCE, async move {
-            writer.write_all(&request_bytes(EMPTY_ROUTE)?).await?;
-            writer.shutdown().await?;
-            let _recorded = recorded_start.set(tokio::time::Instant::now());
-            Ok::<(), TestError>(())
-        })
-        .await?;
-    judge_at_the_grace(&window_start, outcome)
+    blocked_terminator_grace(BlockedPeer::HalfClosed).await
 }
 
 /// A buffered request releases a terminator the peer never reads.
 ///
-/// The second request is buffered while the first response's terminator is
-/// still blocked, so the read half stops being polled. That observation change
-/// must bound the terminator write: the connection ends at the idle grace
-/// instead of waiting for a peer that will never read.
+/// The second request is buffered while the terminator write is blocked, so
+/// the observation change bounds it at the idle grace.
 #[tokio::test(start_paused = true)]
 async fn a_buffered_request_releases_a_blocked_terminator() -> TestResult {
+    blocked_terminator_grace(BlockedPeer::Buffered).await
+}
+
+/// Drive the blocked-peer scenario and judge that it ends at the idle grace.
+async fn blocked_terminator_grace(peer: BlockedPeer) -> TestResult {
     let Scenario { client, connection } = spawn_scenario_with(BLOCKED_CAPACITY).await?;
     let (reader, mut writer) = tokio::io::split(client);
     // Kept alive but never polled, so the terminator write stays blocked
@@ -391,7 +385,12 @@ async fn a_buffered_request_releases_a_blocked_terminator() -> TestResult {
     let ((), outcome) = connection
         .run_and_join_within(IDLE_GRACE + GRACE_TOLERANCE, async move {
             writer.write_all(&request_bytes(EMPTY_ROUTE)?).await?;
-            writer.write_all(&request_bytes(FOLLOW_UP_ROUTE)?).await?;
+            match peer {
+                BlockedPeer::HalfClosed => writer.shutdown().await?,
+                BlockedPeer::Buffered => {
+                    writer.write_all(&request_bytes(FOLLOW_UP_ROUTE)?).await?;
+                }
+            }
             let _recorded = recorded_start.set(tokio::time::Instant::now());
             Ok::<(), TestError>(())
         })

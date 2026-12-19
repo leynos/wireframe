@@ -10,11 +10,22 @@ use std::time::Duration;
 use super::{support::*, *};
 use crate::{
     close::{CloseMode, CloseRequest},
-    test_helpers::JoinOutcome,
+    push::PushHandle,
 };
 
 /// Full module path of these scenarios, as libtest names them.
 pub(super) const MODULE: &str = module_path!();
+
+/// Return the single handle the scenario's connection registered.
+fn only_active_handle(paired: &Paired) -> TestResult<PushHandle<Bytes>> {
+    paired
+        .registry
+        .active_handles()
+        .into_iter()
+        .next()
+        .map(|(_, handle)| handle)
+        .ok_or_else(|| TestError::Msg("the connection should be registered".into()))
+}
 
 /// Drive the normal ending: two parked messages drain before the loop returns.
 ///
@@ -31,36 +42,44 @@ pub(super) const MODULE: &str = module_path!();
 )]
 async fn child_normal_exit() -> TestResult {
     let snapshotter = install_recorder()?;
-    let _sentinel = parked_sentinel().await?;
-    await_gauge(&snapshotter, 1.0).await?;
-    let mut paired = parked_pair(AfterRelease::Reply).await?;
-    await_gauge(&snapshotter, 3.0).await?;
-    println!("scenario={} parked=3", Ending::NormalExit.label());
+    let sentinel = parked_sentinel().await?;
+    sentinel
+        .run(|| async {
+            await_gauge(&snapshotter, 1.0).await?;
+            let parked = parked_pair(AfterRelease::Reply).await?;
+            await_gauge(&snapshotter, 3.0).await?;
+            println!("scenario={} parked=3", Ending::NormalExit.label());
 
-    answer_live_body(&mut paired).await?;
-    ensure(
-        gauge_reads(&snapshotter, 2.0),
-        format!(
-            "two messages are still parked while a reply is pending, gauge reads {}",
-            parked_gauge(&snapshotter)
-        ),
-    )?;
-    println!("scenario={} drained_one=2", Ending::NormalExit.label());
+            parked
+                .run(PairedEnding::Join, async |paired| {
+                    answer_live_body(paired).await?;
+                    ensure(
+                        gauge_reads(&snapshotter, 2.0),
+                        format!(
+                            "two messages are still parked while a reply is pending, gauge reads \
+                             {}",
+                            parked_gauge(&snapshotter)
+                        ),
+                    )?;
+                    println!("scenario={} drained_one=2", Ending::NormalExit.label());
 
-    answer_parked_pair(&mut paired).await?;
-    await_gauge(&snapshotter, 1.0).await?;
-    println!("scenario={} drained_both=1", Ending::NormalExit.label());
+                    answer_parked_pair(paired).await?;
+                    await_gauge(&snapshotter, 1.0).await?;
+                    println!("scenario={} drained_both=1", Ending::NormalExit.label());
 
-    SinkExt::<Bytes>::close(&mut paired.client).await?;
-    settle_connection(STEP_WAIT, paired.connection).await?;
-    ensure(
-        gauge_reads(&snapshotter, 1.0),
-        format!(
-            "a returned connection must leave only the sentinel parked, gauge reads {}",
-            parked_gauge(&snapshotter)
-        ),
-    )?;
-    Ok(())
+                    SinkExt::<Bytes>::close(&mut paired.client).await?;
+                    Ok(())
+                })
+                .await?;
+            ensure(
+                gauge_reads(&snapshotter, 1.0),
+                format!(
+                    "a returned connection must leave only the sentinel parked, gauge reads {}",
+                    parked_gauge(&snapshotter)
+                ),
+            )
+        })
+        .await
 }
 
 /// Drive the cancelled ending: the task is aborted while two messages are
@@ -73,26 +92,28 @@ async fn child_normal_exit() -> TestResult {
 )]
 async fn child_task_abort() -> TestResult {
     let snapshotter = install_recorder()?;
-    let _sentinel = parked_sentinel().await?;
-    await_gauge(&snapshotter, 1.0).await?;
-    let paired = parked_pair(AfterRelease::Reply).await?;
-    await_gauge(&snapshotter, 3.0).await?;
-    println!("scenario={} parked=3", Ending::TaskAbort.label());
+    let sentinel = parked_sentinel().await?;
+    sentinel
+        .run(|| async {
+            await_gauge(&snapshotter, 1.0).await?;
+            let paired = parked_pair(AfterRelease::Reply).await?;
+            await_gauge(&snapshotter, 3.0).await?;
+            println!("scenario={} parked=3", Ending::TaskAbort.label());
 
-    let joined = paired.connection.abort_and_join().await;
-    ensure(
-        joined.is_ok_and(|outcome| outcome.is_none()),
-        "the connection task must end because it was cancelled",
-    )?;
-    ensure(
-        gauge_reads(&snapshotter, 1.0),
-        format!(
-            "a cancelled connection must release what it parked, gauge reads {}",
-            parked_gauge(&snapshotter)
-        ),
-    )?;
-    println!("scenario={} aborted=1", Ending::TaskAbort.label());
-    Ok(())
+            paired
+                .run(PairedEnding::Abort, async |_paired| Ok(()))
+                .await?;
+            ensure(
+                gauge_reads(&snapshotter, 1.0),
+                format!(
+                    "a cancelled connection must release what it parked, gauge reads {}",
+                    parked_gauge(&snapshotter)
+                ),
+            )?;
+            println!("scenario={} aborted=1", Ending::TaskAbort.label());
+            Ok(())
+        })
+        .await
 }
 
 /// Drive the unwinding ending: a streaming handler panics while two messages
@@ -105,28 +126,32 @@ async fn child_task_abort() -> TestResult {
 )]
 async fn child_handler_panic() -> TestResult {
     let snapshotter = install_recorder()?;
-    let _sentinel = parked_sentinel().await?;
-    await_gauge(&snapshotter, 1.0).await?;
-    let paired = parked_pair(AfterRelease::Panic).await?;
-    await_gauge(&snapshotter, 3.0).await?;
-    println!("scenario={} parked=3", Ending::HandlerPanic.label());
+    let sentinel = parked_sentinel().await?;
+    sentinel
+        .run(|| async {
+            await_gauge(&snapshotter, 1.0).await?;
+            let parked = parked_pair(AfterRelease::Panic).await?;
+            await_gauge(&snapshotter, 3.0).await?;
+            println!("scenario={} parked=3", Ending::HandlerPanic.label());
 
-    // Free the live handler, whose configured ending is to panic.
-    paired.release.notify_one();
-    let joined = paired.connection.join_within(STEP_WAIT).await;
-    ensure(
-        matches!(joined, JoinOutcome::Failed(error) if error.is_panic()),
-        "the handler panic must end the connection task",
-    )?;
-    ensure(
-        gauge_reads(&snapshotter, 1.0),
-        format!(
-            "an unwinding connection must release what it parked, gauge reads {}",
-            parked_gauge(&snapshotter)
-        ),
-    )?;
-    println!("scenario={} panicked=1", Ending::HandlerPanic.label());
-    Ok(())
+            // Free the live handler, whose configured ending is to panic.
+            parked
+                .run(PairedEnding::HandlerPanic, async |paired| {
+                    paired.release.notify_one();
+                    Ok(())
+                })
+                .await?;
+            ensure(
+                gauge_reads(&snapshotter, 1.0),
+                format!(
+                    "an unwinding connection must release what it parked, gauge reads {}",
+                    parked_gauge(&snapshotter)
+                ),
+            )?;
+            println!("scenario={} panicked=1", Ending::HandlerPanic.label());
+            Ok(())
+        })
+        .await
 }
 
 /// Drive the closing ending: a graceful close lands while two messages are
@@ -139,45 +164,50 @@ async fn child_handler_panic() -> TestResult {
 )]
 async fn child_close_during_drain() -> TestResult {
     let snapshotter = install_recorder()?;
-    let _sentinel = parked_sentinel().await?;
-    await_gauge(&snapshotter, 1.0).await?;
-    let mut paired = parked_pair(AfterRelease::Reply).await?;
-    await_gauge(&snapshotter, 3.0).await?;
-    println!("scenario={} parked=3", Ending::CloseDuringDrain.label());
+    let sentinel = parked_sentinel().await?;
+    sentinel
+        .run(|| async {
+            await_gauge(&snapshotter, 1.0).await?;
+            let parked = parked_pair(AfterRelease::Reply).await?;
+            await_gauge(&snapshotter, 3.0).await?;
+            println!("scenario={} parked=3", Ending::CloseDuringDrain.label());
 
-    // The drain starts with the gated message and holds there, so the second
-    // message is still parked when the close is recorded.
-    answer_live_body(&mut paired).await?;
-    let handle = paired
-        .registry
-        .active_handles()
-        .into_iter()
-        .next()
-        .map(|(_, handle)| handle)
-        .ok_or_else(|| TestError::Msg("the connection should be registered".into()))?;
-    let request = handle.request_close(CloseMode::graceful(Duration::from_secs(60)));
-    ensure(
-        request == Ok(CloseRequest::Accepted),
-        format!("the close request should be recorded: {request:?}"),
-    )?;
-    paired.gate_release.notify_one();
-    ensure(
-        read_reply(&mut paired.client, "the first parked reply").await? == b"done".to_vec(),
-        "the reply already dispatched before the close must be written",
-    )?;
-    let end = bounded_for(STEP_WAIT, "the end of the stream", paired.client.next()).await?;
-    ensure(
-        end.is_none(),
-        "the second parked message must not be dispatched after the close",
-    )?;
-    settle_connection(STEP_WAIT, paired.connection).await?;
-    ensure(
-        gauge_reads(&snapshotter, 1.0),
-        format!(
-            "a closed connection must release what it parked, gauge reads {}",
-            parked_gauge(&snapshotter)
-        ),
-    )?;
-    println!("scenario={} closed=1", Ending::CloseDuringDrain.label());
-    Ok(())
+            parked
+                .run(PairedEnding::Join, async |paired| {
+                    // The drain starts with the gated message and holds there,
+                    // so the second message is still parked when the close is
+                    // recorded.
+                    answer_live_body(paired).await?;
+                    let handle = only_active_handle(paired)?;
+                    let request =
+                        handle.request_close(CloseMode::graceful(Duration::from_secs(60)));
+                    ensure(
+                        request == Ok(CloseRequest::Accepted),
+                        format!("the close request should be recorded: {request:?}"),
+                    )?;
+                    paired.gate_release.notify_one();
+                    ensure(
+                        read_reply(&mut paired.client, "the first parked reply").await?
+                            == b"done".to_vec(),
+                        "the reply already dispatched before the close must be written",
+                    )?;
+                    let end = bounded_for(STEP_WAIT, "the end of the stream", paired.client.next())
+                        .await?;
+                    ensure(
+                        end.is_none(),
+                        "the second parked message must not be dispatched after the close",
+                    )
+                })
+                .await?;
+            ensure(
+                gauge_reads(&snapshotter, 1.0),
+                format!(
+                    "a closed connection must release what it parked, gauge reads {}",
+                    parked_gauge(&snapshotter)
+                ),
+            )?;
+            println!("scenario={} closed=1", Ending::CloseDuringDrain.label());
+            Ok(())
+        })
+        .await
 }

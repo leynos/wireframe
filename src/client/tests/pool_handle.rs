@@ -206,31 +206,60 @@ async fn handle_acquire_dropped_waiter_does_not_leak_capacity(
     .await
 }
 
+/// One pooled handle exchange: the payloads sent and the restart that follows.
+struct HandleExchange {
+    /// First request payload and the response expected for it.
+    first: u8,
+    /// Second request payload and the response expected for it.
+    second: u8,
+    /// Whether the handle must be recycled before the second call.
+    recycle: bool,
+}
+
+/// Run a handle exchange against a pooled server and check its preamble use.
+async fn run_handle_exchange(
+    config: ClientPoolConfig,
+    busy_timeout: Duration,
+    exchange: HandleExchange,
+) -> TestResult {
+    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+    run_pool_server_scenario(PoolServerBehavior::EchoPong, async move |server| {
+        let pool =
+            build_pooled_client(server.addr, config, Arc::clone(&preamble_callback_count)).await?;
+        let mut handle = pool.handle();
+
+        let first: Pong = handle.call(&Ping(exchange.first)).await?;
+        assert_eq!(first, Pong(exchange.first));
+        if exchange.recycle {
+            advance(busy_timeout).await;
+            tokio::task::yield_now().await;
+        }
+        let second: Pong = handle.call(&Ping(exchange.second)).await?;
+        assert_eq!(second, Pong(exchange.second));
+
+        let expected = usize::from(exchange.recycle) + 1;
+        assert_eq!(preamble_callback_count.load(Ordering::SeqCst), expected);
+        assert_eq!(server.preamble_count(), expected);
+        assert_eq!(server.connection_count(), expected);
+        Ok(())
+    })
+    .await
+}
+
 #[rstest]
 #[tokio::test]
 async fn handle_path_preserves_warm_reuse_and_preamble(
     client_pool_config: ClientPoolConfig,
 ) -> TestResult {
-    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    run_pool_server_scenario(PoolServerBehavior::EchoPong, async move |server| {
-        let pool = build_pooled_client(
-            server.addr,
-            client_pool_config.pool_size(1),
-            Arc::clone(&preamble_callback_count),
-        )
-        .await?;
-        let mut handle = pool.handle();
-
-        let first: Pong = handle.call(&Ping(7)).await?;
-        let second: Pong = handle.call(&Ping(8)).await?;
-
-        assert_eq!(first, Pong(7));
-        assert_eq!(second, Pong(8));
-        assert_eq!(preamble_callback_count.load(Ordering::SeqCst), 1);
-        assert_eq!(server.preamble_count(), 1);
-        assert_eq!(server.connection_count(), 1);
-        Ok(())
-    })
+    run_handle_exchange(
+        client_pool_config.pool_size(1),
+        Duration::ZERO,
+        HandleExchange {
+            first: 7,
+            second: 8,
+            recycle: false,
+        },
+    )
     .await
 }
 
@@ -240,28 +269,14 @@ async fn handle_path_recycles_after_idle_timeout(
     client_pool_config: ClientPoolConfig,
 ) -> TestResult {
     let idle_timeout = Duration::from_millis(50);
-    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    run_pool_server_scenario(PoolServerBehavior::EchoPong, async move |server| {
-        let pool = build_pooled_client(
-            server.addr,
-            client_pool_config.pool_size(1).idle_timeout(idle_timeout),
-            Arc::clone(&preamble_callback_count),
-        )
-        .await?;
-        let mut handle = pool.handle();
-
-        let first: Pong = handle.call(&Ping(1)).await?;
-        assert_eq!(first, Pong(1));
-
-        advance(idle_timeout + idle_timeout).await;
-        tokio::task::yield_now().await;
-
-        let second: Pong = handle.call(&Ping(2)).await?;
-        assert_eq!(second, Pong(2));
-        assert_eq!(preamble_callback_count.load(Ordering::SeqCst), 2);
-        assert_eq!(server.preamble_count(), 2);
-        assert_eq!(server.connection_count(), 2);
-        Ok(())
-    })
+    run_handle_exchange(
+        client_pool_config.pool_size(1).idle_timeout(idle_timeout),
+        idle_timeout + idle_timeout,
+        HandleExchange {
+            first: 1,
+            second: 2,
+            recycle: true,
+        },
+    )
     .await
 }

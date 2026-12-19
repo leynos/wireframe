@@ -292,46 +292,72 @@ async fn handler_panic_over_tcp_finalizes_and_serves_the_next_connection() -> Te
         return Err(error);
     }
 
-    let teardowns_in_body = Arc::clone(&teardowns);
-    let handler_calls_in_body = Arc::clone(&handler_calls);
-    let receipts_in_body = Arc::clone(&receipts);
+    let observation = PanicObservation {
+        address,
+        teardowns,
+        handler_calls,
+        receipts,
+    };
     let ((), outcome) = server_task
-        .run_and_join_within(Duration::from_secs(10), async move {
-            let frame = build_frame(1, vec![b'X'])?;
-            send_frame_expecting_closure(address, &frame).await?;
-            wait_for_teardown(&teardowns_in_body, 1).await?;
-
-            let healthy = exchange_frame(address, frame).await?;
-            check_equal(
-                &healthy.is_empty(),
-                &false,
-                "the healthy connection should receive a response",
-            )?;
-            wait_for_teardown(&teardowns_in_body, 2).await?;
-
-            shutdown_tx
-                .send(())
-                .map_err(|()| "server shutdown receiver was dropped")?;
-            check_equal(
-                &teardowns_in_body.load(Ordering::SeqCst),
-                &2usize,
-                "teardown should run once per accepted connection",
-            )?;
-            check_equal(
-                &handler_calls_in_body.load(Ordering::SeqCst),
-                &2usize,
-                "both connections should reach the handler",
-            )?;
-            let mut received = receipts_in_body.lock().expect("receipt log").clone();
-            received.sort_unstable();
-            check_equal(
-                &received,
-                &vec![1_u64, 2],
-                "each connection should receive exactly one teardown receipt",
-            )?;
-            Ok::<(), TestError>(())
-        })
+        .run_and_join_within(
+            Duration::from_secs(10),
+            verify_connections_after_panic(observation, shutdown_tx),
+        )
         .await?;
     join_server_outcome(outcome)?;
     wait_for_listener_release(address).await
+}
+
+/// Shared observations for the panicking-connection test.
+struct PanicObservation {
+    address: SocketAddr,
+    teardowns: Arc<AtomicUsize>,
+    handler_calls: Arc<AtomicUsize>,
+    receipts: Arc<Mutex<Vec<u64>>>,
+}
+
+/// Exercise the panicking and healthy connections and check their receipts.
+async fn verify_connections_after_panic(
+    observation: PanicObservation,
+    shutdown_tx: tokio::sync::oneshot::Sender<()>,
+) -> TestResult<()> {
+    let PanicObservation {
+        address,
+        teardowns,
+        handler_calls,
+        receipts,
+    } = observation;
+    let frame = build_frame(1, vec![b'X'])?;
+    send_frame_expecting_closure(address, &frame).await?;
+    wait_for_teardown(&teardowns, 1).await?;
+
+    let healthy = exchange_frame(address, frame).await?;
+    check_equal(
+        &healthy.is_empty(),
+        &false,
+        "the healthy connection should receive a response",
+    )?;
+    wait_for_teardown(&teardowns, 2).await?;
+
+    shutdown_tx
+        .send(())
+        .map_err(|()| "server shutdown receiver was dropped")?;
+    check_equal(
+        &teardowns.load(Ordering::SeqCst),
+        &2usize,
+        "teardown should run once per accepted connection",
+    )?;
+    check_equal(
+        &handler_calls.load(Ordering::SeqCst),
+        &2usize,
+        "both connections should reach the handler",
+    )?;
+    let mut received = receipts.lock().expect("receipt log").clone();
+    received.sort_unstable();
+    check_equal(
+        &received,
+        &vec![1_u64, 2],
+        "each connection should receive exactly one teardown receipt",
+    )?;
+    Ok(())
 }

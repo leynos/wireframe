@@ -98,33 +98,44 @@ fn fragmented_harness() -> TestResult<UnifiedCodecHarness> {
 #[rstest]
 #[tokio::test]
 async fn handler_response_round_trips_through_pipeline() -> TestResult {
-    let unfragmented_harness = setup_harness(None)?;
+    unfragmented_round_trip(&[vec![1, 2, 3, 4, 5]]).await
+}
+
+/// Send `payloads` over an unfragmented pipeline and check every round trip.
+async fn unfragmented_round_trip(payloads: &[Vec<u8>]) -> TestResult {
     let UnifiedCodecHarness {
         mut client,
         server,
         mut rx,
-    } = unfragmented_harness;
+    } = setup_harness(None)?;
 
-    run_against_server(server, async {
-        let payload = vec![1, 2, 3, 4, 5];
-        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
-
-        send_one(&mut client, &request).await?;
+    run_against_server(server, async move {
+        for payload in payloads {
+            let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+            send_one(&mut client, &request).await?;
+        }
         client.get_mut().shutdown().await?;
 
-        // Handler received the payload
-        let observed = timeout(Duration::from_secs(1), rx.recv())
-            .await?
-            .ok_or(TestError::Setup("handler payload missing"))?;
-        assert_eq!(observed, payload, "handler should receive original payload");
+        // Every request reaches the handler before any response is read.
+        for expected in payloads {
+            let observed = timeout(Duration::from_secs(1), rx.recv())
+                .await?
+                .ok_or(TestError::Setup("handler payload missing"))?;
+            assert_eq!(
+                &observed, expected,
+                "handler should receive original payload"
+            );
+        }
 
-        // Response arrives back
-        let response = recv_one(&mut client).await?;
-        let response_payload = response.into_parts().into_payload();
-        assert_eq!(
-            response_payload, payload,
-            "response payload should match request"
-        );
+        // Every response arrives in request order.
+        for expected in payloads {
+            let response = recv_one(&mut client).await?;
+            let response_payload = response.into_parts().into_payload();
+            assert_eq!(
+                &response_payload, expected,
+                "response payload should match request"
+            );
+        }
         Ok::<_, TestError>(())
     })
     .await?;
@@ -236,43 +247,8 @@ async fn small_payload_passes_unfragmented(
 #[rstest]
 #[tokio::test]
 async fn multiple_sequential_requests_through_pipeline() -> TestResult {
-    let unfragmented_harness = setup_harness(None)?;
-    let UnifiedCodecHarness {
-        mut client,
-        server,
-        mut rx,
-    } = unfragmented_harness;
-
-    run_against_server(server, async {
-        let payloads: Vec<Vec<u8>> = (0..5).map(|i| vec![i; 8]).collect();
-
-        for payload in &payloads {
-            let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
-            send_one(&mut client, &request).await?;
-        }
-        client.get_mut().shutdown().await?;
-
-        // All handlers should fire
-        for expected in &payloads {
-            let observed = timeout(Duration::from_secs(1), rx.recv())
-                .await?
-                .ok_or(TestError::Setup("handler payload missing"))?;
-            assert_eq!(&observed, expected, "&observed should equal expected");
-        }
-
-        // All responses should arrive
-        for expected in &payloads {
-            let response = recv_one(&mut client).await?;
-            let response_payload = response.into_parts().into_payload();
-            assert_eq!(
-                &response_payload, expected,
-                "&response_payload should equal expected"
-            );
-        }
-        Ok::<_, TestError>(())
-    })
-    .await?;
-    Ok(())
+    let payloads: Vec<Vec<u8>> = (0..5).map(|i| vec![i; 8]).collect();
+    unfragmented_round_trip(&payloads).await
 }
 
 // ---------------------------------------------------------------------------

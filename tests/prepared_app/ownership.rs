@@ -183,6 +183,15 @@ async fn connection_and_root_clone_keep_every_probe_alive() -> TestResult<()> {
         JoinOutcome::TimedOut => return Err("connection did not finish".into()),
     }
 
+    assert_connection_released(&ledger, &tokens, root)
+}
+
+/// Check the connection-only teardown and then the final root release.
+fn assert_connection_released(
+    ledger: &DropLedger,
+    tokens: &Recorder,
+    root: Arc<ProbePrepared>,
+) -> TestResult<()> {
     let created = tokens.created_ids();
     check_equal(
         &tokens.dropped_ids(),
@@ -194,8 +203,7 @@ async fn connection_and_root_clone_keep_every_probe_alive() -> TestResult<()> {
         &true,
         "dropping the connection future must not drop the shared root's values",
     )?;
-
-    check_final_root_drop(&ledger, root)
+    check_final_root_drop(ledger, root)
 }
 
 /// Drop every root clone and assert each probe releases exactly once.

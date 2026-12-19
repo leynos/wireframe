@@ -10,7 +10,7 @@ use futures::{FutureExt, future::BoxFuture};
 use rstest::rstest;
 use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
 use wireframe::{
-    client::{ClientError, WireframeClient},
+    client::{ClientError, WireframeClient, WireframeClientBuilder},
     preamble::{DEFAULT_PREAMBLE_TIMEOUT, write_preamble},
     test_helpers::ServerTaskGuard,
 };
@@ -92,6 +92,112 @@ async fn run_timeout_exchange(
     Ok(())
 }
 
+/// How the silent-peer deadline is configured.
+#[derive(Clone, Copy)]
+enum SilentDeadline {
+    /// Use the client's default preamble deadline.
+    Default,
+    /// Set `deadline` before selecting the preamble.
+    Configured(Duration),
+}
+
+impl SilentDeadline {
+    /// Apply this case's timeout ordering to the client builder.
+    fn configure(self, builder: WireframeClientBuilder) -> WireframeClientBuilder {
+        match self {
+            Self::Default => builder,
+            Self::Configured(deadline) => builder.preamble_timeout(deadline),
+        }
+    }
+
+    /// Preamble version sent by this case.
+    fn preamble_version(self) -> u16 {
+        match self {
+            Self::Default => 7,
+            Self::Configured(_) => 10,
+        }
+    }
+
+    /// Shortest elapsed time the case accepts.
+    fn expected(self) -> Duration {
+        match self {
+            Self::Default => DEFAULT_PREAMBLE_TIMEOUT,
+            Self::Configured(deadline) => deadline,
+        }
+    }
+
+    /// Longest elapsed time the case accepts.
+    fn upper_bound(self) -> Duration {
+        match self {
+            Self::Default => DEFAULT_PREAMBLE_TIMEOUT + Duration::from_secs(1),
+            Self::Configured(_) => DEFAULT_PREAMBLE_TIMEOUT,
+        }
+    }
+
+    /// Diagnostic name for this case's deadline.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Configured(_) => "configured",
+        }
+    }
+}
+
+/// A peer that accepts the preamble and never answers must time out.
+async fn silent_peer_times_out(case: SilentDeadline) -> TestResult {
+    let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
+        let _stream = stream;
+        std::future::pending::<io::Result<()>>().await
+    })
+    .await?;
+
+    let ((), server_result) = server
+        .run_and_abort(async move {
+            let started = tokio::time::Instant::now();
+            let builder = case.configure(WireframeClient::builder());
+            let connect = tokio::spawn(async move {
+                builder
+                    .with_preamble(TestPreamble::new(case.preamble_version()))
+                    .on_preamble_success(read_reply_byte)
+                    .connect(addr)
+                    .await
+            });
+
+            seen_rx.await?;
+            tokio::time::pause();
+            let result = connect.await?;
+            let elapsed = started.elapsed();
+
+            check(
+                matches!(&result, Err(ClientError::PreambleTimeout)),
+                format!(
+                    "expected the {} deadline to fire, got {result:?}",
+                    case.label()
+                ),
+            )?;
+            check(
+                elapsed >= case.expected(),
+                format!(
+                    "the exchange ended at {elapsed:?}, before the {} deadline",
+                    case.label()
+                ),
+            )?;
+            check(
+                elapsed < case.upper_bound(),
+                format!(
+                    "the exchange outlived the {} deadline by too much: {elapsed:?}",
+                    case.label()
+                ),
+            )?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    if let Some(server_outcome) = server_result {
+        server_outcome?;
+    }
+    Ok(())
+}
+
 #[rstest]
 #[tokio::test]
 async fn client_preamble_timeout_triggers_failure() -> TestResult {
@@ -127,51 +233,7 @@ async fn client_preamble_timeout_triggers_failure_scenario() -> TestResult {
 /// bounded by the default deadline.
 #[tokio::test]
 async fn default_preamble_deadline_bounds_a_silent_peer() -> TestResult {
-    under_watchdog(default_preamble_deadline_bounds_a_silent_peer_scenario()).await
-}
-
-async fn default_preamble_deadline_bounds_a_silent_peer_scenario() -> TestResult {
-    let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
-        let _stream = stream;
-        std::future::pending::<io::Result<()>>().await
-    })
-    .await?;
-
-    let ((), server_result) = server
-        .run_and_abort(async move {
-            let started = tokio::time::Instant::now();
-            let connect = tokio::spawn(async move {
-                WireframeClient::builder()
-                    .with_preamble(TestPreamble::new(7))
-                    .on_preamble_success(read_reply_byte)
-                    .connect(addr)
-                    .await
-            });
-
-            seen_rx.await?;
-            tokio::time::pause();
-            let result = connect.await?;
-            let elapsed = started.elapsed();
-
-            check(
-                matches!(&result, Err(ClientError::PreambleTimeout)),
-                format!("expected the default deadline to fire, got {result:?}"),
-            )?;
-            check(
-                elapsed >= DEFAULT_PREAMBLE_TIMEOUT,
-                format!("the exchange ended at {elapsed:?}, before the default deadline"),
-            )?;
-            check(
-                elapsed < DEFAULT_PREAMBLE_TIMEOUT + Duration::from_secs(1),
-                format!("the exchange outlived the default deadline by too much: {elapsed:?}"),
-            )?;
-            Ok::<(), TestError>(())
-        })
-        .await?;
-    if let Some(server_outcome) = server_result {
-        server_outcome?;
-    }
-    Ok(())
+    under_watchdog(silent_peer_times_out(SilentDeadline::Default)).await
 }
 
 /// The failure callback must observe the deadline failure.
@@ -271,54 +333,9 @@ async fn disabled_deadline_waits_for_a_late_acknowledgement_scenario() -> TestRe
 /// A deadline set before `with_preamble` must still bound the exchange.
 #[tokio::test]
 async fn deadline_set_before_with_preamble_is_kept() -> TestResult {
-    under_watchdog(deadline_set_before_with_preamble_is_kept_scenario()).await
-}
-
-async fn deadline_set_before_with_preamble_is_kept_scenario() -> TestResult {
     let custom_deadline = Duration::from_secs(2);
-    let (addr, seen_rx, server) = spawn_preamble_reader(|stream| async move {
-        let _stream = stream;
-        std::future::pending::<io::Result<()>>().await
-    })
-    .await?;
-
-    let ((), server_result) = server
-        .run_and_abort(async move {
-            let started = tokio::time::Instant::now();
-            let connect = tokio::spawn(async move {
-                WireframeClient::builder()
-                    .preamble_timeout(custom_deadline)
-                    .with_preamble(TestPreamble::new(10))
-                    .on_preamble_success(read_reply_byte)
-                    .connect(addr)
-                    .await
-            });
-
-            seen_rx.await?;
-            tokio::time::pause();
-            let result = connect.await?;
-            let elapsed = started.elapsed();
-
-            check(
-                matches!(&result, Err(ClientError::PreambleTimeout)),
-                format!("expected the configured deadline to fire, got {result:?}"),
-            )?;
-            check(
-                elapsed >= custom_deadline,
-                format!("the exchange ended at {elapsed:?}, before the configured deadline"),
-            )?;
-            check(
-                elapsed < DEFAULT_PREAMBLE_TIMEOUT,
-                format!(
-                    "the exchange used the default deadline instead of the configured one: \
-                     {elapsed:?}"
-                ),
-            )?;
-            Ok::<(), TestError>(())
-        })
-        .await?;
-    if let Some(server_outcome) = server_result {
-        server_outcome?;
-    }
-    Ok(())
+    under_watchdog(silent_peer_times_out(SilentDeadline::Configured(
+        custom_deadline,
+    )))
+    .await
 }

@@ -83,30 +83,12 @@ impl Observations {
 #[tokio::test]
 #[serial]
 async fn streaming_route_sends_ordered_correlated_frames() -> TestResult {
-    let observations = Arc::new(Observations::default());
-    let correlation = CorrelationId::new(41);
-    run_streaming_case(&observations, None, async move |case, observed| {
-        let frames = case
-            .collect_stream(request_for(STREAM_ROUTE, Some(correlation)))
-            .await?;
-
-        let expected: [&[u8]; 3] = [&[1], &[2], &[3]];
-        assert_streamed_frames(&frames, &expected, correlation, "streamed");
-        assert_active_connections(1);
-
-        let recorded: Vec<Envelope> = observed
-            .sent_payloads()
-            .iter()
-            .map(|frame| decode_recorded(frame))
-            .collect::<TestResult<Vec<Envelope>>>()?;
-        let expected_terminator = decode_recorded(&terminator_bytes(None)?)?;
-        assert_recorded_stream(&recorded, 3, &expected_terminator, correlation);
-
-        case.pair.shutdown().await?;
-        assert_teardown_once(observed);
-        assert_active_connections(0);
-        Ok(())
-    })
+    run_ordered_stream_route(
+        STREAM_ROUTE,
+        CorrelationId::new(41),
+        &[&[1], &[2], &[3]],
+        "streamed",
+    )
     .await
 }
 
@@ -114,28 +96,42 @@ async fn streaming_route_sends_ordered_correlated_frames() -> TestResult {
 #[tokio::test]
 #[serial]
 async fn spawned_producer_route_streams_correlated_frames() -> TestResult {
+    run_ordered_stream_route(
+        SPAWNED_ROUTE,
+        CorrelationId::new(57),
+        &[&[7], &[8]],
+        "producer",
+    )
+    .await
+}
+
+/// Run a route and assert its ordered frames, recorded stream, and teardown.
+async fn run_ordered_stream_route(
+    route: u32,
+    correlation: CorrelationId,
+    expected: &[&[u8]],
+    origin: &str,
+) -> TestResult {
     let observations = Arc::new(Observations::default());
-    let correlation = CorrelationId::new(57);
     run_streaming_case(&observations, None, async move |case, observed| {
         let frames = case
-            .collect_stream(request_for(SPAWNED_ROUTE, Some(correlation)))
+            .collect_stream(request_for(route, Some(correlation)))
             .await?;
 
-        let expected: [&[u8]; 2] = [&[7], &[8]];
-        assert_streamed_frames(&frames, &expected, correlation, "producer");
+        assert_streamed_frames(&frames, expected, correlation, origin);
+        assert_active_connections(1);
 
         let recorded: Vec<Envelope> = observed
             .sent_payloads()
             .iter()
             .map(|frame| decode_recorded(frame))
             .collect::<TestResult<Vec<Envelope>>>()?;
-        // The adapter writes the protocol's terminator unchanged, so the
-        // recorded frame decodes to the frame `stream_end_frame` built.
         let terminator = decode_recorded(&terminator_bytes(None)?)?;
-        assert_recorded_stream(&recorded, 2, &terminator, correlation);
+        assert_recorded_stream(&recorded, expected.len(), &terminator, correlation);
 
         case.pair.shutdown().await?;
         assert_teardown_once(observed);
+        assert_active_connections(0);
         Ok(())
     })
     .await

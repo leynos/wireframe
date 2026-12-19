@@ -164,9 +164,18 @@ async fn immediate_close_during_setup_ends_the_connection_without_teardown() -> 
         JoinOutcome::TimedOut => return Err("the connection task outlived its close".into()),
     }
     drop(client);
+    assert_closed_without_teardown(&registry, connection_id, &teardowns, "closed")
+}
 
+/// Check the closed connection was deregistered and ran no teardown.
+fn assert_closed_without_teardown(
+    registry: &SessionRegistry<Bytes>,
+    connection_id: ConnectionId,
+    teardowns: &AtomicUsize,
+    description: &str,
+) -> TestResult {
     if registry.get(&connection_id).is_some() {
-        return Err("the closed connection left its registry entry behind".into());
+        return Err(format!("the {description} connection left its registry entry behind").into());
     }
     let ran = teardowns.load(Ordering::SeqCst);
     if ran != 0 {
@@ -182,8 +191,6 @@ async fn graceful_close_during_setup_waits_for_its_deadline_without_teardown() -
     const DEADLINE: Duration = Duration::from_millis(200);
     /// Portion of the deadline after which setup must still be pending.
     const EARLY_STEP: Duration = Duration::from_millis(50);
-    /// Slack allowed above the deadline once the paused clock auto-advances.
-    const SLACK: Duration = Duration::from_millis(10);
 
     let registry: Arc<SessionRegistry<Bytes>> = Arc::new(SessionRegistry::new());
     let pending = Arc::new(PendingSetup::default());
@@ -196,10 +203,25 @@ async fn graceful_close_during_setup_waits_for_its_deadline_without_teardown() -
         connection,
     } = start_pending_setup(Arc::clone(&registry), app, &pending).await?;
 
+    verify_graceful_close(handle, connection, DEADLINE, EARLY_STEP).await?;
+    drop(client);
+    assert_closed_without_teardown(&registry, connection_id, &teardowns, "gracefully closed")
+}
+
+/// Request a graceful close, check setup stays pending, and bound the ending.
+async fn verify_graceful_close(
+    handle: PushHandle<Bytes>,
+    connection: ServerTaskGuard<io::Result<()>>,
+    deadline: Duration,
+    early_step: Duration,
+) -> TestResult {
+    /// Slack allowed above the deadline once the paused clock auto-advances.
+    const SLACK: Duration = Duration::from_millis(10);
+
     let started = Instant::now();
     let prepared = AssertUnwindSafe(async {
         let request = handle
-            .request_close(CloseMode::graceful(DEADLINE))
+            .request_close(CloseMode::graceful(deadline))
             .map_err(|error| format!("the close request was refused: {error}"))?;
         if request != CloseRequest::Accepted {
             return Err(format!("the graceful close should be accepted, got {request:?}").into());
@@ -207,7 +229,7 @@ async fn graceful_close_during_setup_waits_for_its_deadline_without_teardown() -
         // A graceful close is a deadline, not an instruction to abandon setup.
         // The clock is paused, so only the explicit advance can let the deadline
         // pass; a busy host cannot race this check.
-        tokio::time::advance(EARLY_STEP).await;
+        tokio::time::advance(early_step).await;
         if !connection.is_running() {
             return Err("a graceful close ended setup before its deadline passed".into());
         }
@@ -239,24 +261,15 @@ async fn graceful_close_during_setup_waits_for_its_deadline_without_teardown() -
         }
     }
     let elapsed = started.elapsed();
-    if elapsed < DEADLINE {
+    if elapsed < deadline {
         return Err(
-            format!("setup ended after {elapsed:?}, before its {DEADLINE:?} deadline").into(),
+            format!("setup ended after {elapsed:?}, before its {deadline:?} deadline").into(),
         );
     }
-    if elapsed > DEADLINE + SLACK {
+    if elapsed > deadline + SLACK {
         return Err(
-            format!("setup outlived its {DEADLINE:?} deadline, ending after {elapsed:?}").into(),
+            format!("setup outlived its {deadline:?} deadline, ending after {elapsed:?}").into(),
         );
-    }
-    drop(client);
-
-    if registry.get(&connection_id).is_some() {
-        return Err("the gracefully closed connection left its registry entry behind".into());
-    }
-    let ran = teardowns.load(Ordering::SeqCst);
-    if ran != 0 {
-        return Err(format!("setup produced no state, yet teardown ran {ran} time(s)").into());
     }
     Ok(())
 }

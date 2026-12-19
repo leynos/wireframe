@@ -78,13 +78,13 @@ async fn prepared_app_serves_real_tcp_connection_without_retransforming() -> Tes
         "preparation should transform each route once",
     )?;
 
+    let frame = build_frame(1, vec![b'X'])?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let server = ServerTaskGuard::new(tokio::spawn(serve_one_prepared_tcp_connection(
         listener, prepared,
     )));
 
-    let frame = build_frame(1, vec![b'X'])?;
     // The exchange and its assertion run under the guard, so an early error
     // or panic aborts and awaits the accept task. The bounded join aborts and
     // awaits on expiry and surfaces both join and connection-processing errors.

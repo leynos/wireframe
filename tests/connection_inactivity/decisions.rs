@@ -61,78 +61,91 @@ async fn start(
 
 #[tokio::test(start_paused = true)]
 async fn an_expiry_can_push_a_frame_and_close_the_connection() -> TestResult {
-    let (mut connection, log) = start(&[InactivityDecision::Close], Some(NOTICE)).await?;
+    let (connection, log) = start(&[InactivityDecision::Close], Some(NOTICE)).await?;
 
-    let (received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            let (received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&closed_at, &PERIOD, "closed at")?;
-    check_equal(
-        &received,
-        &wire_frame(NOTICE)?,
-        "frame read before the close",
-    )?;
-    check_equal(
-        &log.expiries(),
-        &vec![PERIOD],
-        "expiries the protocol observed",
-    )?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            check_equal(&closed_at, &PERIOD, "closed at")?;
+            check_equal(
+                &received,
+                &wire_frame(NOTICE)?,
+                "frame read before the close",
+            )?;
+            Ok(check_equal(
+                &log.expiries(),
+                &vec![PERIOD],
+                "expiries the protocol observed",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_rearmed_deadline_expires_again_after_another_period() -> TestResult {
-    let (mut connection, log) = start(
+    let (connection, log) = start(
         &[InactivityDecision::Rearm, InactivityDecision::Close],
         Some(NOTICE),
     )
     .await?;
 
-    let mut first = vec![0_u8; wire_frame(NOTICE)?.len()];
-    connection.client.read_exact(&mut first).await?;
-    let probed_at = connection.elapsed();
-    let (rest, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            let mut first = vec![0_u8; wire_frame(NOTICE)?.len()];
+            peer.client.read_exact(&mut first).await?;
+            let probed_at = peer.elapsed();
+            let (rest, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&probed_at, &PERIOD, "first expiry, which only probes")?;
-    check_equal(&first, &wire_frame(NOTICE)?, "first")?;
-    check_equal(&closed_at, &(PERIOD * 2), "closed at")?;
-    check_equal(&rest, &wire_frame(NOTICE)?, "rest")?;
-    check_equal(
-        &log.expiries(),
-        &vec![PERIOD, PERIOD],
-        "expiries the protocol observed",
-    )?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            check_equal(&probed_at, &PERIOD, "first expiry, which only probes")?;
+            check_equal(&first, &wire_frame(NOTICE)?, "first")?;
+            check_equal(&closed_at, &(PERIOD * 2), "closed at")?;
+            check_equal(&rest, &wire_frame(NOTICE)?, "rest")?;
+            Ok(check_equal(
+                &log.expiries(),
+                &vec![PERIOD, PERIOD],
+                "expiries the protocol observed",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_disarmed_deadline_stays_silent_until_activity_arms_it_again() -> TestResult {
-    let (mut connection, log) = start(&[InactivityDecision::Disarm], None).await?;
+    let (connection, log) = start(&[InactivityDecision::Disarm], None).await?;
     let quiet = PERIOD * 5;
 
-    // The first expiry only changes status: nothing is written and the
-    // connection stays open however long the peer stays quiet.
-    let mut byte = [0_u8; 1];
-    let silence = timeout(quiet, connection.client.read(&mut byte)).await;
-    check(silence.is_err(), "a disarmed connection must stay open")?;
-    check_equal(
-        &log.expiries(),
-        &vec![PERIOD],
-        "expiries the protocol observed",
-    )?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            // The first expiry only changes status: nothing is written and the
+            // connection stays open however long the peer stays quiet.
+            let mut byte = [0_u8; 1];
+            let silence = timeout(quiet, peer.client.read(&mut byte)).await;
+            check(silence.is_err(), "a disarmed connection must stay open")?;
+            check_equal(
+                &log.expiries(),
+                &vec![PERIOD],
+                "expiries the protocol observed",
+            )?;
 
-    // A completed message is activity, so it arms the deadline once more.
-    connection.client.write_all(&request_frame(ROUTE)?).await?;
-    let (_received, closed_at) = connection.read_until_closed().await?;
+            // A completed message is activity, so it arms the deadline once
+            // more.
+            peer.client.write_all(&request_frame(ROUTE)?).await?;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&closed_at, &(quiet + PERIOD), "closed at")?;
-    check_equal(
-        &log.expiries(),
-        &vec![PERIOD, PERIOD],
-        "expiries the protocol observed",
-    )?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            check_equal(&closed_at, &(quiet + PERIOD), "closed at")?;
+            Ok(check_equal(
+                &log.expiries(),
+                &vec![PERIOD, PERIOD],
+                "expiries the protocol observed",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -149,28 +162,37 @@ async fn a_closing_frame_follows_the_pushes_already_queued() -> TestResult {
         .inactivity(InactivityConfig::new(PERIOD).rearm_on(ActivityRule::Manual))
         .route(ROUTE, silent_handler())?
         .with_protocol(protocol);
-    let mut connection = Connection::start_with_buffer(app, 1).await?;
+    let connection = Connection::start_with_buffer(app, 1).await?;
 
-    sleep(JUST_BEFORE_PERIOD).await;
-    let push_handle = pushes.get()?;
-    push_handle
-        .push_high_priority(Bytes::from_static(QUEUED))
-        .await?;
-    push_handle
-        .push_low_priority(Bytes::from_static(QUEUED))
-        .await?;
-    // Let the deadline pass while the first push is still blocked on the wire.
-    sleep(Duration::from_millis(2)).await;
-    let (received, _closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            sleep(JUST_BEFORE_PERIOD).await;
+            let push_handle = pushes.get()?;
+            push_handle
+                .push_high_priority(Bytes::from_static(QUEUED))
+                .await?;
+            push_handle
+                .push_low_priority(Bytes::from_static(QUEUED))
+                .await?;
+            // Let the deadline pass while the first push is still blocked on
+            // the wire.
+            sleep(Duration::from_millis(2)).await;
+            let (received, _closed_at) = peer.read_until_closed().await?;
 
-    let expected = [
-        wire_frame(QUEUED)?,
-        wire_frame(QUEUED)?,
-        wire_frame(NOTICE)?,
-    ]
-    .concat();
-    check_equal(&received, &expected, "frames read, closing frame last")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            let expected = [
+                wire_frame(QUEUED)?,
+                wire_frame(QUEUED)?,
+                wire_frame(NOTICE)?,
+            ]
+            .concat();
+            Ok(check_equal(
+                &received,
+                &expected,
+                "frames read, closing frame last",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -186,14 +208,18 @@ async fn a_peer_that_never_reads_cannot_hold_an_expired_connection_open() -> Tes
         .with_protocol(protocol);
     let connection = Connection::start_with_buffer(app, 1).await?;
 
-    sleep(PERIOD).await;
-    let finished = connection.finish_within(Duration::from_hours(1)).await;
+    let ((), teardowns) = connection
+        .run_within(Duration::from_hours(1), async |_peer| {
+            sleep(PERIOD).await;
+            Ok(())
+        })
+        .await?;
 
     check_equal(
         &log.expiries(),
         &vec![PERIOD],
         "expiries the protocol observed",
     )?;
-    check_equal(&finished?, &1, "teardown count")?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }

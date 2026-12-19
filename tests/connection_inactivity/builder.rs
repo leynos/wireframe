@@ -44,11 +44,15 @@ async fn a_deadline_configured_before_a_rebuild_still_expires(
     #[case] rebuild: Rebuild,
 ) -> TestResult {
     let configured = InactivityApp::new()?.inactivity(InactivityConfig::new(PERIOD));
-    let mut connection = Connection::start(rebuild.apply(configured)).await?;
+    let connection = Connection::start(rebuild.apply(configured)).await?;
 
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&closed_at, &PERIOD, "closed at")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            Ok(check_equal(&closed_at, &PERIOD, "closed at")?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }

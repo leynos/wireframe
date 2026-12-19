@@ -67,21 +67,12 @@ impl MultiPacketWorld {
         Ok(())
     }
 
-    /// Helper method to process messages through a multi-packet response built
-    /// via [`Response::with_channel`].
-    ///
-    /// # Errors
-    /// Returns an error if the response cannot be converted to a multi-packet
-    /// stream or if producer tasks fail.
-    async fn process_messages(&mut self, messages: &[u8]) -> TestResult {
-        let (sender, response): (mpsc::Sender<u8>, Response<u8>) = Response::with_channel(4);
-        let Response::MultiPacket(rx) = response else {
-            return Err("helper did not return a MultiPacket response".into());
-        };
-
-        let payload = messages.to_vec();
-        let producer = ServerTaskGuard::new(tokio::spawn(Self::send_payload(sender, payload)));
-
+    /// Collect frames from `rx` while `producer` drains the channel, then
+    /// reap the producer and surface any producer error.
+    async fn collect_and_reap(
+        producer: ServerTaskGuard<TestResult<()>>,
+        rx: mpsc::Receiver<u8>,
+    ) -> TestResult<Vec<u8>> {
         let frames = match Self::collect_frames_from(rx).await {
             Ok(frames) => frames,
             Err(error) => {
@@ -90,13 +81,36 @@ impl MultiPacketWorld {
             }
         };
         match producer.join_within(Duration::from_secs(2)).await {
-            JoinOutcome::Finished(()) => {}
+            JoinOutcome::Finished(result) => result?,
             JoinOutcome::Failed(error) => return Err(error.into()),
             JoinOutcome::TimedOut => {
                 return Err("multi-packet producer did not finish".into());
             }
         }
-        self.messages = frames;
+        Ok(frames)
+    }
+
+    /// Build a multi-packet response channel pair with the given capacity.
+    fn multi_packet_channel(capacity: usize) -> TestResult<(mpsc::Sender<u8>, mpsc::Receiver<u8>)> {
+        let (sender, response): (mpsc::Sender<u8>, Response<u8>) = Response::with_channel(capacity);
+        let Response::MultiPacket(rx) = response else {
+            return Err("helper did not return a MultiPacket response".into());
+        };
+        Ok((sender, rx))
+    }
+
+    /// Helper method to process messages through a multi-packet response built
+    /// via [`Response::with_channel`].
+    ///
+    /// # Errors
+    /// Returns an error if the response cannot be converted to a multi-packet
+    /// stream or if producer tasks fail.
+    async fn process_messages(&mut self, messages: &[u8]) -> TestResult {
+        let (sender, rx) = Self::multi_packet_channel(4)?;
+
+        let payload = messages.to_vec();
+        let producer = ServerTaskGuard::new(tokio::spawn(Self::send_payload(sender, payload)));
+        self.messages = Self::collect_and_reap(producer, rx).await?;
         self.is_overflow_error = false;
         Ok(())
     }
@@ -104,12 +118,13 @@ impl MultiPacketWorld {
     /// Send each byte to the channel, stopping silently if the receiver closes
     /// to simulate a producer completing without error when the consumer is
     /// gone.
-    async fn send_payload(sender: mpsc::Sender<u8>, payload: Vec<u8>) {
+    async fn send_payload(sender: mpsc::Sender<u8>, payload: Vec<u8>) -> TestResult<()> {
         for msg in payload {
             if sender.send(msg).await.is_err() {
-                return;
+                return Ok(());
             }
         }
+        Ok(())
     }
 
     /// Send messages through a multi-packet response and record them.
@@ -132,32 +147,13 @@ impl MultiPacketWorld {
     /// Returns an error if sending to the channel fails unexpectedly or the
     /// producer task returns an error.
     pub async fn process_overflow(&mut self) -> TestResult {
-        let (sender, response): (mpsc::Sender<u8>, Response<u8>) = Response::with_channel(1);
-        let Response::MultiPacket(rx) = response else {
-            return Err("helper did not return a MultiPacket response".into());
-        };
+        let (sender, rx) = Self::multi_packet_channel(1)?;
 
         sender.try_send(1)?;
         let overflow_error = matches!(sender.try_send(2), Err(TrySendError::Full(2)));
 
         let producer = ServerTaskGuard::new(tokio::spawn(Self::send_with_backpressure(sender, 2)));
-
-        let frames = match Self::collect_frames_from(rx).await {
-            Ok(frames) => frames,
-            Err(error) => {
-                let _cleanup = producer.abort_and_join().await;
-                return Err(error);
-            }
-        };
-        match producer.join_within(Duration::from_secs(2)).await {
-            JoinOutcome::Finished(result) => result?,
-            JoinOutcome::Failed(error) => return Err(error.into()),
-            JoinOutcome::TimedOut => {
-                return Err("multi-packet producer did not finish".into());
-            }
-        }
-
-        self.messages = frames;
+        self.messages = Self::collect_and_reap(producer, rx).await?;
         self.is_overflow_error = overflow_error;
         Ok(())
     }

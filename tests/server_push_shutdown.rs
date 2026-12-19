@@ -30,7 +30,7 @@ use tokio::{
 use wireframe::{
     app::WireframeApp,
     codec::LengthDelimitedFrameCodec,
-    push::PushError,
+    push::{PushError, PushHandle},
     session::SessionRegistry,
     test_helpers::{JoinOutcome, ServerTaskGuard},
 };
@@ -186,7 +186,7 @@ async fn queued_pushes_are_drained_after_a_clean_peer_close() -> TestResult<()> 
         .await
         .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
     let prepared_template = Arc::new(prepared);
-    let (mut peer, server) = tokio::io::duplex(BUFFER);
+    let (peer, server) = tokio::io::duplex(BUFFER);
     // The connection borrows the prepared template, so the task owns a handle
     // to it rather than a borrow that cannot outlive this function.
     let connection = ServerTaskGuard::new(tokio::spawn({
@@ -199,44 +199,10 @@ async fn queued_pushes_are_drained_after_a_clean_peer_close() -> TestResult<()> 
     let registry_ref = Arc::clone(&registry);
 
     let ((), outcome) = connection
-        .run_and_join_within(EVENT_TIMEOUT, async move {
-            handle
-                .push_high_priority(Bytes::from(vec![b'a'; IN_FLIGHT]))
-                .await
-                .map_err(|error| format!("in-flight push should be accepted: {error:?}"))?;
-            // The high lane holds one frame, so this push cannot complete
-            // until the loop has taken the first one. Taken together with a
-            // frame too large for the transport buffer, that leaves the first
-            // write in flight here.
-            handle
-                .push_high_priority(Bytes::from_static(b"drained-high"))
-                .await
-                .map_err(|error| format!("queued high push must be accepted: {error:?}"))?;
-            handle
-                .push_low_priority(Bytes::from_static(b"drained-low"))
-                .await
-                .map_err(|error| format!("queued low push must be accepted: {error:?}"))?;
-
-            peer.shutdown().await?;
-
-            let in_flight = timeout(EVENT_TIMEOUT, read_frame(&mut peer)).await??;
-            if in_flight != vec![b'a'; IN_FLIGHT] {
-                return Err("the in-flight frame should arrive intact".into());
-            }
-            let high = timeout(EVENT_TIMEOUT, read_frame(&mut peer)).await??;
-            let low = timeout(EVENT_TIMEOUT, read_frame(&mut peer)).await??;
-            if high != b"drained-high" || low != b"drained-low" {
-                return Err(
-                    format!("drain should deliver high then low: {high:?}, {low:?}").into(),
-                );
-            }
-
-            // The read half stays open, so an emptied registry proves the
-            // connection ended on the half-close rather than when the socket
-            // dropped.
-            wait_until_registry_empty(&registry_ref).await?;
-            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-        })
+        .run_and_join_within(
+            EVENT_TIMEOUT,
+            drive_queued_drain(handle, peer, registry_ref, IN_FLIGHT),
+        )
         .await?;
     match outcome {
         JoinOutcome::Finished(result) => result?,
@@ -247,10 +213,54 @@ async fn queued_pushes_are_drained_after_a_clean_peer_close() -> TestResult<()> 
             return Err("the connection task should finish after the drain".into());
         }
     }
+    assert_late_push_rejected(late_handle).await
+}
 
+/// Queue pushes while the peer is blocked, then half-close and read the drain.
+async fn drive_queued_drain(
+    handle: PushHandle<Bytes>,
+    mut peer: tokio::io::DuplexStream,
+    registry: Arc<SessionRegistry<Bytes>>,
+    in_flight_len: usize,
+) -> TestResult<()> {
+    handle
+        .push_high_priority(Bytes::from(vec![b'a'; in_flight_len]))
+        .await
+        .map_err(|error| format!("in-flight push should be accepted: {error:?}"))?;
+    // The high lane holds one frame, so this push cannot complete until the
+    // loop has taken the first one. Taken together with a frame too large for
+    // the transport buffer, that leaves the first write in flight here.
+    handle
+        .push_high_priority(Bytes::from_static(b"drained-high"))
+        .await
+        .map_err(|error| format!("queued high push must be accepted: {error:?}"))?;
+    handle
+        .push_low_priority(Bytes::from_static(b"drained-low"))
+        .await
+        .map_err(|error| format!("queued low push must be accepted: {error:?}"))?;
+
+    peer.shutdown().await?;
+
+    let in_flight = timeout(EVENT_TIMEOUT, read_frame(&mut peer)).await??;
+    if in_flight != vec![b'a'; in_flight_len] {
+        return Err("the in-flight frame should arrive intact".into());
+    }
+    let high = timeout(EVENT_TIMEOUT, read_frame(&mut peer)).await??;
+    let low = timeout(EVENT_TIMEOUT, read_frame(&mut peer)).await??;
+    if high != b"drained-high" || low != b"drained-low" {
+        return Err(format!("drain should deliver high then low: {high:?}, {low:?}").into());
+    }
+
+    // The read half stays open, so an emptied registry proves the connection
+    // ended on the half-close rather than when the socket dropped.
+    wait_until_registry_empty(&registry).await
+}
+
+/// Assert a push after the connection ended is rejected without hanging.
+async fn assert_late_push_rejected(handle: PushHandle<Bytes>) -> TestResult<()> {
     let pushed = timeout(
         EVENT_TIMEOUT,
-        late_handle.push_high_priority(Bytes::from_static(b"late")),
+        handle.push_high_priority(Bytes::from_static(b"late")),
     )
     .await
     .map_err(|_| "a push after the drain should not hang")?;

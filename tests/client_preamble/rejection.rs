@@ -87,42 +87,43 @@ async fn exercise_reply_handler_rejection(addr: std::net::SocketAddr) -> TestRes
     Ok(())
 }
 
-/// Exercise a legacy handler whose I/O error must stay a preamble read error.
-async fn exercise_legacy_handler_io_error(addr: std::net::SocketAddr) -> TestResult {
-    let result = WireframeClient::builder()
-        .with_preamble(TestPreamble::new(12))
-        .on_preamble_success(|_preamble, stream| refuse_with_io(stream).boxed())
-        .connect(addr)
-        .await;
-
-    match result {
-        Err(ClientError::PreambleRead(source)) => {
-            check(
-                source.to_string() == "legacy refusal",
-                "the legacy I/O error must be preserved",
-            )?;
-        }
-        other => return Err(format!("expected PreambleRead, got {other:?}").into()),
-    }
-    Ok(())
+/// Which callback produces the I/O error under test.
+#[derive(Clone, Copy)]
+enum IoErrorHandler {
+    /// A legacy success handler that fails after reading the refusal.
+    Legacy,
+    /// A typed reply handler that returns a short-reply I/O error.
+    Reply,
 }
 
-/// Exercise a reply handler whose I/O error maps to the preamble read error.
-async fn exercise_reply_handler_io_error(addr: std::net::SocketAddr) -> TestResult {
-    let result = WireframeClient::builder()
-        .with_preamble(TestPreamble::new(13))
-        .on_preamble_reply(|_preamble, _stream| {
-            async move { Err(PreambleExchangeError::Io(io::Error::other("short reply"))) }.boxed()
-        })
-        .connect(addr)
-        .await;
+/// Exercise a callback I/O error and check it stays a preamble read error.
+async fn exercise_handler_io_error(
+    addr: std::net::SocketAddr,
+    handler: IoErrorHandler,
+) -> TestResult {
+    let builder = match handler {
+        IoErrorHandler::Legacy => WireframeClient::builder()
+            .with_preamble(TestPreamble::new(12))
+            .on_preamble_success(|_preamble, stream| refuse_with_io(stream).boxed()),
+        IoErrorHandler::Reply => WireframeClient::builder()
+            .with_preamble(TestPreamble::new(13))
+            .on_preamble_reply(|_preamble, _stream| {
+                async move { Err(PreambleExchangeError::Io(io::Error::other("short reply"))) }
+                    .boxed()
+            }),
+    };
+    let result = builder.connect(addr).await;
 
+    let (expected, description) = match handler {
+        IoErrorHandler::Legacy => ("legacy refusal", "the legacy I/O error must be preserved"),
+        IoErrorHandler::Reply => (
+            "short reply",
+            "the reply handler's I/O error must be preserved",
+        ),
+    };
     match result {
         Err(ClientError::PreambleRead(source)) => {
-            check(
-                source.to_string() == "short reply",
-                "the reply handler's I/O error must be preserved",
-            )?;
+            check(source.to_string() == expected, description)?;
         }
         other => return Err(format!("expected PreambleRead, got {other:?}").into()),
     }
@@ -145,7 +146,7 @@ async fn reply_handler_rejection_surfaces_preamble_rejected() -> TestResult {
 async fn legacy_handler_io_error_stays_preamble_read() -> TestResult {
     let (addr, server) = spawn_refusing_listener().await?;
     let ((), joined) = server
-        .run_and_abort(async move { exercise_legacy_handler_io_error(addr).await })
+        .run_and_abort(async move { exercise_handler_io_error(addr, IoErrorHandler::Legacy).await })
         .await?;
     check_aborted_server(joined)
 }
@@ -156,7 +157,7 @@ async fn legacy_handler_io_error_stays_preamble_read() -> TestResult {
 async fn reply_handler_io_error_maps_to_preamble_read() -> TestResult {
     let (addr, server) = spawn_refusing_listener().await?;
     let ((), joined) = server
-        .run_and_abort(async move { exercise_reply_handler_io_error(addr).await })
+        .run_and_abort(async move { exercise_handler_io_error(addr, IoErrorHandler::Reply).await })
         .await?;
     check_aborted_server(joined)
 }

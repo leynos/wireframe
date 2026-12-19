@@ -22,13 +22,11 @@ use tokio::{sync::Notify, time::Instant};
 use super::watch_support::{
     App,
     GRACE_SLACK,
-    Scenario,
     ensure,
     open_body,
     read_reply,
     send_complete,
     send_request,
-    settle_connection,
     spawn_connection,
 };
 use crate::{
@@ -107,36 +105,41 @@ fn scenario_app(started: Arc<Notify>, release: Arc<Notify>) -> TestResult<App> {
 async fn a_parked_reply_observes_a_peer_that_half_closes_while_it_streams() -> TestResult {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(scenario_app(Arc::clone(&started), Arc::clone(&release))?).await?;
+    let scenario =
+        spawn_connection(scenario_app(Arc::clone(&started), Arc::clone(&release))?).await?;
 
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    // A complete buffered message arrives while the live body owns the slot.
-    send_complete(&mut client, PARKED_ROUTE, PARKED_KEY, b"parked").await?;
-
-    // Free the slot: the live reply comes first, then the parked stream begins.
-    release.notify_one();
-    send_request(
-        &mut client,
-        LIVE_ROUTE,
-        &continuation_frame_payload(LIVE_KEY.into(), 1.into(), b"end", true)?,
-    )
-    .await?;
-    ensure(
-        read_reply(&mut client, "the live reply").await? == b"live".to_vec(),
-        "the live body must be answered before the parked one",
-    )?;
-    ensure(
-        read_reply(&mut client, "the parked reply's first frame").await? == vec![1],
-        "the parked reply must start streaming once the slot frees",
-    )?;
-
-    // The producer has stopped yielding, so only the half-close can release it.
-    SinkExt::<Bytes>::close(&mut client).await?;
     let window = Instant::now();
-    settle_connection(PEER_CLOSED_RESPONSE_GRACE + GRACE_SLACK, connection).await?;
+    let ((), mut client) = scenario
+        .run_within(PEER_CLOSED_RESPONSE_GRACE + GRACE_SLACK, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            // A complete buffered message arrives while the live body owns the
+            // slot.
+            send_complete(client, PARKED_ROUTE, PARKED_KEY, b"parked").await?;
+
+            // Free the slot: the live reply comes first, then the parked stream
+            // begins.
+            release.notify_one();
+            send_request(
+                client,
+                LIVE_ROUTE,
+                &continuation_frame_payload(LIVE_KEY.into(), 1.into(), b"end", true)?,
+            )
+            .await?;
+            ensure(
+                read_reply(client, "the live reply").await? == b"live".to_vec(),
+                "the live body must be answered before the parked one",
+            )?;
+            ensure(
+                read_reply(client, "the parked reply's first frame").await? == vec![1],
+                "the parked reply must start streaming once the slot frees",
+            )?;
+
+            // The producer has stopped yielding, so only the half-close can
+            // release it.
+            SinkExt::<Bytes>::close(client).await?;
+            Ok(())
+        })
+        .await?;
     let elapsed = window.elapsed();
 
     ensure(
@@ -165,23 +168,24 @@ async fn a_parked_reply_observes_a_peer_that_half_closes_while_it_streams() -> T
 async fn a_parked_reply_is_bounded_when_the_peer_closes_before_it_drains() -> TestResult {
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(scenario_app(Arc::clone(&started), Arc::clone(&release))?).await?;
+    let scenario =
+        spawn_connection(scenario_app(Arc::clone(&started), Arc::clone(&release))?).await?;
 
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    // The live handler is consuming, so it observes the truncation the close
-    // below causes and replies with nothing.
-    release.notify_one();
-    send_complete(&mut client, PARKED_ROUTE, PARKED_KEY, b"parked").await?;
-    SinkExt::<Bytes>::close(&mut client).await?;
+    let ((), mut client) = scenario
+        .run_within(PEER_CLOSED_RESPONSE_GRACE + GRACE_SLACK, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            // The live handler is consuming, so it observes the truncation the
+            // close below causes and replies with nothing.
+            release.notify_one();
+            send_complete(client, PARKED_ROUTE, PARKED_KEY, b"parked").await?;
+            SinkExt::<Bytes>::close(client).await?;
 
-    ensure(
-        read_reply(&mut client, "the parked reply's first frame").await? == vec![1],
-        "the parked reply must start streaming after the truncated body fails",
-    )?;
-    settle_connection(PEER_CLOSED_RESPONSE_GRACE + GRACE_SLACK, connection).await?;
+            ensure(
+                read_reply(client, "the parked reply's first frame").await? == vec![1],
+                "the parked reply must start streaming after the truncated body fails",
+            )
+        })
+        .await?;
 
     ensure(
         client.next().await.is_none(),

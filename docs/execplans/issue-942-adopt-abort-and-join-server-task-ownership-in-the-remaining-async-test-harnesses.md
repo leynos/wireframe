@@ -168,6 +168,15 @@ cancelled startup never detaches a task that still owns the listener.
 - [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
       `make markdownlint` and `make nixie` chain clean on the merged tree
       (`make test` exit 0 across 140 test binaries).
+- [x] CodeRabbit's original-issue reassessment (Assessment-ID
+      `issue942-original-20261218-b`) returned "not yet clear" with four
+      findings; all four are repaired. See "Assessment round three" below.
+- [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint` and `make nixie` chain clean on the round-three tree
+      (all six targets exit 0).
+- [x] Refreshed `wireframe_testing/tests/ui/loom_non_loom_exports.stderr` for
+      the re-exported `JoinOutcome`, repairing the `build-test` compile-time
+      API check.
 
 ## Assessment round two
 
@@ -202,6 +211,40 @@ repair:
    swallowed.
 8. **Documentation.** The developers' guide now says migrated harnesses *should*
    follow the contract and lists what has been migrated.
+
+## Assessment round three
+
+CodeRabbit's original-issue reassessment (Assessment-ID
+`issue942-original-20261218-b`) still judged the PR incomplete. Each finding
+and its repair:
+
+1. **Inactivity harness bodies.** `Connection` in
+   `tests/common/inactivity_support.rs` now exposes `ConnectionPeer` and
+   `run`/`run_within`, which drive the entire fallible setup, reads and
+   assertions inside the guarded server join. The TCP fixture also catches
+   unwinds, stops the listener on every exit, and resumes the payload after
+   cleanup.
+2. **Watch and parked-gauge reaping.** The inbound-handler `Scenario` helpers
+   gained guarded `run_within`/`run_and_abort` bodies and an unwind-safe
+   `run_setup`, so failed setup or assertions abort and await the connection.
+   `Sentinel` is reaped on every exit, and `Paired::run` settles each ending
+   through the shared `settle_outcome` helper. Guarded bodies use `AsyncFnOnce`
+   closures so edition-2024 async closures type-check.
+3. **Prepared-frame construction.** `tests/prepared_app/tcp.rs` builds the
+   frame before binding and spawning the server, leaving only the guarded
+   exchange and dispatch after the spawn.
+4. **Pair panic oracles.** The client-configuration panic test in
+   `wireframe_testing/src/client_pair_panic_tests.rs` and the connector panic
+   test in `wireframe_testing/src/server_harness/connector_panic_tests.rs` hold
+   a request in flight, poll the caught attempt to prove cleanup remains
+   pending, release both handler and peer, then assert one teardown completed
+   before the panic resumes. Both oracle tests also release and await the held
+   attempt when a polling assertion fails, and the connector setup shuts down
+   its handle if peer setup fails. The panic connector test moved to its own
+   child module and the configuration panic helpers to a `#[path]` child module
+   so each file stays under 400 lines.
+5. **CodeScene.** Decomposed the changed helpers into small named functions;
+   every changed file now scores 10.00 locally.
 
 ## Lessons
 
@@ -272,3 +315,29 @@ repair:
   borrow, so the client stayed open, the server never saw EOF, and the
   connection join timed out after 120 s. The helper now takes the client by
   value, matching the original inline `drop(framed)` that closed the transport.
+- A guarded body bounded as `F: FnOnce(&mut T) -> Fut` rejects an edition-2024
+  `async |peer| ...` closure with `E0271`. Bound the callback as
+  `F: AsyncFnOnce(&mut T) -> TestResult<R>` instead.
+- A trailing `check(...)` inside an async closure returns `Result<(), String>`,
+  which does not coerce to `TestResult<()>`; wrap it as `Ok(check(...)?)` or add
+  `; Ok(())`.
+- A panic-safety oracle needs more than a panic outcome: hold a connection in
+  flight, poll the caught operation to show it stays pending across yields,
+  release the peer, and only then assert the teardown count and resumed panic.
+  Without the in-flight hold the test can pass even when cleanup does not wait.
+- Move fallible setup (such as `build_frame`) before the spawn boundary so an
+  early `?` cannot return while a server guard still owns a running task.
+- CodeScene flags duplicated `catch_unwind` settlement blocks as code
+  duplication; extracting one `settle_outcome` helper that aborts and awaits on
+  error or panic removes the duplication cleanly.
+- Root-level `tests/*.rs` files are not covered by Whitaker's
+  `module_max_lines`, but `wireframe_testing/src/*.rs` modules are. Splitting a
+  large test module into a `#[path]` child file requires module-level `//!`
+  docs in the child and explicit imports from `super`.
+- `make test` does not catch a stale trybuild `loom_non_loom_exports.stderr`
+  snapshot: that fixture compiles only under `--cfg=loom` in `make test-ui` and
+  CI. Refresh the expected diagnostic whenever the non-loom export list changes.
+- Clippy's `shadow_reuse`/`shadow_unrelated` also applies to closure parameters
+  and captured `Arc` bindings. Rename the outer binding or captured clone when
+  introducing an async closure parameter, and run workspace Clippy before the
+  long test gate rather than after it.
