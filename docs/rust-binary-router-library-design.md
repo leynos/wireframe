@@ -1118,7 +1118,9 @@ through a complete `Tally` example, and
 `PongMiddleware` and `Logging` pair.
 
 - **Registration**: Middleware is registered with the `WireframeApp` builder.
-  Each `wrap` call adds one layer, and the first layer registered is outermost:
+  Each `wrap` call adds one layer, and the first layer registered is outermost.
+  This usage sketch stays `rust,ignore` because `PING`, `handler`, `Auth` and
+  `Logging` are supplied by the surrounding application:
 
   ```rust,ignore
   let app = WireframeApp::new()?

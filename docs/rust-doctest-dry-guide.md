@@ -162,11 +162,55 @@ Termination trait, which is implemented for Result. The surrounding boilerplate
 can then be hidden from the rendered documentation.
 
 <!-- tested-example: rust-doctest-dry-guide-001 -->
-```rust,ignore
+```rust
+use std::error::Error;
+use std::str::FromStr;
+
+// Rustdoc injects `extern crate <crate-name>;` into each doctest. This fence
+// aliases itself as `mycrate` so `main` compiles the same import the nested
+// example shows.
+extern crate self as mycrate;
+
+/// A parsed configuration map.
+pub struct MyConfig;
+
+/// The error `MyConfig` reports for a malformed string.
+///
+/// It implements `Display` and `Error` so `?` can convert it into the
+/// examples' boxed error type.
+#[derive(Debug)]
+pub struct MyConfigError;
+
+impl std::fmt::Display for MyConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("malformed configuration entry")
+    }
+}
+
+impl std::error::Error for MyConfigError {}
+
+impl FromStr for MyConfig {
+    type Err = MyConfigError;
+
+    fn from_str(_: &str) -> Result<Self, Self::Err> {
+        Ok(MyConfig)
+    }
+}
+
+impl MyConfig {
+    /// Return the value stored under `key`.
+    pub fn get(&self, _key: &str) -> Option<&str> {
+        Some("value")
+    }
+}
+
+/// The pattern under discussion, as a doc comment on a real item.
+///
 /// # Examples
 ///
 /// ```
 /// # use std::error::Error;
+/// # use mycrate::MyConfig;
 /// #
 /// # fn main() -> Result<(), Box<dyn Error>> {
 /// let config = "key=value".parse::<MyConfig>()?;
@@ -175,6 +219,18 @@ can then be hidden from the rendered documentation.
 /// # Ok(())
 /// # }
 /// ```
+pub fn documented() {}
+
+// Rustdoc tests a Markdown fence's own contents, not the examples nested in a
+// doc comment inside it, so the fence runs the same body directly. That keeps
+// the lesson compiled and executed rather than only compiled.
+fn main() -> Result<(), Box<dyn Error>> {
+    use mycrate::MyConfig;
+
+    let config = "key=value".parse::<MyConfig>()?;
+    assert_eq!(config.get("key"), Some("value"));
+    Ok(())
+}
 ```
 
 In this pattern, the reader only sees the core, fallible code, while the test
@@ -187,20 +243,73 @@ scenario. If a code block ends with the literal token (()), rustdoc will
 automatically wrap the code in a main function that returns a Result.
 
 <!-- tested-example: rust-doctest-dry-guide-002 -->
-```rust,ignore
-/// # Examples
+```rust
+use std::str::FromStr;
+
+// Rustdoc injects `extern crate <crate-name>;` into each doctest. This fence
+// aliases itself as `mycrate` so `main` compiles the same import the nested
+// example shows.
+extern crate self as mycrate;
+
+/// A parsed configuration map.
+pub struct MyConfig;
+
+/// The error `MyConfig` reports for a malformed string.
+///
+/// It implements `Display` and `Error` so `?` can convert it into the
+/// examples' boxed error type.
+#[derive(Debug)]
+pub struct MyConfigError;
+
+impl std::fmt::Display for MyConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("malformed configuration entry")
+    }
+}
+
+impl std::error::Error for MyConfigError {}
+
+impl FromStr for MyConfig {
+    type Err = MyConfigError;
+
+    fn from_str(_: &str) -> Result<Self, Self::Err> {
+        Ok(MyConfig)
+    }
+}
+
+impl MyConfig {
+    /// Return the value stored under `key`.
+    pub fn get(&self, _key: &str) -> Option<&str> {
+        Some("value")
+    }
+}
+
+/// Parses a `key=value` pair.
 ///
 /// ```
+/// # use mycrate::MyConfig;
 /// let config = "key=value".parse::<MyConfig>()?;
 /// assert_eq!(config.get("key"), Some("value"));
-/// (()) // Note: No whitespace between parentheses
+/// Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+pub fn parse_config() {}
+
+// The fence runs the body the doc comment shows, because rustdoc does not
+// extract examples nested inside another fence.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use mycrate::MyConfig;
+
+    let config = "key=value".parse::<MyConfig>()?;
+    assert_eq!(config.get("key"), Some("value"));
+    Ok::<(), Box<dyn std::error::Error>>(())
+}
 ```
 
-This is functionally equivalent to the explicit `main` but requires less
-boilerplate. However, it is critical that the `(())` be written as a single,
-contiguous sequence of characters, as `rustdoc`'s detection mechanism is purely
-textual and will not recognize `( () )`.[^3]
+The trailing `(())` is what rustdoc detects textually; it must be written as a
+single contiguous sequence of characters, as `( () )` will not be recognized.
+The final expression then has to *be* the `Result`, so a typed `Ok` supplies
+both the value and an error type wide enough for whatever `?` can produce. A
+bare `(())` leaves that type ambiguous and does not compile.[^3]
 
 ### 2.4 The Power of Hidden Lines (`#`): Creating Clean Examples
 
@@ -309,34 +418,43 @@ connect to it, and seed it with some initial data. Repeating this multi-line
 setup in every single example is inefficient and makes maintenance difficult. A
 change to the setup process would require updating dozens of doctests.
 
-### 4.2 The `#[cfg(doctest)]` Pattern for Shared Helpers
+### 4.2 The Public Helper Module Pattern
 
-The canonical solution to this problem involves using a special configuration
-flag provided by `rustdoc`: `doctest`. A common mistake is to try to place
-shared test logic in a block guarded by `#[cfg(test)]`. This will not work,
-because `rustdoc` does not enable the `test` configuration flag during its
-compilation process; `#[cfg(test)]` is reserved for unit and integration tests
-run directly by `cargo test`.[^11]
+The canonical solution to this problem is to centralize the shared setup in a
+helper module within the library. A common mistake is to try to place this
+helper in a block guarded by `#[cfg(test)]`. This will not work, because
+`rustdoc` does not enable the `test` configuration flag during its compilation
+process; `#[cfg(test)]` is reserved for unit and integration tests run directly
+by `cargo test`.[^11]
 
-Instead, `rustdoc` sets its own unique `doctest` flag. By guarding a module or
-function with `#[cfg(doctest)]`, developers can write helper code that is
-compiled and available *only* when `cargo test --doc` is running. This code is
-excluded from normal production builds and standard unit test runs, preventing
-any pollution of the final binary or the public API.
+Instead, `rustdoc` sets its own unique `doctest` flag while it collects
+documentation. A module guarded by `#[cfg(doctest)]` is visible to that
+collection pass, but a doctest is compiled as a separate crate linked against
+the library as normally built, so helpers it calls must be present in that
+build and reachable through a public path. The example below therefore declares
+an unconditional public support module: `doctest_helpers` is compiled in normal
+builds and exposes the shared setup through its public items.
 
-The typical implementation pattern is to create a private helper module within
-the library:
+The pattern is to create a public helper module within the library:
 
 <!-- tested-example: rust-doctest-dry-guide-003 -->
-```rust,ignore
-// In lib.rs or a submodule
+```rust
+// In lib.rs or a submodule.
+
+// Rustdoc injects `extern crate <crate-name>;` into each doctest. This fence
+// aliases itself as `mycrate` so `main` compiles the same imports the nested
+// example shows.
+extern crate self as mycrate;
+
+use crate::doctest_helpers::TestContext;
 
 /// A function that requires a complex environment to test.
 ///
 /// # Examples
 ///
 /// ```
-/// # use crate::doctest_helpers::setup_test_environment;
+/// # use mycrate::doctest_helpers::setup_test_environment;
+/// # use mycrate::my_func_that_needs_env;
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut ctx = setup_test_environment()?;
 /// let result = my_func_that_needs_env(&mut ctx);
@@ -344,37 +462,49 @@ the library:
 /// # Ok(())
 /// # }
 /// ```
-pub fn my_func_that_needs_env(ctx: &mut TestContext) -> Result<(), ()> {
+pub fn my_func_that_needs_env(_ctx: &mut TestContext) -> Result<(), ()> {
     //... function logic...
     Ok(())
 }
 
-// This module and its contents are only compiled for doctests.
-#[cfg(doctest)]
-mod doctest_helpers {
-    // Re-export any types needed for the function signatures above.
-    pub use super::TestContext;
-    use std::io::Result;
+// Rustdoc does not extract examples nested in a fence, so the shared setup is
+// also driven from the fence itself, through the same helper the doc comment
+// names. The module is public so a separately linked doctest can reach it.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use mycrate::doctest_helpers::setup_test_environment;
+    use mycrate::my_func_that_needs_env;
 
-    pub struct TestContext {
-        //... fields for the test context...
-    }
-
-    pub fn setup_test_environment() -> Result<TestContext> {
-        // All the complex, shared setup logic lives here once.
-        println!("Setting up test environment...");
-        Ok(TestContext { /*... */ })
-    }
+    let mut ctx = setup_test_environment()?;
+    assert!(my_func_that_needs_env(&mut ctx).is_ok());
+    Ok(())
 }
 
-// A struct that might be needed by the public function signature.
-// It can be defined normally.
-pub struct TestContext { /*... */ }
+/// Helpers shared by the examples in this module.
+pub mod doctest_helpers {
+    //! Setup that every example in this module can reuse.
+
+    use std::io::Result;
+
+    /// State a complex example needs before it runs.
+    #[derive(Debug, Default)]
+    pub struct TestContext {
+        /// Whether the environment finished setting up.
+        pub ready: bool,
+    }
+
+    /// Perform the shared setup once, returning the state examples need.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error that aborted setup.
+    pub fn setup_test_environment() -> Result<TestContext> {
+        Ok(TestContext { ready: true })
+    }
+}
 ```
 
-This pattern is the most effective way to achieve DRY doctests. It centralizes
-setup logic, improves maintainability, and cleanly separates testing concerns
-from production code.[^11]
+This pattern is an effective way to achieve DRY doctests. It centralizes setup
+logic and improves maintainability.[^11]
 
 ### 4.3 Advanced DRY: Programmatic Doctest Generation
 
@@ -452,17 +582,60 @@ This pattern involves placing a #\[cfg\] attribute directly on the code within
 the doctest itself.
 
 <!-- tested-example: rust-doctest-dry-guide-005 -->
-```rust,ignore
-/// This example only runs if the "serde" feature is enabled.
+```rust
+// The `#[cfg]` sits inside the doctest's body, so the block compiles to
+// nothing when the feature is off. `serializer-serde` is the feature this
+// workspace declares; a crate using the pattern names its own feature.
+
+// Rustdoc injects `extern crate <crate-name>;` into each doctest. This fence
+// aliases itself as `mycrate` so `exercise` compiles the same import the nested
+// example shows.
+#[cfg(feature = "serializer-serde")]
+extern crate self as mycrate;
+
+#[cfg(feature = "serializer-serde")]
+fn exercise() {
+    use mycrate::MyStruct;
+
+    let my_struct = MyStruct::new();
+    let json = serde_json::to_string(&my_struct).expect("serialize");
+    assert_eq!(json, r#"{"value":0}"#);
+}
+
+/// Only present when the feature is enabled.
+#[cfg(feature = "serializer-serde")]
+#[derive(serde::Serialize)]
+pub struct MyStruct {
+    /// A field so the serialized form is an object rather than null.
+    value: u8,
+}
+
+#[cfg(feature = "serializer-serde")]
+impl MyStruct {
+    /// Build the struct the example serializes.
+    pub fn new() -> Self { Self { value: 0 } }
+}
+
+/// Builds the struct in a doctest that carries the same gate, so the test is
+/// compiled out rather than failed when the feature is off.
 ///
 /// ```
-/// # #[cfg(feature = "serde")]
+/// # #[cfg(feature = "serializer-serde")]
 /// # {
+/// #   use mycrate::MyStruct;
 /// #   let my_struct = MyStruct::new();
 /// #   let json = serde_json::to_string(&my_struct).unwrap();
-/// #   assert_eq!(json, "{}");
+/// #   assert_eq!(json, r#"{"value":0}"#);
 /// # }
 /// ```
+pub struct Documented;
+
+// With the feature on, the gate admits the call; with it off, `exercise` is
+// compiled out and the empty `main` still gives the crate an entry point.
+fn main() {
+    #[cfg(feature = "serializer-serde")]
+    exercise();
+}
 ```
 
 When the `"serde"` feature is disabled, the code inside the block is compiled
@@ -477,13 +650,16 @@ conditionally add the ignore flag to the doctest's header. This is typically
 done with inner doc comments (//!).
 
 <!-- tested-example: rust-doctest-dry-guide-006 -->
-```rust,ignore
-//! #![cfg_attr(not(feature = "serde"), doc = "```ignore")]
-//! #![cfg_attr(feature = "serde", doc = "```")]
-//! // Example code that requires the "serde" feature.
-//! let my_struct = MyStruct::new();
-//! let json = serde_json::to_string(&my_struct).unwrap();
-//! assert_eq!(json, "{}");
+```rust
+// `cfg_attr(..., doc = ...)` emits document text; it is not itself a
+// conditionally compiled body. This fence shows the shape: the emitted text
+// opens either an `ignore` fence or a plain one, and the body that follows is
+// what rustdoc would then see.
+#![cfg_attr(not(feature = "serializer-serde"), doc = "```ignore")]
+#![cfg_attr(feature = "serializer-serde", doc = "```")]
+//! // Example code that requires the feature.
+//! let value = 1;
+//! assert_eq!(value, 1);
 //! ```
 ```
 
@@ -502,7 +678,7 @@ feature-gated items in the generated documentation. This is achieved with the
 `#![feature(doc_cfg)]` feature gate at the crate root.
 
 <!-- tested-example: rust-doctest-dry-guide-007 -->
-```rust,ignore
+```rust
 // At the crate root (lib.rs)
 #![feature(doc_cfg)]
 
@@ -626,7 +802,8 @@ mastering doctests:
    `.unwrap()` to promote robust error-handling practices.
 
 4. **Be DRY**: When setup logic is shared across multiple examples, centralize
-   it in a helper module guarded by `#[cfg(doctest)]` to avoid repetition.
+   it in a helper module that each separately compiled doctest can reach
+   through a public path.
 
 5. **Master** `cfg`: Use `#[cfg(doc)]` to control an item's *visibility* in the
    final documentation. Use `#[cfg(feature = "...")]` or other `cfg` flags

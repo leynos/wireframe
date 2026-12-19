@@ -1003,6 +1003,9 @@ features of the 1.0 release.
   close at a frame boundary runs no end-of-file callback. The direct response
   helpers that bypass the pipeline also bypass `before_send`.
 
+This codec-stack sketch stays `rust,ignore` because the fragmentation adaptor
+API is still pseudocode.
+
 ```rust,ignore
 // Codec stack with explicit frame-size limits and fragmentation.
 use wireframe::app::WireframeApp;
@@ -1110,6 +1113,9 @@ maintaining service continuity, observability, and explicit timelines.
 - Emit structured telemetry for deprecated usage, with connection identifiers,
   version, and feature flags.
 - Publish a removal schedule, and gate final removal with a kill-switch.
+
+This message-version sketch stays `rust,ignore` because its negotiation,
+adaptation and telemetry helpers are pseudocode.
 
 ```rust,ignore
 // Pseudocode: negotiate, adapt, and surface deprecation telemetry

@@ -3916,7 +3916,12 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 `memchr::memmem::find` for its bounded CRLF search in
 `examples/resp_codec_impl/line.rs`, and the dependency stays out of the runtime
 `[dependencies]` table, which
-`tests/workflow_contracts/dependency_scoping_test.py` enforces.
+`tests/workflow_contracts/dependency_scoping_test.py` enforces. `rstest_reuse`
+(`0.7.2`) and `tempfile` (`3.20.0`) are root `[dev-dependencies]` for the
+fixture guide's examples: the template and temporary-file examples in
+`docs/rust-testing-with-rstest-fixtures.md` use `rstest_reuse` and `tempfile`.
+The workspace builds both crates so guide fences can compile and run against
+them instead of being rendered untested.
 
 The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
 the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
@@ -4363,6 +4368,12 @@ an empty first token, and it rejects `ignore`, `no_run`, `compile_fail` and
 attribute names no language. Write `rust,ignore` for an excerpt that must not
 be compiled and `rust,no_run` for one that must compile without running.
 
+The accepted Rust fence labels are listed in
+`tests/documentation_examples_tests/example_validation.rs`: `rust`,
+`rust,no_run`, `rust,compile_fail` and `rust,test_harness`. A
+`rust,test_harness` fence runs under a test harness, so its `#[test]` functions
+execute instead of merely compiling.
+
 The published-document inventory and shared loader live in
 `tests/common/tested_examples.rs`. The integration test and the
 behaviour-driven scenario both load the exact Markdown source through that
@@ -4410,10 +4421,19 @@ from a shipped guide makes that command report the document path and
 borrows the repository's `target` directory, so only this crate and its
 doctests are rebuilt.
 
+The nested-example contracts in
+`tests/workflow_contracts/nested_documentation_doctest_test.py` compile each
+marked Rust fence in `docs/rust-doctest-dry-guide.md` that embeds a doc-comment
+code block as the root of a scratch `mycrate` library crate. Rustdoc then
+extracts and runs those embedded examples, so a missing import or a scope error
+fails the contract; `test_a_broken_nested_example_fails_the_library_doctests`
+proves that failure, and a rewritten tilde fence whose nested import was
+removed proves the contract still catches it.
+
 Prefer a compiling fence. Mark an excerpt `ignore` only when it depends on a
 crate the workspace does not build, an async runtime a doctest cannot start, or
-context the surrounding prose supplies; issue #881 tracks the remaining
-exemptions.
+context the surrounding prose supplies. Every remaining exemption names that
+reason in the prose beside it, and the count is held by a test described below.
 
 The shared style guide states the requirement without exceptions: every fenced
 example in a user-facing document is executable and exercised by the test
@@ -4433,8 +4453,54 @@ revised canonical text exists yet. The wording change is tracked upstream in
 [leynos/agent-helper-scripts#258](https://github.com/leynos/agent-helper-scripts/issues/258)
 and in that repository's guide-acceptance criteria; importing it here is a
 follow-up once it lands. Until then the enforcement above is the strongest form
-of the requirement this repository can apply, and issue #881 tracks the fences
-that still need a code change before they can compile.
+of the requirement this repository can apply.
+
+### The `rust,ignore` exemptions
+
+Adopting the shared guide brought the published documents into the Rustdoc
+suite, and the fences that cannot compile were labelled `rust,ignore` so they
+render without breaking the gate. Issue #881 reduced that set: examples needing
+only a little more context, or a runtime the workspace already builds, now
+compile, and every fence that remains carries its reason in the prose beside it.
+
+At the time of writing, 138 `rust,ignore` fences remain, spread over ten
+published guides, two design documents, an RFC, an ExecPlan, an outline and an
+example source file, grouped by the five reasons listed below.
+`tests/documentation_examples_tests/exemptions.rs` holds the exemption ledger:
+it lists each exempt Markdown document or Rust source file with the exact
+number of `rust,ignore` fences it contains; the comments group the entries by
+the reason they stay exempt. The count covers Markdown fences under `docs/` and
+Rustdoc comment fences in `.rs` files under `docs/` and `examples/`; adding,
+removing or reclassifying a fence without updating the ledger fails that test,
+and so does a fence in a document the ledger does not name.
+
+The total is `EXEMPTION_LEDGER`'s sum, and the test reads the figure quoted in
+the paragraph above and compares it with that sum, so the number and the ledger
+must agree for the gate to pass.
+
+The listed files are exempt for five reasons:
+
+- A guide describes crates the workspace does not build or does not expose to
+  its doctests. The Cucumber guide is kept for historical context after
+  Cucumber was replaced by `rstest-bdd`, so its `cucumber`, `wiremock` and
+  `reqwest` examples cannot compile here. The `rstest-bdd` harness, server and
+  locale examples likewise name `rstest-bdd-harness`, `rstest-bdd-server` and
+  `unic_langid`, which are not direct doctest dependencies of this workspace.
+- A guide teaches a framework the workspace does not depend on. The `rstest-bdd`
+  guides show Bevy and GPUI harness adapters, which need those frameworks.
+- A fence binds a Gherkin scenario. `#[scenario]` reads its feature file at
+  macro-expansion time, so a compiling form would need a matching file under
+  `tests/features` and the scenario, fixture and harness registrations the BDD
+  wiring contract requires; a documentation example must not create test
+  targets.
+- A fence is a fragment whose bindings the prose supplies, and completing it
+  would misrepresent the API it demonstrates. The ExecPlan, design documents,
+  RFC and zero-copy outline in this category are not in the Rustdoc inventory,
+  so `make test-doc` never compiles them.
+- A Rustdoc example in an example source file names crate-private items
+  that a standalone doctest cannot import. The four fences in
+  `examples/packet_enum_impl/preflight.rs` each state the crate-private item
+  beside them.
 
 ### The documents a new user reads first
 
@@ -4670,6 +4736,12 @@ Scenario bindings take literal `path` and `name` arguments:
     name = "Streamed frames reuse the request correlation id"
 )]
 ```
+
+This excerpt is the attribute alone, with no item to attach it to.
+`#[scenario]` reads its feature file at expansion time, so a compiling form
+would need both a real `tests/features/correlation.feature` scenario and a
+registered step set; the surrounding text already points at the working
+binding. It stays `rust,ignore` for that reason rather than to hide an error.
 
 The `path` must name the family's own feature file. Titles are read with the
 same `gherkin` parser that `rstest-bdd` uses, so every standard heading counts:
@@ -5040,6 +5112,12 @@ mod fallible_check_equal;
 
 use fallible_check_equal::check_equal;
 ```
+
+The `#[path]` target exists only inside an integration-test crate, so a doctest
+cannot resolve it: `common/` is relative to `tests/`, and the module's
+`pub(super)` helpers resolve to that crate root. The excerpt stays
+`rust,ignore` because compiling it would need the whole test tree beside it,
+not because the code is wrong.
 
 The helpers are declared `pub(super)`, which resolves to crate visibility
 because the test file is the crate root. That is why the `#[path]` attribute

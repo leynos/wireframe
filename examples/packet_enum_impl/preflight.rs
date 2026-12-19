@@ -57,11 +57,18 @@ const ALLOWED_VARIANTS: AllowedEnumVariants = AllowedEnumVariants::Range {
 ///
 /// # Examples
 ///
+/// This example stays `rust,ignore` because it calls the crate-private
+/// `preflight_frame` helper in the example crate; a standalone doctest cannot
+/// name that helper.
+///
 /// ```rust,ignore
 /// // A ping frame is an empty header map followed by the ping discriminator.
 /// let bytes = [0_u8, 0_u8];
 /// assert_eq!(preflight_frame(&bytes).expect("valid frame"), bytes.len());
 /// ```
+///
+/// This example also stays `rust,ignore` because it relies on the
+/// crate-private `preflight_frame` helper and the surrounding imports.
 ///
 /// ```rust,ignore
 /// // A huge declared count is rejected before bincode can reserve the map,
@@ -133,6 +140,10 @@ fn validate_stats(reader: &mut Reader<'_>) -> Result<(), DecodeError> {
 ///
 /// # Examples
 ///
+/// This example stays `rust,ignore` because `Frame`, `ExamplePacket`, and
+/// `decode_frame` are `pub(crate)` names in the example crate, not a standalone
+/// public API.
+///
 /// ```rust,ignore
 /// use std::collections::HashMap;
 ///
@@ -163,6 +174,9 @@ pub(crate) fn decode_frame(bytes: &[u8]) -> Result<(Frame, usize), DecodeError> 
 /// or length cannot be satisfied, and otherwise returns the decoder's error.
 ///
 /// # Examples
+///
+/// This example stays `rust,ignore` because it calls the crate-private
+/// `decode_frame_with` and `Frame::from_bytes` in the example crate.
 ///
 /// ```rust,ignore
 /// let bytes = [0_u8, 0_u8];

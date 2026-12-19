@@ -62,6 +62,10 @@ that need a new testing practice to be useful.
 If a scenario or step parameter used a leading underscore only to silence the
 Rust unused-variable lint, no source change is needed:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-001 -->
 ```rust,ignore
 #[scenario(path = "tests/features/search.feature")]
@@ -70,6 +74,10 @@ fn search_works(_world: SearchWorld) {}
 
 The parameter above now requests the `world` fixture key. If the code intended
 to request a literal `_world` fixture key, make that intent explicit:
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-002 -->
 ```rust,ignore
@@ -90,6 +98,10 @@ than surfacing as opaque panics.
 
 Before:
 
+This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
+direct dev-dependency of this workspace, so a standalone doctest cannot import
+it.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-003 -->
 ```rust,ignore
 use rstest_bdd_harness::{HarnessAdapter, StdScenarioRunRequest};
@@ -106,6 +118,10 @@ impl HarnessAdapter for MyHarness {
 ```
 
 After:
+
+This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
+direct dev-dependency of this workspace, so a standalone doctest cannot import
+it.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-004 -->
 ```rust,ignore
@@ -127,6 +143,10 @@ impl HarnessAdapter for MyHarness {
 
 Harnesses that build runtimes or other infrastructure should map construction
 errors into `HarnessError` and use `?`:
+
+This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
+direct dev-dependency of this workspace, so a standalone doctest cannot import
+it.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-005 -->
 ```rust,ignore
@@ -169,6 +189,9 @@ dropped. It now returns `InsertOutcome`, which names all three.
 Where the old `Option` was used only to recover the displaced override, call
 `into_previous()`:
 
+This migration fragment stays `rust,ignore` because `ctx` and `InsertOutcome`
+come from the surrounding fixture and context module.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-006 -->
 ```rust,ignore
 // Before:
@@ -179,6 +202,9 @@ let previous = ctx.insert_value(Box::new(7_u32)).into_previous();
 ```
 
 Where the distinction matters, match the outcome instead:
+
+This migration fragment stays `rust,ignore` because `ctx` and `InsertOutcome`
+come from the surrounding fixture and context module.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-007 -->
 ```rust,ignore
@@ -196,6 +222,9 @@ match ctx.insert_value(Box::new(7_u32)) {
 
 Update callers of the public `find_feature_files` API to return its
 `ServerError` rather than treating a failed traversal as an empty result:
+
+This server example stays `rust,ignore` because the workspace does not build the
+`rstest-bdd-server` crate.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-008 -->
 ```rust,ignore
@@ -227,6 +256,10 @@ Both are replaced by a single function taking a `BypassedScenario` descriptor
 plus the steps. The descriptor borrows its tags, so the reason the second entry
 point existed no longer applies:
 
+This before/after fragment stays `rust,ignore` because `record_bypassed_steps`,
+`StepKeyword` and the scenario descriptors come from the surrounding BDD
+runtime.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-009 -->
 ```rust,ignore
 // Before:
@@ -250,6 +283,10 @@ record_bypassed_steps(
 
 `with_tags` and `with_reason` are optional. A scenario with neither needs only
 the constructor:
+
+This before/after fragment stays `rust,ignore` because `record_bypassed_steps`,
+`StepKeyword` and the scenario descriptors come from the surrounding BDD
+runtime.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-010 -->
 ```rust,ignore
@@ -386,6 +423,10 @@ depend on published crates by version only, for example
 Use result-like fixture parameters when fixture construction can fail and the
 scenario should propagate that error directly:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-011 -->
 ```rust,ignore
 use rstest::fixture;
@@ -415,6 +456,10 @@ use `Result<T, E>` or `StepResult<T, E>` by value rather than `&Result<T, E>` or
 Harnesses that provide framework or application state should expose it through
 `HarnessAdapter::Context` and call `request.run(context)`:
 
+This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
+direct dev-dependency of this workspace, so a standalone doctest cannot import
+it.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-012 -->
 ```rust,ignore
 use rstest_bdd_harness::{HarnessAdapter, HarnessResult, ScenarioRunRequest};
@@ -440,6 +485,10 @@ impl HarnessAdapter for AppHarness {
 
 Step functions request the harness-provided context with `#[from(...)]`:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-013 -->
 ```rust,ignore
 use rstest_bdd_macros::given;
@@ -457,6 +506,10 @@ fn starts_at(
 
 The v0.6.1 beta adds `#[harness_context]` as a readable way to request the
 harness-provided context. Replace the legacy spelling above with:
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-014 -->
 ```rust,ignore
@@ -483,6 +536,10 @@ Harnesses that do not inject context should keep `type Context = ()` and call
 
 Replace the deprecated `runtime = "tokio-current-thread"` syntax:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-015 -->
 ```rust,ignore
 use rstest_bdd_macros::scenarios;
@@ -494,6 +551,10 @@ scenarios!(
 ```
 
 with explicit harness selection:
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-016 -->
 ```rust,ignore
@@ -527,6 +588,9 @@ harness in scenarios that need GPUI test context injection:
 [dev-dependencies]
 rstest-bdd-harness-gpui = "0.6.0"
 ```
+
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-018 -->
 ```rust,ignore
@@ -592,6 +656,9 @@ of the user guide is the in-depth reference; the steps below mirror its outline:
    `gpui::VisualTestContext::from_window(window, cx)`. The vendored gpui return
    is `Option<VisualTestContext>`; treat `None` as an invariant violation:
 
+   This GPUI example stays `rust,ignore` because the workspace does not build
+   GPUI or the `rstest-bdd-harness-gpui` adapter.
+
    <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-019 -->
    ```rust,ignore
    let Some(visual_cx) = gpui::VisualTestContext::from_window(window, cx) else {
@@ -605,6 +672,9 @@ of the user guide is the in-depth reference; the steps below mirror its outline:
 For a downstream crate using published `gpui 0.2.2`, translate the `#[given]`
 and later step call sites as follows. The view type must implement `Render`,
 and its constructor receives the published view context:
+
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-020 -->
 ```rust,ignore
@@ -712,6 +782,9 @@ To migrate off the v0.6
 
 Before (v0.6 interim shape):
 
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-021 -->
 ```rust,ignore
 thread_local! {
@@ -731,6 +804,9 @@ fn given_shell_open(
 ```
 
 After (v0.7.0 guard-based borrowing):
+
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-022 -->
 ```rust,ignore
@@ -921,6 +997,10 @@ fixture plus one immutable fixture can produce [`E0502`][rustc-e0502],
 This GPUI-shaped snippet is intentionally rejected by the v0.6 generated
 wrapper; see *Why this happens* below.
 
+This snippet stays `rust,ignore` because it is an intentionally rejected v0.6
+borrow-checker example and depends on the GPUI test context and an application
+`UiWorld`.
+
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-025 -->
 ```rust,ignore
 #[given("the shell is open")]
@@ -940,6 +1020,9 @@ body: the snippet already stores only durable handles, as the playbook requires.
 
 The same constraint is not GPUI-specific. This non-GPUI shape is also rejected
 when both parameters come from the same `StepContext`.
+
+This snippet stays `rust,ignore` because it is an intentionally rejected v0.6
+borrow-checker example; `SqlPool` and `World` are application fixtures.
 
 <!-- tested-example: rstest-bdd-v0-6-0-migration-guide-026 -->
 ```rust,ignore

@@ -9,7 +9,9 @@ Branch: `17-3-4-caller-supplied-asynchronous-connector`.
 
 A downstream protocol author can already start a fully configured server and
 obtain its ready loopback address. Today they must arrange cleanup themselves
-if their login handshake fails. After this change they can write:
+if their login handshake fails. After this change they can write the following
+excerpt. It stays `rust,ignore` because `configured_server`, `ProtocolClient`
+and the login and logout methods belong to the downstream crate:
 
 ```rust,ignore
 let (mut server, mut client) =
