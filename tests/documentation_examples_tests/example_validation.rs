@@ -98,7 +98,13 @@ fn marked_example(fence: &str) -> TestedExample {
 #[rstest]
 #[case::indented(("   ```rust\nfn main() {}\n   ```", "rust"), true)]
 #[case::no_run(("```rust,no_run\nfn main() {}\n```", "rust,no_run"), true)]
+#[case::compile_fail(("```rust,compile_fail\nfn main() {}\n```", "rust,compile_fail"), true)]
+#[case::test_harness(("```rust,test_harness\nfn main() {}\n```", "rust,test_harness"), true)]
 #[case::ignored(("```rust,ignore\nfn main() {}\n```", "rust,ignore"), false)]
+#[case::test_harness_ignored(
+    ("```rust,test_harness,ignore\nfn main() {}\n```", "rust,test_harness,ignore"),
+    false
+)]
 fn rust_attributes_are_validated_after_stripping_indentation(
     #[case] fixture: (&str, &str),
     #[case] supported: bool,
