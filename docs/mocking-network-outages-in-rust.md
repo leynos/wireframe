@@ -70,6 +70,10 @@ handles network I/O in its server:
   `AsyncReadExt::read_exact` and `AsyncWriteExt::write_all` calls in
   `tokio::time::timeout(...)`. For example, reading a frame header uses:
 
+  This fragment stays `rust,ignore` because `timeout_dur`, `r` and
+  `TransactionError` come from the surrounding `TransactionReader`
+  implementation.
+
   <!-- tested-example: mocking-network-outages-in-rust-001 -->
   ```rust,ignore
   timeout(timeout_dur, r.read_exact(&mut hdr_buf)).await
@@ -113,6 +117,9 @@ this by splitting the logic:
    `handle_client(socket, ...)` directly, we first split the socket and then
    call a new generic handler. For example:
 
+   This call-site fragment stays `rust,ignore` because `socket`, `peer`, `pool`
+   and `shutdown_rx` belong to the server's surrounding accept loop.
+
    <!-- tested-example: mocking-network-outages-in-rust-002 -->
    ```rust,ignore
    let (reader, writer) = tokio::io::split(socket);
@@ -124,6 +131,10 @@ this by splitting the logic:
 
 2. **Define** `client_handler` **with trait bounds:** It will take any `Reader`
    and `Writer` that implement the async read/write traits:
+
+   This signature sketch stays `rust,ignore` because it references the
+   server-side `TransactionReader`, `TransactionWriter` and handler state
+   defined outside the excerpt.
 
    <!-- tested-example: mocking-network-outages-in-rust-003 -->
    ```rust,ignore
@@ -155,6 +166,9 @@ listeners/streams still hand off to the generic handler. The refactor maintains
 the same behaviour while enabling injection of test streams.
 
 *Example – generic handler signature:*
+
+This pseudocode stays `rust,ignore` because it mirrors `handle_client` with
+protocol-specific types and handler state omitted from the excerpt.
 
 <!-- tested-example: mocking-network-outages-in-rust-004 -->
 ```rust,ignore
@@ -255,6 +269,10 @@ server will be stuck waiting), and after advancing time past 5 seconds, the
 handshake read future will time out. We also set up a `writer` to capture the
 handshake timeout error reply the server should send.
 
+This test sketch stays `rust,ignore` because it calls `client_handler` with the
+protocol's constants, a database pool and channels that a standalone doctest
+cannot provide.
+
 <!-- tested-example: mocking-network-outages-in-rust-005 -->
 ```rust,ignore
 use tokio_test::io::Builder;
@@ -298,6 +316,10 @@ it’s an incorrect handshake (e.g., wrong protocol ID). We expect the server to
 detect this and send an error reply with code `HANDSHAKE_ERR_INVALID`, then end
 the connection. Using `Builder`:
 
+This test sketch stays `rust,ignore` because it calls `client_handler` with the
+protocol's constants, a database pool and channels that a standalone doctest
+cannot provide.
+
 <!-- tested-example: mocking-network-outages-in-rust-006 -->
 ```rust,ignore
 #[rstest]
@@ -338,8 +360,11 @@ handshake then disconnects), the server’s `reader.read_exact` will return an
 normal early disconnect and returns `Ok` (no reply sent). We can simulate this
 by having the test reader immediately return EOF (without sending any bytes):
 
+This sketch stays `rust,ignore` because `Builder`, `client_handler`, `peer`,
+`pool` and `shutdown_rx` come from the surrounding server test setup.
+
 <!-- tested-example: mocking-network-outages-in-rust-007 -->
-```rust
+```rust,ignore
 #[tokio::test]
 async fn handshake_client_disconnect() {
     let test_reader = Builder::new()
@@ -385,8 +410,11 @@ fragment 2.
 Rather than actually waiting 5 seconds, we can again use `start_paused` and
 advance time. For brevity, we may pseudo-code this test:
 
+This pseudocode stays `rust,ignore` because the handshake builder, transaction
+header and `client_handler` are application-defined bindings.
+
 <!-- tested-example: mocking-network-outages-in-rust-008 -->
-```rust
+```rust,ignore
 #[tokio::test(start_paused = true)]
 async fn transaction_read_timeout() {
     // 1. Handshake: send a correct 12-byte handshake
@@ -440,6 +468,9 @@ RST) would typically surface as an I/O error other than EOF. We can simulate
 this by configuring the test reader to return an error on read. For example,
 using `Builder`’s ability to inject errors:
 
+This fragment stays `rust,ignore` because `Builder`, `handshake_bytes` and the
+handler call come from the surrounding test setup.
+
 <!-- tested-example: mocking-network-outages-in-rust-009 -->
 ```rust,ignore
 use std::io::ErrorKind;
@@ -467,6 +498,9 @@ expect part of a write and then error out on the next write. However, since
 are written or an error occurs. We can force an error on the *first* write call
 to simulate an immediate failure. For example:
 
+This fragment stays `rust,ignore` because `Builder`, `io` and the server's
+response writer come from the surrounding test setup.
+
 <!-- tested-example: mocking-network-outages-in-rust-010 -->
 ```rust,ignore
 let test_writer = Builder::new()
@@ -482,8 +516,12 @@ cause that write to fail.
 valid request transaction. We set the writer to error on the response write. We
 expect `client_handler` to return an error. For conciseness, here’s a sketch:
 
+This sketch stays `rust,ignore` because `Builder`, `handshake_bytes`,
+`one_valid_request_frame_bytes` and `client_handler` are supplied by the
+surrounding test harness.
+
 <!-- tested-example: mocking-network-outages-in-rust-011 -->
-```rust
+```rust,ignore
 #[tokio::test]
 async fn response_write_failure() {
     let test_reader = Builder::new()
@@ -523,8 +561,12 @@ For instance, we might create a single test function
 Each case would configure the test reader/writer and expected outcome
 accordingly:
 
+This parameterized sketch stays `rust,ignore` because `dummy_db_pool`,
+`Builder`, the protocol constants and `client_handler` are application-defined
+bindings.
+
 <!-- tested-example: mocking-network-outages-in-rust-012 -->
-```rust
+```rust,ignore
 use rstest::rstest;
 enum Scenario { HandshakeTimeout, HandshakeInvalid, ReadTimeout, ConnReset, WriteFail }
 

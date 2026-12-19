@@ -173,7 +173,7 @@ function.
 Here’s how to use the `answer_to_life` fixture in a test:
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-004 -->
-```rust
+```rust,test_harness
 use rstest::{fixture, rstest}; // Or use rstest::*;
 
 #[fixture]
@@ -189,18 +189,13 @@ fn check_answer(answer_to_life: u32) {
 fn test_with_fixture(answer_to_life: u32) {
     check_answer(answer_to_life);
 }
-
-// A doctest runs `main`, and `#[test]` functions exist only under `cargo test`,
-// so exercise the same assertion here; otherwise this example never runs.
-fn main() {
-    check_answer(answer_to_life());
-}
 ```
 
-In `test_with_fixture`, the argument `answer_to_life: u32` signals to `rstest`
-that the `answer_to_life` fixture should be injected. `rstest` resolves this by
-name: it looks for a fixture function named `answer_to_life`, calls it, and
-passes its return value as the argument to the test function.
+The `rust,test_harness` fence runs `test_with_fixture` under Cargo's test
+harness. In `test_with_fixture`, the argument `answer_to_life: u32` signals to
+`rstest` that the `answer_to_life` fixture should be injected. `rstest`
+resolves this by name: it looks for a fixture function named `answer_to_life`,
+calls it, and passes its return value as the argument to the test function.
 
 The argument name in the test function serves as the primary key for fixture
 resolution. This convention makes usage intuitive but necessitates careful
@@ -228,7 +223,7 @@ Here are a few examples illustrating different kinds of fixtures:
 - **Fixture returning a primitive data type:**
 
   <!-- tested-example: rust-testing-with-rstest-fixtures-005 -->
-  ```rust
+  ```rust,test_harness
   use rstest::*;
 
   #[fixture]
@@ -246,7 +241,7 @@ Here are a few examples illustrating different kinds of fixtures:
 - **Fixture returning a struct:**
 
   <!-- tested-example: rust-testing-with-rstest-fixtures-006 -->
-  ```rust
+  ```rust,test_harness
   use rstest::*;
 
   struct User {
@@ -273,7 +268,7 @@ Here are a few examples illustrating different kinds of fixtures:
   repository):**
 
   <!-- tested-example: rust-testing-with-rstest-fixtures-007 -->
-  ```rust
+  ```rust,test_harness
   use rstest::*;
   use std::collections::HashMap;
 
@@ -356,7 +351,7 @@ values must also be annotated with `#[case]`.
 A classic example is testing the Fibonacci sequence:
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-008 -->
-```rust
+```rust,test_harness
 use rstest::rstest;
 
 fn fibonacci(n: u32) -> u32 {
@@ -400,7 +395,7 @@ Consider testing a state machine's transition logic based on current state and
 an incoming event:
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-009 -->
-```rust
+```rust,test_harness
 use rstest::rstest;
 
 #[derive(Debug, Clone, Copy)]
@@ -501,7 +496,7 @@ allows for the construction of complex setup logic from smaller, modular, and
 reusable fixture components.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-011 -->
-```rust
+```rust,test_harness
 use rstest::*;
 
 #[fixture]
@@ -514,8 +509,8 @@ fn derived_value(base_value: i32) -> i32 {
 
 #[fixture]
 fn configured_item(
-    derived_value: i32,
     #[default("item_")] prefix: String,
+    derived_value: i32,
 ) -> String {
     format!("{}{}", prefix, derived_value)
 }
@@ -527,7 +522,7 @@ fn test_composed_fixture(configured_item: String) {
 
 #[rstest]
 fn test_composed_fixture_with_override(
-    #[with("special_")] configured_item: String,
+    #[with("special_".to_string())] configured_item: String,
 ) {
     assert_eq!(configured_item, "special_20");
 }
@@ -536,9 +531,12 @@ fn test_composed_fixture_with_override(
 In this example, `derived_value` depends on `base_value`, and `configured_item`
 depends on `derived_value`. When `test_composed_fixture` requests
 `configured_item`, `rstest` first calls `base_value()`, then
-`derived_value(10)`, and finally `configured_item(20, "item_".to_string())`.
-This hierarchical dependency resolution mirrors good software design
-principles, promoting modularity and maintainability in test setups.
+`derived_value(10)`, and finally `configured_item("item_".to_string(), 20)`.
+`#[with]` supplies the leading `prefix` argument positionally, so
+`test_composed_fixture_with_override` replaces only that value while
+`derived_value` is still resolved as a fixture dependency. This hierarchical
+dependency resolution mirrors good software design principles, promoting
+modularity and maintainability in test setups.
 
 ### B. Controlling Fixture Initialization: `#[once]` for Shared State
 
@@ -548,7 +546,7 @@ initialized only a single time, and all tests using it will receive a static
 reference to this shared instance.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-012 -->
-```rust
+```rust,test_harness
 use rstest::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -604,7 +602,7 @@ renaming. This is particularly useful when destructuring the result of a
 fixture.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-013 -->
-```rust
+```rust,test_harness
 use rstest::*;
 
 #[fixture]
@@ -694,10 +692,10 @@ fn test_custom_name_user(#[with("SpecificName")] user_fixture: User) {
     assert_eq!(user_fixture.role, "Viewer"); // Role uses default
 }
 
-// `#[default]` is applied by the `#[rstest]` expansion, so the example shows
-// the defaults through an injected test rather than a direct call.
+// `#[default]` values fill every parameter when the test does not override
+// them, so this test demonstrates the fixture's default name, age and role.
 #[rstest]
-fn test_default_user(#[with("DefaultUser")] user_fixture: User) {
+fn test_default_user(user_fixture: User) {
     assert_eq!(user_fixture.name, "DefaultUser");
     assert_eq!(user_fixture.age, 30);
     assert_eq!(user_fixture.role, "Viewer");
@@ -720,7 +718,7 @@ can often automatically convert string literals provided in `#[case]` or
 An example is converting string literals to `std::net::SocketAddr`:
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-015 -->
-```rust
+```rust,test_harness
 use rstest::*;
 use std::net::SocketAddr;
 
@@ -839,19 +837,19 @@ To improve the ergonomics of working with async fixtures and values in tests,
   those futures.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-018 -->
-```rust,ignore
+```rust,test_harness
 use rstest::*;
 use std::time::Duration;
 
 #[fixture]
 async fn base_value_async() -> u32 {
-    async_std::task::sleep(Duration::from_millis(1)).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
     42
 }
 
 #[rstest]
 #[case(async { 2 })] // This case argument is an async block
-#[async_std::test]
+#[tokio::test]
 #[awt] // Apply await to all #[future] arguments
 async fn test_with_awt_function(
     #[future] base_value_async: u32, // Type is u32, not impl Future<Output = u32>
@@ -863,20 +861,13 @@ async fn test_with_awt_function(
 
 #[rstest]
 #[case(async { 7 })]
-#[async_std::test]
+#[tokio::test]
 async fn test_with_future_awt_arg(
     #[future] base_value_async: u32,
     #[future(awt)] #[case] divisor_async: u32, // Only divisor_async is auto-awaited
 ) {
-    // Need to explicitly await base_value_async if it's not covered by a function-level #[awt]
-    // However, if base_value_async is a simple fixture (not a case) and the test is async,
-    // rstest might await it automatically when #[awt] is not used.
-    // The precise behaviour of auto-awaiting non-case futures without #[awt] should be verified.
-    // For clarity, using #[awt] or explicit.await is recommended.
-    // Assuming base_value_async needs explicit await here if no function-level #[awt]:
-    // assert_eq!(base_value_async.await / divisor_async, 6);
-    // If base_value_async fixture is also awaited by rstest implicitly:
-    assert_eq!(base_value_async / divisor_async, 6); // Example suggests this works
+    // `#[future]` without `(awt)` still needs an explicit `.await`.
+    assert_eq!(base_value_async.await / divisor_async, 6);
 }
 ```
 
@@ -892,28 +883,28 @@ execution time for async tests. This feature typically relies on the
 `async-timeout` feature of `rstest`, which is enabled by default.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-019 -->
-```rust,ignore
+```rust,test_harness
 use rstest::*;
 use std::time::Duration;
 
 async fn potentially_long_operation(duration: Duration) -> u32 {
-    async_std::task::sleep(duration).await;
+    tokio::time::sleep(duration).await;
     42
 }
 
 #[rstest]
-#
-#[async_std::test]
+#[tokio::test]
+#[timeout(Duration::from_secs(5))]
 async fn test_operation_within_timeout() {
     assert_eq!(potentially_long_operation(Duration::from_millis(10)).await, 42);
 }
 
 #[rstest]
-#
-#[async_std::test]
+#[tokio::test]
+#[timeout(Duration::from_millis(100))]
 #[should_panic] // Expect this test to panic due to timeout
 async fn test_operation_exceeds_timeout() {
-    assert_eq!(potentially_long_operation(Duration::from_millis(100)).await, 42);
+    assert_eq!(potentially_long_operation(Duration::from_secs(1)).await, 42);
 }
 ```
 
@@ -936,41 +927,52 @@ utilities, its fixture system integrates seamlessly with crates like `tempfile`
 or `test-temp-dir`. A fixture can create a temporary file or directory, provide
 its path or handle to the test, and ensure cleanup (often via RAII).
 
-Here's an illustrative example using the `tempfile` crate:
+Here's a complete example using the `tempfile` crate:
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-020 -->
-```rust,ignore
+```rust,test_harness
 use rstest::*;
-use tempfile::{tempdir, TempDir}; // Add tempfile = "3" to [dev-dependencies]
 use std::fs::File;
-use std::io::{Write, Read};
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use tempfile::{tempdir, TempDir};
 
 // Fixture that provides a temporary directory.
-// The TempDir object ensures cleanup when it's dropped.
+// The TempDir object ensures cleanup when it is dropped.
 #[fixture]
 fn temp_directory() -> TempDir {
     tempdir().expect("Failed to create temporary directory")
+}
+
+// The fixture returns the directory beside the file so cleanup happens after
+// the test finishes.
+struct TempFile {
+    dir: TempDir,
+    path: PathBuf,
 }
 
 // Fixture that creates a temporary file with specific content within a temp directory.
 // It depends on the temp_directory fixture.
 #[fixture]
 fn temp_file_with_content(
-    #[from(temp_directory)] // Use #[from] if name differs or for clarity
-    temp_dir: &TempDir, // Take a reference to ensure TempDir outlives this fixture's direct use
-    #[default("Hello, rstest from a temp file!")] content: &str
-) -> PathBuf {
-    let file_path = temp_dir.path().join("my_temp_file.txt");
-    let mut file = File::create(&file_path).expect("Failed to create temporary file");
+    temp_directory: TempDir,
+    #[default("Hello, rstest from a temp file!")] content: &str,
+) -> TempFile {
+    let path = temp_directory.path().join("my_temp_file.txt");
+    let mut file = File::create(&path).expect("Failed to create temporary file");
     file.write_all(content.as_bytes()).expect("Failed to write to temporary file");
-    file_path
+    TempFile {
+        dir: temp_directory,
+        path,
+    }
 }
 
 #[rstest]
-fn test_read_from_temp_file(temp_file_with_content: PathBuf) {
-    assert!(temp_file_with_content.exists());
-    let mut file = File::open(temp_file_with_content).expect("Failed to open temp file");
+fn test_read_from_temp_file(temp_file_with_content: TempFile) {
+    let TempFile { dir, path } = temp_file_with_content;
+    assert!(path.exists());
+    assert!(dir.path().is_dir());
+    let mut file = File::open(&path).expect("Failed to open temp file");
     let mut read_content = String::new();
     file.read_to_string(&mut read_content).expect("Failed to read temp file");
     assert_eq!(read_content, "Hello, rstest from a temp file!");
@@ -1005,9 +1007,10 @@ shows examples with fakes or mocks like `empty_repository` and
 A conceptual example using a hypothetical mocking library:
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-021 -->
-```rust
+```rust,test_harness
 use rstest::*;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // Assume mockall or a similar library is used to define MockMyDatabase
 // #[mockall::automock]
@@ -1023,12 +1026,12 @@ pub trait MyDatabase {
 pub struct MockMyDatabase {
     pub expected_id: u32,
     pub user_to_return: Option<String>,
-    pub called: std::cell::Cell<bool>,
+    pub called: AtomicBool,
 }
 
 impl MyDatabase for MockMyDatabase {
     fn get_user_name(&self, id: u32) -> Option<String> {
-        self.called.set(true);
+        self.called.store(true, Ordering::Relaxed);
         if id == self.expected_id {
             self.user_to_return.clone()
         } else {
@@ -1043,7 +1046,7 @@ fn mock_db_returns_alice() -> MockMyDatabase {
     MockMyDatabase {
         expected_id: 1,
         user_to_return: Some("Alice".to_string()),
-        called: std::cell::Cell::new(false),
+        called: AtomicBool::new(false),
     }
 }
 
@@ -1347,7 +1350,9 @@ other tests. Add it under `[dev-dependencies]` using an explicit version range:
 logtest = "^2.0"
 ```
 
-Start a `Logger` before running the code under test:
+Start a `Logger` before running the code under test. The snippet stays
+`rust,ignore` because `my_async_fn` is an application-defined function that the
+guide does not supply; a standalone doctest cannot resolve the call.
 
 <!-- tested-example: rust-testing-with-rstest-fixtures-025 -->
 ```rust,ignore

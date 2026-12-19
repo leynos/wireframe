@@ -103,6 +103,9 @@ raw frame bytes. Use `drive_with_frames` for pre-framed input (including
 malformed frames) and `drive_with_payloads` to wrap payloads with the default
 length-delimited framing.
 
+This proposed API sketch stays `rust,ignore` because the helper bodies and
+`TestSerializer`/`FrameCodec` details are omitted from the outline.
+
 <!-- tested-example: wireframe-testing-crate-003 -->
 ```rust,ignore
 use std::io;
@@ -407,6 +410,9 @@ Most tests still send a single request encoded with bincode. Keep a small
 wrapper that performs `bincode::encode_to_vec` with
 `bincode::config::standard()` and drives the app:
 
+This proposed wrapper stays `rust,ignore` because it is a signature-only sketch
+whose body and `TestSerializer` implementation are not shown.
+
 <!-- tested-example: wireframe-testing-crate-008 -->
 ```rust,ignore
 use std::io;
@@ -422,6 +428,9 @@ where
     C: Send + 'static,
     E: Packet;
 ```
+
+This usage fragment stays `rust,ignore` because `app`, the async runtime and
+the surrounding test setup are supplied by the calling test.
 
 <!-- tested-example: wireframe-testing-crate-009 -->
 ```rust,ignore
@@ -478,6 +487,9 @@ Key behaviours:
   and return empty metric snapshots.
 
 Implemented public API:
+
+This API outline stays `rust,ignore` because its struct fields and method
+bodies are deliberately omitted from the design sketch.
 
 <!-- tested-example: wireframe-testing-crate-010 -->
 ```rust,ignore
@@ -622,19 +634,21 @@ flight.
 ### Usage
 
 <!-- tested-example: wireframe-testing-crate-012 -->
-```rust,ignore
+```rust,test_harness
 use wireframe::app::WireframeApp;
 use wireframe_testing::client_pair::spawn_wireframe_pair;
 use wireframe_testing::TestResult;
 
+#[tokio::test]
 async fn example() -> TestResult<()> {
     let mut pair = spawn_wireframe_pair(
-        || WireframeApp::default(),
+        || -> WireframeApp { WireframeApp::default() },
         |builder| builder.max_frame_length(2048),
     )
     .await?;
 
     let addr = pair.local_addr();
+    assert!(addr.port() > 0);
     pair.shutdown().await?;
     Ok(())
 }
@@ -807,25 +821,25 @@ messages that include call-site information in debug builds.
 ## Example usage
 
 <!-- tested-example: wireframe-testing-crate-013 -->
-```rust,no_run
+```rust,test_harness
 use std::sync::Arc;
 
 use wireframe::app::{Envelope, WireframeApp};
-use wireframe_testing::{decode_frames, drive_with_bincode, obs_handle};
+use wireframe_testing::{TestResult, decode_frames, drive_with_bincode, obs_handle};
 
 #[tokio::test]
-async fn round_trips_with_codec() -> std::io::Result<()> {
-    let app = WireframeApp::new()?
+async fn round_trips_with_codec() -> TestResult<()> {
+    let app: WireframeApp = WireframeApp::new()?
         .route(1, Arc::new(|_: &Envelope, _| Box::pin(async {})))?;
     let env = Envelope::new(1, Some(5), vec![1, 2, 3]);
     let out = drive_with_bincode(app, env).await?;
-    let frames = decode_frames(&out);
+    let frames = decode_frames(&out)?;
     assert_eq!(frames.len(), 1);
     Ok(())
 }
 
 #[tokio::test]
-async fn captures_metrics() -> std::io::Result<()> {
+async fn captures_metrics() -> TestResult<()> {
     use wireframe::metrics::{Direction, FRAMES_PROCESSED, inc_frames};
 
     let mut obs = obs_handle();
@@ -864,6 +878,9 @@ async fn captures_metrics() -> std::io::Result<()> {
 
 Proposed codec-aware helpers make it easy to build fixtures or inspect raw
 bytes:
+
+This proposed enhancement stays `rust,ignore` because the codec-aware helper
+signatures have no bodies and are not implemented yet.
 
 <!-- tested-example: wireframe-testing-crate-014 -->
 ```rust,ignore

@@ -104,6 +104,10 @@ workflow for Japanese:
 
 Step definitions use the same Unicode phrases:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-003 -->
 ```rust,ignore
 use japanese_ledger::HouseholdLedger;
@@ -177,6 +181,10 @@ exactly as before; mutability is an opt‑in convenience.
 
 #### Simple mutable world
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-004 -->
 ```rust,ignore
 use rstest::fixture;
@@ -215,6 +223,10 @@ fn mutable_world(world: CounterWorld) {
 
 #### Slot‑based state (unchanged and still useful)
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-005 -->
 ```rust,ignore
 use rstest::fixture;
@@ -242,6 +254,10 @@ fn keeps_value(cart_state: CartState) { let _ = cart_state; }
 ```
 
 #### Mixed approach
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-006 -->
 ```rust,ignore
@@ -317,6 +333,10 @@ pattern) to force treating the return value as a payload even when it is
 
 Returning `()` or `Ok(())` produces no stored value, so fixtures of `()` are
 not overwritten.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-007 -->
 ```rust,ignore
@@ -402,6 +422,10 @@ declare any placeholders.
 
 Example:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-009 -->
 ```rust,ignore
 use rstest::fixture;
@@ -452,6 +476,10 @@ initialization.
 
 This compact example uses a formatted string in place of a real CLI call; it
 demonstrates storing results in slots and checking them in later steps.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-010 -->
 ```rust,ignore
@@ -557,6 +585,10 @@ include the leading `@`. When the filter is combined with `index` or `name`,
 the macro emits a compile error if the selected scenario does not satisfy the
 expression.
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-012 -->
 ```rust,ignore
 # use rstest_bdd_macros::scenario;
@@ -627,6 +659,10 @@ thread panics with
 `rstest_bdd::skip! may only run on the thread executing the step ...`. Keep
 skip requests on the thread that executes steps, so the runner can intercept
 the panic payload.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-013 -->
 ```rust,ignore
@@ -711,6 +747,10 @@ after the feature file and scenario title. Identifiers are sanitized
 (ASCII-only) and deduplicated by appending a numeric suffix when collisions
 occur.
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-016 -->
 ```rust,ignore
 use rstest_bdd_macros::{given, then, when, scenarios};
@@ -736,6 +776,10 @@ The `fixtures = [name: Type, ...]` parameter injects fixtures into all
 generated scenario tests. Fixtures are bound via rstest and inserted into the
 step context, making them available to step functions that declare the
 corresponding parameter.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-017 -->
 ```rust,ignore
@@ -770,6 +814,10 @@ enables test code to `.await` async operations while preserving the
 Declare the test function as `async fn` and add
 `#[tokio::test(flavor = "current_thread")]` after the `#[scenario]` attribute.
 The macro detects the async signature and generates an async step executor:
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-018 -->
 ```rust,ignore
@@ -815,6 +863,10 @@ In v0.6.0, the legacy `runtime = "tokio-current-thread"` argument remains
 available as a deprecated alias for the explicit Tokio harness and emits a
 deprecation warning. New code should select `TokioHarness` directly; add
 `rstest-bdd-harness-tokio` to the package's `dev-dependencies`:
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-019 -->
 ```rust,ignore
@@ -1179,6 +1231,10 @@ Scenario: capture table and docstring
     """
 ```
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-028 -->
 ```rust,ignore
 #[given("the following numbers:")]
@@ -1289,6 +1345,9 @@ Fluent infrastructure to load resources into their own
 [`FluentLanguageLoader`]. Libraries without a localization framework can rely
 on the built-in loader and request a different language at runtime:
 
+This locale fragment stays `rust,ignore` because `unic_langid` is not a direct
+dev-dependency of this workspace and the caller's localization setup is omitted.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-032 -->
 ```rust,ignore
 # fn scope_locale() -> Result<(), rstest_bdd::localization::LocalizationError> {
@@ -1369,6 +1428,9 @@ runtime reporting modules. `rstest_bdd::reporting::json` offers helper
 functions that serialize the collector snapshot into a predictable schema with
 lowercase status labels:
 
+This reporting fragment stays `rust,ignore` because `buffer` or `xml` and the
+snapshot setup are supplied by the surrounding application.
+
 <!-- tested-example: wireframe-rstest-bdd-users-guide-033 -->
 ```rust,ignore
 let mut buffer = Vec::new();
@@ -1378,6 +1440,9 @@ rstest_bdd::reporting::json::write_snapshot(&mut buffer)?;
 The companion `rstest_bdd::reporting::junit` module renders the same snapshot
 as JUnit XML. Each skipped scenario emits a `<skipped>` element with an optional
 `message` attribute so continuous integration (CI) servers surface the reason:
+
+This reporting fragment stays `rust,ignore` because `buffer` or `xml` and the
+snapshot setup are supplied by the surrounding application.
 
 <!-- tested-example: wireframe-rstest-bdd-users-guide-034 -->
 ```rust,ignore

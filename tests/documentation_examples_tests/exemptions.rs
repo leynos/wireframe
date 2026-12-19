@@ -1,8 +1,9 @@
 //! The `rust,ignore` exemption ledger and the fence counting it relies on.
 //!
 //! Ignored fences render without compiling, so they can drift from the API;
-//! the ledger names each exempt document, count and reason, and the tests
-//! reject drift between tree, ledger and guide, using Markdown fence rules.
+//! the ledger names each exempt document and count and groups their reasons,
+//! and the tests reject drift between tree, ledger and guide, using Markdown
+//! fence rules for documents and Rustdoc comment rules for Rust source files.
 
 use rstest::rstest;
 
@@ -11,12 +12,15 @@ use crate::repo_access;
 #[path = "exemptions/properties.rs"]
 mod properties;
 
+#[path = "exemptions/scan.rs"]
+mod scan;
+
 /// Every document that keeps `rust,ignore` fences, with the count it keeps.
 ///
 /// The ledger is the contract behind the figure recorded in the developers'
 /// guide: a document that gains or loses an ignored fence must say so here, so
-/// the recorded figure and the tree cannot drift apart silently. The comment
-/// above each entry names that document's reason for keeping exemptions.
+/// the recorded figure and the tree cannot drift apart silently. The comments
+/// group entries by their reason for keeping exemptions.
 pub(super) const EXEMPTION_LEDGER: &[(&str, usize)] = &[
     // Historical Cucumber guide: the workspace no longer builds cucumber.
     ("docs/behavioural-testing-in-rust-with-cucumber.md", 9),
@@ -39,13 +43,16 @@ pub(super) const EXEMPTION_LEDGER: &[(&str, usize)] = &[
         "docs/hardening-wireframe-a-guide-to-production-resilience.md",
         2,
     ),
-    ("docs/mocking-network-outages-in-rust.md", 8),
+    ("docs/mocking-network-outages-in-rust.md", 12),
     ("docs/rstest-bdd-users-guide.md", 33),
     ("docs/rstest-bdd-v0-6-0-migration-guide.md", 23),
-    ("docs/rust-testing-with-rstest-fixtures.md", 5),
+    ("docs/rust-testing-with-rstest-fixtures.md", 2),
     ("docs/v0-3-0-migration-guide.md", 11),
     ("docs/wireframe-rstest-bdd-users-guide.md", 17),
-    ("docs/wireframe-testing-crate.md", 6),
+    ("docs/wireframe-testing-crate.md", 5),
+    // Example source: crate-private items cannot resolve in a standalone
+    // doctest.
+    ("examples/packet_enum_impl/preflight.rs", 4),
 ];
 
 /// A document's repository-relative path, as the ledger and helpers name it.
@@ -174,14 +181,11 @@ fn is_ignored_rust(open: &OpeningFence<'_>) -> bool {
     ignored && !seen_custom && (!seen_other_tags || seen_rust_tags)
 }
 
-/// Count the `rust,ignore` fences in `source`.
-///
-/// Only top-level fences count: a fence inside another block is literal
-/// content, not a Rust block, so the enclosing fence is skipped whole.
-pub(super) fn ignored_fence_count(source: &str) -> usize {
+/// Count the `rust,ignore` fences in the supplied Markdown lines.
+fn ignored_fence_count_in_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> usize {
     let mut count = 0;
-    let mut enclosing: Option<OpeningFence<'_>> = None;
-    for line in source.lines() {
+    let mut enclosing: Option<OpeningFence<'a>> = None;
+    for line in lines {
         if let Some(outer) = &enclosing {
             if closes_fence(line, outer) {
                 enclosing = None;
@@ -192,6 +196,31 @@ pub(super) fn ignored_fence_count(source: &str) -> usize {
         }
     }
     count
+}
+
+/// Count the `rust,ignore` fences in `source`.
+///
+/// Only top-level fences count: a fence inside another block is literal
+/// content, not a Rust block, so the enclosing fence is skipped whole.
+pub(super) fn ignored_fence_count(source: &str) -> usize {
+    ignored_fence_count_in_lines(source.lines())
+}
+
+/// Extract the Markdown text of a Rustdoc comment line.
+fn rustdoc_comment_line(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix("///")
+        .or_else(|| trimmed.strip_prefix("//!"))?;
+    if rest.starts_with('/') {
+        return None;
+    }
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// Count the `rust,ignore` fences in Rustdoc comments in a Rust source file.
+pub(super) fn ignored_rustdoc_fence_count(source: &str) -> usize {
+    ignored_fence_count_in_lines(source.lines().filter_map(rustdoc_comment_line))
 }
 
 /// Read the figure the developers' guide states for the exemption count.
@@ -206,7 +235,7 @@ fn documented_count(guide: &str) -> Option<usize> {
 
 /// The count in `document`, checked against the ledger's claim for it.
 fn count_offender(document: DocumentPath<'_>, expected: usize) -> Result<usize, String> {
-    let actual = ignored_fence_count(&document.read()?);
+    let actual = scan::count_ignored_fences(document.0, &document.read()?);
     if actual == expected {
         return Ok(actual);
     }
@@ -261,7 +290,7 @@ fn no_unledgered_document_keeps_an_ignored_fence() -> Result<(), String> {
         repo_access::repo_dir().map_err(|error| format!("repository root should open: {error}"))?;
     let mut unledgered = Vec::new();
     for directory in ["docs", "examples"] {
-        collect_ignored_documents(&dir, camino::Utf8Path::new(directory), &mut unledgered)
+        scan::collect_ignored_documents(&dir, camino::Utf8Path::new(directory), &mut unledgered)
             .map_err(|error| format!("{directory} should be readable: {error}"))?;
     }
     if unledgered.is_empty() {
@@ -271,61 +300,6 @@ fn no_unledgered_document_keeps_an_ignored_fence() -> Result<(), String> {
         "documents with ignored fences missing from EXEMPTION_LEDGER:\n{}",
         unledgered.join("\n")
     ))
-}
-
-/// Walk `directory`, collecting documents that hold an ignored fence but are
-/// absent from [`EXEMPTION_LEDGER`].
-///
-/// Each entry's work is delegated, so the walk carries one fallible step at a
-/// time and the loop keeps a single responsibility.
-fn collect_ignored_documents(
-    dir: &cap_std::fs_utf8::Dir,
-    directory: &camino::Utf8Path,
-    unledgered: &mut Vec<String>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    for result in dir.read_dir(directory)? {
-        record_entry(dir, &result?, directory, unledgered)?;
-    }
-    Ok(())
-}
-
-/// Record one entry below `directory`, descending when it names a directory.
-fn record_entry(
-    dir: &cap_std::fs_utf8::Dir,
-    entry: &cap_std::fs_utf8::DirEntry,
-    directory: &camino::Utf8Path,
-    unledgered: &mut Vec<String>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let path = directory.join(entry.file_name()?);
-    if entry.file_type()?.is_dir() {
-        return collect_ignored_documents(dir, &path, unledgered);
-    }
-    record_ignored_markdown(dir, &path, unledgered)
-}
-
-/// Report whether `path` and its Markdown `source` need a ledger entry.
-fn needs_ledger_entry(path: &camino::Utf8Path, source: &str) -> bool {
-    path.extension() == Some("md")
-        && ignored_fence_count(source) > 0
-        && !EXEMPTION_LEDGER
-            .iter()
-            .any(|(document, _)| *document == path.as_str())
-}
-
-/// Record `path` when it is Markdown that keeps an unledgered ignored fence.
-fn record_ignored_markdown(
-    dir: &cap_std::fs_utf8::Dir,
-    path: &camino::Utf8Path,
-    unledgered: &mut Vec<String>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    if path.extension() != Some("md") {
-        return Ok(());
-    }
-    let source = dir.read_to_string(path)?;
-    if needs_ledger_entry(path, &source) {
-        unledgered.push(path.to_string());
-    }
-    Ok(())
 }
 
 /// The info-string rule the ledger relies on.
@@ -396,5 +370,30 @@ fn the_documented_figure_is_parsed() {
 fn new_documents_report_ignored_fences(#[case] source: &str) {
     let path = camino::Utf8Path::new("docs/new-guide.md");
 
-    assert!(needs_ledger_entry(path, source));
+    assert!(scan::needs_ledger_entry(path, source));
+}
+
+/// Rustdoc fences count only when written as doc comments on a source line.
+#[test]
+fn ignored_rustdoc_fences_count_in_doc_comments_only() {
+    let source = concat!(
+        "/// ```rust,ignore\n",
+        "/// let x = 1;\n",
+        "/// ```\n",
+        "//// ```rust,ignore\n",
+        "// ```rust,ignore\n",
+        "//! ```rust,ignore\n",
+        "//! ```\n",
+    );
+
+    assert_eq!(ignored_rustdoc_fence_count(source), 2);
+}
+
+/// An example source file with a Rustdoc ignore fence needs a ledger entry.
+#[test]
+fn new_source_files_report_ignored_rustdoc_fences() {
+    let path = camino::Utf8Path::new("examples/new-example.rs");
+    let source = "/// ```rust,ignore\n/// let x = 1;\n/// ```\n";
+
+    assert!(scan::needs_ledger_entry(path, source));
 }

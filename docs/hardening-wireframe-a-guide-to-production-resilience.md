@@ -47,6 +47,10 @@ This is achieved by adding a high-priority branch to every `select!` macro.
 
 #### Example: The Main Connection Actor Loop
 
+This actor sketch stays `rust,ignore` because `socket`,
+`read_frame_from_socket` and the surrounding connection state are supplied by
+the connection actor.
+
 <!-- tested-example: res-001 -->
 ```rust,ignore
 use tokio_util::sync::CancellationToken;
@@ -449,6 +453,9 @@ Implementation:
 
 The WireframeApp builder will allow the user to provide a mpsc::Sender for a
 DLQ. The PushHandle's internal logic for handling a full queue will be modified:
+
+This fragment stays `rust,ignore` because `self.tx`, `self.dlq_tx` and `mpsc`
+come from the surrounding `PushHandle` implementation.
 
 <!-- tested-example: res-009 -->
 ```rust,ignore

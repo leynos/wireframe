@@ -129,6 +129,10 @@ workflow for Japanese:
 
 Step definitions use the same Unicode phrases:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-users-guide-004 -->
 ```rust,ignore
 use japanese_ledger::HouseholdLedger;
@@ -278,6 +282,10 @@ exactly as before; mutability is an opt‑in convenience.
 
 #### Simple mutable world
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-users-guide-008 -->
 ```rust,ignore
 use rstest::fixture;
@@ -350,6 +358,10 @@ without consuming the outcome.
 
 #### Slot‑based state (unchanged and still useful)
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-users-guide-009 -->
 ```rust,ignore
 use rstest::fixture;
@@ -377,6 +389,10 @@ fn keeps_value(_cart_state: CartState) {}
 ```
 
 #### Mixed approach
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-010 -->
 ```rust,ignore
@@ -449,6 +465,10 @@ pattern) to force treating the return value as a payload even when it is
 
 Returning `()` or `Ok(())` produces no stored value, so fixtures of `()` are
 not overwritten.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-011 -->
 ```rust,ignore
@@ -534,6 +554,10 @@ declare any placeholders.
 
 Example:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-users-guide-013 -->
 ```rust,ignore
 use rstest::fixture;
@@ -584,6 +608,10 @@ duplicate-implementation error because the macro already provides it. For
 custom initialization, plan to use the future `#[scenario_state(no_default)]`
 flag (or equivalent) to opt out of the generated `Default` and supply bespoke
 logic.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-014 -->
 ```rust,ignore
@@ -711,6 +739,10 @@ Feature: User management
     When user "alice" is updated
     Then the update succeeds
 ```
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-017 -->
 ```rust,ignore
@@ -1065,6 +1097,9 @@ associated `Context` type and run the scenario by passing a concrete context
 value into `request.run(context)`. For a Bevy-like harness, that context would
 normally be a `bevy::ecs::world::World` or a small wrapper around it:
 
+This Bevy example stays `rust,ignore` because the workspace does not build Bevy
+or the `rstest-bdd-harness-bevy` adapter.
+
 <!-- tested-example: rstest-bdd-users-guide-021 -->
 ```rust,ignore
 use bevy::ecs::world::World;
@@ -1111,6 +1146,9 @@ Step definitions request the harness context with the `#[harness_context]`
 marker. The parameter name is adapter-specific; the underlying fixture key is
 fixed:
 
+This Bevy example stays `rust,ignore` because the workspace does not build Bevy
+or the `rstest-bdd-harness-bevy` adapter.
+
 <!-- tested-example: rstest-bdd-users-guide-022 -->
 ```rust,ignore
 use bevy::ecs::world::World;
@@ -1150,6 +1188,9 @@ The adapter may also publish an attribute policy. This keeps the framework's
 native test attribute beside the harness crate instead of teaching the macro
 crate about the framework dependency:
 
+This Bevy example stays `rust,ignore` because the workspace does not build Bevy
+or the `rstest-bdd-harness-bevy` adapter.
+
 <!-- tested-example: rstest-bdd-users-guide-023 -->
 ```rust,ignore
 use rstest_bdd_harness::{AttributePolicy, TestAttribute};
@@ -1178,6 +1219,9 @@ adapter crate.
 
 The harness and policy can then be used from scenario tests like any other
 macro configuration:
+
+This Bevy example stays `rust,ignore` because the workspace does not build Bevy
+or the `rstest-bdd-harness-bevy` adapter.
 
 <!-- tested-example: rstest-bdd-users-guide-024 -->
 ```rust,ignore
@@ -1250,6 +1294,10 @@ internal generated-code interface and downstream code must not call it directly.
 adapter, the macro infers `TokioAttributePolicy` from the canonical harness
 path when `attributes = ...` is omitted:
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-users-guide-027 -->
 ```rust,ignore
 # use rstest_bdd_macros::scenario;
@@ -1290,6 +1338,9 @@ boundary. An `Err` fails the test by panicking with the fixed message
 `scenario returned an error`; the error value is not formatted and need not
 implement `Debug`. Std and Tokio scenarios retain their fallible signatures and
 propagate results through Rust's native `Termination` support.
+
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
 
 <!-- tested-example: rstest-bdd-users-guide-029 -->
 ```rust,ignore
@@ -1443,6 +1494,9 @@ the feature file. Each scenario carries `#[serial]` and pulls in the
 `scenario_state_cleanup` fixture so its constructor-side reset runs before any
 step:
 
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
+
 <!-- tested-example: rstest-bdd-users-guide-030 -->
 ```rust,ignore
 # use rstest::fixture;
@@ -1519,6 +1573,9 @@ The second snippet shows the `#[given]` that opens a fresh window. It
 defensively re-runs the reset before storing handles and observes the
 `stale_window_count` invariant that the regression suite encodes:
 
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
+
 <!-- tested-example: rstest-bdd-users-guide-031 -->
 ```rust,ignore
 # use rstest_bdd_macros::given;
@@ -1556,6 +1613,9 @@ must come from the same `TestAppContext`; the `let … else { panic!(…) }` sha
 is appropriate here because a `None` value means an invariant of the playbook
 has been violated, not a legitimate test outcome. This form also passes the
 repository's pedantic lint profile:
+
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
 
 <!-- tested-example: rstest-bdd-users-guide-032 -->
 ```rust,ignore
@@ -1615,6 +1675,9 @@ constructor. `add_window_view` binds `visual_context` as
 `&mut VisualTestContext`; copy the window handle before storing only the
 durable handles:
 
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
+
 <!-- tested-example: rstest-bdd-users-guide-033 -->
 ```rust,ignore
 use gpui::{AppContext as _, VisualContext as _};
@@ -1651,6 +1714,9 @@ callback receives `&App`. Their `AppContext::Result<R>` alias is `R`, so
 assertions compare the returned values directly rather than unwrapping `Option`
 or `Result`. Unlike the vendored helper, the published helper clones the stored
 entity because published `Entity<T>` is `Clone`, not `Copy`:
+
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
 
 <!-- tested-example: rstest-bdd-users-guide-034 -->
 ```rust,ignore
@@ -1746,6 +1812,9 @@ definitions.
 
 Use `let … else { panic!(…) }` with a fresh binding name:
 
+This GPUI example stays `rust,ignore` because the workspace does not build GPUI
+or the `rstest-bdd-harness-gpui` adapter.
+
 <!-- tested-example: rstest-bdd-users-guide-035 -->
 ```rust,ignore
 # fn current_handles() -> Option<gpui::AnyWindowHandle> { unimplemented!() }
@@ -1810,6 +1879,10 @@ tests/
 Each binding file includes the shared library and binds a `#[scenario]` with no
 steps of its own. Bind the shared fixture with a module-qualified
 `#[from(...)]` path so its provenance stays visible at the binding site:
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-037 -->
 ```rust,ignore
@@ -1939,6 +2012,10 @@ serial_test = { version = "2", features = ["file_locks"] }
 The `file_locks` feature is available in the 2.x `serial_test` line used by
 this example.
 
+This test sketch stays `rust,ignore` because the `file_locks` feature is not
+enabled for the workspace's `serial_test` dependency and the shared GPUI
+resource is outside the excerpt.
+
 <!-- tested-example: rstest-bdd-users-guide-040 -->
 ```rust,ignore
 
@@ -1982,6 +2059,10 @@ thread panics with
 `rstest_bdd::skip! may only run on the thread executing the step ...`. Keep
 skip requests on the thread that executes steps, so the runner can intercept
 the panic payload.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-041 -->
 ```rust,ignore
@@ -2091,6 +2172,10 @@ after the feature file and scenario title. Identifiers are sanitized
 occur. The `dir` argument is resolved relative to `CARGO_MANIFEST_DIR` at
 macro-expansion time.
 
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
+
 <!-- tested-example: rstest-bdd-users-guide-045 -->
 ```rust,ignore
 use rstest_bdd_macros::{given, then, when, scenarios};
@@ -2116,6 +2201,10 @@ The `fixtures = [name: Type, ...]` parameter injects fixtures into all
 generated scenario tests. Fixtures are bound via rstest and inserted into the
 step context, making them available to step functions that declare the
 corresponding parameter.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-046 -->
 ```rust,ignore
@@ -2150,6 +2239,10 @@ enables test code to `.await` async operations while preserving the `RefCell`
 Declare the test function as `async fn` and add
 `#[tokio::test(flavor = "current_thread")]` before the `#[scenario]` attribute.
 The macro detects the async signature and generates an async step executor:
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-047 -->
 ```rust,ignore
@@ -2216,6 +2309,10 @@ predictable. This section summarizes the canonical guidance in
   into a fixture and inject the resolved value into the step. The scenario
   runtime awaits the fixture once, then passes the result to the synchronous
   step.
+
+This BDD example stays `rust,ignore` because its application types and the
+surrounding test target's feature-file scenarios, step registrations and
+harness wiring cannot be supplied by a published doctest.
 
 <!-- tested-example: rstest-bdd-users-guide-048 -->
 ```rust,ignore
@@ -2404,6 +2501,10 @@ Use `HarnessAdapter` with `ScenarioRunRequest<'a, C, T>` and
 `ScenarioRunner<'a, C, T>` to execute one scenario closure inside the harness
 environment. `C` is the harness-specific context type:
 
+This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
+direct dev-dependency of this workspace, so a standalone doctest cannot import
+it.
+
 <!-- tested-example: rstest-bdd-users-guide-053 -->
 ```rust,ignore
 use rstest_bdd_harness::{
@@ -2455,6 +2556,10 @@ particular the path-based first-party policy mapping and the associated
 `AttributePolicy` supplies test attributes that macro expansion should apply.
 The default policy emits only `#[rstest::rstest]`:
 
+This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
+direct dev-dependency of this workspace, so a standalone doctest cannot import
+it.
+
 <!-- tested-example: rstest-bdd-users-guide-054 -->
 ```rust,ignore
 use rstest_bdd_harness::{AttributePolicy, DefaultAttributePolicy};
@@ -2474,6 +2579,10 @@ policy paths fall back to `#[rstest::rstest]`.
 
 `rstest-bdd-harness` ships the conformance check every adapter policy is
 expected to pass. Supply the attributes the policy should render, in order:
+
+This harness example stays `rust,ignore` because `rstest-bdd-harness` is not a
+direct dev-dependency of this workspace, so a standalone doctest cannot import
+it.
 
 <!-- tested-example: rstest-bdd-users-guide-055 -->
 ```rust,ignore
@@ -2859,6 +2968,9 @@ on the built-in loader and request a different language at runtime:
 [`FluentLanguageLoader`]:
 <https://docs.rs/i18n-embed/latest/i18n_embed/fluent/struct.FluentLanguageLoader.html>
 
+This locale fragment stays `rust,ignore` because `unic_langid` is not a direct
+dev-dependency of this workspace and the caller's localization setup is omitted.
+
 <!-- tested-example: rstest-bdd-users-guide-065 -->
 ```rust,ignore
 # fn scope_locale() -> Result<(), rstest_bdd::localization::LocalizationError> {
@@ -3026,6 +3138,9 @@ paths or during headless or scripted testing scenarios.
 
 Applications embedding the `rstest-bdd-server` crate can discover Gherkin
 feature files with `discovery::find_feature_files`:
+
+This server example stays `rust,ignore` because the workspace does not build the
+`rstest-bdd-server` crate.
 
 <!-- tested-example: rstest-bdd-users-guide-071 -->
 ```rust,ignore

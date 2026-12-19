@@ -347,6 +347,9 @@ Custom serializer implementations must implement `EncodeWith<S>` and
 `DecodeWith<S>` for their message types rather than relying on
 `bincode::Encode` bounds directly.
 
+This before/after excerpt stays `rust,ignore` because it elides the serializer
+body (`...`) and application types such as `MySerializer` and `MyMessage`.
+
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-007 -->
 ```rust,ignore
 // Before – custom serializer impl relied on bincode bounds directly
@@ -399,6 +402,10 @@ closures. The requirement is now expressed through two public traits:
 Factories returning `WireframeApp` directly continue to work without change.
 The new `Result<WireframeApp, _>` return path enables factories to surface
 initialization errors without panicking.
+
+This service setup fragment stays `rust,ignore` because `build_app`,
+`build_app_or_fail`, `addr` and `shutdown_signal` are supplied by the
+surrounding application.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-009 -->
 ```rust,ignore
@@ -495,6 +502,9 @@ field.
 
 `FrameCodec` gains one new method with a default implementation:
 
+This trait-method fragment stays `rust,ignore` because it relies on the
+surrounding `FrameCodec` implementation, the `Bytes` alias and `Self::Frame`.
+
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-012 -->
 ```rust,ignore
 fn frame_payload_bytes(frame: &Self::Frame) -> Bytes {
@@ -511,6 +521,9 @@ override the method to avoid that allocation.
 
 No existing codec implementation is required to change. The method is purely
 additive.
+
+This partial `FrameCodec` implementation stays `rust,ignore` because `MyCodec`,
+`Bytes` and `self.limit` come from the calling codec.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-013 -->
 ```rust,ignore
@@ -954,6 +967,9 @@ yielding a `SendStreamingOutcome`.*
 for the duration of the stream, preventing concurrent sends. The terminator
 frame is consumed internally, and the stream returns `None` once it arrives.
 
+This client usage fragment stays `rust,ignore` because the client setup, the
+`process_frame` helper and the async runtime are outside the excerpt.
+
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-019 -->
 ```rust,ignore
 use std::net::SocketAddr;
@@ -1018,6 +1034,9 @@ provides `typed_with(mapper)`, which produces a
 `TypedResponseStream<S, Mapper, P, Item>` that translates raw frames into
 domain values and skips control frames where the mapper returns `Ok(None)`.
 
+This fragment stays `rust,ignore` because `raw_stream`, `is_data_frame` and
+`decode_payload` are supplied by the application.
+
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-021 -->
 ```rust,ignore
 use wireframe::client::StreamingResponseExt;
@@ -1038,6 +1057,9 @@ protocol-framed chunks, reading from any `AsyncRead` source.
 
 `SendStreamingConfig` controls chunk sizing and timeout. When chunk size is not
 set, it is derived from `max_frame_length - frame_header.len()`.
+
+This send excerpt stays `rust,ignore` because `client`, `frame_header` and
+`body_reader` come from the surrounding send path.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-022 -->
 ```rust,ignore
@@ -1063,6 +1085,9 @@ sockets with per-socket in-flight admission control.
 
 Build a pool from `WireframeClientBuilder::connect_pool`. The pool manages
 socket lifecycle, idle eviction, and fair waiter scheduling.
+
+This connection snippet stays `rust,ignore` because `preamble`, `addr`,
+`request_envelope` and `MyResponse` are application-defined.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-023 -->
 ```rust,ignore
@@ -1219,6 +1244,9 @@ fire on every request or response frame, independent of connection lifecycle.
 
 Multiple hooks may be registered; they execute in registration order.
 
+This hook configuration stays `rust,ignore` because `auth_token`,
+`record_frame_size` and `addr` are application helpers outside the excerpt.
+
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-026 -->
 ```rust,ignore
 use wireframe::client::WireframeClientBuilder;
@@ -1242,6 +1270,9 @@ level, and whether per-operation elapsed-time events are recorded.
 The default configuration emits `INFO` spans for lifecycle operations
 (`connect`, `close`) and `DEBUG` spans for data operations (`send`, `receive`,
 `call`, `call_streaming`). Timing is disabled by default.
+
+This tracing excerpt stays `rust,ignore` because `addr` and the client
+connection setup are supplied by the caller.
 
 <!-- tested-example: v0-2-0-to-v0-3-0-migration-guide-027 -->
 ```rust,ignore

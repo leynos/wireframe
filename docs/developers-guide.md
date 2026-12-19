@@ -3831,12 +3831,11 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 `examples/resp_codec_impl/line.rs`, and the dependency stays out of the runtime
 `[dependencies]` table, which
 `tests/workflow_contracts/dependency_scoping_test.py` enforces. `rstest_reuse`
-(`0.7.2`) and `tokio-test` (`0.4.5`) are root `[dev-dependencies]` for the
-guides' examples: the template example in
-`docs/rust-testing-with-rstest-fixtures.md` uses `rstest_reuse`, and
-`docs/mocking-network-outages-in-rust.md` uses `tokio_test::io::Builder` for
-simulated transports. The workspace builds both crates so guide fences can
-compile against them instead of being rendered untested.
+(`0.7.2`) and `tempfile` (`3.20.0`) are root `[dev-dependencies]` for the
+fixture guide's examples: the template and temporary-file examples in
+`docs/rust-testing-with-rstest-fixtures.md` use `rstest_reuse` and `tempfile`.
+The workspace builds both crates so guide fences can compile and run against
+them instead of being rendered untested.
 
 The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
 the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
@@ -4378,24 +4377,29 @@ render without breaking the gate. Issue #881 reduced that set: examples needing
 only a little more context, or a runtime the workspace already builds, now
 compile, and every fence that remains carries its reason in the prose beside it.
 
-At the time of writing, 134 `rust,ignore` fences remain, spread over eleven
-published guides, an RFC, an ExecPlan, a design document and an outline,
-grouped by the four reasons listed below.
+At the time of writing, 138 `rust,ignore` fences remain, spread over ten
+published guides, two design documents, an RFC, an ExecPlan, an outline and an
+example source file, grouped by the five reasons listed below.
 `tests/documentation_examples_tests/exemptions.rs` holds the exemption ledger:
-it lists each exempt document with the exact number of `rust,ignore` fences
-that document contains, and each entry's comment gives that document's reason.
-Adding, removing or reclassifying a fence without updating the ledger fails
-that test, and so does a fence in a document the ledger does not name.
+it lists each exempt Markdown document or Rust source file with the exact
+number of `rust,ignore` fences it contains; the comments group the entries by
+the reason they stay exempt. The count covers Markdown fences under `docs/` and
+Rustdoc comment fences in `.rs` files under `docs/` and `examples/`; adding,
+removing or reclassifying a fence without updating the ledger fails that test,
+and so does a fence in a document the ledger does not name.
 
 The total is `EXEMPTION_LEDGER`'s sum, and the test reads the figure quoted in
 the paragraph above and compares it with that sum, so the number and the ledger
 must agree for the gate to pass.
 
-The documents are exempt for four reasons, each recorded with its ledger entry:
+The listed files are exempt for five reasons:
 
-- A guide describes crates the workspace does not build. The Cucumber guide is
-  kept for historical context after Cucumber was replaced by `rstest-bdd`, so
-  its `cucumber`, `wiremock` and `reqwest` examples cannot compile here.
+- A guide describes crates the workspace does not build or does not expose to
+  its doctests. The Cucumber guide is kept for historical context after
+  Cucumber was replaced by `rstest-bdd`, so its `cucumber`, `wiremock` and
+  `reqwest` examples cannot compile here. The `rstest-bdd` harness, server and
+  locale examples likewise name `rstest-bdd-harness`, `rstest-bdd-server` and
+  `unic_langid`, which are not direct doctest dependencies of this workspace.
 - A guide teaches a framework the workspace does not depend on. The `rstest-bdd`
   guides show Bevy and GPUI harness adapters, which need those frameworks.
 - A fence binds a Gherkin scenario. `#[scenario]` reads its feature file at
@@ -4404,9 +4408,13 @@ The documents are exempt for four reasons, each recorded with its ledger entry:
   wiring contract requires; a documentation example must not create test
   targets.
 - A fence is a fragment whose bindings the prose supplies, and completing it
-  would misrepresent the API it demonstrates. The design documents and the
-  zero-copy outline in this category are not in the Rustdoc inventory, so
-  `make test-doc` never compiles them.
+  would misrepresent the API it demonstrates. The ExecPlan, design documents,
+  RFC and zero-copy outline in this category are not in the Rustdoc inventory,
+  so `make test-doc` never compiles them.
+- A Rustdoc example in an example source file names crate-private items
+  that a standalone doctest cannot import. The four fences in
+  `examples/packet_enum_impl/preflight.rs` each state the crate-private item
+  beside them.
 
 ### The documents a new user reads first
 
