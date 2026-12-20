@@ -22,7 +22,7 @@ use wireframe_testing::ObservabilityHandle;
 
 use super::{
     helpers::record_count,
-    streaming_infra::{TestStreamEnvelope, setup_streaming_test, spawn_test_server},
+    streaming_infra::{TestStreamEnvelope, run_scripted_stream, spawn_test_server},
     unsolicited_support::{PUSH_ID, REPLY_ID, frame, push, reply, request, router, terminator},
 };
 use crate::{
@@ -97,16 +97,17 @@ fn assert_sink_failure(observability: &ObservabilityHandle, reason: &str, expect
 fn routed_call_records_each_outcome_class() {
     let (observability, result) = with_recorder(async {
         let frames = vec![push(None, &[1]), push(Some(1), &[2]), reply(1, &[9])];
-        let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
-        let (mut router, _sink) =
-            UnsolicitedRouter::with_classifier(outcome_classifier, NonZeroUsize::MIN);
+        run_scripted_stream(frames, |mut client| async move {
+            let (mut router, _sink) =
+                UnsolicitedRouter::with_classifier(outcome_classifier, NonZeroUsize::MIN);
 
-        let outcome = client
-            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-            .await;
-        drop(client);
-        server.join().await.expect("scripted server joins");
-        outcome
+            let outcome = client
+                .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+                .await;
+            Ok(outcome)
+        })
+        .await
+        .expect("scripted server joins")
     });
 
     result.expect("routed call");
@@ -124,22 +125,23 @@ fn routed_stream_records_each_outcome_class() {
             push(Some(1), &[2]),
             terminator(Some(1)),
         ];
-        let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
-        let (mut router, mut sink) =
-            UnsolicitedRouter::with_classifier(outcome_classifier, NonZeroUsize::MIN);
+        run_scripted_stream(frames, |mut client| async move {
+            let (mut router, mut sink) =
+                UnsolicitedRouter::with_classifier(outcome_classifier, NonZeroUsize::MIN);
 
-        let mut stream = client
-            .call_streaming_routed::<TestStreamEnvelope, _>(request(1), &mut router)
-            .await
-            .expect("routed stream");
-        while let Some(frame) = stream.next().await {
-            frame.expect("stream frame");
-        }
-        let delivered = sink.try_recv().expect("the unsolicited frame is delivered");
-        drop(stream);
-        drop(client);
-        server.join().await.expect("scripted server joins");
-        delivered
+            let mut stream = client
+                .call_streaming_routed::<TestStreamEnvelope, _>(request(1), &mut router)
+                .await
+                .expect("routed stream");
+            while let Some(frame) = stream.next().await {
+                frame.expect("stream frame");
+            }
+            let delivered = sink.try_recv().expect("the unsolicited frame is delivered");
+            drop(stream);
+            Ok(delivered)
+        })
+        .await
+        .expect("scripted server joins")
     });
 
     assert_eq!(
@@ -159,15 +161,17 @@ fn routed_stream_records_each_outcome_class() {
 /// The sink-failure cases differ only in their frames and router, so the call,
 /// the client drop and the server join are shared here.
 async fn routed_call_error(frames: Vec<TestStreamEnvelope>, capacity: usize) -> ClientError {
-    let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
-    let (mut router, _sink) = router(capacity);
+    run_scripted_stream(frames, |mut client| async move {
+        let (mut router, _sink) = router(capacity);
 
-    let outcome = client
-        .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-        .await;
-    drop(client);
-    server.join().await.expect("scripted server joins");
-    outcome.expect_err("the scripted sink must fail the routed call")
+        let outcome = client
+            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+            .await;
+        Ok(outcome)
+    })
+    .await
+    .expect("scripted server joins")
+    .expect_err("the scripted sink must fail the routed call")
 }
 
 #[test]
@@ -192,17 +196,18 @@ fn routed_call_records_a_full_sink_failure() {
 fn routed_call_records_a_closed_sink_failure() {
     let (observability, result) = with_recorder(async {
         let frames = vec![push(None, &[1]), reply(1, &[9])];
-        let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
-        let (sender, receiver) = mpsc::channel(2);
-        drop(receiver);
-        let mut router = UnsolicitedRouter::new(CorrelationClassifier, sender);
+        run_scripted_stream(frames, |mut client| async move {
+            let (sender, receiver) = mpsc::channel(2);
+            drop(receiver);
+            let mut router = UnsolicitedRouter::new(CorrelationClassifier, sender);
 
-        let outcome = client
-            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-            .await;
-        drop(client);
-        server.join().await.expect("scripted server joins");
-        outcome
+            let outcome = client
+                .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+                .await;
+            Ok(outcome)
+        })
+        .await
+        .expect("scripted server joins")
     });
 
     let error = result.expect_err("a dropped receiver closes the sink");
@@ -225,17 +230,18 @@ fn closed_sink_warning_records_the_frame_size() {
         .len();
     let (_, result) = with_recorder(async {
         let frames = vec![push(None, &[1]), reply(1, &[9])];
-        let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
-        let (sender, receiver) = mpsc::channel(2);
-        drop(receiver);
-        let mut router = UnsolicitedRouter::new(CorrelationClassifier, sender);
+        run_scripted_stream(frames, |mut client| async move {
+            let (sender, receiver) = mpsc::channel(2);
+            drop(receiver);
+            let mut router = UnsolicitedRouter::new(CorrelationClassifier, sender);
 
-        let outcome = client
-            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-            .await;
-        drop(client);
-        server.join().await.expect("scripted server joins");
-        outcome
+            let outcome = client
+                .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+                .await;
+            Ok(outcome)
+        })
+        .await
+        .expect("scripted server joins")
     });
 
     result.expect_err("a dropped receiver closes the sink");
@@ -257,19 +263,20 @@ fn closed_sink_warning_records_the_frame_size() {
 fn routed_call_records_a_rejected_pending_refusal() {
     let (observability, result) = with_recorder(async {
         let frames = vec![push(None, &[1]), push(None, &[2]), reply(1, &[9])];
-        let (mut client, server) = setup_streaming_test(frames).await.expect("scripted server");
-        let (mut router, _sink) = router(1);
+        run_scripted_stream(frames, |mut client| async move {
+            let (mut router, _sink) = router(1);
 
-        client
-            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-            .await
-            .expect_err("the first call overflows");
-        let outcome = client
-            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-            .await;
-        drop(client);
-        server.join().await.expect("scripted server joins");
-        outcome
+            client
+                .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+                .await
+                .expect_err("the first call overflows");
+            let outcome = client
+                .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+                .await;
+            Ok(outcome)
+        })
+        .await
+        .expect("scripted server joins")
     });
 
     let error = result.expect_err("the retained packet blocks the next routed call");
@@ -293,20 +300,23 @@ fn routed_call_notifies_the_error_hook_once_on_a_sink_failure() {
         let server = spawn_test_server(frames, false)
             .await
             .expect("scripted server");
-        let mut client = WireframeClient::builder()
-            .on_error(move |_err| record_count(Arc::clone(&handler_count)))
-            .connect(server.addr)
-            .await
-            .expect("connected client");
-        let (mut router, _sink) = router(1);
+        server
+            .run(|addr| async move {
+                let mut client = WireframeClient::builder()
+                    .on_error(move |_err| record_count(Arc::clone(&handler_count)))
+                    .connect(addr)
+                    .await
+                    .expect("connected client");
+                let (mut router, _sink) = router(1);
 
-        let error = client
-            .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
-            .await;
-        let runs = count.load(Ordering::SeqCst);
-        drop(client);
-        server.join().await.expect("scripted server joins");
-        (error, runs)
+                let error = client
+                    .call_correlated_routed(frame(REPLY_ID, None, &[]), &mut router)
+                    .await;
+                let runs = count.load(Ordering::SeqCst);
+                Ok((error, runs))
+            })
+            .await
+            .expect("scripted server joins")
     });
 
     let error = sink_error.expect_err("the second push overflows a capacity-one sink");

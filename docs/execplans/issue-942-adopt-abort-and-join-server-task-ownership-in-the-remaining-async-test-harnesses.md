@@ -191,6 +191,20 @@ cancelled startup never detaches a task that still owns the listener.
       `make markdownlint`, `make nixie`, `make test-feature-gate` and
       `make test-pool-no-metrics` all exit 0, with every trybuild fixture
       green.
+- [x] CodeRabbit's original-issue reassessment (Assessment-ID
+      `issue942-original-20261220-e`) returned "not yet clear" with three
+      findings; all three are repaired. See "Assessment round five" below.
+- [x] Reconciled the saved CodeRabbit pre-merge rows: added discriminating
+      pool-builder failure and scenario-wrapper tests, named the missing
+      test-helper APIs in the developers' guide, and added trybuild fixtures
+      for `JoinOutcome`'s `must_use` diagnostic. See "Pre-merge reconciliation"
+      below.
+- [x] Full eight-target sequential chain clean on the final round-five and
+      pre-merge tree: `make typecheck`, `make check-fmt`, `make lint`,
+      `make test`, `make markdownlint`, `make nixie`,
+      `make test-feature-gate` and `make test-pool-no-metrics` all exit 0
+      (`make test` took 2034 s with all 140 test binaries and every trybuild
+      fixture green).
 
 ## Assessment round two
 
@@ -293,6 +307,52 @@ The full sequential gate chain on this tree passed: `make typecheck`,
 `make check-fmt`, `make lint`, `make test`, `make markdownlint`, `make nixie`,
 `make test-feature-gate` and `make test-pool-no-metrics` each exited 0. The
 targeted client-pair, parked-gauge and backpressure regressions also passed.
+
+## Assessment round five
+
+CodeRabbit's original-issue reassessment (Assessment-ID
+`issue942-original-20261220-e`) judged the PR not yet clear. Each finding and
+its repair:
+
+1. **Streaming setup cleanup.** The fallible
+   `setup_streaming_test` helper, which returned a live server guard before
+   connecting, is replaced by `run_scripted_stream` and
+   `TestServer::run_with_client`. Connection setup now runs inside the guarded
+   future, so a failed connection aborts and awaits the server instead of
+   falling back to the guard's abort-only `Drop`.
+2. **Complete guarded bodies.** Every streaming and unsolicited caller now
+   drives its client setup, reads, assertions and error propagation inside
+   `TestServer::run` or `run_with_client`. `collect_typed_items` and the
+   remaining helpers join on success as well as on error or panic, including
+   the tracing and unsolicited-metrics tests.
+3. **Synchronous callback panics.** `TestServer::run` and
+   `ReceivingServer::run_guarded` invoke their callback inside the guarded
+   future, so a panic while constructing the callback's future is caught by
+   `run_and_join` before the server is aborted and awaited. Regression tests in
+   `streaming_infra_tests.rs` and `send_streaming_infra_tests.rs` prove the
+   server is reaped before the panic resumes.
+
+## Pre-merge reconciliation
+
+CodeRabbit's saved pre-merge table reported one failed and two warning rows
+from an earlier head. Each row and its disposition on this branch:
+
+1. **Testing (Overall).** The two panic-drain oracles now hold an in-flight
+   connection, assert that the caught operation stays pending until the held
+   teardown completes, and require one teardown before the panic resumes. New
+   tests in `src/test_helpers/pool_builders_tests.rs` cover a failing
+   `build_preamble_pool` builder and the success, error, and panic paths of
+   `run_pool_server_scenario`. Each test probes the listener with a synchronous
+   `connect_timeout`, so a server stopped only by the guard's abort-on-drop
+   fallback still accepts the probe and fails the test.
+2. **Developer Documentation.** `docs/developers-guide.md` now names
+   `run_and_join_within(bound, body)` beside `run_and_join` and
+   `run_and_abort`, names `run_pool_server_scenario` in the `PoolTestServer`
+   paragraph, and lists the guarded `ByteSink` peer in the migration list.
+3. **Testing (Compile-Time / Ui).** `tests/ui/join_outcome_is_must_use.rs`
+   compiles fail when the `JoinOutcome` returned by `join_within` is discarded,
+   and `tests/ui/join_outcome_is_handled.rs` handles the outcome without a
+   warning; both are registered in `tests/compile_error.rs`.
 
 ## Lessons
 
@@ -407,3 +467,32 @@ targeted client-pair, parked-gauge and backpressure regressions also passed.
   waits, an error or panic drops the guard with only its abort-on-drop
   fallback. Leave the guard in the slot until those steps finish, or run them
   inside a guarded body.
+- Invoking a callback such as `body(self.addr)` *before* starting
+  `run_and_join` leaves a synchronous panic outside the guard's unwind
+  boundary. Call the callback inside the guarded async future so both a panic
+  during future construction and an async error reap the server.
+- Returning a live `ServerTaskGuard` from setup defers cleanup to the caller;
+  any fallible connection step in between can still return early and drop the
+  guard without awaiting. Wrap setup and body in one guarded runner instead.
+- A synchronous `connect_timeout` probe on a current-thread runtime cannot
+  yield to the abort-on-drop task, so a listener left open by unawaited cleanup
+  still accepts the probe and fails the test. Async connection probes can race
+  with the runtime running the pending abort.
+- `bb8`'s pool builder constructs slots lazily here, so `build_pooled_client`
+  does not naturally fail during construction. Extracting the cleanup path into
+  a helper with an injectable builder lets unit tests exercise the error branch
+  without changing the public test-support API.
+- CodeRabbit's pre-merge table is not refreshed by every assessment reply.
+  Reconcile its saved failed rows explicitly and add discriminating tests; do
+  not wait for a formal review to discover stale warnings.
+- Adding two entries to `tests/compile_error.rs` pushed its registration helper
+  over CodeScene's Large Method threshold. Splitting an existing coherent group
+  of fixtures into its own helper kept the file at a 10.00 score.
+- Extracting shared classifiers from inline closures can make neighbouring
+  tests textually identical and newly trip CodeScene's duplication rule.
+  Parameterize the shared scenario with a small selector enum rather than
+  leaving duplicated test bodies or adding a suppression.
+- Clippy's `let_underscore_must_use` denies `let _ = channel.send(())` on
+  `oneshot::Sender` results; bind the ignored result as `_send_result`. Its
+  `shadow_same` lint also denies rebinding a closure parameter to the same name
+  (`let mut router = router`); rename the outer parameter instead.

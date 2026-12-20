@@ -65,7 +65,10 @@ impl ReceivingServer {
         Fut: std::future::Future<Output = TestResult<T>>,
         F: FnOnce(SocketAddr) -> Fut,
     {
-        self.handle.run_and_join(body(self.addr)).await
+        let addr = self.addr;
+        self.handle
+            .run_and_join(async move { body(addr).await })
+            .await
     }
 }
 
@@ -196,3 +199,7 @@ pub(super) fn blocking_reader() -> BlockingReader {
     let reader = tokio_util::io::StreamReader::new(stream);
     (reader, tx)
 }
+
+#[cfg(test)]
+#[path = "send_streaming_infra_tests.rs"]
+mod tests;

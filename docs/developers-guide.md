@@ -4968,9 +4968,12 @@ task. `run_and_join` covers a server whose loop ends with the client: on
 success it joins the task and returns both the body and the server outcomes, so
 a `JoinError` or the server's own I/O error reaches the caller. `run_and_abort`
 covers a long-lived sample server: on success it aborts and awaits the task,
-treating the cancellation as clean.
+treating the cancellation as clean. `run_and_join_within(bound, body)` is
+`run_and_join` with an upper bound on the server join: an expired bound aborts
+and awaits the task before reporting the timeout, and a body error or panic
+still aborts and awaits the task before propagating.
 
-Both runners abort and await the task *before* propagating a body error or
+Each runner aborts and awaits the task *before* propagating a body error or
 resuming a body panic, so the body outcome takes precedence over anything
 cleanup observes. Connection setup, the test's assertions, and the client's
 last use belong inside the guarded body; that is what puts their errors and
@@ -5006,7 +5009,8 @@ not a server task. Harnesses that follow the contract include
 messaging unit tests in `src/client/tests/messaging.rs`, the sample-server
 integration tests in `tests/client_runtime.rs`, the streaming `TestServer`
 guards in `src/client/tests/streaming_infra.rs` and
-`src/client/tests/send_streaming_infra.rs`, the send-streaming, streaming, and
+`src/client/tests/send_streaming_infra.rs`, the guarded `ByteSink` recording
+peer in `tests/common/byte_sink.rs`, the send-streaming, streaming, and
 request-hooks BDD worlds, the panic, codec-stateful, client-lifecycle, and
 client-preamble fixtures, the pooled-client fixture in
 `src/test_helpers/pool_client.rs`, the server-side lifecycle and
@@ -5023,7 +5027,10 @@ its local pattern.
 `PoolTestServer` stops its accept loop through an awaited `shutdown` method and
 drains every accepted connection task before returning. Scenario wrappers call
 that method on success, error, and panic, so a pool test does not depend on
-`Drop` to stop its server.
+`Drop` to stop its server. `run_pool_server_scenario` is the shared wrapper: it
+starts a fresh `PoolTestServer`, runs the body under an unwind boundary, awaits
+`shutdown` on every outcome, then returns the body's value or error or resumes
+its panic after cleanup.
 
 The paired harness catches panics in its client configuration and connector
 callbacks, awaits `shutdown`, and then resumes the panic. Dropping

@@ -92,15 +92,37 @@ pub fn build_pooled_client(
 
 /// Build a pooled client with a preamble counter for tracking warm reuse.
 ///
+/// If pool construction fails, the fixture server is shut down and awaited
+/// before the builder's error is returned.
+///
 /// # Errors
 ///
 /// Returns an error if the server cannot be started or the pool connection fails.
 pub async fn build_preamble_pool(
     config: ClientPoolConfig,
 ) -> Result<(PoolTestServer, TestClientPool, Arc<AtomicUsize>), ClientError> {
+    let server = PoolTestServer::start().await?;
+    build_preamble_pool_with(server, |addr, count| {
+        build_pooled_client(addr, config, count)
+    })
+    .await
+}
+
+/// Build a pooled client against a started server, cleaning up on failure.
+///
+/// This is the shared implementation behind [`build_preamble_pool`]; the
+/// builder closure is injectable so tests can exercise the failure path that
+/// lazily constructing a pool does not naturally reach.
+async fn build_preamble_pool_with<F, Fut>(
+    mut server: PoolTestServer,
+    build: F,
+) -> Result<(PoolTestServer, TestClientPool, Arc<AtomicUsize>), ClientError>
+where
+    F: FnOnce(SocketAddr, Arc<AtomicUsize>) -> Fut,
+    Fut: std::future::Future<Output = Result<TestClientPool, ClientError>>,
+{
     let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    let mut server = PoolTestServer::start().await?;
-    match build_pooled_client(server.addr, config, preamble_callback_count.clone()).await {
+    match build(server.addr, Arc::clone(&preamble_callback_count)).await {
         Ok(pool) => Ok((server, pool, preamble_callback_count)),
         Err(error) => {
             let _cleanup = server.shutdown().await;
@@ -343,3 +365,7 @@ where
         }
     }
 }
+
+#[cfg(all(test, feature = "testkit"))]
+#[path = "pool_builders_tests.rs"]
+mod tests;
