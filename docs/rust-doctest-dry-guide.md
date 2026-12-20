@@ -571,8 +571,8 @@ affects what is documented, not what is testable.
 ### 5.2 Executing Doctests Conditionally: Feature Flags
 
 **The Goal**: To ensure a doctest that relies on an optional crate feature
-(e.g., a feature named `"serde"`) is only executed when that feature is enabled
-via `cargo test --doc --features "serde"`.
+(e.g., the workspace's `"serializer-serde"` feature) is only executed when that
+feature is enabled via `cargo test --doc --features "serializer-serde"`.
 
 Two primary patterns exist to achieve this.
 
@@ -594,12 +594,13 @@ the doctest itself.
 extern crate self as mycrate;
 
 #[cfg(feature = "serializer-serde")]
-fn exercise() {
+fn exercise() -> Result<(), serde_json::Error> {
     use mycrate::MyStruct;
 
     let my_struct = MyStruct::new();
-    let json = serde_json::to_string(&my_struct).expect("serialize");
+    let json = serde_json::to_string(&my_struct)?;
     assert_eq!(json, r#"{"value":0}"#);
+    Ok(())
 }
 
 /// Only present when the feature is enabled.
@@ -620,27 +621,31 @@ impl MyStruct {
 /// compiled out rather than failed when the feature is off.
 ///
 /// ```
+/// # fn main() -> Result<(), serde_json::Error> {
 /// # #[cfg(feature = "serializer-serde")]
 /// # {
 /// #   use mycrate::MyStruct;
 /// #   let my_struct = MyStruct::new();
-/// #   let json = serde_json::to_string(&my_struct).unwrap();
+/// #   let json = serde_json::to_string(&my_struct)?;
 /// #   assert_eq!(json, r#"{"value":0}"#);
+/// # }
+/// # Ok(())
 /// # }
 /// ```
 pub struct Documented;
 
 // With the feature on, the gate admits the call; with it off, `exercise` is
 // compiled out and the empty `main` still gives the crate an entry point.
-fn main() {
+fn main() -> Result<(), serde_json::Error> {
     #[cfg(feature = "serializer-serde")]
-    exercise();
+    exercise()?;
+    Ok(())
 }
 ```
 
-When the `"serde"` feature is disabled, the code inside the block is compiled
-out. The doctest becomes an empty program that runs, does nothing, and is
-reported as `ok`. While simple to write, this can be misleading, as the test
+When the `"serializer-serde"` feature is disabled, the code inside the block is
+compiled out. The doctest becomes an empty program that runs, does nothing, and
+is reported as `ok`. While simple to write, this can be misleading, as the test
 suite reports a "pass" for a test that was effectively skipped.[^14]
 
 Pattern 2: cfg_attr to Conditionally ignore the Test
@@ -663,12 +668,13 @@ done with inner doc comments (//!).
 //! ```
 ```
 
-With this pattern, if the `"serde"` feature is disabled, the test is marked as
-`ignored` in the test results, which more accurately reflects its status. If
-the feature is enabled, the `ignore` is omitted, and the test runs normally.
-This approach provides clearer feedback but is significantly more verbose and
-less ergonomic, especially when applied to outer (`///`) doc comments, as the
-`cfg_attr` must be applied to every single line of the comment.[^14]
+With this pattern, if the `"serializer-serde"` feature is disabled, the test is
+marked as `ignored` in the test results, which more accurately reflects its
+status. If the feature is enabled, the `ignore` is omitted, and the test runs
+normally. This approach provides clearer feedback but is significantly more
+verbose and less ergonomic, especially when applied to outer (`///`) doc
+comments, as the `cfg_attr` must be applied to every single line of the
+comment.[^14]
 
 ### 5.3 Displaying Feature Requirements in Docs: `#[doc(cfg(...))]`
 

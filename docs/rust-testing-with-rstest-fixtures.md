@@ -129,7 +129,7 @@ dependency:
 <!-- tested-example: rust-testing-with-rstest-fixtures-002 -->
 ```toml
 [dev-dependencies]
-tokio = { version = "1", default-features = false, features = ["test-util"] }
+tokio = { version = "1", default-features = false, features = ["test-util", "macros"] }
 rstest = "0.18"
 ```
 

@@ -237,7 +237,7 @@ fn count_offender(document: DocumentPath<'_>, expected: usize) -> Result<usize, 
     ))
 }
 
-/// The figure the guide states, compared with the tree's total.
+/// The figure the guide states, compared with the ledger's total.
 fn figure_offender(total: usize) -> Result<(), String> {
     let guide = DocumentPath("docs/developers-guide.md").read()?;
     match documented_count(Source(&guide)) {
@@ -245,7 +245,7 @@ fn figure_offender(total: usize) -> Result<(), String> {
         Some(recorded) => Err(format!(
             concat!(
                 "the developers' guide records {} exemptions, ",
-                "the tree has {}"
+                "the ledger has {}"
             ),
             recorded, total
         )),
@@ -259,13 +259,12 @@ fn figure_offender(total: usize) -> Result<(), String> {
 #[test]
 fn the_exemption_ledger_matches_the_tree() -> Result<(), String> {
     let mut offenders = Vec::new();
-    let mut total = 0;
     for (document, expected) in EXEMPTION_LEDGER {
-        match count_offender(DocumentPath(document), *expected) {
-            Ok(actual) => total += actual,
-            Err(reason) => offenders.push(reason),
+        if let Err(reason) = count_offender(DocumentPath(document), *expected) {
+            offenders.push(reason);
         }
     }
+    let total: usize = EXEMPTION_LEDGER.iter().map(|(_, count)| count).sum();
     if let Err(reason) = figure_offender(total) {
         offenders.push(reason);
     }

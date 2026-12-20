@@ -166,14 +166,14 @@ contrast them.
 
 ### Packets
 
-Current. This fragment stays `rust,ignore` because `correlation` and
-`payload_vec` are caller-supplied variables:
+Current. This fragment stays `rust,ignore` because `correlation` is a
+caller-supplied variable:
 
 ```rust,ignore
 use wireframe::app::PacketParts;
 
-let parts = PacketParts::new(7, Some(correlation), payload_vec);
-assert_eq!(parts.payload_bytes(), &payload_vec[..]);
+let parts = PacketParts::new(7, Some(correlation), vec![1_u8]);
+assert_eq!(parts.payload_bytes(), &[1_u8]);
 ```
 
 **Proposed**. This sketch stays `rust,ignore` because `PayloadBytes` is a

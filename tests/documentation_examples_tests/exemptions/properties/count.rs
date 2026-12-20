@@ -37,6 +37,7 @@ const TOP_LEVEL_PROSE: &[&str] = &[
     "    ```rust,ignore",
     "  Indented prose",
     "``rust,ignore",
+    "```rust,ignore`",
     "Text with ```rust,ignore inline",
 ];
 
@@ -45,6 +46,7 @@ const BODY_PROSE: &[&str] = &[
     "Body prose",
     "",
     "    indented body",
+    "    ```",
     "Inline ```rust,ignore text",
 ];
 

@@ -54,6 +54,9 @@ fn parse_fence_line(line: &str) -> Option<FenceLine<'_>> {
         return None;
     }
     let info = indented.trim_start_matches(marker).trim();
+    if marker == '`' && info.contains('`') {
+        return None;
+    }
     Some(if info.is_empty() {
         FenceLine::Closing { marker, length }
     } else {
