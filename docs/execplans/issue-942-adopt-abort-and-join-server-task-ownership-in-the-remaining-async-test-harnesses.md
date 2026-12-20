@@ -213,6 +213,16 @@ cancelled startup never detaches a task that still owns the listener.
       `make markdownlint`, `make nixie`, `make test-feature-gate` and
       `make test-pool-no-metrics` all exit 0 (`make test` reports 140
       `test result: ok` and zero failures, including all trybuild fixtures).
+- [x] CodeRabbit's original-issue reassessment (request Assessment-ID
+      `issue942-original-20261220-g`) returned "not yet clear" with two
+      findings and a BDD runtime-restoration coverage note; both findings are
+      repaired and the regression coverage is added. See "Assessment round
+      seven" below.
+- [x] Full eight-target sequential chain clean on the round-seven tree:
+      `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint`, `make nixie`, `make test-feature-gate` and
+      `make test-pool-no-metrics` all exit 0 (`make test` reports 140
+      `test result: ok` and zero failures, including all trybuild fixtures).
 
 ## Assessment round two
 
@@ -381,9 +391,29 @@ its repair:
    and bounded-join timeouts remain visible. The fixture and integration tests
    now share these helpers.
 
-The affected `connection` response-completion tests, `client_multiplex`
-integration tests and multiplex BDD scenarios passed, as did the full
-eight-target sequential gate chain on the repaired tree.
+## Assessment round seven
+
+CodeRabbit's original-issue reassessment (request Assessment-ID
+`issue942-original-20261220-g`) judged the PR not yet clear. The two findings
+and the verification note:
+
+1. **Preamble accept task.** `src/client/tests/preamble_exchange.rs` now wraps
+   the accept task in `ServerTaskGuard` immediately after spawn and runs
+   `TcpStream::connect` inside `run_and_join`, so a connection error aborts and
+   awaits the accept task and accept I/O errors remain visible.
+2. **Unsolicited burst peer.** `src/client/tests/unsolicited_stream_burst.rs`
+   now returns `io::Result` from the burst writer, wraps it in
+   `ServerTaskGuard` from spawn, and runs the client body under `run_and_join`.
+   A body error or panic aborts and awaits the peer, and the peer's I/O or join
+   error is preserved.
+3. **BDD runtime restoration coverage.**
+   `tests/fixtures/runtime_restore_tests.rs` exercises the send-streaming,
+   streaming and fragmentation-assembly worlds' `block_on` after a panic,
+   asserting each restores its runtime before resuming so the world remains
+   usable.
+
+The affected preamble, burst and runtime-restoration regressions passed, as did
+the full eight-target sequential gate chain on the repaired tree.
 
 ## Lessons
 

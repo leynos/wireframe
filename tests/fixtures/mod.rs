@@ -50,6 +50,9 @@ pub mod panic;
 pub mod partial_frame_feeding;
 pub mod request_parts;
 pub mod result_alias_dispatch;
+#[cfg(test)]
+#[path = "runtime_restore_tests.rs"]
+mod runtime_restore_tests;
 pub mod serializer_boundaries;
 pub mod server_connector;
 pub(crate) mod server_guard;
