@@ -4,13 +4,17 @@
 //! documentation comments, while ordinary comments and string literals are
 //! skipped so a fence hidden from Rustdoc cannot bypass the exemption ledger.
 
-use super::{Line, Source};
+use super::{Line, Source, ignored_fence_count_in_lines};
 
-/// Collect the Markdown lines carried by Rustdoc comments in `source`.
-pub(super) fn comment_lines(source: Source<'_>) -> Vec<Line<'_>> {
+/// Count ignored fences in each Rustdoc document carried by `source`.
+pub(super) fn ignored_fence_count(source: Source<'_>) -> usize {
     let mut scanner = Scanner::new(source.0);
     scanner.scan();
-    scanner.lines
+    scanner
+        .documents
+        .iter()
+        .map(|document| ignored_fence_count_in_lines(document.iter().copied()))
+        .sum()
 }
 
 /// A lightweight lexical scan over Rust source that captures doc comments.
@@ -18,7 +22,8 @@ struct Scanner<'a> {
     source: &'a str,
     bytes: &'a [u8],
     index: usize,
-    lines: Vec<Line<'a>>,
+    documents: Vec<Vec<Line<'a>>>,
+    current_doc: Vec<Line<'a>>,
 }
 
 impl<'a> Scanner<'a> {
@@ -28,7 +33,8 @@ impl<'a> Scanner<'a> {
             source,
             bytes: source.as_bytes(),
             index: 0,
-            lines: Vec::new(),
+            documents: Vec::new(),
+            current_doc: Vec::new(),
         }
     }
 
@@ -59,9 +65,29 @@ impl<'a> Scanner<'a> {
                 Some(b'"') => self.skip_quoted(),
                 Some(b'\'') => self.skip_char_or_lifetime(),
                 Some(b'r') => self.scan_raw_string(),
-                _ => self.index += 1,
+                _ => self.advance_code(),
             }
         }
+        self.finish_document();
+    }
+
+    /// End the current Rustdoc document when code leaves its comment group.
+    fn advance_code(&mut self) {
+        if self
+            .byte(self.index)
+            .is_some_and(|byte| !byte.is_ascii_whitespace())
+        {
+            self.finish_document();
+        }
+        self.index += 1;
+    }
+
+    /// Store the accumulated documentation once code ends its comment group.
+    fn finish_document(&mut self) {
+        if self.current_doc.is_empty() {
+            return;
+        }
+        self.documents.push(std::mem::take(&mut self.current_doc));
     }
 
     /// Capture a doc line comment or skip an ordinary line comment.
@@ -77,7 +103,8 @@ impl<'a> Scanner<'a> {
         if let Some(width) = doc_prefix
             && let Some(raw) = self.source_range(start + width, end)
         {
-            self.lines.push(Line(raw.strip_prefix(' ').unwrap_or(raw)));
+            self.current_doc
+                .push(Line(raw.strip_prefix(' ').unwrap_or(raw)));
         }
         self.index = end.saturating_add(1).min(self.bytes.len());
     }
@@ -135,7 +162,7 @@ impl<'a> Scanner<'a> {
             let text = trimmed
                 .strip_prefix('*')
                 .map_or(trimmed, |rest| rest.strip_prefix(' ').unwrap_or(rest));
-            self.lines.push(Line(text));
+            self.current_doc.push(Line(text));
         }
     }
 
@@ -299,6 +326,24 @@ mod tests {
         );
 
         assert_eq!(ignored_rustdoc_fence_count(Source(source)), 1);
+    }
+
+    #[test]
+    fn fence_state_resets_between_documented_items() {
+        let source = concat!(
+            "/// ```text\n",
+            "/// An unclosed text block.\n",
+            "fn first() {}\n",
+            "\n",
+            "/// ```rust,ignore\n",
+            "/// omitted_example();\n",
+            "/// ```\n",
+            "fn second() {}\n",
+        );
+        let path = camino::Utf8Path::new("examples/boundary.rs");
+
+        assert_eq!(ignored_rustdoc_fence_count(Source(source)), 1);
+        assert!(scan::needs_ledger_entry(path, source));
     }
 
     #[test]

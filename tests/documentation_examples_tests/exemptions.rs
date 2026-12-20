@@ -212,7 +212,7 @@ pub(super) fn ignored_fence_count(source: Source<'_>) -> usize {
 
 /// Count the `rust,ignore` fences in Rustdoc comments in a Rust source file.
 pub(super) fn ignored_rustdoc_fence_count(source: Source<'_>) -> usize {
-    ignored_fence_count_in_lines(rustdoc::comment_lines(source))
+    rustdoc::ignored_fence_count(source)
 }
 
 /// Read the figure the developers' guide states for the exemption count.

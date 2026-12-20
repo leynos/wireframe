@@ -4389,9 +4389,10 @@ number of `rust,ignore` fences it contains; the comments group the entries by
 the reason they stay exempt. The count covers Markdown fences under `docs/` and
 Rustdoc comment fences in `.rs` files under `docs/` and `examples/`; for Rust
 sources, it reads line (`///`, `//!`) and block (`/**`, `/*!`) doc comments
-while skipping ordinary comments and string literals. Adding, removing or
-reclassifying a fence without updating the ledger fails that test, and so does
-a fence in a document the ledger does not name.
+while skipping ordinary comments and string literals, and resets fence state at
+each documented item boundary. Adding, removing or reclassifying a fence
+without updating the ledger fails that test, and so does a fence in a document
+the ledger does not name.
 
 The total is `EXEMPTION_LEDGER`'s sum, and the test reads the figure quoted in
 the paragraph above and compares it with that sum, so the number and the ledger
