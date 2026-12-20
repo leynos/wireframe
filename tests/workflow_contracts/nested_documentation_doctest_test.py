@@ -248,26 +248,42 @@ def _run_library_doctests(
     )
 
 
-def _assert_nested_doc_examples_compile(root: Path, markdown: str) -> None:
-    """Assert that every marked Rust fence's embedded doc examples pass."""
-    fences = _nested_doc_fences(markdown)
-    assert fences, "the doctest guide should embed documentation examples"
-    for identifier, source in fences:
-        completed = _run_library_doctests(
-            root,
-            source,
-            enable_serde="serializer-serde" in source,
-        )
+def _assert_fence_doctests(
+    root: Path,
+    identifier: str,
+    source: str,
+    *,
+    enable_serde_states: tuple[bool, ...],
+) -> None:
+    """Assert the fence's nested examples compile and run in each feature state."""
+    for enable_serde in enable_serde_states:
+        completed = _run_library_doctests(root, source, enable_serde=enable_serde)
         output = completed.stdout + completed.stderr
+        feature_state = "enabled" if enable_serde else "disabled"
         assert completed.returncode == 0, (
-            f"{identifier} nested examples must compile and pass:\n{output}"
+            f"{identifier} nested examples must compile and pass with "
+            f"serializer-serde {feature_state}:\n{output}"
         )
         ran = re.search(
             r"test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored;",
             output,
         )
         assert ran is not None, (
-            f"{identifier} should run at least one nested doctest, saw:\n{output}"
+            f"{identifier} should run at least one nested doctest with "
+            f"serializer-serde {feature_state}, saw:\n{output}"
+        )
+
+
+def _assert_nested_doc_examples_compile(root: Path, markdown: str) -> None:
+    """Assert that every marked Rust fence's embedded doc examples pass."""
+    fences = _nested_doc_fences(markdown)
+    assert fences, "the doctest guide should embed documentation examples"
+    for identifier, source in fences:
+        _assert_fence_doctests(
+            root,
+            identifier,
+            source,
+            enable_serde_states=("serializer-serde" in source,),
         )
 
 
@@ -328,6 +344,22 @@ def test_the_guides_nested_doc_examples_compile(tmp_path: Path) -> None:
     """Each marked Rust fence's embedded doc examples compile and execute."""
     _assert_nested_doc_examples_compile(
         tmp_path, DOCTEST_GUIDE.read_text(encoding="utf-8")
+    )
+
+
+def test_the_feature_gated_example_compiles_with_and_without_the_feature(
+    tmp_path: Path,
+) -> None:
+    """The feature-gated example compiles and runs in both feature states."""
+    selected = dict(_nested_doc_fences(DOCTEST_GUIDE.read_text(encoding="utf-8")))
+    assert "rust-doctest-dry-guide-005" in selected, (
+        "the doctest guide should keep the feature-gated example"
+    )
+    _assert_fence_doctests(
+        tmp_path,
+        "rust-doctest-dry-guide-005",
+        selected["rust-doctest-dry-guide-005"],
+        enable_serde_states=(True, False),
     )
 
 

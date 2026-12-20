@@ -621,7 +621,7 @@ impl MyStruct {
 /// compiled out rather than failed when the feature is off.
 ///
 /// ```
-/// # fn main() -> Result<(), serde_json::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// # #[cfg(feature = "serializer-serde")]
 /// # {
 /// #   use mycrate::MyStruct;
@@ -636,7 +636,9 @@ pub struct Documented;
 
 // With the feature on, the gate admits the call; with it off, `exercise` is
 // compiled out and the empty `main` still gives the crate an entry point.
-fn main() -> Result<(), serde_json::Error> {
+// Both `main`s name `Box<dyn Error>` rather than the optional dependency's
+// error type, so they still compile when `serializer-serde` is disabled.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "serializer-serde")]
     exercise()?;
     Ok(())
