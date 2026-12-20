@@ -1,4 +1,11 @@
 //! Property test for the rustdoc info-string rule on ignored Rust fences.
+//!
+//! Ignored-Rust classification decides which fences the exemption ledger
+//! treats as exempt, so it must follow rustdoc's token-order rules rather than
+//! a spelling table. This property compares `is_ignored_rust`, reached through
+//! `opening_fence` in the parent module, with a generated oracle for both
+//! backtick and tilde fences, including competing language tokens and
+//! attribute blocks.
 
 use proptest::prelude::*;
 

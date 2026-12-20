@@ -285,6 +285,10 @@ mod tests {
     #[case::outer_with_stars("/**\n * ```rust,ignore\n * let value = 1;\n * ```\n */\n", 1)]
     #[case::outer_without_stars("/**\n```rust,ignore\nlet value = 1;\n```\n*/\n", 1)]
     #[case::inner_block("/*!\n```rust,ignore\nlet value = 1;\n```\n*/\n", 1)]
+    #[case::nested_block_inside_doc(
+        "/**\n/* inner */\n```rust,ignore\nlet value = 1;\n```\n*/\n",
+        1
+    )]
     #[case::line_docs("/// ```rust,ignore\n/// let value = 1;\n/// ```\n", 1)]
     fn documentation_comment_forms_are_counted(#[case] source: &str, #[case] expected: usize) {
         assert_eq!(ignored_rustdoc_fence_count(Source(source)), expected);
@@ -292,6 +296,9 @@ mod tests {
 
     #[rstest]
     #[case::ordinary_block("/*\n```rust,ignore\nlet value = 1;\n```\n*/\n")]
+    #[case::nested_ordinary_block(
+        "/* outer /* inner */\n/// ```rust,ignore\n/// let value = 1;\n/// ```\n*/\n"
+    )]
     #[case::three_star_block("/***\n```rust,ignore\nlet value = 1;\n```\n*/\n")]
     #[case::ordinary_line("// ```rust,ignore\n// let value = 1;\n// ```\n")]
     #[case::four_slash_line("//// ```rust,ignore\n//// let value = 1;\n//// ```\n")]

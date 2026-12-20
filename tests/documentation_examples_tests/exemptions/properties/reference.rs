@@ -1,4 +1,10 @@
 //! A deliberately simple reference scanner for generated Markdown fences.
+//!
+//! This module is the independent oracle for `count.rs`: it counts only
+//! top-level ignored fences with the plain Markdown rules encoded here, and
+//! `reference_ignored_fence_count` is compared with the production
+//! `ignored_fence_count`. Keeping the oracle separate from the production
+//! parser stops a shared mistake from hiding drift in generated coverage.
 
 /// A fence-looking line, as seen by the test's simple reference scanner.
 #[derive(Clone, Copy)]

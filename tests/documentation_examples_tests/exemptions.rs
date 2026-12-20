@@ -293,6 +293,12 @@ fn no_unledgered_document_keeps_an_ignored_fence() -> Result<(), String> {
     ))
 }
 
+/// The directory walk reports unledgered ignored fences in fixture trees.
+#[test]
+fn the_directory_walk_reports_unledgered_ignored_fences() -> Result<(), String> {
+    scan::assert_fixture_walk_reports_unledgered_fences()
+}
+
 /// The info-string rule the ledger relies on.
 #[rstest]
 #[case::three_backticks("```rust,ignore", true)]
@@ -315,6 +321,7 @@ fn no_unledgered_document_keeps_an_ignored_fence() -> Result<(), String> {
 #[case::class_attribute_text("```text,{.example},ignore", false)]
 #[case::paren_comment("```rust,(note),ignore", true)]
 #[case::two_delimiters("``rust,ignore", false)]
+#[case::backtick_in_info("```rust,ignore`", false)]
 #[case::not_a_fence("use foo;", false)]
 fn ignored_fence_lines_obey_the_markdown_fence_rule(#[case] line: &str, #[case] expected: bool) {
     let is_ignored = opening_fence(Line(line)).is_some_and(|open| is_ignored_rust(&open));

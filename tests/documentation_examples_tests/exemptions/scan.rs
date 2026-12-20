@@ -68,3 +68,63 @@ fn record_ignored_source(
     }
     Ok(())
 }
+
+/// Check the directory walk against a fixture tree with known offenders.
+#[cfg(test)]
+pub(super) fn assert_fixture_walk_reports_unledgered_fences() -> Result<(), String> {
+    let temp = tempfile::tempdir().map_err(|error| format!("temporary directory: {error}"))?;
+    let root = camino::Utf8Path::from_path(temp.path())
+        .ok_or_else(|| String::from("temporary directory path is not UTF-8"))?;
+    let dir =
+        cap_std::fs_utf8::Dir::open_ambient_dir(root.to_path_buf(), cap_std::ambient_authority())
+            .map_err(|error| format!("temporary directory should open: {error}"))?;
+    write_fixture_files(&dir)?;
+
+    let mut unledgered = Vec::new();
+    for directory in ["docs", "examples"] {
+        collect_ignored_documents(&dir, camino::Utf8Path::new(directory), &mut unledgered)
+            .map_err(|error| format!("{directory} fixture walk should succeed: {error}"))?;
+    }
+    unledgered.sort();
+    let mut expected = vec![
+        String::from("docs/new-guide.md"),
+        String::from("docs/nested/new.md"),
+        String::from("examples/new-example.rs"),
+    ];
+    expected.sort();
+    if unledgered == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "fixture walk reported {unledgered:?}, expected {expected:?}"
+    ))
+}
+
+/// Write fixture Markdown and Rust files with ignored and hidden fences.
+#[cfg(test)]
+fn write_fixture_files(dir: &cap_std::fs_utf8::Dir) -> Result<(), String> {
+    let ignored_markdown = "```rust,ignore\nlet value = 1;\n```\n";
+    dir.create_dir_all("docs/nested")
+        .map_err(|error| format!("docs fixture directory: {error}"))?;
+    dir.write("docs/new-guide.md", ignored_markdown)
+        .map_err(|error| format!("docs/new-guide.md: {error}"))?;
+    dir.write("docs/nested/new.md", ignored_markdown)
+        .map_err(|error| format!("docs/nested/new.md: {error}"))?;
+    dir.write("docs/notes.txt", ignored_markdown)
+        .map_err(|error| format!("docs/notes.txt: {error}"))?;
+    dir.write("docs/clean.md", "```rust\nlet value = 1;\n```\n")
+        .map_err(|error| format!("docs/clean.md: {error}"))?;
+    dir.create_dir_all("examples")
+        .map_err(|error| format!("examples fixture directory: {error}"))?;
+    dir.write(
+        "examples/new-example.rs",
+        "/// ```rust,ignore\n/// let value = 1;\n/// ```\n",
+    )
+    .map_err(|error| format!("examples/new-example.rs: {error}"))?;
+    dir.write(
+        "examples/clean.rs",
+        "/// ```rust\n/// let value = 1;\n/// ```\n",
+    )
+    .map_err(|error| format!("examples/clean.rs: {error}"))?;
+    Ok(())
+}
