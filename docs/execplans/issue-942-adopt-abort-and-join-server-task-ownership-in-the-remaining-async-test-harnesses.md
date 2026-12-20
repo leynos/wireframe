@@ -205,6 +205,14 @@ cancelled startup never detaches a task that still owns the listener.
       `make test-feature-gate` and `make test-pool-no-metrics` all exit 0
       (`make test` took 2034 s with all 140 test binaries and every trybuild
       fixture green).
+- [x] CodeRabbit's original-issue reassessment (request Assessment-ID
+      `issue942-original-20261220-f`) returned "not yet clear" with two
+      findings; both are repaired. See "Assessment round six" below.
+- [x] Full eight-target sequential chain clean on the round-six tree:
+      `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint`, `make nixie`, `make test-feature-gate` and
+      `make test-pool-no-metrics` all exit 0 (`make test` reports 140
+      `test result: ok` and zero failures, including all trybuild fixtures).
 
 ## Assessment round two
 
@@ -353,6 +361,29 @@ from an earlier head. Each row and its disposition on this branch:
    compiles fail when the `JoinOutcome` returned by `join_within` is discarded,
    and `tests/ui/join_outcome_is_handled.rs` handles the outcome without a
    warning; both are registered in `tests/compile_error.rs`.
+
+## Assessment round six
+
+CodeRabbit's original-issue reassessment (request Assessment-ID
+`issue942-original-20261220-f`) judged the PR not yet clear. Each finding and
+its repair:
+
+1. **Connection actor cleanup.** `tests/connection/response_completion.rs` now
+   moves the spawned actor handle into `ServerTaskGuard` immediately after
+   spawn. The whole test body (completion wait, drop check, follow-up write,
+   liveness assertion and cancellation) runs under the guard; `settle_actor`
+   joins within `HOOK_WAIT` on success and aborts and awaits on a body error or
+   panic before propagating, preserving the actor result and bounded shutdown.
+2. **Multiplex scripted peers.** `tests/client_multiplex/support.rs` adds
+   `spawn_peer`, `run_with_peer`, `start_with_peer` and `run_peer_scenario`.
+   Peers are guarded from spawn, scenario bodies run under
+   `run_and_join_within(CALL_TIMEOUT, ...)`, and peer I/O errors, task failures
+   and bounded-join timeouts remain visible. The fixture and integration tests
+   now share these helpers.
+
+The affected `connection` response-completion tests, `client_multiplex`
+integration tests and multiplex BDD scenarios passed, as did the full
+eight-target sequential gate chain on the repaired tree.
 
 ## Lessons
 

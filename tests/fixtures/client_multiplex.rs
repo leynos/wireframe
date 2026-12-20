@@ -4,11 +4,9 @@
 //! the outcomes a scenario asserts on, so every step stays synchronous. The
 //! peer helpers are shared with the integration tests rather than copied.
 
-use std::{io, sync::Arc};
-
 use bytes::Bytes;
 use rstest::fixture;
-use tokio::{io::DuplexStream, sync::Notify, time::timeout};
+use tokio::time::timeout;
 use wireframe::{
     byte_order::write_network_u32,
     client::ClientError,
@@ -21,7 +19,18 @@ pub use wireframe_testing::TestResult;
 #[expect(dead_code, reason = "one shared peer fixture serves both test crates")]
 mod support;
 
-use support::{CALL_TIMEOUT, Session, check, check_eq, frame_key, read_frame, write_reply};
+use support::{
+    CALL_TIMEOUT,
+    PeerSignals,
+    Session,
+    check,
+    check_eq,
+    dropped_waiter_peer,
+    read_frame,
+    reverse_order_peer,
+    run_peer_scenario,
+    wait_for_drain,
+};
 
 /// One recorded request outcome, keyed by its correlation identifier.
 type Recorded = (u32, Result<FixedHeaderFrame, ClientError>);
@@ -259,42 +268,15 @@ impl ClientMultiplexWorld {
     }
 }
 
-/// Notifiers that let a scripted peer rendezvous with its scenario.
-#[derive(Clone)]
-struct PeerSignals {
-    /// Raised by the peer once it has read both requests.
-    both_received: Arc<Notify>,
-    /// Raised by the test when the peer may answer.
-    release: Arc<Notify>,
-    /// Raised by the test when the peer may write its late reply.
-    late_reply: Arc<Notify>,
-    /// Raised by the test when the peer may stop and close its stream.
-    peer_release: Arc<Notify>,
-}
-
-impl PeerSignals {
-    /// Build an unsignalled set of notifiers.
-    fn new() -> Self {
-        Self {
-            both_received: Arc::new(Notify::new()),
-            release: Arc::new(Notify::new()),
-            late_reply: Arc::new(Notify::new()),
-            peer_release: Arc::new(Notify::new()),
-        }
-    }
-}
-
 /// Drive the reverse-order scenario to both replies.
 async fn run_reverse_order(max_pending: usize) -> TestResult<Vec<Recorded>> {
-    let mut session = Session::new(max_pending);
-    let peer = session.take_peer()?;
-    let signals = PeerSignals::new();
-    let peer_task = tokio::spawn(reverse_order_peer(peer, signals.clone()));
-    let first = spawn_call(session.handle.clone(), 10, b"ten?");
-    let second = spawn_call(session.handle.clone(), 11, b"eleven?");
-    let (first_reply, second_reply) = await_reverse_order(first, second, &signals).await?;
-    timeout(CALL_TIMEOUT, peer_task).await???;
-    session.shutdown().await?;
+    let (first_reply, second_reply) =
+        run_peer_scenario(max_pending, reverse_order_peer, async |session, signals| {
+            let first = spawn_call(session.handle.clone(), 10, b"ten?");
+            let second = spawn_call(session.handle.clone(), 11, b"eleven?");
+            await_reverse_order(first, second, signals).await
+        })
+        .await?;
     Ok(vec![(10, Ok(first_reply)), (11, Ok(second_reply))])
 }
 
@@ -311,30 +293,18 @@ async fn await_reverse_order(
     Ok((first_reply, second_reply))
 }
 
-/// Read both requests, then answer the second before the first.
-async fn reverse_order_peer(mut peer: DuplexStream, signals: PeerSignals) -> io::Result<()> {
-    // Record the order the requests arrive in, so the replies are guaranteed
-    // to leave in the opposite order whatever the scheduler does.
-    let first_key = frame_key(&read_frame(&mut peer).await?)?;
-    let second_key = frame_key(&read_frame(&mut peer).await?)?;
-    signals.both_received.notify_one();
-    signals.release.notified().await;
-    write_reply(&mut peer, second_key, &write_network_u32(second_key)).await?;
-    write_reply(&mut peer, first_key, &write_network_u32(first_key)).await
-}
-
 /// Drive the dropped-waiter scenario to the surviving reply.
 async fn run_dropped_waiter(max_pending: usize) -> TestResult<(Vec<Recorded>, usize)> {
-    let mut session = Session::new(max_pending);
-    let peer = session.take_peer()?;
-    let signals = PeerSignals::new();
-    let peer_task = tokio::spawn(dropped_waiter_peer(peer, signals.clone()));
-    let doomed = spawn_call(session.handle.clone(), 10, b"a");
-    let survivor = spawn_call(session.handle.clone(), 11, b"b");
-    let (survivor_reply, pending_after_drop) =
-        await_dropped_waiter(survivor, doomed, &signals, &session.handle).await?;
-    timeout(CALL_TIMEOUT, peer_task).await???;
-    session.shutdown().await?;
+    let (survivor_reply, pending_after_drop) = run_peer_scenario(
+        max_pending,
+        dropped_waiter_peer,
+        async |session, signals| {
+            let doomed = spawn_call(session.handle.clone(), 10, b"a");
+            let survivor = spawn_call(session.handle.clone(), 11, b"b");
+            await_dropped_waiter(survivor, doomed, signals, &session.handle).await
+        },
+    )
+    .await?;
     Ok((vec![(11, Ok(survivor_reply))], pending_after_drop))
 }
 
@@ -359,34 +329,6 @@ async fn await_dropped_waiter(
     // cannot be attributed to EOF settlement.
     signals.peer_release.notify_one();
     Ok((survivor_reply, pending_after_drop))
-}
-
-/// Read both requests, answer the survivor, then answer the abandoned key.
-async fn dropped_waiter_peer(mut peer: DuplexStream, signals: PeerSignals) -> io::Result<()> {
-    let _first = read_frame(&mut peer).await?;
-    let _second = read_frame(&mut peer).await?;
-    signals.both_received.notify_one();
-    signals.release.notified().await;
-    write_reply(&mut peer, 11, b"survivor").await?;
-    signals.late_reply.notified().await;
-    write_reply(&mut peer, 10, b"abandoned").await?;
-    signals.peer_release.notified().await;
-    Ok(())
-}
-
-/// Wait until the session releases every retained key.
-///
-/// # Errors
-///
-/// Returns an error when the drain does not finish within the call timeout.
-async fn wait_for_drain(handle: &support::Handle) -> TestResult {
-    timeout(CALL_TIMEOUT, async {
-        while handle.pending_count() != 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
-    Ok(())
 }
 
 /// Spawn one payload request on the world's runtime.
