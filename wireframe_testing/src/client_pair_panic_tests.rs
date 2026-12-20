@@ -16,7 +16,12 @@ use std::{
 };
 
 use futures::{FutureExt, poll};
-use tokio::{io::AsyncWriteExt, net::TcpStream, sync::Notify, time::timeout};
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpStream,
+    sync::Notify,
+    time::{Instant, timeout},
+};
 use wireframe::{
     app::{Envelope, Handler, WireframeApp},
     client::WireframeClientBuilder,
@@ -64,18 +69,36 @@ fn gated_handler(started: SyncSender<()>, release: Arc<Notify>) -> Handler<Envel
     })
 }
 
-/// Build a held application whose teardown increments `teardowns`.
+/// Gate holding the connection teardown until the test has observed the
+/// configuration panic waiting for it.
+struct TeardownGate {
+    /// Signalled when the teardown callback has started.
+    started: Arc<Notify>,
+    /// Released by the test to let the teardown callback finish.
+    release: Arc<Notify>,
+    /// Number of teardowns that finished.
+    count: Arc<AtomicUsize>,
+}
+
+/// Build a held application whose teardown waits on `gate` before counting.
 fn gated_app(
     started: SyncSender<()>,
     release: Arc<Notify>,
-    teardowns: Arc<AtomicUsize>,
+    gate: &TeardownGate,
 ) -> TestResult<WireframeApp> {
+    let teardown_started = Arc::clone(&gate.started);
+    let teardown_release = Arc::clone(&gate.release);
+    let teardown_count = Arc::clone(&gate.count);
     Ok(WireframeApp::<BincodeSerializer, (), Envelope>::default()
         .route(HELD_ROUTE, gated_handler(started, release))?
         .on_connection_setup(|_| async {})?
         .on_connection_teardown(move |()| {
-            let count = Arc::clone(&teardowns);
+            let teardown_entered = Arc::clone(&teardown_started);
+            let teardown_gate = Arc::clone(&teardown_release);
+            let count = Arc::clone(&teardown_count);
             async move {
+                teardown_entered.notify_one();
+                teardown_gate.notified().await;
                 count.fetch_add(1, Ordering::SeqCst);
             }
         })?)
@@ -103,6 +126,8 @@ async fn a_panicking_configuration_drains_the_server() -> TestResult {
     let handler_release = Arc::new(Notify::new());
     let close_peer = Arc::new(Notify::new());
     let teardowns = Arc::new(AtomicUsize::new(0));
+    let teardown_started = Arc::new(Notify::new());
+    let teardown_release = Arc::new(Notify::new());
     let (started_tx, started_rx) = sync_channel(1);
     let client_task = tokio::spawn(hold_request(addr, request, Arc::clone(&close_peer)));
     let panicked = Arc::new(AtomicBool::new(false));
@@ -110,12 +135,18 @@ async fn a_panicking_configuration_drains_the_server() -> TestResult {
         PairStart {
             app_factory: {
                 let app_release = Arc::clone(&handler_release);
+                let gate_started = Arc::clone(&teardown_started);
+                let gate_release = Arc::clone(&teardown_release);
                 let teardown_counter = Arc::clone(&teardowns);
                 move || {
                     gated_app(
                         started_tx.clone(),
                         Arc::clone(&app_release),
-                        Arc::clone(&teardown_counter),
+                        &TeardownGate {
+                            started: Arc::clone(&gate_started),
+                            release: Arc::clone(&gate_release),
+                            count: Arc::clone(&teardown_counter),
+                        },
                     )
                 }
             },
@@ -135,19 +166,31 @@ async fn a_panicking_configuration_drains_the_server() -> TestResult {
     .await;
     handler_release.notify_one();
     close_peer.notify_one();
+    let teardown_result = timeout(STEP_TIMEOUT, teardown_started.notified())
+        .await
+        .map_err(|_| TestError::Msg("the connection teardown never started".to_owned()));
+    // The teardown gate is still held, so the attempt must remain pending even
+    // after the handler and peer are released.
+    let during_teardown = AssertUnwindSafe(assert_stays_pending(attempt.as_mut()))
+        .catch_unwind()
+        .await;
+    // Release teardown before awaiting the attempt so a failure here cannot
+    // leave the server drain blocked forever.
+    teardown_release.notify_one();
     let outcome = timeout(STEP_TIMEOUT, attempt)
         .await
         .map_err(|_| TestError::Msg("the panicking configuration never resolved".to_owned()))?;
+    // Sample teardown before awaiting the client task, which could otherwise
+    // let a late teardown pass the count assertion.
+    let observed_teardowns = teardowns.load(Ordering::SeqCst);
     let client_result = timeout(STEP_TIMEOUT, client_task)
         .await
         .map_err(|_| TestError::Msg("the held request task never finished".to_owned()))??;
+    settle_probe(held)?;
+    teardown_result?;
+    settle_probe(during_teardown)?;
     client_result?;
-    match held {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => return Err(error),
-        Err(payload) => resume_unwind(payload),
-    }
-    assert_panic_resumed_after_drain(outcome, &teardowns).await?;
+    assert_panic_resumed_after_drain(outcome, observed_teardowns).await?;
     wait_for_listener_release(addr).await
 }
 
@@ -157,6 +200,7 @@ async fn wait_until_panicking<F, T>(mut attempt: Pin<&mut F>, panicked: &AtomicB
 where
     F: Future<Output = Result<T, Box<dyn std::any::Any + Send>>>,
 {
+    let deadline = Instant::now() + STEP_TIMEOUT;
     loop {
         if poll!(attempt.as_mut()).is_ready() {
             return Err(TestError::Msg(
@@ -165,6 +209,11 @@ where
         }
         if panicked.load(Ordering::SeqCst) {
             return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(TestError::Msg(
+                "the configuration panic did not start within the step timeout".to_owned(),
+            ));
         }
         tokio::task::yield_now().await;
     }
@@ -186,10 +235,19 @@ where
     Ok(())
 }
 
+/// Propagate a caught probe's error or panic once cleanup has finished.
+fn settle_probe(probe: Result<TestResult<()>, Box<dyn std::any::Any + Send>>) -> TestResult<()> {
+    match probe {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(error),
+        Err(payload) => resume_unwind(payload),
+    }
+}
+
 /// Assert the configuration's panic resumed after one teardown completed.
 async fn assert_panic_resumed_after_drain(
     outcome: Result<TestResult<WireframePair>, Box<dyn std::any::Any + Send>>,
-    teardowns: &AtomicUsize,
+    observed_teardowns: usize,
 ) -> TestResult<()> {
     match outcome {
         Err(_payload) => {}
@@ -205,7 +263,6 @@ async fn assert_panic_resumed_after_drain(
             )));
         }
     }
-    let observed_teardowns = teardowns.load(Ordering::SeqCst);
     if observed_teardowns != 1 {
         return Err(TestError::Msg(format!(
             "the drain must finish one teardown before the panic resumes, saw {observed_teardowns}"

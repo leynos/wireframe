@@ -266,8 +266,7 @@ async fn run_backpressure_scenario(
     send_results: &Arc<Mutex<Vec<bool>>>,
 ) -> TestResult {
     prove_backpressure(&mut client, connection.as_ref(), send_results).await?;
-    let guard = connection.take().ok_or("connection guard missing")?;
-    drain_after_backpressure(client, guard, send_results).await
+    drain_after_backpressure(client, connection, send_results).await
 }
 
 /// Fill the transport and channel and assert the third producer send is blocked.
@@ -314,7 +313,7 @@ async fn prove_backpressure(
 /// and lets the connection finish; dropping a borrow would leave the peer open.
 async fn drain_after_backpressure(
     client: DuplexStream,
-    guard: ServerTaskGuard<std::io::Result<()>>,
+    connection: &mut Option<ServerTaskGuard<std::io::Result<()>>>,
     send_results: &Arc<Mutex<Vec<bool>>>,
 ) -> TestResult {
     // Reading one frame frees transport capacity, so the blocked write — and
@@ -332,6 +331,7 @@ async fn drain_after_backpressure(
 
     // Closing the peer drops the remaining frames and lets the stream end.
     drop(framed);
+    let guard = connection.take().ok_or("connection guard missing")?;
     let _outcome = finish_idle_connection(guard).await?;
     Ok(())
 }

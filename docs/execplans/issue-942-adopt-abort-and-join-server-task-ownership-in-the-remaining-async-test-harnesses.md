@@ -183,6 +183,14 @@ cancelled startup never detaches a task that still owns the listener.
 - [x] Full `make typecheck`, `make check-fmt`, `make lint`, `make test`,
       `make markdownlint` and `make nixie` chain clean on the feature-gate
       repair tree (all six targets exit 0).
+- [x] CodeRabbit's original-issue reassessment (Assessment-ID
+      `issue942-original-20261220-d`) returned "not yet clear" with three
+      findings; all three are repaired. See "Assessment round four" below.
+- [x] Full eight-target sequential chain clean on the round-four tree:
+      `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint`, `make nixie`, `make test-feature-gate` and
+      `make test-pool-no-metrics` all exit 0, with every trybuild fixture
+      green.
 
 ## Assessment round two
 
@@ -251,6 +259,40 @@ and its repair:
    so each file stays under 400 lines.
 5. **CodeScene.** Decomposed the changed helpers into small named functions;
    every changed file now scores 10.00 locally.
+
+## Assessment round four
+
+CodeRabbit's original-issue reassessment (Assessment-ID
+`issue942-original-20261220-d`) judged the PR not yet clear. Each finding and
+its repair:
+
+1. **Parked-pair gauge waits.** In
+   `src/app/inbound_handler/stream_parked_gauge_scenarios.rs` the fallible
+   `await_gauge(&snapshotter, 3.0)` call and its `parked=3` progress line now
+   sit inside each `Paired::run` body. No fallible work runs between
+   `parked_pair` returning and `Paired::run` taking ownership of the connection
+   guard, so a gauge failure or panic is settled by `Paired::run` itself.
+2. **Backpressure connection guard.** In
+   `tests/server_streaming_backpressure_idle.rs`, `drain_after_backpressure`
+   now borrows the connection slot and leaves the guard there until the reads
+   and producer-send wait have finished. Any failure or panic in those steps
+   reaches the outer unwind-safe handler with the guard still in the slot, so
+   it is aborted and awaited; only the final join takes the guard and preserves
+   `finish_idle_connection`'s error reporting.
+3. **Configuration-panic drain ordering.** In
+   `wireframe_testing/src/client_pair_panic_tests.rs`, the connection teardown
+   callback now signals entry and waits on a separate teardown release gate.
+   The test confirms the caught configuration attempt remains pending while
+   that gate is held, releases it, and samples the teardown count before
+   awaiting the client task. `wait_until_panicking` now has a `STEP_TIMEOUT`
+   deadline so a startup stall fails instead of hanging. Errors and panics from
+   the held probes are settled after the teardown gate is released and the
+   attempt and client task have been awaited.
+
+The full sequential gate chain on this tree passed: `make typecheck`,
+`make check-fmt`, `make lint`, `make test`, `make markdownlint`, `make nixie`,
+`make test-feature-gate` and `make test-pool-no-metrics` each exited 0. The
+targeted client-pair, parked-gauge and backpressure regressions also passed.
 
 ## Lessons
 
@@ -353,3 +395,15 @@ and its repair:
   also serves a non-testkit helper compiles in the workspace but fails the
   consumer's all-features Clippy build. Run those two targets before pushing any
   `src/test_helpers` feature-gating change.
+- A fallible wait between a setup helper returning a guarded value and the
+  guarded runner taking ownership reopens the unowned-drop gap. Move such waits
+  (including progress reporting that must follow them) inside the guarded body
+  so failures and panics settle through the runner.
+- A panic-drain oracle that only counts teardowns after awaiting other tasks
+  can let a late teardown pass the assertion. Gate the teardown callback
+  itself, poll the caught attempt while the gate is held, release it, and
+  sample the teardown count before awaiting unrelated tasks.
+- When a test takes a server guard out of a slot before fallible reads or
+  waits, an error or panic drops the guard with only its abort-on-drop
+  fallback. Leave the guard in the slot until those steps finish, or run them
+  inside a guarded body.

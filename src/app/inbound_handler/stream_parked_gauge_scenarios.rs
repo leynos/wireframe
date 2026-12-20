@@ -47,11 +47,11 @@ async fn child_normal_exit() -> TestResult {
         .run(|| async {
             await_gauge(&snapshotter, 1.0).await?;
             let parked = parked_pair(AfterRelease::Reply).await?;
-            await_gauge(&snapshotter, 3.0).await?;
-            println!("scenario={} parked=3", Ending::NormalExit.label());
 
             parked
                 .run(PairedEnding::Join, async |paired| {
+                    await_gauge(&snapshotter, 3.0).await?;
+                    println!("scenario={} parked=3", Ending::NormalExit.label());
                     answer_live_body(paired).await?;
                     ensure(
                         gauge_reads(&snapshotter, 2.0),
@@ -97,11 +97,13 @@ async fn child_task_abort() -> TestResult {
         .run(|| async {
             await_gauge(&snapshotter, 1.0).await?;
             let paired = parked_pair(AfterRelease::Reply).await?;
-            await_gauge(&snapshotter, 3.0).await?;
-            println!("scenario={} parked=3", Ending::TaskAbort.label());
 
             paired
-                .run(PairedEnding::Abort, async |_paired| Ok(()))
+                .run(PairedEnding::Abort, async |_paired| {
+                    await_gauge(&snapshotter, 3.0).await?;
+                    println!("scenario={} parked=3", Ending::TaskAbort.label());
+                    Ok(())
+                })
                 .await?;
             ensure(
                 gauge_reads(&snapshotter, 1.0),
@@ -131,12 +133,12 @@ async fn child_handler_panic() -> TestResult {
         .run(|| async {
             await_gauge(&snapshotter, 1.0).await?;
             let parked = parked_pair(AfterRelease::Panic).await?;
-            await_gauge(&snapshotter, 3.0).await?;
-            println!("scenario={} parked=3", Ending::HandlerPanic.label());
 
             // Free the live handler, whose configured ending is to panic.
             parked
                 .run(PairedEnding::HandlerPanic, async |paired| {
+                    await_gauge(&snapshotter, 3.0).await?;
+                    println!("scenario={} parked=3", Ending::HandlerPanic.label());
                     paired.release.notify_one();
                     Ok(())
                 })
@@ -169,11 +171,11 @@ async fn child_close_during_drain() -> TestResult {
         .run(|| async {
             await_gauge(&snapshotter, 1.0).await?;
             let parked = parked_pair(AfterRelease::Reply).await?;
-            await_gauge(&snapshotter, 3.0).await?;
-            println!("scenario={} parked=3", Ending::CloseDuringDrain.label());
 
             parked
                 .run(PairedEnding::Join, async |paired| {
+                    await_gauge(&snapshotter, 3.0).await?;
+                    println!("scenario={} parked=3", Ending::CloseDuringDrain.label());
                     // The drain starts with the gated message and holds there,
                     // so the second message is still parked when the close is
                     // recorded.
