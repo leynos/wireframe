@@ -92,15 +92,7 @@ impl Scenario {
     where
         F: AsyncFnOnce(&mut Client) -> TestResult<R>,
     {
-        let Self {
-            mut client,
-            connection,
-        } = self;
-        let (value, outcome) = connection
-            .run_and_join_within(wait, body(&mut client))
-            .await?;
-        settle_outcome(wait, outcome)?;
-        Ok((value, client))
+        self.run(Some(wait), body).await
     }
 
     /// Run `body` against the client, then abort and await the connection.
@@ -122,16 +114,33 @@ impl Scenario {
     where
         F: AsyncFnOnce(&mut Client) -> TestResult<R>,
     {
+        self.run(None, body).await
+    }
+
+    /// Share client ownership while selecting bounded join or immediate abort.
+    async fn run<R, F>(self, wait: Option<Duration>, body: F) -> TestResult<(R, Client)>
+    where
+        F: AsyncFnOnce(&mut Client) -> TestResult<R>,
+    {
         let Self {
             mut client,
             connection,
         } = self;
-        let (value, outcome) = connection
-            .run_and_abort(async { body(&mut client).await })
-            .await?;
-        if let Some(result) = outcome {
-            result?;
-        }
+        let value = if let Some(bound) = wait {
+            let (value, outcome) = connection
+                .run_and_join_within(bound, async { body(&mut client).await })
+                .await?;
+            settle_outcome(bound, outcome)?;
+            value
+        } else {
+            let (value, outcome) = connection
+                .run_and_abort(async { body(&mut client).await })
+                .await?;
+            if let Some(result) = outcome {
+                result?;
+            }
+            value
+        };
         Ok((value, client))
     }
 }

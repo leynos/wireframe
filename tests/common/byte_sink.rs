@@ -42,7 +42,7 @@ impl ByteSink {
     ) -> TestResult<(R, Vec<u8>)> {
         let (value, outcome) = self
             .guard
-            .run_and_join_within(SINK_BOUND, body(self.addr))
+            .run_and_join_within(SINK_BOUND, async { body(self.addr).await })
             .await?;
         let received = match outcome {
             JoinOutcome::Finished(Ok(bytes)) => bytes,

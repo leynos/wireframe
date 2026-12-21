@@ -499,6 +499,15 @@ The eight gates passed with single-threaded test execution after a parallel
 lifecycle scenario connected to a just-released address. Both the BDD and full
 suites passed with `RUST_TEST_THREADS=1`. Port reuse remains unconfirmed.
 
+### Stream-watch duplication repair
+
+Hosted CodeScene flagged the two stream-watch runners' repeated ownership
+plumbing. A private runner now shares that plumbing while retaining the bounded
+join and abort policies. Both callback invocations stay inside guarded async
+blocks. The bounded byte-sink and inactivity runners receive the same callback
+construction protection identified during the follow-up audit.
+`cs check src/app/inbound_handler/stream_watch_support.rs` reports 10.00.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

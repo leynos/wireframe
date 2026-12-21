@@ -283,7 +283,9 @@ impl Connection {
             server,
             teardowns,
         } = self;
-        let outcome = server.run_and_join_within(bound, body(&mut peer)).await?;
+        let outcome = server
+            .run_and_join_within(bound, async { body(&mut peer).await })
+            .await?;
         let value = match outcome {
             (value, JoinOutcome::Finished(result)) => {
                 result?;
