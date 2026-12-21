@@ -330,7 +330,7 @@ impl ClientRequestHooksWorld {
     /// Collect captured frames from the capturing server.
     ///
     /// # Errors
-    /// Returns an error if the capturing server is missing or panicked.
+    /// Returns an error if the capturing server is missing, panicked or timed out.
     pub async fn collect_captured_frames(
         &mut self,
     ) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
@@ -340,7 +340,7 @@ impl ClientRequestHooksWorld {
             .capturing_server
             .take()
             .ok_or("capturing server missing")?;
-        let frames = handle.join().await?;
+        let frames = super::server_guard::join_task(handle).await?;
         Ok(frames)
     }
 

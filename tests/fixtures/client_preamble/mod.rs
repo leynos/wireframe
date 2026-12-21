@@ -301,10 +301,10 @@ impl ClientPreambleWorld {
     ///
     /// # Errors
     /// Returns an error if the task panicked, was cancelled, or completed with
-    /// an I/O failure.
+    /// an I/O failure, or if the shared join bound elapsed.
     pub async fn finish_server(&mut self) -> TestResult {
         let handle = self.server.take().ok_or("server task missing")?;
-        handle.join().await??;
+        super::server_guard::join_task(handle).await??;
         Ok(())
     }
 

@@ -33,6 +33,21 @@ pub(crate) async fn join_connection(
     guard: ConnectionGuard,
     bound: Duration,
 ) -> TestResult<io::Result<()>> {
+    join_task_within(guard, bound).await
+}
+
+/// Await any fixture task under the shared natural-completion bound.
+///
+/// # Errors
+///
+/// Reports a task panic or timeout after cancellation has been reaped. The
+/// task's own output remains unchanged, including any inner server error.
+pub(crate) async fn join_task<T>(guard: ServerTaskGuard<T>) -> TestResult<T> {
+    join_task_within(guard, STEP_TIMEOUT).await
+}
+
+/// Preserve a task's output while sharing bounded-join outcome classification.
+async fn join_task_within<T>(guard: ServerTaskGuard<T>, bound: Duration) -> TestResult<T> {
     match guard.join_within(bound).await {
         JoinOutcome::Finished(result) => Ok(result),
         JoinOutcome::Failed(error) => Err(format!("server task panicked: {error}").into()),
@@ -72,3 +87,7 @@ pub(crate) fn abort_connection(
         let _cleanup = runtime_handle.block_on(connection.abort_and_join());
     }
 }
+
+#[cfg(test)]
+#[path = "bounded_server_join_tests.rs"]
+mod tests;

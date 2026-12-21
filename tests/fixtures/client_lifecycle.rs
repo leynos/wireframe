@@ -373,10 +373,10 @@ impl ClientLifecycleWorld {
     ///
     /// # Errors
     /// Returns an error if no server was started, if the task panicked or was
-    /// cancelled, or if the server itself failed.
+    /// cancelled, exceeded the join bound, or if the server itself failed.
     pub async fn finish_server(&mut self) -> TestResult {
         let handle = self.server.take().ok_or("server task missing")?;
-        handle.join().await??;
+        super::server_guard::join_task(handle).await??;
         Ok(())
     }
 }

@@ -262,17 +262,15 @@ impl ClientSendStreamingWorld {
     ///
     /// # Errors
     ///
-    /// Returns an error if the server task panicked or its accept loop failed.
+    /// Returns an error if the server task panicked, timed out or its accept
+    /// loop failed.
     /// A server fault is surfaced rather than discarded, so a failed accept is
     /// never reported as a transport assertion elsewhere.
     pub async fn collect_server_frames(&mut self) -> TestResult {
         // Drop the client so the server sees EOF.
         self.client.take();
         if let Some(handle) = self.server.take() {
-            self.received_frames = handle
-                .join()
-                .await
-                .map_err(|e| format!("server task panicked: {e}"))??;
+            self.received_frames = super::server_guard::join_task(handle).await??;
         }
         Ok(())
     }

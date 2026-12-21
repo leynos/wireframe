@@ -322,11 +322,7 @@ impl CodecStatefulWorld {
 
     async fn await_server(&mut self) -> TestResult {
         if let Some(server) = self.server.take() {
-            server
-                .handle
-                .join()
-                .await
-                .map_err(|err| format!("server task failed: {err}"))?;
+            super::server_guard::join_task(server.handle).await?;
         }
         Ok(())
     }

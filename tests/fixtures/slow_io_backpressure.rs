@@ -235,7 +235,7 @@ impl SlowIoBackpressureWorld {
                     .into(),
             );
         }
-        let join_result = self.block_on(task.join())?;
+        let join_result = self.block_on(super::server_guard::join_task(task))?;
         let outputs = join_result.map_err(|error| format!("join failed: {error}"))??;
         self.outputs = Some(outputs);
         Ok(())

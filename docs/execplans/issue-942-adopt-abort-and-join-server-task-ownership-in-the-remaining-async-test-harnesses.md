@@ -728,6 +728,33 @@ observed. These regressions run inside the owned test-runtime outer deadline;
 production pair shutdown remains unbounded. All changed executable Rust files
 report 10.00 in local CodeScene analysis.
 
+## Assessment round nineteen
+
+The assessments of head `09706d60` identified the BDD fragmentation receiver's
+unbounded join inside a step's `block_on`. The fixture now uses the shared
+`server_guard::join_task` helper, which requires natural completion under the
+existing two-second fixture bound and reports timeout after aborting and
+awaiting the task. The helper is generic over the task's output, preserving
+inner server I/O and application errors. Existing configurable connection joins
+share its outcome classification.
+
+The full `tests/fixtures` join audit found equivalent paths in send-streaming,
+request-hook capture, client lifecycle, client preamble, stateful codec, client
+runtime, unified codec and frame-codec recording worlds. They now use the same
+bounded helper. Slow-I/O collection already rejected a still-running task
+before joining; it also uses the helper for consistent classification without
+changing that prerequisite. No unbounded `ServerTaskGuard::join` call remains
+in the fixture tree. Mandatory abort-and-await teardown and the documented pair
+shutdown contract remain intact.
+
+Shared paused-time coverage requires task destruction before timeout reporting
+and preserves the natural-completion grace. Additional cases require inner I/O
+metadata and task panic diagnostics to survive. A regression installs a pending
+receiver in the real fragmentation world, invokes collection through its
+`block_on`, and checks the destructor signal before accepting the timeout,
+while verifying the world's runtime is restored. All twelve changed Rust files
+report 10.00 in local CodeScene analysis.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

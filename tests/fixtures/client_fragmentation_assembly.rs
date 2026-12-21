@@ -275,17 +275,14 @@ impl ClientFragmentationAssemblyWorld {
         Ok(())
     }
 
-    /// Drop the client and collect the frames the server received.
+    /// Drop the client and collect frames under the shared bounded join.
+    /// A stalled receiver is aborted and reaped before reporting timeout.
     pub async fn collect_server_frames(&mut self) -> TestResult {
         self.client.take();
         let Some(server) = self.server.take() else {
             return Err("server is not running".into());
         };
-        self.received_frames = server
-            .handle
-            .join()
-            .await
-            .map_err(|error| format!("server task panicked: {error}"))??;
+        self.received_frames = super::server_guard::join_task(server.handle).await??;
         Ok(())
     }
 

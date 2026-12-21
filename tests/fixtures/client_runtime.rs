@@ -394,7 +394,7 @@ impl ClientRuntimeWorld {
     #[rustfmt::skip]
     fn await_server(&self) -> TestResult {
         let Some(guard) = self.server.borrow_mut().take() else { return Ok(()); };
-        self.block_on(async { guard.join().await.map_err(|err| format!("server failed: {err}")) })??;
+        self.block_on(super::server_guard::join_task(guard))??;
         Ok(())
     }
 }

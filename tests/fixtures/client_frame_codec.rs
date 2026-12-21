@@ -214,7 +214,7 @@ impl ClientFrameCodecWorld {
     ///
     /// # Errors
     ///
-    /// Returns an error if the client is not connected or the peer fails.
+    /// Returns an error if the client is not connected or the peer fails or times out.
     pub fn stream_body(&mut self, body_len: usize, header_len: usize) -> TestResult {
         let mut client = self.client.take().ok_or("client not connected")?;
         self.protocol_header = vec![0xa5; header_len];
@@ -235,8 +235,7 @@ impl ClientFrameCodecWorld {
         let recorder = self.recorder.take().ok_or("no recording peer")?;
         self.recorded_payloads = self
             .runtime
-            .block_on(recorder.join())
-            .map_err(|error| format!("recording peer panicked: {error}"))??;
+            .block_on(super::server_guard::join_task(recorder))??;
         Ok(())
     }
 

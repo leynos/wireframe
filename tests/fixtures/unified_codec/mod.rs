@@ -150,10 +150,10 @@ impl UnifiedCodecWorld {
     /// Await server shutdown.
     ///
     /// # Errors
-    /// Returns an error if the server task panicked or returned an error.
+    /// Returns an error if the server task panicked, timed out or returned an error.
     pub async fn await_server(&mut self) -> TestResult {
         if let Some(handle) = self.server_handle.take() {
-            handle.join().await??;
+            super::server_guard::join_task(handle).await??;
         }
         Ok(())
     }
