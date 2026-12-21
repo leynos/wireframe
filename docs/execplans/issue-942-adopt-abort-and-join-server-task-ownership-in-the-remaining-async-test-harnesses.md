@@ -508,6 +508,29 @@ blocks. The bounded byte-sink and inactivity runners receive the same callback
 construction protection identified during the follow-up audit.
 `cs check src/app/inbound_handler/stream_watch_support.rs` reports 10.00.
 
+## Assessment round eleven
+
+The issue assessment of head `01674819` identified bare multi-packet actor
+handles passed by value to a timeout. The idle and active shutdown scenarios
+now share a parameterized test with immediate guarded ownership, fallible sends
+inside the guarded body and the original one-second natural-join bound. Actor
+errors, join errors and timeout failures remain visible. The channel producer
+in the same file also runs under awaited ownership.
+
+The wider actor audit found the interleaved push test's actor and the shutdown
+test's tracked actors. Those tasks now remain guarded until cleanup. Tracked
+actors are all constructed before spawning, and all spawned tasks are reaped
+before a timeout or actor error is reported. The delayed cancellation task in
+the shutdown fixture is guarded as well. Shared connection-counter assertions
+avoid duplication introduced by touching that file.
+
+The timeout audit classified direct connection, server and actor handles
+separately from client multiplex drivers, pool scheduler/acquisition tasks,
+oneshot receivers and directly polled futures. The remaining by-value task
+waits found by that search are client-side tasks, outside the server ownership
+scope. No additional unguarded spawned actor remained in the audited paths.
+`cs check` reports 10.00 for all three changed Rust files.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

@@ -7,7 +7,7 @@ use rstest::{fixture, rstest};
 use serial_test::serial;
 use tokio::time::{Duration, sleep, timeout};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use wireframe::{connection::ConnectionActor, push::PushQueues};
+use wireframe::{connection::ConnectionActor, push::PushQueues, test_helpers::ServerTaskGuard};
 use wireframe_testing::{TestResult, push_expect};
 
 #[fixture]
@@ -81,10 +81,10 @@ async fn interleaved_shutdown_during_stream(
 ) {
     let (push_queues, handle) = queues.expect("fixture should build queues");
     let token = shutdown_token.clone();
-    tokio::spawn(async move {
+    let cancellation = ServerTaskGuard::new(tokio::spawn(async move {
         sleep(Duration::from_millis(50)).await;
         token.cancel();
-    });
+    }));
 
     let stream = stream::unfold(1u8, |i| async move {
         if i <= 5 {
@@ -97,11 +97,17 @@ async fn interleaved_shutdown_during_stream(
     let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
         ConnectionActor::new(push_queues, handle, Some(Box::pin(stream)), shutdown_token);
     let mut out = Vec::new();
-    actor.run(&mut out).await.expect("actor run failed");
-    assert!(
-        !out.is_empty() && out.len() < 5,
-        "assertion failed: !out.is_empty() && out.len() < 5"
-    );
+    cancellation
+        .run_and_join(async {
+            actor.run(&mut out).await.expect("actor run failed");
+            assert!(
+                !out.is_empty() && out.len() < 5,
+                "assertion failed: !out.is_empty() && out.len() < 5"
+            );
+            Ok::<_, wireframe_testing::TestError>(())
+        })
+        .await
+        .expect("cancellation task must finish");
 }
 
 #[rstest]
@@ -131,29 +137,55 @@ async fn graceful_shutdown_waits_for_tasks() -> TestResult {
     let token = CancellationToken::new();
 
     let mut handles = Vec::new();
+    let mut actors = Vec::new();
     for _ in 0..5 {
         let (queues, handle) = PushQueues::<u8>::builder()
             .high_capacity(1)
             .low_capacity(1)
             .build()?;
-        let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
+        let actor: ConnectionActor<_, wireframe::NoProtocolError> =
             ConnectionActor::new(queues, handle.clone(), None, token.clone());
         handles.push(handle);
-        tracker.spawn(async move {
-            let mut out = Vec::new();
-            drop(actor.run(&mut out).await);
-        });
+        actors.push(actor);
     }
+    let tasks: Vec<_> = actors
+        .into_iter()
+        .map(|mut actor| {
+            ServerTaskGuard::new(tracker.spawn(async move {
+                let mut out = Vec::new();
+                actor
+                    .run(&mut out)
+                    .await
+                    .map_err(|error| format!("actor run failed: {error:?}"))
+            }))
+        })
+        .collect();
 
     token.cancel();
     tracker.close();
 
+    let completed = timeout(Duration::from_millis(500), tracker.wait())
+        .await
+        .is_ok();
+    let mut failure = None;
+    for task in tasks {
+        match task.abort_and_join().await {
+            Ok(Some(Err(error))) => {
+                failure.get_or_insert(error);
+            }
+            Err(error) => {
+                failure.get_or_insert_with(|| format!("actor task failed: {error}"));
+            }
+            _ => {}
+        }
+    }
     assert!(
-        timeout(Duration::from_millis(500), tracker.wait())
-            .await
-            .is_ok(),
-        "assertion failed: timeout(Duration::from_millis(500), tracker.wait()) .await .is_ok()"
+        completed,
+        "the tracker must drain within its shutdown bound"
     );
+    if let Some(error) = failure {
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -171,15 +203,9 @@ async fn connection_count_decrements_on_abort(
     token.cancel();
 
     let before = wireframe::connection::active_connection_count();
-    let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
+    let actor: ConnectionActor<_, wireframe::NoProtocolError> =
         ConnectionActor::new(push_queues, handle, None, token);
-    let during = wireframe::connection::active_connection_count();
-    assert_eq!(during, before + 1, "during should equal before + 1");
-
-    let mut out = Vec::new();
-    actor.run(&mut out).await.expect("actor run failed");
-    let after = wireframe::connection::active_connection_count();
-    assert_eq!(during - after, 1, "during - after should equal 1");
+    assert_connection_count_released(actor, before).await;
 }
 
 #[rstest]
@@ -195,11 +221,18 @@ async fn connection_count_decrements_on_close(
     let (push_queues, handle) = queues.expect("fixture should build queues");
     let before = wireframe::connection::active_connection_count();
     let stream = stream::iter(vec![Ok(1u8)]);
-    let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
+    let actor: ConnectionActor<_, wireframe::NoProtocolError> =
         ConnectionActor::new(push_queues, handle, Some(Box::pin(stream)), shutdown_token);
+    assert_connection_count_released(actor, before).await;
+}
+
+/// Check a live actor's counter increment and release through its run loop.
+async fn assert_connection_count_released(
+    mut actor: ConnectionActor<u8, wireframe::NoProtocolError>,
+    before: u64,
+) {
     let during = wireframe::connection::active_connection_count();
     assert_eq!(during, before + 1, "during should equal before + 1");
-
     let mut out = Vec::new();
     actor.run(&mut out).await.expect("actor run failed");
     let after = wireframe::connection::active_connection_count();
