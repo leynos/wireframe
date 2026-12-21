@@ -65,12 +65,11 @@ async fn client_round_trips_multiple_message_types_through_sample_server() {
         .await
         .expect("spawn sample echo server");
 
-    // The sample server is aborted and joined rather than awaited, so the test
-    // never depends on the serve loop ending on its own. Connection setup and
-    // every assertion run inside the guarded body: a failed round-trip still
-    // reaps the server, and its panic is resumed afterwards.
-    let ((), _server_value) = server
-        .run_and_abort(async move {
+    // Closing the client ends the finite echo session. Connection setup and
+    // every assertion run inside the guarded body, so failure still reaps the
+    // server and successful work observes its natural completion.
+    let ((), ()) = server
+        .run_and_join(async move {
             let mut client = WireframeClient::builder().connect(addr).await?;
 
             let login = LoginRequest {
@@ -105,8 +104,8 @@ async fn client_decodes_echoed_login_acknowledgement(#[case] username: &str) {
         .await
         .expect("spawn sample echo server");
 
-    let ((), _server_value) = server
-        .run_and_abort(async move {
+    let ((), ()) = server
+        .run_and_join(async move {
             let mut client = WireframeClient::builder().connect(addr).await?;
 
             let login = LoginRequest {
@@ -149,8 +148,8 @@ async fn client_maps_decode_failures_to_wireframe_protocol_errors() {
 
     // The connection and the assertion both run inside the guarded body, so a
     // failed connect or a panicking assertion still reaps the server.
-    let ((), _server_value) = server
-        .run_and_abort(async move {
+    let ((), ()) = server
+        .run_and_join(async move {
             let mut client = WireframeClient::builder().connect(addr).await?;
 
             let request = Ping(7);
@@ -188,8 +187,8 @@ async fn client_maps_transport_disconnect_to_wireframe_io_error() {
         // Drop without sending a response.
     }));
 
-    let ((), _server_value) = server
-        .run_and_abort(async move {
+    let ((), ()) = server
+        .run_and_join(async move {
             let mut client = WireframeClient::builder().connect(addr).await?;
 
             let payload = Ping(9);
@@ -219,6 +218,7 @@ async fn client_surfaces_oversized_frame_failures_as_wireframe_io() {
         .local_addr()
         .expect("read local address for test listener");
 
+    let (asserted, mut assertion_complete) = tokio::sync::oneshot::channel();
     let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("server accepts connection");
         let codec = LengthDelimitedCodec::builder()
@@ -230,10 +230,11 @@ async fn client_surfaces_oversized_frame_failures_as_wireframe_io() {
             matches!(result, Some(Err(_))),
             "server should reject oversized frame"
         );
+        let _asserted = asserted.send(());
     }));
 
-    let ((), _server_value) = server
-        .run_and_abort(async move {
+    let ((), ()) = server
+        .run_and_join(async move {
             let mut client = WireframeClient::builder()
                 .codec_config(
                     ClientCodecConfig::default().max_frame_length(client_max_frame_length),
@@ -255,4 +256,7 @@ async fn client_surfaces_oversized_frame_failures_as_wireframe_io() {
         })
         .await
         .expect("the guarded oversized-frame body must not fail");
+    assertion_complete
+        .try_recv()
+        .expect("the server's oversized-frame assertion must finish before the test returns");
 }

@@ -46,7 +46,7 @@ async fn multi_frame_reply_is_assembled_into_one_message() -> TestResult {
     let frames = vec![first_frame(b"hello ", Some(11))?, final_frame(b"world")?];
     let server = spawn_writer(frames, false).await?;
     server
-        .run_and_abort(|addr| async move {
+        .run_and_finish(|addr| async move {
             let mut client = connect_with_assembler(addr).await?;
             let reply: CommonTestEnvelope = client.receive().await?;
             if reply.payload != b"hello world" {

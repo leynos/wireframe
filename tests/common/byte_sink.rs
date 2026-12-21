@@ -60,22 +60,4 @@ impl ByteSink {
         };
         Ok((value, received))
     }
-
-    /// Run `body`, then abort and await the sink.
-    ///
-    /// A body error or panic takes precedence; a completed sink that reported
-    /// an I/O failure after a clean body is surfaced.
-    pub(crate) async fn run_and_abort<R>(
-        self,
-        body: impl AsyncFnOnce(SocketAddr) -> TestResult<R>,
-    ) -> TestResult<R> {
-        let (value, outcome) = self
-            .guard
-            .run_and_abort(async { body(self.addr).await })
-            .await?;
-        match outcome {
-            Some(Err(error)) => Err(TestError::Msg(format!("peer sink failed: {error}"))),
-            _ => Ok(value),
-        }
-    }
 }

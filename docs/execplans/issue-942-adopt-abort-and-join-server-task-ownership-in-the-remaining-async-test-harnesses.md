@@ -653,6 +653,34 @@ Negative controls that ignored warm-up and cleanup errors failed six cases.
 Reversing shutdown order alone failed the pool-before-server assertion. Both
 controls were removed before running the final gates.
 
+## Assessment round sixteen
+
+The assessments of head `abf92a56` found that a completed observer failure
+could remain buffered inside a timed `join_all` and disappear when another
+observer exceeded the bound. Observer diagnostics now live in a ledger outside
+the timed future. Each handle is consumed and its failure recorded in the same
+poll. Cleanup aborts only remaining observers, awaits every remaining result
+and records abnormal server results and unexpected join failures before
+reporting them together with the timeout. Requested cancellation is accepted.
+Mixed panic/pending and abnormal-result/pending regressions require both
+diagnostics and prove pending-observer destruction. Separate cleanup
+regressions verify unconsumed abnormal results remain visible.
+
+The three finite error-path servers in `tests/client_runtime.rs` now use
+`run_and_join` and require their unit result. The oversized-frame server
+signals after its assertion, and the test checks that signal after the guarded
+join. The audit also changed the finite sample echo sessions to natural joins,
+the finite fragmentation writer to a guarded finishing runner and the rejected
+header's byte sink to bounded collection. The last case now requires no bytes
+were written, after the peer has observed end-of-input. A finishing-writer
+regression requires an explicit completion signal after the client body.
+
+Remaining abort runners serve deliberately parked peers, open connections used
+for observation, synthetic slow preamble peers or tests whose purpose is
+supervisor cancellation. Those cases have no required finite server assertion
+after their successful body. All eight changed Rust files report 10.00 in local
+CodeScene analysis.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

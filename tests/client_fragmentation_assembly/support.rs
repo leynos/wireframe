@@ -88,6 +88,32 @@ impl RawServer {
         }
     }
 
+    /// Run the client body and require a finite writer to finish successfully.
+    ///
+    /// Body errors and panics abort and reap the writer before propagating.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body error or a writer I/O, join or outcome error.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body panic after the writer is reaped.
+    pub(crate) async fn run_and_finish<R>(
+        mut self,
+        body: impl AsyncFnOnce(SocketAddr) -> TestResult<R>,
+    ) -> TestResult<R> {
+        let guard = self
+            .handle
+            .take()
+            .ok_or("server handle already collected")?;
+        let (value, outcome) = guard.run_and_join(async { body(self.addr).await }).await?;
+        match outcome? {
+            ServerOutcome::Wrote => Ok(value),
+            ServerOutcome::Received(_) => Err("the server was not writing".into()),
+        }
+    }
+
     /// Run `body`, then join the server and return the frames it received.
     ///
     /// The body must drop its client before returning, so the receiving
@@ -223,3 +249,7 @@ pub(crate) fn envelope_frame(envelope: &CommonTestEnvelope) -> TestResult<Vec<u8
 
     Ok(BincodeSerializer.serialize(envelope)?)
 }
+
+#[cfg(test)]
+#[path = "support_tests.rs"]
+mod tests;

@@ -319,9 +319,9 @@ async fn send_streaming_fits_chunks_to_a_two_byte_length_prefix() -> TestResult 
 
 #[tokio::test]
 async fn send_streaming_rejects_a_header_that_fills_the_codec_limit() -> TestResult {
-    let rejected = ByteSink::spawn()
+    let (rejected, received) = ByteSink::spawn()
         .await?
-        .run_and_abort(|addr| async move {
+        .run_and_collect(|addr| async move {
             let mut client = WireframeClient::builder()
                 .with_codec(MysqlFrameCodec::new(8))
                 .connect(addr)
@@ -338,6 +338,10 @@ async fn send_streaming_rejects_a_header_that_fills_the_codec_limit() -> TestRes
     ensure(
         rejected,
         "a header as long as the codec's limit leaves no room for body bytes",
+    )?;
+    ensure(
+        received.is_empty(),
+        "a rejected header must not write bytes to the peer",
     )
 }
 

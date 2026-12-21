@@ -1,7 +1,6 @@
-//! Track consumed drain-observer results through timeout cleanup.
+//! Keep observer outcomes outside timed futures through timeout cleanup.
 
 use futures::future::join_all;
-use proptest::prop_assert;
 
 use super::{
     Duration,
@@ -21,76 +20,87 @@ pub(super) async fn await_observers_and_listener_release(
     mut observers: ObserverTasks,
     addr: SocketAddr,
 ) -> TestCaseResult {
+    let mut failures = vec![None; observers.len()];
     let completed = timeout(Duration::from_secs(1), async {
-        await_observer_results(&mut observers).await?;
+        await_observer_results(&mut observers, &mut failures).await;
+        if failures.iter().any(Option::is_some) {
+            return Ok(());
+        }
         wait_for_listener_release(addr)
             .await
-            .map_err(|error| TestCaseError::fail(format!("listener was not released: {error}")))?;
-        Ok(())
+            .map_err(|error| TestCaseError::fail(format!("listener was not released: {error}")))
     })
     .await;
-    if let Ok(outcome) = completed {
-        outcome
+    // The ledger outlives the timed join, including results observed before a
+    // different observer or the listener exceeded the bound.
+    abort_observers(&mut observers, &mut failures).await;
+    let mut diagnostics: Vec<_> = failures.into_iter().flatten().collect();
+    match completed {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => diagnostics.insert(0, error.to_string()),
+        Err(_) => diagnostics.insert(
+            0,
+            "server shutdown did not complete within one second".to_owned(),
+        ),
+    }
+    if diagnostics.is_empty() {
+        Ok(())
     } else {
-        abort_observers(observers).await
+        Err(TestCaseError::fail(diagnostics.join("; ")))
     }
 }
 
-/// Clear each slot in the same poll that consumes its handle's result.
+/// Consume a handle and persist its failure in the same poll as readiness.
 async fn observe_one(
     index: usize,
     slot: &mut Option<tokio::task::JoinHandle<Result<(), ServerError>>>,
-) -> TestCaseResult {
+    failure: &mut Option<String>,
+    cancelling: bool,
+) {
     let Some(observer) = slot.as_mut() else {
-        return Ok(());
+        return;
     };
     let result = observer.await;
     *slot = None;
-    let outcome = result.map_err(|error| {
-        TestCaseError::fail(format!("drain observer {index} task failed: {error}"))
-    })?;
-    prop_assert!(
-        outcome.is_ok(),
-        "drain observer {index} returned an abnormal outcome: {outcome:?}"
-    );
-    Ok(())
+    *failure = observer_failure(index, result, cancelling);
 }
 
-/// Validate completed results while retaining every pending observer in its slot.
-async fn await_observer_results(observers: &mut ObserverTasks) -> TestCaseResult {
-    let results = join_all(
+/// Preserve abnormal server and join outcomes, accepting requested cancellation.
+fn observer_failure(
+    index: usize,
+    result: Result<Result<(), ServerError>, tokio::task::JoinError>,
+    cancelling: bool,
+) -> Option<String> {
+    match result {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(format!(
+            "drain observer {index} returned an abnormal outcome: {error}"
+        )),
+        Err(error) if cancelling && error.is_cancelled() => None,
+        Err(error) => Some(format!("drain observer {index} task failed: {error}")),
+    }
+}
+
+/// Store each completed result in a ledger that survives cancellation of this join.
+async fn await_observer_results(observers: &mut ObserverTasks, failures: &mut [Option<String>]) {
+    let _observed = join_all(
         observers
             .iter_mut()
+            .zip(failures)
             .enumerate()
-            .map(|(index, slot)| observe_one(index, slot)),
+            .map(|(index, (slot, failure))| observe_one(index, slot, failure, false)),
     )
     .await;
-    for result in results {
-        result?;
-    }
-    Ok(())
 }
 
-/// Abort and await only handles whose outputs have not been consumed.
-async fn abort_observers(observers: ObserverTasks) -> TestCaseResult {
-    let remaining: Vec<_> = observers.into_iter().flatten().collect();
-    for observer in &remaining {
+/// Abort remaining tasks and persist every result consumed during cleanup.
+async fn abort_observers(observers: &mut ObserverTasks, failures: &mut [Option<String>]) {
+    for observer in observers.iter().flatten() {
         observer.abort();
     }
-    let mut failures = Vec::new();
-    for observer in remaining {
-        if let Err(error) = observer.await {
-            failures.push(error.to_string());
-        }
+    for (index, (slot, failure)) in observers.iter_mut().zip(failures).enumerate() {
+        observe_one(index, slot, failure, true).await;
     }
-    let detail = if failures.is_empty() {
-        String::new()
-    } else {
-        format!("; observer cleanup failed: {}", failures.join(", "))
-    };
-    Err(TestCaseError::fail(format!(
-        "server shutdown did not complete within one second{detail}"
-    )))
 }
 
 #[path = "observer_tests.rs"]
