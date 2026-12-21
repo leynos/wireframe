@@ -111,6 +111,7 @@ section:
 ```toml
 [dev-dependencies]
 rstest = "0.18" # Or the latest version available on crates.io
+tempfile = "3"
 # rstest_macros may also be needed explicitly depending on usage or version
 # rstest_macros = "0.18" # Check crates.io for the latest version
 ```
