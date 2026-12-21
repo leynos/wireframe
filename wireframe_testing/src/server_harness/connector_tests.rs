@@ -334,43 +334,8 @@ async fn finish_parked_peer(mut peer: ParkedPeer, release: &Notify) -> TestResul
     Ok(())
 }
 
-#[tokio::test]
-async fn a_timed_out_drain_reports_both_causes() -> TestResult {
-    let release = Arc::new(Notify::new());
-    let server = WireframeServer::from_app(parked_app(Arc::clone(&release))?).workers(1);
-    let options = ServerHarnessOptions::default()
-        .with_readiness_timeout(Some(STEP_TIMEOUT))
-        .with_shutdown_timeout(Some(DRAIN_BOUND));
-    let handle = spawn_wireframe_server_with_options(server, None, options).await?;
-    let addr = handle.local_addr();
-    let request = request_bytes()?;
-    let (peer_tx, peer_rx) = oneshot::channel();
-    let (proceed_tx, proceed_rx) = oneshot::channel();
-    let mut connection = Box::pin(connect_ready(handle, move |ready| async move {
-        parked_connector(ready, &request, peer_tx, proceed_rx).await
-    }));
-
-    let peer = tokio::select! {
-        result = &mut connection => {
-            drop(result);
-            return Err(TestError::Msg(
-                "the operation resolved before its peer was captured".to_owned(),
-            ));
-        }
-        captured = peer_rx => captured
-            .map_err(|_| TestError::Msg("the connector captured no peer".to_owned()))?,
-    };
-    drop(proceed_tx);
-
-    let failure = timeout(STEP_TIMEOUT, connection)
-        .await
-        .map_err(|_| TestError::Msg("the dual failure never resolved".to_owned()))?
-        .err()
-        .ok_or_else(|| TestError::Msg("the connector must fail".to_owned()))?;
-    assert_dual_failure(failure)?;
-    finish_parked_peer(peer, &release).await?;
-    wait_for_listener_release(addr).await
-}
+#[path = "connector_drain_tests.rs"]
+mod drain_tests;
 
 #[path = "connector_panic_tests.rs"]
 mod panic_tests;

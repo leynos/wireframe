@@ -531,6 +531,26 @@ waits found by that search are client-side tasks, outside the server ownership
 scope. No additional unguarded spawned actor remained in the audited paths.
 `cs check` reports 10.00 for all three changed Rust files.
 
+## Assessment round twelve
+
+The issue assessment of head `3d6a62f1` found that the connector dual-failure
+regression could abandon its running-server future after a failed peer capture
+or a watchdog expiry. Request encoding now precedes server startup. The network
+case lives in `connector_drain_tests.rs`, where peer-capture errors release any
+parked work and await the connector operation. Watchdog expiry retains the
+pinned future, releases the peer and awaits completion before returning its
+error. Both expected failure and unexpected success release the peer, and an
+unexpected returned server is explicitly shut down. Failed error assertions are
+propagated after cleanup. The intentional bounded-drain failure and its
+primary/secondary cause assertions remain intact.
+
+The related panic-connector test shares the retaining watchdog and cleans up an
+unexpected successful result before propagating a failed assertion or panic. A
+failed parked-peer setup releases the handler before awaiting server shutdown.
+A focused watchdog regression parks an operation until its release callback
+runs, then checks a completion signal before accepting the timeout error.
+`cs check` reports 10.00 for all three connector test modules.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

@@ -54,6 +54,7 @@ fn panic_connector(_addr: SocketAddr) -> Ready<TestResult<()>> {
 async fn open_parked_peer(
     mut handle: RunningWireframeServer,
     request: &[u8],
+    release: &Notify,
 ) -> TestResult<(
     RunningWireframeServer,
     Framed<TcpStream, LengthDelimitedCodec>,
@@ -61,6 +62,7 @@ async fn open_parked_peer(
     match connect_parked_peer(handle.local_addr(), request).await {
         Ok(peer) => Ok((handle, peer)),
         Err(error) => {
+            release.notify_one();
             let _cleanup = handle.shutdown().await;
             Err(error)
         }
@@ -100,45 +102,49 @@ async fn a_panic_connector_drains_the_server() -> TestResult {
     let options = ServerHarnessOptions::default().with_shutdown_timeout(None);
     let handle = spawn_wireframe_server_with_options(server, None, options).await?;
     let addr = handle.local_addr();
-    let (server_handle, peer) = open_parked_peer(handle, &request).await?;
+    let (server_handle, peer) = open_parked_peer(handle, &request, &release).await?;
 
-    let mut attempt =
-        Box::pin(AssertUnwindSafe(connect_ready(server_handle, panic_connector)).catch_unwind());
+    let mut attempt = std::pin::pin!(
+        AssertUnwindSafe(connect_ready(server_handle, panic_connector)).catch_unwind()
+    );
     let held = AssertUnwindSafe(assert_holds_drain(attempt.as_mut()))
         .catch_unwind()
         .await;
     release.notify_one();
     drop(peer);
-    let outcome = timeout(STEP_TIMEOUT, attempt)
-        .await
-        .map_err(|_| TestError::Msg("the panicking connector never resolved".to_owned()))?;
+    let (outcome, watchdog) =
+        super::drain_tests::await_retaining(attempt.as_mut(), STEP_TIMEOUT, || {
+            release.notify_one();
+        })
+        .await;
+    let panic_result: TestResult = match outcome {
+        Err(_payload) => Ok(()),
+        Ok(Ok((mut unexpected_server, ()))) => {
+            let _cleanup = unexpected_server.shutdown().await;
+            Err("a panicking connector must resume its panic".into())
+        }
+        Ok(Err(failure)) => Err(format!(
+            "a panicking connector must resume its panic, got {}",
+            failure.into_test_error()
+        )
+        .into()),
+    };
+    let observed_teardowns = teardowns.load(Ordering::SeqCst);
+    let listener_cleanup = wait_for_listener_release(addr).await;
+    watchdog?;
     match held {
         Ok(Ok(())) => {}
         Ok(Err(error)) => return Err(error),
         Err(payload) => resume_unwind(payload),
     }
-    match outcome {
-        Err(_payload) => {}
-        Ok(Ok((mut unexpected_server, ()))) => {
-            let _cleanup = unexpected_server.shutdown().await;
-            return Err("a panicking connector must resume its panic".into());
-        }
-        Ok(Err(failure)) => {
-            return Err(format!(
-                "a panicking connector must resume its panic, got {}",
-                failure.into_test_error()
-            )
-            .into());
-        }
-    }
-    let observed_teardowns = teardowns.load(Ordering::SeqCst);
+    panic_result?;
     if observed_teardowns != 1 {
         return Err(format!(
             "the drain must finish one teardown before the panic resumes, saw {observed_teardowns}"
         )
         .into());
     }
-    wait_for_listener_release(addr).await
+    listener_cleanup
 }
 
 /// Require the caught attempt to stay pending until the held peer is released.
