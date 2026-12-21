@@ -3,7 +3,7 @@
 use std::{
     future::{Future, Ready},
     net::SocketAddr,
-    panic::{AssertUnwindSafe, resume_unwind},
+    panic::AssertUnwindSafe,
     pin::Pin,
     sync::{
         Arc,
@@ -13,6 +13,7 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, poll};
+use rstest::rstest;
 use tokio::{io::AsyncWriteExt, net::TcpStream, sync::Notify, time::timeout};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::server::WireframeServer;
@@ -88,8 +89,11 @@ async fn connect_parked_peer(
 }
 
 /// A connector that panics while being called still drains the server.
+#[rstest]
+#[case::panicking_connector(false)]
+#[case::unexpected_early_success(true)]
 #[tokio::test]
-async fn a_panic_connector_drains_the_server() -> TestResult {
+async fn a_panic_connector_drains_the_server(#[case] early_success: bool) -> TestResult {
     let release = Arc::new(Notify::new());
     let teardowns = Arc::new(AtomicUsize::new(0));
     let server = WireframeServer::new({
@@ -105,19 +109,76 @@ async fn a_panic_connector_drains_the_server() -> TestResult {
     let (server_handle, peer) = open_parked_peer(handle, &request, &release).await?;
 
     let mut attempt = std::pin::pin!(
-        AssertUnwindSafe(connect_ready(server_handle, panic_connector)).catch_unwind()
-    );
-    let held = AssertUnwindSafe(assert_holds_drain(attempt.as_mut()))
+        AssertUnwindSafe(connect_ready(server_handle, move |ready| {
+            if early_success {
+                std::future::ready(Ok(()))
+            } else {
+                panic_connector(ready)
+            }
+        }))
         .catch_unwind()
-        .await;
-    release.notify_one();
-    drop(peer);
-    let (outcome, watchdog) =
-        super::drain_tests::await_retaining(attempt.as_mut(), STEP_TIMEOUT, || {
-            release.notify_one();
-        })
-        .await;
-    let panic_result: TestResult = match outcome {
+    );
+    let result = settle_panic_attempt(attempt.as_mut(), || {
+        release.notify_one();
+        drop(peer);
+    })
+    .await;
+    let observed_teardowns = teardowns.load(Ordering::SeqCst);
+    let listener_cleanup = wait_for_listener_release(addr).await;
+    if early_success {
+        let error = result.expect_err("an early success must fail the held-drain assertion");
+        assert_eq!(error.to_string(), "the panic must wait for the drain");
+    } else {
+        result?;
+    }
+    if observed_teardowns != 1 {
+        return Err(format!(
+            "the drain must finish one teardown before the panic resumes, saw {observed_teardowns}"
+        )
+        .into());
+    }
+    listener_cleanup
+}
+
+/// Result retained when the caught connector attempt resolves.
+type PanicOutcome = Result<
+    Result<(RunningWireframeServer, ()), super::super::ConnectFailure>,
+    Box<dyn std::any::Any + Send>,
+>;
+
+/// Release the peer and settle either an early result or the still-pending attempt.
+async fn settle_panic_attempt<F>(mut attempt: Pin<&mut F>, release: impl FnOnce()) -> TestResult
+where
+    F: Future<Output = PanicOutcome>,
+{
+    let early = observe_held_drain(attempt.as_mut()).await;
+    release();
+    let (outcome, held) = match early {
+        Some(outcome) => (outcome, Err("the panic must wait for the drain".into())),
+        None => super::drain_tests::await_retaining(attempt, STEP_TIMEOUT, || {}).await,
+    };
+    let cleanup = settle_panic_outcome(outcome).await;
+    held?;
+    cleanup
+}
+
+/// Observe a held drain while retaining every early-ready outcome.
+async fn observe_held_drain<F: Future>(mut attempt: Pin<&mut F>) -> Option<F::Output> {
+    if let std::task::Poll::Ready(outcome) = poll!(attempt.as_mut()) {
+        return Some(outcome);
+    }
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+        if let std::task::Poll::Ready(outcome) = poll!(attempt.as_mut()) {
+            return Some(outcome);
+        }
+    }
+    None
+}
+
+/// Await shutdown of an unexpected server before reporting its assertion error.
+async fn settle_panic_outcome(outcome: PanicOutcome) -> TestResult {
+    match outcome {
         Err(_payload) => Ok(()),
         Ok(Ok((mut unexpected_server, ()))) => {
             let _cleanup = unexpected_server.shutdown().await;
@@ -128,42 +189,5 @@ async fn a_panic_connector_drains_the_server() -> TestResult {
             failure.into_test_error()
         )
         .into()),
-    };
-    let observed_teardowns = teardowns.load(Ordering::SeqCst);
-    let listener_cleanup = wait_for_listener_release(addr).await;
-    watchdog?;
-    match held {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => return Err(error),
-        Err(payload) => resume_unwind(payload),
     }
-    panic_result?;
-    if observed_teardowns != 1 {
-        return Err(format!(
-            "the drain must finish one teardown before the panic resumes, saw {observed_teardowns}"
-        )
-        .into());
-    }
-    listener_cleanup
-}
-
-/// Require the caught attempt to stay pending until the held peer is released.
-async fn assert_holds_drain<F, T>(mut attempt: Pin<&mut F>) -> TestResult
-where
-    F: Future<Output = Result<T, Box<dyn std::any::Any + Send>>>,
-{
-    if poll!(attempt.as_mut()).is_ready() {
-        return Err(TestError::Msg(
-            "the panic must wait for the drain".to_owned(),
-        ));
-    }
-    for _ in 0..3 {
-        tokio::task::yield_now().await;
-        if poll!(attempt.as_mut()).is_ready() {
-            return Err(TestError::Msg(
-                "the panic must wait for the drain".to_owned(),
-            ));
-        }
-    }
-    Ok(())
 }

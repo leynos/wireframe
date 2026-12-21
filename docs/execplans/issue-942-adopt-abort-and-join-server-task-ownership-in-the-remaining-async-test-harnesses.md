@@ -551,6 +551,23 @@ A focused watchdog regression parks an operation until its release callback
 runs, then checks a completion signal before accepting the timeout error.
 `cs check` reports 10.00 for all three connector test modules.
 
+## Assessment round thirteen
+
+The assessments of head `1e3ab866` found that the panic-connector test
+discarded an early-ready outcome and then polled the completed future again.
+The held-drain observer now returns the owned outcome when ready. Its caller
+releases the peer and settles that outcome directly, awaiting a returned
+server's shutdown before reporting the failed held-drain assertion. Only an
+observed pending attempt is polled again under the retaining watchdog.
+
+The regression parameterizes the existing parked-connection scenario with an
+unexpected immediately successful connector. It requires the held-drain
+assertion error and samples the teardown count immediately after settlement,
+before awaiting listener release. This exercises the returned server's awaited
+cleanup and fails if a completed attempt is polled again. The original panic
+case continues to require one completed teardown before propagation. `cs check`
+reports 10.00 for the modified connector panic test module.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that
