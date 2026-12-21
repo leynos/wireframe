@@ -5,6 +5,7 @@ use std::{
     net::SocketAddr,
     panic::{AssertUnwindSafe, resume_unwind},
     sync::Arc,
+    time::Duration,
 };
 
 use futures::{FutureExt, SinkExt, StreamExt};
@@ -14,9 +15,12 @@ use wireframe::{
     client::WireframeClient,
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
-    test_helpers::{ServerTaskGuard, TestAssembler},
+    test_helpers::{JoinOutcome, ServerTaskGuard, TestAssembler},
 };
 use wireframe_testing::{CommonTestApp, CommonTestEnvelope, TestResult, echo_handler};
+
+/// Bound for a finite writer after its client body succeeds.
+const WRITER_JOIN_BOUND: Duration = Duration::from_secs(2);
 
 /// Client type produced by the raw-server fixtures.
 pub(crate) type AssemblingClient =
@@ -91,10 +95,12 @@ impl RawServer {
     /// Run the client body and require a finite writer to finish successfully.
     ///
     /// Body errors and panics abort and reap the writer before propagating.
+    /// A successful body gives the writer two seconds to finish naturally;
+    /// expiry aborts and awaits the writer before reporting a timeout.
     ///
     /// # Errors
     ///
-    /// Returns the body error or a writer I/O, join or outcome error.
+    /// Returns the body error or a writer I/O, join, timeout or outcome error.
     ///
     /// # Panics
     ///
@@ -107,10 +113,19 @@ impl RawServer {
             .handle
             .take()
             .ok_or("server handle already collected")?;
-        let (value, outcome) = guard.run_and_join(async { body(self.addr).await }).await?;
-        match outcome? {
-            ServerOutcome::Wrote => Ok(value),
-            ServerOutcome::Received(_) => Err("the server was not writing".into()),
+        let (value, outcome) = guard
+            .run_and_join_within(WRITER_JOIN_BOUND, async { body(self.addr).await })
+            .await?;
+        match outcome {
+            JoinOutcome::Finished(Ok(ServerOutcome::Wrote)) => Ok(value),
+            JoinOutcome::Finished(Ok(ServerOutcome::Received(_))) => {
+                Err("the server was not writing".into())
+            }
+            JoinOutcome::Finished(Err(error)) => Err(error.into()),
+            JoinOutcome::Failed(error) => Err(error.into()),
+            JoinOutcome::TimedOut => {
+                Err("finite writer did not finish within its join bound".into())
+            }
         }
     }
 

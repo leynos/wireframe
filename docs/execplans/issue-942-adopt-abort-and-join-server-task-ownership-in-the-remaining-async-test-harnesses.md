@@ -69,9 +69,10 @@ error, an `abort_server`/`finish_server` step propagates a panicked server.
 
 ### 4. Integration tests
 
-- `tests/client_runtime.rs`: the three sample-server tests run their connect and
-  assertions inside `run_and_abort`, so a failed connect or panicking assertion
-  still reaps the server.
+- `tests/client_runtime.rs`: finite echo and error-path servers run their
+  connect and assertions inside a guarded body. Successful bodies require
+  completion through `run_and_join_within` under a two-second bound. Errors and
+  panics abort and await the server before propagating.
 - `src/client/tests/tracing.rs`: the three remaining handlers run inside
   `run_and_join`.
 - `tests/server.rs`, `tests/server_lifecycle_model.rs`,
@@ -680,6 +681,25 @@ for observation, synthetic slow preamble peers or tests whose purpose is
 supervisor cancellation. Those cases have no required finite server assertion
 after their successful body. All eight changed Rust files report 10.00 in local
 CodeScene analysis.
+
+## Assessment round seventeen
+
+The assessments of head `a1240710` identified unbounded joins newly introduced
+for finite client-runtime servers and the finite fragmentation writer. Both
+runners now use `run_and_join_within` with a two-second natural-completion
+bound. They require a successful completed server result, preserve server and
+join errors and report timeout only after the guard aborts and awaits the task.
+Client-body errors retain precedence and reap the task without waiting for the
+natural-completion bound. The earlier integration-test summary now describes
+this current approach.
+
+Paused-time regressions cover a server or writer that stays pending after its
+body succeeds and a body that returns an early error while its task stays
+pending. Both require the cancellation destructor's completion signal before
+accepting the returned error. The timeout cases require the configured bound to
+elapse; early-error cases require no virtual-time advance. Existing finite
+writer and oversized-frame assertion-completion checks remain intact. All four
+changed Rust files report 10.00 in local CodeScene analysis.
 
 ## Lessons
 
