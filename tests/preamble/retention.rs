@@ -41,6 +41,9 @@ use crate::support::{
     with_running_server,
 };
 
+#[path = "../../wireframe_testing/src/test_runtime.rs"]
+mod test_runtime;
+
 /// Version byte the tracked preambles refuse after constructing themselves.
 const REFUSED_VERSION: u8 = 0xff;
 
@@ -229,41 +232,46 @@ async fn undecodable_preamble_is_not_retained() -> TestResult {
 
 /// A handshake abandoned by server shutdown while its success callback is
 /// still pending does not keep the preamble it was lending.
-#[tokio::test]
-async fn preamble_of_a_handshake_abandoned_by_shutdown_is_not_retained() -> TestResult {
-    let (entered, callback_entered) = channel_holder();
-    let server = WireframeServer::new(factory())
-        .workers(1)
-        .with_preamble::<AbandonedPreamble>()
-        .on_preamble_decode_success(move |_: &AbandonedPreamble, _| {
-            let entered_signal = Arc::clone(&entered);
-            Box::pin(async move {
-                notify_holder(&entered_signal)?;
-                std::future::pending::<io::Result<()>>().await
-            })
-        });
+#[test]
+fn preamble_of_a_handshake_abandoned_by_shutdown_is_not_retained() -> TestResult {
+    test_runtime::run(
+        async move {
+            let (entered, callback_entered) = channel_holder();
+            let server = WireframeServer::new(factory())
+                .workers(1)
+                .with_preamble::<AbandonedPreamble>()
+                .on_preamble_decode_success(move |_: &AbandonedPreamble, _| {
+                    let entered_signal = Arc::clone(&entered);
+                    Box::pin(async move {
+                        notify_holder(&entered_signal)?;
+                        std::future::pending::<io::Result<()>>().await
+                    })
+                });
 
-    let serving = with_running_server(server, |addr| async move {
-        let _stream = connect_with_version(addr, 1).await?;
-        // The callback has started and never resolves, so the handshake is
-        // lending the value until the shutdown after this block abandons it.
-        recv_within(WAIT_LIMIT, callback_entered).await?;
-        ABANDONED.wait_for_live(1).await
-    });
-    // Retain the operation after its watchdog expires so even the failure
-    // path observes the server's cleanup before reporting the expired bound.
-    tokio::pin!(serving);
-    if let Ok(result) = timeout(WAIT_LIMIT, serving.as_mut()).await {
-        result?;
-    } else {
-        let _cleanup = serving.await;
-        return Err("server did not stop while the success callback was pending".into());
-    }
+            let serving = with_running_server(server, |addr| async move {
+                let _stream = connect_with_version(addr, 1).await?;
+                // The callback has started and never resolves, so the handshake is
+                // lending the value until the shutdown after this block abandons it.
+                recv_within(WAIT_LIMIT, callback_entered).await?;
+                ABANDONED.wait_for_live(1).await
+            });
+            // Retain the operation after its watchdog expires so even the failure
+            // path observes the server's cleanup before reporting the expired bound.
+            tokio::pin!(serving);
+            if let Ok(result) = timeout(WAIT_LIMIT, serving.as_mut()).await {
+                result?;
+            } else {
+                let _cleanup = serving.await;
+                return Err("server did not stop while the success callback was pending".into());
+            }
 
-    // The server task has been joined, which guarantees the handshake future
-    // was dropped; the value it was lending must have gone with it.
-    ABANDONED.wait_for_live(0).await?;
-    ABANDONED.check_decoded(1)
+            // The server task has been joined, which guarantees the handshake future
+            // was dropped; the value it was lending must have gone with it.
+            ABANDONED.wait_for_live(0).await?;
+            ABANDONED.check_decoded(1)
+        },
+        WAIT_LIMIT + Duration::from_secs(2),
+    )?
 }
 
 /// Hand the connection to a raw phase that reports its start through

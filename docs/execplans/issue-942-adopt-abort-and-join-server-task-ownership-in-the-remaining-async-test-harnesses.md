@@ -600,6 +600,41 @@ handle itself and follows its configured bounded-drain contract. These differ
 from discarding a future or ready outcome that owns the only running handle.
 All touched Rust files report a 10.00 local CodeScene score.
 
+## Assessment round fifteen
+
+The assessments of head `7e2d661d` found that a watchdog's cooperative cleanup
+could wait indefinitely after its release callback. Test operations now run
+inside an independently timed, owned runtime. The outer deadline drops a
+stalled operation and tears down its runtime before returning the deadline
+error. Runtime teardown cancels and reaps async tasks, and the supervisor
+checks that no tasks remain alive. Current-thread runtimes are the default. The
+pair configuration panic case uses two workers because its synchronous
+configuration callback waits for work on another worker. Explicit runtime drop
+joins workers instead of leaving threads behind through `shutdown_timeout`.
+
+The scope covers shared attempts, both connector watchdogs, pair connect and
+panic tests, direct server-run tests, lifecycle property cases and the preamble
+retention operation. The BDD connector world retains its runtime in an optional
+slot so a timed-out step can consume and stop it before returning. Normal steps
+retain the same runtime for the rest of the scenario. The two direct server-run
+tests are colocated in `src/server/runtime/watchdog_tests.rs` to keep the
+parent module below 400 lines. Unit tests share one crate-level test-only
+attempt module. No production pair or server shutdown contract changes.
+
+Permanently pending regressions exercise current-thread and two-worker runtime
+supervision, an attempt with an empty release callback, and the corresponding
+connector watchdog. They observe owned-future destruction before the outer
+error returns. The runtime regression additionally waits for a spawned worker
+to start and checks its destructor completion after the deadline, together with
+a bounded elapsed-time assertion. Existing release-and-complete regressions
+remain.
+
+These deadlines apply to cooperative async work. An async runtime cannot
+pre-empt non-yielding code or a blocking destructor; testing those behaviours
+would require process isolation. Covered server paths do not use
+`spawn_blocking` or `block_in_place`. All touched Rust files with executable
+code report 10.00 in local CodeScene analysis.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

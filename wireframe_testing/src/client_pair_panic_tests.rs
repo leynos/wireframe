@@ -28,20 +28,13 @@ use wireframe::{
     test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 
-use super::{
-    HELD_ROUTE,
-    PairStart,
-    STEP_TIMEOUT,
-    WireframePair,
-    build_request,
-    start_pair_with,
-    test_attempt::Attempt,
-};
+use super::{HELD_ROUTE, PairStart, STEP_TIMEOUT, WireframePair, build_request, start_pair_with};
 use crate::{
     ServerHarnessOptions,
     TestError,
     TestResult,
     integration_helpers::unused_listener,
+    test_attempt::{Attempt, test_runtime},
     wait_for_listener_release,
 };
 
@@ -141,8 +134,13 @@ fn parked_pair_start(
 }
 
 /// A panicking client configuration drains the server before resuming.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_panicking_configuration_drains_the_server() -> TestResult {
+#[test]
+fn a_panicking_configuration_drains_the_server() -> TestResult {
+    test_runtime::run_multi(panicking_configuration_case(), STEP_TIMEOUT * 4)?
+}
+
+/// Exercise held request and teardown gates inside the supervised runtime.
+async fn panicking_configuration_case() -> TestResult {
     let listener = unused_listener()?;
     let addr = listener.local_addr()?;
     let request = build_request()?;
@@ -173,13 +171,9 @@ async fn a_panicking_configuration_drains_the_server() -> TestResult {
         |builder, ready| async move { Ok::<_, TestError>(builder.connect(ready).await?) },
     ));
     let mut attempt = Attempt::new(pair_attempt.catch_unwind());
-    let held = AssertUnwindSafe(async {
-        wait_until_panicking(&mut attempt, &panicked).await?;
-        // Keep the request parked while cleanup is expected to be waiting.
-        assert_stays_pending(&mut attempt).await
-    })
-    .catch_unwind()
-    .await;
+    let held = AssertUnwindSafe(probe_parked_request(&mut attempt, &panicked))
+        .catch_unwind()
+        .await;
     handler_release.notify_one();
     close_peer.notify_one();
     let teardown_result = timeout(STEP_TIMEOUT, teardown_started.notified())
@@ -195,28 +189,45 @@ async fn a_panicking_configuration_drains_the_server() -> TestResult {
     teardown_release.notify_one();
     let (outcome, watchdog) = attempt
         .finish(STEP_TIMEOUT, || {
-            handler_release.notify_one();
-            close_peer.notify_one();
-            teardown_release.notify_one();
+            release_pair_gates(&handler_release, &close_peer, &teardown_release);
         })
         .await;
     // Sample teardown before awaiting the client task, which could otherwise
     // let a late teardown pass the count assertion.
     let observed_teardowns = teardowns.load(Ordering::SeqCst);
     let pair_result = assert_panic_resumed_after_drain(outcome, observed_teardowns).await;
-    let client_result = match client_task.join_within(STEP_TIMEOUT).await {
-        JoinOutcome::Finished(result) => result,
-        JoinOutcome::Failed(error) => Err(error.into()),
-        JoinOutcome::TimedOut => Err("the held request task never finished".into()),
-    };
+    let client_result = finish_held_request(client_task).await;
     let listener_result = wait_for_listener_release(addr).await;
     watchdog?;
     settle_probe(held)?;
     teardown_result?;
     settle_probe(during_teardown)?;
-    client_result?;
-    pair_result?;
-    listener_result
+    client_result.and(pair_result).and(listener_result)
+}
+
+/// Keep the request parked while cleanup is expected to be waiting.
+async fn probe_parked_request<F, T>(attempt: &mut Attempt<F>, panicked: &AtomicBool) -> TestResult
+where
+    F: Future<Output = Result<T, Box<dyn std::any::Any + Send>>>,
+{
+    wait_until_panicking(attempt, panicked).await?;
+    assert_stays_pending(attempt).await
+}
+
+/// Preserve request failures while enforcing the client task's join deadline.
+async fn finish_held_request(client_task: ServerTaskGuard<TestResult<()>>) -> TestResult {
+    match client_task.join_within(STEP_TIMEOUT).await {
+        JoinOutcome::Finished(result) => result,
+        JoinOutcome::Failed(error) => Err(error.into()),
+        JoinOutcome::TimedOut => Err("the held request task never finished".into()),
+    }
+}
+
+/// Release every gate so a failing probe cannot hold cooperative cleanup open.
+fn release_pair_gates(handler: &Notify, peer: &Notify, teardown: &Notify) {
+    handler.notify_one();
+    peer.notify_one();
+    teardown.notify_one();
 }
 
 /// Drive `attempt` until the configuration has panicked, requiring cleanup to
@@ -297,32 +308,38 @@ async fn assert_panic_resumed_after_drain(
 }
 
 /// Both probes retain an early pair until shutdown precedes their errors.
-#[tokio::test]
-async fn an_early_pair_is_shutdown_before_probe_errors_are_reported() -> TestResult {
-    let pair = crate::client_pair::spawn_wireframe_pair(
-        || -> WireframeApp { WireframeApp::default() },
-        |builder| builder,
-    )
-    .await?;
-    let addr = pair.local_addr();
-    let mut attempt = Attempt::new(async { Ok::<_, Box<dyn std::any::Any + Send>>(Ok(pair)) });
-    let before_panic = wait_until_panicking(&mut attempt, &AtomicBool::new(true)).await;
-    let held = assert_stays_pending(&mut attempt).await;
-    let (outcome, watchdog) = attempt.finish(STEP_TIMEOUT, || {}).await;
-    let settled = assert_panic_resumed_after_drain(outcome, 0).await;
-    let listener_probe = std::net::TcpStream::connect_timeout(&addr, STEP_TIMEOUT);
-    if listener_probe.is_ok() {
-        return Err("shutdown must precede the probe errors".into());
-    }
-    watchdog?;
-    if before_panic.is_ok() {
-        return Err("readiness must fail the panic-start probe".into());
-    }
-    if held.is_ok() {
-        return Err("readiness must fail the held-drain probe".into());
-    }
-    if settled.is_ok() {
-        return Err("an unexpected pair must fail the panic assertion".into());
-    }
-    Ok(())
+#[test]
+fn an_early_pair_is_shutdown_before_probe_errors_are_reported() -> TestResult {
+    test_runtime::run(
+        async move {
+            let pair = crate::client_pair::spawn_wireframe_pair(
+                || -> WireframeApp { WireframeApp::default() },
+                |builder| builder,
+            )
+            .await?;
+            let addr = pair.local_addr();
+            let mut attempt =
+                Attempt::new(async { Ok::<_, Box<dyn std::any::Any + Send>>(Ok(pair)) });
+            let before_panic = wait_until_panicking(&mut attempt, &AtomicBool::new(true)).await;
+            let held = assert_stays_pending(&mut attempt).await;
+            let (outcome, watchdog) = attempt.finish(STEP_TIMEOUT, || {}).await;
+            let settled = assert_panic_resumed_after_drain(outcome, 0).await;
+            let listener_probe = std::net::TcpStream::connect_timeout(&addr, STEP_TIMEOUT);
+            if listener_probe.is_ok() {
+                return Err("shutdown must precede the probe errors".into());
+            }
+            watchdog?;
+            if before_panic.is_ok() {
+                return Err("readiness must fail the panic-start probe".into());
+            }
+            if held.is_ok() {
+                return Err("readiness must fail the held-drain probe".into());
+            }
+            if settled.is_ok() {
+                return Err("an unexpected pair must fail the panic assertion".into());
+            }
+            Ok(())
+        },
+        STEP_TIMEOUT * 2,
+    )?
 }

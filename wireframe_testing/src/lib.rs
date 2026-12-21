@@ -149,3 +149,6 @@ pub use server_harness::{
     spawn_wireframe_server_on,
     spawn_wireframe_server_with_options,
 };
+
+#[cfg(test)]
+mod test_attempt;

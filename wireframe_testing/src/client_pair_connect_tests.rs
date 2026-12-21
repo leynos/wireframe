@@ -11,10 +11,6 @@
 use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 
 use futures::FutureExt;
-
-#[path = "test_attempt.rs"]
-mod test_attempt;
-use test_attempt::Attempt;
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
@@ -33,6 +29,7 @@ use crate::{
     TestError,
     TestResult,
     integration_helpers::unused_listener,
+    test_attempt::{Attempt, test_runtime},
     wait_for_listener_release,
 };
 
@@ -199,15 +196,21 @@ async fn assert_client_error(result: TestResult<WireframePair>) -> TestResult {
 }
 
 /// The pair awaits an unbounded drain and keeps the client's own error.
-#[tokio::test]
-async fn connect_failure_awaits_the_drain_and_keeps_the_client_error() -> TestResult {
-    run_parked_case(None).await
+#[test]
+fn connect_failure_awaits_the_drain_and_keeps_the_client_error() -> TestResult {
+    test_runtime::run(
+        async move { run_parked_case(None).await },
+        STEP_TIMEOUT + std::time::Duration::from_secs(2),
+    )?
 }
 
 /// A dual failure still returns the client's own error, not a combined one.
-#[tokio::test]
-async fn dual_failure_keeps_the_client_error() -> TestResult {
-    run_parked_case(Some(Duration::ZERO)).await
+#[test]
+fn dual_failure_keeps_the_client_error() -> TestResult {
+    test_runtime::run(
+        async move { run_parked_case(Some(Duration::ZERO)).await },
+        STEP_TIMEOUT + std::time::Duration::from_secs(2),
+    )?
 }
 
 /// Configure a client whose preamble callback always fails.

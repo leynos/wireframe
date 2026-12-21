@@ -251,12 +251,17 @@ async fn retained_connector_failure(dual_failure: bool) -> TestResult<TestError>
     Ok(error)
 }
 
-#[tokio::test]
-async fn connector_failure_drains_before_returning_the_original_error() -> TestResult {
-    match retained_connector_failure(false).await? {
-        TestError::Io(error) if error.to_string() == SENTINEL => Ok(()),
-        other => Err(format!("expected the connector sentinel, got {other:?}").into()),
-    }
+#[test]
+fn connector_failure_drains_before_returning_the_original_error() -> TestResult {
+    test_attempt::test_runtime::run(
+        async move {
+            match retained_connector_failure(false).await? {
+                TestError::Io(error) if error.to_string() == SENTINEL => Ok(()),
+                other => Err(format!("expected the connector sentinel, got {other:?}").into()),
+            }
+        },
+        DUAL_DRAIN_STEP + STEP_TIMEOUT,
+    )?
 }
 
 #[tokio::test]
@@ -289,23 +294,28 @@ async fn dropping_the_helper_while_connecting_stops_the_server() -> TestResult {
     wait_for_listener_release(addr).await
 }
 
-#[tokio::test]
-async fn public_helper_reports_a_timed_out_drain_after_the_connector_cause() -> TestResult {
-    let result: TestResult<()> = Err(retained_connector_failure(true).await?);
-    let Err(TestError::Msg(message)) = &result else {
-        return Err(TestError::Msg(format!(
-            "expected the combined drain message, got {result:?}"
-        )));
-    };
-    let elapsed = timeout(Duration::ZERO, std::future::pending::<()>())
-        .await
-        .expect_err("a zero timeout must elapse");
-    let expected = format!("{CONNECTOR_PREFIX}{SENTINEL}{SHUTDOWN_MARKER}{elapsed}");
-    if *message == expected {
-        Ok(())
-    } else {
-        Err(TestError::Msg(format!(
-            "expected {expected:?}, got {message:?}"
-        )))
-    }
+#[test]
+fn public_helper_reports_a_timed_out_drain_after_the_connector_cause() -> TestResult {
+    test_attempt::test_runtime::run(
+        async move {
+            let result: TestResult<()> = Err(retained_connector_failure(true).await?);
+            let Err(TestError::Msg(message)) = &result else {
+                return Err(TestError::Msg(format!(
+                    "expected the combined drain message, got {result:?}"
+                )));
+            };
+            let elapsed = timeout(Duration::ZERO, std::future::pending::<()>())
+                .await
+                .expect_err("a zero timeout must elapse");
+            let expected = format!("{CONNECTOR_PREFIX}{SENTINEL}{SHUTDOWN_MARKER}{elapsed}");
+            if *message == expected {
+                Ok(())
+            } else {
+                Err(TestError::Msg(format!(
+                    "expected {expected:?}, got {message:?}"
+                )))
+            }
+        },
+        DUAL_DRAIN_STEP + STEP_TIMEOUT,
+    )?
 }

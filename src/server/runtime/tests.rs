@@ -37,26 +37,11 @@ use crate::{
         test_util::{bind_server, factory, free_listener},
     },
     test_helpers::ServerTaskGuard,
-    testkit::{TestError, TestResult},
+    testkit::TestError,
 };
 
-#[path = "../../../wireframe_testing/src/test_attempt.rs"]
-mod test_attempt;
-
-#[rstest]
-#[tokio::test]
-async fn test_run_with_immediate_shutdown(
-    factory: impl Fn() -> WireframeApp + Send + Sync + Clone + 'static,
-    free_listener: std::io::Result<std::net::TcpListener>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let server = bind_server(factory, free_listener?)?;
-    let shutdown_future = async { tokio::time::sleep(Duration::from_millis(10)).await };
-    let attempt = test_attempt::Attempt::new(server.run_with_shutdown(shutdown_future));
-    let (outcome, watchdog) = attempt.finish(Duration::from_secs(1), || {}).await;
-    watchdog?;
-    outcome?;
-    Ok(())
-}
+#[path = "watchdog_tests.rs"]
+mod watchdog_tests;
 
 #[rstest]
 #[tokio::test]
@@ -127,34 +112,6 @@ async fn test_graceful_shutdown_releases_listener(
     .await
     .expect("server listener remained bound after graceful shutdown");
     release_result?;
-    Ok(())
-}
-
-#[rstest]
-#[tokio::test]
-async fn test_multiple_worker_creation(
-    free_listener: std::io::Result<std::net::TcpListener>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let call_count = Arc::new(AtomicUsize::new(0));
-    let clone = call_count.clone();
-    let factory = move || -> WireframeApp {
-        clone.fetch_add(1, Ordering::SeqCst);
-        WireframeApp::default()
-    };
-    let server = WireframeServer::new(factory)
-        .workers(3)
-        .bind_existing_listener(free_listener?)
-        .expect("Failed to bind");
-    let shutdown_future = async { tokio::time::sleep(Duration::from_millis(10)).await };
-    let attempt = test_attempt::Attempt::new(server.run_with_shutdown(shutdown_future));
-    let (outcome, watchdog) = attempt.finish(Duration::from_secs(1), || {}).await;
-    watchdog?;
-    outcome?;
-    assert_eq!(
-        call_count.load(Ordering::SeqCst),
-        1,
-        "call_count.load(Ordering::SeqCst) should equal 1"
-    );
     Ok(())
 }
 

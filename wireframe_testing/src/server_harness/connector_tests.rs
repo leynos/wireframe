@@ -29,6 +29,7 @@ use crate::{
     TestResult,
     encode_frame,
     spawn_wireframe_server_with_options,
+    test_attempt::test_runtime,
     wait_for_listener_release,
 };
 

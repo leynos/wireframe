@@ -92,52 +92,68 @@ async fn connect_parked_peer(
 #[rstest]
 #[case::panicking_connector(false)]
 #[case::unexpected_early_success(true)]
-#[tokio::test]
-async fn a_panic_connector_drains_the_server(#[case] early_success: bool) -> TestResult {
-    let release = Arc::new(Notify::new());
-    let teardowns = Arc::new(AtomicUsize::new(0));
-    let server = WireframeServer::new({
-        let handler_release = Arc::clone(&release);
-        let teardown_count = Arc::clone(&teardowns);
-        move || parked_app_with_teardown(Arc::clone(&handler_release), Arc::clone(&teardown_count))
-    })
-    .workers(1);
-    let request = request_bytes()?;
-    let options = ServerHarnessOptions::default().with_shutdown_timeout(None);
-    let handle = spawn_wireframe_server_with_options(server, None, options).await?;
-    let addr = handle.local_addr();
-    let (server_handle, peer) = open_parked_peer(handle, &request, &release).await?;
+#[test]
+fn a_panic_connector_drains_the_server(#[case] early_success: bool) -> TestResult {
+    super::test_runtime::run(
+        async move {
+            let release = Arc::new(Notify::new());
+            let teardowns = Arc::new(AtomicUsize::new(0));
+            let server = WireframeServer::new({
+                let handler_release = Arc::clone(&release);
+                let teardown_count = Arc::clone(&teardowns);
+                move || {
+                    parked_app_with_teardown(
+                        Arc::clone(&handler_release),
+                        Arc::clone(&teardown_count),
+                    )
+                }
+            })
+            .workers(1);
+            let request = request_bytes()?;
+            let options = ServerHarnessOptions::default().with_shutdown_timeout(None);
+            let handle = spawn_wireframe_server_with_options(server, None, options).await?;
+            let addr = handle.local_addr();
+            let (server_handle, peer) = open_parked_peer(handle, &request, &release).await?;
 
-    let mut attempt = std::pin::pin!(
-        AssertUnwindSafe(connect_ready(server_handle, move |ready| {
+            let mut attempt = std::pin::pin!(
+                AssertUnwindSafe(connect_ready(server_handle, move |ready| {
+                    if early_success {
+                        std::future::ready(Ok(()))
+                    } else {
+                        panic_connector(ready)
+                    }
+                }))
+                .catch_unwind()
+            );
+            let result = settle_panic_attempt(attempt.as_mut(), || {
+                release.notify_one();
+                drop(peer);
+            })
+            .await;
+            let observed_teardowns = teardowns.load(Ordering::SeqCst);
+            let listener_cleanup = wait_for_listener_release(addr).await;
             if early_success {
-                std::future::ready(Ok(()))
+                let error =
+                    result.expect_err("an early success must fail the held-drain assertion");
+                if error.to_string() != "the panic must wait for the drain" {
+                    return Err(
+                        format!("expected the held-drain assertion error, got {error}").into(),
+                    );
+                }
             } else {
-                panic_connector(ready)
+                result?;
             }
-        }))
-        .catch_unwind()
-    );
-    let result = settle_panic_attempt(attempt.as_mut(), || {
-        release.notify_one();
-        drop(peer);
-    })
-    .await;
-    let observed_teardowns = teardowns.load(Ordering::SeqCst);
-    let listener_cleanup = wait_for_listener_release(addr).await;
-    if early_success {
-        let error = result.expect_err("an early success must fail the held-drain assertion");
-        assert_eq!(error.to_string(), "the panic must wait for the drain");
-    } else {
-        result?;
-    }
-    if observed_teardowns != 1 {
-        return Err(format!(
-            "the drain must finish one teardown before the panic resumes, saw {observed_teardowns}"
-        )
-        .into());
-    }
-    listener_cleanup
+            if observed_teardowns != 1 {
+                return Err(format!(
+                    "the drain must finish one teardown before the panic resumes, saw \
+                     {observed_teardowns}"
+                )
+                .into());
+            }
+            listener_cleanup
+        },
+        STEP_TIMEOUT * 2,
+    )?
 }
 
 /// Result retained when the caught connector attempt resolves.

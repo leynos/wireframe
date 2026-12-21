@@ -1,8 +1,15 @@
 //! Retain a test operation's outcome across observation and watchdog failures.
+//!
+//! Callers execute settlement inside an owned `test_runtime` deadline. The
+//! inner watchdog allows cooperative cleanup until that independent deadline
+//! stops the operation and reaps its runtime tasks.
 
 use std::{future::Future, pin::Pin, time::Duration};
 
 use super::TestResult;
+
+#[path = "test_runtime.rs"]
+pub(crate) mod test_runtime;
 
 /// One pinned operation, with an owned result once observation sees readiness.
 pub(super) struct Attempt<F: Future> {
@@ -52,23 +59,51 @@ impl<F: Future> Attempt<F> {
     }
 }
 
-#[tokio::test]
-async fn a_watchdog_expiry_waits_for_operation_completion() {
-    let release = tokio::sync::Notify::new();
+#[test]
+fn a_watchdog_expiry_waits_for_operation_completion() {
+    test_runtime::run(
+        async move {
+            let release = tokio::sync::Notify::new();
+            let (completed, mut completion) = tokio::sync::oneshot::channel();
+            let mut attempt = Attempt::new(async {
+                release.notified().await;
+                let _sent = completed.send(());
+            });
+            assert!(!attempt.poll_ready().await, "the operation must be parked");
+            let ((), watchdog) = attempt
+                .finish(Duration::ZERO, || release.notify_one())
+                .await;
+            assert!(
+                watchdog.is_err(),
+                "the parked operation must exceed its bound"
+            );
+            completion
+                .try_recv()
+                .expect("completion must precede the watchdog error");
+        },
+        Duration::from_secs(2),
+    )
+    .expect("the releasing operation must finish");
+}
+
+#[test]
+fn a_permanently_pending_attempt_is_cancelled_by_the_outer_deadline() {
     let (completed, mut completion) = tokio::sync::oneshot::channel();
-    let mut attempt = Attempt::new(async {
-        release.notified().await;
-        let _sent = completed.send(());
-    });
-    assert!(!attempt.poll_ready().await, "the operation must be parked");
-    let ((), watchdog) = attempt
-        .finish(Duration::ZERO, || release.notify_one())
-        .await;
+    let result = test_runtime::run(
+        async move {
+            let attempt = Attempt::new(async move {
+                let _completion = test_runtime::DropSignal::new(completed);
+                std::future::pending::<()>().await;
+            });
+            attempt.finish(Duration::ZERO, || {}).await
+        },
+        Duration::from_millis(20),
+    );
     assert!(
-        watchdog.is_err(),
-        "the parked operation must exceed its bound"
+        result.is_err(),
+        "the outer deadline must stop the pending attempt"
     );
     completion
         .try_recv()
-        .expect("completion must precede the watchdog error");
+        .expect("attempt destruction must precede the deadline error");
 }

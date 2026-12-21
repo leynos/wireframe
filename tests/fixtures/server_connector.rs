@@ -13,7 +13,7 @@ use bytes::BytesMut;
 use futures::FutureExt;
 use googletest::prelude::{eq, verify_that};
 use rstest::fixture;
-use tokio::{net::TcpStream, time::timeout};
+use tokio::net::TcpStream;
 use wireframe::{
     app::{Envelope, Handler, WireframeApp},
     client::{WireframeClient, WireframeClientBuilder},
@@ -34,7 +34,7 @@ use wireframe_testing::{
 
 #[path = "../../wireframe_testing/src/test_attempt.rs"]
 mod test_attempt;
-use test_attempt::Attempt;
+use test_attempt::{Attempt, test_runtime};
 
 #[path = "../common/tagging_codec.rs"]
 mod tagging_codec;
@@ -76,6 +76,8 @@ type ServerUnderTest = WireframeServer<
 #[path = "server_connector/client.rs"]
 mod client;
 use client::ProtocolClient;
+#[path = "server_connector/runtime.rs"]
+mod runtime;
 
 /// Server acknowledgement read by the connector's login handshake.
 #[derive(bincode::Encode, bincode::BorrowDecode)]
@@ -105,7 +107,7 @@ struct Observations {
 /// BDD world for caller-supplied connector scenarios.
 pub struct ServerConnectorWorld {
     /// Runtime driving every asynchronous step.
-    runtime: tokio::runtime::Runtime,
+    runtime: Option<tokio::runtime::Runtime>,
     /// Configured server waiting for the connector step.
     server: Option<ServerUnderTest>,
     /// Running handle after a successful connection.
@@ -127,9 +129,9 @@ pub struct ServerConnectorWorld {
 #[fixture]
 pub fn server_connector_world() -> TestResult<ServerConnectorWorld> {
     Ok(ServerConnectorWorld {
-        runtime: tokio::runtime::Runtime::new().map_err(|error| {
+        runtime: Some(tokio::runtime::Runtime::new().map_err(|error| {
             format!("server connector fixture setup failed: {error}")
-        })?,
+        })?),
         server: None,
         running: None,
         client: None,
@@ -186,10 +188,10 @@ impl ServerConnectorWorld {
             server,
             move |addr| async move { login(addr, &observations, version, request).await },
         ));
-        let (outcome, watchdog) = self.runtime.block_on(attempt.finish(STEP_TIMEOUT, || {}));
+        let (outcome, watchdog) = self.run_step(attempt.finish(STEP_TIMEOUT, || {}))?;
         if let Err(error) = watchdog {
             if let Ok((running, (client, _reply))) = outcome {
-                self.runtime.block_on(client.close_with_server(running));
+                self.run_step(client.close_with_server(running))?;
             }
             return Err(error);
         }
@@ -254,16 +256,13 @@ impl ServerConnectorWorld {
     /// Returns an error when either bounded step fails.
     pub fn close_and_drain(&mut self) -> TestResult {
         if let Some(client) = self.client.take() {
-            self.runtime
-                .block_on(async { timeout(STEP_TIMEOUT, client.close()).await })
-                .map_err(|_| TestError::Msg("closing the protocol client timed out".to_owned()))?;
+            self.run_step(client.close())?;
         }
         let Some(mut running) = self.running.take() else {
             return Ok(());
         };
-        let (outcome, watchdog) = self
-            .runtime
-            .block_on(Attempt::new(running.shutdown()).finish(STEP_TIMEOUT, || {}));
+        let (outcome, watchdog) =
+            self.run_step(Attempt::new(running.shutdown()).finish(STEP_TIMEOUT, || {}))?;
         watchdog?;
         outcome?;
         Ok(())
@@ -282,18 +281,8 @@ impl ServerConnectorWorld {
         let addr = locked
             .addr
             .ok_or_else(|| TestError::Msg("no address was captured".to_owned()))?;
-        self.runtime.block_on(wait_for_listener_release(addr))
-    }
-}
-
-impl Drop for ServerConnectorWorld {
-    fn drop(&mut self) {
-        if let Some(client) = self.client.take() {
-            self.runtime.block_on(client.close());
-        }
-        if let Some(mut running) = self.running.take() {
-            drop(self.runtime.block_on(running.shutdown()));
-        }
+        drop(locked);
+        self.run_step(wait_for_listener_release(addr))?
     }
 }
 
