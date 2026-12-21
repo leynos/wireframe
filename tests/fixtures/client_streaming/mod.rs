@@ -27,10 +27,10 @@ type _StreamingServerModeReexportAnchor = StreamingServerMode;
 
 /// Test world for client streaming scenarios.
 pub struct ClientStreamingWorld {
-    runtime: Option<tokio::runtime::Runtime>,
+    pub(super) runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     addr: Option<SocketAddr>,
-    server: Option<ServerTaskGuard<()>>,
+    pub(super) server: Option<ServerTaskGuard<()>>,
     client: Option<WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>>,
     received_frames: Vec<StreamTestEnvelope>,
     typed_items: Vec<TypedStreamingItem>,
@@ -180,15 +180,8 @@ impl ClientStreamingWorld {
 
     /// Send a streaming request and consume the response stream.
     pub async fn send_streaming_request(&mut self) -> TestResult {
-        self.execute_stream_call(
-            |client| {
-                Box::pin(async move {
-                    let stream = client
-                        .call_streaming::<StreamTestEnvelope>(Self::build_request())
-                        .await?;
-                    Ok(stream.collect().await)
-                })
-            },
+        self.collect_stream(
+            |frame| Ok(Some(frame)),
             |world, frame| world.received_frames.push(frame),
         )
         .await
@@ -196,17 +189,30 @@ impl ClientStreamingWorld {
 
     /// Send a streaming request and collect only typed data items.
     pub async fn send_typed_streaming_request(&mut self) -> TestResult {
+        self.collect_stream(map_streaming_item, |world, item| {
+            world.typed_items.push(item);
+        })
+        .await
+    }
+
+    /// Collect mapped response items into the world through `push`.
+    async fn collect_stream<Item, Map, Push>(&mut self, map: Map, push: Push) -> TestResult
+    where
+        Item: 'static,
+        Map: FnMut(StreamTestEnvelope) -> Result<Option<Item>, ClientError> + Unpin + 'static,
+        Push: FnMut(&mut Self, Item),
+    {
         self.execute_stream_call(
             |client| {
                 Box::pin(async move {
                     let stream = client
                         .call_streaming::<StreamTestEnvelope>(Self::build_request())
                         .await?
-                        .typed_with(map_streaming_item);
+                        .typed_with(map);
                     Ok(stream.collect().await)
                 })
             },
-            |world, item| world.typed_items.push(item),
+            push,
         )
         .await
     }

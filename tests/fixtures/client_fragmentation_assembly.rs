@@ -58,18 +58,18 @@ enum RawMode {
 }
 
 /// Loopback server; `collect_server_frames` or the world's `Drop` reaps it.
-struct RawServer {
+pub(super) struct RawServer {
     /// Address the client connects to.
-    addr: SocketAddr,
+    pub(super) addr: SocketAddr,
     /// Guarded task reading frames, or holding the connection open.
-    handle: ServerTaskGuard<io::Result<Vec<Vec<u8>>>>,
+    pub(super) handle: ServerTaskGuard<io::Result<Vec<Vec<u8>>>>,
 }
 
 /// Mutable test world for the client fragmentation scenarios.
 pub struct ClientFragmentationAssemblyWorld {
-    runtime: Option<tokio::runtime::Runtime>,
+    pub(super) runtime: Option<tokio::runtime::Runtime>,
     pair: Option<wireframe_testing::WireframePair>,
-    server: Option<RawServer>,
+    pub(super) server: Option<RawServer>,
     client: Option<WorldClient>,
     reply: Option<CommonTestEnvelope>,
     error: Option<ClientError>,

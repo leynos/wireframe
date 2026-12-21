@@ -14,6 +14,7 @@ use std::{
     future::{self, Future},
     io::ErrorKind,
     net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -23,6 +24,7 @@ use tokio::{
     net::TcpStream,
     runtime::Builder,
     sync::oneshot,
+    task::JoinHandle,
     time::{sleep, timeout},
 };
 use tracing::{
@@ -212,31 +214,89 @@ where
     .map_err(|_| "server did not reach readiness")?
 }
 
+/// Abort and await a server task that is still pending after an early return.
+fn abort_pending_server(
+    runtime: &tokio::runtime::Runtime,
+    pending: &mut Option<JoinHandle<TestResult>>,
+) -> TestResult {
+    let Some(handle) = pending.take() else {
+        return Ok(());
+    };
+    runtime.block_on(async {
+        handle.abort();
+        match handle.await {
+            Err(error) if !error.is_cancelled() => {
+                Err(format!("server task failed: {error}").into())
+            }
+            Ok(_) | Err(_) => Ok(()),
+        }
+    })
+}
+
+/// Abort a timed-out graceful server and await its termination.
+async fn reap_timed_out_server(handle: JoinHandle<TestResult>) -> TestResult {
+    handle.abort();
+    match handle.await {
+        Err(error) if !error.is_cancelled() => Err(format!("server task failed: {error}").into()),
+        Ok(_) | Err(_) => Err("graceful server did not complete in time".into()),
+    }
+}
+
+/// Wait for the test's shutdown signal.
+async fn await_shutdown(shutdown: oneshot::Receiver<()>) { drop(shutdown.await); }
+
+/// Wait for a graceful server to finish, reaping it if the bound expires.
+async fn finish_graceful_server(
+    mut handle: JoinHandle<TestResult>,
+    address: SocketAddr,
+) -> TestResult {
+    match timeout(Duration::from_secs(1), &mut handle).await {
+        Ok(joined) => {
+            joined.map_err(|error| format!("server task failed: {error}"))??;
+            wait_for_listener_release(address).await
+        }
+        Err(_elapsed) => reap_timed_out_server(handle).await,
+    }
+}
+
 /// Run a server through its graceful-shutdown path and return the events.
 fn capture_graceful_events() -> TestResult<Vec<CapturedEvent>> {
     let capture = EventCapture::default();
     let subscriber = registry().with(capture.clone());
     let runtime = Builder::new_current_thread().enable_all().build()?;
     let outcome: TestResult = with_default(subscriber, || {
-        runtime.block_on(async {
-            let listener = unused_listener()?;
-            let address = listener.local_addr()?;
-            let (ready_tx, ready_rx) = oneshot::channel();
-            let (shutdown_tx, shutdown_rx) = oneshot::channel();
-            let handle = tokio::spawn(run_server_until(listener, ready_tx, async {
-                drop(shutdown_rx.await);
-            }));
+        let mut pending = None;
+        let guarded = catch_unwind(AssertUnwindSafe(|| {
+            runtime.block_on(async {
+                let listener = unused_listener()?;
+                let address = listener.local_addr()?;
+                let (ready_tx, ready_rx) = oneshot::channel();
+                let (shutdown_tx, shutdown_rx) = oneshot::channel();
+                pending = Some(tokio::spawn(run_server_until(
+                    listener,
+                    ready_tx,
+                    await_shutdown(shutdown_rx),
+                )));
 
-            wait_for_readiness(ready_rx).await?;
-            shutdown_tx
-                .send(())
-                .map_err(|()| "server shutdown receiver was dropped")?;
-            let join_result = timeout(Duration::from_secs(1), handle)
-                .await
-                .map_err(|_| "graceful server did not complete in time")?;
-            join_result.map_err(|error| format!("server task failed: {error}"))??;
-            wait_for_listener_release(address).await
-        })
+                wait_for_readiness(ready_rx).await?;
+                shutdown_tx
+                    .send(())
+                    .map_err(|()| "server shutdown receiver was dropped")?;
+                let handle = pending.take().ok_or("server task missing")?;
+                finish_graceful_server(handle, address).await
+            })
+        }));
+        match guarded {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                let _cleanup = abort_pending_server(&runtime, &mut pending);
+                Err(error)
+            }
+            Err(payload) => {
+                let _cleanup = abort_pending_server(&runtime, &mut pending);
+                resume_unwind(payload);
+            }
+        }
     });
     outcome.map(|()| capture.snapshot())
 }

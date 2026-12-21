@@ -223,6 +223,16 @@ cancelled startup never detaches a task that still owns the listener.
       `make markdownlint`, `make nixie`, `make test-feature-gate` and
       `make test-pool-no-metrics` all exit 0 (`make test` reports 140
       `test result: ok` and zero failures, including all trybuild fixtures).
+- [x] CodeRabbit's original-issue reassessment (request Assessment-ID
+      `issue942-original-20261220-h`) returned "not yet clear" with two findings
+      and a BDD cleanup-unwinding coverage gap; both findings are repaired and
+      the cleanup regression is added. See "Assessment round eight" below.
+- [x] Full eight-target sequential chain clean on the round-eight tree:
+      `make typecheck`, `make check-fmt`, `make lint`, `make test`,
+      `make markdownlint`, `make nixie`, `make test-feature-gate` and
+      `make test-pool-no-metrics` all exit 0 (`make test` reports 140
+      `test result: ok` lines and zero failures, including all trybuild
+      fixtures).
 
 ## Assessment round two
 
@@ -415,6 +425,39 @@ and the verification note:
 The affected preamble, burst and runtime-restoration regressions passed, as did
 the full eight-target sequential gate chain on the repaired tree.
 
+## Assessment round eight
+
+CodeRabbit's original-issue reassessment (request Assessment-ID
+`issue942-original-20261220-h`) judged the PR not yet clear. The two findings
+and the cleanup-coverage gap:
+
+1. **Connection actor fairness test.** `tests/connection_actor_fairness.rs` now
+   moves the spawned actor into `ServerTaskGuard` immediately after spawn and
+   runs the time-sliced pushes and virtual-clock advances under `run_and_join`.
+   The actor's run error and output are preserved and returned only after the
+   task has been joined; a body error or panic aborts and awaits the actor. The
+   direct fairness tests share `run_fair_actor` so the touched file keeps a
+   10.00 CodeScene score.
+2. **Standalone feature-gate graceful server.**
+   `tests/feature_gate/src/cancellation_reason_field_type.rs` retains the
+   spawned server handle through readiness, shutdown and the bounded join
+   without depending on `test-support`. A timeout aborts and awaits the server,
+   an early error or panic aborts and awaits the pending handle before
+   propagating, and server join errors stay visible. The standalone
+   feature-gate consumer keeps its feature-off configuration.
+3. **BDD cleanup during unwind.** `tests/fixtures/runtime_restore_tests.rs`
+   installs a slow-cancelling probe task in the send-streaming, streaming and
+   fragmentation worlds, panics inside `block_on`, and asserts the elapsed
+   teardown covers cancellation before the outer panic catcher returns. The
+   worlds' test-only fields are `pub(super)` so the sibling regression module
+   can install the probe; `tests/fixtures/teardown_probe.rs` provides a generic
+   typed slow-cancel task. `ClientStreamingWorld` shares one mapped-stream
+   collector so the touched fixture keeps a 10.00 CodeScene score.
+
+The targeted fairness, streaming BDD, runtime and cleanup, and feature-gate
+regressions passed, as did the full eight-target sequential gate chain on the
+repaired tree.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that
@@ -557,3 +600,11 @@ the full eight-target sequential gate chain on the repaired tree.
   `oneshot::Sender` results; bind the ignored result as `_send_result`. Its
   `shadow_same` lint also denies rebinding a closure parameter to the same name
   (`let mut router = router`); rename the outer parameter instead.
+- A standalone consumer test built without `test-support` can keep unwind-safe
+  cleanup by holding the pending `JoinHandle` outside the `catch_unwind`
+  boundary, then aborting and awaiting it after the caught error or panic. This
+  preserves the feature-off build while still reaping on every exit path.
+- Touching a BDD fixture with pre-existing duplicated methods charges that
+  duplication to the change; extract the shared mapped-stream collector rather
+  than suppressing the finding. In a regression that creates several probe
+  runtimes, give each binding a distinct name to satisfy `shadow_unrelated`.

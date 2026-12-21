@@ -14,9 +14,9 @@ pub use wireframe_testing::TestResult;
 
 /// Test world for outbound streaming send scenarios.
 pub struct ClientSendStreamingWorld {
-    runtime: Option<tokio::runtime::Runtime>,
+    pub(super) runtime: Option<tokio::runtime::Runtime>,
     addr: Option<SocketAddr>,
-    server: Option<ServerTaskGuard<io::Result<Vec<Vec<u8>>>>>,
+    pub(super) server: Option<ServerTaskGuard<io::Result<Vec<Vec<u8>>>>>,
     server_closed: Option<tokio::sync::oneshot::Receiver<()>>,
     client: Option<
         WireframeClient<
