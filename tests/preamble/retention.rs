@@ -250,11 +250,15 @@ async fn preamble_of_a_handshake_abandoned_by_shutdown_is_not_retained() -> Test
         recv_within(WAIT_LIMIT, callback_entered).await?;
         ABANDONED.wait_for_live(1).await
     });
-    // Bounded, so a shutdown that stopped releasing the pending callback
-    // fails here instead of waiting on the server task for ever.
-    timeout(WAIT_LIMIT, serving)
-        .await
-        .map_err(|_| "server did not stop while the success callback was pending")??;
+    // Retain the operation after its watchdog expires so even the failure
+    // path observes the server's cleanup before reporting the expired bound.
+    tokio::pin!(serving);
+    if let Ok(result) = timeout(WAIT_LIMIT, serving.as_mut()).await {
+        result?;
+    } else {
+        let _cleanup = serving.await;
+        return Err("server did not stop while the success callback was pending".into());
+    }
 
     // The server task has been joined, which guarantees the handshake future
     // was dropped; the value it was lending must have gone with it.

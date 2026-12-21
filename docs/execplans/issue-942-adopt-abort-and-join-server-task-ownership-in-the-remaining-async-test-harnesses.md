@@ -568,6 +568,38 @@ cleanup and fails if a completed attempt is polled again. The original panic
 case continues to require one completed teardown before propagation. `cs check`
 reports 10.00 for the modified connector panic test module.
 
+## Assessment round fourteen
+
+The plan assessment of head `695ab1f9` found that the pair panic probes
+discarded early outputs and consumed the pair attempt in their watchdog. A
+shared `test_attempt` helper now retains a pinned operation and stores every
+observed ready output. Repeated observations read the stored state, and final
+settlement uses that outcome directly. Watchdog expiry releases held work and
+awaits the retained operation. The pair panic test releases both gates, settles
+any unexpected pair through explicit shutdown, and reaps its held client task
+before propagating probe errors. Its early-pair regression drives both probes
+against one completed future and checks listener refusal before accepting their
+errors. The shared watchdog regression checks completion before timeout error
+propagation.
+
+The audit covered all `poll!` readiness predicates and timeout-wrapped attempts
+in `src`, `tests` and `wireframe_testing`. Equivalent pair connect tests,
+public connector tests and the connector BDD world now retain early outputs and
+watchdog cleanup. Unexpected returned pairs and server handles are explicitly
+shut down before failed postconditions propagate. The server runtime's direct
+run futures, preamble-retention server operation and outer lifecycle property
+case also retain ownership through their watchdogs. Property runtime plumbing
+is colocated in `tests/common/server_harness_property_runtime.rs` to keep the
+main property file below its size limit.
+
+The remaining direct readiness predicates drive borrowed close, push, write or
+handler futures without transferring a spawned server handle. Explicit
+cancellation tests retain their intentional drop action and listener-release
+assertions. A timeout borrowing an existing handle's `shutdown` retains the
+handle itself and follows its configured bounded-drain contract. These differ
+from discarding a future or ready outcome that owns the only running handle.
+All touched Rust files report a 10.00 local CodeScene score.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

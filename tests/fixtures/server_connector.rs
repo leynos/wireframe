@@ -32,6 +32,10 @@ use wireframe_testing::{
     wait_for_listener_release,
 };
 
+#[path = "../../wireframe_testing/src/test_attempt.rs"]
+mod test_attempt;
+use test_attempt::Attempt;
+
 #[path = "../common/tagging_codec.rs"]
 mod tagging_codec;
 
@@ -69,21 +73,9 @@ type ServerUnderTest = WireframeServer<
     TaggingCodec,
 >;
 
-/// Caller-defined protocol client returned by the connector.
-struct ProtocolClient {
-    /// Default Wireframe client carrying the framed transport.
-    inner: WireframeClient<BincodeSerializer, RewindStream<TcpStream>, ()>,
-}
-
-impl ProtocolClient {
-    /// Send one routed request and return the decoded reply.
-    async fn request(&mut self, request: &Envelope) -> TestResult<Envelope> {
-        Ok(self.inner.call(request).await?)
-    }
-
-    /// Close the client, running any registered teardown hooks.
-    async fn close(self) { self.inner.close().await; }
-}
+#[path = "server_connector/client.rs"]
+mod client;
+use client::ProtocolClient;
 
 /// Server acknowledgement read by the connector's login handshake.
 #[derive(bincode::Encode, bincode::BorrowDecode)]
@@ -190,18 +182,17 @@ impl ServerConnectorWorld {
         let version = self.offered_version;
         let payload = Echo(PAYLOAD).to_bytes()?;
         let request = send_request.then(|| Envelope::new(ROUTE, Some(CORRELATION), payload));
-        let outcome = self
-            .runtime
-            .block_on(async {
-                timeout(
-                    STEP_TIMEOUT,
-                    spawn_wireframe_server_and_connect(server, move |addr| async move {
-                        login(addr, &observations, version, request).await
-                    }),
-                )
-                .await
-            })
-            .map_err(|_| TestError::Msg("the connector step exceeded its bound".to_owned()))?;
+        let attempt = Attempt::new(spawn_wireframe_server_and_connect(
+            server,
+            move |addr| async move { login(addr, &observations, version, request).await },
+        ));
+        let (outcome, watchdog) = self.runtime.block_on(attempt.finish(STEP_TIMEOUT, || {}));
+        if let Err(error) = watchdog {
+            if let Ok((running, (client, _reply))) = outcome {
+                self.runtime.block_on(client.close_with_server(running));
+            }
+            return Err(error);
+        }
         match outcome {
             Ok((running, (client, reply))) => {
                 self.running = Some(running);
@@ -270,9 +261,11 @@ impl ServerConnectorWorld {
         let Some(mut running) = self.running.take() else {
             return Ok(());
         };
-        self.runtime
-            .block_on(async { timeout(STEP_TIMEOUT, running.shutdown()).await })
-            .map_err(|_| TestError::Msg("draining the server timed out".to_owned()))??;
+        let (outcome, watchdog) = self
+            .runtime
+            .block_on(Attempt::new(running.shutdown()).finish(STEP_TIMEOUT, || {}));
+        watchdog?;
+        outcome?;
         Ok(())
     }
 

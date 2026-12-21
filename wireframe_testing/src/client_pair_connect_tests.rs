@@ -10,7 +10,11 @@
 
 use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 
-use futures::{FutureExt, poll};
+use futures::FutureExt;
+
+#[path = "test_attempt.rs"]
+mod test_attempt;
+use test_attempt::Attempt;
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
@@ -49,7 +53,7 @@ type PairAttempt = Pin<Box<dyn Future<Output = TestResult<WireframePair>>>>;
 /// One pair attempt whose connector has parked a request.
 struct ParkedAttempt {
     /// The pair attempt under test.
-    attempt: PairAttempt,
+    attempt: Attempt<PairAttempt>,
     /// Connection handed over once the handler has the request.
     peer_rx: oneshot::Receiver<HeldClient>,
     /// Loopback address the server is bound to.
@@ -122,7 +126,7 @@ fn stage(shutdown_timeout: Option<Duration>) -> TestResult<ParkedAttempt> {
     let options = ServerHarnessOptions::default()
         .with_readiness_timeout(None)
         .with_shutdown_timeout(shutdown_timeout);
-    let attempt = Box::pin(start_pair_with(
+    let attempt: PairAttempt = Box::pin(start_pair_with(
         PairStart {
             app_factory: factory,
             listener,
@@ -132,91 +136,78 @@ fn stage(shutdown_timeout: Option<Duration>) -> TestResult<ParkedAttempt> {
         move |_builder, ready| async move { park_then_fail(ready, &request, started, peer_tx).await },
     ));
     Ok(ParkedAttempt {
-        attempt,
+        attempt: Attempt::new(attempt),
         peer_rx,
         addr,
         release,
     })
 }
 
-/// The pair awaits an unbounded drain and keeps the client's own error.
-#[tokio::test]
-async fn connect_failure_awaits_the_drain_and_keeps_the_client_error() -> TestResult {
+/// Retain the pair through every probe failure and release held work before cleanup.
+async fn run_parked_case(shutdown_timeout: Option<Duration>) -> TestResult {
     let ParkedAttempt {
         mut attempt,
         peer_rx,
         addr,
         release,
-    } = stage(None)?;
-
+    } = stage(shutdown_timeout)?;
+    let mut observation = Ok(());
     let peer = tokio::select! {
-        result = &mut attempt => {
-            return Err(TestError::Msg(format!(
-                "the pair returned before the request was parked: {result:?}"
-            )));
+        biased;
+        captured = peer_rx => captured.map_or_else(|_| {
+            observation = Err(TestError::Msg("the connector never parked its request".to_owned()));
+            None
+        }, Some),
+        () = attempt.ready() => {
+            observation = Err(TestError::Msg("the pair returned before the request was parked".to_owned()));
+            None
         }
-        captured = peer_rx => captured.map_err(|_| {
-            TestError::Msg("the connector never parked its request".to_owned())
-        })?,
     };
-
-    // The listener is released when the drain starts; the pair must still be
-    // waiting because the parked request has not finished.
-    tokio::select! {
-        result = &mut attempt => {
-            return Err(TestError::Msg(format!(
-                "the pair returned before the drain completed: {result:?}"
-            )));
+    if observation.is_ok() && shutdown_timeout.is_none() {
+        observation = tokio::select! {
+            () = attempt.ready() => Err("the pair returned before the drain completed".into()),
+            released = wait_for_listener_release(addr) => released,
+        };
+        if observation.is_ok() && attempt.poll_ready().await {
+            observation = Err("the pair must await the drain".into());
         }
-        released = wait_for_listener_release(addr) => released?,
     }
-    if !poll!(attempt.as_mut()).is_pending() {
-        return Err(TestError::Msg("the pair must await the drain".to_owned()));
+    if shutdown_timeout.is_none() || observation.is_err() {
+        release.notify_one();
     }
-
+    let (result, watchdog) = attempt.finish(STEP_TIMEOUT, || release.notify_one()).await;
     release.notify_one();
     drop(peer);
-    let result = timeout(STEP_TIMEOUT, attempt)
-        .await
-        .map_err(|_| TestError::Msg("the pair never resolved".to_owned()))?;
+    let expected_error = assert_client_error(result).await;
+    let listener_cleanup = wait_for_listener_release(addr).await;
+    watchdog?;
+    observation?;
+    expected_error?;
+    listener_cleanup
+}
+
+/// Await unexpected pair ownership before reporting a connector-error assertion.
+async fn assert_client_error(result: TestResult<WireframePair>) -> TestResult {
     match result {
         Err(TestError::Client(error)) if error.to_string().contains(SENTINEL) => Ok(()),
-        other => Err(TestError::Msg(format!(
-            "expected the connector client error, got {other:?}"
-        ))),
+        Ok(mut pair) => {
+            let _cleanup = pair.shutdown().await;
+            Err("expected the connector client error, got a connected pair".into())
+        }
+        Err(error) => Err(format!("expected the connector client error, got {error}").into()),
     }
+}
+
+/// The pair awaits an unbounded drain and keeps the client's own error.
+#[tokio::test]
+async fn connect_failure_awaits_the_drain_and_keeps_the_client_error() -> TestResult {
+    run_parked_case(None).await
 }
 
 /// A dual failure still returns the client's own error, not a combined one.
 #[tokio::test]
 async fn dual_failure_keeps_the_client_error() -> TestResult {
-    let ParkedAttempt {
-        mut attempt,
-        peer_rx,
-        ..
-    } = stage(Some(Duration::ZERO))?;
-
-    let peer = tokio::select! {
-        biased;
-        captured = peer_rx => captured.map_err(|_| {
-            TestError::Msg("the connector never parked its request".to_owned())
-        })?,
-        result = &mut attempt => {
-            return Err(TestError::Msg(format!(
-                "the pair returned before the request was parked: {result:?}"
-            )));
-        }
-    };
-    let result = timeout(STEP_TIMEOUT, attempt)
-        .await
-        .map_err(|_| TestError::Msg("the pair never resolved".to_owned()))?;
-    drop(peer);
-    match result {
-        Err(TestError::Client(error)) if error.to_string().contains(SENTINEL) => Ok(()),
-        other => Err(TestError::Msg(format!(
-            "expected the connector client error, got {other:?}"
-        ))),
-    }
+    run_parked_case(Some(Duration::ZERO)).await
 }
 
 /// Configure a client whose preamble callback always fails.
@@ -241,13 +232,19 @@ async fn public_path_preamble_failure_returns_the_client_error() -> TestResult {
         listener,
     )
     .await;
-    wait_for_listener_release(addr).await?;
-    match result {
+    let assertion = match result {
         Err(TestError::Client(error)) if error.to_string().contains(PREAMBLE_SENTINEL) => Ok(()),
-        other => Err(TestError::Msg(format!(
-            "expected the preamble client error, got {other:?}"
-        ))),
-    }
+        Ok(mut pair) => {
+            let _cleanup = pair.shutdown().await;
+            Err(TestError::Msg(
+                "expected a preamble client error, got a connected pair".to_owned(),
+            ))
+        }
+        Err(error) => Err(format!("expected the preamble client error, got {error}").into()),
+    };
+    let cleanup = wait_for_listener_release(addr).await;
+    assertion?;
+    cleanup
 }
 
 #[path = "client_pair_panic_tests.rs"]
