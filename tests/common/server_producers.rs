@@ -58,7 +58,9 @@ pub(crate) async fn run_with_producers<R, F>(producers: ProducerHandles, body: F
 where
     F: AsyncFnOnce(&ProducerHandles) -> TestResult<R>,
 {
-    let result = AssertUnwindSafe(body(&producers)).catch_unwind().await;
+    let result = AssertUnwindSafe(async { body(&producers).await })
+        .catch_unwind()
+        .await;
     match result {
         Ok(Ok(value)) => {
             join_producers(&producers).await?;

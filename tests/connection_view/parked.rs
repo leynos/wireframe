@@ -261,7 +261,10 @@ impl ParkedServer {
 
     /// Run `body`, then stop and await the server.
     async fn run<R>(mut self, body: impl AsyncFnOnce(&mut Self) -> TestResult<R>) -> TestResult<R> {
-        match AssertUnwindSafe(body(&mut self)).catch_unwind().await {
+        match AssertUnwindSafe(async { body(&mut self).await })
+            .catch_unwind()
+            .await
+        {
             Ok(Ok(value)) => {
                 self.stop().await?;
                 Ok(value)

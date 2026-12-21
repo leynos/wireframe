@@ -126,7 +126,9 @@ impl Scenario {
             mut client,
             connection,
         } = self;
-        let (value, outcome) = connection.run_and_abort(body(&mut client)).await?;
+        let (value, outcome) = connection
+            .run_and_abort(async { body(&mut client).await })
+            .await?;
         if let Some(result) = outcome {
             result?;
         }

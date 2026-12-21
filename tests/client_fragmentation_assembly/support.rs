@@ -68,7 +68,9 @@ impl RawServer {
     ) -> TestResult<R> {
         let addr = self.addr;
         let mut this = self;
-        let result = AssertUnwindSafe(body(addr)).catch_unwind().await;
+        let result = AssertUnwindSafe(async { body(addr).await })
+            .catch_unwind()
+            .await;
         let cleanup = this.abort().await;
         match result {
             Ok(Ok(value)) => {
@@ -102,7 +104,9 @@ impl RawServer {
         mut self,
         body: impl AsyncFnOnce(SocketAddr) -> TestResult<R>,
     ) -> TestResult<(R, Vec<Vec<u8>>)> {
-        let result = AssertUnwindSafe(body(self.addr)).catch_unwind().await;
+        let result = AssertUnwindSafe(async { body(self.addr).await })
+            .catch_unwind()
+            .await;
         let guard = self
             .handle
             .take()

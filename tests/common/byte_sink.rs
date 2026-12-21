@@ -69,7 +69,10 @@ impl ByteSink {
         self,
         body: impl AsyncFnOnce(SocketAddr) -> TestResult<R>,
     ) -> TestResult<R> {
-        let (value, outcome) = self.guard.run_and_abort(body(self.addr)).await?;
+        let (value, outcome) = self
+            .guard
+            .run_and_abort(async { body(self.addr).await })
+            .await?;
         match outcome {
             Some(Err(error)) => Err(TestError::Msg(format!("peer sink failed: {error}"))),
             _ => Ok(value),

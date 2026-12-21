@@ -8,6 +8,7 @@ use std::{
 };
 
 use futures::FutureExt as _;
+use rstest::rstest;
 
 use super::{build_preamble_pool_with, run_pool_server_scenario};
 use crate::{
@@ -106,14 +107,22 @@ async fn run_pool_server_scenario_propagates_error_and_stops_server() -> TestRes
     assert_listener_closed(recorded_address(&addr_slot)?)
 }
 
+#[rstest]
+#[case::constructing_future(true)]
+#[case::polling_future(false)]
 #[tokio::test]
-async fn run_pool_server_scenario_resumes_panic_and_stops_server() -> TestResult {
+async fn run_pool_server_scenario_resumes_panic_and_stops_server(
+    #[case] panic_on_construction: bool,
+) -> TestResult {
     let (body_slot, addr_slot) = shared_address_slot();
-    let outcome = AssertUnwindSafe(run_pool_server_scenario(
+    let outcome = AssertUnwindSafe(run_pool_server_scenario::<(), _>(
         PoolServerBehavior::EchoPong,
-        async move |server| -> TestResult<()> {
+        move |server: &PoolTestServer| {
             record_address(&body_slot, server.addr);
-            panic_scenario()
+            if panic_on_construction {
+                panic_scenario();
+            }
+            async { panic_scenario() }
         },
     ))
     .catch_unwind()

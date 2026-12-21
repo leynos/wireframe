@@ -477,6 +477,28 @@ server future's destructor signal before accepting the returned error.
 
 All eight sequential gates listed in round eight passed on this repair.
 
+## Assessment round ten
+
+The plan assessment of head `5d9651a7` identified callbacks invoked before
+their unwind-catching futures started. Ordinary future-returning closures can
+panic while constructing those futures. The pool scenario wrapper, raw
+fragmentation server, streaming pair, connection-view servers, fallback route,
+streaming request server and guarded exchange now invoke callbacks inside the
+caught async block. The equivalent producer runner, parked-gauge sentinel,
+stream-watch connection and byte sink runners receive the same correction. Body
+errors and panic payloads retain their existing precedence.
+
+The pool scenario panic regression now covers both future construction and
+future polling. It probes listener closure synchronously on the current-thread
+runtime after catching the panic, so queued abort-only work cannot satisfy it.
+The audit found no remaining `AssertUnwindSafe(body(...))` calls or direct
+`run_and_abort(body(...))` calls. Named async functions and already-constructed
+futures do not have the ordinary callback-construction gap.
+
+The eight gates passed with single-threaded test execution after a parallel
+lifecycle scenario connected to a just-released address. Both the BDD and full
+suites passed with `RUST_TEST_THREADS=1`. Port reuse remains unconfirmed.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

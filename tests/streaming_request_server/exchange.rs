@@ -16,7 +16,7 @@ pub(crate) async fn with_guarded_exchange<R>(
     body: impl AsyncFnOnce(&mut Option<ServerTaskGuard<TestResult<Vec<u8>>>>) -> TestResult<R>,
 ) -> TestResult<R> {
     let mut exchange_slot = Some(exchange);
-    let result = AssertUnwindSafe(body(&mut exchange_slot))
+    let result = AssertUnwindSafe(async { body(&mut exchange_slot).await })
         .catch_unwind()
         .await;
     let cleanup = match exchange_slot.take() {

@@ -351,7 +351,9 @@ where
     F: AsyncFnOnce(&PoolTestServer) -> crate::testkit::TestResult<R>,
 {
     let mut server = PoolTestServer::start_with_behavior(behaviour).await?;
-    let result = AssertUnwindSafe(body(&server)).catch_unwind().await;
+    let result = AssertUnwindSafe(async { body(&server).await })
+        .catch_unwind()
+        .await;
     let shutdown = server.shutdown().await;
     match result {
         Ok(Ok(value)) => {

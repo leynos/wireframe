@@ -348,7 +348,7 @@ impl RunningServer {
     /// Resumes the body's panic after the server has been stopped.
     #[rustfmt::skip]
     pub(crate) async fn run<R>(mut self, body: impl AsyncFnOnce(&mut Self) -> TestResult<R>) -> TestResult<R> {
-        match AssertUnwindSafe(body(&mut self)).catch_unwind().await {
+        match AssertUnwindSafe(async { body(&mut self).await }).catch_unwind().await {
             Ok(Ok(value)) => { self.stop().await?; Ok(value) }
             Ok(Err(error)) => { self.abort().await; Err(error) }
             Err(payload) => { self.abort().await; resume_unwind(payload) }

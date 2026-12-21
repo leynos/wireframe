@@ -198,7 +198,9 @@ impl RunningServer {
         body: impl AsyncFnOnce(&mut Self) -> TestResult<R>,
     ) -> TestResult<R> {
         let address = self.address;
-        let result = AssertUnwindSafe(body(&mut self)).catch_unwind().await;
+        let result = AssertUnwindSafe(async { body(&mut self).await })
+            .catch_unwind()
+            .await;
         match result {
             Ok(Ok(value)) => {
                 self.stop().await?;

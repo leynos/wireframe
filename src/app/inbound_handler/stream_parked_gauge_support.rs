@@ -326,7 +326,9 @@ impl Sentinel {
             _started,
             _release,
         } = self;
-        let outcome = AssertUnwindSafe(body()).catch_unwind().await;
+        let outcome = AssertUnwindSafe(async { body().await })
+            .catch_unwind()
+            .await;
         settle_outcome(outcome, sentinel, |guard, value| async move {
             reap_connection(guard).await?;
             Ok(value)

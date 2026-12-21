@@ -224,7 +224,7 @@ where
     F: AsyncFnOnce(&mut StreamingPair, &Arc<Observations>) -> TestResult<R>,
 {
     let mut case = StreamingPair::start(observations, terminator_correlation).await?;
-    let outcome = AssertUnwindSafe(body(&mut case, observations))
+    let outcome = AssertUnwindSafe(async { body(&mut case, observations).await })
         .catch_unwind()
         .await;
     let cleanup = case.shutdown().await;
