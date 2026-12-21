@@ -191,11 +191,12 @@ impl RunningServer {
         mut self,
         body: impl AsyncFnOnce(&mut Self, &mut TcpStream) -> TestResult<R>,
     ) -> TestResult<R> {
-        let mut client = TcpStream::connect(self.address).await?;
-        let result = std::panic::AssertUnwindSafe(body(&mut self, &mut client))
-            .catch_unwind()
-            .await;
-        drop(client);
+        let result = std::panic::AssertUnwindSafe(async {
+            let mut client = TcpStream::connect(self.address).await?;
+            body(&mut self, &mut client).await
+        })
+        .catch_unwind()
+        .await;
         match result {
             Ok(Ok(value)) => {
                 self.stop().await?;
@@ -332,3 +333,6 @@ use self::test_codec::{
 
 #[path = "codec_recovery_server/cases.rs"]
 mod cases;
+
+#[path = "codec_recovery_server/cleanup_tests.rs"]
+mod cleanup_tests;

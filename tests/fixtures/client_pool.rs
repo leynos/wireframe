@@ -261,11 +261,16 @@ impl ClientPoolWorld {
         self.start_late_server_and_pool(1).await?;
         let pool = self.pool.as_ref().ok_or("pool missing")?;
         let lease = pool.acquire().await?;
-        let call_task = tokio::spawn(async move { lease.call::<Ping, Pong>(&Ping(1)).await });
         let server = self.server.as_ref().ok_or("server missing")?;
-        timeout(CANCELLATION_GRACE, server.wait_for_delayed_first_response()).await?;
-
-        guard::abort_unfinished_call(call_task, CANCELLATION_GRACE).await?;
+        guard::cancel_call_after(
+            tokio::spawn(async move { lease.call::<Ping, Pong>(&Ping(1)).await }),
+            CANCELLATION_GRACE,
+            async {
+                timeout(CANCELLATION_GRACE, server.wait_for_delayed_first_response()).await?;
+                Ok(())
+            },
+        )
+        .await?;
 
         server.release_delayed_first_response();
         timeout(

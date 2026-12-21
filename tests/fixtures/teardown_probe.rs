@@ -13,10 +13,15 @@ use tokio::task::JoinHandle;
 pub(crate) const CANCELLATION_DELAY: Duration = Duration::from_millis(250);
 
 /// Sleep while dropped, so cancelling this task takes [`CANCELLATION_DELAY`].
-struct SlowCancel;
+struct SlowCancel(Option<std::sync::mpsc::Sender<()>>);
 
 impl Drop for SlowCancel {
-    fn drop(&mut self) { std::thread::sleep(CANCELLATION_DELAY); }
+    fn drop(&mut self) {
+        std::thread::sleep(CANCELLATION_DELAY);
+        if let Some(completed) = self.0.take() {
+            let _sent = completed.send(());
+        }
+    }
 }
 
 /// Spawn a parked task returning `value` whose cancellation takes measurable
@@ -31,9 +36,30 @@ pub(crate) fn spawn_slow_cancel_task_for<T: Send + 'static>(
     runtime: &tokio::runtime::Handle,
     value: T,
 ) -> JoinHandle<T> {
+    spawn_cancel_probe(runtime, value, None)
+}
+
+/// Spawn a cancellation probe with an observable destructor-completion signal.
+pub(crate) fn spawn_observed_cancel_task_for<T: Send + 'static>(
+    runtime: &tokio::runtime::Handle,
+    value: T,
+) -> (JoinHandle<T>, std::sync::mpsc::Receiver<()>) {
+    let (completed, completion) = std::sync::mpsc::channel();
+    (
+        spawn_cancel_probe(runtime, value, Some(completed)),
+        completion,
+    )
+}
+
+/// Start the probe before exposing its handle to the teardown under test.
+fn spawn_cancel_probe<T: Send + 'static>(
+    runtime: &tokio::runtime::Handle,
+    value: T,
+    completed: Option<std::sync::mpsc::Sender<()>>,
+) -> JoinHandle<T> {
     let (started, has_started) = tokio::sync::oneshot::channel();
     let handle = runtime.spawn(async move {
-        let _slow_cancel = SlowCancel;
+        let _slow_cancel = SlowCancel(completed);
         let _value = value;
         let _signalled = started.send(());
         std::future::pending::<T>().await

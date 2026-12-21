@@ -4,7 +4,6 @@ use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
-    time::Instant,
 };
 
 use wireframe::test_helpers::ServerTaskGuard;
@@ -14,7 +13,7 @@ use super::{
     client_fragmentation_assembly::{RawServer, client_fragmentation_assembly_world},
     client_send_streaming::client_send_streaming_world,
     client_streaming::client_streaming_world,
-    teardown_probe::{assert_waited_for_cancellation, spawn_slow_cancel_task_for},
+    teardown_probe::spawn_observed_cancel_task_for,
 };
 
 /// Build a probe future that panics when `should_panic` is true.
@@ -50,12 +49,17 @@ fn assert_runtime_restored<W>(
 /// returning control to the outer panic catcher.
 fn assert_unwind_teardown_awaits_abort(
     probe_runtime: &tokio::runtime::Runtime,
-    scenario: impl FnOnce(&tokio::runtime::Handle),
+    scenario: impl FnOnce(&tokio::runtime::Handle, &mut Option<std::sync::mpsc::Receiver<()>>),
 ) {
-    let started = Instant::now();
-    let panic = catch_unwind(AssertUnwindSafe(|| scenario(probe_runtime.handle())));
+    let mut completion = None;
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        scenario(probe_runtime.handle(), &mut completion);
+    }));
     assert!(panic.is_err(), "the world scenario must panic");
-    assert_waited_for_cancellation(started.elapsed());
+    completion
+        .expect("probe installed")
+        .try_recv()
+        .expect("task destruction must complete before the panic catcher returns");
 }
 
 #[test]
@@ -78,30 +82,33 @@ fn bdd_worlds_restore_their_runtime_before_resuming_a_panic() {
 #[test]
 fn bdd_worlds_await_server_cleanup_when_dropped_during_unwinding() {
     let send_probe_runtime = tokio::runtime::Runtime::new().expect("probe runtime");
-    assert_unwind_teardown_awaits_abort(&send_probe_runtime, |handle| {
+    assert_unwind_teardown_awaits_abort(&send_probe_runtime, |handle, completion| {
         let mut world = client_send_streaming_world().expect("send-streaming world");
-        world.server = Some(ServerTaskGuard::new(spawn_slow_cancel_task_for(
-            handle,
-            Ok(Vec::new()),
-        )));
+        let (task, signal) = spawn_observed_cancel_task_for(handle, Ok(Vec::new()));
+        *completion = Some(signal);
+        world.server = Some(ServerTaskGuard::new(task));
         let _outcome = world.block_on(|_| panicking_scenario("send-streaming scenario panic"));
     });
     drop(send_probe_runtime);
 
     let streaming_probe_runtime = tokio::runtime::Runtime::new().expect("probe runtime");
-    assert_unwind_teardown_awaits_abort(&streaming_probe_runtime, |handle| {
+    assert_unwind_teardown_awaits_abort(&streaming_probe_runtime, |handle, completion| {
         let mut world = client_streaming_world();
-        world.server = Some(ServerTaskGuard::new(spawn_slow_cancel_task_for(handle, ())));
+        let (task, signal) = spawn_observed_cancel_task_for(handle, ());
+        *completion = Some(signal);
+        world.server = Some(ServerTaskGuard::new(task));
         let _outcome = world.block_on(|_| panicking_scenario("streaming scenario panic"));
     });
     drop(streaming_probe_runtime);
 
     let fragmentation_probe_runtime = tokio::runtime::Runtime::new().expect("probe runtime");
-    assert_unwind_teardown_awaits_abort(&fragmentation_probe_runtime, |handle| {
+    assert_unwind_teardown_awaits_abort(&fragmentation_probe_runtime, |handle, completion| {
         let mut world = client_fragmentation_assembly_world().expect("client fragmentation world");
+        let (task, signal) = spawn_observed_cancel_task_for(handle, Ok(Vec::new()));
+        *completion = Some(signal);
         world.server = Some(RawServer {
             addr: "127.0.0.1:0".parse().expect("loopback address"),
-            handle: ServerTaskGuard::new(spawn_slow_cancel_task_for(handle, Ok(Vec::new()))),
+            handle: ServerTaskGuard::new(task),
         });
         let _outcome =
             world.block_on(|_| panicking_scenario("client fragmentation scenario panic"));

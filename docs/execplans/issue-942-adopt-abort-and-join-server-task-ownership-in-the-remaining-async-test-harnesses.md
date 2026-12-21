@@ -41,14 +41,12 @@ awaits the task before reporting the timeout. This replaces the two duplicated
 
 ### 2. Streaming `TestServer` guards
 
-- `src/client/tests/streaming_infra.rs`: `TestServer` now wraps
-  `ServerTaskGuard<()>` and gains `join()` (server loop ends with the client)
-  and `abort()` (server parked). Tests that read frames and drop the client call
-  `join()`; the rest fall back to the guard's abort-on-drop.
+- `src/client/tests/streaming_infra.rs`: `TestServer` wraps
+  `ServerTaskGuard<()>`. Guarded runners retain the server through client work
+  and reap it before returning, including body errors and panics.
 - `src/client/tests/send_streaming_infra.rs`: `ReceivingServer` wraps
-  `ServerTaskGuard<Vec<Vec<u8>>>` and gains `run_guarded`, which owns the
-  client, the send and the assertions, then joins the server. `collect_frames`
-  and `abort` remain for the two-phase call sites.
+  `ServerTaskGuard<Vec<Vec<u8>>>`. Its guarded runner owns the client work and
+  assertions, then joins the server and returns the collected frames.
 - Every `send_streaming*`, `fragmentation`, `frame_hooks_stream`,
   `unsolicited*`, `streaming`, `streaming_parity` and `streaming_terminator`
   site was moved onto these helpers so the client and its assertions run under
@@ -457,6 +455,27 @@ and the cleanup-coverage gap:
 The targeted fairness, streaming BDD, runtime and cleanup, and feature-gate
 regressions passed, as did the full eight-target sequential gate chain on the
 repaired tree.
+
+## Assessment round nine
+
+The assessment of head `2ec0546c` identified pooled-call ownership gaps and a
+weak teardown assertion. The pooled cancellation helper now retains the handle
+through its timeout and awaits termination before returning the timeout error.
+Readiness errors and panics also cancel and reap the call. Regression cases
+cover successful readiness, readiness errors, readiness panics and slow
+cancellation that exceeds the bound.
+
+The BDD unwind regression now checks a destructor-completion channel
+immediately after the panic catcher returns, with the probe runtime still
+alive. Setup time cannot satisfy this assertion. The streaming approach above
+now reflects the guarded runners that replaced the earlier two-phase methods.
+
+The original-issue assessment also found that the codec-recovery runner
+connected before entering its cleanup boundary. Connection establishment now
+runs inside that boundary, and a connection-refusal regression checks the
+server future's destructor signal before accepting the returned error.
+
+All eight sequential gates listed in round eight passed on this repair.
 
 ## Lessons
 

@@ -6,6 +6,7 @@
 //! while its runtime is still alive.
 
 use std::{
+    future::Future,
     panic::{AssertUnwindSafe, resume_unwind},
     time::Duration,
 };
@@ -83,11 +84,18 @@ pub(crate) async fn replace_pool_server(
 /// A call that finishes instead of unwinding at the abort point means the
 /// cancellation contract is broken, so both outcomes are reported as errors.
 pub(crate) async fn abort_unfinished_call<T>(
-    task: tokio::task::JoinHandle<T>,
+    mut task: tokio::task::JoinHandle<T>,
     grace: Duration,
 ) -> TestResult {
     task.abort();
-    let Err(error) = tokio::time::timeout(grace, task).await? else {
+    let outcome = match tokio::time::timeout(grace, &mut task).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let _termination = task.await;
+            return Err(error.into());
+        }
+    };
+    let Err(error) = outcome else {
         return Err("cancelled pooled call completed instead of stopping".into());
     };
     if !error.is_cancelled() {
@@ -95,3 +103,27 @@ pub(crate) async fn abort_unfinished_call<T>(
     }
     Ok(())
 }
+
+/// Wait for readiness, then cancel and reap the call on success, error or panic.
+pub(crate) async fn cancel_call_after<T>(
+    task: tokio::task::JoinHandle<T>,
+    grace: Duration,
+    ready: impl Future<Output = TestResult>,
+) -> TestResult {
+    let readiness = AssertUnwindSafe(ready).catch_unwind().await;
+    let cleanup = abort_unfinished_call(task, grace).await;
+    match readiness {
+        Ok(result) => {
+            result?;
+            cleanup
+        }
+        Err(payload) => {
+            let _cleanup = cleanup;
+            resume_unwind(payload);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "pool_call_cleanup_tests.rs"]
+mod pool_call_cleanup_tests;
