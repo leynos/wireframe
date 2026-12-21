@@ -145,8 +145,11 @@ fn a_panic_connector_drains_the_server(#[case] early_success: bool) -> TestResul
             }
             if observed_teardowns != 1 {
                 return Err(format!(
-                    "the drain must finish one teardown before the panic resumes, saw \
-                     {observed_teardowns}"
+                    concat!(
+                        "the drain must finish one teardown before the panic resumes, ",
+                        "saw {}"
+                    ),
+                    observed_teardowns
                 )
                 .into());
             }

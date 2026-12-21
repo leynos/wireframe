@@ -16,9 +16,12 @@ impl Drop for Completion {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connection_error_awaits_server_destruction() -> TestResult {
-    let listener = unused_listener()?;
-    let address = listener.local_addr()?;
-    drop(listener);
+    let reserved = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+    reserved.bind(&"127.0.0.1:0".parse::<SocketAddr>()?.into())?;
+    let address = reserved
+        .local_addr()?
+        .as_socket()
+        .ok_or("missing bound socket address")?;
     let (completed, completion) = std::sync::mpsc::sync_channel(1);
     let (started, readiness) = oneshot::channel();
     let task = tokio::spawn(async move {
@@ -35,6 +38,7 @@ async fn connection_error_awaits_server_destruction() -> TestResult {
     let result = server
         .run(async |_, _| -> TestResult { Err("unexpected connection".into()) })
         .await;
+    drop(reserved);
     if !matches!(result, Err(wireframe_testing::TestError::Io(_))) {
         return Err("closed listener must reject the connection".into());
     }

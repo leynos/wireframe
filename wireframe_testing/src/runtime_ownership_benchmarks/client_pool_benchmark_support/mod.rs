@@ -99,6 +99,7 @@ pub use measurement::{
     ContendedObservation,
     MeasurementError,
     PoolHarness,
+    finish_pool_measurement,
     measure_contended_latency,
     measure_pool_acquisition,
     observe_contended_allocations,

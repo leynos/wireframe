@@ -29,6 +29,9 @@ use wireframe_testing::{
     wait_for_server_readiness,
 };
 
+#[path = "server_shutdown/observers.rs"]
+mod observers;
+
 #[rstest]
 #[tokio::test]
 async fn stop_then_drained_releases_listener_without_polling(
@@ -199,7 +202,7 @@ async fn exercise_generated_shutdown_case(
     root.stop();
     drop(clones);
 
-    await_observers_and_listener_release(observers, addr).await
+    observers::await_observers_and_listener_release(observers, addr).await
 }
 
 /// Bracket the generated operations with the fixed set-up and tear-down steps.
@@ -221,7 +224,7 @@ async fn apply_shutdown_operation(
     operation: ShutdownOperation,
     root: &ServerShutdown,
     clones: &mut Vec<ServerShutdown>,
-    observers: &mut Vec<tokio::task::JoinHandle<Result<(), ServerError>>>,
+    observers: &mut observers::ObserverTasks,
 ) {
     match operation {
         ShutdownOperation::Clone(source) => {
@@ -233,7 +236,7 @@ async fn apply_shutdown_operation(
         }
         ShutdownOperation::ObserveDrain(target) => {
             let shutdown = select_shutdown_handle(root, clones, target).clone();
-            observers.push(tokio::spawn(async move { shutdown.drained().await }));
+            observers.push(Some(tokio::spawn(async move { shutdown.drained().await })));
             tokio::task::yield_now().await;
         }
         ShutdownOperation::DropClone(target) => {
@@ -242,67 +245,6 @@ async fn apply_shutdown_operation(
             }
         }
     }
-}
-
-/// Require every drain observer to finish normally and the listener to be
-/// released within one second.
-async fn await_observers_and_listener_release(
-    mut observers: Vec<tokio::task::JoinHandle<Result<(), ServerError>>>,
-    addr: SocketAddr,
-) -> TestCaseResult {
-    let completed = timeout(Duration::from_secs(1), async {
-        await_observer_results(&mut observers).await?;
-        wait_for_listener_release(addr)
-            .await
-            .map_err(|error| TestCaseError::fail(format!("listener was not released: {error}")))?;
-        Ok(())
-    })
-    .await;
-
-    if let Ok(outcome) = completed {
-        outcome
-    } else {
-        abort_observers(observers).await
-    }
-}
-
-/// Require every drain observer to finish normally.
-async fn await_observer_results(
-    observers: &mut [tokio::task::JoinHandle<Result<(), ServerError>>],
-) -> TestCaseResult {
-    for (index, result) in join_all(observers.iter_mut()).await.into_iter().enumerate() {
-        let outcome = result.map_err(|error| {
-            TestCaseError::fail(format!("drain observer {index} task failed: {error}"))
-        })?;
-        prop_assert!(
-            outcome.is_ok(),
-            "drain observer {index} returned an abnormal outcome: {outcome:?}"
-        );
-    }
-    Ok(())
-}
-
-/// Abort every observer and await it, reporting cleanup failures.
-async fn abort_observers(
-    mut observers: Vec<tokio::task::JoinHandle<Result<(), ServerError>>>,
-) -> TestCaseResult {
-    for observer in &mut observers {
-        observer.abort();
-    }
-    let mut abort_failures = Vec::new();
-    for observer in observers {
-        if let Err(error) = observer.await {
-            abort_failures.push(error.to_string());
-        }
-    }
-    let detail = if abort_failures.is_empty() {
-        String::new()
-    } else {
-        format!("; observer cleanup failed: {}", abort_failures.join(", "))
-    };
-    Err(TestCaseError::fail(format!(
-        "server shutdown did not complete within one second{detail}"
-    )))
 }
 
 fn select_shutdown_handle<'a>(

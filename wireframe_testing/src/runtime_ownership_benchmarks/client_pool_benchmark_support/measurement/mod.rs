@@ -235,9 +235,32 @@ pub async fn measure_pool_acquisition(
     // its pool down. The measurement is already complete, so closing first
     // cannot affect it.
     let closed = harness.close().await;
+    finish_pool_measurement(measured, closed, MeasurementError::Failed)
+}
+
+/// Preserve measurement failure, or report cleanup failure after success.
+///
+/// # Examples
+///
+/// ```
+/// use wireframe_testing::runtime_ownership_benchmarks::finish_pool_measurement;
+/// assert_eq!(finish_pool_measurement(Ok(7), Ok(()), |error| error), Ok(7));
+/// ```
+///
+/// # Errors
+///
+/// Returns the measurement error first, otherwise the converted cleanup error.
+pub fn finish_pool_measurement<T, E>(
+    measured: Result<T, E>,
+    closed: Result<(), String>,
+    cleanup_error: impl FnOnce(String) -> E,
+) -> Result<T, E> {
     match (measured, closed) {
-        (Ok(measurement), Ok(())) => Ok(measurement),
+        (Ok(value), Ok(())) => Ok(value),
         (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(MeasurementError::Failed(error)),
+        (Ok(_), Err(error)) => Err(cleanup_error(error)),
     }
 }
+
+#[cfg(test)]
+mod cleanup_tests;

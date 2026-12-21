@@ -635,6 +635,24 @@ would require process isolation. Covered server paths do not use
 `spawn_blocking` or `block_in_place`. All touched Rust files with executable
 code report 10.00 in local CodeScene analysis.
 
+## Formal review repairs
+
+The first formal review of `f1f88b09` identified a second poll of completed
+shutdown observers. Observer slots now record consumption so timeout cleanup
+only aborts and awaits remaining tasks. The exchange runner preserves a body
+failure when cleanup also fails. The codec refusal test reserves its address,
+and the pool cancellation regression controls destructor progress explicitly.
+The developer guide records the configured limit on connector panic cleanup.
+
+Pool benchmark tests exercise warm-up failure, shutdown order, combined errors
+and cleanup failures after successful measurements. The allocation and timing
+paths share the same result selection helper. The pool scenario export also has
+a paired compile-time check with and without Loom.
+
+Negative controls that ignored warm-up and cleanup errors failed six cases.
+Reversing shutdown order alone failed the pool-before-server assertion. Both
+controls were removed before running the final gates.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

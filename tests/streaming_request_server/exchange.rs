@@ -24,11 +24,16 @@ pub(crate) async fn with_guarded_exchange<R>(
         None => None,
     };
     match result {
-        Ok(value) => match cleanup {
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(value)) => match cleanup {
             Some(Err(error)) => Err(format!("exchange task panicked: {error}").into()),
             Some(Ok(Some(Err(error)))) => Err(error),
-            _ => value,
+            _ => Ok(value),
         },
         Err(payload) => resume_unwind(payload),
     }
 }
+
+#[cfg(test)]
+#[path = "exchange_tests.rs"]
+mod tests;
