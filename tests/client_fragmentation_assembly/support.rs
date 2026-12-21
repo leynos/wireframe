@@ -19,8 +19,8 @@ use wireframe::{
 };
 use wireframe_testing::{CommonTestApp, CommonTestEnvelope, TestResult, echo_handler};
 
-/// Bound for a finite writer after its client body succeeds.
-const WRITER_JOIN_BOUND: Duration = Duration::from_secs(2);
+/// Bound for a finite raw server after its client body succeeds.
+const RAW_JOIN_BOUND: Duration = Duration::from_secs(2);
 
 /// Client type produced by the raw-server fixtures.
 pub(crate) type AssemblingClient =
@@ -114,7 +114,7 @@ impl RawServer {
             .take()
             .ok_or("server handle already collected")?;
         let (value, outcome) = guard
-            .run_and_join_within(WRITER_JOIN_BOUND, async { body(self.addr).await })
+            .run_and_join_within(RAW_JOIN_BOUND, async { body(self.addr).await })
             .await?;
         match outcome {
             JoinOutcome::Finished(Ok(ServerOutcome::Wrote)) => Ok(value),
@@ -132,11 +132,12 @@ impl RawServer {
     /// Run `body`, then join the server and return the frames it received.
     ///
     /// The body must drop its client before returning, so the receiving
-    /// server observes end-of-input and finishes.
+    /// server observes end-of-input and finishes within the raw-server bound.
+    /// A stalled receiver is aborted and awaited before reporting timeout.
     ///
     /// # Errors
     ///
-    /// Returns `body`'s error, or a server panic or connection failure.
+    /// Returns `body`'s error, or a server panic, timeout or connection failure.
     ///
     /// # Panics
     ///
@@ -153,16 +154,17 @@ impl RawServer {
             .take()
             .ok_or("server handle already collected")?;
         match result {
-            Ok(Ok(value)) => {
-                let outcome = guard
-                    .join()
-                    .await
-                    .map_err(|error| format!("server task panicked: {error}"))??;
-                match outcome {
-                    ServerOutcome::Received(frames) => Ok((value, frames)),
-                    ServerOutcome::Wrote => Err("the server was not receiving".into()),
+            Ok(Ok(value)) => match guard.join_within(RAW_JOIN_BOUND).await {
+                JoinOutcome::Finished(Ok(ServerOutcome::Received(frames))) => Ok((value, frames)),
+                JoinOutcome::Finished(Ok(ServerOutcome::Wrote)) => {
+                    Err("the server was not receiving".into())
                 }
-            }
+                JoinOutcome::Finished(Err(error)) => Err(error.into()),
+                JoinOutcome::Failed(error) => Err(error.into()),
+                JoinOutcome::TimedOut => {
+                    Err("receiver did not finish within its join bound".into())
+                }
+            },
             Ok(Err(error)) => {
                 let _cleanup = guard.abort_and_join().await;
                 Err(error)
@@ -219,7 +221,7 @@ pub(crate) async fn spawn_writer(frames: Vec<Vec<u8>>, hold_open: bool) -> TestR
 
 /// Start a server that reads every frame until the client disconnects.
 ///
-/// The frames are returned by [`RawServer::collect_frames`].
+/// The frames are returned by [`RawServer::run_and_collect`].
 pub(crate) async fn spawn_receiver() -> TestResult<RawServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;

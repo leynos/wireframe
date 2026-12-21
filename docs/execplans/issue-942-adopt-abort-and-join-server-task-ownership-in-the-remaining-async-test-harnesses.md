@@ -701,6 +701,33 @@ elapse; early-error cases require no virtual-time advance. Existing finite
 writer and oversized-frame assertion-completion checks remain intact. All four
 changed Rust files report 10.00 in local CodeScene analysis.
 
+## Assessment round eighteen
+
+The assessments of head `89e0a364` found an unbounded receiving-server join and
+pair test bodies that could bypass explicit shutdown after a client error or
+failed validation. The raw receiving runner now uses the same two-second
+natural-completion bound as the writer. A pending receiver is aborted and
+awaited before reporting timeout. The paused-time raw-server regression now
+covers both writer and receiver stalls and early body errors, requiring their
+destructor signal before accepting failure.
+
+The reusable test-only helper `tests/common/pair_scenario.rs` runs callbacks
+inside its caught async future, covering synchronous future construction and
+polling panics. It always awaits the existing `WireframePair::shutdown`
+contract, then returns the body error or resumes its panic. Shutdown errors
+surface after successful bodies. Both pair-based fragmentation tests now use
+that boundary. The first three cases in `tests/client_pair_harness.rs` also use
+it, while the explicit-shutdown assertions remain inside the protected body and
+the deliberate Drop tests keep their original action.
+
+Pair regressions exercise a client body error and polling panic after a real
+request, checking one completed connection teardown and synchronous listener
+refusal before observing the body outcome. A separate ordinary callback panics
+before returning its future and requires listener refusal before its panic is
+observed. These regressions run inside the owned test-runtime outer deadline;
+production pair shutdown remains unbounded. All changed executable Rust files
+report 10.00 in local CodeScene analysis.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

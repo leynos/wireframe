@@ -28,7 +28,7 @@ async fn a_finite_writer_completes_before_its_runner_returns() {
         .expect("the writer must complete before returning");
 }
 
-/// Record that timeout cleanup destroyed the pending writer's state.
+/// Record that timeout cleanup destroyed the pending raw server's state.
 struct Completion(Option<tokio::sync::oneshot::Sender<()>>);
 
 impl Drop for Completion {
@@ -40,10 +40,13 @@ impl Drop for Completion {
 }
 
 #[rstest::rstest]
-#[case::pending_after_success(false, "finite writer did not finish")]
-#[case::early_body_error(true, "body sentinel")]
+#[case::pending_writer(false, false, "finite writer did not finish")]
+#[case::pending_receiver(true, false, "receiver did not finish")]
+#[case::writer_body_error(false, true, "body sentinel")]
+#[case::receiver_body_error(true, true, "body sentinel")]
 #[tokio::test(start_paused = true)]
-async fn a_pending_writer_is_reaped_before_failure_returns(
+async fn a_pending_raw_server_is_reaped_before_failure_returns(
+    #[case] receiver: bool,
     #[case] body_fails: bool,
     #[case] diagnostic: &str,
 ) {
@@ -60,15 +63,21 @@ async fn a_pending_writer_is_reaped_before_failure_returns(
         handle: Some(task),
     };
     let began = tokio::time::Instant::now();
-    let result = server
-        .run_and_finish(async move |_| {
-            if body_fails {
-                Err("body sentinel".into())
-            } else {
-                Ok(())
-            }
-        })
-        .await;
+    let body = async move |_| {
+        if body_fails {
+            Err("body sentinel".into())
+        } else {
+            Ok(())
+        }
+    };
+    let result = if receiver {
+        server
+            .run_and_collect(body)
+            .await
+            .map(|(value, _frames)| value)
+    } else {
+        server.run_and_finish(body).await
+    };
     let error = result.expect_err("the pending writer or body must fail");
     assert!(error.to_string().contains(diagnostic), "{error}");
     completion
@@ -82,7 +91,7 @@ async fn a_pending_writer_is_reaped_before_failure_returns(
         );
     } else {
         assert!(
-            began.elapsed() >= WRITER_JOIN_BOUND,
+            began.elapsed() >= RAW_JOIN_BOUND,
             "the writer must get its configured join bound"
         );
     }

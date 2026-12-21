@@ -11,3 +11,7 @@
 mod pair;
 mod protocol;
 mod support;
+
+mod pair_cleanup_tests;
+#[path = "../common/pair_scenario.rs"]
+mod pair_scenario;

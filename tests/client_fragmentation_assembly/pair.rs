@@ -14,7 +14,10 @@ use rstest::rstest;
 use wireframe::client::{WireframeClient, WireframeClientBuilder};
 use wireframe_testing::{CommonTestEnvelope, TestResult, spawn_wireframe_pair};
 
-use super::support::{envelope_frame, fragmenting_factory, spawn_receiver};
+use super::{
+    pair_scenario::run_pair,
+    support::{envelope_frame, fragmenting_factory, spawn_receiver},
+};
 
 /// Payload large enough to span several default-sized frames in both
 /// directions.
@@ -25,33 +28,36 @@ const OVERSIZED_PAYLOAD: usize = 4096;
 async fn oversized_request_and_reply_are_reassembled() -> TestResult {
     let counter = Arc::new(AtomicUsize::new(0));
     let factory = fragmenting_factory(&counter);
-    let mut pair =
+    let running =
         spawn_wireframe_pair(factory, WireframeClientBuilder::enable_fragmentation).await?;
 
-    let payload = vec![0x5a_u8; OVERSIZED_PAYLOAD];
-    let request = CommonTestEnvelope::new(1, Some(7), payload.clone());
-    let response: CommonTestEnvelope = pair.client_mut()?.call(&request).await?;
+    run_pair(running, async move |pair| {
+        let payload = vec![0x5a_u8; OVERSIZED_PAYLOAD];
+        let request = CommonTestEnvelope::new(1, Some(7), payload.clone());
+        let response: CommonTestEnvelope = pair.client_mut()?.call(&request).await?;
 
-    if response.correlation_id != Some(7) {
-        return Err(format!(
-            "expected correlation id 7, got {:?}",
-            response.correlation_id
-        )
-        .into());
-    }
-    if response.payload != payload {
-        return Err(format!(
-            "reassembled payload mismatch: expected {} bytes, got {}",
-            payload.len(),
-            response.payload.len()
-        )
-        .into());
-    }
-    if counter.load(Ordering::SeqCst) != 1 {
-        return Err("the handler must observe exactly one reassembled request".into());
-    }
+        if response.correlation_id != Some(7) {
+            return Err(format!(
+                "expected correlation id 7, got {:?}",
+                response.correlation_id
+            )
+            .into());
+        }
+        if response.payload != payload {
+            return Err(format!(
+                "reassembled payload mismatch: expected {} bytes, got {}",
+                payload.len(),
+                response.payload.len()
+            )
+            .into());
+        }
+        if counter.load(Ordering::SeqCst) != 1 {
+            return Err("the handler must observe exactly one reassembled request".into());
+        }
 
-    pair.shutdown().await
+        Ok(())
+    })
+    .await
 }
 
 #[rstest]
@@ -86,15 +92,18 @@ async fn a_small_request_still_uses_the_plain_wire_form() -> TestResult {
 async fn a_small_request_round_trips_through_the_pair() -> TestResult {
     let counter = Arc::new(AtomicUsize::new(0));
     let factory = fragmenting_factory(&counter);
-    let mut pair =
+    let running =
         spawn_wireframe_pair(factory, WireframeClientBuilder::enable_fragmentation).await?;
 
-    let request = CommonTestEnvelope::new(1, Some(3), b"ping".to_vec());
-    let response: CommonTestEnvelope = pair.client_mut()?.call(&request).await?;
+    run_pair(running, async move |pair| {
+        let request = CommonTestEnvelope::new(1, Some(3), b"ping".to_vec());
+        let response: CommonTestEnvelope = pair.client_mut()?.call(&request).await?;
 
-    if response.payload != b"ping" {
-        return Err("a small request must round-trip unchanged".into());
-    }
+        if response.payload != b"ping" {
+            return Err("a small request must round-trip unchanged".into());
+        }
 
-    pair.shutdown().await
+        Ok(())
+    })
+    .await
 }
