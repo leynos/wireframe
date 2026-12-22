@@ -755,6 +755,12 @@ receiver in the real fragmentation world, invokes collection through its
 while verifying the world's runtime is restored. All twelve changed Rust files
 report 10.00 in local CodeScene analysis.
 
+## Second formal review
+
+The guide distinguishes the pair's unbounded shutdown from the generic
+connector's five-second default. A compile-fail fixture checks that discarding
+`ServerTaskGuard::is_running()` violates `unused_must_use`.
+
 ## Lessons
 
 - `run_and_join(...).await?` yields the *server's* value, so a server task that

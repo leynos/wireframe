@@ -72,6 +72,7 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/join_outcome_is_handled.rs");
     t.compile_fail("tests/ui/server_task_guard_is_must_use.rs");
     t.compile_fail("tests/ui/join_outcome_is_must_use.rs");
+    t.compile_fail("tests/ui/server_task_is_running_must_use.rs");
     t.pass("tests/ui/server_harness_exports.rs");
     t.compile_fail("tests/ui/running_server_handle_is_must_use.rs");
     t.compile_fail("tests/ui/shutdown_outcome_is_non_exhaustive.rs");

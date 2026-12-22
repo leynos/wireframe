@@ -5033,11 +5033,13 @@ starts a fresh `PoolTestServer`, runs the body under an unwind boundary, awaits
 its panic after cleanup.
 
 The paired harness catches panics in its client configuration and connector
-callbacks, awaits `shutdown` under the configured drain bound, and then resumes
-the panic. The default bound is five seconds. If it expires, the panic resumes
-while in-flight work may still run. Dropping `RunningWireframeServer` requests
-shutdown without awaiting the drain. The catch gives cleanup its configured
-opportunity to finish before panic propagation.
+callbacks. `start_pair` disables the shutdown deadline, so the pair awaits the
+drain before resuming the panic. A stuck drain can hang the test.
+
+The generic `RunningWireframeServer` connector uses the configured shutdown
+deadline, which defaults to five seconds. If it expires, the panic resumes
+while in-flight work may still run. Dropping the handle requests shutdown
+without awaiting the drain.
 
 `WireframePair` needs no `ServerTaskGuard`: its server is owned by a
 `RunningWireframeServer`, not a spawned `JoinHandle`, so there is no detached
