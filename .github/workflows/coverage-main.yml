@@ -131,11 +131,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Start CI telemetry
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+
       - name: Publish the ratchet baseline
         uses: leynos/shared-actions/.github/actions/publish-coverage-baseline@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
         with:
           artefact-name: coverage-baseline-handover
           baseline-rust-file: .coverage-baseline-v2.rust
+
+      - name: Report CI telemetry
+        if: always()
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
 
   # Compiles the instrumented tests the pull-request lane builds, without
   # running them, so that lane's compiler-cache reads hit. It runs on the
@@ -153,7 +160,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Start CI telemetry
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       - name: Setup Rust
+        id: setup-rust
         uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
         with:
           install-mold: 'true'
@@ -166,3 +176,9 @@ jobs:
           # The same watchdog as the coverage step and the lane, inside this
           # job's ceiling.
           cargo-wait-timeout: '900'
+
+      - name: Report CI telemetry
+        if: always()
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        with:
+          sccache-status: ${{ steps.setup-rust.outputs.sccache-status }}
