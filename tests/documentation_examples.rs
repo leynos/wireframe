@@ -163,3 +163,6 @@ fn duplicate_identifiers_fail_across_documents() {
 
     assert!(error.contains("duplicate tested-example identifier `sample-1`"));
 }
+
+#[path = "documentation_examples_tests/exemptions.rs"]
+mod exemptions;

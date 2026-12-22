@@ -2,7 +2,7 @@
 
 ``src/tested_documentation.rs`` includes every published guide with
 ``#[doc = include_str!(...)]``, so ``make test-doc`` compiles the Rust fences in
-the shipped Markdown. Two contracts prove that gate.
+the shipped Markdown. Three contracts prove that gate.
 
 The mechanism contract builds a scratch crate and shows that a marked fence
 which compiles passes the gate while one with a type error fails it. The
