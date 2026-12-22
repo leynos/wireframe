@@ -89,6 +89,12 @@ runs, so a green run is not evidence that the scalar is well formed.
 The first term sends a push to `main` to the hosted pool as well, for the
 reason the next section gives.
 
+The Ubicloud jobs (`build-test`, `cache-warmup`, `coverage-warmup` and
+`coverage-baseline`) start with the shared `ci-telemetry-start` action and end
+with `ci-telemetry-finish`. The pair prints busy cores, peak memory, least free
+disk and `sccache` statistics as one line in the job log, which the estate's CI
+collector reads.
+
 ### A push to `main` pays only for the cache warm-up
 
 A push to `main` used to rerun the whole pull-request lane on Ubicloud: the UI,
