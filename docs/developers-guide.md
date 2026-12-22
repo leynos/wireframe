@@ -4418,17 +4418,12 @@ every container shape. Blank lines carry no indentation of their own, so a
 contained example keeps them and published examples indented inside a list item
 still load.
 
-The gates are proved on the shipped documents, not only on a fixture. The
-workflow contract `the_rustdoc_gate_runs_shipped_documents` in
-`tests/workflow_contracts/tested_documentation_doctest_test.py` copies the
-repository to a temporary root and runs both gates there. `make test-doc` on
-the untouched copy passes, and appending a non-compiling fence to a shipped
-guide makes it fail with `error[E0308]`. The missing-marker case belongs to the
-loader gate, `cargo test --test documentation_examples`: removing one marker
-from a shipped guide makes that command report the document path and
-`missing its marker`, whereas `make test-doc` runs doctests only. The copy
-borrows the repository's `target` directory, so only this crate and its
-doctests are rebuilt.
+Both gates read the shipped documents, not only a fixture. The CI `Doctests`
+step runs `make test-doc`, which compiles the Rust fences in the published
+guides. The loader gate, `cargo test --test documentation_examples`, reads the
+same files: removing one marker from a shipped guide makes it report the
+document path and `missing its marker`, whereas `make test-doc` runs doctests
+only. No test injects a broken fence to show that `make test-doc` rejects it.
 
 The nested-example contracts in
 `tests/workflow_contracts/nested_documentation_doctest_test.py` compile each

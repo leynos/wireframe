@@ -7,10 +7,8 @@
 //! and the merge boundary rather than a test-only parser helper.
 //!
 //! Both prepared-document scenarios exercise the **loader gate**. The
-//! **rustdoc gate**, `make test-doc`, is proved end to end by
-//! `the_rustdoc_gate_runs_shipped_documents` in
-//! `tests/workflow_contracts/tested_documentation_doctest_test.py`, which runs
-//! it against a temporary copy of the published inputs.
+//! **rustdoc gate**, `make test-doc`, runs as its own CI step over the
+//! published guides.
 
 use std::collections::HashSet;
 

@@ -4,9 +4,8 @@
 //! from disk: one acceptance run over the untouched inventory, and one
 //! rejection run after a real guide loses a marker. Every scenario here covers
 //! the **loader gate**, the marker-and-fence check that `make test` runs. None
-//! of them covers the **rustdoc gate**, `make test-doc`; that gate is proved
-//! end to end by `the_rustdoc_gate_runs_shipped_documents` in
-//! `tests/workflow_contracts/tested_documentation_doctest_test.py`.
+//! of them covers the **rustdoc gate**, `make test-doc`; CI runs that as its
+//! own step over the published guides.
 
 use rstest_bdd_macros::scenario;
 
