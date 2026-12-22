@@ -65,6 +65,7 @@ tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 rstest = "0.29.0"
 rstest-bdd = "0.6.0"
 rstest-bdd-macros = { version = "0.6.0", features = ["strict-compile-time-validation"] }
+rstest-bdd-harness = "0.6.0"
 wireframe = { path = ".", features = ["test-support", "pool", "testkit"] }
 wireframe_testing = { path = "./wireframe_testing", features = ["runtime-benchmarks", "pipeline-benchmarks"] }
 logtest = "2.0.0"
@@ -76,6 +77,10 @@ googletest = "0.14.3"
 pretty_assertions = "1.4.1"
 async-stream = "0.3.6"
 serial_test = "4.0.1"
+# Documentation examples in the fixture and BDD guides use these; the workspace
+# builds them so the fences compile and run instead of being rendered untested.
+rstest_reuse = "0.7.2"
+tempfile = "3.20.0"
 metrics-util = "0.20.0"
 tracing-test = { version = "0.2.5", features = ["no-env-filter"] }
 mockall = "0.15.0"

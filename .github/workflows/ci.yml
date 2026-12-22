@@ -80,7 +80,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Start CI telemetry
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       - name: Setup Rust
+        id: setup-rust
         uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
         # Both inputs resolve to `true`, the action's defaults, on a pull
         # request, so that lane is unchanged. On a push this job is on the
@@ -242,6 +245,12 @@ jobs:
           # published as an artefact.
           publish-artefact: 'false'
 
+      - name: Report CI telemetry
+        if: always()
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        with:
+          sccache-status: ${{ steps.setup-rust.outputs.sccache-status }}
+
   # The paid half of a push to main: the compilation whose cache entries pull
   # requests restore, and nothing else (#1076). It must run where those pull
   # requests run. Ubicloud's cache store is not GitHub's, so an entry written
@@ -282,7 +291,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Start CI telemetry
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
       - name: Setup Rust
+        id: setup-rust
         uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
         # The inputs `build-test` resolves on a pull request, stated: this
         # job owns the save.
@@ -332,3 +344,9 @@ jobs:
         run: make check-loom-warnings
       - name: Unsafe-code prohibition probes
         run: make unsafe-boundary
+
+      - name: Report CI telemetry
+        if: always()
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        with:
+          sccache-status: ${{ steps.setup-rust.outputs.sccache-status }}

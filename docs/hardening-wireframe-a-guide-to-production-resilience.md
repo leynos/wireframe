@@ -47,6 +47,10 @@ This is achieved by adding a high-priority branch to every `select!` macro.
 
 #### Example: The Main Connection Actor Loop
 
+This actor sketch stays `rust,ignore` because `socket`,
+`read_frame_from_socket` and the surrounding connection state are supplied by
+the connection actor.
+
 <!-- tested-example: res-001 -->
 ```rust,ignore
 use tokio_util::sync::CancellationToken;
@@ -187,10 +191,17 @@ The solution is to store non-owning `Weak` pointers in the registry.
 
 **Implementation:**
 
+Each of the three examples below is a self-contained fence, so the declarations
+a step needs are repeated rather than shared between steps.
+
 1. **Define** `PushHandle` **around an** `Arc`**:**
 
    <!-- tested-example: res-004 -->
-   ```rust,ignore
+   ```rust
+   use std::sync::Arc;
+
+   use tokio::sync::mpsc;
+
    // The internal state shared by handles.
    struct PushHandleInner<F> {
        tx: mpsc::Sender<F>,
@@ -201,20 +212,33 @@ The solution is to store non-owning `Weak` pointers in the registry.
    #[derive(Clone)]
    pub struct PushHandle<F>(Arc<PushHandleInner<F>>);
 
-
+   impl<F> PushHandle<F> {
+       /// Wrap an already-upgraded strong reference in the public handle.
+       pub fn from_arc(inner: Arc<PushHandleInner<F>>) -> Self { Self(inner) }
+   }
    ```
 
 2. **Store** `Weak` **pointers in the** `SessionRegistry`**:**
 
    <!-- tested-example: res-005 -->
-   ```rust,ignore
-   use dashmap::DashMap;
+   ```rust
    use std::sync::{Arc, Weak};
+
+   use dashmap::DashMap;
+   use tokio::sync::mpsc;
+
+   /// Opaque connection identifier used as the registry key. The registry is a
+   /// map, so the key must be hashable and comparable.
+   #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+   pub struct ConnectionId(u64);
+
+   /// The internal state a handle shares.
+   struct PushHandleInner<F> {
+       tx: mpsc::Sender<F>,
+   }
 
    // The registry holds non-owning weak pointers.
    pub struct SessionRegistry<F>(DashMap<ConnectionId, Weak<PushHandleInner<F>>>);
-
-
    ```
 
 3. **Access via** `upgrade()`**:** To use a handle, a task must "upgrade" the
@@ -222,7 +246,29 @@ The solution is to store non-owning `Weak` pointers in the registry.
    connection is gone, and the registry can perform just-in-time cleanup.
 
    <!-- tested-example: res-006 -->
-   ```rust,ignore
+   ```rust
+   use std::sync::{Arc, Weak};
+
+   use dashmap::DashMap;
+   use tokio::sync::mpsc;
+
+   /// Opaque connection identifier used as the registry key.
+   #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+   pub struct ConnectionId(u64);
+
+   struct PushHandleInner<F> {
+       tx: mpsc::Sender<F>,
+   }
+
+   #[derive(Clone)]
+   pub struct PushHandle<F>(Arc<PushHandleInner<F>>);
+
+   impl<F> PushHandle<F> {
+       pub fn from_arc(inner: Arc<PushHandleInner<F>>) -> Self { Self(inner) }
+   }
+
+   pub struct SessionRegistry<F>(DashMap<ConnectionId, Weak<PushHandleInner<F>>>);
+
    impl<F> SessionRegistry<F> {
        pub fn get(&self, id: &ConnectionId) -> Option<PushHandle<F>> {
            self.0.get(id)
@@ -235,8 +281,6 @@ The solution is to store non-owning `Weak` pointers in the registry.
            self.0.retain(|_id, weak_ref| weak_ref.strong_count() > 0);
        }
    }
-
-
    ```
 
 This pattern entirely prevents the registry from causing memory leaks.
@@ -275,11 +319,11 @@ token-bucket algorithm is ideal.
 **Implementation Sketch:**
 
 <!-- tested-example: res-007 -->
-```rust,ignore
-use wireframe::push::{PushQueues, MAX_PUSH_RATE};
+```rust
+use wireframe::push::{MAX_PUSH_RATE, PushQueues};
 
 // Configure a connection to allow at most MAX_PUSH_RATE pushes per second.
-let (queues, handle) = PushQueues::<Frame>::builder()
+let (_queues, _handle) = PushQueues::<Vec<u8>>::builder()
     .high_capacity(8)
     .low_capacity(8)
     .rate(Some(MAX_PUSH_RATE))
@@ -287,23 +331,37 @@ let (queues, handle) = PushQueues::<Frame>::builder()
     .expect("rate within supported bounds");
 
 // Calling `unlimited` disables rate limiting entirely:
-let (_unlimited, _handle) = PushQueues::<Frame>::builder()
+let (_unlimited, _handle) = PushQueues::<Vec<u8>>::builder()
     .high_capacity(8)
     .low_capacity(8)
     .unlimited()
     .build()
     .expect("failed to build unlimited queues");
 
-// Inside PushHandle::push()
-async fn push(&self, frame: Frame) -> Result<(), PushError> {
-    // If a limiter is configured, wait for a token before queuing the frame.
-    if let Some(ref limiter) = self.limiter {
-        limiter.acquire(1).await;
+/// The shape of the send path once a limiter is configured.
+///
+/// Capacity is reserved before a permit is drawn, in that order and not the
+/// reverse: a token spent on a frame the queue then refuses would charge the
+/// budget with nothing queued. A full queue makes the producer wait for a slot
+/// before it waits for a token, so a resumed burst cannot enqueue together.
+/// `leaky_bucket` is the crate `wireframe` itself uses for this counter.
+async fn push_when_permitted<T>(
+    limiter: Option<&leaky_bucket::RateLimiter>,
+    queue: tokio::sync::mpsc::Sender<T>,
+    frame: T,
+) -> Result<(), tokio::sync::mpsc::error::SendError<T>> {
+    // `reserve` reports the closed channel without a frame, so the frame is
+    // handed back only on that path; the success path needs it still owned.
+    let permit = match queue.reserve().await {
+        Ok(permit) => permit,
+        Err(_) => return Err(tokio::sync::mpsc::error::SendError(frame)),
+    };
+    if let Some(limiter) = limiter {
+        limiter.acquire_one().await;
     }
-
-    self.tx.send(frame).await.map_err(|_| /*...*/)
+    permit.send(frame);
+    Ok(())
 }
-
 ```
 
 This throttles misbehaving producers gracefully without blocking the entire
@@ -395,6 +453,9 @@ Implementation:
 
 The WireframeApp builder will allow the user to provide a mpsc::Sender for a
 DLQ. The PushHandle's internal logic for handling a full queue will be modified:
+
+This fragment stays `rust,ignore` because `self.tx`, `self.dlq_tx` and `mpsc`
+come from the surrounding `PushHandle` implementation.
 
 <!-- tested-example: res-009 -->
 ```rust,ignore
