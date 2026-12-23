@@ -3252,7 +3252,12 @@ covering example- and bench-only changes, mixed changes, companion-only
 changes, and manual dispatch, and exercises the pinned runner and summary
 scripts' empty-inventory verdict with `allow-no-mutants=false`, including an
 empty dispatch. Those tests use the real shared scripts rather than
-reimplementing their matching logic (#1132).
+reimplementing their matching logic (#1132). Hypothesis property tests in
+`tests/workflow_contracts/mutation_property_test.py` drive generated
+changed-path sets, mutant counts, and shard populations through those pinned
+scripts, asserting that the detector dispatches exactly the in-scope mutable
+paths and that the runner and summary fail only when a strict run enumerates no
+mutants.
 
 `tests/workflow_contracts/lading_config_test.py` holds the release
 configuration in the same way, so drift fails a pull request rather than a
