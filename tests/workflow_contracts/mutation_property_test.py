@@ -9,6 +9,7 @@ outside the checkout (#1132).
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -33,6 +34,25 @@ PROPERTY_SETTINGS = settings(
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
+
+
+@dataclasses.dataclass(frozen=True)
+class RunnerCase:
+    """Generated runner inputs and the expected strict-run verdict."""
+
+    mutants: int
+    shard_count: int
+    allow_no_mutants: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class SummaryCase:
+    """Generated shard report layout and strictness for one summary run."""
+
+    root_shards: int
+    companion_shards: int
+    populated: frozenset[int]
+    allow_no_mutants: bool
 
 PATH_CATEGORIES = st.sampled_from([
     "root",
@@ -161,28 +181,20 @@ def test_detector_dispatches_exactly_in_scope_changed_paths(
     assert run.matrix == expected, f"paths={paths!r}\n{run.stdout}"
 
 
-@st.composite
-def _shard_layouts(draw: st.DrawFn) -> tuple[int, int, frozenset[int]]:
-    """Draw root/companion shard counts and the populated shard indices."""
-    root_shards = draw(st.integers(min_value=1, max_value=10))
-    companion_shards = draw(st.integers(min_value=1, max_value=2))
-    total = root_shards + companion_shards
-    populated = draw(st.sets(st.integers(min_value=0, max_value=total - 1)))
-    return root_shards, companion_shards, frozenset(populated)
-
-
-@PROPERTY_SETTINGS
-@given(
+RUNNER_CASES = st.builds(
+    RunnerCase,
     mutants=st.integers(min_value=0, max_value=6),
     shard_count=st.sampled_from([1, 8]),
     allow_no_mutants=st.booleans(),
 )
+
+
+@PROPERTY_SETTINGS
+@given(case=RUNNER_CASES)
 def test_runner_fails_exactly_on_an_empty_strict_run(
     pinned_scripts: dict[str, Path],
     tmp_path_factory: pytest.TempPathFactory,
-    mutants: int,
-    shard_count: int,
-    allow_no_mutants: bool,
+    case: RunnerCase,
 ) -> None:
     """The pinned runner fails iff an unsharded strict run enumerates nothing."""
     case_dir = tmp_path_factory.mktemp("runner-property")
@@ -190,54 +202,68 @@ def test_runner_fails_exactly_on_an_empty_strict_run(
         pinned_scripts["mutation_run_cargo.py"],
         case_dir,
         RunnerRequest(
-            shard_count=shard_count,
-            allow_no_mutants=allow_no_mutants,
-            mutants=mutants,
+            shard_count=case.shard_count,
+            allow_no_mutants=case.allow_no_mutants,
+            mutants=case.mutants,
         ),
     )
     output = completed.stdout + completed.stderr
-    expected_failure = mutants == 0 and not allow_no_mutants and shard_count == 1
+    expected_failure = (
+        case.mutants == 0 and not case.allow_no_mutants and case.shard_count == 1
+    )
     assert completed.returncode == (1 if expected_failure else 0), (
-        f"mutants={mutants}, shard_count={shard_count}, "
-        f"allow_no_mutants={allow_no_mutants}\n{output}"
+        f"{case}\n{output}"
+    )
+
+
+@st.composite
+def _summary_cases(draw: st.DrawFn) -> SummaryCase:
+    """Draw shard counts, populated indices, and strictness for one summary."""
+    root_shards = draw(st.integers(min_value=1, max_value=10))
+    companion_shards = draw(st.integers(min_value=1, max_value=2))
+    total = root_shards + companion_shards
+    populated = draw(st.sets(st.integers(min_value=0, max_value=total - 1)))
+    return SummaryCase(
+        root_shards=root_shards,
+        companion_shards=companion_shards,
+        populated=frozenset(populated),
+        allow_no_mutants=draw(st.booleans()),
     )
 
 
 @PROPERTY_SETTINGS
-@given(layout=_shard_layouts(), allow_no_mutants=st.booleans())
+@given(case=_summary_cases())
 def test_summary_fails_only_when_every_shard_is_empty(
     pinned_scripts: dict[str, Path],
     tmp_path_factory: pytest.TempPathFactory,
-    layout: tuple[int, int, frozenset[int]],
-    allow_no_mutants: bool,
+    case: SummaryCase,
 ) -> None:
     """The pinned summary fails iff no shard enumerated a mutant and strict."""
-    root_shards, companion_shards, populated = layout
     case_dir = tmp_path_factory.mktemp("summary-property")
     report_root = case_dir / "reports"
-    for index in range(root_shards):
+    for index in range(case.root_shards):
         write_shard(
             report_root,
             f"mutation-report-root-{index}",
-            mutants=1 if index in populated else 0,
+            mutants=1 if index in case.populated else 0,
         )
-    for index in range(companion_shards):
-        flat = root_shards + index
+    for index in range(case.companion_shards):
+        flat = case.root_shards + index
         write_shard(
             report_root,
             f"mutation-report-wireframe_testing-{index}",
-            mutants=1 if flat in populated else 0,
+            mutants=1 if flat in case.populated else 0,
         )
     completed, _summary = run_summary(
         pinned_scripts["mutation_summarize_cargo.py"],
         case_dir,
         SummaryRequest(
             report_root=report_root,
-            allow_no_mutants=allow_no_mutants,
+            allow_no_mutants=case.allow_no_mutants,
         ),
     )
     output = completed.stdout + completed.stderr
-    expected_failure = not populated and not allow_no_mutants
+    expected_failure = not case.populated and not case.allow_no_mutants
     assert completed.returncode == (1 if expected_failure else 0), (
-        f"layout={layout}, allow_no_mutants={allow_no_mutants}\n{output}"
+        f"{case}\n{output}"
     )
