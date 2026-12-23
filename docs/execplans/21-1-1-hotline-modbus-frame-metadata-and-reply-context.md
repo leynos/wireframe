@@ -261,7 +261,7 @@ Design decisions made in this plan:
 - D3. Decision: cut the shared lifecycle at `process_connection`
   (`src/app/inbound_handler/mod.rs`), not at `ConnectionRuntime::run`. The
   protocol-neutral skeleton (publish the connection, run setup with close and
-  drain pre-emption, arm the finalizer, run a processing future under
+  drain preemption, arm the finalizer, run a processing future under
   `catch_unwind`, finalize, report) becomes generic over the processing future.
   Rationale: the connection identifier is allocated only by
   `publish_connection`; cutting lower would give native handlers
@@ -415,7 +415,7 @@ means consuming it exactly once, by completion or abandonment.
   (`src/app/connection_runtime/finalizer.rs`, `src/app/lifecycle.rs`).
 - `publish_connection`, `await_setup`, `report_outcome`
   (`src/app/inbound_handler/actor.rs`, `process_support.rs`), and the
-  pre-emption helper `run_until_preempted_with`
+  preemption helper `run_until_preempted_with`
   (`src/app/inbound_handler/core.rs`).
 - Typed preamble support on the server (`src/server/preamble_strategy.rs`),
   used for the Hotline handshake.
@@ -964,14 +964,14 @@ the returned `Disposition`. A close stops the loop. Output is flushed before
 any handler await and before the next read.
 
 When the processing future ends for any reason (returned, errored, panicked or
-pre-empted), the shell runs the exit sequence: abandon every remaining
-`Pending` with the cause that matches the outcome (`Closed`, `Cancelled` or
-`ProcessingPanicked`); shut down the write half within the configured close
-grace; drop the transport; drop the adapter state; run teardown; then re-raise
-a panic. If the panic arose inside an adapter call, the adapter state is
-considered torn: no further adapter calls are made, the remaining contexts are
-dropped with one `error!` event, and this is documented as an accepted gap
-beside the existing ones.
+interrupted by shutdown), the shell runs the exit sequence: abandon every
+remaining `Pending` with the cause that matches the outcome (`Closed`,
+`Cancelled` or `ProcessingPanicked`); shut down the write half within the
+configured close grace; drop the transport; drop the adapter state; run
+teardown; then re-raise a panic. If the panic arose inside an adapter call, the
+adapter state is considered torn: no further adapter calls are made, the
+remaining contexts are dropped with one `error!` event, and this is documented
+as an accepted gap beside the existing ones.
 
 Logging: zero actions from `classify` is at most a `trace!` event. Decode
 errors and contract violations are `warn!`. Clean end of stream and
