@@ -196,12 +196,20 @@ def test_detector_dispatches_exactly_in_scope_changed_paths(
         ),
     )
     expected = _expected_matrix(paths)
-    assert run.outputs["has_changes"] == ("true" if expected else "false"), (
-        f"paths={paths!r}\n{run.stdout}\n{run.summary}"
+    expected_has_changes = "true" if expected else "false"
+    assert run.outputs["has_changes"] == expected_has_changes, (
+        f"paths={paths!r}\nexpected has_changes={expected_has_changes!r}\n"
+        f"{run.stdout}\n{run.summary}"
     )
     root = sorted(path for path in paths if _expected_bucket(path) == "root")
-    assert run.outputs["root_files"] == " ".join(root), run.stdout
-    assert run.matrix == expected, f"paths={paths!r}\n{run.stdout}"
+    expected_root_files = " ".join(root)
+    assert run.outputs["root_files"] == expected_root_files, (
+        f"paths={paths!r}\nexpected root_files={expected_root_files!r}\n"
+        f"{run.stdout}"
+    )
+    assert run.matrix == expected, (
+        f"paths={paths!r}\nexpected matrix={expected!r}\n{run.stdout}"
+    )
 
 
 RUNNER_CASES = st.builds(
@@ -234,8 +242,9 @@ def test_runner_fails_exactly_on_an_empty_strict_run(
     expected_failure = (
         case.mutants == 0 and not case.allow_no_mutants and case.shard_count == 1
     )
-    assert completed.returncode == (1 if expected_failure else 0), (
-        f"{case}\n{output}"
+    expected_code = 1 if expected_failure else 0
+    assert completed.returncode == expected_code, (
+        f"case={case!r}\nexpected exit={expected_code}\n{output}"
     )
 
 
@@ -287,6 +296,7 @@ def test_summary_fails_only_when_every_shard_is_empty(
     )
     output = completed.stdout + completed.stderr
     expected_failure = not case.populated and not case.allow_no_mutants
-    assert completed.returncode == (1 if expected_failure else 0), (
-        f"{case}\n{output}"
+    expected_code = 1 if expected_failure else 0
+    assert completed.returncode == expected_code, (
+        f"case={case!r}\nexpected exit={expected_code}\n{output}"
     )
