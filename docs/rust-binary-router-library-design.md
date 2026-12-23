@@ -20,20 +20,19 @@ known for its intuitive routing, data extraction, and middleware systems.[^1]
 "wireframe" intends to adapt these successful patterns to the domain of binary
 protocols.
 
-A key aspect of the proposed design is the utilization of `wire-rs`[^2] for
-message serialization and deserialization, contingent upon its ability to
-support or be augmented with derivable `Encode` and `Decode` traits. This,
-combined with a layered architecture and high-level abstractions, seeks to
-provide developers with a more declarative and less error-prone environment for
-building robust network services.
+The [terms of reference](terms-of-reference.md) define the product goal.
+Section 4.4 proposes how developers can declare a peer's existing binary layout
+and receive typed messages through pluggable envelope codecs. The historical
+library comparisons below leave the implementation choice open.
 
 > **Implementation status (2026-11-09, extended 2026-11-22).** The extractor
 > and application-data design described in sections 4.5, 5.1–5.3, 5.6, and 7
 > was not implemented as a dispatch mechanism.
 > [ADR 017](adrs/adr-0017-remove-route-extractors-and-app-data.md)
 > removes the `wireframe::extractor` module and `WireframeApp::app_data` before
-> 1.0. Route handlers receive only a reference to their envelope; shared state
-> reaches a handler through a captured `Arc`. The application and server
+> 1.0. [ADR 031][layout-view] subsequently added a borrowed
+> `ConnectionView` alongside the routed packet. Handlers can capture an
+> `Arc` for application-wide state. The application and server
 > ownership described in those sections is also historical: the implemented
 > topology prepares one immutable application per server run and shares it
 > across connection tasks, with per-connection state in the lifecycle setup
@@ -602,6 +601,101 @@ shared correlation identifier.
 
 The conversion of frame payloads to and from Rust types is a critical source of
 complexity that "wireframe" aims to simplify.
+
+#### Declarative decoding of specified protocols
+
+**Proposal, 23 December 2026.** This proposal applies
+[terms of reference v0.1](terms-of-reference.md) G1–G3 and C1–C2 to the
+[phase 21 roadmap](roadmap.md). The original alternatives below describe
+earlier thinking. An object serializer can serve a protocol that specifies its
+format. Swapping object serializers alone cannot satisfy this contract.
+
+Today [inbound dispatch](../src/app/inbound_handler/core.rs) extracts a payload
+and calls `parse_envelope`. A custom frame can therefore carry the right header
+yet still need a second representation. The proposed path combines
+[pluggable codecs][layout-codec] and [message adapters][layout-msg] with the
+[native adapter proposal][layout-native]. It adds typed dispatch without
+reviving the extractors removed by [ADR 017][layout-old].
+
+1. The selected envelope codec delimits a bounded native frame and preserves
+   its metadata. It owns incomplete input and framing recovery. A complete
+   frame may already contain a typed value. Never require a second parse.
+2. The adapter selects the operation from native metadata and session state.
+   For a fragmented logical message, perform bounded assembly before decoding
+   fields that span fragments. A streaming operation may instead declare its
+   own bounded units. Admit semantic work before running it.
+3. A declaration maps fields to Rust types. It can obtain a discriminant
+   from the header, a count from an earlier field or a version from typed
+   session context. Validate counts and reserve capacity before allocation.
+   Account for the exact input consumed. Reject unexpected trailing data within
+   the declared unit while leaving the next frame untouched.
+4. Bind the operation to a request and permitted completion at registration.
+   A mismatched handler or reply must fail to compile. Reject invalid values
+   before invoking the handler. Keep the [connection view][layout-view]
+   available. The adapter owns the native reply context and settles it once on
+   completion or cancellation. A local ticket never replaces a wire key.
+5. Encode a permitted completion into the protocol's outbound frame type.
+   Inbound and outbound layouts may differ. Control frames and operations with
+   no reply need no fabricated application response.
+
+For example, a Modbus TCP codec retains transaction and unit identifiers. The
+function code selects the request layout. A read request carries a starting
+address and quantity, whereas its successful reply carries a byte count and
+values. The handler supplies the result. The adapter restores the identifiers
+without asking the handler to reconstruct the header.
+
+Borrowed inspection ends before asynchronous dispatch. Dispatch owns its
+request and reply context. Shared slices retain the backing allocation's
+reservation until the last owner releases it. Distinguish framing, layout,
+limit and application errors. A resource refusal is terminal for that decode.
+Follow [RFC 0006][layout-frame] and [RFC 0007][layout-budget] for recovery,
+admission and ownership.
+
+Wireframe owns the public declarations, typed context and error semantics.
+Compare Deku, binrw, bin-proto and wire-rs with a small generated reader on the
+same fixtures. Record how much field code consumers must write, where limits
+apply, what each path copies and which types appear in public signatures. Keep
+custom field readers and writers under the same bounds. Record the choice of
+derive strategy and implementation in an architectural decision record after
+the comparison. No backend or macro syntax has approval.
+
+#### Protocol conformance cases
+
+Use [RFC 0008][layout-test] to publish the supported subset, specification
+revision, provenance, expected values and independent reply bytes for each
+case. A round trip between two copies of the implementation cannot establish
+interoperability.
+
+- **Hotline.** Decode a native 20-byte header, a tagged field and a message
+  split across frames. Preserve the transaction token, reply type and status.
+- **Modbus TCP.** Verify the read exchange above and an exception reply.
+  Vary identifiers independently and verify network byte order.
+- **PostgreSQL.** Distinguish startup from tagged traffic and select the
+  valid message layout for the session phase.
+- **MySQL.** Decode a three-byte packet length and a capability-dependent
+  field. Check both presence and absence without shifting the next field.
+- **Domain Name System (DNS).** Decode packed flags and a compressed name.
+  Bound name traversal within the original message and check the cursor after
+  the name. Document which rule needs a custom reader and why.
+
+The first two cases must use the same public interfaces without compulsory
+bincode, Serde, a replacement serializer, backend types or an intermediate
+`Envelope`. Test both directions, failing registrations, split and coalesced
+input, invalid fields and cancellation with retained data. Check configured
+limits immediately below, at and above each boundary. Inspect the consumer
+dependency graph and generated interfaces as well as executing the fixtures.
+The remaining cases test assumption A1 without committing to full servers.
+
+[layout-codec]: adrs/adr-0004-pluggable-protocol-codecs.md
+[layout-msg]: adrs/adr-0005-serializer-abstraction-beyond-bincode.md
+[layout-native]: rfcs/rfc-0003-native-message-adapter-boundary.md
+[layout-old]: adrs/adr-0017-remove-route-extractors-and-app-data.md
+[layout-view]: adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md
+[layout-frame]: rfcs/rfc-0006-configurable-framing-primitives.md
+[layout-budget]: rfcs/rfc-0007-budgets-scheduling-and-assembly.md
+[layout-test]: rfcs/rfc-0008-external-adapter-conformance-harness.md
+
+#### Original serialization options
 
 - Primary Strategy: wire-rs with Derivable Traits:
 

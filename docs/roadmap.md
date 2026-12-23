@@ -7,6 +7,10 @@ and production-ready 1.0 release.
 
 ## Guiding principles
 
+- Protocol fidelity: let developers declare the peer's binary layout and
+  receive typed messages through pluggable envelope codecs. See the
+  [terms of reference](terms-of-reference.md) and
+  [design](rust-binary-router-library-design.md#protocol-conformance-cases).
 - Ergonomics: The library should be intuitive and easy to use.
 - Performance: Maintain high performance and low overhead.
 - Extensibility: Provide clear extension points, especially through middleware.
@@ -1069,6 +1073,16 @@ the shared connection-local lifecycle from 20.1.3 and test harness work from
     split reads, short writes, byte-boundary failures, and clock advancement.
     Scripts and counted ownership helpers also work with separately supplied
     halves and an initiating client, without requiring a TCP server wrapper.
+- [ ] 21.1.4. Prove declarative decoding on one Hotline and one Modbus TCP
+  exchange using the [design cases](rust-binary-router-library-design.md).
+  - Requires 21.1.1, 21.1.2 and 21.1.3.
+  - Compare Deku, binrw, bin-proto and wire-rs against a generated reader
+    using identical independent vectors. Record unsupported cases, public
+    dependencies, allocation and copy behaviour, and required custom code.
+  - Success: a prototype maps ordinary fields in both directions from
+    declarations. Native metadata selects the request type. Document the
+    derive options, bounded extension points and evidence for Q1 in the
+    [terms of reference](terms-of-reference.md).
 
 ### 21.2. Integrate budgets, duplex sessions, and mxd
 
@@ -1119,7 +1133,15 @@ it with consumers.
   deliver standalone Hotline and Modbus toy servers. See
   [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md), [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md),
   and [RFC 0007](rfcs/rfc-0007-budgets-scheduling-and-assembly.md).
-  - Requires 21.2.1 and 21.2.2.
+  - Requires 21.1.4, 21.2.1 and 21.2.2.
+  - Success: both servers pass S1–S3 in the
+    [terms of reference](terms-of-reference.md). Typed handlers receive
+    declared requests and produce permitted replies. Compile-fail fixtures
+    reject mismatches. Independent peers verify native reply bytes.
+  - Success: ordinary fields need no manual reads or writes. Neither
+    consumer requires a synthetic envelope, bincode, Serde or another
+    object serializer. Check dependency graphs and public types. Verify
+    refusal before dispatch and reservation release on cancellation.
   - Success: mxd-specific codec and assembly are not production dependencies
     of Wireframe; its existing push and broadcast behaviour remains validated.
   - Success: the mxd migration and Hotline toy pass applicable Hotline
@@ -1166,20 +1188,26 @@ ordered multi-message replies for established database protocols.
   - Requires 21.2.2 and 21.3.1.
   - Success: independent clients validate wire versions, order, and no reply.
 - [ ] 21.3.3. Implement a PostgreSQL protocol 3.x toy server with startup,
-  Sync recovery, COPY, and cancellation. See
+  Sync recovery, COPY, and cancellation. Decode startup and tagged traffic
+  through the declaration path and verify phase-dependent layout selection
+  against independent bytes. See
   [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md) and
   [RFC 0007](rfcs/rfc-0007-budgets-scheduling-and-assembly.md).
-  - Requires 21.2.2 and 21.3.1.
+  - Requires 21.1.4, 21.2.2 and 21.3.1.
   - Success: pinned clients verify phase changes, cross-connection cancel, and
-    bounded result streaming.
+    bounded result streaming. Record any custom field logic needed for
+    phase-dependent layouts.
 - [ ] 21.3.4. Implement separate classic MySQL and MariaDB toy servers.
   Cover greeting, TLS transition, sequence progression, continuation packets,
-  no-response commands, and result streams. See
+  no-response commands, and result streams. Decode through the declaration path
+  and check MySQL's three-byte length and both forms of a capability-gated
+  field against independent bytes. See
   [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md) and
   [RFC 0007](rfcs/rfc-0007-budgets-scheduling-and-assembly.md).
-  - Requires 21.2.2 and 21.3.1.
+  - Requires 21.1.4, 21.2.2 and 21.3.1.
   - Success: each pinned client profile validates independently; protocol
-    libraries are test-only and licence-reviewed.
+    libraries are test-only and licence-reviewed. Record any custom field
+    logic needed for capability-dependent layouts.
 
 - [ ] 21.3.5. Implement an OSCAR FLAP/SNAC toy server with login negotiation,
   sequence validation, and server-originated messages. See
@@ -1289,6 +1317,15 @@ and sessions. OpenRA fan-out is validated in 21.4.4.
     vectors, split/coalescing and malformed/truncation tests, budget and
     lifecycle checks, and offline execution. No protocol implementation appears
     in Wireframe production dependencies.
+- [ ] 21.7.2. Test the declarative boundary with a Domain Name System (DNS)
+  message fixture and review the five protocol cases in section 4.4 of the
+  [router design](rust-binary-router-library-design.md).
+  - Requires 21.2.3, 21.3.3 and 21.3.4.
+  - Success: decode packed flags and a compressed name with bounded
+    traversal and correct cursor position. Check against an independent
+    vector. No DNS server is required.
+  - Record repeated custom logic across the five cases and the evidence
+    for retaining or extending the declaration vocabulary (A1, Q1).
 
 ### 21.8. Qualify bounded standalone consumers with ACP
 
