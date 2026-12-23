@@ -26,7 +26,7 @@ use wireframe::{
     app::Envelope,
     codec::FrameCodec,
     connection::{ConnectionActor, ConnectionChannels},
-    hooks::{ConnectionContext, WireframeProtocol},
+    hooks::{ConnectionContext, ErasedProtocolError, WireframeProtocol},
     push::{PushConfigError, PushQueues},
     serializer::BincodeSerializer,
 };
@@ -198,7 +198,7 @@ async fn connection_actor_uses_protocol_from_builder(queues: QueueResult) -> Tes
         .await
         .map_err(|e| std::io::Error::other(format!("push failed: {e}")))?;
     let stream = stream::iter(vec![Ok(vec![2u8])]);
-    let mut actor: ConnectionActor<_, ()> = ConnectionActor::with_hooks(
+    let mut actor: ConnectionActor<_, ErasedProtocolError> = ConnectionActor::with_hooks(
         ConnectionChannels::new(push_queues, handle),
         Some(Box::pin(stream)),
         CancellationToken::new(),

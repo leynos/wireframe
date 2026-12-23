@@ -1,10 +1,11 @@
 //! Per-pool observation of scheduler task churn and capacity waiting.
 //!
 //! A pool spawns exactly one scheduler task, when the pool is constructed.
-//! Every later acquisition is a command to that task, so an acquire/drop burst
-//! adds nothing to [`PoolTaskChurn::scheduler_spawns`]. The counter therefore
-//! witnesses construction, not slow-path entry; [`PoolTaskChurn::capacity_waits`]
-//! is the direct observation that callers genuinely queued for capacity.
+//! Every later acquisition either grants immediately from the calling task or
+//! is a command to that task, so an acquire/drop burst adds nothing to
+//! [`PoolTaskChurn::scheduler_spawns`]. The counter therefore witnesses
+//! construction, not slow-path entry; [`PoolTaskChurn::capacity_waits`] is the
+//! direct observation that callers genuinely queued for capacity.
 //!
 //! # Why the counters are per-pool and not process-wide
 //!
@@ -23,11 +24,13 @@
 //!
 //! # Cost
 //!
-//! Both counters are relaxed atomic increments on a cache line owned by a
-//! single pool. They are written by the scheduler task alone — construction
-//! records the spawn, and the acquire handler records a wait — so they add no
-//! synchronization to a caller's path. See [`PoolTaskChurnObserver`] for the
-//! no-op claim that matters — that observing changes nothing.
+//! Every counter is a relaxed atomic increment on a cache line owned by a
+//! single pool. Construction records the spawn and the acquire handler records
+//! a wait, both from the scheduler task; a successful caller-side immediate
+//! grant records its own counter. None takes a lock, and the fast-path
+//! increment adds no synchronization beyond the atomic itself. See
+//! [`PoolTaskChurnObserver`] for the no-op claim that matters — that observing
+//! changes nothing.
 
 use std::sync::{
     Arc,
@@ -46,8 +49,8 @@ pub struct PoolTaskChurn {
     /// Exactly one task serves a pool and it is started when the pool is
     /// constructed, so this counter is `1` for the pool's whole life. It is the
     /// observable half of the "one scheduler task per pool" invariant: an
-    /// acquire/drop burst is mailbox traffic handled by the task that already
-    /// runs, and adds nothing here.
+    /// acquire/drop burst either grants immediately or is mailbox traffic
+    /// handled by the task that already runs, and adds nothing here.
     ///
     /// Read it as a construction witness, not as evidence that a slow path was
     /// reached. [`Self::capacity_waits`] is the counter that shows callers
@@ -150,6 +153,19 @@ pub(crate) struct PoolTaskChurnCounts {
     scheduler_spawns: AtomicU64,
     /// Waiters that had to park because no slot had a free permit.
     capacity_waits: AtomicU64,
+    /// Acquisitions granted by the caller-side immediate path.
+    ///
+    /// Counted only for a grant that survives the post-probe re-check, so the
+    /// figure states how much of a workload bypassed the actor rather than how
+    /// often the path was attempted.
+    immediate_grants: AtomicU64,
+    /// Handles that sent the actor a deregistration on drop.
+    ///
+    /// A handle that only ever took the caller-side fast path never registered
+    /// with the actor, so it must not send one. Test-only because it exists to
+    /// witness that property rather than to describe a workload.
+    #[cfg(any(test, feature = "test-support"))]
+    handle_deregistrations: AtomicU64,
 }
 
 impl PoolTaskChurnCounts {
@@ -161,6 +177,27 @@ impl PoolTaskChurnCounts {
     /// Record one acquisition that had to await capacity.
     pub(crate) fn record_capacity_wait(&self) {
         self.capacity_waits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Record one grant made by the caller-side immediate path.
+    pub(crate) fn record_immediate_grant(&self) {
+        self.immediate_grants.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Read the caller-side immediate-grant counter.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn immediate_grants(&self) -> u64 { self.immediate_grants.load(Ordering::Relaxed) }
+
+    /// Record one handle deregistration sent to the actor.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_handle_deregistration(&self) {
+        self.handle_deregistrations.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Read the handle-deregistration counter.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn handle_deregistrations(&self) -> u64 {
+        self.handle_deregistrations.load(Ordering::Relaxed)
     }
 
     /// Read both counters without any ordering stronger than the increments need.
@@ -213,4 +250,52 @@ impl PoolTaskChurnObserver {
     /// Read the counters' current values.
     #[must_use]
     pub fn snapshot(&self) -> PoolTaskChurn { self.counts.snapshot() }
+
+    /// Count acquisitions granted by the caller-side immediate path.
+    ///
+    /// Exposed only to tests and to `test-support` consumers such as the
+    /// benchmark harness. It is a separate reading rather than a field on
+    /// [`PoolTaskChurn`] because adding a public field to that exhaustive
+    /// snapshot struct would break downstream struct literals; the counter
+    /// itself is still per-pool and monotonic.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// # async fn example(pool: &wireframe::client::WireframeClientPool<
+    /// #     wireframe::serializer::BincodeSerializer, (), (),
+    /// # >) {
+    /// let observer = pool.task_churn_observer();
+    /// let before = observer.immediate_grants();
+    /// let lease = pool.acquire().await.expect("acquire");
+    /// drop(lease);
+    /// assert_eq!(observer.immediate_grants(), before + 1);
+    /// # }
+    /// ```
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn immediate_grants(&self) -> u64 { self.counts.immediate_grants() }
+
+    /// Count handles that sent the actor a deregistration on drop.
+    ///
+    /// A handle that only took the caller-side fast path never registered, so
+    /// dropping it must leave this counter unchanged. Exposed only to tests and
+    /// `test-support` consumers.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// # async fn example(pool: &wireframe::client::WireframeClientPool<
+    /// #     wireframe::serializer::BincodeSerializer, (), (),
+    /// # >) {
+    /// let observer = pool.task_churn_observer();
+    /// let before = observer.handle_deregistrations();
+    /// let lease = pool.acquire().await.expect("acquire");
+    /// drop(lease);
+    /// assert_eq!(observer.handle_deregistrations(), before);
+    /// # }
+    /// ```
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn handle_deregistrations(&self) -> u64 { self.counts.handle_deregistrations() }
 }

@@ -99,6 +99,58 @@ fn drop_from_each(handle: &PushHandle<u8>, priority: PushPriority, frames: &[u8]
     }
 }
 
+/// Drops each seeded model records through the production refusal path.
+const SEEDED_REFUSALS: usize = 2;
+
+/// Sum the counts the diagnostic reported, in `u128` so saturation cannot wrap.
+fn reported_total(reports: &[(usize, bool)]) -> u128 {
+    reports.iter().map(|&(count, _)| count as u128).sum()
+}
+
+/// Require every take at the sentinel to carry its lower-bound flag.
+fn assert_reports_match_the_flag(reports: &[(usize, bool)]) {
+    let is_honest = reports
+        .iter()
+        .all(|&(count, is_lower_bound)| is_lower_bound == (count == usize::MAX));
+    assert!(
+        is_honest,
+        "every take at the sentinel must be a lower bound, and every exact take must not be: \
+         {reports:?}"
+    );
+}
+
+/// Whether a shortfall has a lower-bound report or a saturated pending count.
+fn is_shortfall_flagged(reports: &[(usize, bool)], pending: u128) -> bool {
+    reports.iter().any(|&(_, is_lower_bound)| is_lower_bound) || pending == usize::MAX as u128
+}
+
+/// Assert that a seeded tally neither invents nor silently hides drops.
+///
+/// The seeded count and the two refusals are known, so with `u128` arithmetic
+/// the reports plus the still-pending count must never exceed them. A
+/// shortfall is permitted only when a saturated take reported a lower bound or
+/// the pending count is still saturated: that is exactly the information the
+/// finite counter could not retain.
+fn assert_seeded_accounting(reports: &[(usize, bool)], pending: usize, seed: usize) {
+    let reported = reported_total(reports);
+    let pending = pending as u128;
+    let produced = seed as u128 + SEEDED_REFUSALS as u128;
+    assert!(
+        reported + pending <= produced,
+        "reports ({reported}) plus pending ({pending}) must not fabricate more than {produced} \
+         drops"
+    );
+    assert_reports_match_the_flag(reports);
+    if reported + pending < produced {
+        assert!(
+            is_shortfall_flagged(reports, pending),
+            "a shortfall of {} must be flagged by a lower-bound report or a saturated pending \
+             count; reports {reports:?}, pending {pending}",
+            produced - reported - pending
+        );
+    }
+}
+
 #[rstest]
 #[case::high(PushPriority::High)]
 #[case::low(PushPriority::Low)]
@@ -189,5 +241,45 @@ fn drops_without_a_dead_letter_queue_count_nothing() {
             0,
             "the counter must stay at zero when no dead-letter queue is configured"
         );
+    });
+}
+
+#[rstest]
+#[case::near_the_limit_without_counted_logging(usize::MAX - 1, 0)]
+#[case::near_the_limit_with_counted_logging(usize::MAX - 1, 1)]
+#[case::at_the_limit_with_counted_logging(usize::MAX, 1)]
+fn seeded_saturation_reports_only_what_it_can_prove(
+    #[case] seed: usize,
+    #[case] log_every_n: usize,
+) {
+    // Two producers race a saturating `fetch_update` against a `swap(0)` take.
+    // Loom explores the increment/take interleavings, including a compare-and-
+    // swap retry when the take clears the tally between a producer's read and
+    // write. With cadence zero nothing may report and the pending count must
+    // stay at the limit; with cadence one a take that observes `usize::MAX`
+    // must flag a lower bound, and a refusal landing after the take begins an
+    // exact new epoch. The `u128` accounting admits only the drop a saturated
+    // epoch cannot distinguish: it must never invent a drop, and a shortfall
+    // must be flagged rather than presented as exact.
+    model(move || {
+        let fixture = full_queue_and_dlq(PushPriority::High, log_every_n);
+        let probe = fixture.handle.probe();
+        probe.seed_pending(seed);
+        drop_concurrently(&fixture.handle, PushPriority::High);
+
+        let reports = probe.reports();
+        let pending = probe.dlq_drop_count();
+        if log_every_n == 0 {
+            assert!(
+                reports.is_empty(),
+                "a zero cadence must not report within the interval: {reports:?}"
+            );
+        } else {
+            assert!(
+                !reports.is_empty(),
+                "a cadence of one must report a saturated take; pending {pending}"
+            );
+        }
+        assert_seeded_accounting(&reports, pending, seed);
     });
 }

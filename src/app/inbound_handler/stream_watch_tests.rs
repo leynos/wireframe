@@ -18,7 +18,6 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt, stream};
 use tokio::{sync::Notify, time::Instant};
-use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{
     App,
@@ -38,6 +37,7 @@ use crate::{
     request::{RequestBodyStream, RequestParts},
     response::{FrameStream, Response, WireframeError},
     test_helpers::{TestAssembler, continuation_frame_payload},
+    testkit::{TestError, TestResult},
 };
 
 /// Route whose streaming handler holds the dispatch slot open.
@@ -54,20 +54,22 @@ const PARKED_KEY: u64 = 42;
 /// A body that completes produces the live reply; one truncated at end-of-file
 /// produces none, so a single handler serves both peer-close scenarios.
 fn holding_handler(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream| {
-        let start_signal = Arc::clone(&started);
-        let release_signal = Arc::clone(&release);
-        Box::pin(async move {
-            start_signal.notify_one();
-            release_signal.notified().await;
-            while let Some(item) = body.next().await {
-                // A body cut short by the peer still reaches end-of-stream, so
-                // the read error is the only signal that no reply is possible.
-                item.ok()?;
-            }
-            Some(Bytes::from_static(b"live"))
-        })
-    })
+    Arc::new(
+        move |_parts: RequestParts, mut body: RequestBodyStream, _| {
+            let start_signal = Arc::clone(&started);
+            let release_signal = Arc::clone(&release);
+            Box::pin(async move {
+                start_signal.notify_one();
+                release_signal.notified().await;
+                while let Some(item) = body.next().await {
+                    // A body cut short by the peer still reaches end-of-stream, so
+                    // the read error is the only signal that no reply is possible.
+                    item.ok()?;
+                }
+                Some(Bytes::from_static(b"live"))
+            })
+        },
+    )
 }
 
 /// Handler whose reply yields one frame and then never yields again.
@@ -75,7 +77,7 @@ fn holding_handler(started: Arc<Notify>, release: Arc<Notify>) -> StreamingHandl
 /// The stalled tail is what makes the connection depend on peer observation:
 /// only the idle grace can end a wait for a frame that never arrives.
 fn stalled_reply() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let first = Envelope::new(PARKED_ROUTE, None, vec![1]);
             let frames: FrameStream<Envelope, ()> = Box::pin(

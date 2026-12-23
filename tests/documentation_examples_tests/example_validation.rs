@@ -16,7 +16,14 @@ use super::{
 /// Rustdoc attributes a documented Rust fence may carry.
 ///
 /// `ignore` is absent on purpose: an ignored fence is an untested one.
-const ACCEPTED_RUST_INFO: &[&str] = &["rust", "rust,no_run", "rust,compile_fail"];
+const ACCEPTED_RUST_INFO: &[&str] = &[
+    "rust",
+    "rust,no_run",
+    "rust,compile_fail",
+    // Runs the fence under a test harness, so `#[test]` functions inside it
+    // execute instead of merely compiling.
+    "rust,test_harness",
+];
 
 /// Return the info string of an example's fence, including rustdoc attributes.
 /// For example, an indented `rust,no_run` fence still carries `rust,no_run`.
@@ -91,7 +98,13 @@ fn marked_example(fence: &str) -> TestedExample {
 #[rstest]
 #[case::indented(("   ```rust\nfn main() {}\n   ```", "rust"), true)]
 #[case::no_run(("```rust,no_run\nfn main() {}\n```", "rust,no_run"), true)]
+#[case::compile_fail(("```rust,compile_fail\nfn main() {}\n```", "rust,compile_fail"), true)]
+#[case::test_harness(("```rust,test_harness\nfn main() {}\n```", "rust,test_harness"), true)]
 #[case::ignored(("```rust,ignore\nfn main() {}\n```", "rust,ignore"), false)]
+#[case::test_harness_ignored(
+    ("```rust,test_harness,ignore\nfn main() {}\n```", "rust,test_harness,ignore"),
+    false
+)]
 fn rust_attributes_are_validated_after_stripping_indentation(
     #[case] fixture: (&str, &str),
     #[case] supported: bool,

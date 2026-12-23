@@ -23,9 +23,9 @@ use crate::{
         TestClientPool,
         build_pooled_client,
     },
+    testkit::{TestError, TestResult},
 };
 
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 type ManagedFixture = (
     ManagedClientConnection<BincodeSerializer, ()>,
     Arc<AtomicUsize>,
@@ -48,7 +48,7 @@ fn assert_teardown_once(teardown_count: &AtomicUsize) {
 /// Build a real connected resource so its teardown path exercises socket close
 /// and the callback together.
 #[fixture]
-async fn managed_connection_with_teardown() -> super::helpers::TestResult<ManagedFixture> {
+async fn managed_connection_with_teardown() -> TestResult<ManagedFixture> {
     let teardown_count = Arc::new(AtomicUsize::new(0));
     let teardown_callback_count = Arc::clone(&teardown_count);
     let client = test_with_client(|builder| {
@@ -116,9 +116,7 @@ impl DropCompletion {
 fn join_worker(worker: std::thread::JoinHandle<()>) -> TestResult {
     worker
         .join()
-        .map_err(|_| -> Box<dyn std::error::Error + Send + Sync> {
-            std::io::Error::other("pooled connection drop thread panicked").into()
-        })
+        .map_err(|_| TestError::Msg("pooled connection drop thread panicked".to_owned()))
 }
 
 impl DropSite {
@@ -156,7 +154,7 @@ impl DropSite {
 #[tokio::test]
 async fn managed_connection_drop_runs_teardown_once(
     #[case] drop_site: DropSite,
-    #[future] managed_connection_with_teardown: super::helpers::TestResult<ManagedFixture>,
+    #[future] managed_connection_with_teardown: TestResult<ManagedFixture>,
 ) -> TestResult {
     let (mut managed, teardown_count) = managed_connection_with_teardown.await?;
     let (sender, receiver) = tokio::sync::oneshot::channel();

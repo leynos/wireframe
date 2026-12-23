@@ -12,7 +12,7 @@ use wireframe_testing::{TestResult, decode_frames, encode_frame};
 pub type TestApp = WireframeApp<BincodeSerializer, (), Envelope>;
 
 /// Build a handler that accepts an envelope without changing it.
-pub fn handler() -> Handler<Envelope> { Arc::new(|_: &Envelope| Box::pin(async {})) }
+pub fn handler() -> Handler<Envelope> { Arc::new(|_: &Envelope, _| Box::pin(async {})) }
 
 /// Encode an envelope into a frame for the default test transport.
 pub fn build_frame(id: u32, payload: Vec<u8>) -> TestResult<Vec<u8>> {

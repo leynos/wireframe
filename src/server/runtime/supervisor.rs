@@ -15,10 +15,13 @@ use tokio_util::{
     task::TaskTracker,
 };
 
-use crate::metrics::{
-    ServerCancellationReason,
-    inc_server_supervisor_abnormal_termination,
-    inc_server_supervisor_cancellation,
+use crate::{
+    close::{ConnectionStop, DrainSignal},
+    metrics::{
+        ServerCancellationReason,
+        inc_server_supervisor_abnormal_termination,
+        inc_server_supervisor_cancellation,
+    },
 };
 
 /// Supervisor has not yet observed completion or cancellation.
@@ -126,19 +129,89 @@ impl Drop for SupervisorCancellationDropGuard<'_> {
     fn drop(&mut self) { self.lifecycle.record_dropped_cancellation(); }
 }
 
-/// Wait for deliberate shutdown or for all tracked workers to complete.
-pub(super) async fn await_supervisor_termination<S>(
-    shutdown: S,
-    shutdown_token: &CancellationToken,
-    tracker: &TaskTracker,
-    lifecycle: &SupervisorLifecycle,
-) where
+/// State whose ownership must survive a supervisor panic long enough to drain.
+pub(super) struct SupervisorRuntime {
+    /// Cancellation signal owned by the supervisor for workers and panic cleanup.
+    pub(super) worker_shutdown_token: CancellationToken,
+    /// Stops the accept loops alone, so a drain can quiesce the listener while
+    /// accepted connections finish. A child of the worker token, so cancelling
+    /// that still stops the loops.
+    pub(super) accept_shutdown_token: CancellationToken,
+    /// Drain request shared with the shutdown control and every connection.
+    pub(super) drain: DrainSignal,
+    /// Bounded cancellation reason shared with accept-loop observability.
+    pub(super) lifecycle: SupervisorLifecycle,
+    /// Every accept and connection task that must drain before publication.
+    pub(super) tracker: TaskTracker,
+}
+
+impl SupervisorRuntime {
+    /// Create one supervisor-owned cancellation and task-lifetime context.
+    pub(super) fn new(worker_shutdown_token: CancellationToken, drain: DrainSignal) -> Self {
+        Self {
+            accept_shutdown_token: worker_shutdown_token.child_token(),
+            worker_shutdown_token,
+            drain,
+            lifecycle: SupervisorLifecycle::new(),
+            tracker: TaskTracker::new(),
+        }
+    }
+
+    /// The stop and drain signals handed to each accepted connection.
+    pub(super) fn connection_stop(&self) -> ConnectionStop {
+        ConnectionStop {
+            shutdown: self.worker_shutdown_token.clone(),
+            drain: self.drain.clone(),
+        }
+    }
+}
+
+/// Wait for a stop, a drain, or for all tracked workers to complete.
+///
+/// A stop cancels the worker token at once. A drain is a two-step stop: the
+/// accept loops are cancelled first, so nothing new is accepted, while each
+/// connection closes gracefully under the drain's deadline. The worker token
+/// is cancelled only once that drain is over — because every tracked task
+/// finished, because the deadline passed, or because a stop arrived meanwhile
+/// — so it bounds whatever a connection could not finish in time.
+pub(super) async fn await_supervisor_termination<S>(shutdown: S, supervisor: &SupervisorRuntime)
+where
     S: Future<Output = ()>,
 {
+    let SupervisorRuntime {
+        worker_shutdown_token,
+        accept_shutdown_token,
+        drain,
+        lifecycle,
+        tracker,
+    } = supervisor;
+    tokio::pin!(shutdown);
     select! {
-        () = shutdown => {
+        () = &mut shutdown => {
             lifecycle.record_graceful_cancellation();
-            shutdown_token.cancel();
+            worker_shutdown_token.cancel();
+        }
+        deadline = drain.requested() => {
+            lifecycle.record_graceful_cancellation();
+            accept_shutdown_token.cancel();
+            match deadline {
+                Some(at) => {
+                    select! {
+                        () = &mut shutdown => {}
+                        () = tokio::time::sleep_until(at) => {}
+                        () = tracker.wait() => {}
+                    }
+                }
+                // A request without a stored deadline is treated as already
+                // expired; the drain still waits for the tracker to settle.
+                None => {
+                    select! {
+                        () = &mut shutdown => {}
+                        () = tracker.wait() => {}
+                    }
+                }
+            }
+            worker_shutdown_token.cancel();
         }
         () = tracker.wait() => lifecycle.record_completion_without_cancellation(),
     }

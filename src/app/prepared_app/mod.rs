@@ -1,8 +1,8 @@
 //! Immutable application data prepared for connection handling.
 //!
 //! [`PreparedApp`] holds route services whose middleware chains were built once
-//! by [`WireframeApp::prepare`], plus the streaming handlers, serializer,
-//! codec, hooks, assembler, and budgets that every connection from it shares.
+//! by [`WireframeApp::prepare`], plus the streaming handlers, fallback handler,
+//! serializer, codec, hooks, assembler, and budgets shared by its connections.
 //! [`PreparedApp::handle_connection_result`] and
 //! [`PreparedApp::handle_connection`] drive an accepted connection over those
 //! services, and the accessors expose the protocol, its hooks, and the
@@ -13,22 +13,16 @@
 //! carried without middleware transformation, so a streaming route never
 //! enters a prepared service chain.
 
-use std::{
-    collections::HashMap,
-    net::SocketAddr,
-    num::NonZeroUsize,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use monotony::{MonotonicClock, StdMonotonicClock};
 use tokio::{
     io::{self, AsyncRead, AsyncWrite},
     sync::mpsc,
 };
-use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
+use self::time_source::SystemPreparationTimeSource;
 use super::{
     PrepareError,
     builder::{
@@ -37,13 +31,16 @@ use super::{
     },
     envelope::Packet,
     inbound_handler::{ConnectionProcessingContext, build_route_chains_owned, process_connection},
-    lifecycle::{ConnectionSetup, ConnectionTeardown},
+    lifecycle::{ConnectionTeardown, SetupHook},
     memory_budgets::MemoryBudgets,
+    message_assembly_config::MessageAssemblyConfig,
+    middleware_types::ResponseHandler,
 };
 use crate::{
+    close::ConnectionStop,
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
     frame::FrameMetadata,
-    hooks::WireframeProtocol,
+    hooks::{ConnectionOrigin, ErasedProtocolError, WireframeProtocol},
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
     metrics::{self, PreparationOutcome},
@@ -52,6 +49,8 @@ use crate::{
 };
 
 mod accessors;
+
+mod time_source;
 
 mod compat;
 
@@ -71,6 +70,8 @@ pub struct PreparedApp<
     pub(in crate::app) routes: HashMap<u32, HandlerService<E>>,
     /// Streaming handlers, which bypass middleware transformation.
     pub(in crate::app) streaming_routes: HashMap<u32, super::StreamingHandler>,
+    /// Optional response handler for identifiers with no registered route.
+    pub(in crate::app) fallback: Option<ResponseHandler<E>>,
     /// Serializer retained by every connection driven by this application.
     ///
     /// Owned by the prepared root and borrowed as `&S` for the connection
@@ -83,7 +84,7 @@ pub struct PreparedApp<
     ///
     /// Borrowed through the prepared root for one connection lifecycle and
     /// never cloned per connection.
-    pub(in crate::app) on_connect: Option<Box<ConnectionSetup<C>>>,
+    pub(in crate::app) on_connect: Option<SetupHook<C>>,
     /// Optional hook that releases per-connection state after processing.
     ///
     /// Borrowed through the prepared root for one connection lifecycle and
@@ -96,7 +97,7 @@ pub struct PreparedApp<
     /// reference through `ProtocolHooks`. See the ownership inventory in the
     /// developers' guide.
     pub(in crate::app) protocol:
-        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ()>>>,
+        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ErasedProtocolError>>>,
     /// Optional assembler for protocol messages spread across several frames.
     ///
     /// Owned by the prepared root and borrowed as `&dyn MessageAssembler`; a
@@ -118,10 +119,12 @@ pub struct PreparedApp<
     pub(in crate::app) fragmentation: Option<crate::fragment::FragmentationConfig>,
     /// Maximum interval to wait for the next inbound frame.
     pub(in crate::app) read_timeout_ms: u64,
+    /// Optional inactivity deadline armed for every connection.
+    pub(in crate::app) inactivity: Option<crate::inactivity::InactivityConfig>,
     /// Optional byte caps protecting message and connection memory usage.
     pub(in crate::app) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
-    pub(in crate::app) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Explicit message-assembly limits; unset fields keep derived defaults.
+    pub(in crate::app) message_assembly: MessageAssemblyConfig,
     /// Optional hook consulted when a decoder fails on a live connection.
     pub(in crate::app) recovery_hook: Option<Arc<dyn RecoveryPolicyHook>>,
     /// Global recovery settings copied into each connection.
@@ -140,17 +143,6 @@ trait PreparationTimeSource {
     fn elapsed(&self, started_at: Self::StartedAt) -> Duration;
 }
 
-/// Production time source backed by the monotonic standard-library clock.
-struct SystemPreparationTimeSource;
-
-impl PreparationTimeSource for SystemPreparationTimeSource {
-    type StartedAt = Instant;
-
-    fn start(&self) -> Self::StartedAt { Instant::now() }
-
-    fn elapsed(&self, started_at: Self::StartedAt) -> Duration { started_at.elapsed() }
-}
-
 impl<S, C, E, F> WireframeApp<S, C, E, F>
 where
     S: Serializer + Send + Sync,
@@ -160,12 +152,10 @@ where
 {
     /// Consume builder registrations and prepare immutable route services.
     ///
-    /// Middleware transforms run once for each buffered route during this
-    /// transition; a streaming route is registered with its handler alone and
-    /// bypasses the middleware chain, because middleware transforms a whole
-    /// payload and a streaming handler owns its body incrementally. The
-    /// returned template can then drive multiple connections without rebuilding
-    /// its route chains.
+    /// Middleware transforms run once for each buffered route; a streaming
+    /// route bypasses the chain because a streaming handler owns its body
+    /// incrementally. The returned template drives multiple connections
+    /// without rebuilding its route chains.
     ///
     /// # Examples
     ///
@@ -214,6 +204,7 @@ where
             handlers,
             middleware,
             serializer,
+            fallback,
             codec,
             on_connect,
             on_disconnect,
@@ -225,8 +216,9 @@ where
             fragmentation,
             message_assembler,
             read_timeout_ms,
+            inactivity,
             memory_budgets,
-            max_concurrent_assemblies,
+            message_assembly,
             recovery_hook,
             recovery_config,
         } = self;
@@ -238,6 +230,7 @@ where
         Ok(PreparedApp {
             routes,
             streaming_routes: streaming_handlers,
+            fallback,
             serializer,
             codec,
             on_connect,
@@ -249,8 +242,9 @@ where
             session_registry,
             fragmentation,
             read_timeout_ms,
+            inactivity,
             memory_budgets,
-            max_concurrent_assemblies,
+            message_assembly,
             recovery_hook,
             recovery_config,
         })
@@ -265,10 +259,10 @@ where
 struct ConnectionAttempt<'a> {
     /// Clock used to measure the connection's duration.
     clock: &'a dyn MonotonicClock,
-    /// Token whose cancellation stops this connection.
-    shutdown: &'a CancellationToken,
-    /// Peer address the accept loop resolved, when it has one.
-    peer_addr: Option<SocketAddr>,
+    /// Signals that stop this connection or close it gracefully.
+    stop: &'a ConnectionStop,
+    /// Accept-side facts the server resolved, empty outside a server.
+    origin: ConnectionOrigin,
 }
 
 impl<S, C, E, F> PreparedApp<S, C, E, F>
@@ -303,24 +297,30 @@ where
     where
         W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
-        self.handle_connection_with_shutdown(stream, CancellationToken::new(), None)
-            .await
+        self.handle_connection_with_shutdown(
+            stream,
+            ConnectionStop::default(),
+            ConnectionOrigin::default(),
+        )
+        .await
     }
 
-    /// Handle an accepted connection, stopping it when `shutdown` is cancelled.
+    /// Handle an accepted connection under the server's stop signals.
     ///
     /// The server passes its worker shutdown token here so a connection whose
     /// peer stopped reading cannot pin a graceful drain: its pending write is
-    /// abandoned, which closes the connection. It also passes the peer address
-    /// the accept loop already resolved, so connection-scoped diagnostics name
-    /// the same peer the preamble hooks were given. Callers outside the server
-    /// keep using [`Self::handle_connection_result`], whose token is never
-    /// cancelled and which has no peer address to report.
+    /// abandoned, which closes the connection. Its drain signal closes the
+    /// connection gracefully instead. The server also passes the
+    /// [`ConnectionOrigin`] its handshake resolved, so diagnostics name the
+    /// peer the preamble hooks were given and protocol hooks can read the
+    /// accepted preamble. Callers outside the server keep using
+    /// [`Self::handle_connection_result`], whose token is never cancelled and
+    /// which has no accept side to report.
     pub(crate) async fn handle_connection_with_shutdown<W>(
         &self,
         stream: W,
-        shutdown: CancellationToken,
-        peer_addr: Option<SocketAddr>,
+        stop: ConnectionStop,
+        origin: ConnectionOrigin,
     ) -> io::Result<()>
     where
         W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -329,8 +329,8 @@ where
             stream,
             ConnectionAttempt {
                 clock: &StdMonotonicClock,
-                shutdown: &shutdown,
-                peer_addr,
+                stop: &stop,
+                origin,
             },
         )
         .await
@@ -347,8 +347,8 @@ where
     {
         let ConnectionAttempt {
             clock,
-            shutdown,
-            peer_addr,
+            stop,
+            origin,
         } = attempt;
         metrics::inc_prepared_connection_uses();
         let started_at = clock.now();
@@ -362,20 +362,23 @@ where
             ConnectionProcessingContext {
                 routes: &self.routes,
                 streaming_routes: &self.streaming_routes,
+                fallback: self.fallback.as_ref(),
                 serializer: self.serializer.as_ref(),
                 codec: &self.codec,
-                on_connect: self.on_connect.as_deref(),
+                on_connect: self.on_connect.as_ref(),
                 on_disconnect: self.on_disconnect.as_deref(),
                 message_assembler: self.message_assembler.as_deref(),
                 fragmentation: self.fragmentation,
                 protocol_hooks: self.protocol_hooks(),
                 memory_budgets: self.memory_budgets,
-                max_concurrent_assemblies: self.max_concurrent_assemblies,
+                message_assembly: self.message_assembly,
                 read_timeout_ms: self.read_timeout_ms,
+                inactivity: self.inactivity,
                 push_queues: self.push_queues(),
                 session_registry: Arc::clone(&self.session_registry),
-                peer_addr,
-                shutdown,
+                origin,
+                shutdown: &stop.shutdown,
+                drain: &stop.drain,
                 recovery_hook: self.recovery_hook.as_deref(),
                 recovery_config: self.recovery_config.clone(),
             },

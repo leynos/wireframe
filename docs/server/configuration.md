@@ -3,7 +3,7 @@
 `WireframeServer` provides a builder API for adjusting runtime behaviour. The
 server employs a typestate (from `Unbound` to `Bound`) to ensure that binding
 occurs before runtime: unbound servers do not expose `run` methods. This guide
-focuses on tuning the exponential backoff used when accepting connections fails.
+covers server configuration, including accept backoff and connection preambles.
 
 <!-- tested-example: configuration-001 -->
 ```rust,no_run
@@ -132,14 +132,65 @@ releases the socket and the connection task.
 The opt-out does not by itself make the server speak first. A non-empty
 preamble is read before the server writes anything, so a server-first protocol
 whose preamble is non-empty still needs its greeting from an outer layer that
-runs before the preamble read. A preamble that encodes to no bytes, such as a
-unit `()`, is decoded from an empty buffer without reading from the peer, so
-the default deadline is never reached and the connection proceeds straight to
-application handling. Only a non-empty preamble makes the server wait for the
-client.
+runs before the preamble read. With the default bincode decoder, a preamble
+that encodes to no bytes, such as a unit `()`, is decoded from an empty buffer
+without reading from the peer, so the default deadline is never reached and the
+connection proceeds straight to application handling. Only a non-empty preamble
+makes the default decoder wait for the client. A typed decoder registered with
+`with_preamble_decoder` follows its own decode steps: if it returns
+`PreambleDecodeStep::NeedMore` for an empty buffer, the framework reads from
+the client and the server waits.
 
 The deadline covers only the preamble read: the success and failure callbacks
 and application message handling run outside it.
+
+For a typed rejection handler, register the decoder and handler together with
+`with_preamble_decoder`. The decoder is synchronous and receives raw buffered
+bytes, beginning with an empty slice. Return
+`PreambleDecodeStep::NeedMore { additional }` to request bytes,
+`Complete { value, consumed }` for success, `Reject(reason)` for a
+consumer-defined rejection, or `Malformed(error)` for a bincode decode error.
+The framework owns reads, validates `consumed`, and retains bytes beyond that
+boundary for application processing. Its read buffer is limited to 1 KiB;
+decoder CPU work and allocations beyond that buffer are outside the framework's
+bounds.
+
+The paired handler receives `&PreambleRejection<R>` and the mutable stream.
+`Rejected(reason)` carries the consumer's enum or other reason; `TimedOut`
+identifies the framework deadline; `Io { error, additional }` carries a
+transport error or unexpected EOF; `LimitExceeded { decode_error }` identifies
+the read-buffer or bincode limit; `Malformed(error)` carries another raw
+bincode error; and `InvalidDecoderOutput { consumed, available }` reports an
+invalid byte boundary. `reason()` returns the consumer reason when present.
+`decode_error()` returns only an original bincode error, when one exists.
+Callers can classify each case by variant without parsing strings or inspecting
+an embedded I/O error.
+
+Installing a typed decoder pair takes precedence over the legacy failure
+callback regardless of registration order. Registering another pair replaces
+the previous decoder and handler. Calling `with_preamble::<T>()` clears the
+typed pair, the failure callback and any earlier success handler, so register
+the success handler again after `with_preamble`. The success handler is
+independent of the typed pair and still runs after a successful decode.
+
+Consumer decoder rejections use
+`wireframe_preamble_rejections_total{reason="decoder_rejection"}`. Framework
+failures use `wireframe_decode_rejections_total` with `path="preamble"` and
+fixed `reason` labels: `limit_exceeded` or `decode_error`. Each failure records
+only its selected counter. Consumer reason values are not metric labels.
+Shutdown can cancel the read or the typed callback, so a reply written by the
+callback is best-effort.
+
+Both `PreambleDecodeStep` and `PreambleRejection` are non-exhaustive.
+Downstream matches must include a wildcard fallback for future framework
+variants.
+
+`PreambleDecodeStep::try_map` maps a `Complete` step. When that step comes from
+`decode_bincode_prefix`, it runs after bincode has decoded the whole value; a
+custom decoder may complete at a protocol-specific stage. A staged handshake
+that must reject an earlier field can inspect that raw prefix in its decoder.
+This interim server API does not define the generic setup abstraction described
+by RFC 0005.
 
 When decoding fails or times out, an optional failure handler runs before the
 connection is closed. The handler is asynchronous and receives both the error
@@ -152,6 +203,39 @@ a handshake or reject the peer. A success handler that returns an error fails
 closed: the error is logged and the connection is closed without invoking
 `WireframeApp`, which lets the handler enforce pre-application access controls.
 Submit any rejection response before returning the error.
+
+A protocol that may leave framing after the handshake registers
+`on_preamble_decode_outcome` instead. The callback writes its handshake reply
+through a borrowed write-only view and cannot read, so bytes coalesced with the
+preamble stay for the hand-over handler. It returns `PreambleOutcome::Framed`
+to enter the application, or `PreambleOutcome::Handover` with a handler that
+takes the owned `TcpStream` and its unread bytes, plus an optional separate
+teardown. The handler future and its teardown run inside the tracked connection
+task, so the connection stays counted and server stop cancels the handler;
+`drained()` waits for both to finish. The application's setup and teardown
+hooks do not run for a handed-over connection. The two success registration
+methods share one slot, and the last one called wins.
+
+<!-- tested-example: configuration-005 -->
+```rust,no_run
+use futures::FutureExt;
+use wireframe::{
+    app::WireframeApp,
+    server::{PreambleOutcome, WireframeServer},
+};
+
+let server = WireframeServer::new(|| -> WireframeApp { WireframeApp::default() })
+    .on_preamble_decode_outcome(|_preamble: &(), _stream| {
+        async move {
+            Ok(PreambleOutcome::handover(|stream, unread| {
+                Box::pin(async move {
+                    let _ = (stream, unread);
+                })
+            }))
+        }
+        .boxed()
+    });
+```
 
 <!-- tested-example: configuration-004 -->
 ```rust,no_run

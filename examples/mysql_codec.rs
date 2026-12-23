@@ -1,9 +1,12 @@
 #![cfg(feature = "examples")]
-//! Example `MySQL` framing codec wired into a `WireframeApp`.
+//! Example `MySQL` classic packet-header codec wired into a `WireframeApp`.
 //!
-//! `MySQL` packets use a 4-byte header: 3-byte little-endian payload length and
-//! a 1-byte sequence number. The codec implementation lives in
-//! `wireframe::codec::examples` so tests can exercise it directly.
+//! The codec implements only the 4-byte classic packet header: a three-byte
+//! little-endian payload length and a one-byte sequence number. It does not
+//! reassemble continuation packets or empty terminator packets, does not track
+//! sequence numbers, and applies a configured payload limit. The codec
+//! implementation lives in `wireframe::codec::examples` so tests can exercise
+//! it directly.
 
 #![forbid(unsafe_code)]
 
@@ -19,7 +22,7 @@ fn main() -> io::Result<()> {
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .map_err(|error| io::Error::other(error.to_string()))?
         .with_codec(MysqlFrameCodec::new(1024))
-        .route(1, std::sync::Arc::new(|_: &Envelope| Box::pin(async {})))
+        .route(1, std::sync::Arc::new(|_: &Envelope, _| Box::pin(async {})))
         .map_err(|error| io::Error::other(error.to_string()))?;
 
     let _ = app;

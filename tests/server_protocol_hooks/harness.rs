@@ -89,7 +89,7 @@ pub(super) fn build_app(
     Ok(TestApp::default()
         .route_response(ROUTE, handler)?
         .with_protocol(RecordingProtocol::new(Arc::clone(log), terminator))
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(ended_notifier(ended))?)
 }
 
@@ -290,7 +290,7 @@ pub(super) fn decode_unmarked_envelope(body: &[u8]) -> TestResult<Envelope> {
 
 /// Handler that streams two frames, so the response owes a terminator.
 pub(super) fn stream_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![
                 Ok(Envelope::new(ROUTE, None, vec![1])),
@@ -309,7 +309,7 @@ pub(super) fn stream_handler() -> ResponseHandler<Envelope> {
 ///
 /// [`WireframeProtocol::handle_error`]: wireframe::hooks::WireframeProtocol::handle_error
 pub(super) fn failing_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async {
             let stream: FrameStream<Envelope, ()> = Box::pin(futures::stream::iter(vec![Err(
                 WireframeError::Protocol(()),
@@ -321,7 +321,7 @@ pub(super) fn failing_handler() -> ResponseHandler<Envelope> {
 
 /// Handler that answers with one complete response frame.
 pub(super) fn single_handler() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async { Response::Single(Envelope::new(ROUTE, None, vec![9])) })
     })
 }
@@ -332,7 +332,7 @@ pub(super) fn single_handler() -> ResponseHandler<Envelope> {
 /// completes if the connection keeps draining pushes while the handler is
 /// pending. A connection that waited for the handler first would deadlock.
 pub(super) fn push_then_reply(log: Arc<HookLog>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let hook_log = Arc::clone(&log);
         Box::pin(async move {
             let handle = hook_log

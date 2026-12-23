@@ -98,9 +98,21 @@ impl StreamTestEnvelope {
         }
     }
     pub(crate) fn terminator(correlation_id: CorrelationId) -> Self {
+        Self::end_of_stream(Some(correlation_id))
+    }
+
+    /// Build a terminator that carries no correlation identifier.
+    ///
+    /// This is the shape a protocol's `stream_end_frame` may emit, and the
+    /// only terminator shape a prepared server connection can send without
+    /// stamping it for the request.
+    pub(crate) fn terminator_without_correlation() -> Self { Self::end_of_stream(None) }
+
+    /// Build an end-of-stream frame with the given optional correlation.
+    fn end_of_stream(correlation_id: Option<CorrelationId>) -> Self {
         Self {
             id: TERMINATOR_ID,
-            correlation_id: Some(correlation_id),
+            correlation_id,
             payload: Payload::new(vec![]),
         }
     }

@@ -109,7 +109,7 @@ type BuiltInApp = WireframeApp<BincodeSerializer, (), Envelope, LengthDelimitedF
 const BUILT_IN_MAX_FRAME_LENGTH: usize = 256;
 
 /// Handler that leaves the request envelope untouched so the reply echoes it.
-fn echo_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope| Box::pin(async {})) }
+fn echo_handler() -> Handler<Envelope> { Arc::new(|_: &Envelope, _| Box::pin(async {})) }
 
 /// A running server plus the handles needed to stop it.
 struct RunningServer {

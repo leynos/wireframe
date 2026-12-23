@@ -204,7 +204,17 @@ pub(crate) async fn connect(address: SocketAddr) -> TestResult<Client> {
 
 /// Send one envelope frame carrying `payload` to `route`.
 pub(crate) async fn send_envelope(client: &mut Client, route: u32, payload: &[u8]) -> TestResult {
-    let envelope = Envelope::new(route, Some(1), payload.to_vec());
+    send_envelope_with(client, route, 1, payload).await
+}
+
+/// Send one envelope frame carrying `payload` and `correlation_id`.
+pub(crate) async fn send_envelope_with(
+    client: &mut Client,
+    route: u32,
+    correlation_id: u64,
+    payload: &[u8],
+) -> TestResult {
+    let envelope = Envelope::new(route, Some(correlation_id), payload.to_vec());
     let encoded = BincodeSerializer.serialize(&envelope)?;
     bounded("sending a request frame", client.send(Bytes::from(encoded))).await??;
     Ok(())
@@ -247,7 +257,7 @@ pub(crate) fn progressing_handler(
     received: Arc<Mutex<Vec<Vec<u8>>>>,
     first_chunk_seen: Arc<Notify>,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(collect_body(
             body,
             Arc::clone(&received),
@@ -258,7 +268,7 @@ pub(crate) fn progressing_handler(
 
 /// Handler that collects the request body without reporting any progress.
 pub(crate) fn recording_handler(received: Arc<Mutex<Vec<Vec<u8>>>>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(collect_body(body, Arc::clone(&received), None))
     })
 }
@@ -288,7 +298,7 @@ pub(crate) async fn collect_body(
 
 /// Handler that records how the request body ended and never replies.
 pub(crate) fn observing_handler(observed: Arc<Mutex<Option<io::ErrorKind>>>) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         Box::pin(observe_body_end(body, Arc::clone(&observed)))
     })
 }

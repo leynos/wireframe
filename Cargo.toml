@@ -44,6 +44,7 @@ tokio-util = { version = "0.7.16", features = ["rt", "codec", "io"] }
 tokio-stream = "0.1.17"
 futures = "0.3.31"
 async-trait = "0.1.89"
+bytebudget = "0.0.1-rc.1"
 bytes = "1.10.1"
 log = "0.4.28"
 dashmap = "6.1.0"
@@ -59,10 +60,12 @@ bb8 = { version = "0.9.1", optional = true }
 
 [dev-dependencies]
 itoa = "1.0"
+memchr = "2.7"
 tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 rstest = "0.29.0"
 rstest-bdd = "0.6.0"
 rstest-bdd-macros = { version = "0.6.0", features = ["strict-compile-time-validation"] }
+rstest-bdd-harness = "0.6.0"
 wireframe = { path = ".", features = ["test-support", "pool", "testkit"] }
 wireframe_testing = { path = "./wireframe_testing", features = ["runtime-benchmarks", "pipeline-benchmarks"] }
 logtest = "2.0.0"
@@ -74,6 +77,10 @@ googletest = "0.14.3"
 pretty_assertions = "1.4.1"
 async-stream = "0.3.6"
 serial_test = "4.0.1"
+# Documentation examples in the fixture and BDD guides use these; the workspace
+# builds them so the fences compile and run instead of being rendered untested.
+rstest_reuse = "0.7.2"
+tempfile = "3.20.0"
 metrics-util = "0.20.0"
 tracing-test = { version = "0.2.5", features = ["no-env-filter"] }
 mockall = "0.15.0"
@@ -257,8 +264,8 @@ path = "examples/ping_pong.rs"
 required-features = ["examples"]
 
 [[example]]
-name = "hotline_codec"
-path = "examples/hotline_codec.rs"
+name = "fixed_header_codec"
+path = "examples/fixed_header_codec.rs"
 required-features = ["examples"]
 
 [[example]]
@@ -283,6 +290,10 @@ path = "tests/bdd/mod.rs"
 required-features = ["advanced-tests"]
 
 [[test]]
+name = "client_fragmentation_assembly"
+path = "tests/client_fragmentation_assembly/mod.rs"
+
+[[test]]
 name = "bdd_pool"
 path = "tests/bdd_pool/mod.rs"
 required-features = ["advanced-tests", "pool"]
@@ -297,6 +308,20 @@ required-features = ["metrics"]
 [[test]]
 name = "connection"
 path = "tests/connection/mod.rs"
+
+# The close observability case asserts error counters through the optional
+# `metrics` dependency, so the target only builds when that feature is enabled.
+[[test]]
+name = "connection_close_observability"
+path = "tests/connection_close_observability.rs"
+required-features = ["metrics"]
+
+# The setup preemption case asserts a close counter through the optional
+# `metrics` dependency, so the target only builds when that feature is enabled.
+[[test]]
+name = "setup_preemption_observability"
+path = "tests/setup_preemption_observability.rs"
+required-features = ["metrics"]
 
 [[test]]
 name = "formal_tooling"
@@ -354,6 +379,11 @@ name = "runtime_ownership_baselines_alloc"
 path = "benches/runtime_ownership_baselines_alloc/main.rs"
 harness = false
 required-features = ["test-support", "pool"]
+
+[[bench]]
+name = "resp_line_search"
+harness = false
+required-features = ["examples"]
 
 [profile.dev]
 incremental = false

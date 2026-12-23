@@ -23,6 +23,7 @@ use super::{ServerError, ServerShutdown, observe_supervisor_termination};
 use crate::metrics::SERVER_SUPERVISOR_ABNORMAL_TERMINATIONS;
 use crate::{
     app::{Envelope, ResponseHandler, WireframeApp},
+    close::DrainSignal,
     codec::{FrameCodec, LengthDelimitedFrameCodec},
     response::{FrameStream, Response},
     serializer::{BincodeSerializer, Serializer},
@@ -65,9 +66,13 @@ async fn observe_supervisor_outcome(
     let (terminal_tx, terminal_rx) = watch::channel(None);
     observe_supervisor_termination(supervisor, terminal_tx).await;
 
-    ServerShutdown::new(CancellationToken::new(), terminal_rx)
-        .drained()
-        .await
+    ServerShutdown::new(
+        CancellationToken::new(),
+        DrainSignal::default(),
+        terminal_rx,
+    )
+    .drained()
+    .await
 }
 
 /// Builds the current-thread runtime used by synchronous observability tests.
@@ -220,7 +225,7 @@ type HeldClient = Framed<TcpStream, <LengthDelimitedFrameCodec as FrameCodec>::D
 
 /// Handle a request with a stream that stalls after its first frame.
 fn held_handler(started: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let handler_started = Arc::clone(&started);
         let handler_release = Arc::clone(&release);
         Box::pin(async move {

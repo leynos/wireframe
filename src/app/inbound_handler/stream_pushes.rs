@@ -21,7 +21,7 @@ use super::{
         recovery_codec::DecodedItem,
     },
     frames::InboundExpiry,
-    push_service::{PushBatch, PushTransport, deliver_pushes, drain_queued},
+    push_service::{PushBatch, PushBatchEnd, PushTransport, deliver_pushes, write_bounded},
     recovery::hold_or_end,
     stream_actions::finish_step,
     stream_dispatch::Connection,
@@ -33,6 +33,7 @@ use crate::{
     codec::FrameCodec,
     connection::{ConnectionActor, PendingPushes},
     frame::FrameMetadata,
+    hooks::ErasedProtocolError,
     message::{DecodeWith, EncodeWith},
     request::QueuedBytes,
     serializer::Serializer,
@@ -61,7 +62,7 @@ where
     /// forwarded once the batch has been written.
     pub(super) async fn write_pushes(
         &mut self,
-        state: &mut LoopState,
+        state: &mut LoopState<'_>,
         pushes: PendingPushes<F::Frame>,
         queued: QueuedBytes,
     ) -> io::Result<Step> {
@@ -85,6 +86,7 @@ where
             // connection now, so a truncation is observed even mid-write.
             let held_reader = &mut **reader;
             let mut held = held_reader.map(|read: io::Result<DecodedItem<F::Frame>>| {
+                // Whatever is read here is buffered, so this is its arrival.
                 read.and_then(|item| hold_or_end(item, recovery))
             });
             let mut transport = PushTransport {
@@ -107,18 +109,15 @@ where
                 ),
                 peer_eof,
                 shutdown,
+                close: self.close,
             };
             deliver_pushes(&mut transport, &mut **actor, batch).await?
         };
         // The reader is owed the next pass, so a continuously ready push lane
         // cannot win every biased select and starve the client's frames.
         state.serve_read_first = true;
-        if !written {
-            // A push abandoned mid-frame leaves a partial frame on the wire, so
-            // the exchange cannot be resumed: abort the live body and close
-            // instead of writing an expiry reply after the broken frame.
-            state.streams.abort();
-            return Ok(Step::Closed);
+        if let Some(step) = self.batch_end_step(state, written) {
+            return Ok(step);
         }
         if evicted.is_empty() {
             return Ok(Step::Continue);
@@ -129,8 +128,46 @@ where
         Ok(finish_step(dispatch))
     }
 
+    /// The step a completed push batch leaves the loop with.
+    ///
+    /// A stopped or drained batch ends the connection. A stopped batch may
+    /// have left a partial frame on the wire, so the exchange cannot be
+    /// resumed, and a drain is flush evidence only once the live exchange has
+    /// settled: an aborted body leaves the connection abandoned.
+    fn batch_end_step(&self, state: &mut LoopState, ended: PushBatchEnd) -> Option<Step> {
+        match ended {
+            PushBatchEnd::Continue => None,
+            PushBatchEnd::Stopped => {
+                state.streams.abort();
+                Some(Step::Closed)
+            }
+            PushBatchEnd::Drained => {
+                if !state.streams.is_live() {
+                    self.actor.record_flushed();
+                }
+                state.streams.abort();
+                Some(Step::Closed)
+            }
+        }
+    }
+
     /// Deliver frames still queued when the peer stopped writing.
-    pub(super) async fn drain_pushes(&mut self) -> io::Result<()> {
+    ///
+    /// Returns whether every frame was written; a write the peer or the
+    /// server stopped abandons the frames behind it.
+    pub(super) async fn drain_pushes(&mut self) -> io::Result<bool> {
+        self.close_with_pushes(Vec::new()).await
+    }
+
+    /// Deliver the queued frames, then `closing`, to a connection that is ending.
+    ///
+    /// The queued frames go first so the frames a protocol supplies for the
+    /// close are the last the peer reads. Every write is bounded by the stop
+    /// token and the idle grace, so a peer that stopped reading cannot hold a
+    /// closing connection open; frames behind an abandoned write are dropped.
+    ///
+    /// Returns whether every frame was written.
+    pub(super) async fn close_with_pushes(&mut self, closing: Vec<F::Frame>) -> io::Result<bool> {
         let serializer = self.ctx.serializer;
         let codec = self.ctx.codec;
         let shutdown = self.shutdown;
@@ -147,7 +184,18 @@ where
             pipeline: &mut inbound.pipeline,
             diagnostics: push_diagnostics::<F>(&**actor),
         };
-        drain_queued(&mut transport, &mut **actor, shutdown).await
+        let queued = actor.take_pending_pushes();
+        if write_bounded(&mut transport, &mut **actor, queued, shutdown).await? {
+            write_bounded(
+                &mut transport,
+                &mut **actor,
+                PendingPushes::mixed(closing),
+                shutdown,
+            )
+            .await
+        } else {
+            Ok(false)
+        }
     }
 }
 
@@ -157,8 +205,8 @@ pub(super) fn push_event<T>(pushes: Option<PendingPushes<T>>) -> Event<T> {
 }
 
 /// Identity this connection reports when it abandons a push write.
-const fn push_diagnostics<F>(
-    actor: &ConnectionActor<Envelope, (), F::Frame>,
+pub(super) const fn push_diagnostics<F>(
+    actor: &ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
 ) -> PushWriteDiagnostics
 where
     F: FrameCodec,

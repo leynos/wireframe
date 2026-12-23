@@ -1,4 +1,9 @@
 //! Unit coverage for connection-local runtime finalization.
+//!
+//! The cases drive `ConnectionRuntime` through cancellation, a decode
+//! rejection and a teardown panic, and assert that teardown runs at most once
+//! and only for a connection whose setup state was armed. The finalizer tests
+//! cover the transition from not-set-up through armed to finalized.
 
 use std::{
     io,
@@ -44,7 +49,7 @@ type TestPrepared = PreparedApp<BincodeSerializer, (), Envelope>;
 fn app_with_teardown(calls: Arc<AtomicUsize>) -> WireframeApp {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build application")
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook")
         .on_connection_teardown(counting_teardown(calls))
         .expect("register teardown hook")
@@ -59,9 +64,10 @@ async fn prepared_with_teardown(calls: Arc<AtomicUsize>) -> TestPrepared {
 }
 
 /// Borrow the prepared application as the runtime's processing context.
-fn context<'a, C, F>(
+pub(super) fn context<'a, C, F>(
     prepared: &'a PreparedApp<BincodeSerializer, C, Envelope, F>,
     shutdown: &'a CancellationToken,
+    drain: &'a crate::close::DrainSignal,
 ) -> ConnectionProcessingContext<'a, BincodeSerializer, C, Envelope, F>
 where
     C: Send + 'static,
@@ -70,22 +76,25 @@ where
     ConnectionProcessingContext {
         routes: &prepared.routes,
         streaming_routes: &prepared.streaming_routes,
+        fallback: prepared.fallback.as_ref(),
         serializer: prepared.serializer.as_ref(),
         codec: &prepared.codec,
-        on_connect: prepared.on_connect.as_deref(),
+        on_connect: prepared.on_connect.as_ref(),
         on_disconnect: prepared.on_disconnect.as_deref(),
         message_assembler: prepared.message_assembler.as_deref(),
         fragmentation: prepared.fragmentation,
         protocol_hooks: prepared.protocol_hooks(),
         memory_budgets: prepared.memory_budgets,
-        max_concurrent_assemblies: prepared.max_concurrent_assemblies,
+        message_assembly: prepared.message_assembly,
         read_timeout_ms: prepared.read_timeout_ms,
+        inactivity: prepared.inactivity,
         shutdown,
+        drain,
         push_queues: prepared.push_queues(),
         session_registry: Arc::clone(&prepared.session_registry),
         // These cases drive a duplex stream rather than an accepted socket,
         // so there is no peer address to report.
-        peer_addr: None,
+        origin: crate::hooks::ConnectionOrigin::default(),
         recovery_hook: prepared.recovery_hook.as_deref(),
         recovery_config: prepared.recovery_config.clone(),
     }
@@ -105,7 +114,8 @@ where
     // A connection with no externally supplied signal still needs a token that
     // is never cancelled, mirroring the compatibility entry points.
     let shutdown = cancellation.unwrap_or_default();
-    process_connection(stream, context(prepared, &shutdown)).await
+    let drain = crate::close::DrainSignal::never();
+    process_connection(stream, context(prepared, &shutdown, &drain)).await
 }
 
 /// Cancellation requested before the first read still finalizes exactly once.
@@ -222,7 +232,7 @@ async fn decode_rejection_runs_teardown_once() {
     let prepared = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build application")
         .with_codec(BadCodec)
-        .on_connection_setup(|| async {})
+        .on_connection_setup(|_| async {})
         .expect("register setup hook")
         .on_connection_teardown(counting_teardown(Arc::clone(&calls)))
         .expect("register teardown hook")

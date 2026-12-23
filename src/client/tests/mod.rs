@@ -1,9 +1,22 @@
 //! Unit tests for the wireframe client runtime.
 
+mod assembly;
 mod error_handling;
+mod fragmentation;
+mod frame_codec;
+mod frame_hooks;
+#[cfg(feature = "pool")]
+mod frame_hooks_pool;
+mod frame_hooks_property;
+mod frame_hooks_retype;
+mod frame_hooks_stream;
+mod frame_hooks_streaming;
+mod frame_hooks_support;
 mod helpers;
 mod lifecycle;
 mod messaging;
+mod multiplex;
+mod multiplex_property;
 #[cfg(feature = "pool")]
 mod pool;
 #[cfg(feature = "pool")]
@@ -12,10 +25,14 @@ mod pool_concurrency;
 mod pool_handle;
 #[cfg(feature = "pool")]
 mod pool_lifecycle;
+mod preamble_builder;
+mod preamble_error;
+mod preamble_exchange;
 mod request_hooks;
 mod request_hooks_support;
 mod send_streaming;
 mod send_streaming_config;
+mod send_streaming_header;
 mod send_streaming_infra;
 mod send_streaming_timeout;
 mod streaming;
@@ -23,8 +40,17 @@ mod streaming_helpers;
 mod streaming_helpers_support;
 mod streaming_infra;
 mod streaming_parity;
+mod streaming_terminator;
 mod tracing;
 mod tracing_streaming;
+mod unsolicited;
+#[cfg(feature = "metrics")]
+mod unsolicited_metrics;
+mod unsolicited_properties;
+mod unsolicited_stream;
+mod unsolicited_stream_errors;
+mod unsolicited_stream_routing;
+mod unsolicited_support;
 
 use std::time::Duration;
 

@@ -1,0 +1,19 @@
+error[E0277]: `Cell<u32>` cannot be shared between threads safely
+  --> tests/ui/connection_view_state_requires_send_sync.rs:12:55
+   |
+12 |     let _view = ConnectionView::detached().with_state(&state);
+   |                                            ---------- ^^^^^^ `Cell<u32>` cannot be shared between threads safely
+   |                                            |
+   |                                            required by a bound introduced by this call
+   |
+   = help: the trait `Sync` is not implemented for `Cell<u32>`
+   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` or `std::sync::atomic::AtomicU32` instead
+note: required by a bound in `ConnectionView::<'conn>::with_state`
+  --> src/app/connection_view.rs
+   |
+   | impl<'conn> ConnectionView<'conn> {
+...
+   |     pub fn with_state<T>(self, state: &T) -> ConnectionView<'_>
+   |     where
+   |         T: Any + Send + Sync,
+   |                         ^^^^ required by this bound in `ConnectionView::<'conn>::with_state`

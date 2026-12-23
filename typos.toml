@@ -67,6 +67,7 @@ extend-ignore-re = [
     "impl<F,\\ Ser,\\ Ctx,\\ E,\\ Codec>",
     "install-mold",
     "mold --version",
+    "spawn_wireframe_server_and_connect<F,\\ T,\\ Ser,",
     "st\\(start_paused\\ =\\ true,\\ flavor\\ =\\ \"current_thread\"\\)\\]",
     "sudo apt-get install -y mold",
 ]

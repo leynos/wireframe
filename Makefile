@@ -1,4 +1,4 @@
-.PHONY: help all clean test prepare-nested-builds prepare-compile-error prepare-loom-api-surface test-doc test-documentation-contracts test-wireframe-testing test-ui test-feature-gate test-pool-no-metrics unsafe-boundary bless-ui test-workflow-contracts test-loom doctest-benchmark
+.PHONY: help all clean test prepare-nested-builds prepare-compile-error prepare-connector-ui prepare-loom-api-surface test-doc test-documentation-contracts test-wireframe-testing test-ui test-feature-gate test-pool-no-metrics unsafe-boundary bless-ui test-workflow-contracts test-loom doctest-benchmark
 .PHONY: lint-python-docs
 .PHONY: bench-codec bench-runtime-ownership bench build dev-build dev-test release lint fmt check-fmt markdownlint nixie typecheck
 .PHONY: spelling
@@ -153,18 +153,21 @@ test: ## Run all tests (bdd + unit/integration)
 	$(BUILD_DOCUMENTATION_EXAMPLES)
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test --workspace --all-targets --all-features $(BUILD_JOBS)
 
-# Pay for the nested builds that two test binaries start inside their own timed
+# Pay for the nested builds that three test binaries start inside their own timed
 # bodies, with no wall-clock cap: on a saturated host the wait for a compile
 # slot can outlast any fixed allowance, and a kill timer on that wait cancels a
 # nextest run with no test executed. The nextest setup scripts in
 # `.config/nextest.toml` delegate here before any test starts. `make test` runs
 # plain `cargo test`, which has no setup scripts and no per-test timers, so it
-# does not depend on these targets. Both take the caller's environment (flags,
+# does not depend on these targets. All take the caller's environment (flags,
 # `CARGO_TARGET_DIR`, and for loom `CARGO_ENCODED_RUSTFLAGS`), so the warm-up
-# builds under exactly the flags the nextest run uses, and both build `--frozen`
+# builds under exactly the flags the nextest run uses, and all build `--frozen`
 # (locked and offline): fetch first.
 prepare-compile-error: ## Warm the trybuild fixtures that compile_tests builds
 	$(CARGO) test --frozen --all-features --test compile_error $(BUILD_JOBS) -- --exact compile_tests
+
+prepare-connector-ui: ## Warm the connector UI trybuild fixtures
+	$(CARGO) test --frozen --all-features -p wireframe_testing --test connector_ui $(BUILD_JOBS) -- --exact connector_contracts
 
 prepare-loom-api-surface: ## Warm the loom API-surface check (needs --cfg loom in the caller's flags)
 	$(CARGO) test --frozen -p wireframe_testing --test loom_api_surface --features runtime-benchmarks $(BUILD_JOBS)
@@ -174,6 +177,9 @@ prepare-nested-builds: prepare-compile-error ## Warm the compile_tests build (no
 test-wireframe-testing: ## Run the wireframe_testing companion crate's tests
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test -p wireframe_testing --all-targets --all-features $(BUILD_JOBS)
 
+# Serial: xdist on ubicloud-standard-2 was slower (75 s against 55 to 64 s;
+# https://github.com/leynos/wireframe/pull/1039), because the suite's cost is a
+# few real-Cargo contracts that contend for the runner's two vCPUs.
 test-workflow-contracts: ## Validate workflow invocation contracts
 	$(CV005_CONTRACTS) check --repository .
 	$(PYTHON_NO_BYTECODE_ENV) uv run --with 'pytest>=8' --with 'pyyaml>=6' --with 'hypothesis>=6' pytest tests/workflow_contracts -q
@@ -181,6 +187,17 @@ test-workflow-contracts: ## Validate workflow invocation contracts
 test-loom: ## Run Loom models and test-support API checks under --cfg loom
 	LOOM_MAX_PREEMPTIONS=$(LOOM_MAX_PREEMPTIONS) RUSTFLAGS="--cfg loom" $(CARGO) test -p $(LOOM_CRATE) $(BUILD_JOBS)
 	CARGO_ENCODED_RUSTFLAGS="--cfg=loom" $(CARGO) test -p wireframe_testing --test loom_api_surface --features runtime-benchmarks $(BUILD_JOBS)
+
+# The scheduled Loom lane builds the library with warnings denied, and its
+# failure mode is silent: a diagnostic stops the build before a model runs.
+# This target reproduces that configuration in the blocking lane, with metrics
+# both on and off, because the two configurations dead-code different items.
+# Both flags travel through CARGO_ENCODED_RUSTFLAGS, joined by the ASCII unit
+# separator, so the check runs under exactly the configuration the lane uses.
+.PHONY: check-loom-warnings
+check-loom-warnings: ## Check the Loom library builds with warnings denied
+	CARGO_ENCODED_RUSTFLAGS="$$(printf '%s\037%s' '--cfg=loom' '-Dwarnings')" $(CARGO) check -p wireframe --lib --features pool,test-support $(BUILD_JOBS)
+	CARGO_ENCODED_RUSTFLAGS="$$(printf '%s\037%s' '--cfg=loom' '-Dwarnings')" $(CARGO) check -p wireframe --lib --no-default-features --features pool,test-support,serializer-bincode $(BUILD_JOBS)
 
 test-doc: ## Run doctests across all features
 	RUSTFLAGS="$(DEV_WARNING_FLAGS)" $(CARGO) $(DEV_FAST) test --workspace --doc --all-features $(BUILD_JOBS)
@@ -192,6 +209,7 @@ test-documentation-contracts: ## Validate documented examples, commands and link
 
 test-ui: ## Run trybuild compile-time API tests
 	$(CARGO) test --test compile_error
+	$(CARGO) test -p wireframe_testing --test connector_ui
 	CARGO_ENCODED_RUSTFLAGS="--cfg=loom" $(CARGO) test -p wireframe_testing --test loom_api_surface --features runtime-benchmarks
 
 # Trybuild forwards the harness features to its fixture, and this workspace's
@@ -223,7 +241,8 @@ publish-crates: ## Publish the workspace to crates.io (release workflow only)
 	RUSTFLAGS="$(RELEASE_RUSTFLAGS)" $(LADING_INSTALLED) publish --workspace-root . --live --forbid-dirty --skip-preflight --expect-digests "$(EXPECTED_DIGESTS)"
 
 # Python 3.14 matches the release workflow. Doctests run too, so each module's
-# examples stay true.
+# examples stay true. Serial: the suite is 266 quick tests (about 4 s
+# in CI), so xdist's worker start-up would cost more than it saves.
 test-release-scripts: ## Test the scripts that authorize and verify a release
 	$(PYTHON_NO_BYTECODE_ENV) PYTHONPATH=scripts/release:scripts/release/tests \
 		$(UV) run --no-project --python 3.14 --with 'pytest>=8' --with 'hypothesis>=6' \

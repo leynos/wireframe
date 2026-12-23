@@ -22,6 +22,18 @@ Feature: Client streaming response consumption
     When the client sends a streaming request
     Then a StreamCorrelationMismatch error is returned
 
+  Scenario: Client accepts a terminator without a correlation ID
+    Given a streaming server that ends the stream with an unstamped terminator
+    When the client sends a streaming request
+    Then 3 data frames are received
+    And the stream terminates cleanly
+
+  Scenario: Client rejects a terminator with a mismatched correlation ID
+    Given a streaming server that ends the stream with another request's correlation
+    When the client sends a streaming request
+    Then 3 data frames are received
+    And a StreamCorrelationMismatch error is returned
+
   Scenario: Client handles server disconnect during stream
     Given a streaming server that disconnects after 2 frames
     When the client sends a streaming request

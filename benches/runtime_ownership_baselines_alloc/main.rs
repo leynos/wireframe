@@ -114,5 +114,8 @@ fn main() {
 
     criterion.final_summary();
 
-    observe_contended_pool_allocations(&runtime);
+    expect_bench(
+        observe_contended_pool_allocations(&runtime),
+        "contended allocation observation failed",
+    );
 }

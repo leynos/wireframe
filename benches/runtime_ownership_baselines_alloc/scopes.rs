@@ -14,6 +14,7 @@ use tokio::runtime::Runtime;
 use wireframe_testing::{
     benchmark_alloc_support::count_allocations,
     runtime_ownership_benchmarks::{
+        ACQUISITION_STRATEGIES,
         AcquisitionMode,
         ActorWorkload,
         CancellationMode,
@@ -164,8 +165,9 @@ pub(crate) struct AllocationWorkloads {
     configured_startup: ConfiguredStartupWorkload,
     /// The configured application built, prepared, and dropped, serving none.
     configured_preparation: ConfiguredStartupWorkload,
-    /// Uncontended acquire/release at the named baseline pool sizes.
-    pool_workloads: [PoolWorkload; POOL_SIZES.len()],
+    /// Uncontended acquire/release at the named baseline pool sizes, for both
+    /// acquisition routes.
+    pool_workloads: Vec<PoolWorkload>,
 }
 
 impl AllocationWorkloads {
@@ -213,11 +215,17 @@ impl AllocationWorkloads {
                 },
                 phase: ConfiguredPhase::PreparationOnly,
             },
-            pool_workloads: POOL_SIZES.map(|pool_size| PoolWorkload {
-                pool_size,
-                mode: AcquisitionMode::Uncontended,
-                ..PoolWorkload::default()
-            }),
+            pool_workloads: ACQUISITION_STRATEGIES
+                .into_iter()
+                .flat_map(|strategy| {
+                    POOL_SIZES.into_iter().map(move |pool_size| PoolWorkload {
+                        pool_size,
+                        mode: AcquisitionMode::Uncontended,
+                        strategy,
+                        ..PoolWorkload::default()
+                    })
+                })
+                .collect(),
         }
     }
 }
@@ -274,6 +282,7 @@ pub(crate) fn allocation_scopes(runtime: &Runtime) -> Vec<AllocationScope<'_>> {
                 label: workload.label(),
                 count: Box::new(move || {
                     count_pool_acquisition_window(runtime, workload, iterations)
+                        .map_err(|error| error.to_string())
                 }),
                 replay: Box::new(move || run_pool_acquisition(runtime, workload, iterations)),
             }),

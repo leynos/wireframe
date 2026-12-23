@@ -80,7 +80,7 @@ async fn build_probed_app(
             Arc::new(AtomicUsize::new(0)),
         ))
         .route(1, handler)?
-        .on_connection_setup(move || {
+        .on_connection_setup(move |_| {
             let _keep_alive = setup_probe.id();
             let recorder = setup_tokens.clone();
             let id = setup_next.fetch_add(1, Ordering::SeqCst);
@@ -123,7 +123,7 @@ async fn connection_and_root_clone_keep_every_probe_alive() -> TestResult<()> {
     let release = Arc::new(Notify::new());
     let handler_gate = Arc::clone(&entered);
     let handler_release = Arc::clone(&release);
-    let handler: Handler<Envelope> = Arc::new(move |_envelope: &Envelope| {
+    let handler: Handler<Envelope> = Arc::new(move |_envelope: &Envelope, _| {
         let call_entered = Arc::clone(&handler_gate);
         let call_release = Arc::clone(&handler_release);
         Box::pin(async move {

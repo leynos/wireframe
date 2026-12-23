@@ -38,7 +38,7 @@ where
     S: TestSerializer + Default,
 {
     wireframe::app::WireframeApp::<S, (), Envelope>::with_serializer(serializer)?
-        .route(1, Arc::new(|_| Box::pin(async {})))
+        .route(1, Arc::new(|_, _| Box::pin(async {})))
 }
 
 macro_rules! impl_test_serializer_boilerplate {

@@ -14,7 +14,7 @@ use wireframe::{
 };
 use wireframe_testing::{
     benchmark_alloc_support::AllocationTraffic,
-    codec_benchmarks::{LARGE_PAYLOAD_BYTES, PayloadClass, payload_for_class},
+    codec_benchmarks::{CodecUnderTest, LARGE_PAYLOAD_BYTES, PayloadClass, payload_for_class},
 };
 
 use crate::support::{WINDOW_SLACK_BYTES, outbound_traffic, traffic};
@@ -30,7 +30,7 @@ use crate::support::{WINDOW_SLACK_BYTES, outbound_traffic, traffic};
 pub(super) fn production_outbound_allocates_one_payload() {
     for payload_class in [PayloadClass::Small, PayloadClass::Large] {
         let payload_bytes = payload_class.len();
-        let traffic = outbound_traffic(payload_class);
+        let traffic = outbound_traffic(payload_class, CodecUnderTest::LengthDelimited);
 
         assert!(
             traffic.bytes >= payload_bytes,

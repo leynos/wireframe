@@ -106,6 +106,16 @@ where
             .map_err(|_| ClientError::disconnected())
     }
 
+    /// Report how many protocol-gate permits are currently free.
+    ///
+    /// The gate holds exactly one permit, so the count tells tests whether a
+    /// lease still owns the reservation or a cancellation released it.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn available_protocol_permits(&self) -> usize {
+        self.protocol_gate.available_permits()
+    }
+
     /// Check out a healthy connection, refreshing an idle one before use.
     ///
     /// `pending_responses` is the checking-out lease's unread-reply count. An

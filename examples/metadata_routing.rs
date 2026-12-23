@@ -92,7 +92,7 @@ async fn run() -> io::Result<()> {
         .buffer_capacity(MAX_FRAME)
         .route(
             1,
-            Arc::new(|_env: &Envelope| {
+            Arc::new(|_env: &Envelope, _| {
                 Box::pin(async move {
                     tracing::info!("received ping message");
                 })
@@ -101,7 +101,7 @@ async fn run() -> io::Result<()> {
         .map_err(|error| io::Error::other(error.to_string()))?
         .route(
             2,
-            Arc::new(|_env: &Envelope| {
+            Arc::new(|_env: &Envelope, _| {
                 Box::pin(async move {
                     tracing::info!("received pong message");
                 })

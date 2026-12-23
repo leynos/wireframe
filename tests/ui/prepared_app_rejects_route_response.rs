@@ -7,7 +7,7 @@ use wireframe::{
 
 #[tokio::main]
 async fn main() {
-    let handler: ResponseHandler<Envelope> = std::sync::Arc::new(|_| {
+    let handler: ResponseHandler<Envelope> = std::sync::Arc::new(|_, _| {
         Box::pin(async { Response::<Envelope, ()>::Empty })
     });
     let prepared = WireframeApp::<BincodeSerializer, (), Envelope>::new()

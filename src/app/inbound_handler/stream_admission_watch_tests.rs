@@ -22,12 +22,11 @@ use std::{
 use bytes::Bytes;
 use futures::SinkExt;
 use tokio::sync::Notify;
-use wireframe_testing::{TestError, TestResult};
 
 #[cfg(feature = "metrics")]
 use super::super::stream_outcome_support::{paused_block_on, recorded};
 use super::{
-    STALLED_BODY_BOUND,
+    super::stream_types::STALLED_BODY_BOUND,
     watch_support::{
         App,
         STEP_WAIT,
@@ -44,10 +43,20 @@ use super::{
 #[cfg(feature = "metrics")]
 use crate::metrics::StreamingBodyOutcome;
 use crate::{
-    app::{BudgetBytes, Envelope, MemoryBudgets, ResponseHandler, StreamingHandler, WireframeApp},
+    app::{
+        BudgetBytes,
+        Envelope,
+        MAX_MESSAGE_ASSEMBLY_EXPIRY,
+        MemoryBudgets,
+        MessageAssemblyConfig,
+        ResponseHandler,
+        StreamingHandler,
+        WireframeApp,
+    },
     request::{RequestBodyStream, RequestParts},
     response::Response,
     test_helpers::{TestAssembler, continuation_frame_payload, first_frame_payload},
+    testkit::{TestError, TestResult},
 };
 
 /// Route whose streaming handler never reads its body.
@@ -74,14 +83,14 @@ const CONNECTION_BUDGET: usize = 500;
 ///
 /// The teardown bound is a whole read timeout, so a little slack is allowed on
 /// top for scheduling at one virtual instant.
-const END_WAIT: Duration = Duration::from_millis(200);
+pub(super) const END_WAIT: Duration = Duration::from_millis(200);
 
 /// Bound for a scenario that only settles once the stall bound has passed.
 ///
 /// The clock is paused, so reaching the bound costs no real time, and the
 /// slack lets the reply and the close arrive at the same virtual instant as
 /// the body that was abandoned for them.
-fn past_stall_bound() -> Duration { STALLED_BODY_BOUND + STEP_WAIT }
+pub(super) fn past_stall_bound() -> Duration { STALLED_BODY_BOUND + STEP_WAIT }
 
 /// Handler that announces itself and then never touches its body.
 ///
@@ -93,7 +102,7 @@ fn stalled_handler(
     release: Arc<Notify>,
     read: Arc<AtomicUsize>,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, body: RequestBodyStream| {
+    Arc::new(move |_parts: RequestParts, body: RequestBodyStream, _| {
         let start_signal = Arc::clone(&started);
         let release_signal = Arc::clone(&release);
         let counted = Arc::clone(&read);
@@ -113,7 +122,7 @@ fn stalled_handler(
 /// The reply is the probe: it can only be written once the stalled body has
 /// been failed and the frame buffered behind it dispatched.
 fn probe_reply() -> ResponseHandler<Envelope> {
-    Arc::new(|_request: &Envelope| {
+    Arc::new(|_request: &Envelope, _| {
         Box::pin(async { Response::Single(Envelope::new(PROBE_ROUTE, None, PROBE_REPLY.to_vec())) })
     })
 }
@@ -125,6 +134,16 @@ fn budget(bytes: usize) -> TestResult<BudgetBytes> {
         .ok_or_else(|| format!("a budget of {bytes} bytes must be non-zero").into())
 }
 
+/// Expiry that keeps a partial assembly alive for a whole paused-clock test.
+///
+/// `MessageAssemblyState` stamps its deadlines with `std::time::Instant`, which
+/// a paused Tokio clock never advances. Under the 30 second default, a scenario
+/// whose virtual time passes that mark sees the converted deadline overdue and
+/// the loop spins on it for 30 real seconds. No scenario relies on an assembly
+/// expiring, so the expiry is the longest the configuration accepts, 24 hours,
+/// beyond any virtual time they reach.
+const ASSEMBLY_EXPIRY: Duration = MAX_MESSAGE_ASSEMBLY_EXPIRY;
+
 /// Build the application every scenario drives.
 fn stalled_app(handler: StreamingHandler) -> TestResult<App> {
     let budgets = MemoryBudgets::new(
@@ -134,6 +153,7 @@ fn stalled_app(handler: StreamingHandler) -> TestResult<App> {
     );
     WireframeApp::new()
         .map(|app| app.with_message_assembler(TestAssembler))
+        .map(|app| app.message_assembly(MessageAssemblyConfig::new().with_expiry(ASSEMBLY_EXPIRY)))
         .and_then(|app| app.streaming_route(STALLED_ROUTE, handler))
         .and_then(|app| app.route_response(PROBE_ROUTE, probe_reply()))
         .map(|app| app.memory_budgets(budgets))
@@ -357,3 +377,9 @@ async fn a_chunk_stalled_behind_a_buffered_frame_ends_its_body() -> TestResult {
     joined??;
     Ok(())
 }
+
+// The connection-level admission-expiry scenario lives apart to keep this
+// module within the line cap.
+#[cfg(feature = "metrics")]
+#[path = "stream_admission_expiry_tests.rs"]
+mod expiry_tests;

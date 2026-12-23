@@ -109,7 +109,7 @@ impl WireframeProtocol for ContextRecordingProtocol {
 }
 
 /// Handler that accepts an envelope and returns an empty response payload.
-fn echo_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope| Box::pin(async {})) }
+fn echo_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope, _| Box::pin(async {})) }
 
 /// Build an app that routes [`echo_handler`] through a marking protocol.
 fn marked_app(calls: &Arc<AtomicUsize>) -> TestResult<ResponseApp> {

@@ -225,6 +225,11 @@ pub trait FragmentStrategy: 'static + Send + Sync {
 }
 ```
 
+The delivered implementation uses `FragmentHeader` with a mandatory `MessageId`
+and `FragmentIndex`; the `FragmentMeta` shape above is a protocol-strategy
+sketch. `Reassembler` retains no total-length hint and grows its payload buffer
+as fragments arrive rather than pre-allocating from one.
+
 ### 4.2 Configuration
 
 Developers will enable fragmentation by adding the `FragmentAdapter` to their
@@ -276,45 +281,58 @@ against errors and attacks.
 2. **Payload Extraction:** Once a header is decoded, the adapter ensures the
    full payload for that fragment is available in the buffer before proceeding.
 
-3. **Multiplexed State Management:**
+3. **Multiplexed State Management:** Every fragment carries a mandatory
+   `MessageId` in its `FragmentHeader`; `Reassembler` has no non-multiplexed
+   single-series mode. The adapter looks the identity up in its `buffers` map.
 
-   - If `meta.msg_id` is `None`, the fragment is treated as a standalone message
-     (if `is_final`) or an error (if not `is_final` and a non-multiplexed
-     reassembly is already in progress).
+   - **New Message:** When the identity is unknown:
 
-   - If `meta.msg_id` is `Some(id)`, the adapter accesses the
-     `reassembly_buffers` map.
+     - A first fragment must carry `FragmentIndex::zero()`; any other index is
+       an ordering error.
 
-   - **New Message (**`.entry().or_insert_with(...)`**):**
+     - If the fragment is final, it is a single-fragment message. It is
+       returned immediately without being buffered or charged against the
+       aggregate caps.
 
-     - If `meta.is_final` is true, this is a single-fragment message. It is
-       passed down the chain immediately without being buffered.
+     - Otherwise, the per-message and aggregate admission checks run before a
+       `PartialMessage` is created. The partial stores the ordering tracker
+       (`FragmentSeries`), the concatenated payload buffer, and the
+       `started_at` timestamp used for expiry. The payload is copied from the
+       fragment on arrival; no total-length hint is retained and the buffer is
+       not pre-allocated from one.
 
-     - If `meta.is_final` is false, a new `PartialMessage` is created. The
-       buffer is pre-allocated if `meta.total_message_len` is `Some`, and
-       `expected_total` stores this hint. The `started_at` timestamp is
-       recorded.
+   - **Continuing Message:**
 
-   - **Continuing Message (**`.get_mut()`**):**
+     - Duplicate fragment indices are suppressed without appending bytes,
+       while indices ahead of the expected position are ordering errors and
+       drop the partial.
 
-     - The `last_sequence` is checked to ensure fragments are monotonic.
-       Duplicate fragments (repeated indices) are suppressed, while
-       out-of-order fragments (indices ahead of the expected position) result
-       in an error and the `PartialMessage` being dropped.
+     - The buffer's potential new size is checked against `max_message_size`
+       and the aggregate caps before the payload is appended. A failure drops
+       the partial and releases its accounting.
 
-     - The buffer's potential new size is checked against `max_message_size`.
-       Exceeding this limit results in an error.
-
-     - The new payload is appended to the buffer.
-
-   - **Final Fragment:** If `meta.is_final` is true, the full payload is
+   - **Final Fragment:** If the fragment is final, the full payload is
      extracted from the `PartialMessage`, the entry is removed from the map,
-     then pass the complete logical frame down the codec chain.
+     and the complete logical frame continues down the codec chain.
 
-4. **Timeout handling:** Purge ownership is explicit. Callers invoke
-   `FragmentAdapter::purge_expired()` according to their scheduling policy.
-   `WireframeApp` invokes this on read-timeout ticks; protocol harnesses and
-   tests can invoke it directly to drive deterministic eviction.
+4. **Timeout handling:** Each buffered partial also contributes one
+   `(started_at, message id)` record to a `BTreeSet` ordered by start time.
+   Insertion and removal helpers keep the map, the byte accounting, and the
+   index in step, so the index always holds exactly one record per live partial
+   and a completed or rejected series cannot leave a stale record behind.
+   `push_at` sweeps expiry before it examines the incoming fragment, and
+   `purge_expired_at` walks only the expired prefix: it compares the earliest
+   start time against the timeout and stops at the first record still inside
+   it. A sweep therefore costs `O((k + 1) log n)` for `k` expired entries
+   instead of `O(n)` over every live partial, and each expired series is
+   inspected once. The comparison is inclusive
+   (`now.saturating_duration_since(started_at) >= timeout`), so a partial
+   expires exactly on its deadline, and a backwards clock reading only keeps
+   partials alive while the timeout is non-zero. Purge ownership remains
+   explicit: callers invoke `FragmentAdapter::purge_expired()` according to
+   their scheduling policy. `WireframeApp` invokes this on read-timeout ticks;
+   protocol harnesses and tests can invoke it directly to drive deterministic
+   eviction. The order in which expired identifiers are reported is unspecified.
 
 ### 5.2 Outbound path (fragmentation)
 
@@ -452,6 +470,13 @@ In operational terms, each layer owns a distinct hand-off:
   streaming route observes `RequestParts` and each delivered chunk; no
   `StreamingBody` extractor exists.
 
+The shared, payload-only hook cannot classify markerless fragments from a
+connection's assembly state or infer completion from accumulated body length.
+The interface change is deferred; see
+[ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md)
+and the proposed
+[RFC 0007 markerless assembly fixture](rfcs/rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture).
+
 For screen readers: the following sequence diagram shows the decode → fragment
 reassembly → message assembly → handler pipeline.
 
@@ -494,7 +519,42 @@ For protocol authors, the boundary rule is simple:
 
 Fragmentation is transport plumbing. `MessageAssembler` is protocol continuity.
 
-### 9.3 Memory budget integration
+### 9.3 Client-side application
+
+`WireframeClient` applies the same two layers in both directions, opt-in via
+`WireframeClientBuilder::enable_fragmentation` (or `fragmentation(Some(cfg))`)
+and `WireframeClientBuilder::with_message_assembler`.
+
+- **Outbound.** The serialized message is decoded into a server-compatible
+  `Envelope`. If its payload exceeds the fragment cap, the client splits it
+  with the same `Fragmenter` the server uses, re-encodes each fragment
+  envelope, and writes the frames in order. A message that fits in one frame is
+  written unchanged, byte for byte. Once a frame has been written, a later
+  preparation failure is reported as `ClientError::PartialWrite`: the request
+  may have been partially received, so it is neither retried nor reused.
+- **Inbound.** Each frame is decoded into an `Envelope`. A `FRAG` payload is
+  reassembled first; the resulting protocol payload is then passed through the
+  installed `MessageAssembler`, using the server's admission, ordering, size,
+  and timeout rules. Only the completed logical message is deserialized as the
+  caller's type. Unfragmented, unassembled frames keep their original bytes.
+
+The layers are connection-local. Partial state is owned by the client, bounded
+by the same `FragmentationConfig` fields as the server, and swept before each
+frame and at a deadline. An abandoned partial is reported as
+`ClientError::AssemblyTimeout` rather than silently discarded. An installed
+assembler sees every inbound frame, including a streaming response's terminator.
+
+The client's `ResponseStream` uses the same logical receive path as `receive`,
+so a fragmented or multi-frame stream element is yielded as one complete
+message. Both paths stop absorbing after a bounded number of physical frames
+per poll and wake themselves, keeping a busy peer from monopolizing a task.
+
+Because both layers operate on `Envelope`, a client must use a serializer that
+can encode and decode the server-compatible envelope form. The default
+`BincodeSerializer` does. Changing the serializer on a builder clears the
+layers; reinstall them afterwards.
+
+### 9.4 Memory budget integration
 
 Per-connection memory budgets apply across both layers. Budgets cover:
 
@@ -508,10 +568,67 @@ current `buffer_capacity`, so the same protection model still applies.
 
 The fragment adapter also enforces `max_message_size`, `reassembly_timeout`,
 `max_concurrent_partials`, and `max_buffered_bytes`. The latter two optional
-limits bound the number of incomplete messages and their combined payload
-bytes. An aggregate fragment cap breach aborts the connection immediately;
-per-message failures follow the counted deserialization failure policy. See
-[ADR 0002][adr-0002] for the connection memory-budget model.
+limits bound the number of incomplete messages and their combined payload bytes.
+`max_buffered_bytes` counts retained payload bytes only: per-partial metadata,
+spare `Vec` capacity, and any minimum per-entry charge are excluded.
+`max_concurrent_partials` therefore remains the guard that bounds empty or tiny
+incomplete series that a byte cap would admit cheaply. An aggregate fragment
+cap breach aborts the connection immediately; per-message failures follow the
+counted deserialization failure policy. See [ADR 0002][adr-0002] for the
+connection memory-budget model.
+
+#### Retained-byte adapter
+
+Both accounting paths reserve and release their payload bytes through a
+crate-private `retained_bytes` adapter over
+[`bytebudget`](https://docs.rs/bytebudget/latest/bytebudget/). The dependency is
+`bytebudget` `0.0.1-rc.1`: a pre-release with no features and no dependencies,
+`no_std`, Apache-2.0 licensed, and a declared `rust-version` of 1.88.
+Wireframe's own MSRV is 1.95, so the crate builds on every toolchain the
+project supports. The Apache-2.0 dependency is compatible with Wireframe's ISC
+licence; it is recorded here because the dependency is mandatory rather than
+optional.
+
+The adapter owns one `ByteBudget` and is the only place that converts between
+the callers' `usize` domain and the primitive's fixed `u64` accounting domain.
+It provides four roles:
+
+- a checked conversion from `usize` to `ByteCount`;
+- a representable domain limit, so an uncapped ledger still rejects a total
+  that cannot be expressed in `usize`;
+- a non-mutating `check` and a failure-atomic `try_reserve`; and
+- a failure-atomic `release` that reports an over-release instead of
+  wrapping.
+
+Limits, error categories, expiry, and the decision about which bytes to charge
+are Wireframe policy and remain outside the adapter. Fragment reassembly maps
+its optional `max_buffered_bytes` directly onto the primitive limit. Message
+assembly keeps an uncapped, domain-limited payload ledger and applies its
+connection and in-flight limits as policy over the charged total.
+
+Charges are logical payload lengths: bytes written into the retained `Vec`s,
+not their capacity, allocator overhead, or the lifetime of a shared backing
+buffer. Fragment reassembly charges each partial's payload length. Message
+assembly charges the first frame's metadata plus body and each continuation
+body, and separately charges a fixed `MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES`
+(64) per live entry against the aggregate budgets; the entry charge is policy
+over a derived total and is not stored in the payload ledger. Streaming
+assemblies retain ordering state only and are excluded from the payload ledger.
+This preserves the existing payload-byte definition.
+
+Both paths use checked arithmetic. A total that `usize` cannot represent is
+rejected rather than saturated: the reported `attempted` value is `usize::MAX`,
+and an uncapped path reports `NonZeroUsize::MAX` as the limit. A configured cap
+is reported unchanged. A failed reservation or insertion leaves the ledger as
+it was. Each recorded charge is released once, on completion, expiry,
+rejection, or cancellation; tearing down an owner drops its ledger with it, and
+there is no custom `Drop` release path. Mutation is not unwind-atomic: if an
+allocation aborts the process, no unwinding release is expected.
+
+This migration does not implement RFC 0007's capacity charging,
+shared-allocation ownership, charge transfer, or retained-after-close
+guarantees. In particular, the ledger does not account for backing allocation
+capacity or for bytes that outlive the assembly that charged them.
 
 Fragment and message-assembly buffered bytes are summed for pressure decisions,
 including when message assembly is disabled. Message assembly applies two
@@ -526,6 +643,23 @@ further rules from [ADR 0021][adr-0021]:
   `DEFAULT_MAX_CONCURRENT_ASSEMBLIES` (64) unless
   `WireframeApp::max_concurrent_assemblies` overrides it; directly constructed
   `MessageAssemblyState` values remain uncapped.
+
+The assembled-message size cap and the assembly expiry are configured
+independently of transport fragmentation, per [ADR 0026][adr-0026].
+`WireframeApp::message_assembly` takes a `MessageAssemblyConfig`; an explicit
+value wins, then the fragmentation configuration's `max_message_size` or
+`reassembly_timeout` when fragmentation is enabled, then the frame-derived
+default (sixteen frames, thirty seconds). Derived memory budgets grow to admit
+an explicit cap, while explicit budgets apply as written. The expiry is always
+finite, and every eviction increments
+`wireframe_message_assemblies_expired_total`. The connection's read wait is
+bounded by the earliest live assembly deadline, and the loop sweeps whenever it
+regains control, so a stalled partial is evicted at its configured expiry even
+when `read_timeout_ms` is longer. A reply-producing action — a buffered handler
+still running, or a reply being written — owns the assembly state until it
+settles, so it defers the sweep until then. A reply write cannot be interrupted
+without abandoning a partially written frame; it is bounded by shutdown and,
+once the peer is unobservable, by the peer-close grace.
 
 Budget enforcement is shared across the full inbound assembly pipeline:
 
@@ -563,3 +697,4 @@ failure mode semantics.
 
 [adr-0002]: adrs/adr-0002-streaming-requests-and-shared-message-assembly.md
 [adr-0021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
+[adr-0026]: adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md

@@ -7,7 +7,7 @@ use bincode::Encode;
 
 use super::managed::ManagedClientConnection;
 use crate::{
-    client::{ClientError, connect_parts::ClientBuildParts},
+    client::{ClientCodecConfig, ClientError, connect_parts::ClientBuildParts},
     serializer::Serializer,
 };
 
@@ -17,12 +17,15 @@ pub(crate) struct WireframeConnectionManager<S, P, C> {
     /// Remote endpoint used for each replacement connection.
     addr: SocketAddr,
     /// Cloneable construction recipe shared by reconnect attempts.
-    parts: ClientBuildParts<S, P, C>,
+    parts: ClientBuildParts<S, P, C, ClientCodecConfig, tokio::net::TcpStream>,
 }
 
 impl<S, P, C> WireframeConnectionManager<S, P, C> {
     /// Capture the endpoint and recipe for one pool slot.
-    pub(crate) const fn new(addr: SocketAddr, parts: ClientBuildParts<S, P, C>) -> Self {
+    pub(crate) const fn new(
+        addr: SocketAddr,
+        parts: ClientBuildParts<S, P, C, ClientCodecConfig, tokio::net::TcpStream>,
+    ) -> Self {
         Self { addr, parts }
     }
 }

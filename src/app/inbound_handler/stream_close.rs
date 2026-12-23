@@ -24,6 +24,7 @@ use super::{
     stream_slot::{BodyFailure, ConnectionStreams},
     stream_terminal::{
         BodyClose,
+        FailureDelivery,
         FinalDelivery,
         HandlerWait,
         await_handler,
@@ -34,12 +35,56 @@ use super::{
 };
 use crate::{
     codec::FrameCodec,
+    inactivity::ReplySubject,
     message::EncodeWith,
     message_assembler::{MessageAssemblyState, StreamingAssemblyId},
     serializer::Serializer,
 };
 
-impl ConnectionStreams {
+/// A streaming handler's reply and the request it answers.
+struct AttributedReply {
+    /// Route identifier the reply is addressed with.
+    route_id: u32,
+    /// Correlation identifier inherited from the request, when present.
+    correlation_id: Option<u64>,
+    /// Reply payload, absent when the handler chose not to answer.
+    payload: Option<Bytes>,
+    /// Whether the request had arrived in full when the reply was produced.
+    subject: ReplySubject,
+}
+
+/// Forward a streaming handler's reply, attributed to its own request.
+///
+/// The end of a reply is inactivity-deadline activity only when the reply
+/// answers a completed message. The subject is named for this one reply and
+/// restored afterwards, so a reply to a body that was still arriving cannot
+/// re-arm the deadline and cannot change how a later reply is counted.
+async fn forward_attributed<S, E, K, F>(
+    reply: AttributedReply,
+    mut handles: DispatchHandles<'_, S, E, K, F>,
+) -> io::Result<Dispatch>
+where
+    S: Serializer + Send + Sync,
+    E: Packet,
+    F: FrameCodec,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    Envelope: EncodeWith<S>,
+{
+    handles.pipeline.set_reply_subject(reply.subject);
+    let dispatch = forward_reply(
+        reply.route_id,
+        reply.correlation_id,
+        reply.payload,
+        handles.reborrow(),
+    )
+    .await;
+    handles
+        .pipeline
+        .set_reply_subject(ReplySubject::CompletedMessage);
+    dispatch
+}
+
+impl ConnectionStreams<'_> {
     /// Finish the exchange after the handler resolved on its own.
     pub(super) async fn finish_active<S, E, K, F>(
         &mut self,
@@ -61,9 +106,16 @@ impl ConnectionStreams {
         // releases itself, and a queued chunk is dropped with its guard. The
         // body is counted before the reply is written, because the handler may
         // still answer while nothing will read the bytes still to come.
+        let subject = active.reply_subject;
         active.record_unfinished();
         discard_streaming(active.assembly, handles.assembly);
-        forward_reply(active.route_id, active.correlation_id, outcome, handles).await
+        let reply = AttributedReply {
+            route_id: active.route_id,
+            correlation_id: active.correlation_id,
+            payload: outcome,
+            subject,
+        };
+        forward_attributed(reply, handles).await
     }
 
     /// Fail the live body, await its handler, and forward any reply.
@@ -84,6 +136,7 @@ impl ConnectionStreams {
             return Ok(Dispatch::Continue);
         };
         self.forget_stall();
+        let subject = active.reply_subject;
         let pending = active.pending.take();
         let open_sender = active.sender.take();
         discard_streaming(active.assembly, handles.assembly);
@@ -95,14 +148,23 @@ impl ConnectionStreams {
                     pending: final_chunk,
                     budget,
                 };
-                deliver_final_chunk_then_await(handles.wait, delivery, &mut active.handler).await
+                deliver_final_chunk_then_await(
+                    handles.wait,
+                    handles.close,
+                    delivery,
+                    &mut active.handler,
+                )
+                .await
             }
             BodyClose::Fail { failure, sender } => {
-                deliver_then_await(handles.wait, failure, sender, &mut active.handler).await
+                let delivery = FailureDelivery { failure, sender };
+                deliver_then_await(handles.wait, handles.close, delivery, &mut active.handler).await
             }
-            BodyClose::AwaitReply => await_handler(handles.wait, &mut active.handler).await,
+            BodyClose::AwaitReply => {
+                await_handler(handles.wait, handles.close, &mut active.handler).await
+            }
         };
-        let reply = match wait {
+        let payload = match wait {
             HandlerWait::Replied(reply) => reply,
             HandlerWait::Deadline => {
                 // The handler outlived the wait and its reply is abandoned.
@@ -112,7 +174,13 @@ impl ConnectionStreams {
                 None
             }
         };
-        forward_reply(active.route_id, active.correlation_id, reply, handles).await
+        let reply = AttributedReply {
+            route_id: active.route_id,
+            correlation_id: active.correlation_id,
+            payload,
+            subject,
+        };
+        forward_attributed(reply, handles).await
     }
 
     /// Fail the body for an expired streaming assembly.

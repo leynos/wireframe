@@ -10,7 +10,7 @@ use std::{hint::black_box, sync::Arc};
 use wireframe::{
     app::{Envelope, benchmark_encode_message_frame},
     client::{BeforeSendHook, benchmark_run_before_send_hooks},
-    codec::LengthDelimitedFrameCodec,
+    codec::{FrameCodec, LengthDelimitedFrameCodec, examples::FixedHeaderFrameCodec},
     serializer::BincodeSerializer,
 };
 use wireframe_testing::{
@@ -158,18 +158,36 @@ pub(crate) fn read_only_hook_pass(mut buffer: Vec<u8>) -> (usize, usize, Vec<u8>
 
 /// Opens a window around the production serialize-then-wrap operation.
 ///
-/// The envelope, its payload, and the codec are all built before the window
-/// opens. `wrap_payload` for the length-delimited codec hands the `Bytes` on
-/// without copying, so the window sees exactly the serializer's own allocation
-/// and the optional `Bytes` control block — never the framing copy, which
-/// happens later in the codec's transport write.
-pub(crate) fn outbound_traffic(payload_class: PayloadClass) -> AllocationTraffic {
+/// The envelope and its payload are built before the window opens. Both
+/// in-scope codecs hand the `Bytes` on without copying, so the window sees
+/// exactly the serializer's own allocation and the optional `Bytes` control
+/// block — never the framing copy, which happens later in the codec's
+/// transport write.
+pub(crate) fn outbound_traffic(
+    payload_class: PayloadClass,
+    codec: CodecUnderTest,
+) -> AllocationTraffic {
     let envelope = Envelope::new(1, Some(7), payload_for_class(payload_class).to_vec());
-    let codec = LengthDelimitedFrameCodec::new(LARGE_PAYLOAD_BYTES + 4096);
-    traffic("production outbound", move || {
-        let frame = benchmark_encode_message_frame(&BincodeSerializer, &codec, &envelope)
-            .map_err(|err| format!("the production outbound path must encode: {err}"))?;
-        let _len = black_box(frame.len());
-        Ok(())
+    let limit = LARGE_PAYLOAD_BYTES + 4096;
+    traffic("production outbound", move || match codec {
+        CodecUnderTest::LengthDelimited => {
+            outbound_with_codec(&LengthDelimitedFrameCodec::new(limit), &envelope)
+        }
+        CodecUnderTest::FixedHeader => {
+            outbound_with_codec(&FixedHeaderFrameCodec::new(limit), &envelope)
+        }
     })
+}
+
+/// Runs the production outbound seam with one concrete codec.
+fn outbound_with_codec<F>(codec: &F, envelope: &Envelope) -> Result<(), String>
+where
+    F: FrameCodec,
+{
+    let frame = benchmark_encode_message_frame(&BincodeSerializer, codec, envelope)
+        .map_err(|err| format!("the production outbound path must encode: {err}"))?;
+    // Observe the payload slice, not just its length: handing only the length
+    // to `black_box` lets the optimizer delete the encoder's fill.
+    let _payload = black_box(F::frame_payload(&frame));
+    Ok(())
 }

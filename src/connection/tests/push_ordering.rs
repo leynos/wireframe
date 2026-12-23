@@ -32,8 +32,8 @@ const COLLECTION_TIMEOUT: Duration = Duration::from_secs(5);
 type LaneFrame = (bool, u8);
 
 /// Build an actor whose lanes accept every generated interleaving.
-fn actor_with_lanes() -> Result<(ConnectionActor<Envelope, ()>, PushHandle<Envelope>), TestCaseError>
-{
+pub(super) fn actor_with_lanes()
+-> Result<(ConnectionActor<Envelope, ()>, PushHandle<Envelope>), TestCaseError> {
     let (queues, handle) = PushQueues::<Envelope>::builder()
         .high_capacity(64)
         .low_capacity(64)
@@ -279,6 +279,79 @@ proptest! {
                 ),
                 Err(PushError::Closed),
                 "a drained lane must refuse a push rather than silently drop it"
+            );
+        }
+    }
+}
+
+// A producer racing the close-time seal is either drained or refused. The seal
+// and a producer's final enqueue share a gate, so a push that reported success
+// is always in the drained set rather than slipping into a lane the actor has
+// already snapshotted.
+proptest! {
+    #[test]
+    fn a_push_accepted_during_the_seal_is_still_drained(count in 2usize..=128) {
+        let (mut actor, handle) = actor_with_lanes()?;
+        // Queued before the seal, so the drain always has at least this frame
+        // and the case cannot pass without exercising the drain path.
+        let premade = u8::MAX;
+        handle
+            .try_push(
+                Envelope::new(0, None, vec![premade]),
+                PushPriority::High,
+                PushPolicy::ReturnErrorIfFull,
+            )
+            .map_err(|error| TestCaseError::fail(format!("queue: {error}")))?;
+        let producer = handle.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || -> Result<Vec<u8>, TestCaseError> {
+            started_tx.send(()).ok();
+            let mut accepted = Vec::new();
+            for index in 0..count {
+                let marker = u8::try_from(index).map_err(|_| {
+                    TestCaseError::fail("a generated marker must fit in one byte")
+                })?;
+                let priority = if index.is_multiple_of(2) {
+                    PushPriority::High
+                } else {
+                    PushPriority::Low
+                };
+                let pushed = producer.try_push(
+                    Envelope::new(0, None, vec![marker]),
+                    priority,
+                    PushPolicy::ReturnErrorIfFull,
+                );
+                if pushed.is_ok() {
+                    accepted.push(marker);
+                }
+                std::thread::yield_now();
+            }
+            Ok(accepted)
+        });
+        started_rx.recv().ok();
+        let drained: Vec<u8> = actor
+            .take_pending_pushes()
+            .frames
+            .iter()
+            .map(frame_marker)
+            .collect();
+        let accepted = worker
+            .join()
+            .map_err(|_| TestCaseError::fail("the producer thread panicked"))??;
+        prop_assert!(
+            drained.contains(&premade),
+            "the frame queued before the seal must still be drained"
+        );
+        prop_assert_eq!(
+            drained.len(),
+            accepted.len() + 1,
+            "every accepted push must be drained exactly once"
+        );
+        for marker in accepted {
+            prop_assert!(
+                drained.contains(&marker),
+                "an accepted push ({}) was not drained",
+                marker
             );
         }
     }

@@ -111,7 +111,7 @@ where
 {
     type Error = Infallible;
 
-    async fn call(&self, request: ServiceRequest) -> Result<ServiceResponse, Infallible> {
+    async fn call(&self, request: ServiceRequest<'_>) -> Result<ServiceResponse, Infallible> {
         let greeting = Greeting::from_bytes(request.frame()).map(|(greeting, _)| greeting);
         let mut response = self.inner.call(request).await?;
         if let Ok(greeting) = greeting {
@@ -136,7 +136,7 @@ impl Transform<HandlerService<Envelope>> for Greeter {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let handler: Handler<Envelope> = Arc::new(|_envelope: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_envelope: &Envelope, _| Box::pin(async {}));
     let app: WireframeApp = WireframeApp::new()?.route(GREET, handler)?.wrap(Greeter)?;
 
     // Port 0 asks the operating system for any free port.
@@ -184,7 +184,7 @@ Wireframe v0.4.0-alpha1 provides:
 - server pushes with priorities, rate limits, dead-letter queues, and a registry
   of live connections;
 - length-delimited framing by default, with worked `FrameCodec` implementations
-  for Hotline, MySQL, and RESP in `examples/`;
+  for a custom fixed header, MySQL, and RESP in `examples/`;
 - bincode serialization by default, a pluggable `Serializer` trait, and an
   optional Serde bridge;
 - connection preambles, with a 10-second default deadline on the server;
@@ -213,6 +213,10 @@ A few things are worth knowing before you build on it:
   Use
   [a streaming route](docs/users-guide.md#streaming-request-body-consumption)
   to handle a body chunk by chunk.
+- **Unmatched identifiers are silent by default.** Register
+  [a fallback handler](docs/users-guide.md#fallback-handlers) to answer a
+  buffered message whose identifier has no route; `wrap` middleware does not
+  apply to it.
 - **One request at a time per connection.** Other requests wait behind a live
   body or a streamed reply. Server pushes can interleave with streamed replies.
 - **There is no built-in TLS.** Terminate it in front of the server.
@@ -248,8 +252,10 @@ The other programs run the same way:
   [its walkthrough](examples/ping_pong.md).
 - `packet_enum`: telling packet types apart with a bincode enum.
 - `metadata_routing`: routing from frame metadata without decoding the payload.
-- `hotline_codec`, `mysql_codec`, `resp_codec`: custom framing for real
-  protocols.
+- `fixed_header_codec`, `mysql_codec`, `resp_codec`: custom framing. The
+  fixed-header example is not a real protocol; the MySQL example implements
+  only the classic packet header, and the RESP example implements a restricted
+  RESP2 subset.
 - `async_stream`, `multi_packet`: building responses with the streaming types,
   explained in the [stream](examples/async_stream.md) and
   [channel](examples/multi_packet.md) walkthroughs.

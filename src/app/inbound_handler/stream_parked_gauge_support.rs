@@ -5,6 +5,7 @@
 //! the scheduler stays small enough to review.
 
 use super::*;
+use crate::session::SessionRegistry;
 
 /// What a streaming handler does once its body is released.
 #[derive(Clone, Copy)]
@@ -34,18 +35,20 @@ pub(super) fn holding_handler(
     release: Arc<Notify>,
     finish: AfterRelease,
 ) -> StreamingHandler {
-    Arc::new(move |_parts: RequestParts, mut body: RequestBodyStream| {
-        let start_signal = Arc::clone(&started);
-        let release_signal = Arc::clone(&release);
-        Box::pin(async move {
-            start_signal.notify_one();
-            release_signal.notified().await;
-            match finish {
-                AfterRelease::Reply => answer_body(&mut body).await,
-                AfterRelease::Panic => panic!("the streaming handler panicked"),
-            }
-        })
-    })
+    Arc::new(
+        move |_parts: RequestParts, mut body: RequestBodyStream, _| {
+            let start_signal = Arc::clone(&started);
+            let release_signal = Arc::clone(&release);
+            Box::pin(async move {
+                start_signal.notify_one();
+                release_signal.notified().await;
+                match finish {
+                    AfterRelease::Reply => answer_body(&mut body).await,
+                    AfterRelease::Panic => panic!("the streaming handler panicked"),
+                }
+            })
+        },
+    )
 }
 
 /// Reply handler for the parked route that holds one reply until released.
@@ -53,7 +56,7 @@ pub(super) fn holding_handler(
 /// The drain answers parked messages one at a time, so holding the first reply
 /// back freezes the gauge at the count the drain has already removed.
 pub(super) fn parked_reply(gated: Arc<Notify>, release: Arc<Notify>) -> ResponseHandler<Envelope> {
-    Arc::new(move |request: &Envelope| {
+    Arc::new(move |request: &Envelope, _| {
         let is_gated = request.payload_bytes() == GATED_PAYLOAD;
         let gated_signal = Arc::clone(&gated);
         let release_signal = Arc::clone(&release);
@@ -96,7 +99,9 @@ pub(super) struct Paired {
     /// Signalled when the drain reaches the gated parked reply.
     pub(super) gated: Arc<Notify>,
     /// Frees the gated parked reply when notified.
-    gate_release: Arc<Notify>,
+    pub(super) gate_release: Arc<Notify>,
+    /// Registry the connection publishes its handle to.
+    pub(super) registry: Arc<SessionRegistry<Bytes>>,
 }
 
 /// Spawn the connection under test and park two messages behind its body.
@@ -108,11 +113,13 @@ pub(super) async fn parked_pair(finish: AfterRelease) -> TestResult<Paired> {
     let release = Arc::new(Notify::new());
     let gated = Arc::new(Notify::new());
     let gate_release = Arc::new(Notify::new());
+    let registry = Arc::new(SessionRegistry::<Bytes>::new());
     let app = scenario_app(
         holding_handler(Arc::clone(&started), Arc::clone(&release), finish),
         Arc::clone(&gated),
         Arc::clone(&gate_release),
-    )?;
+    )?
+    .with_session_registry(Arc::clone(&registry));
     let Scenario {
         mut client,
         connection,
@@ -126,6 +133,7 @@ pub(super) async fn parked_pair(finish: AfterRelease) -> TestResult<Paired> {
         release,
         gated,
         gate_release,
+        registry,
     })
 }
 

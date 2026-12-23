@@ -25,8 +25,9 @@ use tokio_util::sync::CancellationToken;
 use super::{ResponseContext, response_pushes::run_handler_with_pushes};
 use crate::{
     app::{Envelope, codec_driver::FramePipeline},
+    close::CloseMode,
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, ProtocolHooks},
+    hooks::{ConnectionContext, ErasedProtocolError, ProtocolHooks},
     push::{PushConfigError, PushError, PushHandle, PushPolicy, PushPriority, PushQueues},
     serializer::BincodeSerializer,
     test_helpers::frame_codec::{TestCodec, TestFrame},
@@ -39,11 +40,17 @@ const MAX_FRAME_LENGTH: usize = 1024;
 #[path = "response_pushes_tests/idle_grace.rs"]
 mod idle_grace;
 
+#[path = "response_pushes_tests/close_watch.rs"]
+mod close_watch;
+
 #[path = "response_pushes_tests/shutdown.rs"]
 mod shutdown;
 
 /// Response the deferred handler returns once it is polled twice.
 const HANDLER_RESPONSE: &str = "handler finished";
+
+/// Extract no close; these handlers never ask for one.
+pub(super) const fn no_close<T>(_handled: &T) -> Option<CloseMode> { None }
 
 /// Owned state that every response-push scenario drives.
 ///
@@ -53,7 +60,7 @@ const HANDLER_RESPONSE: &str = "handler finished";
 /// scenario varies.
 struct HandlerRig<S> {
     /// Actor whose push lanes and shutdown token the run observes.
-    actor: ConnectionActor<Envelope, (), TestFrame>,
+    actor: ConnectionActor<Envelope, ErasedProtocolError, TestFrame>,
     /// Handle that queues pushes for the test or the handler.
     handle: PushHandle<TestFrame>,
     /// Transport the run writes to.
@@ -122,9 +129,13 @@ where
             pipeline: &mut self.pipeline,
             codec: &self.codec,
             actor: &mut self.actor,
+            connection: &DETACHED,
         }
     }
 }
+
+/// View handed to handler runs that belong to no connection.
+static DETACHED: crate::app::ConnectionView<'static> = crate::app::ConnectionView::detached();
 
 /// The blocked rig and the sender that releases its pending write.
 type BlockedRig = (HandlerRig<BlockingSink>, oneshot::Sender<()>);
@@ -247,7 +258,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, no_close, None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),
@@ -265,7 +276,7 @@ async fn the_handler_keeps_running_while_a_push_write_waits(blocked_rig: Blocked
     };
 
     assert_eq!(
-        response,
+        response.map(|(reply, _)| reply),
         Some(HANDLER_RESPONSE),
         "the response produced during the write must be returned"
     );
@@ -294,7 +305,7 @@ async fn an_abandoned_write_discards_the_finished_response(blocked_rig: BlockedR
 
     let response = {
         let mut ctx = rig.context();
-        let running = run_handler_with_pushes(&mut ctx, call);
+        let running = run_handler_with_pushes(&mut ctx, call, no_close, None);
         tokio::pin!(running);
         assert!(
             futures::poll!(running.as_mut()).is_pending(),

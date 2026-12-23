@@ -16,9 +16,10 @@ use std::{collections::HashMap, io, time::Duration};
 use bytes::Bytes;
 
 use super::super::{
+    ConnectionView,
     envelope::Packet,
     memory_budgets::MemoryBudgets,
-    middleware_types::StreamingHandler,
+    middleware_types::{ResponseHandler, StreamingHandler},
 };
 use crate::{
     codec::FrameCodec,
@@ -39,6 +40,8 @@ where
     pub(super) routes: &'a HashMap<u32, HandlerService<E>>,
     /// Streaming handlers keyed by message identifier.
     pub(super) streaming_routes: &'a HashMap<u32, StreamingHandler>,
+    /// Optional handler consulted when a buffered message matches no route.
+    pub(super) fallback: Option<&'a ResponseHandler<E>>,
     /// Serializer shared by all frames on the connection.
     pub(super) serializer: &'a S,
     /// Codec configuration shared by all frames on the connection.
@@ -49,6 +52,8 @@ where
     pub(super) effective_budgets: MemoryBudgets,
     /// Maximum interval to wait for the next inbound frame.
     pub(super) read_timeout_ms: u64,
+    /// View of this connection lent to every handler and middleware call.
+    pub(super) connection: ConnectionView<'a>,
 }
 
 /// What the loop should do after one step.
@@ -96,6 +101,8 @@ pub(super) enum Event<T> {
     Frame(io::Result<Option<T>>),
     /// The server stopped the connection.
     Shutdown,
+    /// A graceful close was requested while the loop waited for work.
+    CloseRequested,
     /// The read timeout elapsed with no frame.
     Tick,
     /// The handler resolved while the loop was waiting.
@@ -108,4 +115,6 @@ pub(super) enum Event<T> {
     Pushes(PendingPushes<T>),
     /// Every push lane closed, so only the inbound read remains.
     LanesIdle,
+    /// The inactivity deadline passed; the next step delivers the expiry.
+    InactivityDue,
 }

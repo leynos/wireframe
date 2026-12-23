@@ -1,6 +1,6 @@
 //! Structured end-of-file conditions for the bundled example codecs.
 //!
-//! The Hotline and `MySQL` adapters are the worked examples of custom framing,
+//! The fixed-header and `MySQL` adapters are the worked examples of custom framing,
 //! so they must opt in to the same `on_eof` contract as the bundled
 //! length-delimited decoder. A peer that closes mid-header or mid-payload has
 //! to produce `EofError::MidHeader` or `EofError::MidFrame` from `decode_eof`,
@@ -21,7 +21,7 @@ use wireframe::codec::{
     CodecError,
     EofError,
     FrameCodec,
-    examples::{HotlineFrame, HotlineFrameCodec, MysqlFrame, MysqlFrameCodec},
+    examples::{FixedHeaderFrame, FixedHeaderFrameCodec, MysqlFrame, MysqlFrameCodec},
 };
 
 /// Maximum frame length the success cases allow.
@@ -30,7 +30,7 @@ const MAX_FRAME_LENGTH: usize = 64;
 /// Which bundled example codec a case exercises.
 #[derive(Clone, Copy, Debug)]
 enum BundledCodec {
-    Hotline,
+    FixedHeader,
     Mysql,
 }
 
@@ -38,8 +38,8 @@ impl BundledCodec {
     /// Decoder presenting each frame's payload in place of the frame.
     fn decoder(self, max_frame_length: usize) -> Box<dyn Decoder<Item = Bytes, Error = io::Error>> {
         match self {
-            Self::Hotline => Box::new(PayloadDecoder(
-                HotlineFrameCodec::new(max_frame_length).decoder(),
+            Self::FixedHeader => Box::new(PayloadDecoder(
+                FixedHeaderFrameCodec::new(max_frame_length).decoder(),
             )),
             Self::Mysql => Box::new(PayloadDecoder(
                 MysqlFrameCodec::new(max_frame_length).decoder(),
@@ -50,7 +50,7 @@ impl BundledCodec {
     /// Number of bytes in this codec's frame header.
     const fn header_len(self) -> usize {
         match self {
-            Self::Hotline => 20,
+            Self::FixedHeader => 20,
             Self::Mysql => 4,
         }
     }
@@ -59,9 +59,9 @@ impl BundledCodec {
     fn wire(self, payload_len: usize) -> BytesMut {
         let payload = Bytes::from(vec![7_u8; payload_len]);
         match self {
-            Self::Hotline => encode(
-                HotlineFrameCodec::new(MAX_FRAME_LENGTH).encoder(),
-                HotlineFrame {
+            Self::FixedHeader => encode(
+                FixedHeaderFrameCodec::new(MAX_FRAME_LENGTH).encoder(),
+                FixedHeaderFrame {
                     transaction_id: 1,
                     payload,
                 },
@@ -83,7 +83,7 @@ trait Payload {
     fn payload(&self) -> &Bytes;
 }
 
-impl Payload for HotlineFrame {
+impl Payload for FixedHeaderFrame {
     fn payload(&self) -> &Bytes { &self.payload }
 }
 
@@ -131,9 +131,9 @@ fn encode<F>(mut encoder: impl Encoder<F, Error = io::Error>, frame: F) -> Bytes
     buffer
 }
 
-/// A Hotline header whose declared frame length contradicts its payload length.
-/// A Hotline header whose declared frame length contradicts its payload length.
-fn hotline_bad_header() -> BytesMut {
+/// A fixed-header frame whose declared frame length contradicts its payload length.
+/// A fixed-header frame whose declared frame length contradicts its payload length.
+fn fixed_header_bad_header() -> BytesMut {
     let mut buffer = BytesMut::new();
     buffer.put_u32(1);
     buffer.put_u32(1);
@@ -170,8 +170,8 @@ enum Incomplete {
 }
 
 #[rstest]
-#[case::hotline_header(
-    BundledCodec::Hotline,
+#[case::fixed_header_header(
+    BundledCodec::FixedHeader,
     Incomplete::Header { received: 7 },
     EofError::MidHeader {
         bytes_received: 7,
@@ -186,8 +186,8 @@ enum Incomplete {
         header_size: 4,
     }
 )]
-#[case::hotline_payload(
-    BundledCodec::Hotline,
+#[case::fixed_header_payload(
+    BundledCodec::FixedHeader,
     Incomplete::Payload { received: 3 },
     EofError::MidFrame {
         bytes_received: 3,
@@ -227,7 +227,7 @@ fn decode_eof_reports_a_partial_frame(
 }
 
 #[rstest]
-#[case::hotline(BundledCodec::Hotline)]
+#[case::fixed_header(BundledCodec::FixedHeader)]
 #[case::mysql(BundledCodec::Mysql)]
 fn decode_eof_is_clean_at_a_frame_boundary(#[case] codec: BundledCodec) {
     let mut decoder = codec.decoder(MAX_FRAME_LENGTH);
@@ -242,7 +242,7 @@ fn decode_eof_is_clean_at_a_frame_boundary(#[case] codec: BundledCodec) {
 }
 
 #[rstest]
-#[case::hotline(BundledCodec::Hotline)]
+#[case::fixed_header(BundledCodec::FixedHeader)]
 #[case::mysql(BundledCodec::Mysql)]
 fn decode_eof_decodes_a_complete_frame(#[case] codec: BundledCodec) {
     let mut decoder = codec.decoder(MAX_FRAME_LENGTH);
@@ -257,7 +257,7 @@ fn decode_eof_decodes_a_complete_frame(#[case] codec: BundledCodec) {
 }
 
 #[rstest]
-#[case::hotline(BundledCodec::Hotline, MAX_FRAME_LENGTH, hotline_bad_header())]
+#[case::fixed_header(BundledCodec::FixedHeader, MAX_FRAME_LENGTH, fixed_header_bad_header())]
 #[case::mysql(BundledCodec::Mysql, 3, BytesMut::from(&[4_u8, 0, 0, 1][..]))]
 fn decode_eof_keeps_framing_errors(
     #[case] codec: BundledCodec,

@@ -10,7 +10,7 @@ use wireframe::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let handler: StreamingHandler = std::sync::Arc::new(
-        |_parts: RequestParts, body: RequestBodyStream| {
+        |_parts: RequestParts, body: RequestBodyStream, _| {
             Box::pin(async move {
                 let shared = Rc::new(());
                 let _body = body;

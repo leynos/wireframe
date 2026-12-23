@@ -9,10 +9,12 @@
 use rstest::rstest;
 use wireframe_testing::runtime_ownership_benchmarks::{
     ActorWorkload,
+    BurstError,
     DEFAULT_CONNECTIONS,
     DEFAULT_FRAME_COUNT,
     DEFAULT_MIDDLEWARE_LAYERS,
     DEFAULT_ROUTES,
+    MeasurementError,
     PoolMeasurement,
     PoolWorkload,
     PushWorkload,
@@ -55,9 +57,10 @@ const CONTENDED_BURST_ATTEMPTS: usize = 8;
 /// own `String` so the result flattens into the one `Result` each caller
 /// already matches on, which keeps the failure surfaced without adding a panic
 /// path to the helper.
-pub(super) fn block_on<F, T>(future: F) -> Result<T, String>
+pub(super) fn block_on<F, T, E>(future: F) -> Result<T, E>
 where
-    F: std::future::Future<Output = Result<T, String>>,
+    F: std::future::Future<Output = Result<T, E>>,
+    E: From<String>,
 {
     run_on(tokio::runtime::Builder::new_multi_thread(), future)
 }
@@ -67,14 +70,15 @@ where
 /// Both `block_on` flavours differ only in which runtime they construct, so the
 /// build-and-drive tail lives here once: a runtime that failed to build must
 /// surface as the same `String` whichever flavour asked for it.
-fn run_on<F, T>(mut builder: tokio::runtime::Builder, future: F) -> Result<T, String>
+fn run_on<F, T, E>(mut builder: tokio::runtime::Builder, future: F) -> Result<T, E>
 where
-    F: std::future::Future<Output = Result<T, String>>,
+    F: std::future::Future<Output = Result<T, E>>,
+    E: From<String>,
 {
     builder
         .enable_all()
         .build()
-        .map_err(|error| format!("failed to build the test runtime: {error}"))?
+        .map_err(|error| E::from(format!("failed to build the test runtime: {error}")))?
         .block_on(future)
 }
 
@@ -99,9 +103,10 @@ where
 /// barrier, and they assert counts rather than the gauge.
 ///
 /// Error handling matches [`block_on`].
-pub(super) fn block_on_current_thread<F, T>(future: F) -> Result<T, String>
+pub(super) fn block_on_current_thread<F, T, E>(future: F) -> Result<T, E>
 where
-    F: std::future::Future<Output = Result<T, String>>,
+    F: std::future::Future<Output = Result<T, E>>,
+    E: From<String>,
 {
     run_on(tokio::runtime::Builder::new_current_thread(), future)
 }
@@ -112,23 +117,49 @@ where
 /// failed. Consumes a future factory rather than a future because each attempt
 /// needs a fresh measurement; the caller supplies it so this helper carries no
 /// policy about what is being measured.
-pub(super) fn contended_burst_with_retry<F, Fut>(mut attempt: F) -> Result<PoolMeasurement, String>
+pub(super) fn contended_burst_with_retry<F, Fut>(
+    mut attempt: F,
+) -> Result<PoolMeasurement, MeasurementError>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<PoolMeasurement, String>>,
+    Fut: std::future::Future<Output = Result<PoolMeasurement, MeasurementError>>,
 {
     let mut last_error = None;
     for _ in 0..CONTENDED_BURST_ATTEMPTS {
         match block_on(attempt()) {
             Ok(measurement) => return Ok(measurement),
+            // A cleanup failure does not prove contender termination, so a
+            // retry could measure against a contaminated runtime.
+            Err(error @ MeasurementError::Burst(BurstError::Cleanup(_))) => return Err(error),
             Err(error) => last_error = Some(error),
         }
     }
 
-    Err(format!(
-        "contended burst failed in all {CONTENDED_BURST_ATTEMPTS} attempts; last: {}",
-        last_error.as_deref().unwrap_or("no error recorded")
-    ))
+    let last = last_error
+        .as_ref()
+        .map_or_else(|| "no error recorded".to_owned(), ToString::to_string);
+    Err(MeasurementError::Failed(format!(
+        "contended burst failed in all {CONTENDED_BURST_ATTEMPTS} attempts; last: {last}"
+    )))
+}
+
+#[test]
+fn a_cleanup_failure_is_not_retried() {
+    let mut attempts = 0;
+    let result = contended_burst_with_retry(|| {
+        attempts += 1;
+        async {
+            Err(MeasurementError::Burst(BurstError::Cleanup(
+                "stuck".to_owned(),
+            )))
+        }
+    });
+
+    assert!(
+        matches!(result, Err(MeasurementError::Burst(BurstError::Cleanup(_)))),
+        "the cleanup error must be returned unchanged"
+    );
+    assert_eq!(attempts, 1, "a cleanup failure must not be retried");
 }
 
 #[test]

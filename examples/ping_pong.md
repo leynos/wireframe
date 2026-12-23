@@ -27,13 +27,13 @@ classDiagram
     }
     class PongService {
         +inner: S
-        +call(req: ServiceRequest) Result<ServiceResponse, Infallible>
+        +call(req: ServiceRequest<'_>) Result<ServiceResponse, Infallible>
     }
     class Logging {
     }
     class LoggingService {
         +inner: S
-        +call(req: ServiceRequest) Result<ServiceResponse, Infallible>
+        +call(req: ServiceRequest<'_>) Result<ServiceResponse, Infallible>
     }
     class HandlerService {
         +id()

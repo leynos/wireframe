@@ -30,6 +30,12 @@ fn given_invalid_ack_server(client_preamble_world: &mut ClientPreambleWorld) -> 
     runtime.block_on(client_preamble_world.start_invalid_ack_server())
 }
 
+#[given("a preamble-aware server that rejects the client preamble")]
+fn given_rejection_server(client_preamble_world: &mut ClientPreambleWorld) -> TestResult {
+    let runtime = client_preamble_world.runtime();
+    runtime.block_on(client_preamble_world.start_rejection_server())
+}
+
 #[given("a standard echo server without preamble support")]
 fn given_standard_server(client_preamble_world: &mut ClientPreambleWorld) -> TestResult {
     let runtime = client_preamble_world.runtime();
@@ -64,6 +70,12 @@ fn when_connect_with_timeout(
 ) -> TestResult {
     let runtime = client_preamble_world.runtime();
     runtime.block_on(client_preamble_world.connect_with_timeout(Duration::from_millis(timeout_ms)))
+}
+
+#[when("a client connects with a reply handler that reports a rejection")]
+fn when_connect_with_rejection(client_preamble_world: &mut ClientPreambleWorld) -> TestResult {
+    let runtime = client_preamble_world.runtime();
+    runtime.block_on(client_preamble_world.connect_with_rejection())
 }
 
 #[when("a client connects without a preamble")]
@@ -125,6 +137,17 @@ fn then_timeout_error(client_preamble_world: &mut ClientPreambleWorld) -> TestRe
 fn then_preamble_read_error(client_preamble_world: &mut ClientPreambleWorld) -> TestResult {
     if !client_preamble_world.was_preamble_read_error() {
         return Err("expected preamble read error".into());
+    }
+    let runtime = client_preamble_world.runtime();
+    runtime.block_on(client_preamble_world.finish_server())?;
+    Ok(())
+}
+
+/// Checks the client recorded a typed protocol rejection and awaits the server.
+#[then("the client fails with a preamble rejection")]
+fn then_preamble_rejected(client_preamble_world: &mut ClientPreambleWorld) -> TestResult {
+    if !client_preamble_world.was_preamble_rejected() {
+        return Err("expected preamble rejection".into());
     }
     let runtime = client_preamble_world.runtime();
     runtime.block_on(client_preamble_world.finish_server())?;

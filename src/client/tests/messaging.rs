@@ -11,17 +11,15 @@ use std::{
 use rstest::rstest;
 use wireframe_testing::ServerMode;
 
-use super::helpers::{FrameServerHandle, TestResult, connect_guarded, spawn_frame_server};
+use super::helpers::{FrameServerHandle, connect_guarded, spawn_frame_server};
 use crate::{
     WireframeError,
     app::{Envelope, Packet},
     client::{ClientError, WireframeClient},
     correlation::CorrelatableFrame,
     test_helpers::ServerTaskGuard,
+    testkit::{TestError, TestResult},
 };
-
-/// Error type used by the guarded bodies in these tests.
-type BodyError = Box<dyn std::error::Error + Send + Sync>;
 
 /// Spawn a TCP listener and return an echo server that preserves correlation IDs.
 async fn spawn_envelope_echo_server() -> TestResult<(std::net::SocketAddr, FrameServerHandle)> {
@@ -42,7 +40,7 @@ async fn spawn_mismatched_correlation_server()
 /// is complete, and the server's own `io::Result` is applied on success.
 async fn run_guarded<T, Fut>(server: FrameServerHandle, body: Fut) -> TestResult<T>
 where
-    Fut: Future<Output = Result<T, BodyError>>,
+    Fut: Future<Output = TestResult<T>>,
 {
     let (value, server_result) = ServerTaskGuard::new(server).run_and_join(body).await?;
     server_result?;
@@ -98,7 +96,7 @@ async fn send_envelope_auto_generates_correlation_id_when_none() {
         );
 
         drop(client);
-        Ok::<(), BodyError>(())
+        Ok::<(), TestError>(())
     })
     .await
     .expect("send envelope with auto-generated correlation ID");
@@ -124,7 +122,7 @@ async fn send_envelope_preserves_existing_correlation_id() {
         );
 
         drop(client);
-        Ok::<(), BodyError>(())
+        Ok::<(), TestError>(())
     })
     .await
     .expect("send envelope with explicit correlation ID");
@@ -159,7 +157,7 @@ async fn receive_envelope_returns_envelope_with_correlation_id() {
         );
 
         drop(client);
-        Ok::<(), BodyError>(())
+        Ok::<(), TestError>(())
     })
     .await
     .expect("receive echoed envelope");
@@ -186,7 +184,7 @@ async fn call_correlated_validates_matching_correlation_id() {
         );
 
         drop(client);
-        Ok::<(), BodyError>(())
+        Ok::<(), TestError>(())
     })
     .await
     .expect("call_correlated with a matching correlation ID");
@@ -218,7 +216,7 @@ async fn call_correlated_returns_error_on_correlation_mismatch() {
         }
 
         drop(client);
-        Ok::<(), BodyError>(())
+        Ok::<(), TestError>(())
     })
     .await
     .expect("call_correlated with a mismatched correlation ID");
@@ -249,7 +247,7 @@ async fn call_correlated_invokes_error_hook_on_mismatch() {
         );
 
         drop(client);
-        Ok::<(), BodyError>(())
+        Ok::<(), TestError>(())
     })
     .await
     .expect("error hook on correlation mismatch");
@@ -290,7 +288,7 @@ async fn multiple_sequential_calls_get_unique_correlation_ids() {
         );
 
         drop(client);
-        Ok::<(), BodyError>(())
+        Ok::<(), TestError>(())
     })
     .await
     .expect("sequential correlated calls");
@@ -322,7 +320,7 @@ async fn round_trip_with_various_payload_sizes(#[case] payload: Vec<u8>) {
         );
 
         drop(client);
-        Ok::<(), BodyError>(())
+        Ok::<(), TestError>(())
     })
     .await
     .expect("round-trip with the given payload size");

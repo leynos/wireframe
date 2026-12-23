@@ -2,9 +2,14 @@
 
 `build-test` must run `make test-ui` unconditionally, after Rust and linker
 setup and with a finite budget, and it must not carry coverage instrumentation.
-The gate itself keeps both harnesses, `tests/compile_error.rs` and
+The gate itself keeps the root, connector, and Loom harnesses,
+`tests/compile_error.rs`, `wireframe_testing/tests/connector_ui.rs`, and
 `wireframe_testing/tests/loom_api_surface.rs`, and coverage opts out of exactly
-those two nested compiler drivers rather than the runtime suite around them.
+those nested compiler drivers rather than the runtime suite around them.
+
+The job must also run `make check-loom-warnings`, bounded and unsuppressed, so
+the scheduled lane's warnings-denied Loom build is reproduced on every change
+rather than failing overnight.
 
 The timeout ordering for the nextest policy and the coverage invocation lives
 in `nextest_timeout_test`; this module pins which of those paths CI actually
@@ -194,15 +199,108 @@ def test_ui_step_contract_rejects_missing_or_ineffective_gate(mutation: str) -> 
         assert_ui_step_is_mandatory(job)
 
 
+LOOM_WARNINGS_RUN = "make check-loom-warnings"
+MAX_LOOM_WARNINGS_MINUTES = 20
+
+
+def assert_loom_warnings_step_is_mandatory(job: dict[str, typ.Any]) -> None:
+    """Require a bounded, unconditional Loom warning check after Rust setup.
+
+    Parameters
+    ----------
+    job
+        The parsed ``build-test`` job definition.
+
+    Raises
+    ------
+    AssertionError
+        If the step is missing or duplicated, conditional or non-blocking,
+        unbounded, or runs before Rust is available.
+    """
+    steps = job["steps"]
+    matches = [step for step in steps if step.get("run") == LOOM_WARNINGS_RUN]
+    assert len(matches) == 1, (
+        f"build-test must run {LOOM_WARNINGS_RUN!r} exactly once; "
+        f"found {len(matches)}"
+    )
+    step = matches[0]
+    assert "if" not in step and not step.get("continue-on-error"), (
+        "the Loom warning check must run and propagate failures"
+    )
+    minutes = step.get("timeout-minutes")
+    assert isinstance(minutes, int) and 0 < minutes <= MAX_LOOM_WARNINGS_MINUTES, (
+        "the Loom warning check needs a finite budget of at most "
+        f"{MAX_LOOM_WARNINGS_MINUTES} minutes; got {minutes!r}"
+    )
+    setup = [
+        candidate
+        for candidate in steps
+        if str(candidate.get("uses", "")).startswith(
+            "leynos/shared-actions/.github/actions/setup-rust@"
+        )
+    ]
+    assert len(setup) == 1, "build-test must set up Rust"
+    assert steps.index(setup[0]) < steps.index(step), (
+        "the Loom warning check must run after Rust setup"
+    )
+
+
+def test_loom_warnings_step_is_mandatory_and_bounded() -> None:
+    """The blocking job reproduces the scheduled lane's warning-denied build."""
+    job = typ.cast(
+        "dict[str, typ.Any]", workflows()["ci.yml"]["jobs"]["build-test"]
+    )
+    assert_loom_warnings_step_is_mandatory(job)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "conditional",
+        "suppressed",
+        "missing",
+        "no_timeout",
+        "before_setup",
+        "chained",
+    ],
+)
+def test_loom_warnings_step_rejects_suppression(mutation: str) -> None:
+    """Each way of leaving the Loom warning check ineffective is refused."""
+    job = deepcopy(workflows()["ci.yml"]["jobs"]["build-test"])
+    step = next(
+        candidate
+        for candidate in job["steps"]
+        if candidate.get("run") == LOOM_WARNINGS_RUN
+    )
+    if mutation == "conditional":
+        step["if"] = "false"
+    elif mutation == "suppressed":
+        step["continue-on-error"] = True
+    elif mutation == "missing":
+        job["steps"].remove(step)
+    elif mutation == "no_timeout":
+        step.pop("timeout-minutes")
+    elif mutation == "before_setup":
+        job["steps"].remove(step)
+        job["steps"].insert(0, step)
+    else:
+        step["run"] = f"{LOOM_WARNINGS_RUN} || true"
+    with pytest.raises(AssertionError):
+        assert_loom_warnings_step_is_mandatory(job)
+
+
 UI_HARNESSES = frozenset({
     REPO_ROOT / "tests" / "compile_error.rs",
+    REPO_ROOT / "wireframe_testing" / "tests" / "connector_ui.rs",
     REPO_ROOT / "wireframe_testing" / "tests" / "loom_api_surface.rs",
 })
 
 
 def assert_coverage_guard_scope(guarded: set[Path]) -> None:
-    """Keep coverage exclusion restricted to both compiler-driving tests."""
-    assert guarded == UI_HARNESSES, "only the two UI harnesses need coverage guards"
+    """Keep coverage exclusion restricted to compiler-driving tests."""
+    assert guarded == UI_HARNESSES, (
+        "only the compiler-driving UI harnesses need coverage guards"
+    )
 
 
 def test_coverage_guards_only_compiler_driving_harnesses() -> None:

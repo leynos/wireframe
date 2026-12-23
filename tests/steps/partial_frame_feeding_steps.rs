@@ -5,7 +5,7 @@ use rstest_bdd_macros::{given, then, when};
 use crate::fixtures::partial_frame_feeding::{PartialFrameFeedingWorld, TestResult};
 
 #[given(
-    "a wireframe app with a Hotline codec allowing {max_frame_length:usize}-byte frames for \
+    "a wireframe app with a fixed-header codec allowing {max_frame_length:usize}-byte frames for \
      partial feeding"
 )]
 fn given_app_with_codec(

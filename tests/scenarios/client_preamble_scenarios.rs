@@ -54,3 +54,13 @@ fn client_preamble_invalid_acknowledgement(
 ) -> Result<(), TestError> {
     Ok(())
 }
+
+#[scenario(
+    path = "tests/features/client_preamble.feature",
+    name = "Client reports a protocol rejection as a typed error"
+)]
+fn client_preamble_protocol_rejection(
+    client_preamble_world: Result<ClientPreambleWorld, TestError>,
+) -> Result<(), TestError> {
+    Ok(())
+}

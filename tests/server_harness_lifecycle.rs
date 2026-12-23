@@ -229,7 +229,7 @@ impl Transform<HandlerService<Envelope>> for PreparationBarrier {
 async fn cancelled_preparing_startup_releases_listener() -> TestResult {
     let entered = Arc::new(tokio::sync::Notify::new());
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
-    let handler: Handler<Envelope> = Arc::new(|_: &Envelope| Box::pin(async {}));
+    let handler: Handler<Envelope> = Arc::new(|_: &Envelope, _| Box::pin(async {}));
     let app = wireframe_testing::TestApp::new()?
         .route(1, Arc::clone(&handler))?
         .wrap(PreparationBarrier {

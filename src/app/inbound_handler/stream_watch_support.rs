@@ -16,13 +16,13 @@ use tokio_util::{
     codec::{Framed, LengthDelimitedCodec},
     sync::CancellationToken,
 };
-use wireframe_testing::{TestError, TestResult};
 
 use super::super::{ConnectionProcessingContext, process_connection};
 use crate::{
     app::{Envelope, PreparedApp, WireframeApp},
     serializer::{BincodeSerializer, Serializer},
     test_helpers::first_frame_payload,
+    testkit::{TestError, TestResult},
 };
 
 /// Application type every watch scenario builds.
@@ -35,7 +35,7 @@ type Prepared = PreparedApp<BincodeSerializer, (), Envelope>;
 pub(super) type Client = Framed<DuplexStream, LengthDelimitedCodec>;
 
 /// Bytes the in-memory transport may buffer in each direction.
-const DUPLEX_CAPACITY: usize = 1024;
+pub(super) const DUPLEX_CAPACITY: usize = 1024;
 
 /// Bound for a step that has to complete on its own.
 ///
@@ -78,6 +78,19 @@ pub(super) async fn spawn_connection(app: App) -> TestResult<Scenario> {
 /// than that reply; a reply larger than the transport buffer cannot be written
 /// in one go.
 pub(super) async fn spawn_connection_buffering(app: App, capacity: usize) -> TestResult<Scenario> {
+    spawn_stoppable_connection(app, capacity)
+        .await
+        .map(|(scenario, _stop)| scenario)
+}
+
+/// Prepare `app` and spawn its connection, returning the token that stops it.
+///
+/// A scenario that needs a server stop to land at a chosen moment cancels the
+/// token itself; the others never see it.
+pub(super) async fn spawn_stoppable_connection(
+    app: App,
+    capacity: usize,
+) -> TestResult<(Scenario, CancellationToken)> {
     let prepared: Prepared = app
         .prepare()
         .await
@@ -86,18 +99,25 @@ pub(super) async fn spawn_connection_buffering(app: App, capacity: usize) -> Tes
     let shutdown = CancellationToken::new();
     let connection = tokio::spawn({
         let observed = shutdown.clone();
-        async move { process_connection(server, context(&prepared, &observed)).await }
+        async move {
+            let drain = crate::close::DrainSignal::never();
+            process_connection(server, context(&prepared, &observed, &drain)).await
+        }
     });
-    Ok(Scenario {
-        client: Framed::new(client, LengthDelimitedCodec::new()),
-        connection,
-    })
+    Ok((
+        Scenario {
+            client: Framed::new(client, LengthDelimitedCodec::new()),
+            connection,
+        },
+        shutdown,
+    ))
 }
 
 /// Borrow the prepared application as the runtime's processing context.
 fn context<'a, C, F>(
     prepared: &'a PreparedApp<BincodeSerializer, C, Envelope, F>,
     shutdown: &'a CancellationToken,
+    drain: &'a crate::close::DrainSignal,
 ) -> ConnectionProcessingContext<'a, BincodeSerializer, C, Envelope, F>
 where
     C: Send + 'static,
@@ -106,22 +126,25 @@ where
     ConnectionProcessingContext {
         routes: &prepared.routes,
         streaming_routes: &prepared.streaming_routes,
+        fallback: prepared.fallback.as_ref(),
         serializer: prepared.serializer.as_ref(),
         codec: &prepared.codec,
-        on_connect: prepared.on_connect.as_deref(),
+        on_connect: prepared.on_connect.as_ref(),
         on_disconnect: prepared.on_disconnect.as_deref(),
         message_assembler: prepared.message_assembler.as_deref(),
         fragmentation: prepared.fragmentation,
         protocol_hooks: prepared.protocol_hooks(),
         memory_budgets: prepared.memory_budgets,
-        max_concurrent_assemblies: prepared.max_concurrent_assemblies,
+        message_assembly: prepared.message_assembly,
         read_timeout_ms: prepared.read_timeout_ms,
+        inactivity: prepared.inactivity,
         shutdown,
+        drain,
         push_queues: prepared.push_queues(),
         session_registry: std::sync::Arc::clone(&prepared.session_registry),
         // The scenario talks to the server over an in-memory duplex, so there
         // is no accepted socket and therefore no peer address to report.
-        peer_addr: None,
+        origin: crate::hooks::ConnectionOrigin::default(),
         recovery_hook: prepared.recovery_hook.as_deref(),
         recovery_config: prepared.recovery_config.clone(),
     }

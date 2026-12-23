@@ -21,9 +21,9 @@ use crate::message_assembler::{
     FirstFrameHeader,
     FirstFrameInput,
     FrameSequence,
-    MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES,
     MessageAssemblyState,
     MessageKey,
+    budget::checked_charged_total,
 };
 
 /// One mutation applied to the state under test.
@@ -237,33 +237,57 @@ fn apply_continuation(state: &mut MessageAssemblyState, base: Instant, operation
 }
 
 /// Check every running-total and index invariant against a full recomputation.
-fn assert_invariants(state: &MessageAssemblyState) -> Result<(), TestCaseError> {
+fn assert_invariants(state: &MessageAssemblyState, timeout: Duration) -> Result<(), TestCaseError> {
     let payload = state.total_buffered_bytes();
     prop_assert_eq!(
         payload,
         state.recompute_buffered_bytes(),
         "running payload total diverged from a full rescan"
     );
-
-    let expected_charged = payload.saturating_add(
-        state
-            .buffered_count()
-            .saturating_mul(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES),
+    let expected_charged =
+        checked_charged_total(state.recompute_buffered_bytes(), state.buffered_count());
+    prop_assert!(
+        expected_charged.is_some(),
+        "generated operations must leave the charged total representable"
     );
     prop_assert_eq!(
         state.total_charged_bytes(),
+        expected_charged.unwrap_or(usize::MAX),
+        "the public accessor must report the representable charged total"
+    );
+    prop_assert_eq!(
+        state.checked_total_charged_bytes(),
         expected_charged,
-        "charged total must be payload plus one fixed charge per live entry"
+        "charged total must be the checked payload plus one fixed charge per live entry"
     );
     prop_assert_eq!(
         state.indexed_deadlines(),
         state.buffered_count(),
         "the expiry index must hold one record per live assembly"
     );
+    prop_assert!(
+        state.buffered_index_matches_live_keys(),
+        "every deadline record must name a live partial with its start time"
+    );
     prop_assert_eq!(
         state.indexed_streaming_deadlines(),
         state.streaming_count(),
         "the streaming index must hold one record per live streaming assembly"
+    );
+
+    let snapshot = state.snapshot();
+    let earliest = snapshot
+        .buffered
+        .buffered
+        .iter()
+        .map(|partial| partial.started_at)
+        .chain(snapshot.streaming.iter().map(|partial| partial.started_at))
+        .min();
+    let expected = earliest.and_then(|start| start.checked_add(timeout));
+    prop_assert_eq!(
+        state.next_expiry(),
+        expected,
+        "next_expiry must be the earliest live start plus the timeout"
     );
     Ok(())
 }
@@ -288,7 +312,7 @@ proptest! {
 
         for operation in operations {
             apply(&mut state, base, operation);
-            assert_invariants(&state)?;
+            assert_invariants(&state, Duration::from_millis(timeout_ms))?;
         }
 
         // A sweep beyond every generated timestamp must release all state and

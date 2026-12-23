@@ -77,6 +77,19 @@ impl<T, F> PreambleSuccessHandler<T> for F where
 /// [`PreambleSuccessHandler`] wrapped in `Arc`.
 pub type PreambleHandler<T> = Arc<dyn PreambleSuccessHandler<T>>;
 
+mod handover;
+pub(crate) use handover::PreambleSuccessSlot;
+pub use handover::{
+    PreambleOutcome,
+    PreambleOutcomeHandler,
+    PreambleWriteView,
+    RawConnectionHandoff,
+    RawPhaseFuture,
+    RawPhaseHandler,
+    RawPhaseTeardown,
+    RawPhaseTeardownFuture,
+};
+
 /// Handler invoked when decoding a connection preamble fails.
 ///
 /// Implementors may perform asynchronous I/O on the provided stream to emit a
@@ -297,9 +310,12 @@ pub struct WireframeServer<
     /// Number of accept-loop worker tasks to supervise.
     pub(crate) workers: usize,
     /// Optional callback run after a valid preamble.
-    pub(crate) on_preamble_success: Option<PreambleHandler<T>>,
+    pub(crate) on_preamble_success: Option<PreambleSuccessSlot<T>>,
     /// Optional callback run when preamble validation fails.
     pub(crate) on_preamble_failure: Option<PreambleFailure>,
+    /// Optional decoder paired with its typed rejection handler.
+    pub(in crate::server) preamble_strategy:
+        Option<Arc<dyn preamble_strategy::PreambleStrategy<T>>>,
     /// Channel used to notify when the server is ready.
     ///
     /// # Thread Safety
@@ -363,6 +379,8 @@ mod config;
 pub use config::preamble::DEFAULT_PREAMBLE_TIMEOUT;
 pub use config::{binding, preamble};
 mod connection_spawner;
+mod preamble_strategy;
+pub use preamble_strategy::PreambleRejectionHandler;
 
 pub mod error;
 pub use error::ServerError;

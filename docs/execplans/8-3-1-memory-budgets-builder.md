@@ -170,7 +170,7 @@ Relevant requirements and rationale are captured in:
 - `docs/adrs/adr-0002-streaming-requests-and-shared-message-assembly.md` section
   "Configurable per-connection memory budgets and back-pressure".
 - `docs/generic-message-fragmentation-and-re-assembly-design.md` section
-  `9.3 Memory budget integration`.
+  `9.4 Memory budget integration`.
 - `docs/the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md`
   hardening subsection on memory caps.
 - `docs/hardening-wireframe-a-guide-to-production-resilience.md` for resilience

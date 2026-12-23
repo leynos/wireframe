@@ -12,110 +12,64 @@
 //! pairs the hooks with the single [`ConnectionContext`] a connection reuses
 //! for its whole lifetime; that context is the designated home for such state.
 
-use std::net::SocketAddr;
-
 mod connection;
-
+mod connection_context;
 mod custom;
-
 mod dispatch;
-
+mod erased;
+#[path = "inactivity.rs"]
+mod inactivity;
+mod origin;
 mod protocol;
 
 pub(crate) use connection::ConnectionProtocol;
+pub use connection_context::ConnectionContext;
 pub use custom::CustomProtocolHooks;
 pub use dispatch::ProtocolDispatch;
+pub use erased::ErasedProtocolError;
+pub(crate) use erased::{ErasedProtocol, erase_response_error};
+pub(crate) use origin::{ConnectionOrigin, DecodedPreamble};
 pub use protocol::ProtocolHooks;
 
 use crate::{
     codec::EofError,
+    inactivity::{InactivityDecision, InactivityExpiry},
     push::{FrameLike, PushHandle},
-    session::ConnectionId,
 };
-
-/// Per-connection state passed to protocol callbacks.
-///
-/// The context is intentionally extensible. Future protocol features may
-/// require storing connection-local data without breaking existing APIs, so the
-/// struct is non-exhaustive and obtains the connection identifier from the
-/// server rather than from a public constructor.
-#[derive(Clone, Default)]
-#[non_exhaustive]
-pub struct ConnectionContext {
-    /// Identifier assigned by the server, absent for standalone actors.
-    connection_id: Option<ConnectionId>,
-    /// Peer address of the accepted socket, absent when it is not reported.
-    peer_addr: Option<SocketAddr>,
-}
-
-impl ConnectionContext {
-    /// Attach the identifier the connection claimed when it published.
-    ///
-    /// The identifier is decided at publication, so a context built before the
-    /// connection registers cannot carry one.
-    pub(crate) const fn with_published_id(mut self, connection_id: ConnectionId) -> Self {
-        self.connection_id = Some(connection_id);
-        self
-    }
-
-    /// Attach the accepted socket's peer address for diagnostics.
-    ///
-    /// The address is used only to label connection-scoped events; a transport
-    /// that cannot report one, such as an in-memory duplex stream, leaves it
-    /// absent.
-    pub(crate) const fn with_peer_addr(mut self, peer_addr: Option<SocketAddr>) -> Self {
-        self.peer_addr = peer_addr;
-        self
-    }
-
-    /// Return the identifier of the connection this context belongs to.
-    ///
-    /// The identifier is present for connections accepted by
-    /// [`crate::server::WireframeServer`] and absent for a
-    /// [`crate::connection::ConnectionActor`] driven directly by an
-    /// application or test.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use wireframe::hooks::ConnectionContext;
-    ///
-    /// assert_eq!(ConnectionContext::default().connection_id(), None);
-    /// ```
-    #[must_use]
-    pub const fn connection_id(&self) -> Option<ConnectionId> { self.connection_id }
-
-    /// Return the peer address of the accepted socket, when it is known.
-    ///
-    /// The address is present for connections accepted by
-    /// [`crate::server::WireframeServer`] and absent for standalone actors or
-    /// transports without a peer, so it can label connection diagnostics.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use wireframe::hooks::ConnectionContext;
-    ///
-    /// assert_eq!(ConnectionContext::default().peer_addr(), None);
-    /// ```
-    #[must_use]
-    pub const fn peer_addr(&self) -> Option<SocketAddr> { self.peer_addr }
-}
 
 /// Trait encapsulating protocol-specific logic and callbacks.
 ///
-/// `WireframeProtocol` allows a custom `ProtocolError` type, but
-/// [`crate::app::WireframeApp::with_protocol`] currently requires
-/// `ProtocolError = ()` so the protocol can be stored behind dynamic dispatch
-/// with a uniform interface. This constraint may be relaxed in a future
-/// release.
+/// `WireframeProtocol` declares its own `ProtocolError` type, and
+/// [`crate::app::WireframeApp::with_protocol`] accepts any such type that is
+/// `'static`. A
+/// [`route_fallible_response`](crate::app::WireframeApp::route_fallible_response)
+/// handler raises the error from a streamed reply as
+/// [`WireframeError::Protocol`](crate::WireframeError::Protocol), and
+/// [`handle_error`](Self::handle_error) receives the typed value. An error
+/// raised that way must be `Debug + Send + Sync + 'static`.
+///
+/// The application carries the error between the two as an
+/// [`ErasedProtocolError`], and matches on the value inside it: the hook runs
+/// when that underlying value has the protocol's `ProtocolError` type, and
+/// otherwise the mismatch is logged and the hook is skipped. Two cases follow
+/// from that rule:
+///
+/// - A protocol that declares `ErasedProtocolError` as its `ProtocolError` receives every error,
+///   whatever its underlying type, and inspects the value itself.
+/// - A handler that raises an `ErasedProtocolError` is matched on the value it wraps, because
+///   erasing an erased value does not nest it.
 pub trait WireframeProtocol: Send + Sync + 'static {
     /// Frame type written to the socket.
     type Frame: FrameLike;
     /// Custom error type for protocol operations.
     ///
-    /// When installed via [`crate::app::WireframeApp::with_protocol`], this
-    /// must currently be `()`.
+    /// A protocol with no typed errors declares `()`. When the protocol is
+    /// installed via [`crate::app::WireframeApp::with_protocol`], the type
+    /// must be `'static`, and a `route_fallible_response` handler must raise
+    /// this same type for [`handle_error`](Self::handle_error) to receive it.
+    /// A handler may also raise an [`ErasedProtocolError`] that wraps a value
+    /// of this type. Declare [`ErasedProtocolError`] here to receive errors
+    /// of every type.
     type ProtocolError;
 
     /// Called once when a new connection is established. The provided
@@ -126,7 +80,7 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// after the handle is published to the application's
     /// [`SessionRegistry`][crate::session::SessionRegistry] and before the
     /// actor starts, so frames queued here are delivered. The context carries
-    /// the server-allocated [`ConnectionId`].
+    /// the server-allocated [`ConnectionId`][crate::session::ConnectionId].
     /// Code that drives a [`ConnectionActor`][crate::connection::ConnectionActor]
     /// directly invokes the callback itself.
     fn on_connection_setup(&self, _handle: PushHandle<Self::Frame>, _ctx: &mut ConnectionContext) {}
@@ -172,20 +126,41 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// Invoked when a request/response cycle completes.
     fn on_command_end(&self, _ctx: &mut ConnectionContext) {}
 
-    /// Called when a handler returns a [`crate::WireframeError::Protocol`].
+    /// Called when a streamed reply yields a
+    /// [`crate::WireframeError::Protocol`].
     ///
-    /// ```rust,ignore
+    /// The failed stream ends without a terminator, so this hook is the
+    /// protocol's chance to record why. A prepared server connection then
+    /// stops serving requests, whereas a directly driven
+    /// [`ConnectionActor`][crate::connection::ConnectionActor] keeps running.
+    /// On a server connection the value is the one a
+    /// `route_fallible_response` handler raised, provided that value, or the
+    /// value inside an [`ErasedProtocolError`] the handler raised, has this
+    /// protocol's `ProtocolError` type. A protocol whose `ProtocolError` is
+    /// [`ErasedProtocolError`] receives the error whatever its type.
+    ///
+    /// ```rust
     /// use wireframe::hooks::{ConnectionContext, WireframeProtocol};
+    ///
+    /// #[derive(Debug)]
+    /// enum QueryError {
+    ///     Cancelled,
+    ///     RowTooLarge { bytes: usize },
+    /// }
     ///
     /// struct MyProtocol;
     ///
     /// impl WireframeProtocol for MyProtocol {
     ///     type Frame = Vec<u8>;
-    ///     type ProtocolError = ();
+    ///     type ProtocolError = QueryError;
     ///
-    ///     fn handle_error(&self, _error: Self::ProtocolError, _ctx: &mut ConnectionContext) {
-    ///         tracing::error!("protocol error");
-    ///         // Custom handling here
+    ///     fn handle_error(&self, error: Self::ProtocolError, _ctx: &mut ConnectionContext) {
+    ///         match error {
+    ///             QueryError::Cancelled => tracing::info!("query cancelled"),
+    ///             QueryError::RowTooLarge { bytes } => {
+    ///                 tracing::error!(bytes, "row exceeded the frame budget");
+    ///             }
+    ///         }
     ///     }
     /// }
     /// ```
@@ -251,4 +226,63 @@ pub trait WireframeProtocol: Send + Sync + 'static {
     /// }
     /// ```
     fn on_eof(&self, _error: &EofError, _partial_data: &[u8], _ctx: &mut ConnectionContext) {}
+
+    /// Called when the connection's inactivity deadline expires.
+    ///
+    /// A prepared server connection calls this hook on its own task when the
+    /// deadline configured with
+    /// [`WireframeApp::inactivity`](crate::app::WireframeApp::inactivity) passes
+    /// without the activity that re-arms it. No frame is part-written when it
+    /// runs. The returned decision is applied to the deadline as soon as the
+    /// hook returns; frames queued on `expiry` are then written to this
+    /// connection, in order and through `before_send`. A re-armed period
+    /// therefore starts before the write, and a closing connection ends only
+    /// after the frames it owes have been written.
+    ///
+    /// The default closes the connection, which is also what happens when no
+    /// protocol is installed. Return [`InactivityDecision::Rearm`] to wait
+    /// another period, or [`InactivityDecision::Disarm`] to leave the deadline
+    /// silent until activity arms it again.
+    ///
+    /// A [`ConnectionActor`][crate::connection::ConnectionActor] driven
+    /// directly has no inactivity deadline and never calls this hook.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use wireframe::{
+    ///     hooks::{ConnectionContext, WireframeProtocol},
+    ///     inactivity::{InactivityDecision, InactivityExpiry},
+    /// };
+    ///
+    /// struct Probing;
+    ///
+    /// impl WireframeProtocol for Probing {
+    ///     type Frame = Vec<u8>;
+    ///     type ProtocolError = ();
+    ///
+    ///     fn on_inactivity_expired(
+    ///         &self,
+    ///         expiry: &mut InactivityExpiry<Self::Frame>,
+    ///         _ctx: &mut ConnectionContext,
+    ///     ) -> InactivityDecision {
+    ///         // Ask the peer whether it is still there, then wait once more.
+    ///         expiry.push_frame(b"PING".to_vec());
+    ///         InactivityDecision::Rearm
+    ///     }
+    /// }
+    ///
+    /// let mut expiry = InactivityExpiry::new(std::time::Duration::from_secs(60));
+    /// let decision = Probing.on_inactivity_expired(&mut expiry, &mut ConnectionContext::default());
+    ///
+    /// assert_eq!(decision, InactivityDecision::Rearm);
+    /// assert_eq!(expiry.into_frames(), vec![b"PING".to_vec()]);
+    /// ```
+    fn on_inactivity_expired(
+        &self,
+        _expiry: &mut InactivityExpiry<Self::Frame>,
+        _ctx: &mut ConnectionContext,
+    ) -> InactivityDecision {
+        InactivityDecision::Close
+    }
 }

@@ -187,6 +187,10 @@ conventional to derive `Debug` and `Default`.[^12]
 **Worked Example:** For a simple calculator application, the `World` might look
 like this:
 
+This `cucumber` example stays `rust,ignore` because the workspace does not
+build the `cucumber` crate, so its world types and step attributes cannot
+resolve in a standalone doctest.
+
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-003 -->
 ```rust,ignore
 // In a shared location, e.g., tests/cucumber.rs
@@ -218,6 +222,10 @@ a single line that invokes the test runner:
 `YourWorld::run("path/to/features").await`.[^16]
 
 **Worked Example:**
+
+This `cucumber` example stays `rust,ignore` because the workspace does not
+build the `cucumber` crate, so its world types and step attributes cannot
+resolve in a standalone doctest.
 
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-004 -->
 ```rust,ignore
@@ -293,6 +301,10 @@ performing actions during verification. This discipline leads to more readable,
 robust, and maintainable tests.
 
 **Worked Example:**
+
+This `cucumber` example stays `rust,ignore` because the workspace does not
+build the `cucumber` crate, so its world types and step attributes cannot
+resolve in a standalone doctest.
 
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-005 -->
 ```rust,ignore
@@ -378,6 +390,10 @@ runner's perspective.[^22] Embracing this pattern in your step definitions is a
 significant best practice.
 
 **Worked Example (using** `Result`**):**
+
+This `cucumber` example stays `rust,ignore` because the workspace does not
+build the `cucumber` crate, and `ApiWorld` and its response types belong to the
+reader's application.
 
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-006 -->
 ```rust,ignore
@@ -495,6 +511,10 @@ Scenario: Checking stock levels
   Then the stock level for "Widgets" should be 80
 ```
 
+This `cucumber` example stays `rust,ignore` because the workspace does not
+build the `cucumber` crate, so its world types and step attributes cannot
+resolve in a standalone doctest.
+
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-009 -->
 ```rust,ignore
 // In tests/steps/inventory_steps.rs
@@ -576,6 +596,10 @@ workflow.
 
 **Worked Example (Async Step):**
 
+This `cucumber` example stays `rust,ignore` because the workspace does not
+build the `cucumber` crate, so its world types and step attributes cannot
+resolve in a standalone doctest.
+
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-011 -->
 ```rust,ignore
 // In tests/steps/api_steps.rs
@@ -642,6 +666,10 @@ This means each scenario gets its own, completely isolated mock server instance
 running on a random port. This is the key to enabling fast, reliable, and
 parallelizable integration tests.[^20]
 
+This `cucumber` example stays `rust,ignore` because the workspace does not
+build the `cucumber` crate, so its world types and step attributes cannot
+resolve in a standalone doctest.
+
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-013 -->
 ```rust,ignore
 // In tests/cucumber.rs
@@ -693,6 +721,10 @@ execution.[^27]
 
 The step definitions will use the `server` from the `ApiWorld` to set up mocks
 and the `client` to make requests.
+
+This `cucumber` example stays `rust,ignore` because the workspace does not
+build the `cucumber` crate, so its world types and step attributes cannot
+resolve in a standalone doctest.
 
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-014 -->
 ```rust,ignore
@@ -839,6 +871,9 @@ composition.
 
 **Best Practice:** Instead of a monolithic `World`, structure it with smaller,
 focused context structs.
+
+This comparison stays `rust,ignore` because `ApiClient`, `DbPool` and
+`ApiResponse` are application-defined types omitted from the outline.
 
 <!-- tested-example: behavioural-testing-in-rust-with-cucumber-017 -->
 ```rust,ignore

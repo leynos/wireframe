@@ -22,8 +22,13 @@ use futures::FutureExt as _;
 use rstest::fixture;
 use wireframe_testing::ServerMode;
 
-use super::helpers::{TestResult, bind_loopback, spawn_frame_server, spawn_serving_task};
-use crate::{app::Envelope, client::WireframeClient, test_helpers::ServerTaskGuard};
+use super::helpers::{bind_loopback, spawn_frame_server, spawn_serving_task};
+use crate::{
+    app::Envelope,
+    client::WireframeClient,
+    test_helpers::ServerTaskGuard,
+    testkit::{TestError, TestResult},
+};
 
 /// Spawn a server that captures each received frame payload for inspection.
 ///
@@ -260,7 +265,7 @@ async fn server_task_io_error_reaches_the_caller() {
             let _accepted = listener.accept().await?;
             Err(std::io::Error::other("server failed"))
         });
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((addr, handle))
+        Ok::<_, TestError>((addr, handle))
     };
 
     let error = run_hook_test_with_server(
@@ -271,6 +276,10 @@ async fn server_task_io_error_reaches_the_caller() {
     .await
     .expect_err("a server-side I/O failure must reach the caller");
 
+    assert!(
+        matches!(&error, TestError::Io(_)),
+        "expected the server's I/O error, got: {error}"
+    );
     assert!(
         error.to_string().contains("server failed"),
         "expected the server's own error, got: {error}"
@@ -288,7 +297,7 @@ async fn server_task_panic_reaches_the_caller() {
             let _accepted = listener.accept().await?;
             panic!("server panicked")
         });
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((addr, handle))
+        Ok::<_, TestError>((addr, handle))
     };
 
     let result = run_hook_test_with_server(
@@ -298,9 +307,10 @@ async fn server_task_panic_reaches_the_caller() {
     )
     .await;
 
+    let error = result.expect_err("a panicking server task must fail the harness");
     assert!(
-        result.is_err(),
-        "a panicking server task must fail the harness through its JoinError"
+        matches!(&error, TestError::Join(join) if join.is_panic()),
+        "a panicking server task must reach the caller as a JoinError, got: {error}"
     );
 }
 
@@ -317,7 +327,7 @@ async fn body_error_is_returned_without_waiting_for_the_server() {
         drop(listener);
         let handle: tokio::task::JoinHandle<std::io::Result<()>> =
             tokio::spawn(async { std::future::pending().await });
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((addr, handle))
+        Ok::<_, TestError>((addr, handle))
     };
 
     let outcome = tokio::time::timeout(
@@ -333,7 +343,7 @@ async fn body_error_is_returned_without_waiting_for_the_server() {
 
     let error = outcome.expect_err("a failed connection must be reported");
     assert!(
-        error.downcast_ref::<crate::client::ClientError>().is_some(),
+        matches!(error, TestError::Client(_)),
         "expected the body's own connection error, got: {error}"
     );
 }
@@ -347,7 +357,7 @@ async fn body_panic_is_resumed_after_the_server_is_reaped() {
             let _accepted = listener.accept().await?;
             std::future::pending().await
         });
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((addr, handle))
+        Ok::<_, TestError>((addr, handle))
     };
 
     let harness = run_hook_test_with_server(

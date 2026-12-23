@@ -31,6 +31,11 @@ pub struct TestCodec {
     counter: Arc<AtomicUsize>,
 }
 
+impl Default for TestCodec {
+    /// Use a frame budget large enough for the shared test payloads.
+    fn default() -> Self { Self::new(1024) }
+}
+
 impl TestCodec {
     /// Create a new test codec with the given maximum frame length.
     #[must_use]
@@ -134,6 +139,10 @@ impl FrameCodec for TestCodec {
     fn correlation_id(frame: &Self::Frame) -> Option<u64> { Some(u64::from(frame.tag)) }
 
     fn max_frame_length(&self) -> usize { self.max_frame_length }
+
+    // The one-byte length field bounds a payload even when the configured
+    // limit is larger.
+    fn max_payload_length(&self) -> usize { self.max_frame_length.min(usize::from(u8::MAX)) }
 }
 
 /// Codec wrapper that counts how often it is cloned.
@@ -178,9 +187,15 @@ impl<F: FrameCodec> FrameCodec for CloneCountingCodec<F> {
 
     fn frame_payload_bytes(frame: &Self::Frame) -> Bytes { F::frame_payload_bytes(frame) }
 
+    fn into_payload_buffer(frame: Self::Frame) -> BytesMut { F::into_payload_buffer(frame) }
+
     fn wrap_payload(&self, payload: Bytes) -> Self::Frame { self.inner.wrap_payload(payload) }
 
     fn correlation_id(frame: &Self::Frame) -> Option<u64> { F::correlation_id(frame) }
 
     fn max_frame_length(&self) -> usize { self.inner.max_frame_length() }
+
+    // A wrapper must forward every provided method the inner codec may
+    // override, or it silently substitutes the trait default.
+    fn max_payload_length(&self) -> usize { self.inner.max_payload_length() }
 }

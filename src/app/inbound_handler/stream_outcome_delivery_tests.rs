@@ -7,13 +7,14 @@
 //! did not complete its delivery must not also record the body as abandoned,
 //! so the counts are asserted together rather than one at a time.
 
-use std::future;
+use std::{future, time::Duration};
 
 use bytes::Bytes;
 use rstest::rstest;
 
 use super::{
     BodyClose,
+    FailureDelivery,
     FinalDelivery,
     HandlerWait,
     body_close,
@@ -36,6 +37,7 @@ use crate::{
             wait,
         },
     },
+    close::{CloseControl, CloseMode},
     metrics::StreamingBodyOutcome,
     request::{QueuedBytes, accounted_body_channel},
 };
@@ -54,12 +56,16 @@ fn unbounded_budget() -> ChunkBudget {
 fn a_delivered_failure_is_counted_as_terminal() {
     let (sender, body) = accounted_body_channel(1, QueuedBytes::new());
     let mut handler = reading_handler(body);
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(deliver_then_await(
             wait(),
-            truncated_failure(),
-            sender,
+            &close,
+            FailureDelivery {
+                failure: truncated_failure(),
+                sender,
+            },
             &mut handler,
         ))
     });
@@ -129,13 +135,18 @@ fn a_failure_competing_with_its_handler_is_counted_by_which_won(
 ) {
     let (sender, body) = accounted_body_channel(1, QueuedBytes::new());
     let held_body = (end == BodyEnd::Queued).then_some(body);
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(async {
             if end == BodyEnd::Queued {
                 queue_one_chunk(&sender).await;
             }
-            deliver_then_await(wait(), truncated_failure(), sender, &mut handler).await
+            let delivery = FailureDelivery {
+                failure: truncated_failure(),
+                sender,
+            };
+            deliver_then_await(wait(), &close, delivery, &mut handler).await
         })
     });
     drop(held_body);
@@ -191,15 +202,65 @@ fn a_completed_final_chunk_is_delivered_whole_or_abandoned(
         pending,
         budget: unbounded_budget(),
     };
+    let close = CloseControl::new();
     let (settled, counts) = recorded(|| {
         paused_block_on(deliver_final_chunk_then_await(
             wait(),
+            &close,
             delivery,
             &mut handler,
         ))
     });
 
     assert_exchange(settled, &counts, &expected);
+}
+
+/// A graceful close extends a blocked final-chunk delivery past the read wait.
+///
+/// The channel's only slot is taken, so the final chunk cannot be handed over
+/// until the handler reads. The handler starts consuming after the ordinary
+/// read wait has passed; the close's longer deadline must keep the delivery
+/// alive so the body's last chunk still reaches the handler and the reply is
+/// not abandoned.
+#[tokio::test(start_paused = true)]
+async fn a_graceful_close_extends_a_blocked_final_chunk_delivery() {
+    use futures::StreamExt;
+
+    let (sender, mut body) = accounted_body_channel(1, QueuedBytes::new());
+    queue_one_chunk(&sender).await;
+    let mut handler: HandlerFuture = Box::pin(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let mut received = Vec::new();
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(bytes) => received.extend_from_slice(&bytes),
+                Err(_) => return Some(Bytes::from_static(b"failed")),
+            }
+        }
+        Some(Bytes::from(received))
+    });
+    let close = CloseControl::new();
+    close.attach();
+    close
+        .request(CloseMode::graceful(Duration::from_secs(5)))
+        .expect("the attached control accepts a close");
+    let delivery = FinalDelivery {
+        identity: identity(),
+        pending: PendingSend {
+            sender,
+            chunk: Bytes::from_static(b"last"),
+            is_last: true,
+        },
+        budget: unbounded_budget(),
+    };
+
+    let settled = deliver_final_chunk_then_await(wait(), &close, delivery, &mut handler).await;
+
+    assert_eq!(
+        settled,
+        HandlerWait::Replied(Some(Bytes::from_static(b"chunklast"))),
+        "the close window must extend the delivery past the read timeout"
+    );
 }
 
 /// Drive a final chunk that cannot be handed over and assert its abandonment.
@@ -211,6 +272,7 @@ fn a_completed_final_chunk_is_delivered_whole_or_abandoned(
 fn assert_final_chunk_abandoned(capacity: usize, budget: ChunkBudget, why: &'static str) {
     let (sender, body) = accounted_body_channel(capacity, QueuedBytes::new());
     let mut handler: HandlerFuture = Box::pin(future::pending());
+    let close = CloseControl::new();
 
     let (settled, counts) = recorded(|| {
         paused_block_on(async {
@@ -224,7 +286,7 @@ fn assert_final_chunk_abandoned(capacity: usize, budget: ChunkBudget, why: &'sta
                 },
                 budget,
             };
-            deliver_final_chunk_then_await(wait(), delivery, &mut handler).await
+            deliver_final_chunk_then_await(wait(), &close, delivery, &mut handler).await
         })
     });
     drop(body);

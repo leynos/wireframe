@@ -85,16 +85,59 @@ reference when navigating the project's design and architecture material.
 - [ADR 021: bound concurrent message assemblies][adr-021]
   Accepted cap, per-entry charge, running totals, and deadline-indexed expiry
   for message assembly.
+- [ADR 022: the client frames with the server's codec contract][adr-022-client-codec]
+  Accepted codec type parameter on the client and its builder, bounded by
+  `FrameCodec`.
+- [ADR 023: erase the protocol error at the application builder][adr-023]
+  Accepted typed `ProtocolError` support for `with_protocol`, carried between a
+  response handler and `handle_error` as an erased value.
+- [ADR 024: answer unknown routes with a fallback handler][adr-024] Accepted
+  optional application-wide fallback for buffered messages whose identifier has
+  no registered route.
+- [ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md):
+  Defers a public extension until RFC 0007 and records the shipped payload-only
+  classifier limit.
+- [ADR 028: server-initiated connection close][adr-028]
+  Accepted graceful and immediate close by push handle, connection identifier,
+  handler response, and server stop with a drain deadline.
+- [ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md):
+  Accepted supplied client transports, transport recovery with unread bytes,
+  and server-defined post-preamble raw hand-over.
+- [ADR 029: carry the decoded preamble into the connection context][adr-029]
+  Accepted interim hand-off of the accepted preamble to protocol hooks.
+- [ADR 031: lend connection identity and state to handlers][adr-031]
+  Accepted borrowed `ConnectionView` for route handlers, streaming handlers,
+  middleware, and connection setup, with by-value teardown preserved.
+- [ADR 0030: removal criteria for the serializer materialization](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+  Proposed criterion for the contract-forced serializer copy that roadmap item
+  `11.1.2` removes, with separate shared and encoded message classes.
+
+- [ADR 026: configure message assembly independently of fragmentation][adr-026]
+  Accepted assembly size cap and expiry settings, their precedence over derived
+  values, and the expiry counter.
+- [ADR 032: per-connection inactivity deadline][adr-032]
+  Accepted connection-scoped deadline, activity rules, and expiry hook.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
 [adr-020]: adrs/adr-0020-import-netsukes-release-verification-modules.md
 [adr-021]: adrs/adr-0021-bound-concurrent-message-assemblies.md
+[adr-022-client-codec]: adrs/adr-0022-client-frames-with-the-servers-codec-contract.md
+[adr-023]: adrs/adr-0023-erase-the-protocol-error-at-the-application-builder.md
+[adr-024]: adrs/adr-0024-unknown-route-fallback-handler.md
+[adr-026]: adrs/adr-0026-configure-message-assembly-independently-of-fragmentation.md
+[adr-028]: adrs/adr-0028-server-initiated-connection-close.md
+[adr-029]: adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md
+[adr-031]: adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md
+[adr-032]: adrs/adr-0032-per-connection-inactivity-deadline.md
 
 ## Execution plans
 
 - [Migrate serializer output to shared payload bytes][serializer-output-plan]
   Draft design for #538, including finite conversions and acceptance evidence.
+- [Record benchmark acceptance thresholds](execplans/10-2-2-record-benchmark-acceptance-thresholds.md)
+  Approved execution plan for roadmap item `10.2.2`, the shared-payload
+  witness, the threshold register, and ADR 0030.
 
 - [Approve stable public byte container](execplans/10-1-1-approve-stable-public-byte-container.md)
   Completed execution plan for roadmap item `10.1.1` and ADR 008.
@@ -193,6 +236,8 @@ the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md
   writing project documentation.
 - [Runtime-ownership baselines](runtime-ownership-baselines.md) Recorded
   baselines for the four hot paths Epic #635 proposes to re-topologize.
+- [RESP line-search baseline](resp-line-search-baseline.md) Before-and-after
+  timing for the RESP example's bounded CRLF search.
 - [Server configuration](server/configuration.md) Tuning accept loop backoff
   behaviour and builder options.
 

@@ -21,7 +21,7 @@ use tokio::{
 };
 pub(super) use wireframe::test_helpers::{UnitFuture, counting_teardown};
 use wireframe::{
-    app::{Envelope, Handler, WireframeApp},
+    app::{ConnectionView, Envelope, Handler, WireframeApp},
     message_assembler::{MessageAssembler, ParsedFrameHeader},
     serializer::BincodeSerializer,
     test_helpers::TestAssembler,
@@ -293,7 +293,7 @@ fn build_lifecycle_app(
     let setup_recorder = recorder.clone();
     let teardown_recorder = recorder;
     Ok(app
-        .on_connection_setup(move || {
+        .on_connection_setup(move |_| {
             let owner = setup_recorder.clone();
             let id = next_id.fetch_add(1, Ordering::SeqCst);
             async move { OwnedToken::create(owner, id) }
@@ -335,17 +335,20 @@ pub(super) fn stream_for(outcome: TerminalOutcome) -> TestResult<ScriptedStream>
 
 /// Route handler that panics when invoked.
 pub(super) fn panicking_handler() -> Handler<Envelope> {
-    Arc::new(|_: &Envelope| Box::pin(async { panic!("handler boom") }))
+    Arc::new(|_: &Envelope, _| Box::pin(async { panic!("handler boom") }))
 }
 
 /// Setup hook that panics before producing connection state.
-pub(super) fn panicking_setup() -> impl Fn() -> UnitFuture + Send + Sync + 'static {
-    || Box::pin(async { panic!("setup boom") })
+pub(super) fn panicking_setup()
+-> impl Fn(ConnectionView<'static>) -> UnitFuture + Send + Sync + 'static {
+    |_| Box::pin(async { panic!("setup boom") })
 }
 
 /// Setup hook that waits on `gate` and therefore never completes.
-pub(super) fn gated_setup(gate: Arc<Notify>) -> impl Fn() -> UnitFuture + Send + Sync + 'static {
-    move || {
+pub(super) fn gated_setup(
+    gate: Arc<Notify>,
+) -> impl Fn(ConnectionView<'static>) -> UnitFuture + Send + Sync + 'static {
+    move |_| {
         let pending_gate = Arc::clone(&gate);
         Box::pin(async move {
             pending_gate.notified().await;

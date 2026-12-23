@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use wireframe::{
     app::{Envelope, Handler},
     connection::{ConnectionActor, ConnectionChannels},
-    hooks::{ProtocolHooks, WireframeProtocol},
+    hooks::{ErasedProtocolError, ProtocolHooks, WireframeProtocol},
     push::PushQueues,
 };
 use wireframe_testing::{TestResult, drive_prepared_with_frames};
@@ -50,10 +50,13 @@ fn actor_holding(hooks: ProtocolHooks<Vec<u8>, ()>) -> TestResult<ConnectionActo
 }
 
 /// Type of the protocol reference a connection installs.
-type InstalledProtocol = Arc<dyn WireframeProtocol<Frame = Bytes, ProtocolError = ()>>;
+type InstalledProtocol =
+    Arc<dyn WireframeProtocol<Frame = Bytes, ProtocolError = ErasedProtocolError>>;
 
 /// Published view of the installed protocol the handler observes.
-type ProbeSlot = Arc<Mutex<Option<Weak<dyn WireframeProtocol<Frame = Bytes, ProtocolError = ()>>>>>;
+type ProbeSlot = Arc<
+    Mutex<Option<Weak<dyn WireframeProtocol<Frame = Bytes, ProtocolError = ErasedProtocolError>>>>,
+>;
 
 /// Slot the test publishes the probe into once preparation has run.
 type CountLog = Arc<Mutex<Vec<usize>>>;
@@ -64,7 +67,7 @@ type CountLog = Arc<Mutex<Vec<usize>>>;
 /// the connection's own reference. A weak handle keeps the handler from
 /// changing the count it reports.
 fn counting_handler(probe: ProbeSlot, counts: CountLog) -> Handler<Envelope> {
-    Arc::new(move |_env: &Envelope| {
+    Arc::new(move |_env: &Envelope, _| {
         if let Some(weak) = probe.lock().expect("probe slot").as_ref() {
             counts.lock().expect("count log").push(weak.strong_count());
         }

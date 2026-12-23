@@ -13,26 +13,39 @@ use crate::{
         ClientError,
         pool::{
             PoolFairnessPolicy,
-            PoolTaskChurnObserver,
             churn::PoolTaskChurnCounts,
             client_pool::WireframeClientPool,
-            core::PoolCore,
+            core::{FastPathProbeGate, PoolCore},
             lease::PooledClientLease,
             scheduler,
-            test_support::{DropProbe, test_pool_slot},
+            test_support::{DropProbe, test_pool_slot, wait_for_capacity_waits},
         },
     },
     serializer::BincodeSerializer,
 };
 
-type TestPool = WireframeClientPool<BincodeSerializer, (), ()>;
+/// Pools built directly around test slots, without a live peer.
+pub(super) type TestPool = WireframeClientPool<BincodeSerializer, (), ()>;
 
-fn test_pool(drop_count: Option<Arc<AtomicUsize>>) -> TestPool {
+/// One-slot lease type used by the lifetime and fast-path tests.
+pub(super) type TestLease = PooledClientLease<BincodeSerializer, (), ()>;
+
+/// Build a one-slot pool with a scheduler task but no connected server.
+pub(super) fn test_pool(drop_count: Option<Arc<AtomicUsize>>) -> TestPool {
+    test_pool_with_gate(drop_count, None)
+}
+
+/// Build a one-slot pool with an optional fast-path probe gate.
+pub(super) fn test_pool_with_gate(
+    drop_count: Option<Arc<AtomicUsize>>,
+    gate: Option<FastPathProbeGate>,
+) -> TestPool {
     let mut slot = test_pool_slot(1, Duration::from_secs(30));
     if let Some(count) = &drop_count {
         slot.drop_probe = Some(DropProbe::new(Arc::clone(count)));
     }
     let mut core = PoolCore::new(vec![slot].into_boxed_slice());
+    core.fast_path_gate = gate;
     if let Some(count) = drop_count {
         core.drop_probe = Some(DropProbe::new(count));
     }
@@ -47,7 +60,8 @@ fn test_pool(drop_count: Option<Arc<AtomicUsize>>) -> TestPool {
     }
 }
 
-fn test_lease(pool: &TestPool) -> PooledClientLease<BincodeSerializer, (), ()> {
+/// Take one lease directly from the only test slot.
+pub(super) fn test_lease(pool: &TestPool) -> TestLease {
     let core = Arc::clone(&pool.core);
     let slot = core.slot(0).expect("the only pool slot should exist");
     let permit = slot
@@ -55,16 +69,6 @@ fn test_lease(pool: &TestPool) -> PooledClientLease<BincodeSerializer, (), ()> {
         .expect("the only pool slot should grant a permit");
     PooledClientLease::new(core, 0, permit)
         .expect("the selected slot should resolve in the pool core")
-}
-
-async fn wait_for_capacity_wait(observer: &PoolTaskChurnObserver, message: &str) {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while observer.snapshot().capacity_waits == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect(message);
 }
 
 #[tokio::test]
@@ -138,8 +142,9 @@ async fn close_rejects_new_and_queued_acquisitions_while_an_existing_lease_keeps
     let mut queued_handle = pool.handle();
     let queued_acquisition = tokio::spawn(async move { queued_handle.acquire().await });
 
-    wait_for_capacity_wait(
+    wait_for_capacity_waits(
         &observer,
+        1,
         "the second acquisition should enter the wait path before close",
     )
     .await;
@@ -181,8 +186,9 @@ async fn cancelled_queued_acquisition_releases_capacity_and_core_ownership() {
     let mut queued_handle = pool.handle();
     let queued_acquisition = tokio::spawn(async move { queued_handle.acquire().await });
 
-    wait_for_capacity_wait(
+    wait_for_capacity_waits(
         &observer,
+        1,
         "the acquisition should enter the capacity wait before cancellation",
     )
     .await;

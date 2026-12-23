@@ -12,9 +12,10 @@ use super::{
     super::{
         budget::{
             ContinuationLimits,
-            MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES,
+            aggregate_overflow_error,
             check_aggregate_budgets,
             check_size_limit,
+            checked_first_frame_charge,
         },
         error::{MessageAssemblyError, MessageSeriesError, MessageSeriesStatus},
         partial::PartialAssembly,
@@ -120,27 +121,29 @@ impl MessageAssemblyState {
         // and bypass the cap; a duplicate key was rejected earlier.
         self.assert_within_concurrent_limit(key)?;
 
-        // Check aggregate budgets before buffering.  Single-frame messages
-        // are returned above and never counted.  The running total makes this
-        // O(1); the gate keeps the arithmetic off a path with no budgets.
-        if self.budgets.is_enabled() {
-            let incoming_bytes = input
-                .body
-                .len()
-                .saturating_add(input.metadata.len())
-                .saturating_add(MESSAGE_ASSEMBLY_ENTRY_OVERHEAD_BYTES);
-            check_aggregate_budgets(
-                key,
-                self.total_charged_bytes(),
-                incoming_bytes,
-                &self.budgets,
-            )?;
-        }
+        // Check aggregate budgets before buffering. Single-frame messages are
+        // returned above and never counted. The running total makes this O(1),
+        // and the checked arithmetic refuses an unrepresentable total even
+        // when no aggregate budget is configured.
+        let Some(current_total) = self.assemblies.checked_total_charged_bytes() else {
+            return Err(aggregate_overflow_error(key, &self.budgets));
+        };
+        let Some(incoming_bytes) =
+            checked_first_frame_charge(input.metadata.len(), input.body.len())
+        else {
+            return Err(aggregate_overflow_error(key, &self.budgets));
+        };
+        check_aggregate_budgets(key, current_total, incoming_bytes, &self.budgets)?;
 
         // Start new assembly, preserving envelope routing metadata from the
         // first frame so the completed message is dispatched correctly.
         let partial = PartialAssembly::from_first_frame(input, now);
-        self.assemblies.insert(key, partial);
+        self.assemblies.insert(key, partial)?;
+        debug_assert_eq!(
+            self.assemblies.checked_total_charged_bytes(),
+            current_total.checked_add(incoming_bytes),
+            "admitted first frame must be reflected in the charged total"
+        );
 
         Ok(None)
     }
@@ -225,18 +228,14 @@ impl MessageAssemblyState {
             ));
         }
 
-        // Snapshot budget state before the mutable borrow.  The running total
-        // makes this O(1); the gate keeps the arithmetic off a path with no
-        // budgets.
+        // Snapshot budget state before the mutable borrow. The running total
+        // makes this O(1), and the checked read carries an unrepresentable
+        // total to the aggregate step instead of saturating it.
         let limits = ContinuationLimits {
             max_message_size: self.max_message_size,
             budgets: self.budgets,
         };
-        let buffered_total = if limits.budgets.is_enabled() {
-            self.total_charged_bytes()
-        } else {
-            0
-        };
+        let buffered_total = self.assemblies.checked_total_charged_bytes();
 
         let Some(partial) = self.assemblies.get_mut(key) else {
             return Err(MessageAssemblyError::Series(
@@ -259,7 +258,17 @@ impl MessageAssemblyState {
             self.assemblies.take(key);
             return Err(e);
         }
-        self.assemblies.append_body(key, body);
+        if let Err(e) = self.assemblies.append_body(key, body) {
+            // The partial could not be charged. Free it through the same path
+            // as an admission rejection so its previous charge is released.
+            self.assemblies.take(key);
+            return Err(e);
+        }
+        debug_assert_eq!(
+            self.assemblies.checked_total_charged_bytes(),
+            buffered_total.and_then(|total| total.checked_add(body.len())),
+            "admitted continuation must be reflected in the charged total"
+        );
 
         let MessageSeriesStatus::Complete = status else {
             return Ok(None);

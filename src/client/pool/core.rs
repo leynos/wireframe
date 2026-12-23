@@ -1,11 +1,15 @@
 //! Fixed physical slot storage and pool-wide lifecycle state.
 
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
     future::Future,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use futures::stream::{FuturesUnordered, StreamExt};
+#[cfg(test)]
+use tokio::sync::Barrier;
 use tokio::sync::{Notify, OwnedSemaphorePermit};
 
 use super::slot::PoolSlot;
@@ -36,6 +40,27 @@ where
     /// Test-only witness that fixed slot storage is released with the core.
     #[cfg(test)]
     pub(super) drop_probe: Option<super::test_support::DropProbe>,
+    /// Test-only pause between the immediate probe and its validity re-check.
+    #[cfg(test)]
+    pub(super) fast_path_gate: Option<FastPathProbeGate>,
+}
+
+/// Barriers that hold a caller-side probe open while a test interleaves work.
+///
+/// The first barrier is reached once the probe has taken a permit; the second
+/// releases the probe so it can perform its post-probe re-check.
+#[cfg(test)]
+pub(super) struct FastPathProbeGate {
+    /// Whether a probe has yet to be paused at this gate.
+    ///
+    /// The gate pauses exactly one probe. A test that leaves a pool alive
+    /// after its interleaving must not make a later acquisition wait on a
+    /// barrier nobody will join.
+    pub(super) pause_once: AtomicBool,
+    /// Reached after the immediate probe obtains a permit.
+    pub(super) reached: Arc<Barrier>,
+    /// Released by the test once the interleaved work has happened.
+    pub(super) resume: Arc<Barrier>,
 }
 
 impl<S, P, C> PoolCore<S, P, C>
@@ -53,6 +78,24 @@ where
             shutdown_notify: Notify::new(),
             #[cfg(test)]
             drop_probe: None,
+            #[cfg(test)]
+            fast_path_gate: None,
+        }
+    }
+
+    /// Pause an immediate grant between its probe and its re-check.
+    ///
+    /// A no-op unless a test installed a [`FastPathProbeGate`]. It follows
+    /// [`Self::shutdown_notified_after_check`]'s shape: the seam exists so a
+    /// deterministic interleaving can be described where a timing-based test
+    /// would be flaky.
+    #[cfg(test)]
+    pub(super) async fn fast_path_after_probe(&self) {
+        if let Some(gate) = &self.fast_path_gate
+            && gate.pause_once.swap(false, Ordering::AcqRel)
+        {
+            gate.reached.wait().await;
+            gate.resume.wait().await;
         }
     }
 

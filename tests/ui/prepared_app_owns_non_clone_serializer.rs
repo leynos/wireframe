@@ -61,7 +61,7 @@ async fn main() {
                 _pin: PhantomPinned,
             })
             .with_codec(LengthDelimitedFrameCodec::new(4096))
-            .on_connection_setup(|| async {})
+            .on_connection_setup(|_| async {})
             .expect("setup registration should succeed")
             .prepare()
             .await

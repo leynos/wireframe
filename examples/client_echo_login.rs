@@ -3,6 +3,9 @@
 //! Start `examples/echo.rs` first, then run this example. The client sends a
 //! typed login request inside an [`wireframe::app::Envelope`], receives the
 //! echoed envelope, and decodes the acknowledgement payload.
+//!
+//! The example validates the echoed username before it logs the accepted
+//! acknowledgement, so a rejected reply never produces a success record.
 
 #![forbid(unsafe_code)]
 
@@ -50,9 +53,13 @@ fn default_login() -> LoginRequest {
 
 /// Logs the acknowledgement and its correlation token so request/response
 /// pairing remains visible when several calls share a connection.
+///
+/// The username is formatted with `Debug` because it is server-controlled:
+/// escaping control characters keeps a hostile payload from forging extra log
+/// records.
 fn log_acknowledgement(response: &Envelope, ack: &LoginAck) {
     info!(
-        username = %ack.username,
+        username = ?ack.username,
         correlation_id = ?response.correlation_id(),
         "decoded login acknowledgement",
     );
@@ -61,20 +68,44 @@ fn log_acknowledgement(response: &Envelope, ack: &LoginAck) {
 /// Rejects an acknowledgement whose echoed identity does not match the request.
 /// This check keeps a successful transport exchange from being mistaken for a
 /// successful application-level login.
-fn validate_acknowledgement(login: &LoginRequest, ack: &LoginAck) -> ExampleResult<()> {
+///
+/// Both usernames are escaped in the event and the returned error so a hostile
+/// value cannot inject log lines or distort the failure message. The rejection
+/// keeps the correlation token emitted by the pre-PR acceptance record, so a
+/// rejected reply remains paired with its request.
+fn validate_acknowledgement(
+    response: &Envelope,
+    login: &LoginRequest,
+    ack: &LoginAck,
+) -> ExampleResult<()> {
     if ack.username != login.username {
         error!(
-            sent = %login.username,
-            received = %ack.username,
+            sent = ?login.username,
+            received = ?ack.username,
+            correlation_id = ?response.correlation_id(),
             "login acknowledgement mismatch",
         );
         let error = std::io::Error::other(format!(
-            "login acknowledgement mismatch: sent '{}', received '{}'",
-            login.username, ack.username
+            "login acknowledgement mismatch: sent {:?}, received {:?}, correlation_id {:?}",
+            login.username,
+            ack.username,
+            response.correlation_id()
         ));
         return Err(error.into());
     }
 
+    Ok(())
+}
+
+/// Validates the acknowledgement before reporting it as accepted, so a rejected
+/// reply never produces the success event.
+fn accept_acknowledgement(
+    response: &Envelope,
+    login: &LoginRequest,
+    ack: &LoginAck,
+) -> ExampleResult<()> {
+    validate_acknowledgement(response, login, ack)?;
+    log_acknowledgement(response, ack);
     Ok(())
 }
 
@@ -99,8 +130,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut client: Client = WireframeClient::builder().connect(addr).await?;
     let login = default_login();
     let (response, ack) = request_acknowledgement(&mut client, &login).await?;
-    log_acknowledgement(&response, &ack);
-    validate_acknowledgement(&login, &ack)?;
+    accept_acknowledgement(&response, &login, &ack)?;
     info!("client echo-login example completed successfully");
     Ok(())
 }
@@ -111,3 +141,7 @@ fn main() -> ExampleResult<()> {
         .build()?;
     runtime.block_on(run())
 }
+
+#[cfg(test)]
+#[path = "support/client_echo_login_tests.rs"]
+mod tests;

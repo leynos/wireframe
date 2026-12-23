@@ -28,3 +28,9 @@ Feature: Client preamble exchange
     When a client connects with a preamble and expects an acknowledgement read error
     Then the client fails with a preamble read error
     And the failure callback is invoked
+
+  Scenario: Client reports a protocol rejection as a typed error
+    Given a preamble-aware server that rejects the client preamble
+    When a client connects with a reply handler that reports a rejection
+    Then the client fails with a preamble rejection
+    And the failure callback is invoked

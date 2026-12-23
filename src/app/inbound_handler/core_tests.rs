@@ -2,7 +2,9 @@
 //!
 //! The counter exercised here decides when a connection is closed for
 //! malformed input, so each case is a named example rather than a table: the
-//! name states why that outcome must, or must not, reset the count.
+//! name states why that outcome must, or must not, reset the count. The
+//! serializer policy cases pin the second decision the core makes: whether a
+//! frame that parsed successfully is decoded again.
 
 use std::io;
 
@@ -13,6 +15,7 @@ use crate::{
     app::{Envelope, frame_handling::FrameOutcome},
     message_assembler::MessageKey,
     request::RequestParts,
+    serializer::{BincodeSerializer, Serializer},
 };
 
 /// Failure count each case starts from.
@@ -133,5 +136,45 @@ fn an_accepted_frame_clears_the_deserialization_failure_count() {
     assert_count_cleared(
         &FrameOutcome::Buffered(Envelope::new(9, None, Vec::new())),
         "a well-formed frame ends the failure run",
+    );
+}
+
+/// Serializer double that keeps the trait's default post-parse policy.
+struct DefaultPolicySerializer;
+
+impl Serializer for DefaultPolicySerializer {
+    fn serialize<M>(&self, _value: &M) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>>
+    where
+        M: crate::message::EncodeWith<Self>,
+    {
+        Err(io::Error::other("the default-policy serializer never encodes").into())
+    }
+
+    fn deserialize<M>(
+        &self,
+        _bytes: &[u8],
+    ) -> Result<(M, usize), Box<dyn std::error::Error + Send + Sync>>
+    where
+        M: crate::message::DecodeWith<Self>,
+    {
+        Err(io::Error::other("the default-policy serializer never decodes").into())
+    }
+}
+
+/// The trait default asks the inbound path to decode after a successful parse.
+#[test]
+fn serializer_trait_default_decodes_after_a_successful_parse() {
+    assert!(
+        DefaultPolicySerializer.should_deserialize_after_parse(),
+        "a serializer without an override must decode after parse"
+    );
+}
+
+/// Bincode parses complete envelopes, so a second decode pass is redundant.
+#[test]
+fn bincode_serializer_skips_the_post_parse_decode() {
+    assert!(
+        !BincodeSerializer.should_deserialize_after_parse(),
+        "BincodeSerializer must skip the redundant post-parse decode"
     );
 }

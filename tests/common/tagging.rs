@@ -42,7 +42,7 @@ where
     type Error = Infallible;
 
     /// Add this middleware's tag before and after the delegated service.
-    async fn call(&self, mut request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         request.frame_mut().push(self.tag);
         let mut response = self.inner.call(request).await?;
         response.frame_mut().push(self.tag);

@@ -8,17 +8,31 @@ use super::MAX_PUSH_RATE;
 #[non_exhaustive]
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum PushError {
-    /// The queue was at capacity and the policy was `ReturnErrorIfFull`.
+    /// The queue was at capacity and the push could not wait for room.
+    ///
+    /// Returned by
+    /// [`PushHandle::try_push`](crate::push::PushHandle::try_push) under
+    /// `ReturnErrorIfFull`, and by both the awaited and non-blocking push
+    /// helpers when the queue is full while a server connection's setup
+    /// callback is still running: the connection drains nothing until setup
+    /// returns, so the wait could not end and a drop policy has no drain to
+    /// relieve. The refused frame is neither queued nor dead-lettered.
     #[error("push queue full")]
     QueueFull,
     /// The receiving end of the queue has been dropped.
     #[error("push queue closed")]
     Closed,
-    /// The connection's rate limiter had no permit available.
+    /// The shared rate limiter had no permit available.
     ///
     /// Returned only by the non-blocking
     /// [`PushHandle::try_push`](crate::push::PushHandle::try_push), which never
-    /// waits. The awaited push helpers wait for the next refill instead.
+    /// waits. It is reported only after the frame's size and the lane's
+    /// closure have been checked and queue capacity has been reserved, so a
+    /// full lane reports [`PushError::QueueFull`] or applies its drop policy
+    /// instead. A closure that races the reservation can still surface as this
+    /// error. The refused frame is neither queued nor dead-lettered, and the
+    /// awaited push helpers wait for the next refill rather than returning
+    /// this error.
     #[error("push rate limit reached")]
     RateLimited,
     /// The frame's payload exceeds the connection codec's frame limit.

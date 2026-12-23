@@ -14,11 +14,12 @@ use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
 };
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::task::TaskTracker;
 
 use super::{ConnectionTask, PreambleHooks, spawn_connection_task};
 use crate::{
     app::{Envelope, WireframeApp},
+    close::ConnectionStop,
     connection::ActiveConnection,
     preamble::write_preamble,
     server::test_util::TestPreamble,
@@ -89,17 +90,8 @@ fn with_current_thread_recorder(
     })
 }
 
-/// Preamble hooks that accept any handshake without extra callbacks.
-///
-/// The struct literal avoids `PreambleHooks::default()`, whose derived bound
-/// would require every test preamble type to implement [`Default`].
-fn no_preamble_hooks() -> PreambleHooks<TestPreamble> {
-    PreambleHooks {
-        on_success: None,
-        on_failure: None,
-        timeout: None,
-    }
-}
+/// Preamble hooks do not require the decoded preamble type to be `Default`.
+fn no_preamble_hooks() -> PreambleHooks<TestPreamble> { PreambleHooks::default() }
 
 /// Spawn a default application's connection task and return the peer end.
 async fn spawn_default_connection(tracker: &TaskTracker) -> std::io::Result<TcpStream> {
@@ -111,7 +103,7 @@ async fn spawn_default_connection(tracker: &TaskTracker) -> std::io::Result<TcpS
             app,
             hooks: no_preamble_hooks(),
             connection: ActiveConnection::new(),
-            shutdown: CancellationToken::new(),
+            stop: ConnectionStop::default(),
         },
         tracker,
     );
@@ -236,7 +228,7 @@ fn gauge_released_when_connection_task_panics() {
         let (mut client, stream) = connected_pair().await.expect("connect test pair");
         let app = Arc::new(
             WireframeApp::<crate::serializer::BincodeSerializer, (), Envelope>::default()
-                .on_connection_setup(|| async { panic!("connection setup panic") })
+                .on_connection_setup(|_| async { panic!("connection setup panic") })
                 .expect("install panicking setup callback")
                 .prepare()
                 .await
@@ -249,7 +241,7 @@ fn gauge_released_when_connection_task_panics() {
                 app,
                 hooks: PreambleHooks::<()>::default(),
                 connection: ActiveConnection::new(),
-                shutdown: CancellationToken::new(),
+                stop: ConnectionStop::default(),
             },
             &tracker,
         );
@@ -271,3 +263,6 @@ fn gauge_released_when_connection_task_panics() {
     })
     .expect("run the panicking-connection scenario");
 }
+
+#[path = "connection_spawner_handover_tests.rs"]
+mod handover_tests;

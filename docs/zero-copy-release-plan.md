@@ -99,14 +99,16 @@ moves.
 | ------------------- | --------------------------------------- | ----------------------------------------------------- |
 | Packet enum routing | `Packet`, `PacketParts`, `Envelope`     | `examples/packet_enum.rs`                             |
 | Metadata routing    | `Envelope` construction and dispatch    | `examples/metadata_routing.rs`                        |
-| Hotline protocol    | Custom `FrameCodec` with a native frame | `examples/hotline_codec.rs`                           |
-| MySQL protocol      | Custom `FrameCodec`, protocol-native    | `examples/mysql_codec.rs`                             |
-| RESP protocol       | Custom `FrameCodec` with adapter split  | `examples/resp_codec.rs`, `examples/resp_codec_impl/` |
+| Fixed-header format | Custom `FrameCodec` with a fixed header | `examples/fixed_header_codec.rs`                      |
+| MySQL packet header | Custom `FrameCodec`, documented subset  | `examples/mysql_codec.rs`                             |
+| RESP subset         | Custom `FrameCodec` with adapter split  | `examples/resp_codec.rs`, `examples/resp_codec_impl/` |
 | Client login flow   | `BeforeSendHook`, client send pipeline  | `examples/client_echo_login.rs`                       |
 
-`hotline_codec`, `mysql_codec`, and `resp_codec` cover the protocol-native
-requirement from roadmap item `1.2.1` without a synthetic harness: they are
-real codecs whose frames store payload bytes directly.
+`fixed_header_codec`, `mysql_codec`, and `resp_codec` cover the non-default
+framing requirement from roadmap item `1.2.1` without a synthetic harness: each
+is a worked codec whose frames store payload bytes directly. The fixed-header
+example is a custom format rather than a real protocol; the MySQL and RESP
+examples implement the documented subsets described in the users' guide.
 
 Roadmap item `13.2.3` runs these against the release candidate and requires
 that breakage is either fixed or called out with a workaround in the guide.
@@ -188,14 +190,14 @@ gated.
 
 ## Blockers
 
-| Blocker                                                     | Blocks                                                                | Owner item |
-| ----------------------------------------------------------- | --------------------------------------------------------------------- | ---------- |
-| Serializer amendment is proposed, not accepted              | Step 1, and the optional `serialize_to_vec` shim example in the guide | `11.1.2.1` |
-| Acceptance thresholds have no performance-reviewer sign-off | Step 6 cannot be declared passed                                      | Epic #284  |
-| `PayloadBytes` is unimplemented                             | Steps 3 and 4                                                         | `11.1.1`   |
-| `Envelope`'s bincode derive has no decided wrapper strategy | Step 4                                                                | `3.1.1`    |
-| Programme roles are unassigned                              | Step 4 onwards                                                        | Epic #284  |
-| Target release version (`0.4.0` versus `0.5.0`) undecided   | Step 5 wording                                                        | `14.1.1`   |
+| Blocker                                                                                                                                                   | Blocks                                                                | Owner item |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------- |
+| Serializer amendment is proposed, not accepted                                                                                                            | Step 1, and the optional `serialize_to_vec` shim example in the guide | `11.1.2.1` |
+| Acceptance thresholds have no performance-reviewer sign-off; [ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md) is Proposed | Step 6 cannot be declared passed                                      | Epic #284  |
+| `PayloadBytes` is unimplemented                                                                                                                           | Steps 3 and 4                                                         | `11.1.1`   |
+| `Envelope`'s bincode derive has no decided wrapper strategy                                                                                               | Step 4                                                                | `3.1.1`    |
+| Programme roles are unassigned                                                                                                                            | Step 4 onwards                                                        | Epic #284  |
+| Target release version (`0.4.0` versus `0.5.0`) undecided                                                                                                 | Step 5 wording                                                        | `14.1.1`   |
 
 None of these blockers prevents publishing this plan. Each prevents a claim of
 readiness, which is the distinction the epic needs to keep.

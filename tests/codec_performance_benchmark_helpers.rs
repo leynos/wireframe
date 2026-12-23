@@ -6,11 +6,13 @@
 
 use rstest::rstest;
 use wireframe_testing::codec_benchmarks::{
+    AccessMode,
     AllocationBaseline,
     BenchmarkWorkload,
     CodecUnderTest,
     FRAGMENT_PAYLOAD_CAP_BYTES,
     LARGE_PAYLOAD_BYTES,
+    Measurement,
     MeasurementExt as _,
     PayloadClass,
     SMALL_PAYLOAD_BYTES,
@@ -21,6 +23,7 @@ use wireframe_testing::codec_benchmarks::{
     measure_encode,
     measure_fragmentation_overhead,
     payload_for_class,
+    pipeline_label,
 };
 
 #[rstest]
@@ -52,19 +55,25 @@ fn benchmark_workloads_cover_default_and_custom_codecs() {
         codec: CodecUnderTest::LengthDelimited,
         payload_class: PayloadClass::Large,
     });
-    let has_hotline_small = workloads.contains(&BenchmarkWorkload {
-        codec: CodecUnderTest::Hotline,
+    let has_fixed_header_small = workloads.contains(&BenchmarkWorkload {
+        codec: CodecUnderTest::FixedHeader,
         payload_class: PayloadClass::Small,
     });
-    let has_hotline_large = workloads.contains(&BenchmarkWorkload {
-        codec: CodecUnderTest::Hotline,
+    let has_fixed_header_large = workloads.contains(&BenchmarkWorkload {
+        codec: CodecUnderTest::FixedHeader,
         payload_class: PayloadClass::Large,
     });
 
     assert!(has_default_small, "assertion failed: has_default_small");
     assert!(has_default_large, "assertion failed: has_default_large");
-    assert!(has_hotline_small, "assertion failed: has_hotline_small");
-    assert!(has_hotline_large, "assertion failed: has_hotline_large");
+    assert!(
+        has_fixed_header_small,
+        "assertion failed: has_fixed_header_small"
+    );
+    assert!(
+        has_fixed_header_large,
+        "assertion failed: has_fixed_header_large"
+    );
 }
 
 #[rstest]
@@ -76,17 +85,22 @@ fn benchmark_workloads_cover_default_and_custom_codecs() {
     codec: CodecUnderTest::LengthDelimited,
     payload_class: PayloadClass::Large,
 })]
-#[case::hotline_small(BenchmarkWorkload {
-    codec: CodecUnderTest::Hotline,
+#[case::fixed_header_small(BenchmarkWorkload {
+    codec: CodecUnderTest::FixedHeader,
     payload_class: PayloadClass::Small,
 })]
-#[case::hotline_large(BenchmarkWorkload {
-    codec: CodecUnderTest::Hotline,
+#[case::fixed_header_large(BenchmarkWorkload {
+    codec: CodecUnderTest::FixedHeader,
     payload_class: PayloadClass::Large,
 })]
 fn encode_measurement_reports_requested_iterations(#[case] workload: BenchmarkWorkload) {
     let measurement =
         measure_encode(workload, VALIDATION_ITERATIONS).expect("encode measurement failed");
+    assert_measurement_reports_iterations(measurement);
+}
+
+/// Assert one measurement reports the requested iterations and payload.
+fn assert_measurement_reports_iterations(measurement: Measurement) {
     assert_eq!(
         measurement.operations, VALIDATION_ITERATIONS,
         "measurement.operations should equal VALIDATION_ITERATIONS"
@@ -110,29 +124,18 @@ fn encode_measurement_reports_requested_iterations(#[case] workload: BenchmarkWo
     codec: CodecUnderTest::LengthDelimited,
     payload_class: PayloadClass::Large,
 })]
-#[case::hotline_small(BenchmarkWorkload {
-    codec: CodecUnderTest::Hotline,
+#[case::fixed_header_small(BenchmarkWorkload {
+    codec: CodecUnderTest::FixedHeader,
     payload_class: PayloadClass::Small,
 })]
-#[case::hotline_large(BenchmarkWorkload {
-    codec: CodecUnderTest::Hotline,
+#[case::fixed_header_large(BenchmarkWorkload {
+    codec: CodecUnderTest::FixedHeader,
     payload_class: PayloadClass::Large,
 })]
 fn decode_measurement_reports_requested_iterations(#[case] workload: BenchmarkWorkload) {
     let measurement =
         measure_decode(workload, VALIDATION_ITERATIONS).expect("decode measurement failed");
-    assert_eq!(
-        measurement.operations, VALIDATION_ITERATIONS,
-        "measurement.operations should equal VALIDATION_ITERATIONS"
-    );
-    assert!(
-        measurement.payload_bytes > 0,
-        "assertion failed: measurement.payload_bytes > 0"
-    );
-    assert!(
-        measurement.nanos_per_op().is_some(),
-        "assertion failed: measurement.nanos_per_op().is_some()"
-    );
+    assert_measurement_reports_iterations(measurement);
 }
 
 #[test]
@@ -184,5 +187,49 @@ fn allocation_label_includes_wrap_and_decode_counters() {
     assert!(
         label.contains("decode_allocs_7"),
         "assertion failed: label.contains(\"decode_allocs_7\")"
+    );
+}
+
+/// The four matrix rows keep their exact identifiers after the rename.
+#[test]
+fn workload_labels_are_stable_after_the_fixed_header_rename() {
+    let labels: Vec<String> = benchmark_workloads()
+        .iter()
+        .copied()
+        .map(BenchmarkWorkload::label)
+        .collect();
+
+    assert_eq!(
+        labels,
+        vec![
+            "length_delimited_small",
+            "length_delimited_large",
+            "fixed_header_small",
+            "fixed_header_large",
+        ]
+    );
+}
+
+/// One representative pipeline row and allocation row keep their identifiers.
+#[test]
+fn pipeline_and_allocation_labels_are_stable_after_the_fixed_header_rename() {
+    let workload = BenchmarkWorkload {
+        codec: CodecUnderTest::FixedHeader,
+        payload_class: PayloadClass::Large,
+    };
+
+    assert_eq!(
+        pipeline_label("middleware_passthrough", workload, AccessMode::ReadOnly),
+        "middleware_passthrough_fixed_header_large_readonly"
+    );
+    assert_eq!(
+        allocation_label(
+            workload,
+            AllocationBaseline {
+                wrap_allocations: 3,
+                decode_allocations: 32,
+            },
+        ),
+        "fixed_header_large_wrap_allocs_3_decode_allocs_32"
     );
 }

@@ -88,7 +88,7 @@ fn streaming_routes() -> HashMap<u32, StreamingHandler> {
 
 /// Build a handler that these tests never run.
 fn unused_handler() -> StreamingHandler {
-    Arc::new(|_parts: RequestParts, _body: RequestBodyStream| Box::pin(async { None }))
+    Arc::new(|_parts: RequestParts, _body: RequestBodyStream, _| Box::pin(async { None }))
 }
 
 /// Build a first frame that is one byte shorter than its own header declares.

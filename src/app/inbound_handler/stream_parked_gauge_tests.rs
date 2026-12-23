@@ -15,13 +15,12 @@
 //! child asserts its own numbers, so the parent only has to report a child that
 //! fails and refuse one that claims to have run nothing.
 
-use std::{io, process::Command, sync::Arc};
+use std::{io, process::Command, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use tokio::{sync::Notify, task::JoinHandle};
-use wireframe_testing::{TestError, TestResult};
 
 use super::watch_support::{
     App,
@@ -42,6 +41,7 @@ use crate::{
     request::{RequestBodyStream, RequestParts},
     response::Response,
     test_helpers::{TestAssembler, continuation_frame_payload},
+    testkit::{TestError, TestResult},
 };
 
 /// Route whose streaming handler owns the dispatch slot.
@@ -72,11 +72,18 @@ enum Ending {
     TaskAbort,
     /// A streaming handler unwinds through the connection loop.
     HandlerPanic,
+    /// A graceful close lands while two messages are parked.
+    CloseDuringDrain,
 }
 
 impl Ending {
     /// Every ending the parent requires evidence for.
-    const ALL: [Self; 3] = [Self::NormalExit, Self::TaskAbort, Self::HandlerPanic];
+    const ALL: [Self; 4] = [
+        Self::NormalExit,
+        Self::TaskAbort,
+        Self::HandlerPanic,
+        Self::CloseDuringDrain,
+    ];
 
     /// Name of the child test that drives this ending.
     const fn child(self) -> &'static str {
@@ -84,6 +91,7 @@ impl Ending {
             Self::NormalExit => "child_normal_exit",
             Self::TaskAbort => "child_task_abort",
             Self::HandlerPanic => "child_handler_panic",
+            Self::CloseDuringDrain => "child_close_during_drain",
         }
     }
 
@@ -93,6 +101,7 @@ impl Ending {
             Self::NormalExit => "normal_exit",
             Self::TaskAbort => "task_abort",
             Self::HandlerPanic => "handler_panic",
+            Self::CloseDuringDrain => "close_during_drain",
         }
     }
 }
@@ -189,24 +198,29 @@ fn gauge_reads(snapshotter: &Snapshotter, expected: f64) -> bool {
 /// Wait until the parked-body gauge reads `expected`.
 ///
 /// The connection runs on its own task, so the publication that follows a park
-/// is observed by yielding until it lands. The wait is bounded by
-/// [`STEP_WAIT`] on the clock rather than by a count of yields, which would
-/// measure neither wall time nor the progress of the task being watched.
-async fn await_gauge(snapshotter: &Snapshotter, expected: f64) -> TestResult<()> {
-    let observe = async {
-        loop {
-            if gauge_reads(snapshotter, expected) {
-                return;
-            }
-            tokio::task::yield_now().await;
+/// is observed by waiting for it. The wait sleeps in small steps rather than
+/// spinning: a busy yield loop keeps the paused runtime ready, so auto-advance
+/// never runs and a connection blocked on its admission timer cannot progress.
+/// Sleeping lets the runtime advance to that timer, and the wait is bounded by
+/// virtual time rather than by a count of polls.
+pub(super) async fn await_gauge(snapshotter: &Snapshotter, expected: f64) -> TestResult<()> {
+    /// Virtual time the watcher gives the connection task before failing.
+    const WAIT_LIMIT: Duration = Duration::from_secs(5);
+    /// Virtual time one observation step advances.
+    const STEP: Duration = Duration::from_millis(1);
+
+    let mut waited = Duration::ZERO;
+    while waited < WAIT_LIMIT {
+        if gauge_reads(snapshotter, expected) {
+            return Ok(());
         }
-    };
-    tokio::time::timeout(STEP_WAIT, observe).await.map_err(|_| {
-        TestError::Msg(format!(
-            "the parked gauge never read {expected} within {STEP_WAIT:?}; it reads {}",
-            parked_gauge(snapshotter)
-        ))
-    })
+        tokio::time::sleep(STEP).await;
+        waited += STEP;
+    }
+    Err(TestError::Msg(format!(
+        "the parked gauge never read {expected} within {WAIT_LIMIT:?}; it reads {}",
+        parked_gauge(snapshotter)
+    )))
 }
 
 #[cfg(test)]

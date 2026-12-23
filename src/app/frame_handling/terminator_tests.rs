@@ -16,11 +16,13 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
+    time::Duration,
 };
 
 use bytes::{BufMut, Bytes, BytesMut};
 use futures::{Sink, StreamExt};
 use rstest::rstest;
+use tokio::time::Instant;
 use tokio_util::{
     codec::{Decoder, Encoder},
     sync::CancellationToken,
@@ -28,10 +30,19 @@ use tokio_util::{
 
 use super::ResponseContext;
 use crate::{
-    app::{Envelope, codec_driver::FramePipeline},
+    app::{
+        Envelope,
+        codec_driver::{FramePipeline, is_reply_deadline_passed, send_native_frame},
+    },
     codec::FrameCodec,
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, ProtocolHooks, WireframeProtocol},
+    hooks::{
+        ConnectionContext,
+        ErasedProtocol,
+        ErasedProtocolError,
+        ProtocolHooks,
+        WireframeProtocol,
+    },
     middleware::{HandlerService, Service, ServiceRequest, ServiceResponse},
     push::{PushConfigError, PushHandle, PushQueues},
     response::{FrameStream, Response},
@@ -160,8 +171,8 @@ struct FinishedStreamService;
 impl Service for FinishedStreamService {
     type Error = Infallible;
 
-    async fn call(&self, _req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
-        let stream: FrameStream<Envelope, ()> = futures::stream::empty().boxed();
+    async fn call(&self, _req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
+        let stream: FrameStream<Envelope, ErasedProtocolError> = futures::stream::empty().boxed();
         Ok(ServiceResponse::with_deferred(
             Vec::new(),
             None,
@@ -199,7 +210,7 @@ impl Sink<TaggedFrame> for RecordingSink {
 
 /// Actor fixture paired with the push handle that keeps its queues open.
 type ActorFixture = (
-    ConnectionActor<Envelope, (), TaggedFrame>,
+    ConnectionActor<Envelope, ErasedProtocolError, TaggedFrame>,
     PushHandle<TaggedFrame>,
 );
 
@@ -260,10 +271,10 @@ pub(super) async fn forward_finished_stream_with(
     let serializer = BincodeSerializer;
     let mut sink = RecordingSink::default();
     let service = HandlerService::<Envelope>::from_service(7, FinishedStreamService);
-    let protocol: Arc<TaggingProtocol> = Arc::new(TaggingProtocol {
+    let protocol = Arc::new(ErasedProtocol::new(TaggingProtocol {
         completion_probe,
         before_send_probe,
-    });
+    }));
     let mut pipeline: FramePipeline<TaggedFrame> =
         FramePipeline::with_hooks(None, ProtocolHooks::from_protocol(&protocol));
 
@@ -276,6 +287,7 @@ pub(super) async fn forward_finished_stream_with(
             pipeline: &mut pipeline,
             codec: &codec,
             actor: &mut actor,
+            connection: &crate::app::ConnectionView::detached(),
         },
     )
     .await?;
@@ -319,4 +331,44 @@ async fn stream_terminator_passes_through_before_send() -> TestResult {
         "before_send must run on the frame the protocol returned"
     );
     Ok(())
+}
+
+/// A terminator whose hook runs past the reply deadline is not written.
+///
+/// The deadline is checked after the synchronous `before_send` hook, so a
+/// ready sink cannot accept the terminator after the reply has expired.
+#[tokio::test]
+async fn a_terminator_past_the_reply_deadline_is_not_written() {
+    let mut sink = RecordingSink::default();
+    let protocol = Arc::new(ErasedProtocol::new(TaggingProtocol {
+        completion_probe: None,
+        before_send_probe: Some(Arc::new(|_frame: &mut TaggedFrame| {
+            std::thread::sleep(Duration::from_millis(50));
+        })),
+    }));
+    let mut pipeline: FramePipeline<TaggedFrame> =
+        FramePipeline::with_hooks(None, ProtocolHooks::from_protocol(&protocol));
+    let frame = TaggedFrame {
+        tag: TERMINATOR_TAG,
+        payload: vec![7],
+    };
+    let deadline = Instant::now() + Duration::from_millis(5);
+
+    let error = send_native_frame::<RecordingSink, TaggedCodec>(
+        &mut sink,
+        &mut pipeline,
+        frame,
+        Some(deadline),
+    )
+    .await
+    .expect_err("a terminator past its deadline must not be written");
+
+    assert!(
+        is_reply_deadline_passed(&error),
+        "the expiry marker must be reported: {error}"
+    );
+    assert!(
+        sink.frames.is_empty(),
+        "nothing may reach the transport after the reply deadline"
+    );
 }

@@ -11,7 +11,7 @@ use super::PreparedApp;
 use crate::{
     app::Packet,
     codec::FrameCodec,
-    hooks::WireframeProtocol,
+    hooks::{ErasedProtocolError, WireframeProtocol},
     message_assembler::MessageAssembler,
     serializer::Serializer,
 };
@@ -39,7 +39,8 @@ where
     #[must_use]
     pub fn protocol(
         &self,
-    ) -> Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ()>>> {
+    ) -> Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ErasedProtocolError>>>
+    {
         self.protocol.clone()
     }
 
@@ -58,7 +59,7 @@ where
     /// # }
     /// ```
     #[must_use]
-    pub fn protocol_hooks(&self) -> crate::hooks::ProtocolHooks<F::Frame, ()> {
+    pub fn protocol_hooks(&self) -> crate::hooks::ProtocolHooks<F::Frame, ErasedProtocolError> {
         self.protocol.as_ref().map_or_else(
             crate::hooks::ProtocolHooks::default,
             crate::hooks::ProtocolHooks::from_protocol,

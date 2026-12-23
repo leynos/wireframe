@@ -35,8 +35,12 @@ Out of scope:
 
 Success is measured by the following outcomes:
 
-- The default length-delimited path no longer materializes a final
-  `Vec<u8>` copy between serialization and `FrameCodec::wrap_payload`.
+- The default length-delimited path no longer materializes the contract-forced
+  serializer copy: a serializer that returns a shared buffer hands its payload
+  to `FrameCodec::wrap_payload` with the same address, while the Bincode
+  default path keeps its one encode.
+  [ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+  states the criterion.
 - Public packet, middleware, serializer, and client byte APIs use the
   selected zero-copy representation or an explicit edit-on-demand wrapper.
 - Benchmark results are recorded with acceptance thresholds before the public
@@ -86,8 +90,9 @@ Success is measured by the following outcomes:
   See the [zero-copy benchmark plan](zero-copy-benchmark-plan.md).
   - [x] Cover inbound decode, middleware pass-through, request-hook mutation,
     and outbound encode for the default codec path.
-  - [x] Include at least one protocol-native example codec to confirm the plan
-    is not length-delimited specific. `HotlineFrameCodec` fills this role.
+  - [x] Include at least one non-length-delimited example codec to confirm the
+    plan is not length-delimited specific. `FixedHeaderFrameCodec` fills this
+    role.
 - [ ] 1.2.2. Record baseline measurements and acceptance thresholds. Requires
   1.2.1. Partially delivered: the baselines and proposed thresholds are
   published in
@@ -98,10 +103,10 @@ Success is measured by the following outcomes:
     current `Vec<u8>`-bound surfaces. All sixteen matrix rows are captured for
     both codecs and both payload classes, and the copied-byte counts are
     asserted per seam by the test suite.
-  - [ ] Set acceptance thresholds that require removal of the final outbound
-    copy on the default path and forbid more than a small agreed regression in
-    throughput or latency. Proposed thresholds now cover every measured
-    workload; agreement remains outstanding.
+  - [ ] Set acceptance thresholds that require removal of the contract-forced
+    serializer materialization on the shared-buffer path, and forbid more than
+    a small agreed regression in throughput or latency. Proposed thresholds now
+    cover every measured workload; agreement remains outstanding.
   - [ ] Success criteria: the repository contains a benchmark note or report
     that later phases can compare against directly. The report now covers the
     full matrix and states its measurement choices rather than implying

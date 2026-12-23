@@ -6,7 +6,7 @@
 //! map directly, keeping the two totals and the concurrent cap consistent with
 //! the state.
 
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, time::Instant};
 
 use super::MessageAssemblyState;
 use crate::message_assembler::{MessageAssemblyError, MessageKey};
@@ -99,15 +99,20 @@ impl MessageAssemblyState {
 
     /// Total payload and metadata bytes retained across all buffered assemblies.
     ///
-    /// Read from the running total, never recomputed by scanning. Streaming
-    /// assemblies retain no payload and are excluded.
+    /// Read from the running ledger, never recomputed by scanning. The figure
+    /// counts logical payload lengths, not the capacity of the backing `Vec`s,
+    /// allocator overhead, or any shared-buffer lifetime. Streaming assemblies
+    /// retain no payload and are excluded.
     #[must_use]
     pub const fn total_buffered_bytes(&self) -> usize { self.assemblies.total_buffered_bytes() }
 
     /// Bytes charged against the aggregate budgets.
     ///
     /// [`Self::total_buffered_bytes`] plus a fixed per-entry charge, so a
-    /// buffered assembly carrying no payload is not free.
+    /// buffered assembly carrying no payload is not free. Admission refuses a
+    /// charged total that `usize` cannot represent, so any state produced by
+    /// admission reports a representable value here. A directly seeded ledger
+    /// falls back to `usize::MAX`; debug builds assert the invariant first.
     ///
     /// # Examples
     ///
@@ -152,4 +157,38 @@ impl MessageAssemblyState {
     /// Number of buffered partial assemblies currently retained.
     #[must_use]
     pub fn buffered_count(&self) -> usize { self.assemblies.len() }
+
+    /// Instant at which the earliest live assembly reaches its expiry.
+    ///
+    /// Buffered and streaming assemblies are considered together, because a
+    /// purge evicts whichever reaches its deadline first. `None` when nothing
+    /// is in flight, or when the deadline cannot be represented, so a caller
+    /// with nothing to evict waits on its own interval alone.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, time::Duration};
+    ///
+    /// use wireframe::message_assembler::MessageAssemblyState;
+    ///
+    /// let state = MessageAssemblyState::new(
+    ///     NonZeroUsize::new(1024).expect("non-zero size"),
+    ///     Duration::from_secs(30),
+    /// );
+    /// assert!(state.next_expiry().is_none());
+    /// ```
+    #[must_use]
+    pub fn next_expiry(&self) -> Option<Instant> {
+        let buffered = self.assemblies.earliest_start();
+        let streaming = self
+            .streaming_expiries
+            .first()
+            .map(|(started_at, _)| *started_at);
+        buffered
+            .into_iter()
+            .chain(streaming)
+            .min()
+            .and_then(|start| start.checked_add(self.timeout))
+    }
 }

@@ -12,6 +12,11 @@ Feature: Client pool handles
     When three logical sessions wait in order on one pooled socket
     Then the logical sessions are served in arrival order
 
+  Scenario: A queued session is served before a new immediate caller
+    Given client pool handle FIFO fairness is configured
+    When a queued session and a new immediate caller compete for the released lease
+    Then the queued session is served before the new caller
+
   Scenario: Waiting handle remains blocked until a lease is released
     Given client pool handle back-pressure is configured
     When one logical session holds the only pooled lease

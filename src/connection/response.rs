@@ -62,13 +62,24 @@ where
                 produced = true;
             }
             Some(Err(WireframeError::Protocol(e))) => {
-                warn!("protocol error: error={e:?}");
-                if let Some(protocol) = self.protocol.as_mut() {
-                    protocol.handle_error(e);
+                // The error value is deliberately not logged: a typed
+                // protocol error may carry data that does not belong in a
+                // diagnostic. The hook receives the value and decides.
+                warn!(
+                    "protocol error ended a response: connection={:?}, peer={:?}, correlation={:?}",
+                    self.connection_id, self.peer_addr, self.response_correlation
+                );
+                match self.protocol.as_mut() {
+                    Some(protocol) => protocol.handle_error(e),
+                    // A prepared connection's actor owns no hooks, so the
+                    // typed error is kept for the hook owner to collect.
+                    None => self.unreported_protocol_error = Some(e),
                 }
                 state.mark_closed();
                 // Stop polling the response after a protocol error to avoid
-                // double-closing and duplicate `on_command_end` signalling.
+                // double-closing and duplicate `on_command_end` signalling. A
+                // failed reply owes no follow-ups, and clearing the output
+                // drops any the stream still carried.
                 self.active_output.clear_response();
                 self.response_failed = true;
                 self.defer_command_end();
@@ -87,13 +98,25 @@ where
                     self.process_frame_with_hooks_and_metrics(frame, out);
                     produced = true;
                 }
-                // The terminator is still buffered, so the completion hook
-                // must wait until the sink has written it.
+                // Follow-ups follow the terminator, and both are still
+                // buffered, so the completion hook must wait until the sink
+                // has written them.
+                produced |= self.emit_pending_follow_ups(out);
                 self.defer_command_end();
             }
         }
 
         Ok(produced)
+    }
+
+    /// Take the protocol error this actor could not report itself.
+    ///
+    /// An actor built without hooks cannot run `handle_error`, so it keeps the
+    /// error that failed its latest response. The prepared connection collects
+    /// it here and reports it through the pipeline that owns the hooks. An
+    /// actor that owns hooks reports the error directly and returns `None`.
+    pub(crate) const fn take_unreported_protocol_error(&mut self) -> Option<E> {
+        self.unreported_protocol_error.take()
     }
 
     /// Stamp the active response's request correlation onto a frame.
@@ -106,5 +129,22 @@ where
             return;
         };
         frame.set_correlation_id(Some(correlation_id));
+    }
+
+    /// Append the follow-ups a streamed reply owes after its terminator.
+    ///
+    /// The frames are taken from the active output, so a second close emits
+    /// nothing and replacing or clearing the output drops what it still owed.
+    /// Each one passes through the actor's own composition without a
+    /// correlation stamp: the identifier the handler supplied is preserved.
+    ///
+    /// Returns `true` when at least one frame was produced.
+    pub(super) fn emit_pending_follow_ups(&mut self, out: &mut Vec<F>) -> bool {
+        let follow_ups = self.active_output.take_follow_ups();
+        let produced = !follow_ups.is_empty();
+        for frame in follow_ups {
+            self.process_frame_with_hooks_and_metrics(frame, out);
+        }
+        produced
     }
 }

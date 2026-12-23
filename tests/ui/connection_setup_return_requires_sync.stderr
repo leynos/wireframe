@@ -1,0 +1,17 @@
+error[E0277]: `Cell<u32>` cannot be shared between threads safely
+  --> tests/ui/connection_setup_return_requires_sync.rs:12:10
+   |
+12 |         .on_connection_setup(|_| async { Cell::new(0_u32) })?;
+   |          ^^^^^^^^^^^^^^^^^^^ `Cell<u32>` cannot be shared between threads safely
+   |
+   = help: the trait `Sync` is not implemented for `Cell<u32>`
+   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` or `std::sync::atomic::AtomicU32` instead
+note: required by a bound in `app::builder::lifecycle::<impl WireframeApp<S, C, E, F>>::on_connection_setup`
+  --> src/app/builder/lifecycle.rs
+   |
+   | impl<S, C, E, F> WireframeApp<S, C, E, F>
+...
+   |     pub fn on_connection_setup<SetupFn, Fut, C2>(
+...
+   |         C2: Send + Sync + 'static,
+   |                    ^^^^ required by this bound in `app::builder::lifecycle::<impl WireframeApp<S, C, E, F>>::on_connection_setup`

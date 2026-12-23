@@ -9,11 +9,16 @@ jobs:
   advanced:
     # Scheduled, so GitHub-hosted, where public-repository minutes are free.
     #
-    # The ceiling is a judgement, not a measurement: this lane has failed every
-    # night since at least 2026-09-09 (the Loom breakage, wireframe#683) and
-    # its last green run was 2025-10-04 at 32 s, which a Loom suite has long
-    # since outgrown. Sixty minutes is generous enough not to mask the repair
-    # when it lands, and can be re-sized from the first green run.
+    # The ceiling is a judgement, not a measurement. The most recent breakage
+    # was a warnings-denied Loom build of the library: the preamble rejection
+    # metric items had no consumer, because their only one, the server, is
+    # gated out under `cfg(loom)` (wireframe#1010). `make check-loom-warnings`
+    # now reproduces that configuration in the blocking lane. An earlier
+    # failure, wireframe#683, involved the TCP pool-client test helpers and
+    # remains historical context. The lane's last green run before these
+    # repairs was 2025-10-04 at 32 s, which a Loom suite has long since
+    # outgrown. Sixty minutes is generous enough not to mask a repair when it
+    # lands, and can be re-sized from the first green run.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

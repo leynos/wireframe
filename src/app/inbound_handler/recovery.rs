@@ -29,6 +29,8 @@ use crate::{
 // coordinator so the pure step and the hook-consulting step stay separable.
 #[path = "recovery_decision.rs"]
 mod decision;
+#[path = "recovery_pause.rs"]
+mod pause;
 #[path = "recovery_loop.rs"]
 mod recovery_loop;
 
@@ -167,7 +169,8 @@ impl<'a> RecoveryCoordinator<'a> {
         match action {
             RecoveryAction::Drop => None,
             RecoveryAction::Quarantine(duration) => {
-                await_quarantine(duration, shutdown).await;
+                pause::await_quarantine(duration, shutdown, message_assembly, evicted_streams)
+                    .await;
                 evicted_streams.extend(purge_expired(pipeline, message_assembly));
                 None
             }
@@ -348,14 +351,6 @@ impl<'a> RecoveryCoordinator<'a> {
                 "codec error recovery"
             );
         }
-    }
-}
-
-/// Wait out a quarantine pause, or stop waiting when the connection shuts down.
-async fn await_quarantine(duration: Duration, shutdown: &CancellationToken) {
-    tokio::select! {
-        () = tokio::time::sleep(duration) => {}
-        () = shutdown.cancelled() => {}
     }
 }
 

@@ -29,9 +29,8 @@ use crate::{
         build_lifecycle_pool,
         build_pooled_client,
     },
+    testkit::TestResult,
 };
-
-type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// Bound on pool operations that must resolve promptly.
 ///
@@ -241,9 +240,7 @@ async fn shutdown_drains_a_queued_waiter(client_pool_config: ClientPoolConfig) -
 const RECONNECT_WATCHDOG: Duration = Duration::from_secs(5);
 
 /// Wait for the next teardown generation, failing rather than hanging.
-async fn receive_teardown_generation(
-    counters: &mut LifecycleCounters,
-) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+async fn receive_teardown_generation(counters: &mut LifecycleCounters) -> TestResult<usize> {
     let received = timeout(PROMPT, counters.teardown_generations.recv())
         .await
         .map_err(|_| "teardown callback did not run within the grace period")?

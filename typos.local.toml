@@ -39,6 +39,8 @@ ignore = [
   # The compiler diagnostics snapshot quotes the server impl header verbatim.
   "impl<F,\\ Ser,\\ Ctx,\\ E,\\ Codec>",
   "Unbound,\\ Ser,\\ Ctx",
+  # The connector compile-fail snapshot quotes the helper header verbatim.
+  "spawn_wireframe_server_and_connect<F,\\ T,\\ Ser,",
   "st\\(start_paused\\ =\\ true,\\ flavor\\ =\\ \"current_thread\"\\)\\]",
 ]
 

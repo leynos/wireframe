@@ -27,7 +27,7 @@ struct EchoService;
 impl Service for EchoService {
     type Error = std::convert::Infallible;
 
-    async fn call(&self, req: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, req: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         let cid = req.correlation_id();
         Ok(ServiceResponse::new(req.into_inner(), cid))
     }
@@ -56,7 +56,7 @@ where
 {
     type Error = S::Error;
 
-    async fn call(&self, mut request: ServiceRequest) -> Result<ServiceResponse, Self::Error> {
+    async fn call(&self, mut request: ServiceRequest<'_>) -> Result<ServiceResponse, Self::Error> {
         request.frame_mut().push(b'!');
         let next = Next::new(&self.inner);
         let mut response = next.call(request).await?;
@@ -91,7 +91,7 @@ async fn middleware_modifies_request_and_response_preserves_cid(correlation_id: 
 async fn from_fn_clones_captured_state_across_routes() {
     let marker = Arc::new(*b"!?");
     let middleware = from_fn(
-        move |mut request: ServiceRequest, _next: Next<'_, HandlerService<Envelope>>| {
+        move |mut request: ServiceRequest<'_>, _next: Next<'_, HandlerService<Envelope>>| {
             let [request_marker, response_marker] = marker.as_ref();
             request.frame_mut().push(*request_marker);
             let correlation_id = request.correlation_id();

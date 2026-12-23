@@ -282,7 +282,7 @@ fn evaluate_pause_uses_expected_duration(budgets: TestResult<MemoryBudgets>) -> 
 #[rstest]
 fn resolve_returns_explicit_budgets_when_configured() -> TestResult {
     let explicit = custom_budgets(512, 2048, 4096)?;
-    let resolved = resolve_effective_budgets(Some(explicit), 1024);
+    let resolved = resolve_effective_budgets(Some(explicit), 1024, None);
     if resolved != explicit {
         return Err(io::Error::other(format!(
             "expected explicit budgets {explicit:?}, got {resolved:?}"
@@ -294,7 +294,7 @@ fn resolve_returns_explicit_budgets_when_configured() -> TestResult {
 
 #[rstest]
 fn resolve_returns_derived_budgets_when_none() -> TestResult {
-    let resolved = resolve_effective_budgets(None, 1024);
+    let resolved = resolve_effective_budgets(None, 1024, None);
     if resolved.bytes_per_message().as_usize() != 16_384 {
         return Err(io::Error::other(format!(
             "expected derived bytes_per_message=16384, got {}",
@@ -321,8 +321,8 @@ fn resolve_returns_derived_budgets_when_none() -> TestResult {
 
 #[rstest]
 fn resolve_derived_budgets_change_with_frame_budget() -> TestResult {
-    let small = resolve_effective_budgets(None, 512);
-    let large = resolve_effective_budgets(None, 2048);
+    let small = resolve_effective_budgets(None, 512, None);
+    let large = resolve_effective_budgets(None, 2048, None);
     if small.bytes_per_message().as_usize() >= large.bytes_per_message().as_usize() {
         return Err(io::Error::other(format!(
             "expected smaller frame budget to yield smaller per_message: {} vs {}",
@@ -342,6 +342,7 @@ fn resolve_derived_budgets_change_with_frame_budget() -> TestResult {
     Ok(())
 }
 
+mod assembly_cap;
 mod async_policy;
 mod entry_overhead;
 mod retained_pressure;

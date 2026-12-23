@@ -5,22 +5,16 @@
 //! that genuinely had to wait for capacity, and the scheduler churn that serving
 //! them costs. Producing the first *reliably* is the hard part.
 //!
-//! An earlier revision did not produce it at all. Contenders raced behind a
-//! start barrier and dropped each lease the moment they took it, so a burst of
-//! `contenders × CONTENDED_ROUNDS_PER_CONTENDER` acquisitions could complete
-//! without a single caller ever queuing — a start barrier makes overlap
-//! *possible*, not actual, and a task that wins a permit can finish several
-//! immediately-ready rounds before another is polled. Task-spawn counts were
-//! then read as evidence that contention occurred, which they are not: they
-//! witness the scheduler being entered, and the scheduler is entered on every
+//! An earlier revision raced contenders behind a start barrier and dropped
+//! each lease immediately, so a burst could complete without a caller ever
+//! queuing: a barrier makes overlap possible, not actual. Task-spawn counts
+//! then stood in for contention, although the scheduler is entered on every
 //! release.
 //!
-//! The regime is therefore restructured into phases. One handle first takes
-//! every permit the pool can issue and holds them, which makes exhaustion a fact
-//! rather than an inference: with zero free permits, every contender that asks
-//! for one *must* park. The burst then waits for the pool's own counter to
-//! report those parkings before releasing anything, and only afterwards runs the
-//! rounds whose churn it wants to attribute to a contended pool.
+//! The regime is restructured into phases. One handle takes every permit and
+//! holds them, so exhaustion is a fact: with zero free permits, every contender
+//! that asks *must* park. The burst waits for the pool's counter to report
+//! those parkings before releasing anything, then runs the churn rounds.
 //!
 //! # Why waiting on a counter is not circular
 //!
@@ -33,20 +27,21 @@
 //! uncontended workloads, which assert the same counter is *zero* when the pool
 //! is never exhausted, so a counter that merely increments wantonly fails there.
 
-use std::{
-    sync::{
-        Arc,
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+#[cfg(test)]
+use std::future::Future;
+use std::{sync::Mutex, time::Duration};
 
-use tokio::sync::Barrier;
-use wireframe::client::{ClientError, PoolTaskChurnObserver};
+use wireframe::client::PoolTaskChurnObserver;
 
 use super::{
-    acquire_round,
+    contenders::{
+        BurstContenders,
+        BurstTarget,
+        ContenderWitness,
+        Contenders,
+        abort_and_join_contenders,
+    },
+    error::{BurstError, classify_completed, classify_timed_out},
     phase::{TestHandle, TestPool},
     pool_config,
 };
@@ -60,11 +55,10 @@ use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload
 /// This is a *safety net*, not a performance threshold, and it exists because
 /// measurement found a pre-existing deadlock rather than a slow path. Sustained
 /// contention can leave every tokio worker parked with waiters still queued, so
-/// a burst never completes and the call site hangs forever. Observed on the
-/// named baseline machine at burst 272, 808, 814, 2361, 2739, 4233, 4797,
-/// 10727, and 18069 across both fairness policies, with and without the
-/// per-iteration pool rebuild, and with fresh and reused handles — so the
-/// trigger is contention itself, not the harness shape.
+/// a burst never completes and the call site hangs forever. The pre-#535
+/// scheduler reproduced it at several burst numbers across both fairness
+/// policies, pool rebuild modes, and handle lifetimes, so the trigger was
+/// contention itself rather than the harness shape.
 ///
 /// **That deadlock no longer reproduces.** Those bursts were recorded against
 /// the pre-#535 scheduler, and re-testing on the post-#535 tree found zero
@@ -74,22 +68,19 @@ use crate::runtime_ownership_benchmarks::client_pool_benchmark_support::workload
 /// same path still fails bursts, so a bound on a hang remains worth its cost.
 ///
 /// A timeout turns a hang into a reported error. Without it, a benchmark run
-/// and `cargo test --all-targets` (which executes `harness = false` benches in
-/// Criterion's test mode) could block indefinitely. The defects are recorded in
-/// `docs/runtime-ownership-baselines.md` and belong to ADR 013 / issue #647;
-/// they are deliberately not fixed here, because issue #639 records baselines
-/// rather than changing ownership topology.
+/// and `cargo test --all-targets` could block indefinitely. The defects are
+/// recorded in `docs/runtime-ownership-baselines.md` (ADR 013 / issue #647)
+/// and are not fixed here; issue #639 records baselines rather than changing
+/// ownership topology.
 pub const CONTENDED_BURST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the burst waits for the pool to report the waits it forced.
 ///
-/// Separate from [`CONTENDED_BURST_TIMEOUT`], and much shorter, because it
-/// bounds a *verification* step rather than a hang: the contenders are already
-/// parked by the time it starts, so the report either arrives promptly or the
-/// exhaustion did not happen. A current-thread runtime crosses this loop's exit
-/// condition in a handful of yields, so exceeding the bound is a real signal —
-/// the pool did not exhaust, or its counter did not record it — and is worth
-/// reporting rather than hanging on.
+/// Much shorter than [`CONTENDED_BURST_TIMEOUT`] because it bounds a
+/// verification step: the contenders are already parked, so the report either
+/// arrives promptly or the exhaustion did not happen. A current-thread runtime
+/// crosses the exit condition in a handful of yields, so exceeding the bound
+/// means the pool did not exhaust or its counter did not record it.
 pub const CONTENDED_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A lease type nameable without repeating its three type parameters.
@@ -135,33 +126,129 @@ async fn hold_all_capacity(handle: &mut TestHandle, count: usize) -> Result<Vec<
 /// The timeout exists to bound a *hang*, not to measure speed: see
 /// [`CONTENDED_BURST_TIMEOUT`]. Without it a deadlocked burst never returns and
 /// the caller blocks forever.
-pub(super) async fn contended_round_bounded(
+pub(crate) async fn contended_round_bounded(
     workload: PoolWorkload,
     pool: &TestPool,
     observer: &PoolTaskChurnObserver,
-) -> Result<u64, String> {
-    let burst = contended_round(workload, pool, observer);
-    let Ok(result) = tokio::time::timeout(CONTENDED_BURST_TIMEOUT, burst).await else {
-        return Err(format!(
-            "contended burst did not complete within {CONTENDED_BURST_TIMEOUT:?}: every contender \
-             is stalled with waiters still queued (pool acquire-path hang, last observed before \
-             #535 and not reproduced since; see docs/runtime-ownership-baselines.md and issue \
-             #647)"
-        ));
-    };
-    result
+) -> Result<u64, BurstError> {
+    let witness = ContenderWitness::new();
+    contended_round_bounded_witnessed(workload, pool, observer, &witness).await
+}
+
+/// Run one bounded burst while exposing the contender witness to the caller.
+///
+/// The witness lets a test prove that cleanup terminated every task before the
+/// burst returned, rather than relying on a later capacity probe.
+pub(crate) async fn contended_round_bounded_witnessed(
+    workload: PoolWorkload,
+    pool: &TestPool,
+    observer: &PoolTaskChurnObserver,
+    witness: &ContenderWitness,
+) -> Result<u64, BurstError> {
+    let mut contenders = BurstContenders::new(witness);
+    run_burst_once(
+        BurstTarget {
+            workload,
+            pool,
+            observer,
+        },
+        &mut contenders,
+        CONTENDED_BURST_TIMEOUT,
+    )
+    .await
+}
+
+/// Run one timed burst, then reap its contenders outside the timed future.
+///
+/// Cleanup is outside the timeout: dropping the burst future cannot drop a
+/// cleanup await that already holds the handles. If cleanup cannot finish, the
+/// error is [`BurstError::Cleanup`] and the caller must stop sampling.
+async fn run_burst_once(
+    target: BurstTarget<'_>,
+    contenders: &mut BurstContenders,
+    limit: Duration,
+) -> Result<u64, BurstError> {
+    let BurstTarget {
+        workload,
+        pool,
+        observer,
+    } = target;
+    let burst = contended_round(workload, pool, observer, contenders);
+    let timed_out = tokio::time::timeout(limit, burst).await;
+    let cleanup = abort_and_join_contenders(contenders).await;
+    match timed_out {
+        Ok(result) => classify_completed(result, cleanup),
+        Err(_) => classify_timed_out(limit, cleanup),
+    }
+}
+
+/// Drive the production timeout branch with a deterministic hang.
+///
+/// The hang happens after the burst has spawned its contenders, so the
+/// production timeout and cleanup path run exactly as they do for a real
+/// stall rather than through a separate test harness.
+#[cfg(test)]
+pub(crate) async fn contended_round_bounded_hanging_for_test(
+    workload: PoolWorkload,
+    pool: &TestPool,
+    witness: &ContenderWitness,
+    limit: Duration,
+) -> Result<u64, BurstError> {
+    let observer = pool.task_churn_observer();
+    let mut contenders = BurstContenders::new(witness);
+    contenders.hang_after_spawn = true;
+    run_burst_once(
+        BurstTarget {
+            workload,
+            pool,
+            observer: &observer,
+        },
+        &mut contenders,
+        limit,
+    )
+    .await
+}
+
+/// Run a burst future under a timeout, reaping its contenders on expiry.
+///
+/// The burst future only borrows the contender record, so a timeout leaves the
+/// tasks available for an abort-and-await before this returns.
+#[cfg(test)]
+pub(crate) async fn run_burst_with_timeout<F>(
+    contenders: &mut BurstContenders,
+    burst: F,
+    limit: Duration,
+) -> Result<F::Output, String>
+where
+    F: Future,
+{
+    if let Ok(output) = tokio::time::timeout(limit, burst).await {
+        abort_and_join_contenders(contenders).await?;
+        Ok(output)
+    } else {
+        let cleanup = abort_and_join_contenders(contenders).await;
+        let mut error = format!("contended burst did not complete within {limit:?}");
+        if let Err(cleanup_error) = cleanup {
+            error.push_str("; ");
+            error.push_str(&cleanup_error);
+        }
+        Err(error)
+    }
 }
 
 /// Empty the pool, prove contenders had to wait for it, then run the rounds.
 ///
 /// The leases taken to empty the pool are scaffolding, not measured work, and
-/// are deliberately excluded from the returned grant count.
+/// are deliberately excluded from the returned grant count. Contenders stay in
+/// the record between phases, so the bounded wrapper can abort and await them if
+/// the future is dropped mid-burst.
 async fn contended_round(
     workload: PoolWorkload,
     pool: &TestPool,
     observer: &PoolTaskChurnObserver,
+    contenders: &mut BurstContenders,
 ) -> Result<u64, String> {
-    let contenders = workload.mode.contenders(workload.contenders);
+    let contender_count = workload.mode.contenders(workload.contenders);
     let mut holdings_handle = pool.handle();
     let held = hold_all_capacity(&mut holdings_handle, exhaustive_holdings(workload)).await?;
     let held_count = held.len();
@@ -173,71 +260,54 @@ async fn contended_round(
     // Spawn the contenders, then wait for the pool to report them parking.
     // Nothing is released until that report arrives, which is what makes the
     // parked waiters an observed fact rather than a hopeful one.
-    let blocked = contend(pool, contenders, 1);
-    let reported = awaits_forced_waits(observer, waits_before, contenders).await;
+    contenders.contenders = Some(Contenders::spawn(
+        pool,
+        contender_count,
+        1,
+        &contenders.witness,
+    ));
+    #[cfg(test)]
+    if contenders.hang_after_spawn {
+        std::future::pending::<()>().await;
+    }
+    let Some(blocked) = contenders.contenders.as_ref() else {
+        return Err("contenders missing immediately after spawn".to_owned());
+    };
+    let reported =
+        awaits_forced_waits(observer, waits_before, contender_count, blocked.failures()).await;
 
     // Release the holdings as a unit, so every permit returns at once and the
     // parked contenders are served one at a time as each drops the lease it
     // just took. Done before propagating the witness error: a burst that could
     // not observe its waiters still has to give the pool its capacity back.
     drop(held);
+    // The outer wrapper reaps the contenders after this future ends, so a
+    // timeout cannot cancel cleanup that has already taken the handles.
     reported?;
 
-    let blocked_grants = blocked.await?;
+    let Some(blocked_join) = contenders.contenders.as_mut() else {
+        return Err("contenders missing after the wait witness".to_owned());
+    };
+    let blocked_grants = blocked_join.join().await?;
+    contenders.contenders = None;
     if blocked_grants == 0 {
         return Err(format!(
             "a burst that held all {held_count} permits granted no contended lease"
         ));
     }
 
-    let churn_grants = contend(pool, contenders, CONTENDED_ROUNDS_PER_CONTENDER).await?;
+    contenders.contenders = Some(Contenders::spawn(
+        pool,
+        contender_count,
+        CONTENDED_ROUNDS_PER_CONTENDER,
+        &contenders.witness,
+    ));
+    let Some(churn) = contenders.contenders.as_mut() else {
+        return Err("contenders missing after the blocked phase".to_owned());
+    };
+    let churn_grants = churn.join().await?;
+    contenders.contenders = None;
     Ok(blocked_grants.saturating_add(churn_grants))
-}
-
-/// Spawn one contender per caller, released together by a start barrier.
-///
-/// Each contender acquires and immediately drops `rounds_per_contender` leases.
-/// The returned future is not awaited until the caller decides to release
-/// capacity, which is what lets the blocked phase park its contenders first.
-fn contend(
-    pool: &TestPool,
-    contenders: usize,
-    rounds_per_contender: usize,
-) -> impl std::future::Future<Output = Result<u64, String>> + '_ {
-    let barrier = Arc::new(Barrier::new(contenders));
-    let granted = Arc::new(AtomicUsize::new(0));
-    let failures = Arc::new(Mutex::new(Vec::<String>::new()));
-
-    let mut tasks = Vec::with_capacity(contenders);
-    for _ in 0..contenders {
-        let mut handle = pool.handle();
-        // Each contender needs its own `Arc` clone; the originals stay alive so
-        // nothing is dropped while other contenders are still starting.
-        let contender_barrier = Arc::clone(&barrier);
-        let contender_granted = Arc::clone(&granted);
-        let contender_failures = Arc::clone(&failures);
-        tasks.push(tokio::spawn(async move {
-            contender_barrier.wait().await;
-            match acquire_round(&mut handle, rounds_per_contender).await {
-                Ok(count) => {
-                    contender_granted.fetch_add(
-                        usize::try_from(count).unwrap_or(usize::MAX),
-                        Ordering::SeqCst,
-                    );
-                }
-                Err(err) => push_failure(&contender_failures, &err),
-            }
-        }));
-    }
-
-    async move {
-        for task in tasks {
-            task.await
-                .map_err(|err| format!("contended contender panicked: {err}"))?;
-        }
-        collect_failures(&failures, contenders)?;
-        Ok(u64::try_from(granted.load(Ordering::SeqCst)).unwrap_or(u64::MAX))
-    }
 }
 
 /// Wait until the pool reports the waits the exhaustion forced.
@@ -247,26 +317,38 @@ fn contend(
 /// bounded by [`CONTENDED_WAIT_TIMEOUT`], so a counter that never moves produces
 /// an error instead of a hang — which is what keeps the harness's later
 /// assertion on this counter meaningful.
+///
+/// A contender refusal is checked on every poll. Without that, a pool whose
+/// admission limit rejects a contender would leave this loop waiting for a wait
+/// that can never be recorded, and the burst would spend the whole witness
+/// timeout before reporting a failure the contender already observed.
 async fn awaits_forced_waits(
     observer: &PoolTaskChurnObserver,
     waits_before: u64,
     contenders: usize,
+    failures: &Mutex<Vec<String>>,
 ) -> Result<u64, String> {
     let expected = u64::try_from(contenders).unwrap_or(u64::MAX);
     let target = waits_before.saturating_add(expected);
 
     let pending = async {
         loop {
+            if let Some(first) = first_failure(failures) {
+                return Err(format!(
+                    "a contender failed before every forced wait was observed: {first}"
+                ));
+            }
             let waits = observer.snapshot().capacity_waits;
             if waits >= target {
-                return waits;
+                return Ok(waits);
             }
             tokio::task::yield_now().await;
         }
     };
 
-    let Ok(waits) = tokio::time::timeout(CONTENDED_WAIT_TIMEOUT, pending).await else {
-        return Err(format!(
+    match tokio::time::timeout(CONTENDED_WAIT_TIMEOUT, pending).await {
+        Ok(result) => result,
+        Err(_elapsed) => Err(format!(
             "pool was exhausted, so {contenders} contenders had to wait for capacity, but only {} \
              waits were recorded within {CONTENDED_WAIT_TIMEOUT:?}; the exhaustion or its \
              instrumentation is not working",
@@ -274,39 +356,15 @@ async fn awaits_forced_waits(
                 .snapshot()
                 .capacity_waits
                 .saturating_sub(waits_before)
-        ));
-    };
-    Ok(waits)
+        )),
+    }
 }
 
-/// Record one contender's acquisition failure without losing the others.
-fn push_failure(failures: &Mutex<Vec<String>>, error: &ClientError) {
-    let mut guard = match failures.lock() {
+/// Copy the first contender failure, if one has been recorded.
+fn first_failure(failures: &Mutex<Vec<String>>) -> Option<String> {
+    let guard = match failures.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    guard.push(error.to_string());
-}
-
-/// Turn accumulated contender failures into one reportable error.
-///
-/// Every contender's failure is kept, not just the first, because the spurious
-/// `disconnected` this path is known to produce arrives in ones and twos and the
-/// count is the difference between a flake and a systematic break. The report
-/// names the first message so the error text stays greppable.
-fn collect_failures(failures: &Mutex<Vec<String>>, contenders: usize) -> Result<(), String> {
-    let errors = {
-        let guard = match failures.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.clone()
-    };
-    if let Some(first) = errors.first() {
-        return Err(format!(
-            "{} of {contenders} contenders failed; first: {first}",
-            errors.len()
-        ));
-    }
-    Ok(())
+    guard.first().cloned()
 }

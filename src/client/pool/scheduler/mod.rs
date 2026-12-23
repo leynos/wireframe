@@ -1,10 +1,12 @@
 //! Persistent fair-lease scheduling for pooled client handles.
 //!
 //! Each pool owns exactly one [`SchedulerTask`]. The task owns the fairness
-//! queues and a reference to the fixed physical slots, and every acquisition is
-//! a command to its mailbox. That is what removes the per-release task spawn
-//! and the shared scheduler mutex: all waiter state changes happen while the
-//! task runs, so no other thread can observe a partially applied transition.
+//! queues and a reference to the fixed physical slots. An uncontended
+//! acquisition may grant from the calling task when the pending gate is clear;
+//! every other acquisition is a command to this mailbox. That is what removes
+//! the per-release task spawn and the shared scheduler mutex: all waiter state
+//! changes happen while the task runs, so no other thread can observe a
+//! partially applied transition.
 //!
 //! The module is laid out by responsibility:
 //!
@@ -22,7 +24,10 @@ use std::sync::Arc;
 
 use actor::SchedulerTask;
 pub(crate) use handle::SchedulerHandle;
+#[cfg(not(test))]
 use handle::SchedulerStatus;
+#[cfg(test)]
+pub(crate) use handle::{PendingAcquisition, SchedulerStatus};
 use state::WaiterAdmission;
 use tokio::{sync::mpsc, task::JoinHandle};
 

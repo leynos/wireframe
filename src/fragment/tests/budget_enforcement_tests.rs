@@ -138,6 +138,47 @@ fn rejected_fragment_preserves_retained_budget(#[case] scenario: RejectionScenar
     );
 }
 
+#[test]
+fn rejected_append_leaves_the_surviving_partial_chargeable() {
+    let mut reassembler = reassembler_with_caps(8, None, Some(5));
+    let first = FragmentHeader::new(MessageId::new(90), FragmentIndex::zero(), false);
+    let second = FragmentHeader::new(MessageId::new(91), FragmentIndex::zero(), false);
+    reassembler
+        .push(first, [1_u8, 2])
+        .expect("first partial should fit");
+    reassembler
+        .push(second, [3_u8])
+        .expect("second partial should fit");
+
+    let rejected = FragmentHeader::new(MessageId::new(90), FragmentIndex::new(1), false);
+    let error = reassembler
+        .push(rejected, [4_u8, 5, 6])
+        .expect_err("the append exceeds the aggregate cap");
+    assert_eq!(
+        error,
+        ReassemblyError::AggregateBufferCapExceeded {
+            attempted: 6,
+            limit: NonZeroUsize::new(5).expect("non-zero limit"),
+        },
+        "the append must report the attempted total and the configured cap"
+    );
+    assert_eq!(
+        (reassembler.buffered_len(), reassembler.buffered_bytes()),
+        (1, 1),
+        "only the offending partial is removed"
+    );
+
+    let survivor = FragmentHeader::new(MessageId::new(91), FragmentIndex::new(1), false);
+    reassembler
+        .push(survivor, [7_u8, 8, 9, 10])
+        .expect("the survivor can still use the reclaimed cap");
+    assert_eq!(
+        reassembler.buffered_bytes(),
+        5,
+        "the surviving partial fills the cap exactly"
+    );
+}
+
 #[rstest]
 fn aggregate_byte_cap_accepts_an_append_that_exactly_fills_the_limit() {
     let mut reassembler = reassembler_with_caps(8, None, Some(5));

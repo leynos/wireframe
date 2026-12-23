@@ -23,6 +23,16 @@ the request and response lifecycle.
   (`src/frame/mod.rs`).
 - [x] 1.1.2. Implement preamble validation for versioning and compatibility
   (`src/preamble/mod.rs`, `tests/preamble.rs`).
+- [x] 1.1.3. Add an opt-in typed server preamble decoder and rejection handler
+  while preserving existing bincode preamble types and callbacks. Requires
+  1.1.2. See [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md).
+  - Keep bounded reads, deadlines, leftover replay, and cancellation under
+    framework control; this interim API is not the generic setup abstraction.
+  - Success: three consumer rejections select two different replies and no
+    reply without string matching. Timeout, transport I/O, size-limit, and
+    malformed-encoding failures are distinguishable without inspecting an
+    embedded I/O error. Legacy preambles compile unchanged; integration and
+    behavioural tests cover typed replies, timeout, and leftover replay.
 
 ### 1.2. Core server implementation
 
@@ -530,7 +540,12 @@ ownership and wire evidence to guide channel and replay-buffer migration.
     implementations and callers (EP-M1). Include direct Bincode encoding into
     `BytesMut`, finite vector conversions, and migration examples.
     Success: pointer-sharing, wire-equivalence, conversion, and hook-order
-    regressions pass; raw length-delimited output is not double-framed.
+    regressions pass; raw length-delimited output is not double-framed. The
+    [ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+    obligations also hold: the copied-byte recorder moves to the
+    buffer-building sites, the shared-payload witness switch flips with the
+    roadmap coupling green, the raw and no-hook client witnesses pass, and the
+    Bincode allocation guard stays green.
   - [ ] 11.1.2.2. Deliver the default-feature and Serde-feature end-to-end
     matrix (EP-M2), after 11.1.2.1. Cover default and protocol-native codecs,
     custom serializers, hook mutation/order, and serialize/send failures.
@@ -573,7 +588,13 @@ byte model while preserving explicit editing ergonomics.
 
 - [ ] 12.2.1. Update `BeforeSendHook` and `Serializer::serialize` to the
   approved byte surface. Requires 10.1.1 and 11.1.1. Serializer delivery is
-  tracked by 11.1.2; hook editing remains open.
+  tracked by 11.1.2. `AfterReceiveHook` already uses `BytesMut` and stays
+  unchanged. The fallible, context-aware hook contract from issue
+  [#1032](https://github.com/leynos/wireframe/issues/1032) has landed beside
+  the legacy closures, so this item also adds the approved editor accessor and
+  deprecates `OutboundFrameContext::payload_vec_mut` and
+  `InboundFrameContext::payload_mut` for one release, per ADR 009's policy.
+  That sequencing keeps the hook signature change to one release.
 - [ ] 12.2.2. Re-evaluate client preamble leftovers and document whether they
   remain `Vec<u8>` for the first breaking release or migrate with the rest of
   the client byte surface. Requires 10.1.2 and 12.2.1.
@@ -798,7 +819,16 @@ behavioural guarantees.
 
 - [x] 16.3.1. Support `Response::Stream` and `Response::MultiPacket` on the
   client by propagating back-pressure, validating terminator frames, and
-  draining push traffic without starving request-driven responses.
+  draining push traffic without starving request-driven responses. The parity
+  tests cover frames stamped with the in-flight request identifier;
+  `call_correlated_routed` and `call_streaming_routed` now also deliver a
+  non-terminator frame with a different or absent identifier to a caller-owned
+  sink instead of ending the call; a reply terminator follows the #833
+  correlation rule (see the
+  [users' guide §Receiving server pushes on the client](users-guide.md#receiving-server-pushes-on-the-client)).
+  Covered by `src/client/tests/unsolicited.rs`,
+  `src/client/tests/unsolicited_stream.rs`, and
+  `tests/client_unsolicited_push.rs`.
 - [x] 16.3.2. Exercise interleaved high- and low-priority push queues to prove
   fairness and rate limits remain symmetrical.
 
@@ -859,7 +889,7 @@ document so larger deployments can adopt the library confidently.
   The source-compatibility wrapper clause applies to the existing harness
   audience; it does not constrain the separate pre-1.0 native-protocol API
   redesign in phase 21.
-- [ ] 17.3.4. Add a caller-supplied asynchronous connector that composes the
+- [x] 17.3.4. Add a caller-supplied asynchronous connector that composes the
   running server with any protocol-specific client while cleaning up the server
   if connection fails. Prove the public API with a non-default codec, a typed
   preamble, type-changing builder configuration, downstream-style behavioural
@@ -1017,6 +1047,13 @@ the shared connection-local lifecycle from 20.1.3 and test harness work from
     numeric routes, or correlation casts; local tickets are not wire IDs.
   - Success: both server adapters use the same public API and pass independent
     fixtures. No server is called delivered until it is runnable.
+  - Success: fixtures cover differing reply route or type and handler-set
+    status, equal-valued identifiers from independent sources, present zero
+    and maximum tokens, adapter-consumed completion without a warning, and
+    documented handler-visible context. Apply the five added consumer-fixture
+    criteria in
+    [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance);
+    qualification of the complete ACP toy remains in 21.8.7.
 - [ ] 21.1.2. Implement configurable length framing required by both toy
   servers. See [RFC 0006](rfcs/rfc-0006-configurable-framing-primitives.md).
   - Cover partial reads, coalesced frames, checked lengths, EOF, and bounded
@@ -1048,6 +1085,13 @@ it with consumers.
     retention, reject overflow, and roll back without holding partial permits
     while waiting. Assembly completion transfers its payload charge; independent
     lanes have finite control capacity and stated scheduling guarantees.
+  - Success: a markerless fixture protocol with (key, declared total, part
+    length) fragments assembles two interleaved keys under wireframe byte
+    budgets, concurrent cap, and expiry, without a codec-side synthetic header,
+    and a streaming route receives its body chunk by chunk. See the [RFC 0007
+    fixture](rfcs/rfc-0007-budgets-scheduling-and-assembly.md#markerless-assembly-fixture)
+    and [ADR 0025](adrs/adr-0025-defer-stateful-message-assembler-classification.md).
+    This criterion may also fold into [#1018](https://github.com/leynos/wireframe/issues/1018).
 - [ ] 21.2.2. Implement the full-duplex connection actor on the shared
   connection-local runtime for Hotline, Modbus, and standalone consumers. See
   [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md).
@@ -1060,6 +1104,17 @@ it with consumers.
     guarantee to bypass unread bytes. Close settles operations once while
     outstanding ownership remains charged. Validate Hotline and Modbus here;
     21.8.5–21.8.9 integrate and qualify the ACP consumer path.
+  - Success: traces document reply and follow-up wire order without rewriting
+    correlation; an external graceful close writes the final accepted frame
+    under the bounded local-write contract; selected deadlines include
+    adapter-rearmed inactivity that raw byte arrival does not re-arm. Apply
+    the three added driver-level consumer criteria in
+    [RFC 0004 acceptance](rfcs/rfc-0004-duplex-session-driver.md#acceptance),
+    including its open ADR decision; qualification of the complete ACP toy
+    remains in 21.8.7. See
+    [#1022](https://github.com/leynos/wireframe/issues/1022),
+    [#1017](https://github.com/leynos/wireframe/issues/1017), and
+    [#1021](https://github.com/leynos/wireframe/issues/1021).
 - [ ] 21.2.3. Validate mxd's migration against its pinned Hotline fixtures and
   deliver standalone Hotline and Modbus toy servers. See
   [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md), [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md),
@@ -1067,6 +1122,12 @@ it with consumers.
   - Requires 21.2.1 and 21.2.2.
   - Success: mxd-specific codec and assembly are not production dependencies
     of Wireframe; its existing push and broadcast behaviour remains validated.
+  - Success: the mxd migration and Hotline toy pass applicable Hotline
+    equivalents of the five added consumer-fixture criteria in
+    [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance)
+    without the `Envelope` and bincode round trip. Separate non-Hotline wire
+    fixtures exercise each criterion through the same public API as 21.1.1.
+    No mxd-specific code enters Wireframe production dependencies.
 
 ### 21.3. Prove generic negotiation and database sessions
 
@@ -1078,7 +1139,26 @@ ordered multi-message replies for established database protocols.
   [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md).
   - Requires 21.2.2.
   - Success: server-first and client-first toy handshakes preserve coalesced
-    application bytes and have bounded deadlines.
+    application bytes and have bounded deadlines. `Reject` carries a
+    consumer-typed reason that can select a reason-dependent reply or no reply;
+    framework failures remain separately classifiable without string matching
+    or embedded I/O error inspection.
+  - Success: raw-stream hand-off preserves exact unread bytes, connection
+    accounting, server-stop cancellation, and one teardown. Policy rejection
+    writes bounded bytes, including zero, then closes with metrics separating
+    it from setup faults and no error-level log or handler-error metric.
+    Fixtures consume a fixed-size raw header without a bincode type and expose
+    setup metadata to handlers. A client runs the framed client over a
+    caller-supplied stream with no TCP socket, and recovering the transport
+    returns its exact unread bytes; a server setup outcome can hand the owned
+    stream, under the same accounting and shutdown supervision, to
+    application code (see
+    [ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md)).
+    Apply the four added setup consumer criteria in
+    [RFC 0005 acceptance](rfcs/rfc-0005-negotiated-transport-entry-points.md#acceptance);
+    qualification of the complete ACP toy remains in 21.8.7. See
+    [#1015](https://github.com/leynos/wireframe/issues/1015), and
+    [#1023](https://github.com/leynos/wireframe/issues/1023).
 - [ ] 21.3.2. Implement a Kafka toy broker for a pinned API-version subset.
   Cover version-aware replies, ordered pipelining, and no-response produce. See
   [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md), [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md),
@@ -1270,6 +1350,11 @@ for acceptance; the broader protocol matrix does not gate this slice.
     external process status separate. Public examples cover stdio-style and
     in-memory transports. Negotiated upgrades and durable reattachment remain
     separate capabilities, not prerequisites or implied guarantees.
+  - The framed client already accepts a caller-supplied stream and can return
+    it with its unread bytes (see
+    [ADR 0027](adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md));
+    this item still owns the role-neutral duplex actor and separately typed
+    halves.
 - [ ] 21.8.6. Implement publication evidence and pressure-independent closure.
   - Requires 21.8.5.
   - See [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md) and

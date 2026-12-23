@@ -13,22 +13,27 @@
 use std::{io, time::Duration};
 
 use bytes::Bytes;
-use futures::Sink;
+use futures::{Sink, Stream};
 
 use super::{
     super::{
         envelope::{Envelope, Packet},
         frame_handling::{self, Dispatch, MemoryPressureAction},
+        recovery_codec::DecodedItem,
     },
     stream_active::PendingEvent,
-    stream_dispatch::Step,
+    stream_dispatch::{AdmissionWait, Connection, Step},
     stream_handles::{ChunkBudget, DispatchHandles, LoopState},
+    stream_inactivity::Upkeep,
+    stream_observed::ObservedAction,
     stream_parked::{dispatch_parked, parked_bytes},
 };
 use crate::{
     codec::FrameCodec,
-    message::EncodeWith,
+    frame::FrameMetadata,
+    message::{DecodeWith, EncodeWith},
     message_assembler::StreamingAssemblyId,
+    request::QueuedBytes,
     serializer::Serializer,
 };
 
@@ -60,7 +65,7 @@ pub(super) enum AdmissionStep {
 /// this scope because only the caller owns the reader, and is therefore the
 /// only place that can forward the reply while still observing the peer.
 pub(super) async fn drive_pending_admission(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     wait: Duration,
     budget: ChunkBudget,
 ) -> AdmissionStep {
@@ -82,7 +87,7 @@ pub(super) async fn drive_pending_admission(
 /// Only a socket-level scenario needs the total, and only test builds compile
 /// the observation, so the production path stays free of it.
 #[cfg(feature = "test-support")]
-fn observe_retained(state: &LoopState, budget: ChunkBudget) {
+fn observe_retained(state: &LoopState<'_>, budget: ChunkBudget) {
     let streams = &state.streams;
     let retained = streams
         .retained_bytes()
@@ -112,7 +117,7 @@ where
 
 /// Abort the connection when retained bytes exceed the hard cap.
 pub(super) async fn apply_memory_pressure<S, E, K, F>(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     handles: &mut DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<()>
 where
@@ -142,7 +147,7 @@ where
 
 /// Dispatch every parked message while the slot is free.
 pub(super) async fn drain_parked<S, E, K, F>(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     handles: &mut DispatchHandles<'_, S, E, K, F>,
 ) -> io::Result<Dispatch>
 where
@@ -153,13 +158,16 @@ where
     Envelope: EncodeWith<S>,
 {
     let mut dispatch = Dispatch::Continue;
-    while let Some(message) = state.pop_parked() {
+    // A requested close — by an earlier reply or from outside — ends dispatch:
+    // the messages still parked were never started. It is checked before each
+    // message is taken, so a close recorded before the drain starts none.
+    while dispatch == Dispatch::Continue && !handles.actor.is_closing() {
+        let Some(message) = state.pop_parked() else {
+            break;
+        };
         // The messages still queued behind this one keep their bytes reserved
         // while it is answered.
         dispatch = dispatch_parked(message, &state.parked, handles.reborrow()).await?;
-        if dispatch == Dispatch::Stop {
-            break;
-        }
     }
     Ok(dispatch)
 }
@@ -171,7 +179,7 @@ where
 /// partial frame on the wire, and [`Dispatch::Stop`] says no later write may
 /// follow it; the caller must not serve anything else on that connection.
 pub(super) async fn fail_body_ending_with<S, E, K, F>(
-    state: &mut LoopState,
+    state: &mut LoopState<'_>,
     handles: &mut DispatchHandles<'_, S, E, K, F>,
     reason: io::Error,
 ) -> io::Result<Dispatch>
@@ -187,4 +195,67 @@ where
         .streams
         .close_active(Some(reason), budget, handles.reborrow())
         .await
+}
+
+impl<S, E, R, K, F> Connection<'_, S, E, R, K, F>
+where
+    S: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync,
+    E: Packet,
+    R: Stream<Item = io::Result<DecodedItem<F::Frame>>> + Unpin,
+    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
+    F: FrameCodec,
+    Envelope: DecodeWith<S> + EncodeWith<S>,
+{
+    /// Fail a stalled body, then settle the upkeep its failure makes due.
+    ///
+    /// The failure awaits the body's handler and reply, so the deadline can
+    /// pass there. Judging it immediately afterwards keeps a later handler
+    /// from re-arming a deadline that had already expired.
+    pub(super) async fn settle_stalled_body(
+        &mut self,
+        state: &mut LoopState<'_>,
+        queued: QueuedBytes,
+        now: tokio::time::Instant,
+    ) -> io::Result<Option<Step>> {
+        if self.fail_stalled_body(state, queued.clone(), now).await? {
+            return Ok(Some(Step::Closed));
+        }
+        self.settle_upkeep(state, queued, Upkeep::Bodies).await
+    }
+
+    /// Run one piece of upkeep, then a requested close before the deadline.
+    ///
+    /// The work just awaited can record a close. A close already requested wins
+    /// at the same boundary, so the deadline is left to the next step, which
+    /// carries the close out first.
+    pub(super) async fn settle_upkeep(
+        &mut self,
+        state: &mut LoopState<'_>,
+        queued: QueuedBytes,
+        upkeep: Upkeep,
+    ) -> io::Result<Option<Step>> {
+        if self.upkeep(state, queued, upkeep).await? {
+            return Ok(Some(Step::Closed));
+        }
+        Ok(self.is_closing().then_some(Step::Continue))
+    }
+
+    /// Settle the outcome of driving the admission wait.
+    pub(super) async fn settle_admission(
+        &mut self,
+        state: &mut LoopState<'_>,
+        admission: AdmissionWait<F::Frame>,
+        queued: QueuedBytes,
+    ) -> io::Result<Option<Step>> {
+        match admission {
+            AdmissionWait::Handler(outcome) => {
+                let dispatch = self
+                    .dispatch_observed(state, queued, ObservedAction::Handler(outcome))
+                    .await?;
+                Ok(Some(finish_step(dispatch)))
+            }
+            AdmissionWait::Peer(event) => Ok(Some(self.handle_event(state, event, queued).await?)),
+            AdmissionWait::Continue => Ok(None),
+        }
+    }
 }

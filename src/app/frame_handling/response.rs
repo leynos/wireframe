@@ -11,28 +11,43 @@
 //! protocol `before_send` hook. The streaming dispatch modules reuse this path
 //! for every reply their handlers produce.
 
-use std::io;
+use std::{convert::Infallible, io};
 
 use bytes::Bytes;
-use futures::{Sink, StreamExt};
+use futures::Sink;
 use log::warn;
+use tokio::time::Instant;
 use tracing::Instrument;
 
-use super::{CompletionSequence, response_pushes::run_handler_with_pushes};
+use super::{
+    response_close::{ReplyClose, ReplyDelivery, deliver_then_close, graceful_expires},
+    response_completion::{Completion, complete_response},
+    response_correlation::inherit_stream_correlation,
+    response_drive::drive_through_actor,
+    response_pushes::run_handler_with_pushes,
+};
 use crate::{
-    app::{
-        Envelope,
-        Packet,
-        PacketParts,
-        codec_driver::{ActorFrameSink, send_native_frame},
-    },
+    app::{Envelope, Packet, PacketParts},
+    close::CloseMode,
     codec::FrameCodec,
-    connection::{ResponseOutcome, TerminatorCorrelation, WriteOutcome},
+    connection::ResponseOutcome,
+    hooks::ErasedProtocolError,
     message::EncodeWith,
-    middleware::{HandlerService, Service, ServiceRequest},
-    response::{FrameStream, Response, WireframeError},
+    middleware::{DeferredSlot, HandlerService, Service, ServiceRequest, ServiceResponse},
+    response::Response,
     serializer::Serializer,
 };
+
+/// A reply and the follow-ups it was composed with.
+///
+/// Grouped because they travel together through delivery and keep the
+/// delivery boundaries within the repository's argument limit.
+pub(super) struct ReplyPayload {
+    /// The reply to write.
+    pub(super) response: Response<Envelope, ErasedProtocolError>,
+    /// Frames written after the reply and its terminator.
+    pub(super) follow_ups: Vec<Envelope>,
+}
 
 /// Whether the connection loop may dispatch another inbound frame.
 ///
@@ -96,8 +111,25 @@ where
 {
     let request_id = env.id;
     let correlation_id = env.correlation_id;
-    let request = ServiceRequest::new(env.payload, correlation_id);
-    let Some(handled) = run_handler_with_pushes(&mut ctx, service.call(request)).await? else {
+    // The route handler publishes its response into this slot as soon as it
+    // builds it, so a close deadline can start before post-handler middleware
+    // returns.
+    let close_slot = DeferredSlot::new();
+    let request = ServiceRequest::new(env.payload, correlation_id)
+        .with_connection(ctx.connection.clone())
+        .with_deferred_slot(close_slot.clone());
+    // Middleware that rebuilds the request must carry the slot itself; there is
+    // no implicit task-local fallback, and a rebuild that drops the slot loses
+    // the close hand-off.
+    let call = service.call(request);
+    let Some((handled, finished_at)) = run_handler_with_pushes(
+        &mut ctx,
+        call,
+        deferred_close_mode,
+        Some(close_slot.clone()),
+    )
+    .await?
+    else {
         // Shutdown abandoned the handler while one of its pushes blocked. No
         // response was delivered, so the connection stops here.
         return Ok(Dispatch::Stop);
@@ -111,7 +143,20 @@ where
         }
     };
 
-    let response = resp.take_deferred().map_or_else(
+    // A reply that closes its connection is delivered as the reply it wraps;
+    // the close is applied once that delivery has finished. A middleware that
+    // replaces the response discards the deferred body, but a close the
+    // handler asked for must still apply, so the slot is read first: a
+    // replacement leaves the handler's response there.
+    let handler_close = close_slot.close();
+    let handler_started = resp.deferred_started().or_else(|| close_slot.started());
+    let (deferred, follow_ups, delivered_close) = resp
+        .take_deferred()
+        .map(Response::split_delivery)
+        .map_or((None, Vec::new(), None), |(reply, follow_ups, close)| {
+            (Some(reply), follow_ups, close)
+        });
+    let response = deferred.map_or_else(
         || {
             let parts = PacketParts::new(request_id, resp.correlation_id(), resp.into_inner())
                 .inherit_correlation(correlation_id);
@@ -125,8 +170,53 @@ where
         correlation_id,
         is_streaming: matches!(response, Response::Stream(_) | Response::MultiPacket(_)),
     };
-    let outcome = deliver(&mut ctx, delivery, response).await?;
-    Ok(dispatch_after(outcome))
+    let close = effective_reply_close(delivered_close, handler_close, handler_started, finished_at);
+    // One reading of the clock at the boundary: the delivery unit is driven
+    // deterministically by this instant rather than reading its own.
+    let now = Instant::now();
+    let reply = ReplyDelivery {
+        span: delivery,
+        response,
+        follow_ups,
+    };
+    deliver_then_close(&mut ctx, reply, close, now).await
+}
+
+/// Choose the close a delivered reply applies and the bound it must finish by.
+///
+/// A close on the delivered response wins as the mode applied after delivery,
+/// because middleware may add one. When the delivered response carries none, a
+/// close the handler asked for still applies even if middleware replaced the
+/// body; its deadline keeps the instant the handler built its response. The
+/// bound is the earliest graceful deadline among the two, so a delivered
+/// immediate close cannot outlive a first route call's graceful limit.
+/// `finished_at` is the completion instant when neither carries a close.
+pub(super) fn effective_reply_close(
+    delivered: Option<CloseMode>,
+    handler: Option<(CloseMode, Instant)>,
+    handler_started: Option<Instant>,
+    finished_at: Instant,
+) -> ReplyClose {
+    let delivered_started = handler_started.unwrap_or(finished_at);
+    let delivered_expires = delivered.and_then(|mode| graceful_expires(mode, delivered_started));
+    let handler_expires = handler.and_then(|(mode, started)| graceful_expires(mode, started));
+    let mode = delivered.or_else(|| handler.map(|(mode, _started)| mode));
+    let expires = match (handler_expires, delivered_expires) {
+        (Some(first), Some(delivered_at)) => Some(first.min(delivered_at)),
+        (first, None) => first,
+        (None, delivered_at) => delivered_at,
+    };
+    ReplyClose::bounded(mode, expires)
+}
+
+/// The close a deferred handler response asks for, if any.
+///
+/// The handler service is infallible, so only an `Ok` response can carry one.
+fn deferred_close_mode(handled: &Result<ServiceResponse, Infallible>) -> Option<CloseMode> {
+    handled
+        .as_ref()
+        .ok()
+        .and_then(ServiceResponse::deferred_close_mode)
 }
 
 /// Drive one response to its terminator, completion hook, and final outcome.
@@ -134,10 +224,11 @@ where
 /// The `response_delivery` span covers the whole exchange, so the terminator
 /// write and the completion hook it precedes belong to the same span as the
 /// frames they follow.
-async fn deliver<S, K, F>(
+pub(super) async fn deliver<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: DeliverySpan,
-    response: Response<Envelope, ()>,
+    payload: ReplyPayload,
+    deadline: Option<Instant>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -152,7 +243,7 @@ where
         streaming = delivery.is_streaming,
         outcome = tracing::field::Empty,
     );
-    let result = write_response(ctx, &delivery, response)
+    let result = write_response(ctx, &delivery, payload, deadline)
         .instrument(span.clone())
         .await;
     result.as_ref().map_or_else(
@@ -189,7 +280,7 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
-    let Some(payload) = reply else {
+    let Some(reply_bytes) = reply else {
         // The pipeline owns the connection's hook owner, so a silent handler
         // still runs the completion hook exactly as a buffered empty reply
         // does.
@@ -198,14 +289,21 @@ where
     };
     // The envelope reply path still carries `Vec<u8>` pending the ADR 009
     // migration, so the handler's `Bytes` is converted once at this boundary.
-    let envelope =
-        Envelope::from_parts(PacketParts::new(route_id, correlation_id, payload.to_vec()));
+    let envelope = Envelope::from_parts(PacketParts::new(
+        route_id,
+        correlation_id,
+        reply_bytes.to_vec(),
+    ));
     let delivery = DeliverySpan {
         request_id: route_id,
         correlation_id,
         is_streaming: false,
     };
-    let outcome = deliver(&mut ctx, delivery, Response::Single(envelope)).await?;
+    let payload = ReplyPayload {
+        response: Response::Single(envelope),
+        follow_ups: Vec::new(),
+    };
+    let outcome = deliver(&mut ctx, delivery, payload, None).await?;
     Ok(dispatch_after(outcome))
 }
 
@@ -213,7 +311,8 @@ where
 async fn write_response<S, K, F>(
     ctx: &mut super::ResponseContext<'_, S, K, F>,
     delivery: &DeliverySpan,
-    response: Response<Envelope, ()>,
+    payload: ReplyPayload,
+    deadline: Option<Instant>,
 ) -> io::Result<ResponseOutcome>
 where
     S: Serializer + Send + Sync,
@@ -221,63 +320,17 @@ where
     F: FrameCodec,
     Envelope: EncodeWith<S>,
 {
-    let outcome = drive_through_actor(ctx, delivery, response).await?;
-    complete_response(ctx, delivery, outcome).await
-}
-
-/// Run the completion sequence a delivered response owes.
-///
-/// [`CompletionSequence`] names the order — error, terminator, completion —
-/// and this unit executes it against the pipeline that owns the connection's
-/// callbacks. A terminator abandoned by shutdown suppresses the completion
-/// hook, because the connection is closing and half a response must not
-/// report completion.
-async fn complete_response<S, K, F>(
-    ctx: &mut super::ResponseContext<'_, S, K, F>,
-    delivery: &DeliverySpan,
-    outcome: ResponseOutcome,
-) -> io::Result<ResponseOutcome>
-where
-    S: Serializer + Send + Sync,
-    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
-    F: FrameCodec,
-    Envelope: EncodeWith<S>,
-{
-    let sequence = CompletionSequence::for_outcome(outcome, delivery.is_streaming);
-    // A failed stream stopped on a protocol error. Reporting it before the
-    // completion hook keeps both callbacks on the connection's single hook
-    // owner and context; the actor cannot dispatch it because it deliberately
-    // holds no protocol reference of its own.
-    if sequence.reports_error() {
-        ctx.pipeline.handle_error();
-    }
-    // The pipeline owns the connection's context, so every callback below sees
-    // the same connection identifier as `before_send`.
-    if sequence.writes_terminator() {
-        // The protocol terminator is a complete codec frame. Writing it
-        // unchanged preserves metadata a custom codec adds outside the payload,
-        // and running it through the sink's `before_send` hook matches
-        // application frames. The pipeline's construction selected the
-        // preserving policy for this path.
-        debug_assert_eq!(
-            ctx.pipeline.terminator_correlation(),
-            TerminatorCorrelation::PREPARED,
-            "a prepared connection never restamps a codec-frame terminator"
-        );
-        let abandoned = match ctx.pipeline.stream_end_frame() {
-            Some(frame) => !write_terminator::<S, K, F>(ctx, frame).await?,
-            None => false,
-        };
-        if abandoned {
-            return Ok(ResponseOutcome::Cancelled);
-        }
-    }
-    // A cancelled response belongs to a closing connection: its completion
-    // hook must not run, matching the actor's own shutdown behaviour.
-    if sequence.completes() {
-        ctx.pipeline.on_command_end();
-    }
-    Ok(outcome)
+    let ReplyPayload {
+        response,
+        follow_ups,
+    } = payload;
+    let outcome = drive_through_actor(ctx, delivery, response, deadline).await?;
+    let completion = Completion {
+        outcome,
+        follow_ups,
+        deadline,
+    };
+    complete_response(ctx, delivery.is_streaming, completion).await
 }
 
 /// Whether the connection can serve another frame after `outcome`.
@@ -288,7 +341,7 @@ where
 /// cannot tell where that stream ended. Serving the buffered request would
 /// make its response read as part of the truncated stream, so both stop
 /// dispatch.
-const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
+pub(super) const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
     match outcome {
         ResponseOutcome::Completed => Dispatch::Continue,
         ResponseOutcome::Failed | ResponseOutcome::Cancelled => Dispatch::Stop,
@@ -296,104 +349,11 @@ const fn dispatch_after(outcome: ResponseOutcome) -> Dispatch {
 }
 
 /// Bounded identifiers recorded for one response delivery.
-struct DeliverySpan {
+pub(super) struct DeliverySpan {
     /// Message identifier the response answers.
-    request_id: u32,
+    pub(super) request_id: u32,
     /// Correlation identifier stamped on the response, when known.
-    correlation_id: Option<u64>,
+    pub(super) correlation_id: Option<u64>,
     /// Whether the response is a stream or multi-packet body.
-    is_streaming: bool,
-}
-
-/// Install `response` on the actor and drive it through the connection sink.
-async fn drive_through_actor<S, K, F>(
-    ctx: &mut super::ResponseContext<'_, S, K, F>,
-    delivery: &DeliverySpan,
-    response: Response<Envelope, ()>,
-) -> io::Result<ResponseOutcome>
-where
-    S: Serializer + Send + Sync,
-    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
-    F: FrameCodec,
-    Envelope: EncodeWith<S>,
-{
-    let mut sink = ActorFrameSink::new(
-        ctx.serializer,
-        ctx.codec,
-        &mut *ctx.sink,
-        &mut *ctx.pipeline,
-    );
-    ctx.actor
-        .install_response(response, delivery.correlation_id, &mut sink)
-        .await
-        .map_err(install_error)
-}
-
-/// Write the protocol terminator under the actor's write bounds.
-///
-/// Returns `true` when the frame reached the sink. The terminator follows a
-/// response the peer was reading, but the peer may stop reading before this
-/// last frame, and an unbounded write would then pin a graceful drain after the
-/// response itself completed. The frame is therefore written through the same
-/// bound as every buffered frame: a stalled write is abandoned at shutdown or
-/// once the peer's idle grace expires, and an abandoned terminator suppresses
-/// the completion hook.
-async fn write_terminator<S, K, F>(
-    ctx: &mut super::ResponseContext<'_, S, K, F>,
-    mut frame: F::Frame,
-) -> io::Result<bool>
-where
-    S: Serializer + Send + Sync,
-    K: Sink<F::Frame, Error = io::Error> + Unpin + Send,
-    F: FrameCodec,
-    Envelope: EncodeWith<S>,
-{
-    // A prepared connection's terminator is a complete codec frame, so its
-    // pipeline's preserving policy applies: it is written unchanged and never
-    // restamped.
-    ctx.pipeline
-        .terminator_correlation()
-        .apply_codec_frame(&mut frame);
-    let writing = send_native_frame::<K, F>(&mut *ctx.sink, &mut *ctx.pipeline, frame);
-    // A terminator is one physical frame written straight to the transport, so
-    // it has no finer progress to report than the write itself completing.
-    let outcome = ctx.actor.write_frame_bounded(writing, None).await?;
-    Ok(outcome == WriteOutcome::Written)
-}
-
-/// Stamp the request correlation identifier onto lazily polled stream items.
-fn inherit_stream_correlation(
-    response: Response<Envelope, ()>,
-    correlation_id: Option<u64>,
-) -> Response<Envelope, ()> {
-    match response {
-        Response::Stream(stream) => Response::Stream(inherit_on_stream(stream, correlation_id)),
-        other => other,
-    }
-}
-
-/// Map a frame stream so each item inherits the request correlation.
-fn inherit_on_stream<E>(
-    stream: FrameStream<Envelope, E>,
-    correlation_id: Option<u64>,
-) -> FrameStream<Envelope, E>
-where
-    E: Send + 'static,
-{
-    stream
-        .map(move |item| {
-            item.map(|envelope| {
-                let parts = envelope.into_parts().inherit_correlation(correlation_id);
-                Envelope::from_parts(parts)
-            })
-        })
-        .boxed()
-}
-
-/// Convert an actor installation failure into the inbound loop's I/O error.
-fn install_error(failure: WireframeError<()>) -> io::Error {
-    match failure {
-        WireframeError::Io(error) => error,
-        other => io::Error::other(format!("failed to install handler response: {other:?}")),
-    }
+    pub(super) is_streaming: bool,
 }

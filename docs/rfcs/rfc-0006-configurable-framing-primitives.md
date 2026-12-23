@@ -158,7 +158,17 @@ pre-1.0 proposal permits replacement of all `FrameCodec` methods, including
 `decoder`, `encoder`, `frame_payload`, `wrap_payload`, `max_frame_length`,
 `frame_payload_bytes`, and `correlation_id`, and their trait bounds. Do not
 require one symmetric frame type, contiguous payload, or numeric correlation.
-Existing implementations in `src/codec/examples.rs` and
+Existing implementations in `src/codec/examples/` and
 `src/test_helpers/frame_codec.rs`, client framing, and envelope/serializer
 bridges must migrate with public compile-time and behavioural tests. ADR 004
 remains historical input; update its status when this contract is approved.
+
+The client adopts the server's framing contract. Since
+[ADR 022](../adrs/adr-0022-client-frames-with-the-servers-codec-contract.md),
+`WireframeClient` and `WireframeClientBuilder` are generic over `FrameCodec`,
+the bound `WireframeApp::with_codec` uses, and the default client frames through
+`ClientCodecConfig` as one implementation of it. Whatever replaces
+`FrameCodec` under this proposal replaces that bound on the client in the same
+change, so a codec written once still builds both ends. The replacement must
+also keep a way to hand a received payload over as a mutable buffer, which
+`FrameCodec::into_payload_buffer` provides for the client's after-receive hooks.

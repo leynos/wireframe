@@ -1,6 +1,7 @@
 //! `ClientStreamingWorld` fixture for streaming response BDD tests.
 
 mod modes;
+mod runner;
 mod server;
 mod types;
 

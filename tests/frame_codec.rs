@@ -149,7 +149,7 @@ async fn custom_codec_round_trips_frames() {
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build app")
         .with_codec(TaggedFrameCodec::new(64))
-        .route(1, Arc::new(|_: &Envelope| Box::pin(async {})))
+        .route(1, Arc::new(|_: &Envelope, _| Box::pin(async {})))
         .expect("route configured");
 
     let request = Envelope::new(1, None, b"ping".to_vec());
@@ -198,7 +198,7 @@ async fn stateful_codec_advances_tags_per_connection() {
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build app")
         .with_codec(TaggedFrameCodec::new(64))
-        .route(1, Arc::new(|_: &Envelope| Box::pin(async {})))
+        .route(1, Arc::new(|_: &Envelope, _| Box::pin(async {})))
         .expect("route configured");
 
     let (client, server) = tokio::io::duplex(256);

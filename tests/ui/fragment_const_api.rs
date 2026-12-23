@@ -11,7 +11,9 @@ use wireframe::{
         FragmentParts,
         MessageId,
         ReassembledMessage,
+        Reassembler,
     },
+    message_assembler::MessageAssemblyState,
     push::{PushHandle, PushQueues},
 };
 
@@ -53,6 +55,14 @@ const fn bundle_channels<F>(queues: PushQueues<F>, handle: PushHandle<F>) -> Con
 // callable during const evaluation.
 const fn buffered_bytes(adapter: &DefaultFragmentAdapter) -> usize { adapter.buffered_bytes() }
 
+const fn reassembler_buffered_bytes(reassembler: &Reassembler) -> usize {
+    reassembler.buffered_bytes()
+}
+
+const fn assembly_total_buffered_bytes(state: &MessageAssemblyState) -> usize {
+    state.total_buffered_bytes()
+}
+
 fn main() {
     let _ = (
         HEADER_MESSAGE_ID,
@@ -63,6 +73,8 @@ fn main() {
         inspect_batch,
         bundle_channels::<u8>,
         buffered_bytes,
+        reassembler_buffered_bytes,
+        assembly_total_buffered_bytes,
         FRAME,
         PARTS,
         MESSAGE,

@@ -115,7 +115,7 @@ async fn consuming_decoder_reports_only_the_unconsumed_tail() -> TestResult {
     let (ended_tx, ended_rx) = tokio::sync::oneshot::channel();
     let app = WireframeApp::<BincodeSerializer, (), Envelope, ConsumingCodec>::default()
         .with_protocol(RecordingProtocol::new(Arc::clone(&log), None))
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(ended_notifier(ended_tx))?;
     let server = start_server(app).await?;
 

@@ -5,17 +5,18 @@
 
 use std::{sync::atomic::Ordering, time::Instant};
 
-use futures::StreamExt;
 use tracing::Instrument;
 
 use super::{
     ClientError,
     runtime::ClientStream,
+    send_pipeline::SendContext,
     tracing_helpers::{call_correlated_span, emit_timing_event, receive_span, send_envelope_span},
     tracing_timing::ClientOperation,
 };
 use crate::{
     app::Packet,
+    codec::FrameCodec,
     message::{DecodeWith, EncodeWith},
     serializer::Serializer,
 };
@@ -25,10 +26,11 @@ use crate::{
 /// These methods are implemented as an extension trait to keep the main
 /// `WireframeClient` struct focused on core functionality while providing
 /// the correlation-aware APIs in a separate module.
-impl<S, T, C> super::WireframeClient<S, T, C>
+impl<S, T, C, F> super::WireframeClient<S, T, C, F>
 where
     S: Serializer + Send + Sync,
     T: ClientStream,
+    F: FrameCodec,
 {
     /// Generate the next unique correlation identifier for this connection.
     ///
@@ -131,9 +133,11 @@ where
             .tracing_config
             .timing_enabled(ClientOperation::Send)
             .then(Instant::now);
-        self.serialize_and_send(&envelope, timing_start, |config, frame_bytes| {
-            send_envelope_span(config, correlation_id, frame_bytes)
-        })
+        self.serialize_and_send(
+            &envelope,
+            SendContext::new(Some(correlation_id), timing_start),
+            |config, frame_bytes| send_envelope_span(config, correlation_id, frame_bytes),
+        )
         .await?;
         Ok(correlation_id)
     }
@@ -174,7 +178,9 @@ where
     where
         P: Packet + DecodeWith<S>,
     {
-        self.receive_internal().await
+        self.receive_internal()
+            .await
+            .map(|(message, _bytes)| message)
     }
 
     /// Send an envelope and await a correlated response.
@@ -271,8 +277,10 @@ where
         Ok(response)
     }
 
-    /// Internal helper for receiving and deserializing a frame.
-    pub(crate) async fn receive_internal<R: DecodeWith<S>>(&mut self) -> Result<R, ClientError> {
+    /// Receive and deserialize a frame, returning it with its encoded size.
+    pub(crate) async fn receive_internal<R: DecodeWith<S>>(
+        &mut self,
+    ) -> Result<(R, usize), ClientError> {
         let span = receive_span(&self.tracing_config);
         let timing_start = self
             .tracing_config
@@ -284,25 +292,24 @@ where
             .await
     }
 
-    /// Receive and deserialize a single frame within an active span.
+    /// Receive and deserialize a single logical message within an active span.
+    ///
+    /// With no assembly layer enabled this is exactly one physical frame. With
+    /// fragmentation or a message assembler enabled, several frames may be
+    /// absorbed into one logical message before deserialization.
     async fn receive_frame<R: DecodeWith<S>>(
         &mut self,
         span: &tracing::Span,
         timing_start: Option<Instant>,
-    ) -> Result<R, ClientError> {
-        let Some(frame) = self.framed.next().await else {
-            let err = ClientError::disconnected();
-            return Err(self.traced_error(span, timing_start, err).await);
-        };
-        let mut bytes = match frame {
+    ) -> Result<(R, usize), ClientError> {
+        // The shared logical receive path applies both assembly layers, then
+        // runs the inbound hooks so a hook sees the complete logical message.
+        let bytes = match self.receive_logical_bytes().await {
             Ok(bytes) => bytes,
-            Err(e) => {
-                let err = ClientError::from(e);
-                return Err(self.traced_error(span, timing_start, err).await);
-            }
+            Err(err) => return Err(self.traced_error(span, timing_start, err).await),
         };
-        span.record("frame.bytes", bytes.len());
-        self.invoke_after_receive_hooks(&mut bytes);
+        let frame_bytes = bytes.len();
+        span.record("frame.bytes", frame_bytes);
         let (message, _consumed) = match self.serializer.deserialize(&bytes) {
             Ok(result) => result,
             Err(e) => {
@@ -311,45 +318,6 @@ where
             }
         };
         Self::traced_ok(span, timing_start);
-        Ok(message)
-    }
-
-    /// Invoke the error hook if one is registered.
-    pub(crate) async fn invoke_error_hook(&self, error: &ClientError) {
-        if let Some(ref handler) = self.on_error {
-            handler(error).await;
-        }
-    }
-
-    /// Record a span result, emit timing, invoke the error hook, and return
-    /// the error for early-return paths.
-    pub(crate) async fn traced_error(
-        &self,
-        span: &tracing::Span,
-        timing_start: Option<Instant>,
-        err: ClientError,
-    ) -> ClientError {
-        span.record("result", "err");
-        emit_timing_event(timing_start);
-        self.invoke_error_hook(&err).await;
-        err
-    }
-
-    /// Record a successful span result and emit timing.
-    pub(crate) fn traced_ok(span: &tracing::Span, timing_start: Option<Instant>) {
-        span.record("result", "ok");
-        emit_timing_event(timing_start);
-    }
-
-    /// Invoke all registered before-send hooks in registration order.
-    pub(crate) fn invoke_before_send_hooks(&self, bytes: &mut Vec<u8>) {
-        super::hooks::dispatch_before_send(&self.request_hooks.before_send, bytes);
-    }
-
-    /// Invoke all registered after-receive hooks in registration order.
-    pub(crate) fn invoke_after_receive_hooks(&self, bytes: &mut bytes::BytesMut) {
-        for hook in &self.request_hooks.after_receive {
-            hook(bytes);
-        }
+        Ok((message, frame_bytes))
     }
 }

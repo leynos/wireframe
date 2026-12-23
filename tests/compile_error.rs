@@ -8,20 +8,31 @@ use std::{error::Error, io, process::Command};
 use camino::Utf8PathBuf;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 
-/// Check public type contracts and reject a zero fixture budget at compile time.
-#[test]
-fn compile_tests() {
-    let t = trybuild::TestCases::new();
+/// Register the server, client-runtime, and codec fixtures.
+fn register_transport_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/server_from_app.rs");
     t.pass("tests/ui/server_factory_forms.rs");
     t.pass("tests/ui/wireframe_result_default_no_protocol.rs");
     t.pass("tests/ui/client_const_api.rs");
+    t.pass("tests/ui/client_request_hook_forms.rs");
+    t.compile_fail("tests/ui/client_request_hook_state_type_mismatch.rs");
+    t.pass("tests/ui/client_multiplex_api.rs");
     t.pass("tests/ui/codec_shared_const_api.rs");
+    t.pass("tests/ui/fixed_header_codec_aliases.rs");
+}
+
+/// Register the app, codec, route, and close fixtures.
+fn register_app_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/const_config_docs_example.rs");
     t.pass("tests/ui/fragment_const_api.rs");
     t.pass("tests/ui/streaming_route_const_api.rs");
     t.compile_fail("tests/ui/streaming_route_rejects_non_send_handler.rs");
     t.pass("tests/ui/app_const_api.rs");
+    t.pass("tests/ui/close_const_api.rs");
+    t.compile_fail("tests/ui/response_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_outcome_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_request_exhaustive_match.rs");
+    t.compile_fail("tests/ui/close_error_exhaustive_match.rs");
     t.pass("tests/ui/app_recovery_hook.rs");
     t.pass("tests/ui/app_response_sends_const_api.rs");
     t.pass("tests/ui/server_const_api.rs");
@@ -35,14 +46,40 @@ fn compile_tests() {
     t.pass("tests/ui/prepared_app_borrows_message_assembler.rs");
     t.compile_fail("tests/ui/prepared_app_rejects_borrowed_serializer.rs");
     t.pass("tests/ui/response_handler_borrows_request.rs");
-    t.compile_fail("tests/ui/zero_test_budget.rs");
+    t.pass("tests/ui/response_follow_ups_construction.rs");
+    t.compile_fail("tests/ui/response_follow_ups_exhaustive_match.rs");
+    t.pass("tests/ui/fallback_borrows_request.rs");
+    t.pass("tests/ui/connection_view_route.rs");
+    t.pass("tests/ui/service_request_lifetime.rs");
+    t.compile_fail("tests/ui/connection_setup_return_requires_sync.rs");
+    t.compile_fail("tests/ui/connection_view_state_requires_send_sync.rs");
+    t.compile_fail("tests/ui/connection_view_cannot_escape_handler.rs");
+    t.compile_fail("tests/ui/from_fn_forwarding_rejected.rs");
+    t.pass("tests/ui/from_fn_boxed_forwarding.rs");
+    t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
+    t.pass("tests/ui/typed_protocol_error.rs");
+    t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");
     t.pass("tests/ui/client_error_wildcard_match.rs");
     t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
     t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
+    t.compile_fail("tests/ui/unsolicited_sink_error_exhaustive_match.rs");
+    t.compile_fail("tests/ui/inbound_class_exhaustive_match.rs");
+    t.pass("tests/ui/client_preamble_legacy_handler.rs");
+    t.pass("tests/ui/client_preamble_reply_handler.rs");
+    t.pass("tests/ui/client_with_codec.rs");
+    t.pass("tests/ui/client_for_stream_connect_with_pass.rs");
+    t.compile_fail("tests/ui/client_for_stream_connect_rejected.rs");
+    // Pooling needs a TCP stream the pool can dial, so `connect_pool` is
+    // absent once a supplied stream is selected.
+    #[cfg(feature = "pool")]
+    t.compile_fail("tests/ui/client_for_stream_connect_pool_rejected.rs");
+    t.compile_fail("tests/ui/client_codec_setter_after_with_codec.rs");
+    t.compile_fail("tests/ui/client_codec_config_on_custom_codec.rs");
     t.compile_fail("tests/ui/message_assembly_error_exhaustive_match.rs");
     t.pass("tests/ui/wireframe_testing_exports.rs");
     t.pass("tests/ui/connection_context_default_construction.rs");
     t.compile_fail("tests/ui/connection_context_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/connection_context_preamble_requires_static.rs");
     t.pass("tests/ui/protocol_hooks_construction.rs");
     t.pass("tests/ui/server_shutdown_auto_traits.rs");
     t.pass("tests/ui/server_task_guard_join.rs");
@@ -55,6 +92,44 @@ fn compile_tests() {
     // runs with `--all-features`, which is where this case gets its coverage.
     #[cfg(feature = "test-support")]
     t.pass("tests/ui/client_pool_test_support_api.rs");
+    // The pooled client only exists with the `pool` feature. Without it the
+    // fixture would fail for the wrong reason, so it runs where the method is
+    // present and the codec bound is what rejects the call.
+    #[cfg(feature = "pool")]
+    t.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
+}
+
+/// Register the inactivity deadline fixtures.
+fn register_inactivity_fixtures(t: &trybuild::TestCases) {
+    t.compile_fail("tests/ui/inactivity_decision_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/activity_rule_is_non_exhaustive.rs");
+    t.pass("tests/ui/inactivity_const_api.rs");
+}
+
+/// Register the typed and legacy preamble fixtures.
+fn register_preamble_fixtures(t: &trybuild::TestCases) {
+    t.pass("tests/ui/server_preamble_legacy_callbacks.rs");
+    t.pass("tests/ui/server_preamble_typed_registration.rs");
+    t.pass("tests/ui/preamble_rejection_wildcard_match.rs");
+    t.compile_fail("tests/ui/preamble_rejection_exhaustive_match.rs");
+}
+
+/// Check public type contracts and reject a zero fixture budget at compile time.
+///
+/// The zero-budget fixture is driven here, beside the grouped registrations,
+/// so this target's own body compiles a case under the fixture's budget.
+#[test]
+fn compile_tests() {
+    let t = trybuild::TestCases::new();
+    // The grouped helpers own the broad fixture lists; only the fixtures that
+    // belong to this test's own contract are registered directly here.
+    t.compile_fail("tests/ui/zero_test_budget.rs");
+    t.pass("tests/ui/preamble_decode_step_wildcard_match.rs");
+    t.compile_fail("tests/ui/preamble_decode_step_exhaustive_match.rs");
+    register_transport_fixtures(&t);
+    register_app_fixtures(&t);
+    register_inactivity_fixtures(&t);
+    register_preamble_fixtures(&t);
 }
 
 /// Pin the v0.6 fallible scenario signature and strict missing-step validation.

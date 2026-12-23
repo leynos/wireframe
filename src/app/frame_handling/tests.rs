@@ -26,7 +26,7 @@ use crate::{
     },
     codec::FrameCodec,
     connection::{ConnectionActor, ConnectionChannels, UntrackedActorInit},
-    hooks::{ConnectionContext, CustomProtocolHooks, ProtocolHooks},
+    hooks::{ConnectionContext, CustomProtocolHooks, ErasedProtocolError, ProtocolHooks},
     push::PushQueues,
     serializer::BincodeSerializer,
 };
@@ -195,7 +195,7 @@ async fn send_envelope_wraps_with_codec(harness: TestHarness) {
         codec: &codec,
         sink: &mut framed,
     };
-    send_envelope(&mut transport, &envelope, &mut pipeline)
+    send_envelope(&mut transport, &envelope, &mut pipeline, None)
         .await
         .expect("send should succeed");
 
@@ -247,7 +247,7 @@ async fn before_send_observes_codec_wrapped_frame(harness: TestHarness) {
         codec: &codec,
         sink: &mut framed,
     };
-    send_envelope(&mut transport, &envelope, &mut pipeline)
+    send_envelope(&mut transport, &envelope, &mut pipeline, None)
         .await
         .expect("send should succeed");
 
@@ -289,13 +289,15 @@ async fn response_context_holds_references(harness: TestHarness) {
         .low_capacity(1)
         .build()
         .expect("actor queues");
-    let mut actor = ConnectionActor::<Envelope, (), TestFrame>::new_untracked(UntrackedActorInit {
-        channels: ConnectionChannels::new(queues, handle),
-        response: None,
-        shutdown: CancellationToken::new(),
-        hooks: ProtocolHooks::default(),
-        ctx: ConnectionContext::default(),
-    });
+    let mut actor = ConnectionActor::<Envelope, ErasedProtocolError, TestFrame>::new_untracked(
+        UntrackedActorInit {
+            channels: ConnectionChannels::new(queues, handle),
+            response: None,
+            shutdown: CancellationToken::new(),
+            hooks: ProtocolHooks::default(),
+            ctx: ConnectionContext::default(),
+        },
+    );
 
     let ctx: ResponseContext<'_, BincodeSerializer, _, TestCodec> = ResponseContext {
         serializer: &serializer,
@@ -303,6 +305,7 @@ async fn response_context_holds_references(harness: TestHarness) {
         pipeline: &mut pipeline,
         codec: &codec,
         actor: &mut actor,
+        connection: &crate::app::ConnectionView::detached(),
     };
 
     // Verify fields are accessible (compile-time check)
@@ -331,7 +334,7 @@ async fn send_envelope_returns_error_on_failure(small_harness: TestHarness) {
         codec: &codec,
         sink: &mut framed,
     };
-    let result = send_envelope(&mut transport, &envelope, &mut pipeline).await;
+    let result = send_envelope(&mut transport, &envelope, &mut pipeline, None).await;
 
     assert!(
         result.is_err(),

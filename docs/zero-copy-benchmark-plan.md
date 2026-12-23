@@ -1,5 +1,11 @@
 # Zero-copy benchmark plan
 
+> **Rename note (2026-12-07):** The `hotline_*` workload identifiers, and the
+> embedded codec segment in identifiers such as
+> `middleware_passthrough_hotline_*`, measured the codec now named
+> `FixedHeaderFrameCodec` and labelled `fixed_header_*`. The matrix below is
+> preserved as recorded; only the current harness label changed.
+
 This plan defines how the zero-copy migration in Epic
 [#284](https://github.com/leynos/wireframe/issues/284) is measured. It closes
 roadmap item `1.2.1` of the
@@ -17,8 +23,9 @@ tell a real change from a measurement artefact.
 In scope:
 
 - the four stages named by roadmap items `1.2.1` and `10.2.1`;
-- the default codec path (`LengthDelimitedFrameCodec`) and one protocol-native
-  codec (`HotlineFrameCodec`);
+- the default codec path (`LengthDelimitedFrameCodec`) and one
+  non-length-delimited codec (recorded as `HotlineFrameCodec`, now
+  `FixedHeaderFrameCodec`);
 - a small (32 byte) and a large (64 KiB) payload class;
 - throughput, latency, allocation counts, and copied bytes as the four
   measurement kinds;
@@ -178,14 +185,17 @@ with `std::mem::take` and returned by the response, so no iteration allocates a
 payload. The timed region is chain traversal plus the middleware's frame
 borrow, and nothing else.
 
-The chain does not use the `from_fn` adapter. That adapter requires one future
-type across every continuation lifetime
+The chain does not use either `from_fn` adapter. The plain adapter requires one
+future type across every continuation lifetime
 (`F: for<'a> Fn(ServiceRequest, Next<'a, S>) -> Fut`), and a middleware that
 forwards to `next.call` returns a future borrowing `Next`, so its type varies
-with the lifetime and cannot satisfy the bound. The harness mirrors `FnService`
-instead: the same traits, the same `Send + Sync` bounds, and the same
-`Next::new(&self.inner)` dispatch, with only the per-request callback erased
-behind a policy trait. This is a documented exception, not a dropped row.
+with the lifetime and cannot satisfy the bound. The forwarding adapter,
+`from_fn_boxed`, accepts that future but boxes it, and one box per call would
+enter the timed region and distort the allocation measurements. The harness
+mirrors `FnService` instead: the same traits, the same `Send + Sync` bounds,
+and the same `Next::new(&self.inner)` dispatch, with only the per-request
+callback erased behind a policy trait. This is a documented exception, not a
+dropped row.
 
 ### Request-hook mutation
 
@@ -376,25 +386,27 @@ repeated here. The rules they follow are:
 - a threshold applies per workload, not to an average across workloads;
 - a throughput or latency threshold is expressed as a percentage change with a
   confidence interval, so a noisy run cannot pass by accident;
-- the outbound default path must not allocate or copy a new payload buffer
-  between serialization and `wrap_payload`, evidenced by an allocation count, a
-  pointer-identity test, and a copied-byte assertion;
+- a serializer that returns a shared buffer must reach `wrap_payload` with the
+  same payload address, zero serializer bytes, and no payload-sized allocation,
+  evidenced by the shared-payload witness and its allocation check; the Bincode
+  default path keeps its one encode and is guarded by an allocation-operation
+  count that is independent of payload class (ADR 0030);
 - read-only stages must show zero additional allocations per operation;
 - a stage without a harness has no threshold, and is reported as unmeasured
   rather than assumed unchanged. No stage currently needs that exception.
 
 ## Gaps and follow-up work
 
-| Gap                                               | Consequence                                   | Disposition                                             |
-| ------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------- |
-| Harnesses for the three non-codec stages          | Roadmap `1.2.2` could not be completed        | Closed by `pipeline_performance` and `_alloc` targets   |
-| No copied-byte metric                             | Copy regressions were invisible               | Closed by `benchmark-counters` and `copied_bytes.rs`    |
-| No `hotline` rows for the three new stages        | Codec-independence claim was untested         | Closed; both codecs are measured for every stage        |
-| No inbound copy seam                              | The receive path's one copy was unobserved    | Closed by `record_deserialized` and its assertion       |
-| Read-only and copying paths not distinguished     | A copy on a read-only path would pass         | Closed by the access-mode policies and the invariants   |
-| Byte bounds were only timed, never asserted       | A payload-sized copy could hide in timing     | Closed by `pipeline_allocation_invariants`              |
-| Thresholds need a performance reviewer's sign-off | A threshold cannot be "accepted" unilaterally | Open; recorded as a blocker in the baselines document   |
-| Baseline comparison against a migrated candidate  | The migration's delta is not yet measurable   | Deferred to roadmap `13.2.1`, after the migration lands |
+| Gap                                               | Consequence                                   | Disposition                                                       |
+| ------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------- |
+| Harnesses for the three non-codec stages          | Roadmap `1.2.2` could not be completed        | Closed by `pipeline_performance` and `_alloc` targets             |
+| No copied-byte metric                             | Copy regressions were invisible               | Closed by `benchmark-counters` and `copied_bytes.rs`              |
+| No `hotline` rows for the three new stages        | Codec-independence claim was untested         | Closed; both codecs are measured for every stage                  |
+| No inbound copy seam                              | The receive path's one copy was unobserved    | Closed by `record_deserialized` and its assertion                 |
+| Read-only and copying paths not distinguished     | A copy on a read-only path would pass         | Closed by the access-mode policies and the invariants             |
+| Byte bounds were only timed, never asserted       | A payload-sized copy could hide in timing     | Closed by `pipeline_allocation_invariants`                        |
+| Thresholds need a performance reviewer's sign-off | A threshold cannot be "accepted" unilaterally | Open; tracked in the baselines document's Threshold review record |
+| Baseline comparison against a migrated candidate  | The migration's delta is not yet measurable   | Deferred to roadmap `13.2.1`, after the migration lands           |
 
 The remaining open items are agreement on the proposed thresholds and the
 post-migration comparison. Neither is a harness gap, and neither is closed by

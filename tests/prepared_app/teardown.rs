@@ -98,7 +98,7 @@ impl LifecycleProbe {
 
         Ok(LifecycleApp::new()?
             .route(1, handler())?
-            .on_connection_setup(move || {
+            .on_connection_setup(move |_| {
                 let setup_counter = Arc::clone(&setup_calls);
                 async move {
                     setup_counter.fetch_add(1, Ordering::SeqCst);

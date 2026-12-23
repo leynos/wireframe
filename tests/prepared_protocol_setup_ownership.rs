@@ -18,7 +18,7 @@ use bytes::Bytes;
 use tokio::time::timeout;
 use wireframe::{
     app::{Envelope, Handler},
-    hooks::{ConnectionContext, WireframeProtocol},
+    hooks::{ConnectionContext, ErasedProtocolError, WireframeProtocol},
     push::PushHandle,
 };
 use wireframe_testing::TestResult;
@@ -28,10 +28,11 @@ type ResponseApp =
     wireframe::app::WireframeApp<wireframe::serializer::BincodeSerializer, (), Envelope>;
 
 /// Type of the protocol reference a connection installs.
-type InstalledProtocol = Arc<dyn WireframeProtocol<Frame = Bytes, ProtocolError = ()>>;
+type InstalledProtocol =
+    Arc<dyn WireframeProtocol<Frame = Bytes, ProtocolError = ErasedProtocolError>>;
 
 /// A handler that ignores every request; this probe only needs a live route.
-fn no_op_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope| Box::pin(async {})) }
+fn no_op_handler() -> Handler<Envelope> { Arc::new(|_env: &Envelope, _| Box::pin(async {})) }
 
 /// Compare two values, returning a test error rather than panicking.
 fn check_equal<T>(actual: &T, expected: &T, message: &str) -> TestResult<()>

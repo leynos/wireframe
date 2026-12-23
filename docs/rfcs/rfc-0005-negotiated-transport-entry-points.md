@@ -21,15 +21,27 @@ require a TCP accept loop, a Wireframe preamble, or a negotiated upgrade.
 
 Listener or caller-supplied setup receives an owned transport and peer
 metadata; it returns rejection or owned I/O plus session metadata and initial
-phase. An in-session phase transition is an explicit action after a confirmed
-writer flush barrier. It transfers unread bytes, phase state, and peer identity
-atomically. The session retains ownership of its reader, writer, cancellation,
-and tasks. Buffered bytes reach the new phase exactly once. Consumed bytes
-cannot be reinterpreted. The existing reservation for unread bytes transfers to
-the new phase without double-counting and remains charged until its ownership
-ends through consumption, rejection, abort, timeout, cancellation, or close.
+phase. An established phase may be an application-owned raw byte stream that
+receives the exact unread bytes. This setup-time hand-over to an owner outside
+the session is in scope and is implemented by ADR 0027; an in-session phase
+transition is a separate, explicit action after a confirmed writer flush
+barrier. It transfers unread bytes, phase state, and peer identity atomically.
+A framed session retains ownership of its reader, writer, cancellation, and
+tasks. Buffered bytes reach the new phase exactly once. Consumed bytes cannot
+be reinterpreted. The existing reservation for unread bytes transfers to the
+new phase without double-counting and remains charged until its ownership ends
+through consumption, rejection, abort, timeout, cancellation, or close.
 Retained shared views keep their allocation charge under RFC 0007. Setup bounds
 bytes, time, rounds, and cancellation.
+
+`Reject` carries a consumer-typed reason when setup recognizes a
+protocol-specific rejection. The consumer may use that reason to select a
+reason-dependent reply or send no reply. Wireframe defines no protocol-specific
+rejection codes. Framework failures such as timeout, transport I/O failure,
+size limit, and malformed encoding remain distinct from consumer reasons;
+callers can classify them without parsing strings or inspecting an embedded I/O
+error. Setup replies are best-effort: shutdown or cancellation may abandon a
+reply before it is written.
 
 First priority is raw stream setup: an already-established stream, server-first
 greeting, client-first startup, TLS handoff, and in-band phase changes.
@@ -62,6 +74,38 @@ agent's stdout must separately account for consumed input and uncertain
 outbound publication before claiming continuity. Otherwise use a new generation
 and preserve RFC 0004's outcome uncertainty; never replay prompts implicitly.
 
+## Implementation outcome: setup-time hand-over (2026-12-07)
+
+[ADR 0027](../adrs/adr-0027-supplied-client-transports-and-post-preamble-handover.md)
+answers the ownership question this RFC left open for setup. Two entry points
+are shipped:
+
+- On the client, `WireframeClientBuilder::for_stream` selects any
+  `AsyncRead + AsyncWrite + Unpin` stream, `connect_with` runs the framed
+  client over it, and `WireframeClient::into_transport` flushes accepted
+  frames, runs teardown, and returns the stream with the unread bytes it
+  buffered in wire order. The default client decoder leaves every incomplete
+  frame in that buffer; a custom decoder that consumes part of a frame cannot
+  return those bytes.
+- On the server, `WireframeServer::on_preamble_decode_outcome` accepts a
+  callback returning `PreambleOutcome`. `PreambleOutcome::Framed` continues
+  into the prepared application; `PreambleOutcome::Handover` passes the owned
+  `TcpStream` and the unread bytes to a `RawPhaseHandler` paired with a
+  separate one-shot teardown. The runner and teardown run inside the tracked
+  connection task, so the connection stays counted, server shutdown cancels the
+  runner, `drained()` waits for both, and teardown runs once after completion,
+  failure, cancellation, or a caught panic.
+
+A handed-over connection never enters `PreparedApp`; the application's
+setup/teardown lifecycle hooks do not run for it. That is the setup-time
+hand-over this RFC now treats as in scope, and it supplies the mechanism the
+raw-stream consumer criterion in the acceptance section requires. The named HTTP
+`CONNECT`/`Upgrade`, SOCKS5, FTP, and PostgreSQL `CancelRequest` consumer
+fixtures are not part of this change and remain open. The alternative from
+"Staging, trade-offs and open decisions" — modelling the raw phase as an
+in-session initial phase with a pass-through framer — remains future work for
+protocols that need in-band transitions after framing has started.
+
 ## Alternatives
 
 An external listener may finish simple handshakes before Wireframe accepts the
@@ -79,6 +123,29 @@ separate. A WebSocket parsed-stream bridge is an optional example, not a
 condition for raw setup support. Generated transition, short-write,
 cancellation, and timeout traces prove reservation transfer is never
 double-charged or released twice.
+
+Consumer fixtures also establish these observable outcomes:
+
+- HTTP `CONNECT` and `Upgrade`, SOCKS5 relay, and FTP data-connection fixtures
+  hand the application the raw stream and exact unread bytes. The connection
+  remains counted while the application owns it; server stop cancels the raw
+  phase, and teardown runs once. A PostgreSQL `CancelRequest` fixture also
+  covers one-shot setup that ends without entering the framed application.
+- A SOCKS5 "no acceptable methods" fixture writes a bounded refusal and then
+  closes. A separate policy-rejection fixture writes zero bytes and closes.
+  Neither emits an error-level log or handler-error metric; metrics distinguish
+  these policy outcomes from injected setup faults (issue #1023).[^1]
+- A PostgreSQL `SSLRequest` fixture consumes its fixed eight-byte raw header
+  without a bincode type, preserving any unread bytes for the next phase.
+- MySQL negotiated capability flags and PostgreSQL startup parameters are
+  readable by application handlers as session metadata, or as a consumer-owned
+  value derived from it. End-to-end fixtures assert the observed values without
+  requiring core to interpret protocol-specific fields (issue #1015).[^2]
+
+mxd pins wireframe v0.3.0 and writes handshake replies directly to `TcpStream`
+from callbacks; this is motivating workaround evidence, not the setup contract
+or normative Hotline semantics.[^3] The pinned Hotline documentation records
+handshake rejection and transfer hand-off outcomes separately.[^4]
 
 ## Transition semantics
 
@@ -119,9 +186,38 @@ backpressure. Decide whether transition tokens are statically typed or use a
 closed phase enum. A type-erased phase graph risks obscuring ownership and
 errors.
 
+Open question: how does an in-session application-owned raw phase preserve the
+session's exclusive read/write ownership? ADR 0027 resolves this for setup-time
+hand-over: the raw phase runs instead of the framed application, in the tracked
+connection task, so no second reader or writer exists. In-session transitions,
+where a framed session gives way to a raw phase, still need the same resolution
+against ADR 0012's prepared-app, setup-state, and teardown boundary and ADR
+0014's connection accounting and server-stop contract; those ADRs own the
+current lifecycle rules, not this RFC.[^5] Resolve conflicts through an ADR
+decision before implementation, without introducing competing readers or
+writers.
+
 The key risk is upgrading with bytes already prefetched by a codec. The
 contract therefore transfers the actual unread buffer and forbids hidden second
-readers. Existing bincode preamble handling is an example, not the required
-setup abstraction. Revisit ADR 010's transport/frame boundary and ADR 012's
-prepared-app boundary when implementing this RFC; breaking replacement is
-allowed.
+readers. Existing bincode preamble handling and the implemented interim typed
+server preamble API are examples, not the required generic setup abstraction.
+Revisit ADR 010's transport/frame boundary and ADR 012's prepared-app boundary
+when implementing this RFC; breaking replacement is allowed.
+
+[^1]: [Issue #1023](https://github.com/leynos/wireframe/issues/1023).
+[^2]: [Issue #1015](https://github.com/leynos/wireframe/issues/1015).
+      [ADR 029](../adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md)
+      records the interim hand-off of the decoded bincode preamble to protocol
+      hooks; it does not satisfy this criterion for application handlers.
+[^3]: mxd pins wireframe v0.3.0;
+      [`src/wireframe/codec/frame.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/codec/frame.rs)
+      and [`src/wireframe/handshake.rs`](https://github.com/leynos/mxd/blob/ff8df8d77f9d8a910d7cd209dacca44976e07cd7/src/wireframe/handshake.rs)
+      are pinned at `ff8df8d`; the callbacks directly write replies to
+      `TcpStream`.
+[^4]: Hotline protocol documentation at `44ee0e5`,
+      [captured handshake boundaries](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#captured-handshake-boundaries)
+      and
+      [handshake consumption and failures](https://github.com/leynos/hotline-protocol-docs/blob/44ee0e56fce90a1f549c6a1e46e5b71fa1e52c7d/docs/protocol/session-transport-contracts.md#handshake-consumption-and-failures).
+[^5]: [ADR 0012](../adrs/adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
+      and
+      [ADR 0014](../adrs/adr-0014-server-shutdown-ownership-and-terminal-observation.md).

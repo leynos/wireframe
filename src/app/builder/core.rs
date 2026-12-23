@@ -1,9 +1,10 @@
 //! Core builder types for `WireframeApp`.
 //!
-//! [`WireframeApp`] holds the routes, streaming handlers, middleware and
-//! configuration the builder modules populate; see [`super::routing`].
+//! [`WireframeApp`] holds the routes, streaming handlers, fallback handler,
+//! middleware and configuration the builder modules populate; see
+//! [`super::routing`].
 
-use std::{collections::HashMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use tokio::sync::mpsc;
 
@@ -13,12 +14,14 @@ use crate::{
         builder_defaults::DEFAULT_READ_TIMEOUT_MS,
         envelope::{Envelope, Packet},
         error::Result,
-        lifecycle::{ConnectionSetup, ConnectionTeardown},
+        lifecycle::{ConnectionTeardown, SetupHook},
         memory_budgets::MemoryBudgets,
-        middleware_types::{Middleware, StreamingHandler},
+        message_assembly_config::MessageAssemblyConfig,
+        middleware_types::{Middleware, ResponseHandler, StreamingHandler},
     },
     codec::{FrameCodec, LengthDelimitedFrameCodec, RecoveryConfig, RecoveryPolicyHook},
-    hooks::WireframeProtocol,
+    hooks::{ErasedProtocolError, WireframeProtocol},
+    inactivity::InactivityConfig,
     message_assembler::MessageAssembler,
     push::PushQueuesBuilder,
     serializer::{BincodeSerializer, Serializer},
@@ -42,6 +45,13 @@ pub struct WireframeApp<
     pub(in crate::app) middleware: Vec<Box<dyn Middleware<E>>>,
     /// Streaming handlers keyed by the protocol message identifier.
     pub(in crate::app) streaming_handlers: HashMap<u32, StreamingHandler>,
+    /// Optional response handler for identifiers with no registered route.
+    ///
+    /// Kept unwrapped: `wrap` middleware transforms registered routes only, so
+    /// a fallback never runs through the middleware chain. Dispatch builds a
+    /// service for the incoming identifier on each miss; see
+    /// [`WireframeApp::fallback`](crate::app::WireframeApp::fallback).
+    pub(in crate::app) fallback: Option<ResponseHandler<E>>,
     /// Serializer retained by every connection built from this application.
     ///
     /// The builder owns the serializer outright. Preparation moves it into
@@ -53,7 +63,7 @@ pub struct WireframeApp<
     ///
     /// Owned directly rather than through an `Arc`: the prepared root already
     /// keeps the callback definition alive for the connection that borrows it.
-    pub(in crate::app) on_connect: Option<Box<ConnectionSetup<C>>>,
+    pub(in crate::app) on_connect: Option<SetupHook<C>>,
     /// Optional asynchronous hook that releases state after processing once
     /// setup has produced it. It runs for clean completion, returned
     /// stream-processing errors, a caught handler panic, and cooperative
@@ -62,7 +72,7 @@ pub struct WireframeApp<
     pub(in crate::app) on_disconnect: Option<Box<ConnectionTeardown<C>>>,
     /// Optional protocol hook used to customize frame-level processing.
     pub(in crate::app) protocol:
-        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ()>>>,
+        Option<Arc<dyn WireframeProtocol<Frame = F::Frame, ProtocolError = ErasedProtocolError>>>,
     /// Legacy dead-letter sink for pushes that cannot be delivered.
     ///
     /// Superseded by [`Self::push_queues`], whose dead-letter queue carries
@@ -80,6 +90,8 @@ pub struct WireframeApp<
     pub(in crate::app) codec: F,
     /// Maximum interval to wait for the next inbound frame.
     pub(in crate::app) read_timeout_ms: u64,
+    /// Optional inactivity deadline armed for every connection.
+    pub(in crate::app) inactivity: Option<InactivityConfig>,
     /// Optional limits and timeout for transparent frame fragmentation.
     pub(in crate::app) fragmentation: Option<crate::fragment::FragmentationConfig>,
     /// Optional assembler for protocol messages spread across several frames.
@@ -89,11 +101,12 @@ pub struct WireframeApp<
     pub(in crate::app) message_assembler: Option<Box<dyn MessageAssembler>>,
     /// Optional byte caps protecting message and connection memory usage.
     pub(in crate::app) memory_budgets: Option<MemoryBudgets>,
-    /// Optional cap on concurrently in-flight message assemblies.
+    /// Explicit message-assembly limits.
     ///
-    /// `None` means the application has not overridden the derived default of
+    /// An unset field means the application has not overridden the value
+    /// derived from fragmentation, the codec frame length, or
     /// `DEFAULT_MAX_CONCURRENT_ASSEMBLIES`.
-    pub(in crate::app) max_concurrent_assemblies: Option<NonZeroUsize>,
+    pub(in crate::app) message_assembly: MessageAssemblyConfig,
     /// Optional hook consulted when a decoder fails on a live connection.
     pub(in crate::app) recovery_hook: Option<Arc<dyn RecoveryPolicyHook>>,
     /// Global recovery settings such as the consecutive-drop limit.
@@ -114,6 +127,7 @@ where
         Self {
             handlers: HashMap::new(),
             streaming_handlers: HashMap::new(),
+            fallback: None,
             middleware: Vec::new(),
             serializer: Box::new(S::default()),
             on_connect: None,
@@ -124,10 +138,11 @@ where
             session_registry: Arc::new(SessionRegistry::new()),
             codec,
             read_timeout_ms: DEFAULT_READ_TIMEOUT_MS,
+            inactivity: None,
             fragmentation: None,
             message_assembler: None,
             memory_budgets: None,
-            max_concurrent_assemblies: None,
+            message_assembly: MessageAssemblyConfig::new(),
             recovery_hook: None,
             recovery_config: RecoveryConfig::default(),
         }

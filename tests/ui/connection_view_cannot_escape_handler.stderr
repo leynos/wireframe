@@ -1,0 +1,8 @@
+error: lifetime may not live long enough
+  --> tests/ui/connection_view_cannot_escape_handler.rs:15:13
+   |
+13 |     let _handler: Handler<Envelope> = Arc::new(|_request: &Envelope, connection| {
+   |                                                           - let's call the lifetime of this reference `'1`
+14 |         Box::pin(async move {
+15 |             keep(connection);
+   |             ^^^^^^^^^^^^^^^^ argument requires that `'1` must outlive `'static`

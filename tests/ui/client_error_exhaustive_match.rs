@@ -9,6 +9,7 @@ fn match_known_variants(error: ClientError) {
         ClientError::PreambleEncode(_) => {}
         ClientError::PreambleWrite(_) => {}
         ClientError::PreambleRead(_) => {}
+        ClientError::PreambleRejected(_) => {}
         ClientError::PreambleTimeout => {}
         ClientError::CorrelationMismatch { .. } => {}
         ClientError::StreamCorrelationMismatch { .. } => {}

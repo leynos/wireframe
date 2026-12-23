@@ -9,14 +9,23 @@
 
 use tokio::runtime::Runtime;
 use wireframe_testing::runtime_ownership_benchmarks::{
+    BurstError,
     CONTENDED_BURST_TIMEOUT,
     CONTENDED_LATENCY_SAMPLES,
     ContendedLatency,
+    ContendedObservation,
     measure_contended_latency,
+    measure_pool_acquisition,
     measure_push,
+    observe_contended_workloads,
 };
 
-use crate::scenarios::{contended_pool_workloads, expect_bench, push_workloads};
+use crate::scenarios::{
+    contended_pool_workloads,
+    expect_bench,
+    push_workloads,
+    uncontended_pool_workloads,
+};
 
 /// Emit each push workload's awaited-wait counters as an observation.
 ///
@@ -40,6 +49,33 @@ pub(crate) fn observe_push_waits(runtime: &Runtime) {
             awaited_capacity_waits = measurement.awaited_capacity_waits,
             capacity_probes = measurement.capacity_probes,
             "push awaited-wait observation"
+        );
+    }
+}
+
+/// Emit each uncontended pool workload's route and counters.
+///
+/// The Criterion group times both acquisition routes but cannot report their
+/// counters inside the benchmark id. One extra one-iteration measurement per
+/// workload publishes the evidence the label alone cannot: an actor-only row
+/// reports zero immediate grants, and a fast-path row reports one per
+/// acquisition, with the spawn and wait counters still discriminating in both
+/// directions. The workloads are visited in the same order the Criterion group
+/// registered them, so the event sequence records the executed order beside the
+/// raw timings.
+pub(crate) fn observe_pool_acquisition(runtime: &Runtime) {
+    for workload in uncontended_pool_workloads() {
+        let measurement = expect_bench(
+            runtime.block_on(measure_pool_acquisition(workload, 1)),
+            "uncontended pool observation failed",
+        );
+        tracing::info!(
+            workload = %workload.label(),
+            acquisitions = measurement.acquisitions,
+            immediate_grants = measurement.immediate_grants,
+            scheduler_spawns = measurement.scheduler_spawns,
+            capacity_waits = measurement.capacity_waits,
+            "uncontended pool acquisition observation"
         );
     }
 }
@@ -69,6 +105,7 @@ fn report_contended_success(label: &str, latency: &ContendedLatency) {
         failures = latency.failure_count(),
         scheduler_spawns = churn.scheduler_spawns,
         capacity_waits = churn.capacity_waits,
+        immediate_grants = latency.immediate_grants(),
         min = ?latency.min(),
         median = ?latency.median(),
         p90 = ?latency.p90(),
@@ -92,14 +129,6 @@ fn report_contended_failure(label: &str, error: &str) {
     );
 }
 
-/// Emit the outcome of one contended sampling run as a structured event.
-fn report_contended_outcome(label: &str, outcome: Result<ContendedLatency, String>) {
-    match outcome {
-        Ok(latency) => report_contended_success(label, &latency),
-        Err(error) => report_contended_failure(label, &error),
-    }
-}
-
 /// Sample contended acquisition as a bounded, untimed observation.
 ///
 /// This deliberately does not register a Criterion group. Sustained contention
@@ -114,15 +143,34 @@ fn report_contended_outcome(label: &str, outcome: Result<ContendedLatency, Strin
 /// whether contended bursts genuinely enter the scheduler's slow path, and what
 /// task churn they cost. They are reported per run, beside the distribution
 /// rather than as a substitute for it.
-pub(crate) fn observe_contended_acquisition(runtime: &Runtime) {
-    for workload in contended_pool_workloads() {
-        let label = workload.label();
-        let outcome = runtime.block_on(measure_contended_latency(
-            workload,
-            CONTENDED_LATENCY_SAMPLES,
-        ));
-        report_contended_outcome(&label, outcome);
-    }
+/// # Errors
+///
+/// Returns a [`BurstError::Cleanup`] failure that stopped the observation
+/// sequence because contender termination could not be proved.
+pub(crate) fn observe_contended_acquisition(runtime: &Runtime) -> Result<(), BurstError> {
+    observe_contended_workloads(
+        contended_pool_workloads(),
+        |workload| {
+            runtime.block_on(measure_contended_latency(
+                workload,
+                CONTENDED_LATENCY_SAMPLES,
+            ))
+        },
+        |workload, observation| {
+            let label = workload.label();
+            match observation {
+                ContendedObservation::Success(latency) => {
+                    report_contended_success(&label, latency);
+                }
+                ContendedObservation::Failure(error) => report_contended_failure(&label, error),
+                ContendedObservation::Cleanup(error) => tracing::error!(
+                    workload = %label,
+                    %error,
+                    "contended observation stopped after a cleanup failure"
+                ),
+            }
+        },
+    )
 }
 
 /// Install a subscriber for the benchmark's own events only.

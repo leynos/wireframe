@@ -72,7 +72,7 @@ pub struct PushQueuesBuilder<F> {
     high_capacity: usize,
     /// Buffer size for best-effort frames.
     low_capacity: usize,
-    /// Optional global pushes-per-second limiter.
+    /// Optional pushes-per-second budget for the built queue pair.
     rate: Option<usize>,
     /// Optional sink receiving frames dropped under a full-queue policy.
     dlq: Option<mpsc::Sender<F>>,
@@ -133,9 +133,25 @@ impl<F: FrameLike> PushQueuesBuilder<F> {
         self
     }
 
-    /// Set the global push rate limit in pushes per second.
+    /// Set the push rate limit in pushes per second.
     ///
-    /// Passing `None` disables rate limiting.
+    /// One budget belongs to each queue pair built from this builder: both
+    /// priorities, every clone of its [`PushHandle`], and both the awaited and
+    /// non-blocking push paths draw on the same tokens. Each connection builds
+    /// its own queue pair, and therefore its own limiter, so connections do
+    /// not share a budget even when they come from one stored template.
+    ///
+    /// A rate of `r` starts the pool with `r` tokens, adds `r` tokens every
+    /// second, and caps the pool at `r`. A producer can therefore send up to
+    /// `r` frames at once, and each refill admits up to `r` more, but the
+    /// refills follow their own schedule rather than a rolling window: a
+    /// refusal means no token is available at that instant, not that the
+    /// previous second's quota is spent.
+    ///
+    /// The limiter bounds admission to the queues. It does not pace bytes on
+    /// the wire, so the connection actor may drain a backlog in a burst, and
+    /// the codec's frame limits apply separately. Passing `None` disables rate
+    /// limiting.
     #[must_use]
     pub const fn rate(mut self, rate: Option<usize>) -> Self {
         self.rate = rate;
@@ -148,7 +164,9 @@ impl<F: FrameLike> PushQueuesBuilder<F> {
 
     /// Provide a dead-letter queue for discarded frames.
     ///
-    /// Frames are dropped when no DLQ is set or the channel is full.
+    /// Frames are dropped when no DLQ is set or the channel is full. Cloning
+    /// this builder clones the sender, so every queue pair built from the
+    /// clone forwards drops to the same sink.
     #[must_use]
     pub fn dlq(mut self, dlq: Option<mpsc::Sender<F>>) -> Self {
         self.dlq = dlq;

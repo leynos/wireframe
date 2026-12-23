@@ -4,13 +4,18 @@
 //! a new builder value. These helpers centralize that reconstruction, so every
 //! type-changing method names only what it actually changes.
 
-use std::{num::NonZeroUsize, sync::Arc};
+use std::sync::Arc;
 
 use super::WireframeApp;
 use crate::{
-    app::{envelope::Packet, lifecycle::ConnectionSetup, memory_budgets::MemoryBudgets},
+    app::{
+        envelope::Packet,
+        lifecycle::SetupHook,
+        memory_budgets::MemoryBudgets,
+        message_assembly_config::MessageAssemblyConfig,
+    },
     codec::FrameCodec,
-    hooks::WireframeProtocol,
+    hooks::{ErasedProtocolError, WireframeProtocol},
     message_assembler::MessageAssembler,
     push::PushQueuesBuilder,
     serializer::Serializer,
@@ -20,7 +25,7 @@ use crate::{
 /// Groups the type-changing parameters for [`WireframeApp::rebuild_with_params`].
 ///
 /// Consolidates serializer, codec, protocol, fragmentation, message assembler,
-/// memory budgets, and the concurrent-assembly cap into a single value to keep
+/// memory budgets, and the message-assembly limits into a single value to keep
 /// the rebuild signature concise.
 pub(super) struct RebuildParams<S2, F2: FrameCodec> {
     /// Serializer to carry into the rebuilt application type.
@@ -28,7 +33,8 @@ pub(super) struct RebuildParams<S2, F2: FrameCodec> {
     /// Codec to carry into the rebuilt application type.
     pub(super) codec: F2,
     /// Protocol hook whose frame type matches the replacement codec.
-    pub(super) protocol: Option<Arc<dyn WireframeProtocol<Frame = F2::Frame, ProtocolError = ()>>>,
+    pub(super) protocol:
+        Option<Arc<dyn WireframeProtocol<Frame = F2::Frame, ProtocolError = ErasedProtocolError>>>,
     /// Push-queue template matching the replacement codec's frame type.
     pub(super) push_queues: Option<PushQueuesBuilder<F2::Frame>>,
     /// Registry matching the replacement codec's frame type.
@@ -39,8 +45,8 @@ pub(super) struct RebuildParams<S2, F2: FrameCodec> {
     pub(super) message_assembler: Option<Box<dyn MessageAssembler>>,
     /// Memory limits retained across a type transition.
     pub(super) memory_budgets: Option<MemoryBudgets>,
-    /// Concurrent-assembly cap retained across a type transition.
-    pub(super) max_concurrent_assemblies: Option<NonZeroUsize>,
+    /// Message-assembly limits retained across a type transition.
+    pub(super) message_assembly: MessageAssemblyConfig,
 }
 
 impl<S, C, E, F> WireframeApp<S, C, E, F>
@@ -52,7 +58,7 @@ where
 {
     /// Helper to rebuild the app when changing type parameters.
     ///
-    /// The `WireframeApp` builder carries 15 fields that must be moved together
+    /// The `WireframeApp` builder carries every field that must be moved together
     /// when swapping serializer or codec types. Centralizing the reconstruction
     /// here keeps the transitions consistent and avoids repeating the same
     /// field list across each type-changing method. For smaller builders with
@@ -69,6 +75,7 @@ where
         WireframeApp {
             handlers: self.handlers,
             streaming_handlers: self.streaming_handlers,
+            fallback: self.fallback,
             middleware: self.middleware,
             serializer: params.serializer,
             on_connect: self.on_connect,
@@ -79,10 +86,11 @@ where
             session_registry: params.session_registry,
             codec: params.codec,
             read_timeout_ms: self.read_timeout_ms,
+            inactivity: self.inactivity,
             fragmentation: params.fragmentation,
             message_assembler: params.message_assembler,
             memory_budgets: params.memory_budgets,
-            max_concurrent_assemblies: params.max_concurrent_assemblies,
+            message_assembly: params.message_assembly,
             recovery_hook: self.recovery_hook,
             recovery_config: self.recovery_config,
         }
@@ -95,7 +103,7 @@ where
     /// `on_connection_setup` when both hooks are needed for the same state.
     pub(super) fn rebuild_with_connection_state<C2>(
         self,
-        on_connect: Option<Box<ConnectionSetup<C2>>>,
+        on_connect: Option<SetupHook<C2>>,
     ) -> WireframeApp<S, C2, E, F>
     where
         C2: Send + 'static,
@@ -103,6 +111,7 @@ where
         WireframeApp {
             handlers: self.handlers,
             streaming_handlers: self.streaming_handlers,
+            fallback: self.fallback,
             middleware: self.middleware,
             serializer: self.serializer,
             on_connect,
@@ -113,10 +122,11 @@ where
             session_registry: self.session_registry,
             codec: self.codec,
             read_timeout_ms: self.read_timeout_ms,
+            inactivity: self.inactivity,
             fragmentation: self.fragmentation,
             message_assembler: self.message_assembler,
             memory_budgets: self.memory_budgets,
-            max_concurrent_assemblies: self.max_concurrent_assemblies,
+            message_assembly: self.message_assembly,
             recovery_hook: self.recovery_hook,
             recovery_config: self.recovery_config,
         }

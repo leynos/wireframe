@@ -18,6 +18,7 @@ use crate::{
     correlation::CorrelatableFrame,
     rewind_stream::RewindStream,
     serializer::{BincodeSerializer, Serializer},
+    testkit::TestResult,
 };
 
 // ---------------------------------------------------------------------------
@@ -113,11 +114,21 @@ impl TestStreamEnvelope {
         }
     }
 
+    /// Build a terminator stamped with `correlation_id`.
     pub(super) fn terminator(correlation_id: CorrelationId) -> Self {
+        Self::end_of_stream(Some(correlation_id))
+    }
+
+    /// Build a terminator that carries no correlation identifier, the shape a
+    /// protocol's `stream_end_frame` may emit.
+    pub(super) fn terminator_without_correlation() -> Self { Self::end_of_stream(None) }
+
+    /// Build an end-of-stream frame with the given optional correlation.
+    fn end_of_stream(correlation_id: Option<CorrelationId>) -> Self {
         Self {
             id: TERMINATOR_ID.get(),
-            correlation_id: Some(correlation_id.get()),
-            payload: vec![],
+            correlation_id: correlation_id.map(CorrelationId::get),
+            payload: Vec::new(),
         }
     }
 }
@@ -152,9 +163,7 @@ impl Drop for TestServer {
 ///
 /// # Errors
 /// Returns an error if serialization fails.
-fn serialize_envelope(
-    envelope: &TestStreamEnvelope,
-) -> Result<Bytes, Box<dyn std::error::Error + Send + Sync>> {
+fn serialize_envelope(envelope: &TestStreamEnvelope) -> TestResult<Bytes> {
     Ok(Bytes::from(BincodeSerializer.serialize(envelope)?))
 }
 
@@ -170,7 +179,7 @@ fn serialize_envelope(
 pub(super) async fn spawn_test_server(
     frames: Vec<TestStreamEnvelope>,
     close_without_terminator: bool,
-) -> Result<TestServer, Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult<TestServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
@@ -207,7 +216,7 @@ pub(super) async fn spawn_test_server(
 /// Returns an error if the TCP listener cannot be bound.
 pub(super) async fn spawn_mismatch_server(
     wrong_correlation_id: CorrelationId,
-) -> Result<TestServer, Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult<TestServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
@@ -237,8 +246,7 @@ pub(super) async fn spawn_mismatch_server(
 ///
 /// # Errors
 /// Returns an error if the TCP listener cannot be bound.
-pub(super) async fn spawn_malformed_server()
--> Result<TestServer, Box<dyn std::error::Error + Send + Sync>> {
+pub(super) async fn spawn_malformed_server() -> TestResult<TestServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
@@ -263,9 +271,7 @@ pub(super) async fn spawn_malformed_server()
 ///
 /// # Errors
 /// Returns an error if the connection fails.
-pub(super) async fn create_test_client(
-    addr: SocketAddr,
-) -> Result<TestClient, Box<dyn std::error::Error + Send + Sync>> {
+pub(super) async fn create_test_client(addr: SocketAddr) -> TestResult<TestClient> {
     Ok(WireframeClient::builder().connect(addr).await?)
 }
 
@@ -275,7 +281,7 @@ pub(super) async fn create_test_client(
 /// Returns an error if server setup or client connection fails.
 pub(super) async fn setup_streaming_test(
     frames: Vec<TestStreamEnvelope>,
-) -> Result<(TestClient, TestServer), Box<dyn std::error::Error + Send + Sync>> {
+) -> TestResult<(TestClient, TestServer)> {
     let server = spawn_test_server(frames, false).await?;
     let client = create_test_client(server.addr).await?;
     Ok((client, server))

@@ -8,7 +8,7 @@
 //! that never preloads a frame does not carry it.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -44,6 +44,12 @@ pub struct PushTestProtocol {
     /// Set through the `server_push_preload` constructor, which only the
     /// binary that tests preloaded frames compiles.
     pub(crate) preloaded: Arc<Vec<(Bytes, PushPriority)>>,
+    /// Preloads a connection refused during setup, oldest first.
+    ///
+    /// Setup cannot return an error, and a panic there is caught by the
+    /// connection task, so a refusal is recorded here and reported by
+    /// [`Self::wait_for_setups`].
+    pub(crate) preload_errors: Arc<Mutex<Vec<String>>>,
 }
 
 impl PushTestProtocol {
@@ -54,6 +60,9 @@ impl PushTestProtocol {
     pub async fn wait_for_setups(&self, count: usize) -> TestResult<Vec<SetupRecord>> {
         let deadline = Instant::now() + EVENT_TIMEOUT;
         loop {
+            if let Some(refusal) = self.first_preload_error() {
+                return Err(format!("a preloaded push was refused during setup: {refusal}").into());
+            }
             if let Some(records) = self.snapshot(count) {
                 return Ok(records);
             }
@@ -64,9 +73,20 @@ impl PushTestProtocol {
         }
     }
 
+    /// Return the first preload refusal recorded during setup, if any.
+    fn first_preload_error(&self) -> Option<String> {
+        self.preload_errors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .first()
+            .cloned()
+    }
+
     /// Copy the setup records once at least `count` are present.
     fn snapshot(&self, count: usize) -> Option<Vec<SetupRecord>> {
-        let records = self.setups.lock().expect("setup records poisoned");
+        // A poisoned lock still guards a usable record list: every critical
+        // section is a single push or a read.
+        let records = self.setups.lock().unwrap_or_else(PoisonError::into_inner);
         if records.len() < count {
             return None;
         }
@@ -88,13 +108,19 @@ impl WireframeProtocol for PushTestProtocol {
 
     fn on_connection_setup(&self, handle: PushHandle<Self::Frame>, ctx: &mut ConnectionContext) {
         for (frame, priority) in self.preloaded.iter() {
-            handle
-                .try_push(frame.clone(), *priority, PushPolicy::DropIfFull)
-                .expect("preloaded push should be accepted or dead-lettered");
+            // Setup cannot return an error, so a refusal is recorded for the
+            // test to report with its own message.
+            if let Err(error) = handle.try_push(frame.clone(), *priority, PushPolicy::DropIfFull) {
+                self.preload_errors
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(format!("{error:?}"));
+                return;
+            }
         }
         self.setups
             .lock()
-            .expect("setup records poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .push(SetupRecord {
                 connection_id: ctx.connection_id(),
                 handle,

@@ -3,6 +3,8 @@
 use std::time::Duration;
 
 use super::policy::PoolFairnessPolicy;
+#[cfg(any(test, feature = "test-support"))]
+use super::strategy::PoolAcquisitionStrategy;
 
 /// Bounds default connection fan-out for small deployments.
 const DEFAULT_POOL_SIZE: usize = 4;
@@ -55,6 +57,12 @@ pub struct ClientPoolConfig {
     idle_timeout: Duration,
     /// Keeps blocked handle admission explicitly fair and predictable.
     fairness_policy: PoolFairnessPolicy,
+    /// Test-support selector between the actor-only and fast-path routes.
+    ///
+    /// Production builds always use the caller-side fast path and do not carry
+    /// this field.
+    #[cfg(any(test, feature = "test-support"))]
+    acquisition_strategy: PoolAcquisitionStrategy,
 }
 
 impl Default for ClientPoolConfig {
@@ -65,6 +73,8 @@ impl Default for ClientPoolConfig {
             max_in_flight_per_socket: DEFAULT_MAX_IN_FLIGHT_PER_SOCKET,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             fairness_policy: PoolFairnessPolicy::RoundRobin,
+            #[cfg(any(test, feature = "test-support"))]
+            acquisition_strategy: PoolAcquisitionStrategy::default(),
         }
     }
 }
@@ -114,6 +124,18 @@ impl ClientPoolConfig {
         self
     }
 
+    /// Select the acquisition route used for same-binary benchmark comparison.
+    ///
+    /// Available only in tests and with the `test-support` feature. Production
+    /// always grants from the calling task when the fast-path gate is clear.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn acquisition_strategy(mut self, strategy: PoolAcquisitionStrategy) -> Self {
+        self.acquisition_strategy = strategy;
+        self
+    }
+
     /// Return the configured number of physical sockets.
     #[must_use]
     pub const fn pool_size_value(&self) -> usize { self.pool_size }
@@ -133,4 +155,11 @@ impl ClientPoolConfig {
     /// Return the configured handle fairness policy.
     #[must_use]
     pub const fn fairness_policy_value(&self) -> PoolFairnessPolicy { self.fairness_policy }
+
+    /// Return the configured test-support acquisition route.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub const fn acquisition_strategy_value(&self) -> PoolAcquisitionStrategy {
+        self.acquisition_strategy
+    }
 }

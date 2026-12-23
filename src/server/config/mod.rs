@@ -33,21 +33,6 @@ macro_rules! builder_setter {
     };
 }
 
-/// Generate a callback setter that stores handlers behind shared ownership.
-macro_rules! builder_callback {
-    ($(#[$meta:meta])* $fn:ident, $field:ident, $($bound:tt)*) => {
-        $(#[$meta])*
-        #[must_use]
-        pub fn $fn<H>(mut self, handler: H) -> Self
-        where
-            H: $($bound)*,
-        {
-            self.$field = Some(std::sync::Arc::new(handler));
-            self
-        }
-    };
-}
-
 pub mod binding;
 pub mod preamble;
 
@@ -97,6 +82,7 @@ where
             workers,
             on_preamble_success: None,
             on_preamble_failure: None,
+            preamble_strategy: None,
             ready_tx: None,
             backoff_config: BackoffConfig::default(),
             preamble_timeout: Some(preamble::DEFAULT_PREAMBLE_TIMEOUT),

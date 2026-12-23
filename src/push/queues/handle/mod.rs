@@ -1,12 +1,12 @@
 //! Cloneable handle used by producers to push frames to a connection.
 
 use leaky_bucket::RateLimiter;
-use log::warn;
 use tokio::sync::mpsc;
 
 #[cfg(loom)]
 use super::probe::PushHandleProbe;
 use super::{
+    CloseControl,
     FrameLike,
     FrameLimits,
     PushError,
@@ -17,7 +17,17 @@ use super::{
     waits::{PushWaitCounters, PushWaitCounts},
 };
 
+mod close;
+
 mod lane;
+
+mod reserved;
+
+#[cfg(test)]
+mod test_hook;
+
+#[cfg(test)]
+pub(crate) use self::test_hook::TestHook;
 
 /// Shared state for [`PushHandle`].
 ///
@@ -26,9 +36,10 @@ mod lane;
 ///
 /// - `high_prio_tx` – channel for frames that must be sent before any low-priority traffic.
 /// - `low_prio_tx` – channel for best-effort frames.
-/// - `limiter` – optional rate-limiter enforcing global push throughput.
+/// - `limiter` – optional rate-limiter enforcing the queue pair's push budget.
 /// - `dead_letter` – drop destination and diagnostics for discarded frames.
 /// - `waits` – what this handle's awaited pushes had to wait for.
+/// - `seal` – gate making the final enqueue atomic with the drain's seal.
 pub(crate) struct PushHandleInner<F> {
     /// Sender for urgent frames, preserving priority at the actor boundary.
     pub(crate) high_prio_tx: mpsc::Sender<F>,
@@ -42,6 +53,18 @@ pub(crate) struct PushHandleInner<F> {
     pub(crate) waits: PushWaitCounts,
     /// Payload-size budgets checked before a frame is queued.
     pub(crate) frame_limits: FrameLimits<F>,
+    /// Close intent shared with the connection task that drains these queues.
+    pub(crate) close: Arc<CloseControl>,
+    /// Gate serializing the final enqueue with the drain's seal.
+    pub(crate) seal: Arc<super::seal::SealGate>,
+    /// Set while a server connection's setup runs and nothing drains the queues.
+    pub(crate) setup_hold: super::setup_hold::SetupHold,
+    /// Test hook invoked at named points inside `try_push`.
+    ///
+    /// Only compiled for unit tests, where it lets a test force the
+    /// reservation-versus-seal interleavings rather than racing for them.
+    #[cfg(test)]
+    pub(crate) test_hook: std::sync::Mutex<Option<TestHook>>,
 }
 
 /// Cloneable handle used by producers to push frames to a connection.
@@ -67,14 +90,26 @@ impl<F: FrameLike> PushHandle<F> {
 
     /// Push a high-priority frame subject to rate limiting.
     ///
-    /// The call awaits if the rate limiter has no available tokens or
-    /// the queue is full.
+    /// The call awaits if the rate limiter has no available tokens or the
+    /// queue is full. It reserves a queue slot first and holds that reservation
+    /// while it waits for a permit, so the frame is queued only once both are
+    /// available. If the connection closes before the frame is sent, the call
+    /// returns [`PushError::Closed`]; a permit already drawn is not refunded.
+    /// The final check and send are atomic with a close-time drain, so a push
+    /// that returns `Ok(())` is one the drain can still write.
+    ///
+    /// A server connection drains its queues only once its
+    /// [`on_connection_setup`](crate::app::WireframeApp::on_connection_setup)
+    /// callback has returned. Until then a full queue is not waited on: the
+    /// call returns [`PushError::QueueFull`] at once, because the wait could
+    /// only end when setup does, and setup may be the caller.
     ///
     /// # Errors
     ///
-    /// Returns [`PushError::Closed`] if the receiving end has been dropped, and
+    /// Returns [`PushError::Closed`] if the receiving end has been dropped,
     /// [`PushError::FrameTooLarge`] if the connection's codec cannot encode
-    /// the frame.
+    /// the frame, and [`PushError::QueueFull`] if the queue is full while the
+    /// connection's setup is still running.
     ///
     /// # Examples
     ///
@@ -103,12 +138,20 @@ impl<F: FrameLike> PushHandle<F> {
     /// Push a low-priority frame subject to rate limiting.
     ///
     /// Awaits if the rate limiter has no available tokens or the queue is full.
+    /// Like [`push_high_priority`](Self::push_high_priority), it holds its
+    /// reserved slot while it waits for a permit. If the connection is observed
+    /// to be closed before the frame is sent, the call returns
+    /// [`PushError::Closed`], and a permit already drawn is not refunded. The
+    /// final check and send are atomic with a close-time drain, so a push that
+    /// returns `Ok(())` is one the drain can still write.
     ///
     /// # Errors
     ///
-    /// Returns [`PushError::Closed`] if the receiving end has been dropped, and
+    /// Returns [`PushError::Closed`] if the receiving end has been dropped,
     /// [`PushError::FrameTooLarge`] if the connection's codec cannot encode
-    /// the frame.
+    /// the frame, and [`PushError::QueueFull`] if the queue is full while the
+    /// connection's setup is still running, as for
+    /// [`push_high_priority`](Self::push_high_priority).
     ///
     /// # Examples
     ///
@@ -142,11 +185,12 @@ impl<F: FrameLike> PushHandle<F> {
     /// [`PushWaitCounters::since`] to bracket a region of interest.
     ///
     /// This is the observable that distinguishes an awaited push that waited
-    /// for capacity from one that did not, which the non-blocking
-    /// `QueueFull` report cannot: that report is produced only by
-    /// [`PushHandle::try_push`], and an awaited push against a full queue
-    /// returns nothing at all. See [`PushWaitCounters`] for the distinction in
-    /// full.
+    /// for capacity from one that did not, which most awaited pushes cannot
+    /// report: an awaited push against a full queue normally waits rather than
+    /// returning. The setup hold is the exception, and the counters do not
+    /// describe it: while setup runs, an awaited push that finds its lane full
+    /// returns [`PushError::QueueFull`] at once instead of waiting. See
+    /// [`PushWaitCounters`] for the distinction in full.
     ///
     /// # Examples
     ///
@@ -176,30 +220,63 @@ impl<F: FrameLike> PushHandle<F> {
     /// Attempt to push a frame with the given priority and policy.
     ///
     /// Unlike [`push_high_priority`](Self::push_high_priority) and
-    /// [`push_low_priority`](Self::push_low_priority), this method never waits:
-    /// it makes one non-blocking attempt to reserve queue capacity and, only
-    /// then, one non-blocking attempt to acquire a rate-limit permit. Capacity
-    /// is reserved before a permit is drawn, matching the awaited helpers, so a
-    /// push refused for a full queue spends no rate budget and a rate refusal
-    /// releases its reservation without changing the queue. A frame is not
-    /// queued when the limiter has no permit, so a producer cannot exceed the
-    /// configured rate by using this path.
+    /// [`push_low_priority`](Self::push_low_priority), this method does not
+    /// await capacity or the rate limiter. The final send may briefly block
+    /// while the connection's seal gate is held by a concurrent enqueue or a
+    /// close-time drain; that critical section never awaits. It checks, in this
+    /// order:
+    ///
+    /// 1. the frame's encoded size against the configured and codec limits;
+    /// 2. whether the lane is closed;
+    /// 3. whether the lane has capacity, applying the [`PushPolicy`] when it does not;
+    /// 4. whether the shared rate limiter has a permit.
+    ///
+    /// Capacity is checked before the rate limiter, matching the awaited
+    /// helpers, so a full lane spends no rate budget. If the lane has room but
+    /// the limiter has no permit, the reservation is released, the queue is
+    /// left unchanged, and [`PushError::RateLimited`] is returned. That refusal
+    /// does not apply the drop policy and does not route the frame to the
+    /// dead-letter queue. The frame has been consumed, so a retry needs a copy
+    /// of it.
+    ///
+    /// The lane can close while this call reserves capacity or draws a permit.
+    /// When that happens the frame is refused with [`PushError::Closed`], or
+    /// with [`PushError::RateLimited`] if the limiter refused it first, and it
+    /// is never queued. When the frame is enqueued, the final check and send
+    /// are atomic with a close-time drain, so a frame that entered a lane is
+    /// one the drain will still write. `Ok(())` also covers a frame that
+    /// [`PushPolicy::DropIfFull`] or [`PushPolicy::WarnAndDropIfFull`]
+    /// deliberately dropped or dead-lettered on a full lane, so it is not by
+    /// itself evidence that the frame was queued. It is not a peer delivery
+    /// receipt: the frame may wait, and a write may still be abandoned.
+    ///
+    /// While a server connection's setup callback is still running, nothing
+    /// drains the lanes, so a full lane cannot free a slot until setup
+    /// returns. In that window a full lane is refused with
+    /// [`PushError::QueueFull`] whatever the policy, and the frame is neither
+    /// queued nor dead-lettered. This makes the refusal explicit instead of
+    /// reporting `Ok(())` for a frame the drop policies would have discarded
+    /// with nothing to receive it.
     ///
     /// # Errors
     ///
-    /// Returns [`PushError::RateLimited`] when the queue has room but the
+    /// Returns [`PushError::RateLimited`] when the lane has room but the
     /// shared rate limiter has no permit available. The reservation is then
     /// released, leaving the queue unchanged, and the frame is discarded
     /// without being queued or dead-lettered; the caller may retry after the
-    /// next refill window. Returns [`PushError::QueueFull`] if the queue is
-    /// full and the policy is [`PushPolicy::ReturnErrorIfFull`]. Returns
+    /// next refill window. Returns [`PushError::QueueFull`] if the lane is
+    /// full and the policy is [`PushPolicy::ReturnErrorIfFull`], or if the
+    /// lane is full while the connection's setup callback still holds the
+    /// queues. Returns
     /// [`PushError::Closed`] if the receiving end has been dropped, which is
     /// reported even when no permit is available: a closed connection is
     /// permanent, so a producer must not be told to retry after a refill.
     /// Returns [`PushError::FrameTooLarge`] if the connection's codec cannot
     /// encode the frame. When [`PushPolicy::DropIfFull`] or
-    /// [`PushPolicy::WarnAndDropIfFull`] is used, a configured dead letter
-    /// queue receives the dropped frame.
+    /// [`PushPolicy::WarnAndDropIfFull`] is used outside setup, a configured
+    /// dead-letter queue receives the dropped frame if its non-blocking send
+    /// succeeds; otherwise the frame is lost and `wireframe_push_drops_total`
+    /// records the loss.
     ///
     /// # Examples
     ///
@@ -268,43 +345,17 @@ impl<F: FrameLike> PushHandle<F> {
                     drop(permit);
                     return Err(PushError::RateLimited);
                 }
-                permit.send(frame);
-                Ok(())
+                // Test-only synchronization point after the reservation and
+                // before the gate. A test uses it to force an interleaving
+                // instead of racing.
+                #[cfg(test)]
+                self.run_test_hook("try_reserved");
+                self.send_reserved(permit, tx, frame)
             }
             Err(mpsc::error::TrySendError::Full(())) => {
                 self.apply_full_policy(frame, priority, policy)
             }
             Err(mpsc::error::TrySendError::Closed(())) => Err(PushError::Closed),
-        }
-    }
-
-    /// Apply the configured policy to a frame refused by a full queue.
-    ///
-    /// The frame is still owned here, so the drop policies can route it to the
-    /// dead-letter queue rather than losing it without a trace.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PushError::QueueFull`] when the policy is
-    /// [`PushPolicy::ReturnErrorIfFull`].
-    fn apply_full_policy(
-        &self,
-        frame: F,
-        priority: PushPriority,
-        policy: PushPolicy,
-    ) -> Result<(), PushError> {
-        match policy {
-            PushPolicy::ReturnErrorIfFull => Err(PushError::QueueFull),
-            PushPolicy::DropIfFull | PushPolicy::WarnAndDropIfFull => {
-                if matches!(policy, PushPolicy::WarnAndDropIfFull) {
-                    warn!(
-                        "push queue full: priority={priority:?}, policy={policy:?}, dlq={dlq}",
-                        dlq = self.0.dead_letter.has_queue()
-                    );
-                }
-                self.0.dead_letter.route_or_count(frame, priority, policy);
-                Ok(())
-            }
         }
     }
 

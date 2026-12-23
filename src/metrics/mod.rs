@@ -21,8 +21,14 @@ use std::time::Duration;
 use metrics::{counter, gauge, histogram};
 
 mod app_response_sends;
+pub(crate) mod assembly_expiries;
+#[cfg(not(loom))]
+pub(crate) mod client_multiplex;
 
 mod client_pool;
+#[cfg(not(loom))]
+pub(crate) mod client_unsolicited;
+pub mod close;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use client_pool::{
     PoolAcquisitionMode,
@@ -31,28 +37,26 @@ pub(crate) use client_pool::{
     inc_pool_acquisition,
 };
 mod decode_rejections;
-
+pub(crate) mod inactivity;
 mod pool_scheduler;
-
 mod preamble_rejections;
-
-mod push_writes;
-
+/// Push and refusal counters, read by the queue lanes.
+pub(crate) mod push_writes;
 mod response_delivery;
-
 #[cfg(not(loom))]
 mod server_cancellation;
 #[cfg(not(loom))]
 pub(crate) use server_cancellation::ServerCancellationReason;
-
 mod server_startup;
 
 mod server_supervisor;
 
 mod streaming_bodies;
-
 pub use app_response_sends::APP_RESPONSE_SENDS;
 pub(crate) use app_response_sends::{AppResponseSendOutcome, inc_app_response_send};
+pub use assembly_expiries::MESSAGE_ASSEMBLIES_EXPIRED;
+#[cfg(not(loom))]
+pub use client_multiplex::*;
 pub use client_pool::{
     POOL_ACQUISITIONS,
     POOL_CONNECTION_DISCARDS,
@@ -65,18 +69,22 @@ pub(crate) use client_pool::{
     inc_pool_incomplete_operation_discard,
     inc_pool_pending_response_discard,
 };
+#[cfg(not(loom))]
+pub use client_unsolicited::*;
 pub use decode_rejections::DECODE_REJECTIONS;
 pub(crate) use decode_rejections::{
     DecodeRejectionPath,
     DecodeRejectionReason,
     inc_decode_rejection,
 };
+pub use inactivity::INACTIVITY_EXPIRIES;
 pub use pool_scheduler::POOL_SCHEDULER_FAILURES;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use pool_scheduler::inc_pool_scheduler_failure;
 pub use preamble_rejections::PREAMBLE_REJECTIONS;
+#[cfg(not(loom))]
 pub(crate) use preamble_rejections::{PreambleRejectionReason, inc_preamble_rejection};
-pub use push_writes::{PUSH_DROPS, PUSH_RATE_LIMITED, PUSH_WRITES_ABANDONED};
+pub use push_writes::{PUSH_DROPS, PUSH_RATE_LIMITED, PUSH_REFUSALS, PUSH_WRITES_ABANDONED};
 pub(crate) use push_writes::{PushDropOutcome, PushWriteAbandonReason, inc_push_rate_limited};
 pub use response_delivery::RESPONSE_CANCELLATIONS;
 pub(crate) use response_delivery::ResponseCancellationReason;
@@ -88,9 +96,15 @@ pub(crate) use server_startup::{
     inc_server_startup_failure,
     record_server_startup_duration,
 };
-pub use server_supervisor::SERVER_SUPERVISOR_ABNORMAL_TERMINATIONS;
+pub use server_supervisor::{
+    SERVER_SUPERVISOR_ABNORMAL_TERMINATIONS,
+    SERVER_SUPERVISOR_CANCELLATIONS,
+};
 #[cfg(not(loom))]
-pub(crate) use server_supervisor::inc_server_supervisor_abnormal_termination;
+pub(crate) use server_supervisor::{
+    inc_server_supervisor_abnormal_termination,
+    inc_server_supervisor_cancellation,
+};
 pub use streaming_bodies::{
     STREAMING_BODIES_PARKED,
     STREAMING_BODY_BYTES_QUEUED,
@@ -153,19 +167,6 @@ pub const PREPARED_CONNECTION_USES: &str = "wireframe_prepared_connection_uses_t
 /// Name of the histogram recording application preparation duration in seconds.
 pub const APPLICATION_PREPARATION_DURATION: &str =
     "wireframe_application_preparation_duration_seconds";
-
-/// Name of the counter tracking server-supervisor cancellation requests.
-///
-/// The `reason` label is always either `"graceful"`, when the supplied
-/// shutdown future resolved, or `"dropped"`, when the supervisor future was
-/// dropped before graceful shutdown completed. The latter includes task abort.
-///
-/// ```plaintext
-/// # HELP wireframe_server_supervisor_cancellations_total Count of server-supervisor cancellation requests.
-/// # TYPE wireframe_server_supervisor_cancellations_total counter
-/// wireframe_server_supervisor_cancellations_total{reason="graceful"} 1
-/// ```
-pub const SERVER_SUPERVISOR_CANCELLATIONS: &str = "wireframe_server_supervisor_cancellations_total";
 
 /// Name of the counter tracking accept loops that observed cancellation.
 ///
@@ -372,18 +373,6 @@ pub(crate) fn inc_prepared_connection_uses() { counter!(PREPARED_CONNECTION_USES
 /// This function is a no-op when the `metrics` feature is disabled.
 #[cfg(not(feature = "metrics"))]
 pub(crate) fn inc_prepared_connection_uses() {}
-
-/// Record a server-supervisor cancellation request with a bounded reason.
-#[cfg(all(feature = "metrics", not(loom)))]
-pub(crate) fn inc_server_supervisor_cancellation(reason: ServerCancellationReason) {
-    counter!(SERVER_SUPERVISOR_CANCELLATIONS, "reason" => reason.as_str()).increment(1);
-}
-
-/// Record a server-supervisor cancellation request with a bounded reason.
-///
-/// This function is a no-op when the `metrics` feature is disabled.
-#[cfg(all(not(feature = "metrics"), not(loom)))]
-pub(crate) fn inc_server_supervisor_cancellation(_reason: ServerCancellationReason) {}
 
 /// Record an accept loop that exited after supervisor cancellation.
 #[cfg(all(feature = "metrics", not(loom)))]

@@ -30,15 +30,36 @@
 //! keeps iteration one comparable with iteration ten.
 
 mod contended;
+mod contenders;
 mod distribution;
+mod error;
 mod harness;
+mod observation;
 mod phase;
 
 use std::time::Duration;
 
 pub use contended::CONTENDED_BURST_TIMEOUT;
+// Visible to this support module's own tests, which drive one burst against a
+// hand-built pool to prove a failed burst leaves no contender behind. Gated
+// with them so a non-test build carries no unused re-export.
+#[cfg(test)]
+pub(super) use contended::{
+    CONTENDED_WAIT_TIMEOUT,
+    contended_round_bounded_hanging_for_test,
+    contended_round_bounded_witnessed,
+    run_burst_with_timeout,
+};
+#[cfg(test)]
+pub(super) use contenders::{BurstContenders, ContenderWitness, abort_and_join_contenders};
 pub use distribution::{CONTENDED_LATENCY_SAMPLES, ContendedLatency, measure_contended_latency};
+pub use error::{BurstError, MeasurementError};
 pub use harness::PoolHarness;
+pub use observation::{
+    ContendedObservation,
+    observe_contended_allocations,
+    observe_contended_workloads,
+};
 use wireframe::client::ClientError;
 
 use super::workload::{PoolMeasurement, PoolWorkload};
@@ -120,6 +141,7 @@ pub(super) fn pool_config(workload: PoolWorkload) -> wireframe::client::ClientPo
     workload
         .mode
         .configure(wireframe::client::ClientPoolConfig::default().pool_size(workload.pool_size))
+        .acquisition_strategy(workload.strategy)
 }
 
 /// Acquire and immediately release `rounds` leases, counting the grants.
@@ -160,19 +182,21 @@ pub(super) async fn acquire_round(
 /// # Examples
 ///
 /// ```rust,no_run
+/// use wireframe::client::PoolAcquisitionStrategy;
 /// use wireframe_testing::runtime_ownership_benchmarks::{
 ///     AcquisitionMode,
 ///     PoolWorkload,
 ///     measure_pool_acquisition,
 /// };
 ///
-/// # async fn example() -> Result<(), String> {
+/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// let measurement = measure_pool_acquisition(
 ///     PoolWorkload {
 ///         pool_size: 4,
 ///         mode: AcquisitionMode::Uncontended,
 ///         acquisitions: 16,
 ///         contenders: 16,
+///         strategy: PoolAcquisitionStrategy::CallerFastPath,
 ///     },
 ///     1,
 /// )
@@ -184,8 +208,8 @@ pub(super) async fn acquire_round(
 pub async fn measure_pool_acquisition(
     workload: PoolWorkload,
     iterations: u64,
-) -> Result<PoolMeasurement, String> {
-    workload.validate()?;
+) -> Result<PoolMeasurement, MeasurementError> {
+    workload.validate().map_err(MeasurementError::Failed)?;
     if iterations == 0 {
         // No pool is built at all, so there is no construction cost to report
         // and no churn to attribute. Answering before the harness exists also
@@ -196,12 +220,15 @@ pub async fn measure_pool_acquisition(
             construction: Duration::ZERO,
             scheduler_spawns: 0,
             capacity_waits: 0,
+            immediate_grants: 0,
             alive_tasks_before: alive_tasks(),
             alive_tasks_after: alive_tasks(),
         });
     }
 
-    let harness = PoolHarness::build(workload).await?;
+    let harness = PoolHarness::build(workload)
+        .await
+        .map_err(MeasurementError::Failed)?;
     let measured = harness.measure(iterations).await;
 
     // Close before deciding what to report, so an unsuccessful run still tears

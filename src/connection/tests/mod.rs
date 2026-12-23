@@ -1,25 +1,20 @@
 //! Unit tests for connection actor scheduling and response installation.
 
 mod availability;
-
+mod close_after;
 mod completion;
-
+mod follow_ups;
 mod grace;
-
 mod grace_warning;
-
 pub(super) mod installed_output;
-
 mod push_ordering;
-
+mod seal_gate;
+mod seal_reservation;
 mod shutdown_drain;
-
 mod stream_correlation;
-
+mod unreported_error;
 mod vec_delivery;
-
 mod write_bound_property;
-
 mod writes;
 
 use std::sync::{
@@ -38,11 +33,12 @@ use super::{
     ConnectionActor,
     ConnectionChannels,
     UntrackedActorInit,
-    event::Event,
     multi_packet::MultiPacketContext,
     output::ActiveOutput,
-    state::ActorState,
 };
+// Re-exported for the sibling test modules that drive the actor's event loop
+// directly; the modules themselves are private to `connection`.
+pub(super) use super::{event::Event, state::ActorState};
 use crate::{
     NoProtocolError,
     app::Envelope,
@@ -364,7 +360,7 @@ fn multi_packet_correlation_stamping_matches_the_active_output(
             // so install a disabled context directly. This pins the helper's
             // early return; the predicate's own both-polarity coverage lives
             // in `multi_packet::tests`.
-            actor.active_output = ActiveOutput::MultiPacket(MultiPacketContext::new());
+            actor.active_output = ActiveOutput::multi_packet(MultiPacketContext::new(), Vec::new());
         }
         StampingSetup::EnabledWithCorrelation(correlation_id) => {
             let (tx, rx) = mpsc::channel(1);

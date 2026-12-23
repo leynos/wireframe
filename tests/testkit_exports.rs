@@ -11,9 +11,11 @@
 use std::{io, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use futures::future::BoxFuture;
+use proptest::{prelude::*, test_runner::TestCaseError};
+use rstest::rstest;
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::examples::HotlineFrameCodec,
+    codec::examples::FixedHeaderFrameCodec,
     fragment::Fragmenter,
     message_assembler::{
         AssembledMessage,
@@ -39,17 +41,17 @@ use wireframe::{
     },
 };
 
-fn hotline_codec() -> HotlineFrameCodec { HotlineFrameCodec::new(4096) }
+fn fixed_header_codec() -> FixedHeaderFrameCodec { FixedHeaderFrameCodec::new(4096) }
 
 fn build_echo_app(
-    codec: HotlineFrameCodec,
-) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, HotlineFrameCodec>> {
+    codec: FixedHeaderFrameCodec,
+) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>> {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .map_err(|error| io::Error::other(format!("app init: {error}")))?
         .with_codec(codec)
         .route(
             1,
-            Arc::new(|_: &Envelope| -> BoxFuture<'static, ()> { Box::pin(async {}) }),
+            Arc::new(|_: &Envelope, _| -> BoxFuture<'_, ()> { Box::pin(async {}) }),
         )
         .map_err(|error| io::Error::other(format!("route: {error}")))
 }
@@ -81,7 +83,7 @@ fn deserialize_payload(bytes: &[u8]) -> io::Result<Vec<u8>> {
 
 #[tokio::test]
 async fn root_testkit_exports_partial_frame_and_fragment_drivers() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let payload = serialize_envelope(b"partial-frame")?;
     let chunk = NonZeroUsize::new(3).ok_or_else(|| io::Error::other("chunk must be non-zero"))?;
@@ -144,7 +146,7 @@ fn assert_echoed_payload(payloads: &[Vec<u8>], expected: &[u8]) -> io::Result<()
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn root_testkit_exports_slow_io_helpers() -> io::Result<()> {
-    let codec = hotline_codec();
+    let codec = fixed_header_codec();
     let app = build_echo_app(codec.clone())?;
     let payload = serialize_envelope(b"slow-io")?;
     let config = SlowIoConfig::new()
@@ -208,6 +210,75 @@ fn root_testkit_exports_reassembly_assertions() -> wireframe::testkit::TestResul
         },
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// SlowIoConfig validation acceptance-path tests
+// ---------------------------------------------------------------------------
+
+fn assert_slow_io_config_accepts(config: SlowIoConfig, context: &str) -> io::Result<()> {
+    match config.validate() {
+        Ok(validated) if validated == config => Ok(()),
+        Ok(_) => Err(io::Error::other(format!(
+            "{context}: validate returned a modified configuration"
+        ))),
+        Err(err) => Err(io::Error::other(format!(
+            "{context}: expected Ok, got {:?}",
+            err.kind()
+        ))),
+    }
+}
+
+#[rstest]
+#[case::capacity_at_maximum(SlowIoConfig::new().with_capacity(MAX_SLOW_IO_CAPACITY))]
+#[case::writer_chunk_equal_to_capacity(
+    SlowIoConfig::new()
+        .with_capacity(8)
+        .with_writer_pacing(SlowIoPacing::new(
+            NonZeroUsize::new(8).expect("8 is non-zero"),
+            Duration::from_millis(1),
+        ))
+)]
+#[case::reader_chunk_equal_to_capacity(
+    SlowIoConfig::new()
+        .with_capacity(8)
+        .with_reader_pacing(SlowIoPacing::new(
+            NonZeroUsize::new(8).expect("8 is non-zero"),
+            Duration::from_millis(1),
+        ))
+)]
+fn slow_io_config_validate_accepts_boundary_values(#[case] config: SlowIoConfig) -> io::Result<()> {
+    assert_slow_io_config_accepts(config, "expected validate to accept boundary config")
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn slow_io_config_validate_accepts_in_range_capacities_and_chunks(
+        case in (1usize..=MAX_SLOW_IO_CAPACITY).prop_flat_map(|capacity| {
+            (Just(capacity), 1usize..=capacity, any::<bool>())
+        }),
+    ) {
+        let (capacity, chunk_size, writer_paced) = case;
+        let chunk = NonZeroUsize::new(chunk_size)
+            .ok_or_else(|| TestCaseError::fail("a generated chunk size is non-zero"))?;
+        let pacing = SlowIoPacing::new(chunk, Duration::from_millis(1));
+        let config = if writer_paced {
+            SlowIoConfig::new()
+                .with_capacity(capacity)
+                .with_writer_pacing(pacing)
+        } else {
+            SlowIoConfig::new()
+                .with_capacity(capacity)
+                .with_reader_pacing(pacing)
+        };
+
+        let validated = config
+            .validate()
+            .map_err(|error| TestCaseError::fail(format!("in-range config rejected: {error}")))?;
+        prop_assert_eq!(validated, config);
+    }
 }
 
 // ---------------------------------------------------------------------------

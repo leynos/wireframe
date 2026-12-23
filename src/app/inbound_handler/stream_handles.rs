@@ -27,8 +27,10 @@ use super::{
     stream_slot::ConnectionStreams,
 };
 use crate::{
+    close::CloseControl,
     codec::FrameCodec,
     connection::ConnectionActor,
+    hooks::ErasedProtocolError,
     message_assembler::{MessageAssemblyState, MessageKey, StreamingAssemblyId},
     request::{QueuedBytes, RequestParts},
     serializer::Serializer,
@@ -56,7 +58,7 @@ where
     /// Write half the connection actor drives.
     pub(super) sink: &'a mut K,
     /// Actor that schedules and delivers every reply.
-    pub(super) actor: &'a mut ConnectionActor<Envelope, (), F::Frame>,
+    pub(super) actor: &'a mut ConnectionActor<Envelope, ErasedProtocolError, F::Frame>,
     /// Connection-wide byte account, shared with every body on this
     /// connection so a pre-filled body is charged against the same budget as
     /// an incrementally delivered one.
@@ -65,6 +67,9 @@ where
     pub(super) ctx: &'a DispatchContext<'a, S, E, F>,
     /// Maximum wait for a handler or a body send while teardown runs.
     pub(super) wait: Duration,
+    /// Close requests for this connection; a graceful close's deadline
+    /// replaces the read timeout for a wait it interrupts.
+    pub(super) close: &'a CloseControl,
 }
 
 impl<S, E, K, F> DispatchHandles<'_, S, E, K, F>
@@ -92,6 +97,7 @@ where
             queued: self.queued.clone(),
             ctx: self.ctx,
             wait: self.wait,
+            close: self.close,
         }
     }
 }
@@ -226,9 +232,9 @@ impl ParkedAccounting {
 }
 
 /// Mutable state the connection loop owns across frames.
-pub(super) struct LoopState {
+pub(super) struct LoopState<'conn> {
     /// The one live streaming exchange, if any.
-    pub(super) streams: ConnectionStreams,
+    pub(super) streams: ConnectionStreams<'conn>,
     /// Complete messages waiting for the dispatch slot.
     pub(super) parked: ParkedQueue,
     /// Sink the parked count is reported to.
@@ -242,7 +248,7 @@ pub(super) struct LoopState {
     pub(super) serve_read_first: bool,
 }
 
-impl LoopState {
+impl LoopState<'_> {
     /// Create loop state for a fresh connection.
     pub(super) const fn new(queued: QueuedBytes) -> Self {
         Self::with_parked_accounting(queued, ParkedAccounting::process_wide())
@@ -282,7 +288,7 @@ impl LoopState {
     }
 }
 
-impl Drop for LoopState {
+impl Drop for LoopState<'_> {
     /// Release the messages this connection still holds when it ends.
     ///
     /// The parked-bodies gauge is a process-wide total, so a connection that

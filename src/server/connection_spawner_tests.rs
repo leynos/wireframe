@@ -17,13 +17,14 @@ use tokio::{
     runtime::Builder,
     time::{sleep, timeout},
 };
-use tokio_util::{codec::LengthDelimitedCodec, sync::CancellationToken, task::TaskTracker};
+use tokio_util::{codec::LengthDelimitedCodec, task::TaskTracker};
 use tracing_test::traced_test;
 use wireframe_testing::encode_frame;
 
 use super::*;
 use crate::{
     app::{Envelope, Handler, WireframeApp},
+    close::ConnectionStop,
     codec::LengthDelimitedFrameCodec,
     message::Message,
     serializer::BincodeSerializer,
@@ -69,7 +70,7 @@ async fn spawn_connection_task_logs_panic(
 ) {
     let app = Arc::new(
         factory()
-            .on_connection_setup(move || async move { payload.raise() })
+            .on_connection_setup(move |_| async move { payload.raise() })
             .expect("failed to install panic setup callback")
             .prepare()
             .await
@@ -92,7 +93,7 @@ async fn spawn_connection_task_logs_panic(
                     app: task_app,
                     hooks: PreambleHooks::<()>::default(),
                     connection: ActiveConnection::new(),
-                    shutdown: CancellationToken::new(),
+                    stop: ConnectionStop::default(),
                 },
                 &task_tracker,
             );
@@ -142,7 +143,7 @@ type SupervisedPrepared =
 
 /// Build a handler that panics on its first invocation and succeeds after.
 fn panicking_then_healthy_handler(call_count: Arc<AtomicUsize>) -> Handler<Envelope> {
-    Arc::new(move |_: &Envelope| {
+    Arc::new(move |_: &Envelope, _| {
         let calls = Arc::clone(&call_count);
         Box::pin(async move {
             assert!(calls.fetch_add(1, Ordering::SeqCst) != 0, "handler boom");
@@ -157,7 +158,7 @@ async fn prepared_supervision_app(
 ) -> Result<SupervisedPrepared, Box<dyn std::error::Error + Send + Sync>> {
     WireframeApp::<BincodeSerializer, (), Envelope>::default()
         .route(1, panicking_then_healthy_handler(handler_calls))?
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(counting_teardown(teardowns))?
         .prepare()
         .await
@@ -200,7 +201,7 @@ impl SupervisionHarness {
                 app: Arc::clone(&self.app),
                 hooks: PreambleHooks::<()>::default(),
                 connection: ActiveConnection::new(),
-                shutdown: CancellationToken::new(),
+                stop: ConnectionStop::default(),
             },
             &self.tracker,
         );

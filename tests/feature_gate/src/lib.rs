@@ -23,3 +23,7 @@ mod cancellation_reason_field_type;
 /// Verifies the copied-byte recorders are inert without their feature.
 #[cfg(test)]
 mod copied_byte_recorders;
+
+/// Verifies the public preamble metric name survives without `metrics`.
+#[cfg(test)]
+mod preamble_rejection_metric_name;

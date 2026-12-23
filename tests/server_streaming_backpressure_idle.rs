@@ -116,7 +116,7 @@ fn ensure(condition: bool, message: impl Into<String>) -> TestResult {
 
 /// Handle a request by installing a channel that never produces a frame.
 fn idle_handler(installed: IdleSender) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let sender_slot = Arc::clone(&installed);
         Box::pin(async move {
             let (sender, response) = Response::with_channel(1);
@@ -146,7 +146,7 @@ fn producer_handler(
     frame_count: u8,
     pause: Option<Duration>,
 ) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope| {
+    Arc::new(move |_request: &Envelope, _| {
         let results = Arc::clone(&send_results);
         let handles = Arc::clone(&producers);
         Box::pin(async move {
@@ -222,7 +222,7 @@ async fn spawn_idle_connection() -> TestResult<IdleConnection> {
     let teardown_counter = Arc::clone(&teardowns);
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::default()
         .route_response(IDLE_ROUTE, idle_handler(Arc::clone(&installed)))?
-        .on_connection_setup(|| async {})?
+        .on_connection_setup(|_| async {})?
         .on_connection_teardown(move |()| {
             let counter = Arc::clone(&teardown_counter);
             async move {

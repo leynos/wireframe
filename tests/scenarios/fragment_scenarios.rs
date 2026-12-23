@@ -101,3 +101,10 @@ async fn reassembler_zero_length(fragment_world: FragmentWorld) { let _ = fragme
 )]
 #[tokio::test(flavor = "current_thread")]
 async fn reassembler_interleaved(fragment_world: FragmentWorld) { let _ = fragment_world; }
+
+#[scenario(
+    path = "tests/features/fragment.feature",
+    name = "Reassembler purges only expired messages on a staggered clock"
+)]
+#[tokio::test(flavor = "current_thread")]
+async fn reassembler_staggered_expiry(fragment_world: FragmentWorld) { let _ = fragment_world; }

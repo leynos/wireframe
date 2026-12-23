@@ -1,6 +1,6 @@
 //! Streaming modes and verification helpers for `ClientStreamingWorld`.
 
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
@@ -14,20 +14,19 @@ use super::{
     ClientStreamingWorld,
     TestResult,
     TypedStreamingItem,
-    server::{
-        build_interleaved_priority_frames,
-        build_rate_limited_priority_frames,
-        send_data_and_terminator,
-        send_data_frames,
-        send_mismatch_frame,
-    },
-    types::{CorrelationId, MessageId, Payload, StreamTestEnvelope},
+    runner::run_streaming_mode,
+    types::{CorrelationId, Payload, StreamTestEnvelope},
 };
 
 /// Mode controlling how the streaming test server behaves.
 pub enum StreamingServerMode {
     /// Send `data_count` data frames then a terminator.
     Normal { data_count: usize },
+    /// Send `data_count` data frames then a terminator with no correlation.
+    UnstampedTerminator { data_count: usize },
+    /// Send `data_count` data frames then a terminator stamped for another
+    /// request.
+    ForeignTerminator { data_count: usize },
     /// Send data frames interleaved with control frames, then a terminator.
     ControlInterleaved,
     /// Send one frame with a wrong correlation ID.
@@ -40,104 +39,10 @@ pub enum StreamingServerMode {
     SharedRateLimit,
 }
 
-const SHARED_RATE_LIMIT_CONTENTION_MARKER: u8 = 99;
-const SHARED_RATE_LIMIT_NO_CONTENTION_MARKER: u8 = 98;
-
-async fn send_stream_frame<T>(
-    framed_transport: &mut Framed<T, LengthDelimitedCodec>,
-    frame: StreamTestEnvelope,
-) -> bool
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let Ok(encoded_frame) = frame.serialize_to_bytes() else {
-        return false;
-    };
-    framed_transport.send(encoded_frame).await.is_ok()
-}
-
-async fn send_stream_frames<T>(
-    framed_transport: &mut Framed<T, LengthDelimitedCodec>,
-    frames: Vec<StreamTestEnvelope>,
-) -> bool
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    for frame in frames {
-        if !send_stream_frame(framed_transport, frame).await {
-            return false;
-        }
-    }
-    true
-}
-
-async fn send_shared_rate_limit_frames<T>(
-    framed_transport: &mut Framed<T, LengthDelimitedCodec>,
-    cid: CorrelationId,
-) -> bool
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let Ok((generated_frames, was_blocked)) = build_rate_limited_priority_frames(cid).await else {
-        return false;
-    };
-
-    let marker_value = if was_blocked {
-        SHARED_RATE_LIMIT_CONTENTION_MARKER
-    } else {
-        SHARED_RATE_LIMIT_NO_CONTENTION_MARKER
-    };
-    let marker_frame =
-        StreamTestEnvelope::data(MessageId::new(250), cid, Payload::new(vec![marker_value]));
-    if !send_stream_frame(framed_transport, marker_frame).await {
-        return false;
-    }
-
-    send_stream_frames(framed_transport, generated_frames).await
-}
-
-async fn run_streaming_mode<T>(
-    framed_transport: &mut Framed<T, LengthDelimitedCodec>,
-    mode: StreamingServerMode,
-    cid: CorrelationId,
-) -> bool
-where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    match mode {
-        StreamingServerMode::Normal { data_count } => {
-            send_data_and_terminator(framed_transport, cid, data_count).await;
-            true
-        }
-        StreamingServerMode::ControlInterleaved => {
-            let frames = vec![
-                StreamTestEnvelope::data(MessageId::new(1), cid, Payload::new(vec![1])),
-                StreamTestEnvelope::data(MessageId::new(200), cid, Payload::new(vec![200])),
-                StreamTestEnvelope::data(MessageId::new(2), cid, Payload::new(vec![2])),
-                StreamTestEnvelope::data(MessageId::new(201), cid, Payload::new(vec![201])),
-                StreamTestEnvelope::terminator(cid),
-            ];
-            send_stream_frames(framed_transport, frames).await
-        }
-        StreamingServerMode::Mismatch => {
-            send_mismatch_frame(framed_transport, cid).await;
-            true
-        }
-        StreamingServerMode::Disconnect { data_count } => {
-            send_data_frames(framed_transport, cid, data_count).await;
-            true
-        }
-        StreamingServerMode::InterleavedPriorities => {
-            let Ok(generated_frames) = build_interleaved_priority_frames(cid).await else {
-                return false;
-            };
-            send_stream_frames(framed_transport, generated_frames).await
-        }
-        StreamingServerMode::SharedRateLimit => {
-            send_shared_rate_limit_frames(framed_transport, cid).await
-        }
-    }
-}
+/// Marker byte recording that the shared limiter blocked a low-priority push.
+pub(super) const SHARED_RATE_LIMIT_CONTENTION_MARKER: u8 = 99;
+/// Marker byte recording that the shared limiter admitted both pushes.
+pub(super) const SHARED_RATE_LIMIT_NO_CONTENTION_MARKER: u8 = 98;
 
 impl ClientStreamingWorld {
     /// Start a streaming server that sends `data_count` frames + terminator.
@@ -149,6 +54,19 @@ impl ClientStreamingWorld {
     /// Start a streaming server that returns a mismatched correlation ID.
     pub async fn start_mismatch_server(&mut self) -> TestResult {
         self.start_server(StreamingServerMode::Mismatch).await
+    }
+
+    /// Start a server that ends the stream with an unstamped terminator.
+    pub async fn start_unstamped_terminator_server(&mut self) -> TestResult {
+        self.start_server(StreamingServerMode::UnstampedTerminator { data_count: 3 })
+            .await
+    }
+
+    /// Start a server that ends the stream with another request's
+    /// terminator.
+    pub async fn start_foreign_terminator_server(&mut self) -> TestResult {
+        self.start_server(StreamingServerMode::ForeignTerminator { data_count: 3 })
+            .await
     }
 
     /// Start a server that interleaves control frames with data frames.

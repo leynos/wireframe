@@ -24,6 +24,7 @@ pub mod benchmark_counters;
 pub mod byte_order;
 #[cfg(not(loom))]
 pub mod client;
+pub mod close;
 pub mod codec;
 pub mod error;
 pub use error::{NoProtocolError, Result, WireframeError};
@@ -33,6 +34,7 @@ mod fairness;
 pub mod fragment;
 pub mod frame;
 pub mod hooks;
+pub mod inactivity;
 pub mod message;
 pub mod message_assembler;
 pub mod metrics;
@@ -43,6 +45,9 @@ pub mod prelude;
 pub mod push;
 pub mod request;
 pub mod response;
+mod response_follow_up_stream;
+mod response_follow_ups;
+mod retained_bytes;
 pub mod rewind_stream;
 pub mod serializer;
 #[cfg(not(loom))]

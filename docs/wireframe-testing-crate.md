@@ -29,7 +29,8 @@ Paths below are relative to the `wireframe_testing/` package.
 
 - `src/lib.rs` re-exports the public API.
 - `src/helpers/` provides in-memory drivers and codec-aware encode/decode
-  helpers, with reusable frame fixtures in `src/helpers/codec_fixtures.rs`.
+  helpers, with reusable frame fixtures in `src/helpers/codec_fixtures/`
+  (`mod.rs` for the public API and `internal.rs` for wire construction).
 - `src/integration_helpers.rs` exposes shared helpers for integration tests.
 - `src/reassembly/` contains deterministic assertion helpers for fragment and
   message-assembly outcomes.
@@ -101,6 +102,9 @@ Length-delimited helpers match the current `wireframe_testing` API and accept
 raw frame bytes. Use `drive_with_frames` for pre-framed input (including
 malformed frames) and `drive_with_payloads` to wrap payloads with the default
 length-delimited framing.
+
+This proposed API sketch stays `rust,ignore` because the helper bodies and
+`TestSerializer`/`FrameCodec` details are omitted from the outline.
 
 <!-- tested-example: wireframe-testing-crate-003 -->
 ```rust,ignore
@@ -387,14 +391,17 @@ The current helpers focus on the default length-delimited framing used by
 Wireframe tests:
 
 <!-- tested-example: wireframe-testing-crate-007 -->
-```rust,ignore
+```rust
 use tokio_util::codec::LengthDelimitedCodec;
+use wireframe_testing::{decode_frames, decode_frames_with_max, encode_frame};
 
-pub fn decode_frames(bytes: &[u8]) -> Vec<Vec<u8>>;
+let mut codec = LengthDelimitedCodec::new();
+let bytes = encode_frame(&mut codec, vec![1, 2, 3]).expect("frame encodes");
+let frames = decode_frames(&bytes).expect("frames decode");
+assert_eq!(frames, vec![vec![1, 2, 3]]);
 
-pub fn decode_frames_with_max(bytes: &[u8], max_len: usize) -> Vec<Vec<u8>>;
-
-pub fn encode_frame(codec: &mut LengthDelimitedCodec, bytes: Vec<u8>) -> Vec<u8>;
+// A lower ceiling rejects the same frame.
+assert!(decode_frames_with_max(&bytes, 2).is_err());
 ```
 
 ### Bincode convenience wrapper
@@ -402,6 +409,9 @@ pub fn encode_frame(codec: &mut LengthDelimitedCodec, bytes: Vec<u8>) -> Vec<u8>
 Most tests still send a single request encoded with bincode. Keep a small
 wrapper that performs `bincode::encode_to_vec` with
 `bincode::config::standard()` and drives the app:
+
+This proposed wrapper stays `rust,ignore` because it is a signature-only sketch
+whose body and `TestSerializer` implementation are not shown.
 
 <!-- tested-example: wireframe-testing-crate-008 -->
 ```rust,ignore
@@ -418,6 +428,9 @@ where
     C: Send + 'static,
     E: Packet;
 ```
+
+This usage fragment stays `rust,ignore` because `app`, the async runtime and
+the surrounding test setup are supplied by the calling test.
 
 <!-- tested-example: wireframe-testing-crate-009 -->
 ```rust,ignore
@@ -438,7 +451,9 @@ Add reusable fixtures to avoid duplicated framing logic in tests:
 - Default codec fixtures that yield `Bytes` frames, oversized payloads, and
   truncated prefixes for negative tests.
 - Example codec fixtures that mirror `wireframe::codec::examples` (for example
-  Hotline and MySQL), including helpers for correlation identifiers.
+  the custom fixed header and MySQL), including helpers for correlation
+  identifiers. The fixed-header fixtures produce the custom layout, not a real
+  protocol's wire bytes.
 - Invalid frame builders (bad lengths, missing headers, truncated payloads) for
   codec error and recovery assertions.
 
@@ -472,6 +487,9 @@ Key behaviours:
   and return empty metric snapshots.
 
 Implemented public API:
+
+This API outline stays `rust,ignore` because its struct fields and method
+bodies are deliberately omitted from the design sketch.
 
 <!-- tested-example: wireframe-testing-crate-010 -->
 ```rust,ignore
@@ -589,48 +607,48 @@ construction.
 
 ### Lifecycle
 
-The harness reserves the TCP listener through `unused_listener()` before
-spawning the server, eliminating address-race flakiness. The server is bound
-through `WireframeServer::bind_existing_listener` and runs with a one-shot
-shutdown channel. If the client connection fails after the server has started,
-the server task is torn down before the error is returned. A `Drop`
-implementation sends the shutdown signal and joins the server task with a
-bounded timeout, aborting it only if it has not finished by then, as a safety
-net if explicit shutdown is skipped.
+The pair delegates the server lifecycle to `server_harness`. It reserves the
+TCP listener through `unused_listener()` before spawning the server,
+eliminating address-race flakiness, waits for readiness, and then runs the
+default client's connection through the same ready-handle operation the
+caller-supplied connector uses. If the client connection fails after the server
+has started, the pair stops the server and awaits its drain before returning
+the client's own error; a cleanup failure cannot replace that error.
+`WireframePair` owns no abortable server task: dropping it drops the running
+handle, whose `ServerShutdown` control requests shutdown synchronously and
+releases the listener once the accept loops exit.
 
 `shutdown()` returns `TestResult` rather than panicking or discarding server
-failures because a swallowed `JoinError` or `ServerError` would let a broken
-server pass a test silently. Converting both into `TestError` lets callers
-propagate the failure with `?` and attributes it to the assertion that
-exercised it, rather than to an unrelated later failure or a hang.
+failures because a swallowed `ServerError` would let a broken server pass a
+test silently. Converting it into `TestError` lets callers propagate the
+failure with `?` and attributes it to the assertion that exercised it, rather
+than to an unrelated later failure or a hang.
 
-The join-versus-abort decision balances two risks: joining an unbounded task
-could hang the test if the server never notices the shutdown signal, whereas
-aborting unconditionally would discard a result the test might otherwise
-observe. `shutdown()` therefore sends the shutdown signal first, giving the
-server's accept or serve loop a reason to end, and then joins the task without
-a timeout, so its `TestResult` is always observed on the explicit path. `Drop`
-is a safety net for scenarios that skip or are interrupted before calling
-`shutdown()`: it also signals shutdown, but bounds the join with a short
-timeout and aborts only if the task has not finished by then, because `Drop`
-cannot await indefinitely.
+The explicit shutdown path closes the client first, then requests the
+non-blocking stop and awaits the handle's unbounded drain, so the server's
+`TestResult` is always observed. Dropping the pair is the interruption path: it
+requests shutdown without waiting, because `Drop` cannot await, and the
+listener is released once the accept loops exit even if a request is still in
+flight.
 
 ### Usage
 
 <!-- tested-example: wireframe-testing-crate-012 -->
-```rust,ignore
+```rust,test_harness
 use wireframe::app::WireframeApp;
 use wireframe_testing::client_pair::spawn_wireframe_pair;
 use wireframe_testing::TestResult;
 
+#[tokio::test]
 async fn example() -> TestResult<()> {
     let mut pair = spawn_wireframe_pair(
-        || WireframeApp::default(),
+        || -> WireframeApp { WireframeApp::default() },
         |builder| builder.max_frame_length(2048),
     )
     .await?;
 
     let addr = pair.local_addr();
+    assert!(addr.port() > 0);
     pair.shutdown().await?;
     Ok(())
 }
@@ -660,6 +678,10 @@ downstream crate that speaks its own protocol can use it.
   caller reserved, so the test knows the address before the server starts.
 - `spawn_wireframe_server_with_options(server, listener, options)` — the shared
   form, taking an optional listener and a `ServerHarnessOptions` policy.
+- `spawn_wireframe_server_and_connect(server, connector)` — starts the server,
+  passes the ready address to the connector once, and returns the running
+  handle with the connector's client; a failed connector drains the server
+  under its configured shutdown timeout before its error is returned.
 - `RunningWireframeServer::local_addr()` — the address captured before binding.
 - `RunningWireframeServer::shutdown().await` — issues the non-blocking stop,
   then awaits the drain under the configured bound.
@@ -724,6 +746,42 @@ async fn example() -> TestResult<()> {
 }
 ```
 
+### Ready-server composition
+
+`spawn_wireframe_server_and_connect(server, connector)` is the connector
+counterpart of `spawn_wireframe_server`. It starts the configured server,
+passes the ready address to `connector` once, and returns the running handle
+with the connector's client:
+
+<!-- tested-example: wireframe-testing-crate-030 -->
+```rust,no_run
+use wireframe::{app::WireframeApp, server::WireframeServer};
+use wireframe_testing::{TestResult, spawn_wireframe_server_and_connect};
+
+async fn example() -> TestResult<()> {
+    let (mut running, peer) = spawn_wireframe_server_and_connect(
+        WireframeServer::new(|| -> WireframeApp { WireframeApp::default() }),
+        |addr| async move { Ok(tokio::net::TcpStream::connect(addr).await?) },
+    )
+    .await?;
+    drop(peer);
+    running.shutdown().await?;
+    Ok(())
+}
+```
+
+The connector is `FnOnce(SocketAddr) -> Future<Output = TestResult<C>>`, and
+`C` carries no `'static`, `Send`, `Clone`, `Debug`, or teardown bound. The
+ready-handle half of the operation is shared with the default-client pair,
+which keeps its own client error even when the cleanup also fails. The generic
+helper returns the connector's error unchanged after a clean drain, and a
+contextual `TestError::Msg` naming both causes, connector first, when the drain
+fails or exceeds the configured shutdown timeout (five seconds by default).
+Cancelling the helper future while the connector is running drops the only
+`RunningWireframeServer` control, which requests shutdown synchronously; the
+listener is released when the accept loops exit, without waiting for the
+connector or any in-flight request.
+
 ### Harness rationale
 
 The pair harness cannot serve a downstream protocol: it builds the server for
@@ -741,15 +799,17 @@ together, without parsing text.
 
 <!-- markdownlint-disable MD013 -->
 
-| Operation  | Variant                                         | Stage                           |
-| ---------- | ----------------------------------------------- | ------------------------------- |
-| `spawn_*`  | `TestError::Io`                                 | listener reservation or address |
-| `spawn_*`  | `TestError::Server(ServerError::Bind(_))`       | bind                            |
-| `spawn_*`  | `TestError::Server(FactoryBuild or Prepare)`    | application startup             |
-| `spawn_*`  | `TestError::Timeout(_)`                         | readiness                       |
-| `spawn_*`  | `TestError::Msg(_)`                             | readiness, with cleanup failure |
-| `shutdown` | `TestError::Timeout(_)`                         | drain bound                     |
-| `shutdown` | `TestError::Server(AbnormalTermination { .. })` | server termination              |
+| Operation             | Variant                                         | Stage                           |
+| --------------------- | ----------------------------------------------- | ------------------------------- |
+| `spawn_*`             | `TestError::Io`                                 | listener reservation or address |
+| `spawn_*`             | `TestError::Server(ServerError::Bind(_))`       | bind                            |
+| `spawn_*`             | `TestError::Server(FactoryBuild or Prepare)`    | application startup             |
+| `spawn_*`             | `TestError::Timeout(_)`                         | readiness                       |
+| `spawn_*`             | `TestError::Msg(_)`                             | readiness, with cleanup failure |
+| `shutdown`            | `TestError::Timeout(_)`                         | drain bound                     |
+| `shutdown`            | `TestError::Server(AbnormalTermination { .. })` | server termination              |
+| `spawn_*_and_connect` | connector's own variant                         | connect                         |
+| `spawn_*_and_connect` | `TestError::Msg(_)`                             | connect, with cleanup failure   |
 
 <!-- markdownlint-enable MD013 -->
 
@@ -761,25 +821,25 @@ messages that include call-site information in debug builds.
 ## Example usage
 
 <!-- tested-example: wireframe-testing-crate-013 -->
-```rust,no_run
+```rust,test_harness
 use std::sync::Arc;
 
 use wireframe::app::{Envelope, WireframeApp};
-use wireframe_testing::{decode_frames, drive_with_bincode, obs_handle};
+use wireframe_testing::{TestResult, decode_frames, drive_with_bincode, obs_handle};
 
 #[tokio::test]
-async fn round_trips_with_codec() -> std::io::Result<()> {
-    let app = WireframeApp::new()?
-        .route(1, Arc::new(|_: &Envelope| Box::pin(async {})))?;
+async fn round_trips_with_codec() -> TestResult<()> {
+    let app: WireframeApp = WireframeApp::new()?
+        .route(1, Arc::new(|_: &Envelope, _| Box::pin(async {})))?;
     let env = Envelope::new(1, Some(5), vec![1, 2, 3]);
     let out = drive_with_bincode(app, env).await?;
-    let frames = decode_frames(&out);
+    let frames = decode_frames(&out)?;
     assert_eq!(frames.len(), 1);
     Ok(())
 }
 
 #[tokio::test]
-async fn captures_metrics() -> std::io::Result<()> {
+async fn captures_metrics() -> TestResult<()> {
     use wireframe::metrics::{Direction, FRAMES_PROCESSED, inc_frames};
 
     let mut obs = obs_handle();
@@ -818,6 +878,9 @@ async fn captures_metrics() -> std::io::Result<()> {
 
 Proposed codec-aware helpers make it easy to build fixtures or inspect raw
 bytes:
+
+This proposed enhancement stays `rust,ignore` because the codec-aware helper
+signatures have no bodies and are not implemented yet.
 
 <!-- tested-example: wireframe-testing-crate-014 -->
 ```rust,ignore

@@ -12,13 +12,18 @@ use leaky_bucket::RateLimiter;
 use static_assertions::const_assert;
 use tokio::sync::{Semaphore, mpsc};
 
+use crate::close::CloseControl;
+
 mod builder;
 mod dlq;
+mod dlq_tally;
 mod errors;
 mod frame_limit;
 mod handle;
 #[cfg(loom)]
 mod probe;
+pub(crate) mod seal;
+mod setup_hold;
 mod sync;
 mod waits;
 
@@ -61,13 +66,25 @@ pub enum PushPriority {
 }
 
 /// Behaviour when a push queue is full.
+///
+/// The policy applies only to the non-blocking
+/// [`PushHandle::try_push`](crate::push::PushHandle::try_push), and only when
+/// its lane is full. The awaited push helpers wait for capacity instead. A
+/// rate-limit refusal is not a full lane and never applies a drop policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushPolicy {
-    /// Return an error to the caller if the queue is full.
+    /// Return [`PushError::QueueFull`](crate::push::PushError::QueueFull) to
+    /// the caller.
     ReturnErrorIfFull,
-    /// Silently drop the frame.
+    /// Drop the frame.
+    ///
+    /// A configured dead-letter queue is offered the frame first. The handoff
+    /// is non-blocking, so a full or closed queue loses the frame; the loss is
+    /// counted in `wireframe_push_drops_total`.
     DropIfFull,
-    /// Drop the frame but emit a log warning.
+    /// Drop the frame after logging a warning.
+    ///
+    /// The dead-letter handoff behaves as for [`PushPolicy::DropIfFull`].
     WarnAndDropIfFull,
 }
 
@@ -77,6 +94,8 @@ pub struct PushQueues<F> {
     pub(crate) high_priority_rx: mpsc::Receiver<F>,
     /// Best-effort receiver owned by the connection actor.
     pub(crate) low_priority_rx: mpsc::Receiver<F>,
+    /// Gate serializing a producer's final enqueue with the drain's seal.
+    pub(crate) seal: Arc<seal::SealGate>,
 }
 
 /// Configuration for building [`PushQueues`].
@@ -194,18 +213,25 @@ impl<F: FrameLike> PushQueues<F> {
                 .max(r)
                 .build()
         });
+        let seal = seal::new_gate();
         let inner = PushHandleInner {
             high_prio_tx: high_tx,
             low_prio_tx: low_tx,
             limiter,
+            seal: Arc::clone(&seal),
             dead_letter: DeadLetterState::new(dlq, dlq_log_every_n, dlq_log_interval),
             waits: PushWaitCounts::default(),
             frame_limits,
+            close: Arc::new(CloseControl::new()),
+            setup_hold: setup_hold::SetupHold::released(),
+            #[cfg(test)]
+            test_hook: std::sync::Mutex::new(None),
         };
         Ok((
             Self {
                 high_priority_rx: high_rx,
                 low_priority_rx: low_rx,
+                seal,
             },
             PushHandle::from_arc(Arc::new(inner)),
         ))

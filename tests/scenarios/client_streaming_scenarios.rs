@@ -28,6 +28,22 @@ fn correlation_mismatch_in_stream(client_streaming_world: ClientStreamingWorld) 
 
 #[scenario(
     path = "tests/features/client_streaming.feature",
+    name = "Client accepts a terminator without a correlation ID"
+)]
+fn terminator_without_correlation(client_streaming_world: ClientStreamingWorld) {
+    let _ = client_streaming_world;
+}
+
+#[scenario(
+    path = "tests/features/client_streaming.feature",
+    name = "Client rejects a terminator with a mismatched correlation ID"
+)]
+fn terminator_with_foreign_correlation(client_streaming_world: ClientStreamingWorld) {
+    let _ = client_streaming_world;
+}
+
+#[scenario(
+    path = "tests/features/client_streaming.feature",
     name = "Client handles server disconnect during stream"
 )]
 fn server_disconnect_during_stream(client_streaming_world: ClientStreamingWorld) {

@@ -29,6 +29,11 @@ fn given_client_pool_cancellation_safety(client_pool_world: &mut ClientPoolWorld
     let _ = client_pool_world;
 }
 
+#[given("client pool retained lease cancellation is configured")]
+fn given_client_pool_retained_lease_cancellation(client_pool_world: &mut ClientPoolWorld) {
+    let _ = client_pool_world;
+}
+
 #[when("client pool warm reuse runs against one socket", result)]
 fn when_client_pool_warm_reuse_runs(client_pool_world: &mut ClientPoolWorld) -> TestResult {
     let rt = tokio::runtime::Runtime::new()?;
@@ -65,6 +70,14 @@ fn when_client_pool_idles_past_timeout(client_pool_world: &mut ClientPoolWorld) 
 fn when_client_pool_cancels_in_flight_call(client_pool_world: &mut ClientPoolWorld) -> TestResult {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(client_pool_world.run_cancelled_call_scenario())
+}
+
+#[when("client pool cancels an in-flight call but keeps its lease", result)]
+fn when_client_pool_keeps_lease_after_cancellation(
+    client_pool_world: &mut ClientPoolWorld,
+) -> TestResult {
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(client_pool_world.run_retained_lease_recovery_scenario())
 }
 
 #[then("client pool warm reuse preserves one preamble handshake", result)]
@@ -119,5 +132,19 @@ fn then_client_pool_reconnects_after_cancellation(
         Ok(())
     } else {
         Err("expected cancellation to release capacity and reconnect".into())
+    }
+}
+
+#[then(
+    "client pool keeps the retained lease and the same slot usable",
+    result
+)]
+fn then_client_pool_keeps_retained_lease_usable(
+    client_pool_world: &mut ClientPoolWorld,
+) -> TestResult {
+    if client_pool_world.retained_lease_recovered_after_cancellation() {
+        Ok(())
+    } else {
+        Err("expected the retained lease and its slot to recover after cancellation".into())
     }
 }
