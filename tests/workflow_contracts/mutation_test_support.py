@@ -133,7 +133,7 @@ def init_repo(root: Path) -> Path:
     Returns
     -------
     pathlib.Path
-        Path to the initialised repository.
+        Path to the initialized repository.
     """
     repo = root / "repo"
     repo.mkdir()
