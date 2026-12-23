@@ -146,8 +146,8 @@ def test_scoped_empty_inventory_fails_strict_runner(
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 1, output
-    assert "::error title=Mutation testing::" in output
-    assert RUNNER_ERROR in output
+    assert "::error title=Mutation testing::" in output, output
+    assert RUNNER_ERROR in output, output
 
 
 def test_sharded_empty_shard_passes_strict_runner(
@@ -161,7 +161,7 @@ def test_sharded_empty_shard_passes_strict_runner(
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
-    assert "mutation_cargo_outcome=no mutants found in this shard" in output
+    assert "mutation_cargo_outcome=no mutants found in this shard" in output, output
 
 
 def test_opted_in_empty_run_passes_with_a_notice(
@@ -175,8 +175,8 @@ def test_opted_in_empty_run_passes_with_a_notice(
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
-    assert "::notice title=Mutation testing::" in output
-    assert OPT_IN_NOTICE in output
+    assert "::notice title=Mutation testing::" in output, output
+    assert OPT_IN_NOTICE in output, output
 
 
 def test_completely_empty_manual_dispatch_fails_strict_summary(
@@ -189,9 +189,9 @@ def test_completely_empty_manual_dispatch_fails_strict_summary(
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 1, output
-    assert "::error title=Mutation testing::" in output
-    assert SUMMARY_ERROR in output
-    assert "## Mutation testing results" in summary
+    assert "::error title=Mutation testing::" in output, output
+    assert SUMMARY_ERROR in output, output
+    assert "## Mutation testing results" in summary, summary
 
 
 def test_summary_passes_when_any_shard_enumerated_a_mutant(
@@ -207,4 +207,4 @@ def test_summary_passes_when_any_shard_enumerated_a_mutant(
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
-    assert "mutation_summary_mutants=1" in output
+    assert "mutation_summary_mutants=1" in output, output

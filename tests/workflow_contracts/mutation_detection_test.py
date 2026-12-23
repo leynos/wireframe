@@ -186,9 +186,9 @@ def test_example_doc_comment_change_skips_with_caller_scope(
             extra_crate_dirs=_caller_companion(),
         ),
     )
-    assert fixed.outputs["has_changes"] == "false"
-    assert fixed.matrix == []
-    assert "Mutation testing skipped" in fixed.summary
+    assert fixed.outputs["has_changes"] == "false", fixed.stdout
+    assert fixed.matrix == [], fixed.stdout
+    assert "Mutation testing skipped" in fixed.summary, fixed.summary
 
     previous = _run_detector(
         pinned_scripts,
@@ -200,8 +200,10 @@ def test_example_doc_comment_change_skips_with_caller_scope(
             extra_crate_dirs=_caller_companion(),
         ),
     )
-    assert previous.outputs["has_changes"] == "true"
-    assert [entry["files"] for entry in previous.matrix] == [EXAMPLE_PATH]
+    assert previous.outputs["has_changes"] == "true", previous.stdout
+    assert [entry["files"] for entry in previous.matrix] == [EXAMPLE_PATH], (
+        previous.stdout
+    )
 
 
 def test_bench_only_change_skips_with_caller_scope(
@@ -226,8 +228,8 @@ def test_bench_only_change_skips_with_caller_scope(
             extra_crate_dirs=_caller_companion(),
         ),
     )
-    assert fixed.outputs["has_changes"] == "false"
-    assert fixed.matrix == []
+    assert fixed.outputs["has_changes"] == "false", fixed.stdout
+    assert fixed.matrix == [], fixed.stdout
 
 
 def test_no_matching_changes_skips(
@@ -247,8 +249,8 @@ def test_no_matching_changes_skips(
             extra_crate_dirs=_caller_companion(),
         ),
     )
-    assert run.outputs["has_changes"] == "false"
-    assert run.matrix == []
+    assert run.outputs["has_changes"] == "false", run.stdout
+    assert run.matrix == [], run.stdout
 
 
 def test_mixed_example_bench_and_root_change_emits_only_root_file(
@@ -285,12 +287,12 @@ def test_mixed_example_bench_and_root_change_emits_only_root_file(
             extra_crate_dirs=_caller_companion(),
         ),
     )
-    assert run.outputs["has_changes"] == "true"
-    assert len(run.matrix) == 1
+    assert run.outputs["has_changes"] == "true", run.stdout
+    assert len(run.matrix) == 1, run.stdout
     entry = run.matrix[0]
-    assert entry["dir"] == "."
-    assert entry["files"] == ROOT_PATH
-    assert run.outputs["root_files"] == ROOT_PATH
+    assert entry["dir"] == ".", run.stdout
+    assert entry["files"] == ROOT_PATH, run.stdout
+    assert run.outputs["root_files"] == ROOT_PATH, run.stdout
 
 
 def test_companion_only_change_emits_one_companion_shard(
@@ -319,8 +321,8 @@ def test_companion_only_change_emits_one_companion_shard(
             extra_crate_dirs=_caller_companion(),
         ),
     )
-    assert run.outputs["has_changes"] == "true"
-    assert run.outputs["root_files"] == ""
+    assert run.outputs["has_changes"] == "true", run.stdout
+    assert run.outputs["root_files"] == "", run.stdout
     assert run.matrix == [
         {
             "dir": "wireframe_testing",
@@ -329,7 +331,7 @@ def test_companion_only_change_emits_one_companion_shard(
             "shard": 0,
             "shard_count": 1,
         }
-    ]
+    ], run.stdout
 
 
 def test_manual_dispatch_emits_eight_root_shards_and_one_companion_shard(
@@ -350,13 +352,15 @@ def test_manual_dispatch_emits_eight_root_shards_and_one_companion_shard(
             shard_count=_caller_shards(),
         ),
     )
-    assert run.outputs["has_changes"] == "true"
-    assert run.outputs["root_files"] == ""
+    assert run.outputs["has_changes"] == "true", run.stdout
+    assert run.outputs["root_files"] == "", run.stdout
     root = [entry for entry in run.matrix if entry["dir"] == "."]
     companion = [entry for entry in run.matrix if entry["dir"] == "wireframe_testing"]
-    assert len(root) == 8
-    assert [entry["shard"] for entry in root] == list(range(8))
-    assert all(entry["shard_count"] == 8 and entry["files"] == "" for entry in root)
+    assert len(root) == 8, run.stdout
+    assert [entry["shard"] for entry in root] == list(range(8)), run.stdout
+    assert all(
+        entry["shard_count"] == 8 and entry["files"] == "" for entry in root
+    ), run.stdout
     assert companion == [
         {
             "dir": "wireframe_testing",
@@ -365,4 +369,4 @@ def test_manual_dispatch_emits_eight_root_shards_and_one_companion_shard(
             "shard": 0,
             "shard_count": 1,
         }
-    ]
+    ], run.stdout
