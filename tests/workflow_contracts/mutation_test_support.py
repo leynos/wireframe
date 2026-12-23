@@ -29,7 +29,21 @@ OLD_COMMIT_DATE = "2000-01-01T00:00:00 +0000"
 
 @dataclasses.dataclass(frozen=True)
 class DetectorRequest:
-    """Inputs for one pinned-detector invocation."""
+    """Inputs for one pinned-detector invocation.
+
+    Attributes
+    ----------
+    run_name : str
+        Subdirectory under ``runs`` that receives this invocation's outputs.
+    paths : str
+        Value for ``INPUT_PATHS`` describing the root mutation scope.
+    event_name : str
+        GitHub event name supplied as ``INPUT_EVENT_NAME``.
+    extra_crate_dirs : str
+        Value for ``INPUT_EXTRA_CRATE_DIRS`` naming companion crate roots.
+    shard_count : str
+        Value for ``INPUT_SHARD_COUNT`` used for manual dispatch shards.
+    """
 
     run_name: str
     paths: str
@@ -40,7 +54,17 @@ class DetectorRequest:
 
 @dataclasses.dataclass(frozen=True)
 class DetectorRun:
-    """Captured step outputs and summary from one detector invocation."""
+    """Captured step outputs and summary from one detector invocation.
+
+    Attributes
+    ----------
+    outputs : dict[str, str]
+        Parsed ``GITHUB_OUTPUT`` step outputs written by the detector.
+    summary : str
+        Markdown written to ``GITHUB_STEP_SUMMARY``.
+    stdout : str
+        Standard output captured from the detector run.
+    """
 
     outputs: dict[str, str]
     summary: str
@@ -48,7 +72,13 @@ class DetectorRun:
 
     @property
     def matrix(self) -> list[dict[str, object]]:
-        """Return the parsed matrix entries."""
+        """Return the parsed matrix entries.
+
+        Returns
+        -------
+        list[dict[str, object]]
+            The ``include`` entries of the detector's ``matrix`` output.
+        """
         payload = json.loads(self.outputs["matrix"])
         assert isinstance(payload, dict), "matrix output must be an object"
         entries = payload.get("include")
@@ -57,7 +87,22 @@ class DetectorRun:
 
 
 def run_git(repo: Path, *arguments: str, commit_date: str | None = None) -> None:
-    """Run Git in ``repo`` with deterministic identity and optional date."""
+    """Run Git in ``repo`` with deterministic identity and optional date.
+
+    Parameters
+    ----------
+    repo : pathlib.Path
+        Repository directory passed to ``git -C``.
+    *arguments : str
+        Git arguments to execute.
+    commit_date : str | None, optional
+        Timestamp assigned to both author and committer when set.
+
+    Raises
+    ------
+    subprocess.CalledProcessError
+        If Git exits with a non-zero status.
+    """
     environment = os.environ.copy()
     environment.update(
         GIT_AUTHOR_NAME="Wireframe Contract",
@@ -78,7 +123,18 @@ def run_git(repo: Path, *arguments: str, commit_date: str | None = None) -> None
 
 
 def init_repo(root: Path) -> Path:
-    """Create a Git repository whose only commit predates the window."""
+    """Create a Git repository whose only commit predates the window.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        Scratch directory that receives the ``repo`` child directory.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the initialised repository.
+    """
     repo = root / "repo"
     repo.mkdir()
     run_git(repo, "init", "-q", "-b", "main")
@@ -93,7 +149,19 @@ def commit_files(
     commit_date: str | None = None,
     message: str = "commit fixture files",
 ) -> None:
-    """Write ``files``, stage them, and commit with the supplied date."""
+    """Write ``files``, stage them, and commit with the supplied date.
+
+    Parameters
+    ----------
+    repo : pathlib.Path
+        Repository directory that receives the committed files.
+    files : dict[str, str]
+        Mapping from repository-relative path to file content.
+    commit_date : str | None, optional
+        Timestamp assigned to the commit when set.
+    message : str, optional
+        Commit message used for the fixture commit.
+    """
     for name, content in files.items():
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -108,7 +176,29 @@ def run_detector(
     repo: Path,
     request: DetectorRequest,
 ) -> DetectorRun:
-    """Run the real pinned detector against ``repo`` and capture its outputs."""
+    """Run the real pinned detector against ``repo`` and capture its outputs.
+
+    Parameters
+    ----------
+    scripts : dict[str, Path]
+        Mapping of pinned script names to downloaded paths.
+    work_dir : pathlib.Path
+        Scratch directory that receives per-run output files.
+    repo : pathlib.Path
+        Disposable Git repository passed as the detector's working directory.
+    request : DetectorRequest
+        Detector inputs and output location name.
+
+    Returns
+    -------
+    DetectorRun
+        Captured step outputs, summary, and stdout.
+
+    Raises
+    ------
+    AssertionError
+        If the detector exits with a non-zero status.
+    """
     run_dir = work_dir / "runs" / request.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
     output_path = run_dir / "github_output"
@@ -143,7 +233,19 @@ def run_detector(
 
 @dataclasses.dataclass(frozen=True)
 class RunnerRequest:
-    """Inputs for one pinned-runner invocation."""
+    """Inputs for one pinned-runner invocation.
+
+    Attributes
+    ----------
+    files : str
+        Space-separated changed files passed as ``INPUT_FILES``.
+    shard_count : int
+        Shard count supplied as ``INPUT_SHARD_COUNT``.
+    allow_no_mutants : bool
+        Whether an empty inventory is accepted by the caller policy.
+    mutants : int
+        Number of mutants the stub ``cargo`` reports in its inventory.
+    """
 
     files: str = ""
     shard_count: int = 1
@@ -153,14 +255,32 @@ class RunnerRequest:
 
 @dataclasses.dataclass(frozen=True)
 class SummaryRequest:
-    """Inputs for one pinned-summary invocation."""
+    """Inputs for one pinned-summary invocation.
+
+    Attributes
+    ----------
+    report_root : pathlib.Path
+        Report root containing ``mutation-report-*`` shard directories.
+    allow_no_mutants : bool
+        Whether an empty run is accepted by the caller policy.
+    """
 
     report_root: Path
     allow_no_mutants: bool = False
 
 
 def write_shard(report_root: Path, name: str, *, mutants: int = 0) -> None:
-    """Write one downloaded shard artefact with the given mutant count."""
+    """Write one downloaded shard artefact with the given mutant count.
+
+    Parameters
+    ----------
+    report_root : pathlib.Path
+        Report root that receives the shard directory.
+    name : str
+        Shard directory name, such as ``mutation-report-root-0``.
+    mutants : int, optional
+        Number of mutant inventory entries written to ``mutants.json``.
+    """
     directory = report_root / name
     directory.mkdir(parents=True, exist_ok=True)
     inventory = [{"function": f"fixture_{index}"} for index in range(mutants)]
@@ -195,7 +315,22 @@ def run_runner(
     work_dir: Path,
     request: RunnerRequest,
 ) -> subprocess.CompletedProcess[str]:
-    """Run the pinned runner in a scratch crate with a stub ``cargo``."""
+    """Run the pinned runner in a scratch crate with a stub ``cargo``.
+
+    Parameters
+    ----------
+    script : pathlib.Path
+        Downloaded ``mutation_run_cargo.py`` script to execute.
+    work_dir : pathlib.Path
+        Scratch directory that receives the crate and stub ``cargo``.
+    request : RunnerRequest
+        Runner inputs and stub inventory size.
+
+    Returns
+    -------
+    subprocess.CompletedProcess[str]
+        Completed process from the pinned runner.
+    """
     run_dir = work_dir / "crate"
     run_dir.mkdir(parents=True, exist_ok=True)
     bin_dir = work_dir / "bin"
@@ -228,7 +363,22 @@ def run_summary(
     work_dir: Path,
     request: SummaryRequest,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
-    """Run the pinned summary over ``request.report_root``."""
+    """Run the pinned summary over ``request.report_root``.
+
+    Parameters
+    ----------
+    script : pathlib.Path
+        Downloaded ``mutation_summarize_cargo.py`` script to execute.
+    work_dir : pathlib.Path
+        Scratch directory that receives the captured summary file.
+    request : SummaryRequest
+        Report root and strictness for the summary run.
+
+    Returns
+    -------
+    tuple[subprocess.CompletedProcess[str], str]
+        Completed process and the Markdown written to the summary file.
+    """
     summary_path = work_dir / "summary.md"
     summary_path.write_text("", encoding="utf-8")
     completed = run_script(

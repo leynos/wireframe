@@ -38,7 +38,17 @@ PROPERTY_SETTINGS = settings(
 
 @dataclasses.dataclass(frozen=True)
 class RunnerCase:
-    """Generated runner inputs and the expected strict-run verdict."""
+    """Generated runner inputs and the expected strict-run verdict.
+
+    Attributes
+    ----------
+    mutants : int
+        Number of mutants the stub ``cargo`` reports.
+    shard_count : int
+        Root shard count passed to the runner; only ``1`` is unsharded.
+    allow_no_mutants : bool
+        Caller policy for whether an empty inventory is accepted.
+    """
 
     mutants: int
     shard_count: int
@@ -47,12 +57,25 @@ class RunnerCase:
 
 @dataclasses.dataclass(frozen=True)
 class SummaryCase:
-    """Generated shard report layout and strictness for one summary run."""
+    """Generated shard report layout and strictness for one summary run.
+
+    Attributes
+    ----------
+    root_shards : int
+        Number of root shard report directories to write.
+    companion_shards : int
+        Number of companion shard report directories to write.
+    populated : frozenset[int]
+        Flat shard indices whose ``mutants.json`` reports at least one mutant.
+    allow_no_mutants : bool
+        Caller policy for whether an empty run is accepted.
+    """
 
     root_shards: int
     companion_shards: int
     populated: frozenset[int]
     allow_no_mutants: bool
+
 
 PATH_CATEGORIES = st.sampled_from([
     "root",
