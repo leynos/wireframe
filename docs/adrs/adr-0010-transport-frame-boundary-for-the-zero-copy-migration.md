@@ -4,6 +4,9 @@
 
 Accepted
 
+Amended by ADR-0033 (2026-12-23), pending acceptance. See
+[Amendments](#amendments).
+
 Accepted on 2026-06-22. Wireframe keeps the connection actor packet-oriented
 and makes the codec driver the sole owner of transport-frame emission. Protocol
 hooks remain packet-oriented until the app-router response gap is closed under
@@ -323,3 +326,12 @@ is limited to the contract-forced serializer materialization: a serializer that
 returns a shared buffer stops copying, while the Bincode default path still
 encodes its typed message once. The transport-frame boundary decision above is
 unchanged.
+
+### Native protocols
+
+Superseded in part for native protocols by proposed
+[ADR 0033](adr-0033-native-wire-contract.md) on acceptance.
+
+Keep the codec driver as sole owner of transport emission. Packet plus
+serializer bounds apply to the packet path. Already encoded native frames pass
+once to the writer under the same copy and ownership criteria.

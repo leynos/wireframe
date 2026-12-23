@@ -4,6 +4,9 @@
 
 Proposed (2025-12-12)
 
+Amended by ADR-0033 (2026-12-23), pending acceptance. See
+[Amendments](#amendments).
+
 ## Deciders
 
 - Wireframe maintainers
@@ -588,3 +591,14 @@ format or limits.
 
 [^testing]:
     See `docs/wireframe-testing-crate.md`.
+
+## Amendments
+
+### Native protocols
+
+Superseded in part for native protocols by proposed
+[ADR 0033](adr-0033-native-wire-contract.md) on acceptance.
+
+Keep bounded assembly and streaming. The existing client helpers require an
+envelope. Native assembly takes its keys and completion rules from the protocol
+and may operate without those helpers.

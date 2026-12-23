@@ -88,9 +88,13 @@ in-flight reassembly state management (including timeout expiry) to
 
 ### 3.2 Canonical fragment header (November 2025 update)
 
-Phase 7 introduces a reusable header carried by every fragment, regardless of
-the concrete protocol strategy. The new `FragmentHeader` struct records three
-fields that every strategy must surface:
+The opt-in phase 7 helper uses three fields. Protocols with different fragment
+semantics can use native assembly under [RFC 0007][native-parts]. They need no
+synthetic fragment header or final-fragment flag.
+
+[native-parts]: rfcs/rfc-0007-budgets-scheduling-and-assembly.md
+
+The helper's fields are:
 
 - `message_id: MessageId` – a unique identifier for the logical message.
 - `fragment_index: FragmentIndex` – a zero-based counter tracking fragment
@@ -110,11 +114,8 @@ let header = FragmentHeader::new(MessageId::new(7), FragmentIndex::zero(), false
 assert!(series.accept(header).is_ok());
 ```
 
-By standardizing this metadata, higher layers—behavioural tests, connection
-actors, and observability hooks—can reason about fragments without depending on
-protocol-specific codecs. The forthcoming `FragmentStrategy` continues to
-control how headers are encoded on the wire, but it now produces a
-`FragmentHeader` so downstream components share a single representation.
+These fields describe the helper's internal bookkeeping. A native protocol can
+instead signal completion through a declared total length.
 
 ### 3.3 Fragmenter helper (17 November 2025 update)
 
@@ -281,7 +282,7 @@ against errors and attacks.
 2. **Payload Extraction:** Once a header is decoded, the adapter ensures the
    full payload for that fragment is available in the buffer before proceeding.
 
-3. **Multiplexed State Management:** Every fragment carries a mandatory
+3. **Multiplexed State Management:** Each built-in fragment carries a
    `MessageId` in its `FragmentHeader`; `Reassembler` has no non-multiplexed
    single-series mode. The adapter looks the identity up in its `buffers` map.
 
@@ -549,8 +550,8 @@ so a fragmented or multi-frame stream element is yielded as one complete
 message. Both paths stop absorbing after a bounded number of physical frames
 per poll and wake themselves, keeping a busy peer from monopolizing a task.
 
-Because both layers operate on `Envelope`, a client must use a serializer that
-can encode and decode the server-compatible envelope form. The default
+Both existing client helpers use `Envelope` and require a serializer that can
+encode and decode the server-compatible envelope form. The default
 `BincodeSerializer` does. Changing the serializer on a builder clears the
 layers; reinstall them afterwards.
 

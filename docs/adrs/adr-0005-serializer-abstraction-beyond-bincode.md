@@ -4,6 +4,9 @@
 
 Accepted.
 
+Amended by ADR-0033 (2026-12-23), pending acceptance. See
+[Amendments](#amendments).
+
 ## Date
 
 2025-12-30 (accepted update: 2026-02-22).
@@ -207,3 +210,14 @@ ADR 009 amendment must be accepted before implementation.
 
 [serializer-output-plan]:
 ../execplans/issue-538-plan-zero-copy-serializer-output-migration.md
+
+## Amendments
+
+### Native protocols
+
+Superseded in part for native protocols by proposed
+[ADR 0033](adr-0033-native-wire-contract.md) on acceptance.
+
+Keep the optional serializer bridge and metadata-aware decoding. Native layouts
+must work without a serializer bound or bincode compatibility. The peer
+determines the representation of each field.

@@ -1,5 +1,10 @@
 # Parsing frame metadata
 
+The prepared packet router currently requires a serializer whose
+`FrameMetadata::Frame` is `Envelope`. A custom codec alone cannot override it.
+The [native adapter proposal](rfcs/rfc-0003-native-message-adapter-boundary.md)
+lets a typed operation use the original header directly.
+
 `FrameMetadata` allows a protocol to inspect frame headers before decoding the
 entire payload. This can be useful for routing decisions when the message type
 is encoded in a header field.
