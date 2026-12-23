@@ -3,8 +3,11 @@
 The scheduled mutation workflow's scope lives in the caller's ``with:`` block
 and in the shared detector script at the pinned shared-actions commit. These
 tests run that real detector against disposable Git repositories outside the
-checkout, using the caller's inputs, so an example-, bench-, or companion-only
-change cannot regress into a shard that enumerates nothing (#1132).
+checkout, using the caller's inputs, so an example- or bench-only change skips
+instead of dispatching a shard that would enumerate nothing, and mixed or
+companion-only changes emit the expected scoped matrix (#1132). The detector
+fixture does not itself prove that cargo-mutants enumerates the companion
+files a shard receives.
 """
 
 from __future__ import annotations
