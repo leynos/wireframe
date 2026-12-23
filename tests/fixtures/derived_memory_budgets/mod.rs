@@ -4,7 +4,7 @@ use std::{fmt, future::Future, num::NonZeroUsize, time::Duration};
 
 use futures::SinkExt;
 use rstest::fixture;
-use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
+use tokio::{io::DuplexStream, sync::mpsc};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{BudgetBytes, Envelope, Handler, MemoryBudgets, WireframeApp},
@@ -73,7 +73,7 @@ pub struct DerivedMemoryBudgetsWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     client: Option<Framed<DuplexStream, LengthDelimitedCodec>>,
-    server: Option<JoinHandle<std::io::Result<()>>>,
+    server: Option<super::server_guard::ConnectionGuard>,
     observed_rx: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
     observed_payloads: Vec<Vec<u8>>,
     last_send_error: Option<String>,
@@ -238,10 +238,15 @@ impl DerivedMemoryBudgetsWorld {
         let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
         let client = Framed::new(client_stream, codec);
 
+        let mut previous = self.server.take();
+        let reaped = self.block_on(super::server_guard::reap_connection(&mut previous));
+        self.server = previous;
+        reaped??;
         self.block_on(async { tokio::time::pause() })?;
-        let server = self
-            .runtime()?
-            .spawn(async move { app.handle_connection_result(server_stream).await });
+        let server = super::server_guard::guard_connection(
+            self.runtime()?
+                .spawn(async move { app.handle_connection_result(server_stream).await }),
+        );
 
         self.client = Some(client);
         self.server = Some(server);
@@ -329,13 +334,10 @@ impl DerivedMemoryBudgetsWorld {
     /// hangs. Returns the inner `io::Result` on success, or a timeout error.
     fn join_server(&mut self) -> TestResult<std::io::Result<()>> {
         let server = self.server.take().ok_or("server not initialized")?;
-        let join_result =
-            self.block_on(async { tokio::time::timeout(SERVER_JOIN_TIMEOUT, server).await })?;
-        match join_result {
-            Ok(Ok(io_result)) => Ok(io_result),
-            Ok(Err(join_error)) => Err(format!("server task panicked: {join_error}").into()),
-            Err(_elapsed) => Err("server task did not complete within timeout".into()),
-        }
+        self.block_on(super::server_guard::join_connection(
+            server,
+            SERVER_JOIN_TIMEOUT,
+        ))?
     }
 
     fn spin_runtime(&self) -> TestResult {
@@ -354,5 +356,11 @@ impl DerivedMemoryBudgetsWorld {
         }
         self.observed_rx = Some(observed_rx);
         Ok(())
+    }
+}
+
+impl Drop for DerivedMemoryBudgetsWorld {
+    fn drop(&mut self) {
+        super::server_guard::abort_connection(self.runtime.as_ref(), self.server.take());
     }
 }

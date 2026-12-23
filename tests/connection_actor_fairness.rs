@@ -4,16 +4,14 @@
 
 use futures::stream;
 use rstest::{fixture, rstest};
-use tokio::{
-    sync::oneshot,
-    time::{self, Duration},
-};
+use tokio::time::{self, Duration};
 use tokio_util::sync::CancellationToken;
 use wireframe::{
     connection::{ConnectionActor, FairnessConfig},
     push::PushQueues,
+    test_helpers::ServerTaskGuard,
 };
-use wireframe_testing::{TestResult, push_expect};
+use wireframe_testing::{TestError, TestResult, push_expect};
 
 #[fixture]
 fn queues() -> TestResult<(PushQueues<u8>, wireframe::push::PushHandle<u8>)> {
@@ -28,6 +26,24 @@ fn queues() -> TestResult<(PushQueues<u8>, wireframe::push::PushHandle<u8>)> {
 fn shutdown_token() -> CancellationToken {
     // Provide a fresh cancellation token for each rstest.
     CancellationToken::new()
+}
+
+/// Drive an actor with `fairness` configured and return its output frames.
+async fn run_fair_actor(
+    push_queues: PushQueues<u8>,
+    handle: wireframe::push::PushHandle<u8>,
+    shutdown_token: CancellationToken,
+    fairness: FairnessConfig,
+) -> TestResult<Vec<u8>> {
+    let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
+        ConnectionActor::new(push_queues, handle, None, shutdown_token);
+    actor.set_fairness(fairness);
+    let mut out = Vec::new();
+    actor
+        .run(&mut out)
+        .await
+        .map_err(|error| std::io::Error::other(format!("actor run failed: {error:?}")))?;
+    Ok(out)
 }
 
 #[rstest]
@@ -69,14 +85,7 @@ async fn fairness_yields_low_after_burst(
     }
     push_expect!(handle.push_low_priority(99), "push low-priority")?;
 
-    let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
-        ConnectionActor::new(push_queues, handle, None, shutdown_token);
-    actor.set_fairness(fairness);
-    let mut out = Vec::new();
-    actor
-        .run(&mut out)
-        .await
-        .map_err(|e| std::io::Error::other(format!("actor run failed: {e:?}")))?;
+    let out = run_fair_actor(push_queues, handle, shutdown_token, fairness).await?;
     assert_eq!(
         out,
         vec![1, 2, 99, 3, 4, 5],
@@ -174,15 +183,7 @@ async fn processes_all_priorities_in_order(
 
     let high_count = order.iter().filter(|p| matches!(p, Priority::High)).count();
     let expected = queue_frames(&order, &handle, high_count).await?;
-
-    let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
-        ConnectionActor::new(push_queues, handle, None, shutdown_token);
-    actor.set_fairness(fairness);
-    let mut out = Vec::new();
-    actor
-        .run(&mut out)
-        .await
-        .map_err(|e| std::io::Error::other(format!("actor run failed: {e:?}")))?;
+    let out = run_fair_actor(push_queues, handle, shutdown_token, fairness).await?;
     assert_eq!(
         out, expected,
         "unexpected frame ordering with fairness disabled"
@@ -208,24 +209,31 @@ async fn fairness_yields_low_with_time_slice(
         ConnectionActor::new(push_queues, handle.clone(), None, shutdown_token);
     actor.set_fairness(fairness);
 
-    let (tx, rx) = oneshot::channel();
-    tokio::spawn(async move {
+    let actor_task = ServerTaskGuard::new(tokio::spawn(async move {
         let mut out = Vec::new();
-        drop(actor.run(&mut out).await);
-        drop(tx.send(out));
-    });
+        let result = actor
+            .run(&mut out)
+            .await
+            .map_err(|error| std::io::Error::other(format!("actor run failed: {error:?}")));
+        (result, out)
+    }));
 
-    push_expect!(handle.push_high_priority(1), "push high-priority")?;
-    time::advance(Duration::from_millis(5)).await;
-    push_expect!(handle.push_high_priority(2), "push high-priority")?;
-    time::advance(Duration::from_millis(15)).await;
-    push_expect!(handle.push_low_priority(42), "push low-priority")?;
-    for n in 3..=5 {
-        push_expect!(handle.push_high_priority(n), "push high-priority")?;
-    }
-    drop(handle);
+    let ((), (actor_result, out)) = actor_task
+        .run_and_join(async {
+            push_expect!(handle.push_high_priority(1), "push high-priority")?;
+            time::advance(Duration::from_millis(5)).await;
+            push_expect!(handle.push_high_priority(2), "push high-priority")?;
+            time::advance(Duration::from_millis(15)).await;
+            push_expect!(handle.push_low_priority(42), "push low-priority")?;
+            for n in 3..=5 {
+                push_expect!(handle.push_high_priority(n), "push high-priority")?;
+            }
+            drop(handle);
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    actor_result?;
 
-    let out = rx.await.map_err(|_| "actor output missing")?;
     assert!(out.contains(&42), "low-priority item was not yielded");
     let pos = out
         .iter()

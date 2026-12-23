@@ -30,7 +30,6 @@ use super::support::{
     bounded,
     close_client,
     connect,
-    finish_server,
     send_envelope,
     send_envelope_with,
     serve_with,
@@ -189,14 +188,18 @@ async fn parked_unknown_identifiers_reach_the_fallback_in_order() -> TestResult 
         true,
     )
     .await?;
-    let mut client = connect(server.address).await?;
+    let (live_reply, first_reply, second_reply) = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
 
-    park_two_unknown_messages(&mut client, &started, &release).await?;
-    let live_reply = read_envelope(&mut client).await?;
-    let first_reply = read_envelope(&mut client).await?;
-    let second_reply = read_envelope(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+            park_two_unknown_messages(&mut client, &started, &release).await?;
+            let live_reply = read_envelope(&mut client).await?;
+            let first_reply = read_envelope(&mut client).await?;
+            let second_reply = read_envelope(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok((live_reply, first_reply, second_reply))
+        })
+        .await?;
 
     assert_parked_order(&seen, &live_reply, &first_reply, &second_reply)
 }

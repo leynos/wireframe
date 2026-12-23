@@ -10,6 +10,7 @@ use std::{
     convert::Infallible,
     future::Future,
     net::SocketAddr,
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{
         Arc,
         Mutex,
@@ -21,8 +22,8 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::StreamExt;
-use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
+use futures::{FutureExt, StreamExt};
+use tokio::{sync::oneshot, time::timeout};
 use wireframe::{
     app::{ConnectionView, Envelope, Handler, ResponseHandler, StreamingHandler, WireframeApp},
     middleware::{HandlerService, Service, ServiceRequest, ServiceResponse, Transform},
@@ -31,6 +32,7 @@ use wireframe::{
     serializer::BincodeSerializer,
     server::{ServerError, WireframeServer},
     session::{ConnectionId, SessionRegistry},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
     TestResult,
@@ -274,13 +276,12 @@ pub(crate) struct RunningServer {
     pub(crate) address: SocketAddr,
     /// Sessions teardown has received so far.
     pub(crate) torn_down: TornDown,
-    /// Trigger that asks the server to stop accepting and drain.
-    shutdown: oneshot::Sender<()>,
-    /// Supervisor task, so a test can prove the server shut down cleanly.
-    task: JoinHandle<Result<(), ServerError>>,
+    shutdown: Option<oneshot::Sender<()>>,
+    task: Option<ServerTaskGuard<Result<(), ServerError>>>,
 }
 
 /// Serve the session application on an unused loopback port.
+#[rustfmt::skip]
 pub(crate) async fn serve() -> TestResult<RunningServer> {
     let torn_down: TornDown = Arc::new(Mutex::new(Vec::new()));
     let registry = Arc::new(SessionRegistry::new());
@@ -288,42 +289,78 @@ pub(crate) async fn serve() -> TestResult<RunningServer> {
     let server = WireframeServer::from_app(app)
         .workers(2)
         .bind_existing_listener(unused_listener()?)?;
-    let address = server
-        .local_addr()
-        .ok_or_else(|| "server did not report a bound address".to_owned())?;
+    let address = server.local_addr().ok_or("server did not report a bound address")?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown, shutdown_rx) = oneshot::channel();
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
-    wait_for_server_readiness(ready_rx).await?;
-    Ok(RunningServer {
-        address,
-        torn_down,
-        shutdown,
-        task,
-    })
+    }));
+    if let Err(error) = wait_for_server_readiness(ready_rx).await {
+        let _cleanup = task.abort_and_join().await;
+        return Err(error);
+    }
+    Ok(RunningServer { address, torn_down, shutdown: Some(shutdown), task: Some(task) })
+}
+
+impl RunningServer {
+    /// Stop accepting, drain, and wait for the supervisor to finish.
+    #[rustfmt::skip]
+    async fn stop(&mut self) -> TestResult {
+        let mut signal_error = None;
+        if let Some(shutdown) = self.shutdown.take()
+            && shutdown.send(()).is_err()
+        {
+            signal_error = Some("the server shutdown receiver was dropped");
+        }
+        let Some(task) = self.task.take() else { return signal_error.map_or(Ok(()), |error| Err(error.into())); };
+        match task.join_within(NETWORK_WAIT).await {
+            JoinOutcome::Finished(result) => result?,
+            JoinOutcome::Failed(error) => return Err(error.into()),
+            JoinOutcome::TimedOut => return Err(format!("the server task finishing did not complete within {NETWORK_WAIT:?}").into()),
+        }
+        wait_for_listener_release(self.address).await?;
+        signal_error.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// Abort the supervisor and await its termination.
+    #[rustfmt::skip]
+    pub(crate) async fn abort(&mut self) {
+        let _ = self.shutdown.take();
+        if let Some(task) = self.task.take() { let _cleanup = task.abort_and_join().await; }
+    }
+
+    /// Run `body` against the server, then stop and await it.
+    ///
+    /// A body error or panic aborts and awaits the server first, so an open
+    /// client cannot stall teardown or leave the task running.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's error, or the server's failure after a clean body.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the server has been stopped.
+    #[rustfmt::skip]
+    pub(crate) async fn run<R>(mut self, body: impl AsyncFnOnce(&mut Self) -> TestResult<R>) -> TestResult<R> {
+        match AssertUnwindSafe(async { body(&mut self).await }).catch_unwind().await {
+            Ok(Ok(value)) => { self.stop().await?; Ok(value) }
+            Ok(Err(error)) => { self.abort().await; Err(error) }
+            Err(payload) => { self.abort().await; resume_unwind(payload) }
+        }
+    }
 }
 
 /// Stop the server and return every session teardown received.
-pub(crate) async fn finish(server: RunningServer) -> TestResult<Vec<Session>> {
-    let RunningServer {
-        address,
-        torn_down,
-        shutdown,
-        task,
-    } = server;
-    shutdown
-        .send(())
-        .map_err(|()| "the server shutdown receiver was dropped")?;
-    bounded("the server task finishing", task).await???;
-    wait_for_listener_release(address).await?;
-    let sessions = std::mem::take(&mut *torn_down.lock().unwrap_or_else(PoisonError::into_inner));
+#[rustfmt::skip]
+pub(crate) async fn finish(server: &mut RunningServer) -> TestResult<Vec<Session>> {
+    server.stop().await?;
+    let sessions = std::mem::take(&mut *server.torn_down.lock().unwrap_or_else(PoisonError::into_inner));
     Ok(sessions)
 }
 
@@ -335,11 +372,9 @@ pub(crate) async fn bounded<T>(step: &str, future: impl Future<Output = T>) -> T
 }
 
 /// Read one `key=value` field out of a session report.
+#[rustfmt::skip]
 pub(crate) fn field<'report>(report: &'report str, key: &str) -> Option<&'report str> {
-    report
-        .split(';')
-        .filter_map(|pair| pair.split_once('='))
-        .find_map(|(name, value)| (name == key).then_some(value))
+    report.split(';').filter_map(|pair| pair.split_once('=')).find_map(|(name, value)| (name == key).then_some(value))
 }
 
 /// Wait until teardown has received `count` sessions.

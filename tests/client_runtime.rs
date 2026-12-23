@@ -2,12 +2,12 @@
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
-use std::io;
+use std::{future::Future, io, time::Duration};
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use rstest::rstest;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     WireframeError,
@@ -15,7 +15,7 @@ use wireframe::{
     client::{ClientCodecConfig, ClientError, ClientProtocolError, WireframeClient},
     correlation::CorrelatableFrame,
     message::Message,
-    test_helpers::ServerTaskGuard,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 
 #[path = "../examples/support/echo_login_contract.rs"]
@@ -36,11 +36,11 @@ struct Metrics {
     values: Vec<u16>,
 }
 
-async fn spawn_sample_echo_server() -> io::Result<(std::net::SocketAddr, JoinHandle<()>)> {
+async fn spawn_sample_echo_server() -> io::Result<(std::net::SocketAddr, ServerTaskGuard<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         let Ok((stream, _)) = listener.accept().await else {
             return;
         };
@@ -51,7 +51,7 @@ async fn spawn_sample_echo_server() -> io::Result<(std::net::SocketAddr, JoinHan
                 break;
             }
         }
-    });
+    }));
 
     Ok((addr, task))
 }
@@ -59,41 +59,57 @@ async fn spawn_sample_echo_server() -> io::Result<(std::net::SocketAddr, JoinHan
 /// Error type used by the guarded bodies in these tests.
 type BodyError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Natural-completion bound after a finite server's client body succeeds.
+const SERVER_JOIN_BOUND: Duration = Duration::from_secs(2);
+
+/// Require natural completion while retaining guarded cleanup for body failures.
+async fn run_finite_server(
+    server: ServerTaskGuard<()>,
+    body: impl Future<Output = Result<(), BodyError>>,
+) -> Result<(), BodyError> {
+    let ((), outcome) = server.run_and_join_within(SERVER_JOIN_BOUND, body).await?;
+    match outcome {
+        JoinOutcome::Finished(()) => Ok(()),
+        JoinOutcome::Failed(error) => Err(error.into()),
+        JoinOutcome::TimedOut => {
+            Err(format!("finite server did not finish within {SERVER_JOIN_BOUND:?}").into())
+        }
+    }
+}
+
 #[tokio::test]
 async fn client_round_trips_multiple_message_types_through_sample_server() {
     let (addr, server) = spawn_sample_echo_server()
         .await
         .expect("spawn sample echo server");
 
-    // The sample server is aborted and joined rather than awaited, so the test
-    // never depends on the serve loop ending on its own. Connection setup and
-    // every assertion run inside the guarded body: a failed round-trip still
-    // reaps the server, and its panic is resumed afterwards.
-    let ((), _server_value) = ServerTaskGuard::new(server)
-        .run_and_abort(async move {
-            let mut client = WireframeClient::builder().connect(addr).await?;
+    // Closing the client ends the finite echo session. Connection setup and
+    // every assertion run inside the guarded body, so failure still reaps the
+    // server and successful work observes its natural completion.
+    Box::pin(run_finite_server(server, async move {
+        let mut client = WireframeClient::builder().connect(addr).await?;
 
-            let login = LoginRequest {
-                username: "guest".to_owned(),
-            };
-            let login_resp: LoginRequest = client.call(&login).await?;
-            assert_eq!(login_resp, login, "login_resp should equal login");
+        let login = LoginRequest {
+            username: "guest".to_owned(),
+        };
+        let login_resp: LoginRequest = client.call(&login).await?;
+        assert_eq!(login_resp, login, "login_resp should equal login");
 
-            let ping = Ping(42);
-            let ping_resp: Ping = client.call(&ping).await?;
-            assert_eq!(ping_resp, ping, "ping_resp should equal ping");
+        let ping = Ping(42);
+        let ping_resp: Ping = client.call(&ping).await?;
+        assert_eq!(ping_resp, ping, "ping_resp should equal ping");
 
-            let metrics = Metrics {
-                values: vec![1, 3, 5, 8],
-            };
-            let metrics_resp: Metrics = client.call(&metrics).await?;
-            assert_eq!(metrics_resp, metrics, "metrics_resp should equal metrics");
+        let metrics = Metrics {
+            values: vec![1, 3, 5, 8],
+        };
+        let metrics_resp: Metrics = client.call(&metrics).await?;
+        assert_eq!(metrics_resp, metrics, "metrics_resp should equal metrics");
 
-            drop(client);
-            Ok::<(), BodyError>(())
-        })
-        .await
-        .expect("the guarded sample server body must not fail");
+        drop(client);
+        Ok::<(), BodyError>(())
+    }))
+    .await
+    .expect("the guarded sample server body must not fail");
 }
 
 #[rstest]
@@ -105,27 +121,26 @@ async fn client_decodes_echoed_login_acknowledgement(#[case] username: &str) {
         .await
         .expect("spawn sample echo server");
 
-    let ((), _server_value) = ServerTaskGuard::new(server)
-        .run_and_abort(async move {
-            let mut client = WireframeClient::builder().connect(addr).await?;
+    run_finite_server(server, async move {
+        let mut client = WireframeClient::builder().connect(addr).await?;
 
-            let login = LoginRequest {
-                username: username.to_owned(),
-            };
-            let request = Envelope::new(LOGIN_ROUTE_ID, None, login.to_bytes()?);
-            let response: Envelope = client.call_correlated(request).await?;
-            let (ack, _) = LoginAck::from_bytes(response.payload_bytes())?;
-            assert_eq!(ack.username, username, "ack.username should equal username");
-            assert!(
-                response.correlation_id().is_some(),
-                "assertion failed: response.correlation_id().is_some()"
-            );
+        let login = LoginRequest {
+            username: username.to_owned(),
+        };
+        let request = Envelope::new(LOGIN_ROUTE_ID, None, login.to_bytes()?);
+        let response: Envelope = client.call_correlated(request).await?;
+        let (ack, _) = LoginAck::from_bytes(response.payload_bytes())?;
+        assert_eq!(ack.username, username, "ack.username should equal username");
+        assert!(
+            response.correlation_id().is_some(),
+            "assertion failed: response.correlation_id().is_some()"
+        );
 
-            drop(client);
-            Ok::<(), BodyError>(())
-        })
-        .await
-        .expect("the guarded login acknowledgement body must not fail");
+        drop(client);
+        Ok::<(), BodyError>(())
+    })
+    .await
+    .expect("the guarded login acknowledgement body must not fail");
 }
 
 #[tokio::test]
@@ -137,7 +152,7 @@ async fn client_maps_decode_failures_to_wireframe_protocol_errors() {
         .local_addr()
         .expect("read local address for test listener");
 
-    let server = tokio::spawn(async move {
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("server accepts connection");
         let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
         let _request = framed.next().await;
@@ -145,26 +160,30 @@ async fn client_maps_decode_failures_to_wireframe_protocol_errors() {
             .send(Bytes::from_static(&[0xff, 0xff, 0xff, 0xff]))
             .await
             .expect("send invalid payload");
-    });
+    }));
 
-    let mut client = WireframeClient::builder()
-        .connect(addr)
-        .await
-        .expect("connect client");
+    // The connection and the assertion both run inside the guarded body, so a
+    // failed connect or a panicking assertion still reaps the server.
+    run_finite_server(server, async move {
+        let mut client = WireframeClient::builder().connect(addr).await?;
 
-    let request = Ping(7);
-    let result: Result<Ping, ClientError> = client.call(&request).await;
-    assert!(
-        matches!(
-            result,
-            Err(ClientError::Wireframe(WireframeError::Protocol(
-                ClientProtocolError::Deserialize(_)
-            )))
-        ),
-        "client should map decode failures to WireframeError::Protocol"
-    );
+        let request = Ping(7);
+        let result: Result<Ping, ClientError> = client.call(&request).await;
+        assert!(
+            matches!(
+                result,
+                Err(ClientError::Wireframe(WireframeError::Protocol(
+                    ClientProtocolError::Deserialize(_)
+                )))
+            ),
+            "client should map decode failures to WireframeError::Protocol"
+        );
 
-    server.await.expect("join server task");
+        drop(client);
+        Ok::<(), BodyError>(())
+    })
+    .await
+    .expect("the guarded decode-failure body must not fail");
 }
 
 #[tokio::test]
@@ -176,26 +195,28 @@ async fn client_maps_transport_disconnect_to_wireframe_io_error() {
         .local_addr()
         .expect("read local address for test listener");
 
-    let server = tokio::spawn(async move {
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("server accepts connection");
         let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
         let _request = framed.next().await;
         // Drop without sending a response.
-    });
+    }));
 
-    let mut client = WireframeClient::builder()
-        .connect(addr)
-        .await
-        .expect("connect client");
+    run_finite_server(server, async move {
+        let mut client = WireframeClient::builder().connect(addr).await?;
 
-    let payload = Ping(9);
-    let result: Result<Ping, ClientError> = client.call(&payload).await;
-    assert!(
-        matches!(result, Err(ClientError::Wireframe(WireframeError::Io(_)))),
-        "client should map transport disconnects to WireframeError::Io"
-    );
+        let payload = Ping(9);
+        let result: Result<Ping, ClientError> = client.call(&payload).await;
+        assert!(
+            matches!(result, Err(ClientError::Wireframe(WireframeError::Io(_)))),
+            "client should map transport disconnects to WireframeError::Io"
+        );
 
-    server.await.expect("join server task");
+        drop(client);
+        Ok::<(), BodyError>(())
+    })
+    .await
+    .expect("the guarded disconnect body must not fail");
 }
 
 #[tokio::test]
@@ -211,7 +232,8 @@ async fn client_surfaces_oversized_frame_failures_as_wireframe_io() {
         .local_addr()
         .expect("read local address for test listener");
 
-    let server = tokio::spawn(async move {
+    let (asserted, mut assertion_complete) = tokio::sync::oneshot::channel();
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("server accepts connection");
         let codec = LengthDelimitedCodec::builder()
             .max_frame_length(server_max_frame_length)
@@ -222,22 +244,33 @@ async fn client_surfaces_oversized_frame_failures_as_wireframe_io() {
             matches!(result, Some(Err(_))),
             "server should reject oversized frame"
         );
-    });
+        let _asserted = asserted.send(());
+    }));
 
-    let mut client = WireframeClient::builder()
-        .codec_config(ClientCodecConfig::default().max_frame_length(client_max_frame_length))
-        .connect(addr)
-        .await
-        .expect("connect client");
-    let payload = ClientPayload {
-        data: vec![7_u8; oversized_payload_len],
-    };
+    run_finite_server(server, async move {
+        let mut client = WireframeClient::builder()
+            .codec_config(ClientCodecConfig::default().max_frame_length(client_max_frame_length))
+            .connect(addr)
+            .await?;
+        let payload = ClientPayload {
+            data: vec![7_u8; oversized_payload_len],
+        };
 
-    let result: Result<ClientPayload, ClientError> = client.call(&payload).await;
-    assert!(
-        matches!(result, Err(ClientError::Wireframe(WireframeError::Io(_)))),
-        "client should map oversize transport failures to WireframeError::Io"
-    );
+        let result: Result<ClientPayload, ClientError> = client.call(&payload).await;
+        assert!(
+            matches!(result, Err(ClientError::Wireframe(WireframeError::Io(_)))),
+            "client should map oversize transport failures to WireframeError::Io"
+        );
 
-    server.await.expect("join server task");
+        drop(client);
+        Ok::<(), BodyError>(())
+    })
+    .await
+    .expect("the guarded oversized-frame body must not fail");
+    assertion_complete
+        .try_recv()
+        .expect("the server's oversized-frame assertion must finish before the test returns");
 }
+
+#[path = "client_runtime/finite_server_tests.rs"]
+mod finite_server_tests;

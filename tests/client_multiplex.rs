@@ -22,8 +22,6 @@ mod termination;
 #[path = "client_multiplex/typed_calls.rs"]
 mod typed_calls;
 
-use std::sync::Arc;
-
 use bytes::Bytes;
 use support::{
     CALL_TIMEOUT,
@@ -32,12 +30,15 @@ use support::{
     check,
     check_eq,
     check_session_closed,
-    frame_key,
+    dropped_waiter_peer,
     parse_header,
     read_frame,
+    reverse_order_peer,
+    run_peer_scenario,
+    wait_for_drain,
     write_reply,
 };
-use tokio::{sync::Notify, time::timeout};
+use tokio::time::timeout;
 use wireframe::{byte_order::write_network_u32, client::ClientError};
 use wireframe_testing::TestResult;
 
@@ -78,142 +79,96 @@ async fn native_header_carries_the_key_and_the_payload_is_unchanged() -> TestRes
 
 #[tokio::test]
 async fn replies_are_routed_out_of_order_to_their_waiters() -> TestResult {
-    let mut session = Session::new(4);
-    let mut peer = session.take_peer()?;
-    let both_received = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let peer_both_received = Arc::clone(&both_received);
-    let peer_release = Arc::clone(&release);
-    let peer_task = tokio::spawn(async move {
-        // Record the order the requests arrive in, so the replies are
-        // guaranteed to leave in the opposite order whatever the scheduler
-        // does with the two calling tasks.
-        let first_key = frame_key(&read_frame(&mut peer).await?)?;
-        let second_key = frame_key(&read_frame(&mut peer).await?)?;
-        peer_both_received.notify_one();
-        peer_release.notified().await;
-        write_reply(&mut peer, second_key, &write_network_u32(second_key)).await?;
-        write_reply(&mut peer, first_key, &write_network_u32(first_key)).await?;
-        Ok::<(), std::io::Error>(())
-    });
+    run_peer_scenario(4, reverse_order_peer, async |session, signals| {
+        let first_handle = session.handle.clone();
+        let first = tokio::spawn(async move {
+            first_handle
+                .call_payload(10, Bytes::from_static(b"ten?"))
+                .await
+        });
+        let second_handle = session.handle.clone();
+        let second = tokio::spawn(async move {
+            second_handle
+                .call_payload(11, Bytes::from_static(b"eleven?"))
+                .await
+        });
 
-    let first_handle = session.handle.clone();
-    let first = tokio::spawn(async move {
-        first_handle
-            .call_payload(10, Bytes::from_static(b"ten?"))
-            .await
-    });
-    let second_handle = session.handle.clone();
-    let second = tokio::spawn(async move {
-        second_handle
-            .call_payload(11, Bytes::from_static(b"eleven?"))
-            .await
-    });
+        timeout(CALL_TIMEOUT, signals.both_received.notified()).await?;
+        check_eq(
+            session.handle.pending_count(),
+            2,
+            "both requests must be outstanding before any reply",
+        )?;
+        signals.release.notify_one();
 
-    timeout(CALL_TIMEOUT, both_received.notified()).await?;
-    check_eq(
-        session.handle.pending_count(),
-        2,
-        "both requests must be outstanding before any reply",
-    )?;
-    release.notify_one();
-
-    let first_reply = timeout(CALL_TIMEOUT, first).await???;
-    let second_reply = timeout(CALL_TIMEOUT, second).await???;
-    check_eq(
-        first_reply.transaction_id,
-        10,
-        "first reply must match its key",
-    )?;
-    check(
-        first_reply.payload == Bytes::copy_from_slice(&write_network_u32(10)),
-        "first reply must carry the payload addressed to its key",
-    )?;
-    check_eq(
-        second_reply.transaction_id,
-        11,
-        "second reply must match its key",
-    )?;
-    check(
-        second_reply.payload == Bytes::copy_from_slice(&write_network_u32(11)),
-        "second reply must carry the payload addressed to its key",
-    )?;
-
-    timeout(CALL_TIMEOUT, peer_task).await???;
-    session.shutdown().await
+        let first_reply = timeout(CALL_TIMEOUT, first).await???;
+        let second_reply = timeout(CALL_TIMEOUT, second).await???;
+        check_eq(
+            first_reply.transaction_id,
+            10,
+            "first reply must match its key",
+        )?;
+        check(
+            first_reply.payload == Bytes::copy_from_slice(&write_network_u32(10)),
+            "first reply must carry the payload addressed to its key",
+        )?;
+        check_eq(
+            second_reply.transaction_id,
+            11,
+            "second reply must match its key",
+        )?;
+        check(
+            second_reply.payload == Bytes::copy_from_slice(&write_network_u32(11)),
+            "second reply must carry the payload addressed to its key",
+        )?;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
 async fn dropping_one_waiter_does_not_strand_the_other() -> TestResult {
-    let mut session = Session::new(4);
-    let mut peer = session.take_peer()?;
-    let both_received = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let late_reply = Arc::new(Notify::new());
-    let peer_hold = Arc::new(Notify::new());
-    let peer_both_received = Arc::clone(&both_received);
-    let peer_release = Arc::clone(&release);
-    let peer_late_reply = Arc::clone(&late_reply);
-    let peer_hold_for_task = Arc::clone(&peer_hold);
-    let peer_task = tokio::spawn(async move {
-        let _first = read_frame(&mut peer).await?;
-        let _second = read_frame(&mut peer).await?;
-        peer_both_received.notify_one();
-        peer_release.notified().await;
-        write_reply(&mut peer, 11, b"survivor").await?;
-        // Hold the abandoned key's reply until the test has observed it.
-        peer_late_reply.notified().await;
-        write_reply(&mut peer, 10, b"abandoned").await?;
-        // Stay connected until the test has observed the key's release, so a
-        // zero count cannot come from EOF settlement instead.
-        peer_hold_for_task.notified().await;
-        Ok::<(), std::io::Error>(())
-    });
+    run_peer_scenario(4, dropped_waiter_peer, async |session, signals| {
+        let doomed_handle = session.handle.clone();
+        let doomed = tokio::spawn(async move {
+            doomed_handle
+                .call_payload(10, Bytes::from_static(b"a"))
+                .await
+        });
+        let survivor_handle = session.handle.clone();
+        let survivor = tokio::spawn(async move {
+            survivor_handle
+                .call_payload(11, Bytes::from_static(b"b"))
+                .await
+        });
 
-    let doomed_handle = session.handle.clone();
-    let doomed = tokio::spawn(async move {
-        doomed_handle
-            .call_payload(10, Bytes::from_static(b"a"))
-            .await
-    });
-    let survivor_handle = session.handle.clone();
-    let survivor = tokio::spawn(async move {
-        survivor_handle
-            .call_payload(11, Bytes::from_static(b"b"))
-            .await
-    });
+        timeout(CALL_TIMEOUT, signals.both_received.notified()).await?;
+        doomed.abort();
+        let _aborted = doomed.await;
+        signals.release.notify_one();
 
-    timeout(CALL_TIMEOUT, both_received.notified()).await?;
-    doomed.abort();
-    let _aborted = doomed.await;
-    release.notify_one();
+        let survivor_reply = timeout(CALL_TIMEOUT, survivor).await???;
+        check(
+            survivor_reply.payload == Bytes::from_static(b"survivor"),
+            "the live waiter must receive its own reply",
+        )?;
+        check_eq(
+            session.handle.pending_count(),
+            1,
+            "the abandoned key stays reserved until its reply arrives",
+        )?;
+        signals.late_reply.notify_one();
 
-    let survivor_reply = timeout(CALL_TIMEOUT, survivor).await???;
-    check(
-        survivor_reply.payload == Bytes::from_static(b"survivor"),
-        "the live waiter must receive its own reply",
-    )?;
-    check_eq(
-        session.handle.pending_count(),
-        1,
-        "the abandoned key stays reserved until its reply arrives",
-    )?;
-    late_reply.notify_one();
-
-    timeout(CALL_TIMEOUT, async {
-        while session.handle.pending_count() != 0 {
-            tokio::task::yield_now().await;
-        }
+        wait_for_drain(&session.handle).await?;
+        check_eq(
+            session.handle.unmatched_frames(),
+            1,
+            "the late reply reached no waiter and is unmatched",
+        )?;
+        signals.peer_release.notify_one();
+        Ok(())
     })
-    .await?;
-    check_eq(
-        session.handle.unmatched_frames(),
-        1,
-        "the late reply reached no waiter and is unmatched",
-    )?;
-    peer_hold.notify_one();
-    timeout(CALL_TIMEOUT, peer_task).await???;
-    session.shutdown().await
+    .await
 }
 
 #[tokio::test]

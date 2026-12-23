@@ -29,7 +29,6 @@ use super::support::{
     bounded,
     close_client,
     connect,
-    finish_server,
     send_envelope,
     serve_routes_within,
 };
@@ -110,47 +109,51 @@ async fn a_continuation_after_the_read_wait_deadline_times_out_once() {
     )
     .await
     .expect("the server starts");
-    let mut client = connect(server.address).await.expect("the client connects");
+    server
+        .run(async move |running| {
+            let mut client = connect(running.address).await.expect("the client connects");
 
-    let first = test_helpers::first_frame_payload(LIVE_KEY.into(), b"alpha", false, None)
-        .expect("the first frame is well formed");
-    send_envelope(&mut client, STREAM_ROUTE, &first)
-        .await
-        .expect("the first frame is sent");
-    // The handler has the first chunk, so the partial was admitted and the
-    // loop has moved on. Let the one-millisecond deadline pass while it waits
-    // for the next frame.
-    bounded(
-        "the handler receiving the first chunk",
-        first_chunk_seen.notified(),
-    )
-    .await
-    .expect("the handler receives the first chunk");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+            let first = test_helpers::first_frame_payload(LIVE_KEY.into(), b"alpha", false, None)
+                .expect("the first frame is well formed");
+            send_envelope(&mut client, STREAM_ROUTE, &first)
+                .await
+                .expect("the first frame is sent");
+            // The handler has the first chunk, so the partial was admitted and
+            // the loop has moved on. Let the one-millisecond deadline pass while
+            // it waits for the next frame.
+            bounded(
+                "the handler receiving the first chunk",
+                first_chunk_seen.notified(),
+            )
+            .await
+            .expect("the handler receives the first chunk");
+            tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let last = test_helpers::continuation_frame_payload(LIVE_KEY.into(), 1.into(), b"beta", true)
-        .expect("the continuation frame is well formed");
-    send_envelope(&mut client, STREAM_ROUTE, &last)
-        .await
-        .expect("the continuation is sent");
-    wait_for_a_recorded_error(&observed)
-        .await
-        .expect("the body observes its error");
+            let last =
+                test_helpers::continuation_frame_payload(LIVE_KEY.into(), 1.into(), b"beta", true)
+                    .expect("the continuation frame is well formed");
+            send_envelope(&mut client, STREAM_ROUTE, &last)
+                .await
+                .expect("the continuation is sent");
+            wait_for_a_recorded_error(&observed)
+                .await
+                .expect("the body observes its error");
 
-    // A duplicate notification would surface as a second recorded error.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let kinds = observed
-        .lock()
-        .expect("the observer lock is not poisoned")
-        .clone();
-    assert_eq!(
-        kinds,
-        vec![io::ErrorKind::TimedOut],
-        "the body must receive exactly one timeout"
-    );
+            // A duplicate notification would surface as a second recorded error.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let kinds = observed
+                .lock()
+                .expect("the observer lock is not poisoned")
+                .clone();
+            assert_eq!(
+                kinds,
+                vec![io::ErrorKind::TimedOut],
+                "the body must receive exactly one timeout"
+            );
 
-    close_client(&mut client).await.expect("the client closes");
-    finish_server(server)
+            close_client(&mut client).await.expect("the client closes");
+            Ok(())
+        })
         .await
         .expect("the server shuts down cleanly");
 }

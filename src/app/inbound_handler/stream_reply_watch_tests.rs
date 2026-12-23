@@ -27,7 +27,6 @@ use super::watch_support::{
     App,
     Client,
     STEP_WAIT,
-    Scenario,
     bounded_for,
     ensure,
     open_body,
@@ -148,22 +147,12 @@ fn expiry_app(started: Arc<Notify>) -> TestResult<App> {
         .map(|app| app.fragmentation(fragmentation))
 }
 
-/// Await `connection`, requiring it to end at the peer-close grace.
+/// The connection joined within the grace window, having ended at the grace.
 ///
 /// The window opens when the peer half-closes, but the grace is armed when the
 /// loop observes it, so the upper bound allows a whole step for that to happen.
 /// A connection that waits for the peer to finish reading instead never ends.
-async fn ends_at_the_grace(
-    connection: tokio::task::JoinHandle<std::io::Result<()>>,
-    window: Instant,
-) -> TestResult {
-    let joined = bounded_for(
-        PEER_CLOSED_RESPONSE_GRACE + STEP_WAIT,
-        "the connection ending after the peer half-closed",
-        connection,
-    )
-    .await?;
-    joined??;
+fn ends_at_the_grace(window: Instant) -> TestResult {
     let elapsed = window.elapsed();
     ensure(
         elapsed >= PEER_CLOSED_RESPONSE_GRACE,
@@ -199,19 +188,21 @@ async fn read_buffered(client: &mut Client) -> TestResult<usize> {
 #[tokio::test(start_paused = true)]
 async fn a_live_reply_is_bounded_when_the_peer_stops_reading() -> TestResult {
     let started = Arc::new(Notify::new());
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection_buffering(bulk_app(Arc::clone(&started))?, TRANSPORT_CAPACITY).await?;
+    let scenario =
+        spawn_connection_buffering(bulk_app(Arc::clone(&started))?, TRANSPORT_CAPACITY).await?;
 
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    ensure(
-        read_buffered(&mut client).await? > 0,
-        "the handler's reply must reach the transport before the peer leaves",
-    )?;
-    SinkExt::<Bytes>::close(&mut client).await?;
-    let window = Instant::now();
-    ends_at_the_grace(connection, window).await
+    let (window, _client) = scenario
+        .run_within(PEER_CLOSED_RESPONSE_GRACE + STEP_WAIT, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            ensure(
+                read_buffered(client).await? > 0,
+                "the handler's reply must reach the transport before the peer leaves",
+            )?;
+            SinkExt::<Bytes>::close(client).await?;
+            Ok(Instant::now())
+        })
+        .await?;
+    ends_at_the_grace(window)
 }
 
 /// A truncated body's reply stops the parked drain.
@@ -223,22 +214,23 @@ async fn a_live_reply_is_bounded_when_the_peer_stops_reading() -> TestResult {
 async fn a_cancelled_live_reply_does_not_drain_parked_messages() -> TestResult {
     let served = Arc::new(AtomicBool::new(false));
     let started = Arc::new(Notify::new());
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection_buffering(
+    let scenario = spawn_connection_buffering(
         truncated_app(Arc::clone(&started), Arc::clone(&served))?,
         TRANSPORT_CAPACITY,
     )
     .await?;
 
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    send_complete(&mut client, PARKED_ROUTE, PARKED_KEY, b"parked").await?;
-    // The half-close truncates the live body, whose handler answers with a
-    // reply the peer never reads.
-    SinkExt::<Bytes>::close(&mut client).await?;
-    let window = Instant::now();
-    ends_at_the_grace(connection, window).await?;
+    let (window, _client) = scenario
+        .run_within(PEER_CLOSED_RESPONSE_GRACE + STEP_WAIT, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            send_complete(client, PARKED_ROUTE, PARKED_KEY, b"parked").await?;
+            // The half-close truncates the live body, whose handler answers
+            // with a reply the peer never reads.
+            SinkExt::<Bytes>::close(client).await?;
+            Ok(Instant::now())
+        })
+        .await?;
+    ends_at_the_grace(window)?;
 
     ensure(
         !served.load(Ordering::SeqCst),
@@ -255,20 +247,23 @@ async fn a_cancelled_live_reply_does_not_drain_parked_messages() -> TestResult {
 #[tokio::test(start_paused = true)]
 async fn an_expired_body_reply_is_bounded_when_the_peer_stops_reading() -> TestResult {
     let started = Arc::new(Notify::new());
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection_buffering(expiry_app(Arc::clone(&started))?, TRANSPORT_CAPACITY).await?;
+    let scenario =
+        spawn_connection_buffering(expiry_app(Arc::clone(&started))?, TRANSPORT_CAPACITY).await?;
 
-    open_body(&mut client, EXPIRY_ROUTE, EXPIRY_KEY, &started).await?;
-    // The assembly ages on the wall clock, not the paused runtime clock, so the
-    // timeout has to pass for real. The loop's read wake-up then reports it.
-    std::thread::sleep(EXPIRY_SETTLE);
-    ensure(
-        read_buffered(&mut client).await? > 0,
-        "the expired body's reply must reach the transport before the peer leaves",
-    )?;
-    SinkExt::<Bytes>::close(&mut client).await?;
-    let window = Instant::now();
-    ends_at_the_grace(connection, window).await
+    let (window, _client) = scenario
+        .run_within(PEER_CLOSED_RESPONSE_GRACE + STEP_WAIT, async |client| {
+            open_body(client, EXPIRY_ROUTE, EXPIRY_KEY, &started).await?;
+            // The assembly ages on the wall clock, not the paused runtime
+            // clock, so the timeout has to pass for real. The loop's read
+            // wake-up then reports it.
+            std::thread::sleep(EXPIRY_SETTLE);
+            ensure(
+                read_buffered(client).await? > 0,
+                "the expired body's reply must reach the transport before the peer leaves",
+            )?;
+            SinkExt::<Bytes>::close(client).await?;
+            Ok(Instant::now())
+        })
+        .await?;
+    ends_at_the_grace(window)
 }

@@ -5046,15 +5046,18 @@ in `tests/fixtures/client_lifecycle.rs` and the precedent in
 `tests/fixtures/client_preamble/mod.rs`.
 
 **The server-task cleanup contract**, as implemented by `ServerTaskGuard` in
-`src/test_helpers/server_task.rs`: a helper that spawns a server moves the
+`src/test_helpers/server_task/mod.rs`: a helper that spawns a server moves the
 handle into the guard *before* it builds a client, so every exit path owns the
 task. `run_and_join` covers a server whose loop ends with the client: on
 success it joins the task and returns both the body and the server outcomes, so
 a `JoinError` or the server's own I/O error reaches the caller. `run_and_abort`
 covers a long-lived sample server: on success it aborts and awaits the task,
-treating the cancellation as clean.
+treating the cancellation as clean. `run_and_join_within(bound, body)` is
+`run_and_join` with an upper bound on the server join: an expired bound aborts
+and awaits the task before reporting the timeout, and a body error or panic
+still aborts and awaits the task before propagating.
 
-Both runners abort and await the task *before* propagating a body error or
+Each runner aborts and awaits the task *before* propagating a body error or
 resuming a body panic, so the body outcome takes precedence over anything
 cleanup observes. Connection setup, the test's assertions, and the client's
 last use belong inside the guarded body; that is what puts their errors and
@@ -5065,20 +5068,125 @@ fallback for a cleanup future that is itself cancelled: cancellation cannot
 await, so the task stops but its outcome is discarded. It is not a substitute
 for the runners, because it observes nothing.
 
+A test that reads a response frame by frame cannot know how long the serve loop
+needs to finish, but it must still fail rather than hang if the loop stalls in
+cleanup. `join_within(bound)` is `join` with an upper bound: it returns
+`JoinOutcome::Finished`, `Failed`, or `TimedOut`, and the expired path aborts
+and awaits the task, so the caller reports the timeout knowing nothing is still
+running. Do not wrap a consuming `join` in `tokio::time::timeout`: cancelling
+that future drops the guard, and the task is stopped without being observed.
+The bound belongs on the guard, not on the future around it.
+
 The rule, by server lifetime: **join naturally a server whose loop is bounded
 by its client; abort and await a long-lived server once the body succeeds,
 because a natural join there has no disconnect to end it; and on the failure
-and panic paths always abort and await, whatever the server.**
+and panic paths always abort and await, whatever the server.** Where that join
+could stall, bound it with `join_within` instead of a timeout around the future.
 
-The contract covers `with_echo_client` in `src/client/tests/tracing.rs`,
+New and changed async harnesses that spawn a server task must follow this
+contract. Adoption across the existing suite was tracked by
+[#942](https://github.com/leynos/wireframe/issues/942), and does not cover
+every helper task: a short-lived producer or client driver owned by a test is
+not a server task. Harnesses that follow the contract include
+`with_echo_client` in `src/client/tests/tracing.rs`,
 `run_hook_test_with_server` in `src/client/tests/request_hooks_support.rs`, the
 messaging unit tests in `src/client/tests/messaging.rs`, the sample-server
-integration tests in `tests/client_runtime.rs`, and the `ClientMessagingWorld`
-and `ClientTracingWorld` BDD fixtures. Streaming `TestServer` guards, the
-send-streaming, streaming, and request-hooks BDD worlds,
-`src/test_helpers/pool_client.rs`, and the bounded drop cleanup in
-`WireframePair` still own their tasks directly; migrating them is tracked by
-[#942](https://github.com/leynos/wireframe/issues/942).
+integration tests in `tests/client_runtime.rs`, the streaming `TestServer`
+guards in `src/client/tests/streaming_infra.rs` and
+`src/client/tests/send_streaming_infra.rs`, the guarded `ByteSink` recording
+peer in `tests/common/byte_sink.rs`, the send-streaming, streaming, and
+request-hooks BDD worlds, the panic, codec-stateful, client-lifecycle, and
+client-preamble fixtures, the pooled-client fixture in
+`src/test_helpers/pool_client.rs`, the server-side lifecycle and
+terminator-observation tests, the typed preamble lifecycle support in
+`tests/preamble/typed_support.rs`, the inactivity connection fixture in
+`tests/common/inactivity_support.rs`, the connection-lifecycle composition test
+in `tests/connection_lifecycle/graceful_close_wins.rs`, the streaming watch
+support in `src/app/inbound_handler/stream_watch_support.rs`, the
+server-runtime unit tests, and the `ClientMessagingWorld` and
+`ClientTracingWorld` BDD fixtures. Other harnesses may still contain ad hoc
+server spawns; when touching one, move it onto the guard rather than copying
+its local pattern.
+
+`PoolTestServer` stops its accept loop through an awaited `shutdown` method and
+drains every accepted connection task before returning. Scenario wrappers call
+that method on success, error, and panic, so a pool test does not depend on
+`Drop` to stop its server. `run_pool_server_scenario` is the shared wrapper: it
+starts a fresh `PoolTestServer`, runs the body under an unwind boundary, awaits
+`shutdown` on every outcome, then returns the body's value or error or resumes
+its panic after cleanup.
+
+The paired harness catches panics in its client configuration and connector
+callbacks. `start_pair` disables the shutdown deadline, so the pair awaits the
+drain before resuming the panic. A stuck drain can hang the test.
+
+The generic `RunningWireframeServer` connector uses the configured shutdown
+deadline, which defaults to five seconds. If it expires, the panic resumes
+while in-flight work may still run. Dropping the handle requests shutdown
+without awaiting the drain.
+
+### Guarded test runners and outer deadlines
+
+Use a guarded runner whenever a test owns a spawned server or connection task.
+For a finite server whose loop should end with the client, use a natural join.
+For a long-lived sample that has no client event to end its loop, use an abort
+and join runner after the body succeeds. If natural completion can stall, use a
+bounded join so expiry aborts and awaits the task before reporting timeout.
+Body errors and panics still trigger cleanup first.
+
+The shared runners follow these rules. `Scenario::run_within` in
+`src/app/inbound_handler/stream_watch_support.rs` joins a connection under a
+bound, while `Scenario::run_and_abort` stops a long-lived connection after its
+body. `run_guarded` in `tests/common/server_streaming_scenario.rs` runs the
+producer and client body inside the bounded connection runner. The streaming
+`TestServer::run` and `run_with_client` methods in
+`src/client/tests/streaming_infra.rs`, and `run_scripted_stream` in the same
+module, naturally join their finite servers. `run_guarded` on `ReceivingServer`
+in `src/client/tests/send_streaming_infra.rs` also joins after the body closes
+the client. `run_pair` in `tests/common/pair_scenario.rs` awaits pair shutdown
+on success, error and panic.
+
+`Connection::run` and `Connection::run_within` in
+`tests/common/inactivity_support.rs` run the body with a `ConnectionPeer` and
+join the connection task. `run` uses `CLOSE_BOUND`, while `run_within` accepts
+a caller-supplied bound. `RawServer::run_and_abort` and
+`RawServer::run_and_collect` in
+`tests/client_fragmentation_assembly/support.rs` reap the raw server after
+client work. The collecting form also bounds receiver completion.
+`ByteSink::run_and_collect` in `tests/common/byte_sink.rs` bounds the sink join
+and returns the bytes it received. These runners keep finite work joined and
+give long-lived or potentially stalled tasks an awaited cleanup path.
+
+Use `Attempt::new` from `wireframe_testing/src/test_attempt.rs` before a
+fallible observation of a future that owns cleanup. It pins the future.
+`Attempt::ready` waits for completion and stores the result, so a later
+`Attempt::finish` can return it without polling the completed future again. If
+the future is pending, `finish` starts an inner watchdog. On expiry it calls
+the release callback to unblock parked work and continues awaiting completion.
+Run this sequence under an independent outer deadline.
+
+`test_runtime::run` and `run_multi` in `wireframe_testing/src/test_runtime.rs`
+impose an outer deadline independent of an operation's inner watchdog.
+`run_multi` supplies two workers for cases that need concurrent worker progress.
+`run_on` retains the runtime after a successful operation and consumes it on
+expiry. `reap` drops an owned runtime and checks that its tasks have stopped.
+The deadline covers cooperative async work. Non-yielding code and blocking
+destructors need process isolation because runtime shutdown cannot pre-empt
+them.
+
+`finish_pool_measurement` and the fallible `PoolHarness::close` method are
+benchmark helpers. `PoolHarness::close` now returns `Result<(), String>`. It
+closes the pool before shutting down the server. `finish_pool_measurement`
+preserves the measurement error if both operations fail and reports a cleanup
+failure after a successful measurement.
+
+`WireframePair` needs no `ServerTaskGuard`: its server is owned by a
+`RunningWireframeServer`, not a spawned `JoinHandle`, so there is no detached
+serve-loop task to leak. Its startup task is aborted if the awaiting future is
+cancelled and awaited on success, and the pair's documented `shutdown` path
+closes the client and awaits the drain. It cannot use `ServerTaskGuard` because
+`wireframe_testing` builds against `wireframe` without the `test-support`
+feature, where `test_helpers` is not compiled.
 
 **Loopback server helpers** in `src/client/tests/helpers.rs` — `bind_loopback`,
 `spawn_listener`, `spawn_frame_server`, and `is_expected_disconnect` — provide

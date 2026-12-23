@@ -17,6 +17,7 @@ use wireframe::{
     app::{Envelope, Packet, WireframeApp},
     fragment::{FragmentationConfig, Fragmenter, decode_fragment_payload},
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 
 #[path = "subtests.rs"]
@@ -40,6 +41,7 @@ use crate::fragment_helpers::{
     read_framed_response,
     read_reassembled_response,
     read_response_payload,
+    run_against_server,
     send_envelopes,
     spawn_app,
 };
@@ -58,7 +60,7 @@ struct FragmentHarness {
     /// Client end of the duplex connection.
     client: Framed<tokio::io::DuplexStream, LengthDelimitedCodec>,
     /// Server task driving the application.
-    server: tokio::task::JoinHandle<io::Result<()>>,
+    server: ServerTaskGuard<io::Result<()>>,
     /// Payloads observed by the handler.
     rx: mpsc::UnboundedReceiver<Vec<u8>>,
 }
@@ -90,26 +92,26 @@ async fn run_round_trip_test(
     let app = make_app(buffer_capacity, config, &tx)?;
     let (mut client, server) = spawn_app(app);
 
-    let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+    run_against_server(server, async {
+        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
 
-    let envelopes = build_envelopes(request, &config, should_fragment)?;
+        let envelopes = build_envelopes(request, &config, should_fragment)?;
 
-    send_envelopes(&mut client, &envelopes).await?;
-    SinkExt::<bytes::Bytes>::flush(&mut client).await?;
+        send_envelopes(&mut client, &envelopes).await?;
+        SinkExt::<bytes::Bytes>::flush(&mut client).await?;
 
-    assert_handler_observed(&mut rx, &payload).await?;
-    client.get_mut().shutdown().await?;
-    let response = read_response_payload(&mut client, &config).await?;
-    if response.payload != payload {
-        return Err(TestError::Assertion(format!(
-            "response payload mismatch: expected {payload:?}, got {:?}",
-            response.payload
-        )));
-    }
-
-    server.await??;
-
-    Ok(response)
+        assert_handler_observed(&mut rx, &payload).await?;
+        client.get_mut().shutdown().await?;
+        let response = read_response_payload(&mut client, &config).await?;
+        if response.payload != payload {
+            return Err(TestError::Assertion(format!(
+                "response payload mismatch: expected {payload:?}, got {:?}",
+                response.payload
+            )));
+        }
+        Ok::<_, TestError>(response)
+    })
+    .await
 }
 
 #[tokio::test]
@@ -171,47 +173,51 @@ async fn fragmentation_can_be_disabled_via_public_api() -> TestResult {
 
     let (mut client, server) = spawn_app(app);
 
-    // One byte past the cap proves the threshold is inert while fragmentation
-    // is disabled, rather than merely confirming a half-sized payload passes.
-    let payload_len = config
-        .fragment_payload_cap
-        .get()
-        .checked_add(1)
-        .ok_or(TestError::Setup("fragment payload cap overflow"))?;
-    let payload = vec![b'X'; payload_len];
-    let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
-    let serializer = BincodeSerializer;
-    let bytes = serializer.serialize(&request)?;
-    client.send(bytes::Bytes::from(bytes)).await?;
+    run_against_server(server, async {
+        // One byte past the cap proves the threshold is inert while
+        // fragmentation is disabled, rather than merely confirming a
+        // half-sized payload passes.
+        let payload_len = config
+            .fragment_payload_cap
+            .get()
+            .checked_add(1)
+            .ok_or(TestError::Setup("fragment payload cap overflow"))?;
+        let payload = vec![b'X'; payload_len];
+        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+        let serializer = BincodeSerializer;
+        let bytes = serializer.serialize(&request)?;
+        client.send(bytes::Bytes::from(bytes)).await?;
 
-    let observed = timeout(Duration::from_secs(1), rx.recv())
-        .await?
-        .ok_or(TestError::Setup("handler payload missing"))?;
-    if observed != payload {
-        return Err(TestError::Assertion(format!(
-            "observed payload mismatch: expected {payload:?}, got {observed:?}"
-        )));
-    }
+        let observed = timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or(TestError::Setup("handler payload missing"))?;
+        if observed != payload {
+            return Err(TestError::Assertion(format!(
+                "observed payload mismatch: expected {payload:?}, got {observed:?}"
+            )));
+        }
 
-    client.get_mut().shutdown().await?;
-    let response = timeout(
-        Duration::from_secs(1),
-        read_framed_response(&mut client, &config),
-    )
-    .await??;
-    if decode_fragment_payload(&response.payload)?.is_some() {
-        return Err(TestError::Assertion(
-            "expected no fragmentation when fragmentation is disabled".to_owned(),
-        ));
-    }
-    if response.frame_count != 1 {
-        return Err(TestError::Assertion(format!(
-            "a payload past the cap must still cross one frame when fragmentation is off, saw {}",
-            response.frame_count
-        )));
-    }
-
-    server.await??;
+        client.get_mut().shutdown().await?;
+        let response = timeout(
+            Duration::from_secs(1),
+            read_framed_response(&mut client, &config),
+        )
+        .await??;
+        if decode_fragment_payload(&response.payload)?.is_some() {
+            return Err(TestError::Assertion(
+                "expected no fragmentation when fragmentation is disabled".to_owned(),
+            ));
+        }
+        if response.frame_count != 1 {
+            return Err(TestError::Assertion(format!(
+                "a payload past the cap must still cross one frame when fragmentation is off, saw \
+                 {}",
+                response.frame_count
+            )));
+        }
+        Ok::<_, TestError>(())
+    })
+    .await?;
 
     Ok(())
 }
@@ -229,25 +235,27 @@ async fn fragmentation_is_opt_in_by_default() -> TestResult {
         .route(ROUTE_ID, handler)?;
     let (mut client, server) = spawn_app(app);
 
-    let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
-    let serializer = BincodeSerializer;
-    let bytes = serializer.serialize(&request)?;
-    client.send(bytes::Bytes::from(bytes)).await?;
-    client.get_mut().shutdown().await?;
+    run_against_server(server, async {
+        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+        let serializer = BincodeSerializer;
+        let bytes = serializer.serialize(&request)?;
+        client.send(bytes::Bytes::from(bytes)).await?;
+        client.get_mut().shutdown().await?;
 
-    assert_handler_observed(&mut rx, &payload).await?;
-    let response_bytes = timeout(Duration::from_secs(1), client.next())
-        .await?
-        .ok_or(TestError::Setup("response frame missing"))??;
-    let (response_env, _) = serializer.deserialize::<Envelope>(&response_bytes)?;
-    let response_payload = response_env.into_parts().into_payload();
-    if decode_fragment_payload(&response_payload)?.is_some() {
-        return Err(TestError::Assertion(
-            "default app should keep fragmentation disabled".to_owned(),
-        ));
-    }
-
-    server.await??;
+        assert_handler_observed(&mut rx, &payload).await?;
+        let response_bytes = timeout(Duration::from_secs(1), client.next())
+            .await?
+            .ok_or(TestError::Setup("response frame missing"))??;
+        let (response_env, _) = serializer.deserialize::<Envelope>(&response_bytes)?;
+        let response_payload = response_env.into_parts().into_payload();
+        if decode_fragment_payload(&response_payload)?.is_some() {
+            return Err(TestError::Assertion(
+                "default app should keep fragmentation disabled".to_owned(),
+            ));
+        }
+        Ok::<_, TestError>(())
+    })
+    .await?;
 
     Ok(())
 }
@@ -266,34 +274,36 @@ async fn duplicate_fragment_is_suppressed_and_reassembles(
     } = fragment_harness?;
     let fragmenter = Fragmenter::new(config.fragment_payload_cap);
 
-    let payload = vec![b'D'; 800];
-    let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
-    let mut fragments = fragment_envelope(&request, &fragmenter)?;
-    let duplicate = fragments
-        .first()
-        .cloned()
-        .ok_or(TestError::Setup("fragmenter produced no fragments"))?;
-    fragments.insert(1, duplicate);
+    run_against_server(server, async {
+        let payload = vec![b'D'; 800];
+        let request = Envelope::new(ROUTE_ID, CORRELATION, payload.clone());
+        let mut fragments = fragment_envelope(&request, &fragmenter)?;
+        let duplicate = fragments
+            .first()
+            .cloned()
+            .ok_or(TestError::Setup("fragmenter produced no fragments"))?;
+        fragments.insert(1, duplicate);
 
-    send_envelopes(&mut client, &fragments).await?;
-    SinkExt::<bytes::Bytes>::flush(&mut client).await?;
-    client.get_mut().shutdown().await?;
+        send_envelopes(&mut client, &fragments).await?;
+        SinkExt::<bytes::Bytes>::flush(&mut client).await?;
+        client.get_mut().shutdown().await?;
 
-    assert_handler_observed(&mut rx, &payload).await?;
-    if let Ok(Some(_)) = timeout(Duration::from_millis(200), rx.recv()).await {
-        return Err(TestError::Assertion(
-            "duplicate suppression should prevent duplicate handler delivery".to_owned(),
-        ));
-    }
+        assert_handler_observed(&mut rx, &payload).await?;
+        if let Ok(Some(_)) = timeout(Duration::from_millis(200), rx.recv()).await {
+            return Err(TestError::Assertion(
+                "duplicate suppression should prevent duplicate handler delivery".to_owned(),
+            ));
+        }
 
-    let response = read_reassembled_response(&mut client, &config).await?;
-    if response != payload {
-        return Err(TestError::Assertion(
-            "reassembled payload mismatch after duplicate suppression".to_owned(),
-        ));
-    }
-
-    server.await??;
+        let response = read_reassembled_response(&mut client, &config).await?;
+        if response != payload {
+            return Err(TestError::Assertion(
+                "reassembled payload mismatch after duplicate suppression".to_owned(),
+            ));
+        }
+        Ok::<_, TestError>(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -311,63 +321,65 @@ async fn interleaved_fragment_streams_reassemble_independently(
     } = fragment_harness?;
     let fragmenter = Fragmenter::new(config.fragment_payload_cap);
 
-    let payload_a = vec![b'A'; 800];
-    let payload_b = vec![b'B'; 900];
-    let request_a = Envelope::new(ROUTE_ID, Some(101), payload_a.clone());
-    let request_b = Envelope::new(ROUTE_ID, Some(202), payload_b.clone());
-    let fragments_a = fragment_envelope(&request_a, &fragmenter)?;
-    let fragments_b = fragment_envelope(&request_b, &fragmenter)?;
+    run_against_server(server, async {
+        let payload_a = vec![b'A'; 800];
+        let payload_b = vec![b'B'; 900];
+        let request_a = Envelope::new(ROUTE_ID, Some(101), payload_a.clone());
+        let request_b = Envelope::new(ROUTE_ID, Some(202), payload_b.clone());
+        let fragments_a = fragment_envelope(&request_a, &fragmenter)?;
+        let fragments_b = fragment_envelope(&request_b, &fragmenter)?;
 
-    let mut interleaved = Vec::with_capacity(fragments_a.len() + fragments_b.len());
-    let mut idx = 0usize;
-    while idx < fragments_a.len() || idx < fragments_b.len() {
-        if let Some(fragment) = fragments_a.get(idx) {
-            interleaved.push(fragment.clone());
+        let mut interleaved = Vec::with_capacity(fragments_a.len() + fragments_b.len());
+        let mut idx = 0usize;
+        while idx < fragments_a.len() || idx < fragments_b.len() {
+            if let Some(fragment) = fragments_a.get(idx) {
+                interleaved.push(fragment.clone());
+            }
+            if let Some(fragment) = fragments_b.get(idx) {
+                interleaved.push(fragment.clone());
+            }
+            idx += 1;
         }
-        if let Some(fragment) = fragments_b.get(idx) {
-            interleaved.push(fragment.clone());
+
+        send_envelopes(&mut client, &interleaved).await?;
+        SinkExt::<bytes::Bytes>::flush(&mut client).await?;
+        client.get_mut().shutdown().await?;
+
+        let response_a = timeout(
+            Duration::from_secs(1),
+            read_reassembled_response(&mut client, &config),
+        )
+        .await??;
+        let response_b = timeout(
+            Duration::from_secs(1),
+            read_reassembled_response(&mut client, &config),
+        )
+        .await??;
+        let mut observed_responses = vec![response_a, response_b];
+        observed_responses.sort();
+        let mut expected_payloads = vec![payload_a.clone(), payload_b.clone()];
+        expected_payloads.sort();
+        if observed_responses != expected_payloads {
+            return Err(TestError::Assertion(
+                "interleaved responses were not reassembled correctly".to_owned(),
+            ));
         }
-        idx += 1;
-    }
 
-    send_envelopes(&mut client, &interleaved).await?;
-    SinkExt::<bytes::Bytes>::flush(&mut client).await?;
-    client.get_mut().shutdown().await?;
-
-    let response_a = timeout(
-        Duration::from_secs(1),
-        read_reassembled_response(&mut client, &config),
-    )
-    .await??;
-    let response_b = timeout(
-        Duration::from_secs(1),
-        read_reassembled_response(&mut client, &config),
-    )
-    .await??;
-    let mut observed_responses = vec![response_a, response_b];
-    observed_responses.sort();
-    let mut expected_payloads = vec![payload_a.clone(), payload_b.clone()];
-    expected_payloads.sort();
-    if observed_responses != expected_payloads {
-        return Err(TestError::Assertion(
-            "interleaved responses were not reassembled correctly".to_owned(),
-        ));
-    }
-
-    let first = timeout(Duration::from_secs(1), rx.recv())
-        .await?
-        .ok_or(TestError::Setup("first handler payload missing"))?;
-    let second = timeout(Duration::from_secs(1), rx.recv())
-        .await?
-        .ok_or(TestError::Setup("second handler payload missing"))?;
-    let mut observed_requests = vec![first, second];
-    observed_requests.sort();
-    if observed_requests != expected_payloads {
-        return Err(TestError::Assertion(
-            "interleaved reassembly delivered unexpected handler payloads".to_owned(),
-        ));
-    }
-
-    server.await??;
+        let first = timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or(TestError::Setup("first handler payload missing"))?;
+        let second = timeout(Duration::from_secs(1), rx.recv())
+            .await?
+            .ok_or(TestError::Setup("second handler payload missing"))?;
+        let mut observed_requests = vec![first, second];
+        observed_requests.sort();
+        if observed_requests != expected_payloads {
+            return Err(TestError::Assertion(
+                "interleaved reassembly delivered unexpected handler payloads".to_owned(),
+            ));
+        }
+        Ok::<_, TestError>(())
+    })
+    .await?;
     Ok(())
 }

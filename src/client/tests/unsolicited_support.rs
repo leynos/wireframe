@@ -54,14 +54,30 @@ pub(super) fn router<P>(capacity: usize) -> (UnsolicitedRouter<P>, mpsc::Receive
     UnsolicitedRouter::channel(non_zero)
 }
 
-/// A classifier that treats message identifier [`PUSH_ID`] as unsolicited even
-/// when its correlation identifier coincides with the in-flight request.
-pub(super) fn notification_classifier(packet: &TestStreamEnvelope, expected: u64) -> InboundClass {
+/// Classify a frame, assigning `push_class` to messages with identifier
+/// [`PUSH_ID`].
+fn classify_with_push(
+    packet: &TestStreamEnvelope,
+    expected: u64,
+    push_class: InboundClass,
+) -> InboundClass {
     if packet.id == PUSH_ID {
-        InboundClass::Unsolicited
+        push_class
     } else if packet.correlation_id() == Some(expected) {
         InboundClass::Reply
     } else {
         InboundClass::Unsolicited
     }
+}
+
+/// A classifier that treats message identifier [`PUSH_ID`] as unsolicited even
+/// when its correlation identifier coincides with the in-flight request.
+pub(super) fn notification_classifier(packet: &TestStreamEnvelope, expected: u64) -> InboundClass {
+    classify_with_push(packet, expected, InboundClass::Unsolicited)
+}
+
+/// A classifier that discards message identifier [`PUSH_ID`] even when its
+/// correlation identifier coincides with the in-flight request.
+pub(super) fn ignoring_push_classifier(packet: &TestStreamEnvelope, expected: u64) -> InboundClass {
+    classify_with_push(packet, expected, InboundClass::Ignore)
 }

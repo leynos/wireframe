@@ -36,22 +36,27 @@ fn split_frame(frame: &[u8]) -> (usize, bool, &[u8]) {
 #[rstest]
 #[tokio::test]
 async fn headers_carry_each_chunks_length_and_final_flag() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
+    let server = spawn_receiving_server().await?;
     let body = test_body(250);
-    let config = SendStreamingConfig::default()
-        .with_chunk_size(100)
-        .with_max_header_len(5);
 
-    let outcome = client
-        .send_streaming_with_header(length_and_flag, &body[..], config)
+    let body_slice = body.as_slice();
+    let (outcome, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let config = SendStreamingConfig::default()
+                .with_chunk_size(100)
+                .with_max_header_len(5);
+            let outcome = client
+                .send_streaming_with_header(length_and_flag, body_slice, config)
+                .await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(outcome)
+        })
         .await?;
     if outcome.frames_sent() != 3 {
         return Err(format!("expected 3 frames, got {}", outcome.frames_sent()).into());
     }
-
-    drop(client);
-    let received = server.collect_frames().await?;
     if received.len() != 3 {
         return Err(format!("server received {} frames", received.len()).into());
     }
@@ -81,21 +86,25 @@ async fn headers_carry_each_chunks_length_and_final_flag() -> TestResult {
 #[rstest]
 #[tokio::test]
 async fn an_empty_body_emits_no_frames() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
-    let config = SendStreamingConfig::default()
-        .with_chunk_size(100)
-        .with_max_header_len(5);
+    let server = spawn_receiving_server().await?;
 
-    let outcome = client
-        .send_streaming_with_header(length_and_flag, &[][..], config)
+    let (outcome, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let config = SendStreamingConfig::default()
+                .with_chunk_size(100)
+                .with_max_header_len(5);
+            let outcome = client
+                .send_streaming_with_header(length_and_flag, &[][..], config)
+                .await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(outcome)
+        })
         .await?;
     if outcome.frames_sent() != 0 {
         return Err(format!("expected no frames, got {}", outcome.frames_sent()).into());
     }
-
-    drop(client);
-    let received = server.collect_frames().await?;
     if !received.is_empty() {
         return Err(format!("server received {} frames", received.len()).into());
     }
@@ -105,14 +114,21 @@ async fn an_empty_body_emits_no_frames() -> TestResult {
 #[rstest]
 #[tokio::test]
 async fn a_missing_header_budget_is_rejected_before_writing() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
-    let config = SendStreamingConfig::default().with_chunk_size(100);
+    let server = spawn_receiving_server().await?;
 
-    let error = client
-        .send_streaming_with_header(length_and_flag, &[0_u8; 32][..], config)
-        .await
-        .expect_err("a dynamic header needs a declared length");
+    let (error, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let config = SendStreamingConfig::default().with_chunk_size(100);
+            let error = client
+                .send_streaming_with_header(length_and_flag, &[0_u8; 32][..], config)
+                .await
+                .expect_err("a dynamic header needs a declared length");
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(error)
+        })
+        .await?;
     match error {
         ClientError::Wireframe(crate::WireframeError::Io(err)) => {
             if err.kind() != io::ErrorKind::InvalidInput {
@@ -122,8 +138,6 @@ async fn a_missing_header_budget_is_rejected_before_writing() -> TestResult {
         other => return Err(format!("expected an I/O error, got {other:?}").into()),
     }
 
-    drop(client);
-    let received = server.collect_frames().await?;
     if !received.is_empty() {
         return Err("no frame may be written after the configuration error".into());
     }
@@ -133,16 +147,23 @@ async fn a_missing_header_budget_is_rejected_before_writing() -> TestResult {
 #[rstest]
 #[tokio::test]
 async fn a_header_longer_than_declared_is_rejected_before_writing() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
-    let config = SendStreamingConfig::default()
-        .with_chunk_size(100)
-        .with_max_header_len(3);
+    let server = spawn_receiving_server().await?;
 
-    let error = client
-        .send_streaming_with_header(length_and_flag, &[0_u8; 32][..], config)
-        .await
-        .expect_err("the generated header exceeds its declaration");
+    let (error, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let config = SendStreamingConfig::default()
+                .with_chunk_size(100)
+                .with_max_header_len(3);
+            let error = client
+                .send_streaming_with_header(length_and_flag, &[0_u8; 32][..], config)
+                .await
+                .expect_err("the generated header exceeds its declaration");
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(error)
+        })
+        .await?;
     match error {
         ClientError::Wireframe(crate::WireframeError::Io(err)) => {
             if err.kind() != io::ErrorKind::InvalidInput {
@@ -152,8 +173,6 @@ async fn a_header_longer_than_declared_is_rejected_before_writing() -> TestResul
         other => return Err(format!("expected an I/O error, got {other:?}").into()),
     }
 
-    drop(client);
-    let received = server.collect_frames().await?;
     if !received.is_empty() {
         return Err("no frame may be written after the header rejection".into());
     }

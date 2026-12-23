@@ -194,34 +194,40 @@ async fn a_close_requested_by_parked_work_wins_over_a_due_expiry() -> TestResult
             closing_parked(Arc::clone(&parked_entered), Arc::clone(&parked_release)),
         )?
         .with_protocol(protocol);
-    let mut connection = Connection::start(app).await?;
+    let connection = Connection::start(app).await?;
 
-    // The live body owns the slot; a complete request parks behind it.
-    connection
-        .client
-        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            // The live body owns the slot; a complete request parks behind it.
+            peer.client
+                .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+                .await?;
+            bounded("the live handler starting", live_started.notified()).await?;
+            peer.client
+                .write_all(&assembly_frame(ROUTE, 2, true)?)
+                .await?;
+            live_release.notify_one();
+            bounded("the parked handler entering", parked_entered.notified()).await?;
+
+            // The deadline falls due while the parked handler is running.
+            sleep(PERIOD + Duration::from_secs(1)).await;
+            parked_release.notify_one();
+
+            let (received, _closed_at) = peer.read_until_closed().await?;
+            check(
+                received
+                    .windows(b"parked".len())
+                    .any(|window| window == b"parked"),
+                "the close must write the parked reply",
+            )?;
+            Ok(check_equal(
+                &log.expiries().len(),
+                &0,
+                "expiries delivered",
+            )?)
+        })
         .await?;
-    bounded("the live handler starting", live_started.notified()).await?;
-    connection
-        .client
-        .write_all(&assembly_frame(ROUTE, 2, true)?)
-        .await?;
-    live_release.notify_one();
-    bounded("the parked handler entering", parked_entered.notified()).await?;
-
-    // The deadline falls due while the parked handler is running.
-    sleep(PERIOD + Duration::from_secs(1)).await;
-    parked_release.notify_one();
-
-    let (received, _closed_at) = connection.read_until_closed().await?;
-    check(
-        received
-            .windows(b"parked".len())
-            .any(|window| window == b"parked"),
-        "the close must write the parked reply",
-    )?;
-    check_equal(&log.expiries().len(), &0, "expiries delivered")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -234,44 +240,45 @@ async fn a_close_requested_by_parked_work_wins_over_a_due_expiry() -> TestResult
 #[tokio::test(start_paused = true)]
 async fn an_overdue_expiry_is_judged_before_parked_work_after_a_stall() -> TestResult {
     let StalledFixture {
-        mut connection,
+        connection,
         log,
         touches,
         live_started,
     } = stalled_fixture().await?;
 
-    // The first frame and the continuations fill the body channel; the next
-    // chunk cannot be admitted, and the body stalls until the connection gives
-    // up on it thirty seconds later.
-    connection
-        .client
-        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
-        .await?;
-    bounded("the stalled handler starting", live_started.notified()).await?;
-    for sequence in 1..=CHANNEL_CAPACITY {
-        connection
-            .client
-            .write_all(&continuation_frame(1, sequence)?)
-            .await?;
-    }
-    // A complete request for the touching handler arrives after the deadline
-    // but before the stalled body's failure finishes waiting, so it is buffered
-    // rather than dispatched.
-    sleep(STALLED_PERIOD + Duration::from_secs(5)).await;
-    connection
-        .client
-        .write_all(&assembly_frame(ROUTE, 2, true)?)
-        .await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            // The first frame and the continuations fill the body channel; the
+            // next chunk cannot be admitted, and the body stalls until the
+            // connection gives up on it thirty seconds later.
+            peer.client
+                .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+                .await?;
+            bounded("the stalled handler starting", live_started.notified()).await?;
+            for sequence in 1..=CHANNEL_CAPACITY {
+                peer.client
+                    .write_all(&continuation_frame(1, sequence)?)
+                    .await?;
+            }
+            // A complete request for the touching handler arrives after the
+            // deadline but before the stalled body's failure finishes waiting,
+            // so it is buffered rather than dispatched.
+            sleep(STALLED_PERIOD + Duration::from_secs(5)).await;
+            peer.client
+                .write_all(&assembly_frame(ROUTE, 2, true)?)
+                .await?;
 
-    let (_received, closed_at) = connection.read_until_closed().await?;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&log.expiries().len(), &1, "expiries delivered")?;
-    check_equal(&touches.load(Ordering::SeqCst), &0, "parked handler runs")?;
-    check(
-        closed_at >= STALLED_PERIOD,
-        format!("closed after {closed_at:?}, before the overdue deadline"),
-    )?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            check_equal(&log.expiries().len(), &1, "expiries delivered")?;
+            check_equal(&touches.load(Ordering::SeqCst), &0, "parked handler runs")?;
+            Ok(check(
+                closed_at >= STALLED_PERIOD,
+                format!("closed after {closed_at:?}, before the overdue deadline"),
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -285,39 +292,41 @@ async fn an_overdue_expiry_is_judged_before_parked_work_after_a_stall() -> TestR
 #[tokio::test(start_paused = true)]
 async fn an_expiry_overdue_after_a_stall_precedes_an_already_parked_request() -> TestResult {
     let StalledFixture {
-        mut connection,
+        connection,
         log,
         touches,
         live_started,
     } = stalled_fixture().await?;
 
-    // The live body starts, then a complete request for the touching handler
-    // arrives while the body is still live, so it parks behind the body.
-    // Filling the body's channel afterwards makes the admission stall.
-    connection
-        .client
-        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
-        .await?;
-    bounded("the stalled handler starting", live_started.notified()).await?;
-    connection
-        .client
-        .write_all(&assembly_frame(ROUTE, 2, true)?)
-        .await?;
-    for sequence in 1..=CHANNEL_CAPACITY {
-        connection
-            .client
-            .write_all(&continuation_frame(1, sequence)?)
-            .await?;
-    }
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            // The live body starts, then a complete request for the touching
+            // handler arrives while the body is still live, so it parks behind
+            // the body. Filling the body's channel afterwards makes the
+            // admission stall.
+            peer.client
+                .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+                .await?;
+            bounded("the stalled handler starting", live_started.notified()).await?;
+            peer.client
+                .write_all(&assembly_frame(ROUTE, 2, true)?)
+                .await?;
+            for sequence in 1..=CHANNEL_CAPACITY {
+                peer.client
+                    .write_all(&continuation_frame(1, sequence)?)
+                    .await?;
+            }
 
-    let (_received, closed_at) = connection.read_until_closed().await?;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&log.expiries().len(), &1, "expiries delivered")?;
-    check_equal(&touches.load(Ordering::SeqCst), &0, "parked handler runs")?;
-    check(
-        closed_at >= STALLED_PERIOD,
-        format!("closed after {closed_at:?}, before the overdue deadline"),
-    )?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            check_equal(&log.expiries().len(), &1, "expiries delivered")?;
+            check_equal(&touches.load(Ordering::SeqCst), &0, "parked handler runs")?;
+            Ok(check(
+                closed_at >= STALLED_PERIOD,
+                format!("closed after {closed_at:?}, before the overdue deadline"),
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }

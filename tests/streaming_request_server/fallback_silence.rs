@@ -5,13 +5,14 @@
 //! connection then serves the message parked behind it.
 
 use std::{
+    net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use futures::StreamExt;
 use rstest::rstest;
-use tokio::time::timeout;
+use tokio::{sync::Notify, time::timeout};
 use wireframe::{
     app::{Envelope, Packet},
     correlation::CorrelatableFrame,
@@ -32,7 +33,7 @@ use super::{
         send_complete,
         serve_routes,
     },
-    support::{Client, close_client, connect, finish_server},
+    support::{Client, close_client, connect},
 };
 
 /// Window in which no unexpected frame may arrive.
@@ -53,11 +54,39 @@ async fn the_parked_path_keeps_the_no_fallback_warning(mut logger: LoggerHandle)
         false,
     )
     .await?;
-    let mut client = connect(server.address).await?;
+    let (live_reply, control_reply, extra) = server
+        .run(async move |running| {
+            run_parked_silence_script(running.address, &started, &release).await
+        })
+        .await?;
 
-    open_body(&mut client, &started).await?;
+    assert_live_reply(&live_reply);
+    assert_control_reply(&control_reply);
+    assert_no_extra_reply(extra);
+    assert_warning(&mut logger, FIRST_UNKNOWN, 77)?;
+    Ok(())
+}
+
+/// Drive the unknown parked request and control reply across one connection.
+async fn run_parked_silence_script(
+    address: SocketAddr,
+    started: &Notify,
+    release: &Notify,
+) -> TestResult<(Envelope, Envelope, bool)> {
+    let mut client = connect(address).await?;
+    send_parked_requests(&mut client, started, release).await?;
+    collect_parked_replies(&mut client).await
+}
+
+/// Hold the live body open while sending both parked requests, then finish it.
+async fn send_parked_requests(
+    client: &mut Client,
+    started: &Notify,
+    release: &Notify,
+) -> TestResult<()> {
+    open_body(client, started).await?;
     send_complete(
-        &mut client,
+        client,
         ParkedRequest {
             route: FIRST_UNKNOWN,
             correlation_id: 77,
@@ -67,7 +96,7 @@ async fn the_parked_path_keeps_the_no_fallback_warning(mut logger: LoggerHandle)
     )
     .await?;
     send_complete(
-        &mut client,
+        client,
         ParkedRequest {
             route: CONTROL_ROUTE,
             correlation_id: 78,
@@ -76,18 +105,16 @@ async fn the_parked_path_keeps_the_no_fallback_warning(mut logger: LoggerHandle)
         },
     )
     .await?;
-    finish_body(&mut client, &release).await?;
-    let live_reply = read_envelope(&mut client).await?;
-    let control_reply = read_envelope(&mut client).await?;
-    let extra = reply_within_open(&mut client, SETTLE_WAIT).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+    finish_body(client, release).await
+}
 
-    assert_live_reply(&live_reply);
-    assert_control_reply(&control_reply);
-    assert_no_extra_reply(extra);
-    assert_warning(&mut logger, FIRST_UNKNOWN, 77)?;
-    Ok(())
+/// Read the live and control replies and confirm no extra frame arrives.
+async fn collect_parked_replies(client: &mut Client) -> TestResult<(Envelope, Envelope, bool)> {
+    let live_reply = read_envelope(client).await?;
+    let control_reply = read_envelope(client).await?;
+    let extra = reply_within_open(client, SETTLE_WAIT).await?;
+    close_client(client).await?;
+    Ok((live_reply, control_reply, extra))
 }
 
 /// Report whether a reply frame arrives within `wait`, failing on EOF.

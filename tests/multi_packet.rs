@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use futures::TryStreamExt;
 use rstest::{fixture, rstest};
-use tokio::{sync::mpsc, task::yield_now, time::timeout};
+use tokio::{sync::mpsc, task::yield_now};
 use tokio_util::sync::CancellationToken;
 use wireframe::{
     connection::{ConnectionActor, FairnessConfig},
     push::{PushHandle, PushQueues},
     response::{FrameStream, Response},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{TestError, TestResult};
 
@@ -51,17 +52,17 @@ async fn drain_all<F, E: std::fmt::Debug>(stream: FrameStream<F, E>) -> TestResu
 #[tokio::test]
 async fn multi_packet_drains_all_messages(count: usize) -> TestResult {
     let (tx, rx) = mpsc::channel(CAPACITY);
-    let send_task = tokio::spawn(async move {
+    let send_task = ServerTaskGuard::new(tokio::spawn(async move {
         for i in 0..count {
             tx.send(TestMsg(u8::try_from(i)?)).await?;
         }
         Ok::<_, TestError>(())
-    });
+    }));
     let resp: Response<TestMsg, ()> = Response::MultiPacket(rx);
-    let received = drain_all(resp.into_stream()).await?;
-    send_task
-        .await
-        .map_err(|e| boxed_err("send task join", e))??;
+    let (received, send_result) = send_task
+        .run_and_join(drain_all(resp.into_stream()))
+        .await?;
+    send_result?;
     let expected = (0..count)
         .map(u8::try_from)
         .collect::<Result<Vec<_>, _>>()?
@@ -159,87 +160,58 @@ async fn connection_actor_interleaves_multi_packet_and_priority_frames(
 }
 
 #[rstest]
+#[case::idle(false)]
+#[case::active(true)]
 #[tokio::test]
 async fn shutdown_completes_multi_packet_channel(
+    #[case] active: bool,
     actor_components: TestResult<(PushQueues<u8>, PushHandle<u8>, CancellationToken)>,
 ) -> TestResult {
     let (queues, handle, shutdown) = actor_components?;
-    let (tx, rx) = mpsc::channel(1);
+    let (tx, rx) = mpsc::channel(if active { 4 } else { 1 });
     let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
         ConnectionActor::new(queues, handle, None, shutdown);
     actor
         .set_multi_packet(Some(rx))
-        .map_err(|e| boxed_err("set_multi_packet error", e))?;
-
+        .map_err(|error| boxed_err("set_multi_packet", error))?;
     let cancel = actor.shutdown_token();
-
-    let join = tokio::spawn(async move {
+    let join = ServerTaskGuard::new(tokio::spawn(async move {
         let mut out = Vec::new();
         actor
             .run(&mut out)
             .await
-            .map_err(|e| boxed_err("connection actor error", e))?;
+            .map_err(|error| boxed_err("connection actor", error))?;
         Ok::<_, TestError>(out)
-    });
-
-    yield_now().await;
-    cancel.cancel();
-
-    let join_result = timeout(Duration::from_secs(1), join)
-        .await
-        .map_err(|e| boxed_err("connection actor shutdown timeout", e))??;
-    let out = join_result?;
-
-    if !out.is_empty() {
-        return Err(format!("expected no frames after shutdown, got {out:?}").into());
+    }));
+    let ((), outcome) = join
+        .run_and_join_within(Duration::from_secs(1), async {
+            if active {
+                tx.send(1).await?;
+                tx.send(2).await?;
+            }
+            yield_now().await;
+            cancel.cancel();
+            if active {
+                let _late_send = tx.send(3).await;
+            }
+            Ok::<_, TestError>(())
+        })
+        .await?;
+    let out = actor_output(outcome)?;
+    if !matches!((active, out.as_slice()), (_, []) | (true, [1, 2])) {
+        return Err(format!("unexpected frames after shutdown (active={active}): {out:?}").into());
     }
     drop(tx);
     Ok(())
 }
 
-#[rstest]
-#[tokio::test]
-async fn shutdown_during_active_multi_packet_send(
-    actor_components: TestResult<(PushQueues<u8>, PushHandle<u8>, CancellationToken)>,
-) -> TestResult {
-    let (queues, handle, shutdown) = actor_components?;
-    let (tx, rx) = mpsc::channel(4);
-    let mut actor: ConnectionActor<_, wireframe::NoProtocolError> =
-        ConnectionActor::new(queues, handle, None, shutdown);
-    actor
-        .set_multi_packet(Some(rx))
-        .map_err(|e| boxed_err("set_multi_packet error", e))?;
-
-    let cancel = actor.shutdown_token();
-
-    let join = tokio::spawn(async move {
-        let mut out = Vec::new();
-        actor
-            .run(&mut out)
-            .await
-            .map_err(|e| boxed_err("connection actor error", e))?;
-        Ok::<_, TestError>(out)
-    });
-
-    tx.send(1).await?;
-    tx.send(2).await?;
-    yield_now().await;
-    cancel.cancel();
-
-    let _late_send = tx.send(3).await;
-
-    let join_result = timeout(Duration::from_secs(1), join)
-        .await
-        .map_err(|e| boxed_err("connection actor shutdown timeout", e))??;
-    let out = join_result?;
-    if !out.is_empty() && out != vec![1, 2] {
-        return Err(format!(
-            "expected no frames or the two queued frames after shutdown, got {out:?}"
-        )
-        .into());
+/// Preserve the actor result while making an expired natural join a test error.
+fn actor_output(outcome: JoinOutcome<TestResult<Vec<u8>>>) -> TestResult<Vec<u8>> {
+    match outcome {
+        JoinOutcome::Finished(result) => result,
+        JoinOutcome::Failed(error) => Err(boxed_err("connection actor join", error)),
+        JoinOutcome::TimedOut => Err("connection actor shutdown timed out".into()),
     }
-    drop(tx);
-    Ok(())
 }
 
 /// Returns an empty stream for an empty vector response.

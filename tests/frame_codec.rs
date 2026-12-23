@@ -25,6 +25,7 @@ use wireframe::{
     codec::FrameCodec,
     correlation::CorrelatableFrame,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::drive_prepared_with_frames;
 
@@ -202,34 +203,38 @@ async fn stateful_codec_advances_tags_per_connection() {
         .expect("route configured");
 
     let (client, server) = tokio::io::duplex(256);
-    let server_task = tokio::spawn(async move {
-        app.handle_connection_result(server)
-            .await
-            .expect("server should exit cleanly");
-    });
+    let server_task = ServerTaskGuard::new(tokio::spawn(async move {
+        app.handle_connection_result(server).await
+    }));
 
-    let mut framed = Framed::new(client, TaggedAdapter::new(64));
-    for expected_tag in [1_u8, 2] {
-        let request = Envelope::new(1, None, b"ping".to_vec());
-        let payload = BincodeSerializer
-            .serialize(&request)
-            .expect("serialize request");
-        framed
-            .send(TaggedFrame { tag: 7, payload })
-            .await
-            .expect("send request");
-        let response = framed
-            .next()
-            .await
-            .expect("missing response")
-            .expect("response frame");
-        assert_eq!(
-            response.tag, expected_tag,
-            "response.tag should equal expected_tag"
-        );
-    }
+    let ((), server_result) = server_task
+        .run_and_join(async {
+            let mut framed = Framed::new(client, TaggedAdapter::new(64));
+            for expected_tag in [1_u8, 2] {
+                let request = Envelope::new(1, None, b"ping".to_vec());
+                let payload = BincodeSerializer
+                    .serialize(&request)
+                    .expect("serialize request");
+                framed
+                    .send(TaggedFrame { tag: 7, payload })
+                    .await
+                    .expect("send request");
+                let response = framed
+                    .next()
+                    .await
+                    .expect("missing response")
+                    .expect("response frame");
+                assert_eq!(
+                    response.tag, expected_tag,
+                    "response.tag should equal expected_tag"
+                );
+            }
 
-    let mut stream = framed.into_inner();
-    stream.shutdown().await.expect("shutdown client");
-    server_task.await.expect("join server task");
+            let mut stream = framed.into_inner();
+            stream.shutdown().await.expect("shutdown client");
+            Ok::<_, wireframe_testing::TestError>(())
+        })
+        .await
+        .expect("server task joined");
+    server_result.expect("server should exit cleanly");
 }

@@ -100,30 +100,35 @@ fn are_distinct_published_ids(first: &str, second: &str) -> bool {
 #[tokio::test]
 async fn concurrent_connections_observe_their_own_state_in_every_handler() -> TestResult {
     let server = serve().await?;
-    let both_logged_in = tokio::sync::Barrier::new(2);
+    server
+        .run(async move |running| {
+            let both_logged_in = tokio::sync::Barrier::new(2);
 
-    // `try_join!` drops the other conversation when one fails, so a failed
-    // login reports its error instead of leaving its peer at the barrier.
-    let (alice, bob) = tokio::try_join!(
-        converse(server.address, "alice", &both_logged_in),
-        converse(server.address, "bob", &both_logged_in),
-    )?;
+            // `try_join!` drops the other conversation when one fails, so a
+            // failed login reports its error instead of leaving its peer at
+            // the barrier.
+            let (alice, bob) = tokio::try_join!(
+                converse(running.address, "alice", &both_logged_in),
+                converse(running.address, "bob", &both_logged_in),
+            )?;
 
-    expect_own_session(&alice, "alice")?;
-    expect_own_session(&bob, "bob")?;
-    let alice_id = field(&alice.whoami, "id").ok_or("alice's reply names no connection")?;
-    let bob_id = field(&bob.whoami, "id").ok_or("bob's reply names no connection")?;
-    if !are_distinct_published_ids(alice_id, bob_id) {
-        return Err(format!(
-            "each connection needs its own identifier, got {alice_id} and {bob_id}"
-        )
-        .into());
-    }
-    expect_field(&alice.upload, "id", alice_id)?;
-    expect_field(&bob.upload, "id", bob_id)?;
-    expect_field(&alice.fallback, "id", alice_id)?;
-    expect_field(&bob.fallback, "id", bob_id)?;
+            expect_own_session(&alice, "alice")?;
+            expect_own_session(&bob, "bob")?;
+            let alice_id = field(&alice.whoami, "id").ok_or("alice's reply names no connection")?;
+            let bob_id = field(&bob.whoami, "id").ok_or("bob's reply names no connection")?;
+            if !are_distinct_published_ids(alice_id, bob_id) {
+                return Err(format!(
+                    "each connection needs its own identifier, got {alice_id} and {bob_id}"
+                )
+                .into());
+            }
+            expect_field(&alice.upload, "id", alice_id)?;
+            expect_field(&bob.upload, "id", bob_id)?;
+            expect_field(&alice.fallback, "id", alice_id)?;
+            expect_field(&bob.fallback, "id", bob_id)?;
 
-    finish(server).await?;
-    Ok(())
+            finish(running).await?;
+            Ok(())
+        })
+        .await
 }

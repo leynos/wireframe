@@ -12,6 +12,7 @@
 //! composition regression for issue #931.
 
 use std::{
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -19,9 +20,10 @@ use std::{
     time::Duration,
 };
 
+use futures::FutureExt;
 use tokio::{
     net::TcpStream,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep},
 };
 use wireframe::{
     app::WireframeApp,
@@ -29,6 +31,7 @@ use wireframe::{
     correlation::CorrelatableFrame,
     inactivity::InactivityConfig,
     serializer::BincodeSerializer,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::TestResult;
 
@@ -209,26 +212,46 @@ async fn a_graceful_close_request_wins_over_a_due_inactivity_expiry() -> TestRes
     check_equal(&requested, &CloseRequest::Accepted, "close request")?;
     // Wait from before the handler is released: once the connection has
     // ended, a fresh `close` would report the no-op `AlreadyClosed`.
-    let closing = tokio::spawn({
+    let closing = ServerTaskGuard::new(tokio::spawn({
         let closing_handle = handle.clone();
         async move { closing_handle.close(CloseMode::graceful(GRACE)).await }
-    });
+    }));
+    let release_shared = shared.clone();
+    let guarded = AssertUnwindSafe(closing.run_and_join_within(EVENT_TIMEOUT, async move {
+        // The reply stays in flight until the deadline is well past.
+        sleep(PERIOD * 3).await;
+        release_shared.release();
 
-    // The reply stays in flight until the deadline is well past.
-    sleep(PERIOD * 3).await;
-    shared.release();
-
-    let frames = read_until_eof(&mut client).await?;
-    let outcome = timeout(EVENT_TIMEOUT, closing)
-        .await
-        .map_err(|_| "the graceful close never finished")?
-        .map_err(|error| format!("the close task failed: {error}"))?
-        .map_err(|error| format!("the graceful close failed: {error:?}"))?;
-    check_equal(&outcome, &CloseOutcome::Flushed, "close outcome")?;
+        read_until_eof(&mut client).await
+    }))
+    .catch_unwind()
+    .await;
+    let (frames, outcome) = match guarded {
+        Ok(Ok(pair)) => {
+            stop(&shutdown).await?;
+            pair
+        }
+        Ok(Err(error)) => {
+            let _cleanup = stop(&shutdown).await;
+            return Err(error);
+        }
+        Err(payload) => {
+            let _cleanup = stop(&shutdown).await;
+            resume_unwind(payload);
+        }
+    };
+    let close_outcome = match outcome {
+        JoinOutcome::Finished(result) => {
+            result.map_err(|error| format!("the graceful close failed: {error:?}"))?
+        }
+        JoinOutcome::Failed(error) => {
+            return Err(format!("the close task failed: {error}").into());
+        }
+        JoinOutcome::TimedOut => return Err("the graceful close never finished".into()),
+    };
+    check_equal(&close_outcome, &CloseOutcome::Flushed, "close outcome")?;
 
     assert_composed_wire(&frames)?;
     check_equal(&shared.expiries(), &0, "inactivity expiries delivered")?;
-    expect_teardowns(&teardowns, 1).await?;
-    stop(&shutdown).await?;
     expect_teardowns(&teardowns, 1).await
 }

@@ -45,20 +45,6 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/prepared_app_owns_non_clone_serializer.rs");
     t.pass("tests/ui/prepared_app_borrows_message_assembler.rs");
     t.compile_fail("tests/ui/prepared_app_rejects_borrowed_serializer.rs");
-    t.pass("tests/ui/response_handler_borrows_request.rs");
-    t.pass("tests/ui/response_follow_ups_construction.rs");
-    t.compile_fail("tests/ui/response_follow_ups_exhaustive_match.rs");
-    t.pass("tests/ui/fallback_borrows_request.rs");
-    t.pass("tests/ui/connection_view_route.rs");
-    t.pass("tests/ui/service_request_lifetime.rs");
-    t.compile_fail("tests/ui/connection_setup_return_requires_sync.rs");
-    t.compile_fail("tests/ui/connection_view_state_requires_send_sync.rs");
-    t.compile_fail("tests/ui/connection_view_cannot_escape_handler.rs");
-    t.compile_fail("tests/ui/from_fn_forwarding_rejected.rs");
-    t.pass("tests/ui/from_fn_boxed_forwarding.rs");
-    t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
-    t.pass("tests/ui/typed_protocol_error.rs");
-    t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");
     t.pass("tests/ui/client_error_wildcard_match.rs");
     t.pass("tests/ui/client_error_pool_lifecycle_variants.rs");
     t.compile_fail("tests/ui/client_error_exhaustive_match.rs");
@@ -83,7 +69,10 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/protocol_hooks_construction.rs");
     t.pass("tests/ui/server_shutdown_auto_traits.rs");
     t.pass("tests/ui/server_task_guard_join.rs");
+    t.pass("tests/ui/join_outcome_is_handled.rs");
     t.compile_fail("tests/ui/server_task_guard_is_must_use.rs");
+    t.compile_fail("tests/ui/join_outcome_is_must_use.rs");
+    t.compile_fail("tests/ui/server_task_is_running_must_use.rs");
     t.pass("tests/ui/server_harness_exports.rs");
     t.compile_fail("tests/ui/running_server_handle_is_must_use.rs");
     t.compile_fail("tests/ui/shutdown_outcome_is_non_exhaustive.rs");
@@ -97,6 +86,24 @@ fn register_app_fixtures(t: &trybuild::TestCases) {
     // present and the codec bound is what rejects the call.
     #[cfg(feature = "pool")]
     t.compile_fail("tests/ui/client_connect_pool_after_with_codec.rs");
+}
+
+/// Register the connection-view, request-response, and hook fixtures.
+fn register_connection_fixtures(t: &trybuild::TestCases) {
+    t.pass("tests/ui/response_handler_borrows_request.rs");
+    t.pass("tests/ui/response_follow_ups_construction.rs");
+    t.compile_fail("tests/ui/response_follow_ups_exhaustive_match.rs");
+    t.pass("tests/ui/fallback_borrows_request.rs");
+    t.pass("tests/ui/connection_view_route.rs");
+    t.pass("tests/ui/service_request_lifetime.rs");
+    t.compile_fail("tests/ui/connection_setup_return_requires_sync.rs");
+    t.compile_fail("tests/ui/connection_view_state_requires_send_sync.rs");
+    t.compile_fail("tests/ui/connection_view_cannot_escape_handler.rs");
+    t.compile_fail("tests/ui/from_fn_forwarding_rejected.rs");
+    t.pass("tests/ui/from_fn_boxed_forwarding.rs");
+    t.compile_fail("tests/ui/prepared_app_rejects_fallback.rs");
+    t.pass("tests/ui/typed_protocol_error.rs");
+    t.compile_fail("tests/ui/route_fallible_response_rejects_non_send_error.rs");
 }
 
 /// Register the inactivity deadline fixtures.
@@ -128,6 +135,7 @@ fn compile_tests() {
     t.compile_fail("tests/ui/preamble_decode_step_exhaustive_match.rs");
     register_transport_fixtures(&t);
     register_app_fixtures(&t);
+    register_connection_fixtures(&t);
     register_inactivity_fixtures(&t);
     register_preamble_fixtures(&t);
 }

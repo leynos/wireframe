@@ -33,8 +33,13 @@
 //! }
 //! ```
 
-use std::{future::Future, net::SocketAddr};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    panic::{AssertUnwindSafe, resume_unwind},
+};
 
+use futures::FutureExt as _;
 use wireframe::{
     app::{Envelope, Packet},
     codec::FrameCodec,
@@ -134,11 +139,21 @@ where
     Fut: Future<Output = TestResult<C>>,
 {
     let addr = server.local_addr();
-    match connect(addr).await {
-        Ok(client) => Ok((server, client)),
-        Err(primary) => {
+    // The connector may panic as well as return an error. Catching the panic
+    // lets the server drain first, so a panicking connector never leaves a
+    // serve loop running behind the resumed payload.
+    match AssertUnwindSafe(async move { connect(addr).await })
+        .catch_unwind()
+        .await
+    {
+        Ok(Ok(client)) => Ok((server, client)),
+        Ok(Err(primary)) => {
             let shutdown = server.shutdown().await.err();
             Err(ConnectFailure { primary, shutdown })
+        }
+        Err(payload) => {
+            drop(server.shutdown().await);
+            resume_unwind(payload)
         }
     }
 }

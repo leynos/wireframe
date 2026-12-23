@@ -23,9 +23,10 @@ use tokio::{
 };
 use tracing::Instrument;
 use tracing_test::traced_test;
-use wireframe::server::WireframeServer;
+use wireframe::{server::WireframeServer, test_helpers::ServerTaskGuard};
 use wireframe_testing::{
     TestApp,
+    TestError,
     TestResult,
     factory,
     unused_listener,
@@ -90,19 +91,27 @@ async fn readiness_receiver_dropped() -> TestResult {
     let (tx_ready, rx_ready) = oneshot::channel();
     drop(rx_ready);
 
-    tokio::spawn(async move {
+    // The server owns its own shutdown timer, so the guard joins it rather
+    // than aborting: the timer is the disconnect that ends the serve loop.
+    let supervisor = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(tx_ready)
             .run_with_shutdown(tokio::time::sleep(Duration::from_millis(200)))
             .await
             .expect("server run failed");
-    });
+    }));
 
-    // Wait briefly to ensure server attempted to send readiness signal
-    sleep(Duration::from_millis(100)).await;
+    supervisor
+        .run_and_join(async {
+            // Wait briefly to ensure server attempted to send readiness signal
+            sleep(Duration::from_millis(100)).await;
 
-    // Server should still accept connections
-    let _stream = TcpStream::connect(addr).await.expect("connect failed");
+            // Server should still accept connections
+            let stream = TcpStream::connect(addr).await?;
+            drop(stream);
+            Ok::<(), TestError>(())
+        })
+        .await?;
     Ok(())
 }
 
@@ -115,21 +124,23 @@ async fn aborting_server_supervisor_releases_listener() -> TestResult {
         .expect("failed to bind existing listener");
     let addr = server.local_addr().expect("local addr missing");
     let (ready_tx, ready_rx) = oneshot::channel();
-    let handle = tokio::spawn(async move {
+    let supervisor = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(std::future::pending())
             .await
-    });
+    }));
 
-    wait_for_server_readiness(ready_rx).await?;
-
-    handle.abort();
-    let error = handle
-        .await
-        .expect_err("aborted server supervisor unexpectedly completed");
-    if !error.is_cancelled() {
-        return Err("server supervisor was not cancelled".into());
+    // `run_and_abort` reports a stopped task as `None`, so a supervisor that
+    // finished on its own would surface as `Some(())` and fail here.
+    let ((), stopped) = supervisor
+        .run_and_abort(async {
+            wait_for_server_readiness(ready_rx).await?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    if stopped.is_some() {
+        return Err("aborted server supervisor unexpectedly completed".into());
     }
 
     wait_for_listener_release(addr).await
@@ -180,25 +191,28 @@ async fn server_reaches_readiness_and_accepts_before_shutdown() -> TestResult {
     let addr = server.local_addr().expect("local addr missing");
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let handle = tokio::spawn(async move {
+    let handle = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
+    }));
 
-    wait_for_server_readiness(ready_rx).await?;
+    let ((), server_result) = handle
+        .run_and_join(async {
+            wait_for_server_readiness(ready_rx).await?;
 
-    let stream = TcpStream::connect(addr)
-        .await
-        .expect("ready server did not accept connections");
-    drop(stream);
-    shutdown_tx
-        .send(())
-        .expect("server shutdown receiver was dropped");
-    handle.await??;
+            let stream = TcpStream::connect(addr).await?;
+            drop(stream);
+            shutdown_tx
+                .send(())
+                .map_err(|()| TestError::Msg("server shutdown receiver was dropped".into()))?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    server_result?;
     Ok(())
 }
 
@@ -228,7 +242,7 @@ async fn connection_panic_is_caught(
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let span = tracing::Span::current();
-    let handle = tokio::spawn(
+    let handle = ServerTaskGuard::new(tokio::spawn(
         async move {
             server
                 .ready_signal(ready_tx)
@@ -238,31 +252,32 @@ async fn connection_panic_is_caught(
                 .await
         }
         .instrument(span),
-    );
+    ));
 
-    wait_for_server_readiness(ready_rx).await?;
+    let ((peer_addr, second_peer_addr), server_result) = handle
+        .run_and_join(async {
+            wait_for_server_readiness(ready_rx).await?;
 
-    let mut first = TcpStream::connect(addr)
-        .await
-        .expect("first connection should succeed");
-    let peer_addr = first.local_addr().expect("first connection peer address");
-    drive_until_closed(&mut first, "first connection").await?;
-    drop(first);
+            let mut first = TcpStream::connect(addr).await?;
+            let peer_addr = first.local_addr()?;
+            drive_until_closed(&mut first, "first connection").await?;
+            drop(first);
 
-    // Opening the second connection only once the first has closed proves the
-    // server accepts connections *after* a handler panicked, rather than
-    // racing both connections into their handlers.
-    let mut second = TcpStream::connect(addr)
-        .await
-        .expect("second connection should succeed after panic");
-    let second_peer_addr = second.local_addr().expect("second connection peer address");
-    drive_until_closed(&mut second, "second connection").await?;
-    drop(second);
+            // Opening the second connection only once the first has closed
+            // proves the server accepts connections *after* a handler panicked,
+            // rather than racing both connections into their handlers.
+            let mut second = TcpStream::connect(addr).await?;
+            let second_peer_addr = second.local_addr()?;
+            drive_until_closed(&mut second, "second connection").await?;
+            drop(second);
 
-    shutdown_tx
-        .send(())
-        .expect("server shutdown receiver was dropped");
-    handle.await.expect("server join error")?;
+            shutdown_tx
+                .send(())
+                .map_err(|()| TestError::Msg("server shutdown receiver was dropped".into()))?;
+            Ok::<_, TestError>((peer_addr, second_peer_addr))
+        })
+        .await?;
+    server_result?;
     tokio::task::yield_now().await;
 
     logs_assert(|lines: &[&str]| {

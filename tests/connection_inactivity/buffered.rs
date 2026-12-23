@@ -91,38 +91,42 @@ async fn a_request_buffered_while_a_stalled_body_is_failed_is_judged_by_its_arri
     // The wait for a failed body's handler is the read timeout, set long
     // enough here for that wait to span the deadline.
     let app = app(stalled_handler())?.read_timeout_ms(40_000);
-    let mut connection = Connection::start(app).await?;
+    let connection = Connection::start(app).await?;
 
-    // The first frame and fifteen continuations fill the channel; the
-    // sixteenth continuation cannot be admitted, and nothing else is sent, so
-    // the connection buffers no frame of this body.
-    connection
-        .client
-        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
-        .await?;
-    for sequence in 1..=CHANNEL_CAPACITY {
-        connection
-            .client
-            .write_all(&continuation_frame(1, sequence)?)
-            .await?;
-    }
-    sleep(request_at).await;
-    connection
-        .client
-        .write_all(&assembly_frame(ROUTE, 2, true)?)
-        .await?;
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            // The first frame and fifteen continuations fill the channel; the
+            // sixteenth continuation cannot be admitted, and nothing else is
+            // sent, so the connection buffers no frame of this body.
+            peer.client
+                .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+                .await?;
+            for sequence in 1..=CHANNEL_CAPACITY {
+                peer.client
+                    .write_all(&continuation_frame(1, sequence)?)
+                    .await?;
+            }
+            sleep(request_at).await;
+            peer.client
+                .write_all(&assembly_frame(ROUTE, 2, true)?)
+                .await?;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    // The stalled body is failed thirty seconds after it stalls, and its
-    // handler is waited on for forty more, so the step ends after the deadline
-    // and well before a restarted period would.
-    check_equal(
-        &(closed_at >= PERIOD * 2),
-        &restarts_the_period,
-        "whether the buffered request restarted the period",
-    )?;
-    check(closed_at > PERIOD, "the body's failure spans the deadline")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            // The stalled body is failed thirty seconds after it stalls, and
+            // its handler is waited on for forty more, so the step ends after
+            // the deadline and well before a restarted period would.
+            check_equal(
+                &(closed_at >= PERIOD * 2),
+                &restarts_the_period,
+                "whether the buffered request restarted the period",
+            )?;
+            Ok(check(
+                closed_at > PERIOD,
+                "the body's failure spans the deadline",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -174,36 +178,42 @@ async fn a_request_buffered_while_a_parked_handler_runs_is_judged_by_its_arrival
         .route(ROUTE, slow_handler(parked_for))?
         .route(TOUCHING_ROUTE, touching_handler(deadline))?
         .with_protocol(protocol);
-    let mut connection = Connection::start(app).await?;
+    let connection = Connection::start(app).await?;
 
-    // An unfinished streaming request takes the slot, and a whole request is
-    // parked behind it.
-    connection
-        .client
-        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
-        .await?;
-    connection
-        .client
-        .write_all(&assembly_frame(ROUTE, 2, true)?)
-        .await?;
-    // The streaming handler answers after `HANDLER_DELAY`; the parked request
-    // then runs for `parked_for`, across the deadline at `PERIOD`.
-    let drained_at = HANDLER_DELAY + parked_for;
-    sleep(touching_request_after).await;
-    connection
-        .client
-        .write_all(&assembly_frame(TOUCHING_ROUTE, 3, true)?)
-        .await?;
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            // An unfinished streaming request takes the slot, and a whole
+            // request is parked behind it.
+            peer.client
+                .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+                .await?;
+            peer.client
+                .write_all(&assembly_frame(ROUTE, 2, true)?)
+                .await?;
+            // The streaming handler answers after `HANDLER_DELAY`; the parked
+            // request then runs for `parked_for`, across the deadline at
+            // `PERIOD`.
+            let drained_at = HANDLER_DELAY + parked_for;
+            sleep(touching_request_after).await;
+            peer.client
+                .write_all(&assembly_frame(TOUCHING_ROUTE, 3, true)?)
+                .await?;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    let expected = if is_dispatched {
-        drained_at + PERIOD
-    } else {
-        drained_at
-    };
-    check_equal(&closed_at, &expected, "closed at")?;
-    check_equal(&log.expiries().len(), &1, "expiries the protocol observed")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            let expected = if is_dispatched {
+                drained_at + PERIOD
+            } else {
+                drained_at
+            };
+            check_equal(&closed_at, &expected, "closed at")?;
+            Ok(check_equal(
+                &log.expiries().len(),
+                &1,
+                "expiries the protocol observed",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -271,45 +281,51 @@ async fn a_request_buffered_while_an_expiry_frame_is_written_is_judged_by_its_ar
         .route(TOUCHING_ROUTE, touching_handler(deadline))?
         .with_protocol(protocol);
     // The buffer holds a handler's reply but not the notice.
-    let mut connection = Connection::start_with_buffer(app, 256).await?;
+    let connection = Connection::start_with_buffer(app, 256).await?;
 
-    connection
-        .client
-        .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
-        .await?;
-    connection
-        .client
-        .write_all(&assembly_frame(ROUTE, 2, true)?)
-        .await?;
-    // The parked request runs from `stream_ends_at` for `parked_for`, across
-    // the first deadline. The first expiry is delivered when it returns and
-    // re-arms the deadline for one more period from then.
-    let rearmed_deadline = stream_ends_at + parked_for + period;
-    sleep(touching_request_at).await;
-    connection
-        .client
-        .write_all(&assembly_frame(TOUCHING_ROUTE, 3, true)?)
-        .await?;
-    // The peer starts reading only after the re-armed deadline has passed.
-    sleep(reads_after).await;
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            peer.client
+                .write_all(&assembly_frame(STREAMING_ROUTE, 1, false)?)
+                .await?;
+            peer.client
+                .write_all(&assembly_frame(ROUTE, 2, true)?)
+                .await?;
+            // The parked request runs from `stream_ends_at` for `parked_for`,
+            // across the first deadline. The first expiry is delivered when it
+            // returns and re-arms the deadline for one more period from then.
+            let rearmed_deadline = stream_ends_at + parked_for + period;
+            sleep(touching_request_at).await;
+            peer.client
+                .write_all(&assembly_frame(TOUCHING_ROUTE, 3, true)?)
+                .await?;
+            // The peer starts reading only after the re-armed deadline has
+            // passed.
+            sleep(reads_after).await;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    check(
-        rearmed_deadline < reads_at,
-        "the write outlasts the re-armed period",
-    )?;
-    let expected = if is_dispatched {
-        reads_at + period
-    } else {
-        reads_at
-    };
-    check_equal(&closed_at, &expected, "closed at")?;
-    check_equal(
-        &log.expiries().first().copied(),
-        &Some(stream_ends_at + parked_for),
-        "idle time the first expiry reported",
-    )?;
-    check_equal(&log.expiries().len(), &2, "expiries the protocol observed")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            check(
+                rearmed_deadline < reads_at,
+                "the write outlasts the re-armed period",
+            )?;
+            let expected = if is_dispatched {
+                reads_at + period
+            } else {
+                reads_at
+            };
+            check_equal(&closed_at, &expected, "closed at")?;
+            check_equal(
+                &log.expiries().first().copied(),
+                &Some(stream_ends_at + parked_for),
+                "idle time the first expiry reported",
+            )?;
+            Ok(check_equal(
+                &log.expiries().len(),
+                &2,
+                "expiries the protocol observed",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }

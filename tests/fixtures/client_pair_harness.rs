@@ -55,12 +55,22 @@ pub fn client_pair_harness_world() -> TestResult<ClientPairHarnessWorld> {
 }
 
 impl ClientPairHarnessWorld {
+    /// Shut down and await any paired server the world already owns.
+    fn reap_pair(&mut self) -> TestResult {
+        if let Some(mut previous) = self.pair.take() {
+            self.runtime.block_on(previous.shutdown())?;
+        }
+        Ok(())
+    }
+
     /// Start a pair with default client settings.
     ///
     /// # Errors
     ///
-    /// Returns an error if spawning the pair fails.
+    /// Returns an error if shutting the previous pair fails or spawning the
+    /// replacement fails.
     pub fn start_default_pair(&mut self) -> TestResult {
+        self.reap_pair()?;
         let factory = echo_app_factory(&self.counter);
         let pair = self
             .runtime
@@ -73,8 +83,10 @@ impl ClientPairHarnessWorld {
     ///
     /// # Errors
     ///
-    /// Returns an error if spawning the pair fails.
+    /// Returns an error if shutting the previous pair fails or spawning the
+    /// replacement fails.
     pub fn start_pair_with_max_frame_length(&mut self, max_frame_length: usize) -> TestResult {
+        self.reap_pair()?;
         let factory = echo_app_factory(&self.counter);
         let pair = self
             .runtime

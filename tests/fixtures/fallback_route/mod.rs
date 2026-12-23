@@ -16,7 +16,6 @@ use std::{
 use rstest::fixture;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
-    task::JoinHandle,
     time::timeout,
 };
 use wireframe::{
@@ -24,6 +23,7 @@ use wireframe::{
     correlation::CorrelatableFrame,
     response::Response,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::JoinOutcome,
 };
 use wireframe_testing::LoggerHandle;
 pub use wireframe_testing::TestResult;
@@ -64,7 +64,7 @@ pub struct FallbackWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     client: Option<DuplexStream>,
-    server: Option<JoinHandle<io::Result<()>>>,
+    server: Option<super::server_guard::ConnectionGuard>,
     seen: Arc<Mutex<Vec<SeenRequest>>>,
     logger: Option<LoggerHandle>,
     server_outcome: Option<String>,
@@ -133,11 +133,24 @@ impl FallbackWorld {
         reason = "the fixture covers the legacy builder connection API"
     )]
     pub fn start(&mut self, mode: FallbackMode) -> TestResult {
+        let previous = self.server.take();
+        if let Some(guard) = previous {
+            match self.block_on(guard.abort_and_join())? {
+                Ok(Some(Err(error))) => {
+                    return Err(format!("previous server task failed: {error}").into());
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    return Err(format!("previous server task panicked: {error}").into());
+                }
+            }
+        }
         let app = build_app(mode, Arc::clone(&self.seen))?;
         let (client, server_stream) = tokio::io::duplex(4096);
-        let server = self
-            .runtime()?
-            .spawn(async move { app.handle_connection_result(server_stream).await });
+        let server = super::server_guard::guard_connection(
+            self.runtime()?
+                .spawn(async move { app.handle_connection_result(server_stream).await }),
+        );
         self.client = Some(client);
         self.server = Some(server);
         self.server_outcome = None;
@@ -251,21 +264,21 @@ impl FallbackWorld {
         let Some(server) = self.server.take() else {
             return Err("server not initialized".into());
         };
-        let outcome = self.block_on(async { timeout(STEP_WAIT, server).await });
-        match outcome? {
-            Ok(Ok(Ok(()))) => {
+        let outcome = self.block_on(server.join_within(STEP_WAIT))?;
+        match outcome {
+            JoinOutcome::Finished(Ok(())) => {
                 self.server_outcome = Some("ok".to_owned());
                 Ok(())
             }
-            Ok(Ok(Err(error))) => {
+            JoinOutcome::Finished(Err(error)) => {
                 self.server_outcome = Some(format!("connection error: {error}"));
                 Err(format!("the connection ended with an error: {error}").into())
             }
-            Ok(Err(join_error)) => {
+            JoinOutcome::Failed(join_error) => {
                 self.server_outcome = Some(format!("server task failed: {join_error}"));
                 Err(format!("the server task failed: {join_error}").into())
             }
-            Err(_) => Err("the server did not finish within the step bound".into()),
+            JoinOutcome::TimedOut => Err("the server did not finish within the step bound".into()),
         }
     }
 }
@@ -354,6 +367,12 @@ pub fn fallback_world() -> TestResult<FallbackWorld> {
     let world = FallbackWorld::default();
     world.runtime()?;
     Ok(world)
+}
+
+impl Drop for FallbackWorld {
+    fn drop(&mut self) {
+        super::server_guard::abort_connection(self.runtime.as_ref(), self.server.take());
+    }
 }
 
 #[cfg(test)]

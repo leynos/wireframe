@@ -14,7 +14,7 @@ use super::streaming_infra::{
     Payload,
     TestStreamEnvelope,
     correlation_id,
-    setup_streaming_test,
+    run_scripted_stream,
 };
 use crate::client::ClientError;
 
@@ -63,44 +63,48 @@ async fn response_stream_validates_terminator_correlation(
         TestStreamEnvelope::data(MessageId::new(2), cid, Payload::new(vec![20])),
         terminator.frame(cid),
     ];
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    run_scripted_stream(frames, |mut client| async move {
+        let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
+        let mut stream = client
+            .call_streaming::<TestStreamEnvelope>(request)
+            .await
+            .expect("call_streaming");
 
-    let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
-    let mut stream = client
-        .call_streaming::<TestStreamEnvelope>(request)
-        .await
-        .expect("call_streaming");
+        let first = stream.next().await.expect("first data frame").expect("Ok");
+        assert_eq!(first.payload, vec![10], "first payload");
+        let second = stream.next().await.expect("second data frame").expect("Ok");
+        assert_eq!(second.payload, vec![20], "second payload");
 
-    let first = stream.next().await.expect("first data frame").expect("Ok");
-    assert_eq!(first.payload, vec![10], "first payload");
-    let second = stream.next().await.expect("second data frame").expect("Ok");
-    assert_eq!(second.payload, vec![20], "second payload");
-
-    let end = stream.next().await;
-    match terminator {
-        TerminatorCorrelation::Matching | TerminatorCorrelation::Absent => {
-            assert!(
-                end.is_none(),
-                "a matching or absent terminator ends the stream cleanly"
-            );
-        }
-        TerminatorCorrelation::Mismatched => match end {
-            Some(Err(ClientError::StreamCorrelationMismatch { expected, received })) => {
-                assert_eq!(expected, Some(cid.get()), "expected stream correlation");
-                assert_eq!(
-                    received,
-                    Some(MISMATCHED_TERMINATOR_CORRELATION),
-                    "received terminator correlation"
+        let end = stream.next().await;
+        match terminator {
+            TerminatorCorrelation::Matching | TerminatorCorrelation::Absent => {
+                assert!(
+                    end.is_none(),
+                    "a matching or absent terminator ends the stream cleanly"
                 );
             }
-            other => panic!("expected StreamCorrelationMismatch, got {other:?}"),
-        },
-    }
+            TerminatorCorrelation::Mismatched => match end {
+                Some(Err(ClientError::StreamCorrelationMismatch { expected, received })) => {
+                    assert_eq!(expected, Some(cid.get()), "expected stream correlation");
+                    assert_eq!(
+                        received,
+                        Some(MISMATCHED_TERMINATOR_CORRELATION),
+                        "received terminator correlation"
+                    );
+                }
+                other => panic!("expected StreamCorrelationMismatch, got {other:?}"),
+            },
+        }
 
-    assert_eq!(stream.frame_count(), 2, "terminators are not data frames");
-    assert!(stream.is_terminated(), "the stream has ended");
-    let further = stream.next().await;
-    assert!(further.is_none(), "no items after the stream ends");
+        assert_eq!(stream.frame_count(), 2, "terminators are not data frames");
+        assert!(stream.is_terminated(), "the stream has ended");
+        let further = stream.next().await;
+        assert!(further.is_none(), "no items after the stream ends");
+        drop(stream);
+
+        Ok(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -114,25 +118,29 @@ async fn receive_streaming_rejects_a_foreign_terminator(
     let cid = correlation_id;
     let foreign = CorrelationId::new(MISMATCHED_TERMINATOR_CORRELATION);
     let frames = vec![TestStreamEnvelope::terminator(foreign)];
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    run_scripted_stream(frames, |mut client| async move {
+        let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
+        let sent_cid = client.send_envelope(request).await.expect("send");
+        let mut stream = client.receive_streaming::<TestStreamEnvelope>(sent_cid);
 
-    let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
-    let sent_cid = client.send_envelope(request).await.expect("send");
-    let mut stream = client.receive_streaming::<TestStreamEnvelope>(sent_cid);
-
-    match stream.next().await {
-        Some(Err(ClientError::StreamCorrelationMismatch { expected, received })) => {
-            assert_eq!(expected, Some(cid.get()), "expected sent correlation");
-            assert_eq!(
-                received,
-                Some(foreign.get()),
-                "received terminator correlation"
-            );
+        match stream.next().await {
+            Some(Err(ClientError::StreamCorrelationMismatch { expected, received })) => {
+                assert_eq!(expected, Some(cid.get()), "expected sent correlation");
+                assert_eq!(
+                    received,
+                    Some(foreign.get()),
+                    "received terminator correlation"
+                );
+            }
+            other => panic!("expected StreamCorrelationMismatch, got {other:?}"),
         }
-        other => panic!("expected StreamCorrelationMismatch, got {other:?}"),
-    }
-    assert!(stream.is_terminated(), "the stream has ended");
-    let further = stream.next().await;
-    assert!(further.is_none(), "no items after the mismatch");
+        assert!(stream.is_terminated(), "the stream has ended");
+        let further = stream.next().await;
+        assert!(further.is_none(), "no items after the mismatch");
+        drop(stream);
+
+        Ok(())
+    })
+    .await?;
     Ok(())
 }

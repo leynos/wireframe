@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use wireframe::{
     connection::{ConnectionActor, FairnessConfig},
     push::{PushError, PushHandle, PushPriority, PushQueues},
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::{TestResult, push_expect};
 
@@ -226,29 +227,32 @@ async fn interleaved_time_slice_fairness(shutdown_token: CancellationToken) -> T
         ConnectionActor::new(queues, handle.clone(), None, shutdown_token);
     actor.set_fairness(fairness);
 
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         let mut out = Vec::new();
         actor
             .run(&mut out)
             .await
             .map_err(|e| format!("actor run failed: {e:?}"))?;
         Ok::<_, String>(out)
-    });
+    }));
 
-    push_expect!(handle.push_high_priority(1))?;
-    time::advance(Duration::from_millis(5)).await;
-    push_expect!(handle.push_high_priority(2))?;
-    // Advance past the time slice so the next high frame triggers yield.
-    time::advance(Duration::from_millis(15)).await;
-    push_expect!(handle.push_low_priority(42))?;
-    for n in 3..=5 {
-        push_expect!(handle.push_high_priority(n))?;
-    }
-    drop(handle);
+    let ((), result) = task
+        .run_and_join(async {
+            push_expect!(handle.push_high_priority(1))?;
+            time::advance(Duration::from_millis(5)).await;
+            push_expect!(handle.push_high_priority(2))?;
+            // Advance past the time slice so the next high frame triggers yield.
+            time::advance(Duration::from_millis(15)).await;
+            push_expect!(handle.push_low_priority(42))?;
+            for n in 3..=5 {
+                push_expect!(handle.push_high_priority(n))?;
+            }
+            drop(handle);
 
-    let out = task
-        .await
-        .map_err(|e| format!("actor task panicked: {e}"))??;
+            Ok::<_, wireframe_testing::TestError>(())
+        })
+        .await?;
+    let out = result?;
     assert!(out.contains(&42), "low-priority item should be delivered");
     let pos = out
         .iter()

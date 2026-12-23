@@ -246,20 +246,27 @@ async fn call_correlated_error_records_result_err_and_emits_timing() {
         drop(framed);
     });
 
-    let mut client = WireframeClient::builder()
-        .tracing_config(TracingConfig::default().with_call_timing(true))
-        .connect(addr)
+    // The connect and the failed call both run inside the guarded body, so a
+    // failed connection or a panicking assertion still reaps the accept task.
+    let ((), _accepted) = ServerTaskGuard::new(accept)
+        .run_and_join(async move {
+            let mut client = WireframeClient::builder()
+                .tracing_config(TracingConfig::default().with_call_timing(true))
+                .connect(addr)
+                .await?;
+
+            let request = Envelope::new(1, None, vec![1, 2, 3]);
+            let result: Result<Envelope, ClientError> = client.call_correlated(request).await;
+            assert!(
+                result.is_err(),
+                "call_correlated should fail after disconnect"
+            );
+
+            drop(client);
+            Ok::<(), TestError>(())
+        })
         .await
-        .expect("connect");
-
-    let request = Envelope::new(1, None, vec![1, 2, 3]);
-    let result: Result<Envelope, ClientError> = client.call_correlated(request).await;
-    assert!(
-        result.is_err(),
-        "call_correlated should fail after disconnect"
-    );
-
-    accept.await.expect("join accept");
+        .expect("the guarded call_correlated body must not fail");
 
     // The span must appear with result="err" and timing must be emitted.
     logs_assert(span_assertion(
@@ -279,16 +286,21 @@ async fn receive_error_records_result_err() {
         drop(stream);
     });
 
-    let mut client = WireframeClient::builder()
-        .tracing_config(TracingConfig::default().with_receive_timing(true))
-        .connect(addr)
+    let ((), _accepted) = ServerTaskGuard::new(accept)
+        .run_and_join(async move {
+            let mut client = WireframeClient::builder()
+                .tracing_config(TracingConfig::default().with_receive_timing(true))
+                .connect(addr)
+                .await?;
+
+            let result: Result<Envelope, ClientError> = client.receive().await;
+            assert!(result.is_err(), "receive should fail after disconnect");
+
+            drop(client);
+            Ok::<(), TestError>(())
+        })
         .await
-        .expect("connect");
-
-    accept.await.expect("join accept");
-
-    let result: Result<Envelope, ClientError> = client.receive().await;
-    assert!(result.is_err(), "receive should fail after disconnect");
+        .expect("the guarded receive body must not fail");
 
     logs_assert(span_assertion("client.receive", &["result=\"err\""]));
 }
@@ -371,15 +383,18 @@ async fn default_config_is_backwards_compatible() {
     let (addr, server) = spawn_frame_server(ServerMode::Echo)
         .await
         .expect("spawn echo server");
-    let mut client = WireframeClient::builder()
-        .connect(addr)
+    // The echo server is joined after the guarded body succeeds, so its own
+    // error stays visible; a failed connect or panicking assertion reaps it.
+    let ((), server_result) = ServerTaskGuard::new(server)
+        .run_and_join(async move {
+            let mut client = WireframeClient::builder().connect(addr).await?;
+            let envelope = Envelope::new(1, None, vec![1, 2, 3]);
+            let _response: Envelope = client.call(&envelope).await?;
+            drop(client);
+            Ok::<(), TestError>(())
+        })
         .await
-        .expect("connect");
-    let envelope = Envelope::new(1, None, vec![1, 2, 3]);
-    let _response: Envelope = client.call(&envelope).await.expect("call");
-    drop(client);
-    server
-        .await
-        .expect("join server")
-        .expect("server ran without error");
+        .expect("the guarded default-config body must not fail");
+
+    server_result.expect("server ran without error");
 }

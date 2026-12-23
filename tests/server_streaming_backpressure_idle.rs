@@ -12,237 +12,33 @@
 #[path = "common/server_streaming_io.rs"]
 mod streaming_io;
 
+#[path = "common/server_streaming_idle_support.rs"]
+mod idle_support;
+
 use std::{
-    sync::{
-        Arc,
-        Mutex,
-        PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
+    panic::{AssertUnwindSafe, resume_unwind},
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
 };
 
-use bytes::Bytes;
-use futures::StreamExt;
-use streaming_io::{ProducerHandles, join_producers, request_bytes, stream_frames, write_frame};
+use futures::FutureExt;
+use idle_support::*;
+use streaming_io::{
+    producers::{ProducerHandles, run_with_producers},
+    request_bytes,
+    write_frame,
+};
 use tokio::{
     io::DuplexStream,
-    sync::mpsc,
-    task::JoinHandle,
     time::{sleep, timeout},
 };
 use tokio_util::codec::Framed;
 use wireframe::{
-    app::{Envelope, ResponseHandler, WireframeApp},
+    app::{Envelope, WireframeApp},
     codec::{FrameCodec, LengthDelimitedFrameCodec},
-    response::Response,
-    serializer::{BincodeSerializer, Serializer},
+    serializer::BincodeSerializer,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{TestError, TestResult};
-
-/// Route identifier for the idle-stream scenario.
-const IDLE_ROUTE: u32 = 40;
-/// Route identifier for the deterministic back-pressure scenario.
-const BACKPRESSURE_ROUTE: u32 = 41;
-/// Route identifier for the paced post-buffer scenario.
-const PACED_ROUTE: u32 = 42;
-/// Correlation identifier stamped on every request in this module.
-const REQUEST_CORRELATION: u64 = 12;
-/// Duplex capacity deliberately smaller than one response frame.
-const DUPLEX_CAPACITY: usize = 8;
-/// Maximum frame length used by the in-memory transport.
-const MAX_FRAME_LENGTH: usize = 2048;
-/// Number of frames the producer attempts to send.
-const FRAME_COUNT: u8 = 3;
-/// Number of frames the paced producer sends after a buffered request.
-const PACED_FRAME_COUNT: u8 = 2;
-/// Time allowed for the transport to apply back-pressure.
-const BACKPRESSURE_SETTLE: Duration = Duration::from_millis(150);
-/// Upper bound for a bounded state change on a loaded runner.
-const STATE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Pause between paced producer sends, longer than the idle grace.
-///
-/// A response that is still observed tolerates this pause. A response that
-/// inherited a stale unobservable signal is cancelled at the grace instead, so
-/// the test distinguishes the two.
-const PACED_SEND_PAUSE: Duration = Duration::from_secs(60);
-/// Upper bound for a connection that must release after a peer leaves.
-///
-/// Comfortably longer than the half-close grace so the assertion fails on a
-/// pinned connection rather than a slow one.
-const CONNECTION_SETTLE: Duration = Duration::from_secs(120);
-
-/// Take-once slot keeping an idle stream's sender alive.
-type IdleSender = Arc<Mutex<Option<mpsc::Sender<Envelope>>>>;
-
-/// Wait until `condition` holds, failing after `timeout`.
-///
-/// A loaded runner may not have reached the expected state by the time a fixed
-/// sleep ends. Polling turns that race into a bounded wait while still failing
-/// when the state never arrives.
-async fn wait_until(limit: Duration, condition: impl Fn() -> bool, message: &str) -> TestResult {
-    let deadline = tokio::time::Instant::now() + limit;
-    while !condition() {
-        if tokio::time::Instant::now() >= deadline {
-            return Err(TestError::Msg(message.to_owned()));
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    Ok(())
-}
-
-/// Number of producer sends recorded so far.
-fn send_count(results: &Arc<Mutex<Vec<bool>>>) -> usize {
-    results.lock().unwrap_or_else(PoisonError::into_inner).len()
-}
-
-/// Wait until the producer has recorded at least `count` sends.
-async fn wait_for_sends(
-    results: &Arc<Mutex<Vec<bool>>>,
-    count: usize,
-    message: &str,
-) -> TestResult {
-    wait_until(STATE_TIMEOUT, || send_count(results) >= count, message).await
-}
-
-/// Require `condition`, reporting `message` as the test failure otherwise.
-fn ensure(condition: bool, message: impl Into<String>) -> TestResult {
-    if condition {
-        Ok(())
-    } else {
-        Err(TestError::Msg(message.into()))
-    }
-}
-
-/// Handle a request by installing a channel that never produces a frame.
-fn idle_handler(installed: IdleSender) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope, _| {
-        let sender_slot = Arc::clone(&installed);
-        Box::pin(async move {
-            let (sender, response) = Response::with_channel(1);
-            let mut slot = sender_slot.lock().unwrap_or_else(PoisonError::into_inner);
-            *slot = Some(sender);
-            response
-        })
-    })
-}
-
-/// Retain a spawned producer so the test can await it before asserting.
-fn retain_producer(producers: &ProducerHandles, producer: JoinHandle<()>) {
-    producers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(producer);
-}
-
-/// Handle a request by streaming frames through a response channel.
-///
-/// `pause` holds the producer still before every frame. A pause longer than
-/// the idle grace only stays inside the budget while the peer is still
-/// observable, which is what the post-buffer scenario checks.
-fn producer_handler(
-    send_results: Arc<Mutex<Vec<bool>>>,
-    producers: ProducerHandles,
-    frame_count: u8,
-    pause: Option<Duration>,
-) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope, _| {
-        let results = Arc::clone(&send_results);
-        let handles = Arc::clone(&producers);
-        Box::pin(async move {
-            let (sender, response) = Response::with_channel(1);
-            let producer = tokio::spawn(stream_frames(sender, results, frame_count, pause));
-            retain_producer(&handles, producer);
-            response
-        })
-    })
-}
-
-/// Decode one outbound frame payload into its envelope.
-fn decode_envelope(bytes: &[u8]) -> TestResult<Envelope> {
-    let (envelope, consumed) = BincodeSerializer
-        .deserialize::<Envelope>(bytes)
-        .map_err(|error| TestError::Msg(format!("deserialize frame: {error}")))?;
-    ensure(
-        consumed == bytes.len(),
-        format!(
-            "trailing bytes after envelope: consumed {consumed} of {}",
-            bytes.len()
-        ),
-    )?;
-    Ok(envelope)
-}
-
-/// Wait until the handler has installed its pending stream.
-async fn wait_for_installed_stream(installed: &IdleSender) -> TestResult {
-    wait_until(
-        STATE_TIMEOUT,
-        || {
-            installed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_some()
-        },
-        "handler did not install the pending stream",
-    )
-    .await
-}
-
-/// Complete an installed idle stream so the connection can dispatch again.
-fn complete_installed_stream(installed: &IdleSender) -> TestResult {
-    let sender = installed
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .ok_or("no stream is installed")?;
-    // Dropping the sender closes the channel, so the response completes.
-    drop(sender);
-    Ok(())
-}
-
-/// A prepared idle-stream connection under test.
-struct IdleConnection {
-    /// Client end of the duplex transport.
-    client: DuplexStream,
-    /// Spawned server task driving the prepared connection.
-    connection: JoinHandle<std::io::Result<()>>,
-    /// Number of teardown hook invocations.
-    teardowns: Arc<AtomicUsize>,
-    /// Slot holding the pending stream's sender.
-    installed: IdleSender,
-}
-
-/// Build an idle-stream app, prepare it, and spawn its connection.
-///
-/// Both idle-stream scenarios need the same app wiring, so it lives here
-/// rather than being repeated in each test.
-async fn spawn_idle_connection() -> TestResult<IdleConnection> {
-    let teardowns = Arc::new(AtomicUsize::new(0));
-    let installed: IdleSender = Arc::new(Mutex::new(None));
-    let teardown_counter = Arc::clone(&teardowns);
-    let app = WireframeApp::<BincodeSerializer, (), Envelope>::default()
-        .route_response(IDLE_ROUTE, idle_handler(Arc::clone(&installed)))?
-        .on_connection_setup(|_| async {})?
-        .on_connection_teardown(move |()| {
-            let counter = Arc::clone(&teardown_counter);
-            async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }
-        })?;
-    let prepared = app
-        .prepare()
-        .await
-        .map_err(|error| TestError::Msg(format!("prepare app: {error}")))?;
-
-    let (client, server) = tokio::io::duplex(DUPLEX_CAPACITY);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
-    Ok(IdleConnection {
-        client,
-        connection,
-        teardowns,
-        installed,
-    })
-}
 
 /// A peer that disconnects while its stream is still idle must release the
 /// connection instead of waiting forever for a producer that never yields.
@@ -255,24 +51,28 @@ async fn idle_stream_is_cancelled_when_the_peer_disconnects() -> TestResult {
         installed,
     } = spawn_idle_connection().await?;
 
-    write_frame(
-        &mut client,
-        &request_bytes(IDLE_ROUTE, REQUEST_CORRELATION)?,
-    )
-    .await?;
-    wait_for_installed_stream(&installed).await?;
+    let ((), outcome) = connection
+        .run_and_join_within(CONNECTION_SETTLE, async move {
+            write_frame(
+                &mut client,
+                &request_bytes(IDLE_ROUTE, REQUEST_CORRELATION)?,
+            )
+            .await?;
+            wait_for_installed_stream(&installed).await?;
 
-    // Dropping the peer closes both halves: the server sees EOF while the
-    // producer is still pending. The half-close grace must cancel the idle
-    // stream once it expires (advanced automatically by the paused clock).
-    drop(client);
-    let outcome = connection
-        .await
-        .map_err(|error| TestError::Msg(format!("connection task failed: {error}")))?;
+            // Dropping the peer closes both halves: the server sees EOF while
+            // the producer is still pending. The half-close grace must cancel
+            // the idle stream once it expires (advanced automatically by the
+            // paused clock).
+            drop(client);
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    let connection_result = connection_outcome(outcome)?;
 
     ensure(
-        outcome.is_ok(),
-        format!("a cancelled idle stream is not an I/O failure: {outcome:?}"),
+        connection_result.is_ok(),
+        format!("a cancelled idle stream is not an I/O failure: {connection_result:?}"),
     )?;
     ensure(
         teardowns.load(Ordering::SeqCst) == 1,
@@ -296,31 +96,45 @@ async fn buffered_request_does_not_pin_an_idle_stream() -> TestResult {
         installed,
     } = spawn_idle_connection().await?;
 
-    write_frame(
-        &mut client,
-        &request_bytes(IDLE_ROUTE, REQUEST_CORRELATION)?,
-    )
-    .await?;
-    wait_for_installed_stream(&installed).await?;
+    let ((), outcome) = connection
+        .run_and_join_within(CONNECTION_SETTLE, async move {
+            write_frame(
+                &mut client,
+                &request_bytes(IDLE_ROUTE, REQUEST_CORRELATION)?,
+            )
+            .await?;
+            wait_for_installed_stream(&installed).await?;
 
-    // The second request is read while the first response is still idle. The
-    // write completes only once the server has drained the duplex buffer, so
-    // the request is buffered with the read half no longer polled.
-    write_frame(
-        &mut client,
-        &request_bytes(IDLE_ROUTE, REQUEST_CORRELATION)?,
-    )
-    .await?;
-    drop(client);
+            // The second request is read while the first response is still
+            // idle. The write completes only once the server has drained the
+            // duplex buffer, so the request is buffered with the read half no
+            // longer polled.
+            write_frame(
+                &mut client,
+                &request_bytes(IDLE_ROUTE, REQUEST_CORRELATION)?,
+            )
+            .await?;
+            drop(client);
+            Ok::<(), TestError>(())
+        })
+        .await?;
 
-    let outcome = timeout(CONNECTION_SETTLE, connection)
-        .await
-        .map_err(|_| TestError::Msg("a buffered request pinned the idle stream".into()))?
-        .map_err(|error| TestError::Msg(format!("connection task failed: {error}")))?;
-
+    let connection_result = match outcome {
+        JoinOutcome::Finished(result) => result,
+        JoinOutcome::Failed(error) => {
+            return Err(TestError::Msg(format!("connection task failed: {error}")));
+        }
+        // The expired path has already aborted and awaited the task, so the
+        // failure knows nothing is still running.
+        JoinOutcome::TimedOut => {
+            return Err(TestError::Msg(
+                "a buffered request pinned the idle stream".into(),
+            ));
+        }
+    };
     ensure(
-        outcome.is_ok(),
-        format!("a cancelled idle stream is not an I/O failure: {outcome:?}"),
+        connection_result.is_ok(),
+        format!("a cancelled idle stream is not an I/O failure: {connection_result:?}"),
     )?;
     ensure(
         teardowns.load(Ordering::SeqCst) == 1,
@@ -344,128 +158,61 @@ async fn buffered_request_does_not_disarm_later_observation() -> TestResult {
         installed,
         producers,
     } = spawn_paced_connection().await?;
-    queue_behind_idle_response(&mut client, &installed).await?;
+    run_with_producers(producers, async move |_producers| {
+        let ((), outcome) = connection
+            .run_and_join_within(CONNECTION_SETTLE, async move {
+                queue_behind_idle_response(&mut client, &installed).await?;
 
-    let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
-    let mut framed = Framed::new(client, codec.decoder());
-    // The second frame only arrives because the peer is observed again. Under
-    // the idle grace it would never be produced: the grace expires inside the
-    // producer's pause. One deadline covers the whole read because a paused
-    // clock advances to the nearest timer.
-    let data = timeout(
-        CONNECTION_SETTLE,
-        read_payloads(&mut framed, PACED_FRAME_COUNT),
-    )
-    .await
-    .map_err(|_| TestError::Msg("a paced frame never arrived".into()))??;
+                let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
+                let mut framed = Framed::new(client, codec.decoder());
+                // The second frame only arrives because the peer is observed
+                // again. Under the idle grace it would never be produced: the
+                // grace expires inside the producer's pause. One deadline
+                // covers the whole read because a paused clock advances to the
+                // nearest timer.
+                let data = timeout(
+                    CONNECTION_SETTLE,
+                    read_payloads(&mut framed, PACED_FRAME_COUNT),
+                )
+                .await
+                .map_err(|_| TestError::Msg("a paced frame never arrived".into()))??;
 
-    ensure(
-        data == vec![vec![1_u8], vec![2_u8]],
-        format!("both paced frames must be delivered in order: {data:?}"),
-    )?;
+                ensure(
+                    data == vec![vec![1_u8], vec![2_u8]],
+                    format!("both paced frames must be delivered in order: {data:?}"),
+                )?;
 
-    drop(framed);
-    let outcome = connection
-        .await
-        .map_err(|error| TestError::Msg(format!("connection task failed: {error}")))?;
-    ensure(
-        outcome.is_ok(),
-        format!("the connection must not fail: {outcome:?}"),
-    )?;
-    join_producers(&producers).await
-}
-
-/// A connection wired with an idle route and a paced streaming route.
-struct PacedConnection {
-    /// Client end of the duplex transport.
-    client: DuplexStream,
-    /// Spawned server task driving the prepared connection.
-    connection: JoinHandle<std::io::Result<()>>,
-    /// Slot holding the idle response's pending sender.
-    installed: IdleSender,
-    /// Producer tasks the paced route spawns.
-    producers: ProducerHandles,
-}
-
-/// Build the two-route app used by the post-buffer scenario and spawn it.
-async fn spawn_paced_connection() -> TestResult<PacedConnection> {
-    let send_results = Arc::new(Mutex::new(Vec::new()));
-    let producers: ProducerHandles = Arc::new(Mutex::new(Vec::new()));
-    let installed: IdleSender = Arc::new(Mutex::new(None));
-    let app = WireframeApp::<BincodeSerializer, (), Envelope>::default()
-        .route_response(IDLE_ROUTE, idle_handler(Arc::clone(&installed)))?
-        .route_response(
-            PACED_ROUTE,
-            producer_handler(
-                Arc::clone(&send_results),
-                Arc::clone(&producers),
-                PACED_FRAME_COUNT,
-                Some(PACED_SEND_PAUSE),
+                drop(framed);
+                Ok::<(), TestError>(())
+            })
+            .await?;
+        match outcome {
+            JoinOutcome::Finished(result) => ensure(
+                result.is_ok(),
+                format!("the connection must not fail: {result:?}"),
             ),
-        )?;
-    let prepared = app
-        .prepare()
-        .await
-        .map_err(|error| TestError::Msg(format!("prepare app: {error}")))?;
-    let (client, server) = tokio::io::duplex(DUPLEX_CAPACITY);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
-    Ok(PacedConnection {
-        client,
-        connection,
-        installed,
-        producers,
+            JoinOutcome::Failed(error) => {
+                Err(TestError::Msg(format!("connection task failed: {error}")))
+            }
+            JoinOutcome::TimedOut => Err(TestError::Msg(format!(
+                "connection cleanup did not finish within {CONNECTION_SETTLE:?}"
+            ))),
+        }
     })
-}
-
-/// Queue both requests and let the second be buffered behind the idle response.
-async fn queue_behind_idle_response(
-    client: &mut DuplexStream,
-    installed: &IdleSender,
-) -> TestResult {
-    // Both requests are queued before the first response is installed, so the
-    // second is already readable when the first dispatch stops polling the read
-    // half. Writing it later would race the idle response's completion, and the
-    // frame would then be read by the next dispatch instead of being buffered.
-    write_frame(client, &request_bytes(IDLE_ROUTE, REQUEST_CORRELATION)?).await?;
-    write_frame(client, &request_bytes(PACED_ROUTE, REQUEST_CORRELATION)?).await?;
-    wait_for_installed_stream(installed).await?;
-    // Let the connection task re-poll its select with the queued frame before
-    // the idle response is completed. Completing it first would let the
-    // handling future win the biased select, and the frame would then be read
-    // by the next dispatch instead of being buffered behind this one.
-    sleep(STATE_TIMEOUT).await;
-    complete_installed_stream(installed)
-}
-
-/// Read `count` response frames and return their payloads in order.
-async fn read_payloads<S>(frames: &mut S, count: u8) -> TestResult<Vec<Vec<u8>>>
-where
-    S: futures::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
-{
-    let mut payloads = Vec::new();
-    for _ in 0..count {
-        let frame = frames
-            .next()
-            .await
-            .transpose()
-            .map_err(|error| TestError::Msg(format!("read response frame: {error}")))?
-            .ok_or("the response ended early")?;
-        payloads.push(decode_envelope(&frame)?.payload_bytes().to_vec());
-    }
-    Ok(payloads)
+    .await
 }
 
 /// The producer's third send must stay blocked until the paced reader makes
 /// room, proving the actor transmits transport back-pressure to its source.
-#[tokio::test]
-async fn producer_send_blocks_until_the_reader_progresses() -> TestResult {
-    let send_results = Arc::new(Mutex::new(Vec::new()));
-    let producers: ProducerHandles = Arc::new(Mutex::new(Vec::new()));
+async fn spawn_backpressured_connection(
+    send_results: &Arc<Mutex<Vec<bool>>>,
+    producers: &ProducerHandles,
+) -> TestResult<(DuplexStream, ServerTaskGuard<std::io::Result<()>>)> {
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::default().route_response(
         BACKPRESSURE_ROUTE,
         producer_handler(
-            Arc::clone(&send_results),
-            Arc::clone(&producers),
+            Arc::clone(send_results),
+            ProducerHandles::clone(producers),
             FRAME_COUNT,
             None,
         ),
@@ -475,18 +222,68 @@ async fn producer_send_blocks_until_the_reader_progresses() -> TestResult {
         .await
         .map_err(|error| TestError::Msg(format!("prepare app: {error}")))?;
 
-    let (mut client, server) = tokio::io::duplex(DUPLEX_CAPACITY);
-    let connection = tokio::spawn(async move { prepared.handle_connection_result(server).await });
+    let (client, server) = tokio::io::duplex(DUPLEX_CAPACITY);
+    let connection = ServerTaskGuard::new(tokio::spawn(async move {
+        prepared.handle_connection_result(server).await
+    }));
+    Ok((client, connection))
+}
 
+#[tokio::test]
+async fn producer_send_blocks_until_the_reader_progresses() -> TestResult {
+    let send_results = Arc::new(Mutex::new(Vec::new()));
+    let producers: ProducerHandles = Arc::new(Mutex::new(Vec::new()));
+    let (client, connection) = spawn_backpressured_connection(&send_results, &producers).await?;
+
+    run_with_producers(producers, async move |_producers| {
+        let mut connection_slot = Some(connection);
+        let scenario = AssertUnwindSafe(run_backpressure_scenario(
+            client,
+            &mut connection_slot,
+            &send_results,
+        ))
+        .catch_unwind()
+        .await;
+        match scenario {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                abort_idle_connection(&mut connection_slot).await;
+                Err(error)
+            }
+            Err(payload) => {
+                abort_idle_connection(&mut connection_slot).await;
+                resume_unwind(payload);
+            }
+        }
+    })
+    .await
+}
+
+/// Prove the third producer send stays blocked, then let it drain.
+async fn run_backpressure_scenario(
+    mut client: DuplexStream,
+    connection: &mut Option<ServerTaskGuard<std::io::Result<()>>>,
+    send_results: &Arc<Mutex<Vec<bool>>>,
+) -> TestResult {
+    prove_backpressure(&mut client, connection.as_ref(), send_results).await?;
+    drain_after_backpressure(client, connection, send_results).await
+}
+
+/// Fill the transport and channel and assert the third producer send is blocked.
+async fn prove_backpressure(
+    client: &mut DuplexStream,
+    connection: Option<&ServerTaskGuard<std::io::Result<()>>>,
+    send_results: &Arc<Mutex<Vec<bool>>>,
+) -> TestResult {
     write_frame(
-        &mut client,
+        client,
         &request_bytes(BACKPRESSURE_ROUTE, REQUEST_CORRELATION)?,
     )
     .await?;
     // Wait for the two accepted sends rather than assuming a fixed sleep is
     // long enough on a loaded runner.
     wait_for_sends(
-        &send_results,
+        send_results,
         2,
         "the first two producer sends never completed",
     )
@@ -505,10 +302,20 @@ async fn producer_send_blocks_until_the_reader_progresses() -> TestResult {
         format!("the third producer send must remain blocked: {recorded:?}"),
     )?;
     ensure(
-        !connection.is_finished(),
+        connection.is_some_and(ServerTaskGuard::is_running),
         "the connection must stay pending while the reader has not progressed",
-    )?;
+    )
+}
 
+/// Read one frame, observe the blocked send proceed, and finish the connection.
+///
+/// Takes the peer by value so dropping the framed reader closes the transport
+/// and lets the connection finish; dropping a borrow would leave the peer open.
+async fn drain_after_backpressure(
+    client: DuplexStream,
+    connection: &mut Option<ServerTaskGuard<std::io::Result<()>>>,
+    send_results: &Arc<Mutex<Vec<bool>>>,
+) -> TestResult {
     // Reading one frame frees transport capacity, so the blocked write — and
     // the producer waiting on it — must make progress. This distinguishes real
     // back-pressure from a send that merely stays pending.
@@ -516,18 +323,15 @@ async fn producer_send_blocks_until_the_reader_progresses() -> TestResult {
     let mut framed = Framed::new(client, codec.decoder());
     read_payloads(&mut framed, 1).await?;
     wait_for_sends(
-        &send_results,
+        send_results,
         3,
         "reading a frame must release the blocked producer send",
     )
     .await?;
 
-    // The remaining frames and the blocked send drain once the peer reads on.
+    // Closing the peer drops the remaining frames and lets the stream end.
     drop(framed);
-    connection
-        .await
-        .map_err(|error| TestError::Msg(format!("connection task failed: {error}")))
-        .map(drop)?;
-    join_producers(&producers).await?;
+    let guard = connection.take().ok_or("connection guard missing")?;
+    let _outcome = finish_idle_connection(guard).await?;
     Ok(())
 }

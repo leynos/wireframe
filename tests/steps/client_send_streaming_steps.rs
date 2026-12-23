@@ -10,11 +10,11 @@ use rstest_bdd_macros::{given, then, when};
 use crate::fixtures::client_send_streaming::{ClientSendStreamingWorld, TestResult};
 
 /// Start a server using the provided async start function, then connect the
-/// client. An optional synchronous `setup` closure runs first (e.g. to abort
-/// a previous server handle).
+/// client. When `should_abort_previous` is set, an existing server is stopped
+/// and awaited first so a restart never abandons a running task.
 fn start_server_and_connect<F>(
     world: &mut ClientSendStreamingWorld,
-    setup: Option<fn(&mut ClientSendStreamingWorld)>,
+    should_abort_previous: bool,
     start: F,
 ) -> TestResult
 where
@@ -24,11 +24,11 @@ where
             -> std::pin::Pin<Box<dyn std::future::Future<Output = TestResult> + 'a>>
         + 'static,
 {
-    if let Some(f) = setup {
-        f(world);
-    }
     world.block_on(|w| {
-        Box::pin(async {
+        Box::pin(async move {
+            if should_abort_previous {
+                w.abort_server().await?;
+            }
             start(w).await?;
             w.connect_client().await
         })
@@ -39,7 +39,7 @@ where
 fn given_receiving_server(
     client_send_streaming_world: &mut ClientSendStreamingWorld,
 ) -> TestResult {
-    start_server_and_connect(client_send_streaming_world, None, |w| {
+    start_server_and_connect(client_send_streaming_world, false, |w| {
         Box::pin(w.start_receiving_server())
     })
 }
@@ -53,11 +53,9 @@ fn given_blocking_reader(client_send_streaming_world: &mut ClientSendStreamingWo
 
 #[given("a send-streaming server that disconnects immediately")]
 fn given_dropping_server(client_send_streaming_world: &mut ClientSendStreamingWorld) -> TestResult {
-    start_server_and_connect(
-        client_send_streaming_world,
-        Some(ClientSendStreamingWorld::abort_server),
-        |w| Box::pin(w.start_dropping_server()),
-    )
+    start_server_and_connect(client_send_streaming_world, true, |w| {
+        Box::pin(w.start_dropping_server())
+    })
 }
 
 #[when(

@@ -14,7 +14,7 @@ use rstest::rstest;
 use tokio::sync::Notify;
 
 use super::{
-    super::watch_support::Client,
+    super::watch_support::{Client, Scenario},
     App,
     CHUNK_BYTES,
     PROBE_KEY,
@@ -23,7 +23,6 @@ use super::{
     STALLED_KEY,
     STALLED_ROUTE,
     STEP_WAIT,
-    Scenario,
     bounded,
     ensure,
     read_reply_within,
@@ -250,35 +249,31 @@ async fn await_streaming_expiry(snapshotter: &Snapshotter, deadline: std::time::
 async fn admission_expiry_scenario(
     snapshotter: &Snapshotter,
 ) -> TestResult<(Duration, u64, Vec<u8>, bool)> {
-    let (
-        Scenario {
-            mut client,
-            connection,
-        },
-        started,
-        release,
-    ) = spawn_stalled_body().await?;
-    let before = buffered_drives();
-    let sent_at = stall_admission(&mut client, &started).await?;
+    let (scenario, started, release) = spawn_stalled_body().await?;
+    let ((elapsed, expired, reply, buffered), _client) = scenario
+        .run_and_abort(async |client| {
+            let before = buffered_drives();
+            let sent_at = stall_admission(client, &started).await?;
 
-    // Prove the buffered branch is entered before the assembly expires, so the
-    // drive's own expiry bound, not the reader's, ends the wait.
-    let buffered_deadline = sent_at + BUFFERED_WAIT;
-    while buffered_drives() == before && std::time::Instant::now() < buffered_deadline {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let buffered = buffered_drives() > before;
+            // Prove the buffered branch is entered before the assembly expires,
+            // so the drive's own expiry bound, not the reader's, ends the wait.
+            let buffered_deadline = sent_at + BUFFERED_WAIT;
+            while buffered_drives() == before && std::time::Instant::now() < buffered_deadline {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let buffered = buffered_drives() > before;
 
-    let expired = await_streaming_expiry(snapshotter, sent_at + EXPIRY_WAIT).await;
-    let elapsed = sent_at.elapsed();
+            let expired = await_streaming_expiry(snapshotter, sent_at + EXPIRY_WAIT).await;
+            let elapsed = sent_at.elapsed();
 
-    // The close awaits the parked handler for up to the read timeout, so
-    // release it now that the eviction is observed. The buffered probe is then
-    // served, which shows a frame was held behind the stalled admission.
-    release.notify_one();
-    let reply = read_reply_within(STEP_WAIT, &mut client, "the buffered probe reply").await?;
-    drop(client);
-    connection.abort();
-    let _joined = connection.await;
+            // The close awaits the parked handler for up to the read timeout,
+            // so release it now that the eviction is observed. The buffered
+            // probe is then served, which shows a frame was held behind the
+            // stalled admission.
+            release.notify_one();
+            let reply = read_reply_within(STEP_WAIT, client, "the buffered probe reply").await?;
+            Ok((elapsed, expired, reply, buffered))
+        })
+        .await?;
     Ok((elapsed, expired, reply, buffered))
 }

@@ -122,13 +122,19 @@ impl TypedProtocolErrorWorld {
             .as_deref()
             .unwrap_or("runtime unavailable");
         let runtime = self.runtime.take().ok_or(error)?;
-        let result = runtime.block_on(f(self));
+        // Restore the runtime even when the future panics, so world teardown
+        // can still await the paired server before the panic resumes.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(f(self))));
         self.runtime = Some(runtime);
-        Ok(result)
+        Ok(result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
     }
 
     /// Start the paired server and client.
     pub async fn start_server(&mut self) -> TestResult {
+        if let Some(mut previous) = self.pair.take() {
+            previous.shutdown().await?;
+        }
         let hook_record = Arc::clone(&self.hook_record);
         let pair = spawn_wireframe_pair(
             move || build_app(Arc::clone(&hook_record)),

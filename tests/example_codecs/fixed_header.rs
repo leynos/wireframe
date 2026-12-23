@@ -1,6 +1,6 @@
 //! Tests for the custom fixed-header example codec.
 
-use std::{io, sync::Arc};
+use std::{io, sync::Arc, time::Duration};
 
 use bytes::{BufMut, Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -13,7 +13,9 @@ use wireframe::{
     },
     correlation::CorrelatableFrame,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
+use wireframe_testing::TestError;
 
 /// Assemble a frame from an explicit header and payload.
 fn wire_from_header(header: [u8; 20], payload: &[u8]) -> BytesMut {
@@ -287,6 +289,7 @@ fn mysql_codec_rejects_oversized_payload() {
 #[expect(deprecated, reason = "test covers the legacy builder connection API")]
 async fn fixed_header_codec_round_trips_through_app() {
     let codec = FixedHeaderFrameCodec::new(64);
+    let client_codec = codec.clone();
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()
         .expect("build app")
         .with_codec(codec.clone())
@@ -294,39 +297,46 @@ async fn fixed_header_codec_round_trips_through_app() {
         .expect("route handler");
 
     let (mut client, server) = tokio::io::duplex(256);
-    let server_task = tokio::spawn(async move {
-        app.handle_connection_result(server)
-            .await
-            .expect("server should exit cleanly");
-    });
+    let server_guard = ServerTaskGuard::new(tokio::spawn(async move {
+        app.handle_connection_result(server).await
+    }));
 
-    let request = Envelope::new(1, None, b"ping".to_vec());
-    let payload = BincodeSerializer
-        .serialize(&request)
-        .expect("serialize request");
+    let (output, server_result) = server_guard
+        .run_and_join_within(Duration::from_secs(10), async move {
+            let request = Envelope::new(1, None, b"ping".to_vec());
+            let payload = BincodeSerializer
+                .serialize(&request)
+                .expect("serialize request");
 
-    let mut encoder = codec.encoder();
-    let mut buf = BytesMut::new();
-    encoder
-        .encode(
-            FixedHeaderFrame {
-                transaction_id: 7,
-                payload: Bytes::from(payload),
-            },
-            &mut buf,
-        )
-        .expect("encode request");
+            let mut encoder = client_codec.encoder();
+            let mut buf = BytesMut::new();
+            encoder
+                .encode(
+                    FixedHeaderFrame {
+                        transaction_id: 7,
+                        payload: Bytes::from(payload),
+                    },
+                    &mut buf,
+                )
+                .expect("encode request");
 
-    client.write_all(&buf).await.expect("write request");
-    client.shutdown().await.expect("shutdown client");
+            client.write_all(&buf).await.expect("write request");
+            client.shutdown().await.expect("shutdown client");
 
-    let mut output = Vec::new();
-    client
-        .read_to_end(&mut output)
+            let mut output = Vec::new();
+            client
+                .read_to_end(&mut output)
+                .await
+                .expect("read response");
+            Ok::<Vec<u8>, TestError>(output)
+        })
         .await
-        .expect("read response");
-
-    server_task.await.expect("join server task");
+        .expect("guarded client work must succeed");
+    match server_result {
+        JoinOutcome::Finished(result) => result.expect("server should exit cleanly"),
+        JoinOutcome::Failed(error) => panic!("server task failed: {error}"),
+        JoinOutcome::TimedOut => panic!("server did not exit within the bound"),
+    }
 
     let mut decoder = codec.decoder();
     let mut response_buf = BytesMut::from(&output[..]);

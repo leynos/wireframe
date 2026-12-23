@@ -19,7 +19,8 @@ use crate::{
         },
     },
     preamble::PreambleWriteError,
-    testkit::TestResult,
+    test_helpers::ServerTaskGuard,
+    testkit::{TestError, TestResult},
 };
 
 #[test]
@@ -76,10 +77,17 @@ fn reply_rejection_maps_to_preamble_rejected() {
 async fn socket_write_failure_surfaces_as_preamble_write() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let accept = tokio::spawn(async move { listener.accept().await.map(|_| ()) });
+    let accept = ServerTaskGuard::new(tokio::spawn(
+        async move { listener.accept().await.map(|_| ()) },
+    ));
 
-    let mut stream = TcpStream::connect(addr).await?;
-    accept.await??;
+    let (mut stream, accepted) = accept
+        .run_and_join(async {
+            let stream = TcpStream::connect(addr).await?;
+            Ok::<_, TestError>(stream)
+        })
+        .await?;
+    accepted?;
     stream.shutdown().await?;
 
     let Err(error) =

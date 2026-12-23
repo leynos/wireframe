@@ -17,11 +17,15 @@ use super::startup::{prepare_application_or_shutdown, prepare_or_shutdown};
 use super::{WireframeServer, test_support::preparation_factory};
 #[cfg(feature = "metrics")]
 use crate::app::{PrepareError, WireframeApp};
-use crate::server::test_util::free_listener;
 #[cfg(feature = "metrics")]
 use crate::{
     metrics::{SERVER_STARTUP_DURATION, SERVER_STARTUP_FAILURES},
     server::ServerError,
+};
+use crate::{
+    server::test_util::free_listener,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
+    testkit::TestError,
 };
 
 /// Shutdown cancels a blocked preparation without publishing readiness.
@@ -32,24 +36,33 @@ async fn shutdown_interrupts_blocked_preparation_before_readiness()
     let server = WireframeServer::new(factory).bind_existing_listener(free_listener()?)?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server_task = tokio::spawn(async move {
+    let supervisor = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
+    }));
 
-    timeout(Duration::from_secs(1), entered.notified())
-        .await
-        .map_err(|_| "application preparation did not start")?;
-    shutdown_tx
-        .send(())
-        .map_err(|()| "server shutdown receiver was dropped")?;
-    timeout(Duration::from_secs(1), server_task)
-        .await
-        .map_err(|_| "blocked preparation ignored shutdown")???;
+    let ((), outcome) = supervisor
+        .run_and_join_within(Duration::from_secs(1), async move {
+            timeout(Duration::from_secs(1), entered.notified())
+                .await
+                .map_err(|_| "application preparation did not start")?;
+            shutdown_tx
+                .send(())
+                .map_err(|()| "server shutdown receiver was dropped")?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => result.map_err(TestError::from)?,
+        JoinOutcome::Failed(error) => {
+            return Err(format!("server task failed: {error}").into());
+        }
+        JoinOutcome::TimedOut => return Err("blocked preparation ignored shutdown".into()),
+    }
     if ready_rx.await.is_ok() {
         return Err("server signalled readiness after interrupted preparation".into());
     }
@@ -228,18 +241,23 @@ async fn start_default_server_and_stop_when_ready()
         .bind_existing_listener(free_listener()?)?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server_task = tokio::spawn(async move {
+    let supervisor = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(wait_for_shutdown_signal(shutdown_rx))
             .await
-    });
+    }));
 
-    ready_rx.await?;
-    shutdown_tx
-        .send(())
-        .map_err(|()| io::Error::other("server stopped before shutdown was signalled"))?;
-    server_task.await??;
+    let ((), server_result) = supervisor
+        .run_and_join(async move {
+            ready_rx.await?;
+            shutdown_tx.send(()).map_err(|()| {
+                TestError::Msg("server stopped before shutdown was signalled".into())
+            })?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    server_result.map_err(TestError::from)?;
     Ok(())
 }
 

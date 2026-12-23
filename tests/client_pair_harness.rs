@@ -23,6 +23,10 @@ use wireframe_testing::{
     spawn_wireframe_pair_default,
 };
 
+#[path = "common/pair_scenario.rs"]
+mod pair_scenario;
+use pair_scenario::run_pair;
+
 // ── Default round trip ────────────────────────────────────────────────
 
 #[rstest]
@@ -31,24 +35,27 @@ async fn round_trip_via_pair_harness() -> TestResult<()> {
     let counter = Arc::new(AtomicUsize::new(0));
     let factory = echo_app_factory(&counter);
 
-    let mut pair = spawn_wireframe_pair_default(factory).await?;
+    let running = spawn_wireframe_pair_default(factory).await?;
 
-    let payload_bytes = Echo(42).to_bytes()?;
-    let request = CommonTestEnvelope::new(1, Some(7), payload_bytes);
-    let response: CommonTestEnvelope = pair.client_mut()?.call(&request).await?;
+    run_pair(running, async move |pair| {
+        let payload_bytes = Echo(42).to_bytes()?;
+        let request = CommonTestEnvelope::new(1, Some(7), payload_bytes);
+        let response: CommonTestEnvelope = pair.client_mut()?.call(&request).await?;
 
-    if response.correlation_id != Some(7) {
-        return Err("expected correlation id 7 on response".into());
-    }
-    let (echo, _) = Echo::from_bytes(&response.payload)?;
-    if echo != Echo(42) {
-        return Err("expected echo payload to match request".into());
-    }
-    if counter.load(Ordering::SeqCst) != 1 {
-        return Err("expected handler to be invoked exactly once".into());
-    }
+        if response.correlation_id != Some(7) {
+            return Err("expected correlation id 7 on response".into());
+        }
+        let (echo, _) = Echo::from_bytes(&response.payload)?;
+        if echo != Echo(42) {
+            return Err("expected echo payload to match request".into());
+        }
+        if counter.load(Ordering::SeqCst) != 1 {
+            return Err("expected handler to be invoked exactly once".into());
+        }
 
-    pair.shutdown().await
+        Ok(())
+    })
+    .await
 }
 
 // ── Client-builder customization ──────────────────────────────────────
@@ -71,20 +78,23 @@ async fn custom_max_frame_length_via_pair_harness() -> TestResult<()> {
     // Use a payload large enough to exceed the default 4096-byte frame limit.
     // Create a 5000-byte payload that will push the total frame size over the
     // default limit, requiring the custom max_frame_length(8192).
-    let mut pair = spawn_wireframe_pair(factory, |builder| builder.max_frame_length(8192)).await?;
+    let running = spawn_wireframe_pair(factory, |builder| builder.max_frame_length(8192)).await?;
 
-    let large_payload = vec![42u8; 5000];
-    let request = CommonTestEnvelope::new(1, Some(42), large_payload.clone());
-    let response: CommonTestEnvelope = pair.client_mut()?.call(&request).await?;
+    run_pair(running, async move |pair| {
+        let large_payload = vec![42u8; 5000];
+        let request = CommonTestEnvelope::new(1, Some(42), large_payload.clone());
+        let response: CommonTestEnvelope = pair.client_mut()?.call(&request).await?;
 
-    if response.correlation_id != Some(42) {
-        return Err("expected correlation id 42 on response".into());
-    }
-    if response.payload != large_payload {
-        return Err("expected echoed payload to match request".into());
-    }
+        if response.correlation_id != Some(42) {
+            return Err("expected correlation id 42 on response".into());
+        }
+        if response.payload != large_payload {
+            return Err("expected echoed payload to match request".into());
+        }
 
-    pair.shutdown().await
+        Ok(())
+    })
+    .await
 }
 
 // ── Explicit shutdown ────────────────────────────────────────────────
@@ -95,25 +105,28 @@ async fn explicit_shutdown_completes_cleanly() -> TestResult<()> {
     let counter = Arc::new(AtomicUsize::new(0));
     let factory = echo_app_factory(&counter);
 
-    let mut pair = spawn_wireframe_pair_default(factory).await?;
+    let running = spawn_wireframe_pair_default(factory).await?;
 
-    // Verify the address is a valid loopback port.
-    let addr = pair.local_addr();
-    if !addr.ip().is_loopback() {
-        return Err(format!("expected loopback address, got {addr}").into());
-    }
-    if addr.port() == 0 {
-        return Err("expected a non-zero bound port".into());
-    }
+    run_pair(running, async move |pair| {
+        // Verify the address is a valid loopback port.
+        let addr = pair.local_addr();
+        if !addr.ip().is_loopback() {
+            return Err(format!("expected loopback address, got {addr}").into());
+        }
+        if addr.port() == 0 {
+            return Err("expected a non-zero bound port".into());
+        }
 
-    pair.shutdown().await?;
+        pair.shutdown().await?;
 
-    // Verify that client_mut returns an error after shutdown.
-    if pair.client_mut().is_ok() {
-        return Err("expected client_mut to return Err after shutdown".into());
-    }
+        // Verify that client_mut returns an error after shutdown.
+        if pair.client_mut().is_ok() {
+            return Err("expected client_mut to return Err after shutdown".into());
+        }
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 // ── Drop safety net ──────────────────────────────────────────────────

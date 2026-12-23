@@ -7,6 +7,7 @@
 
 use std::{
     error::Error,
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{
         Arc,
         Mutex,
@@ -16,6 +17,7 @@ use std::{
     time::Duration,
 };
 
+use futures::FutureExt;
 use tokio::{
     io::{AsyncWriteExt, duplex},
     time::{sleep, timeout},
@@ -23,8 +25,9 @@ use tokio::{
 use wireframe::{
     app::{ConnectionView, Envelope, Handler, WireframeApp},
     serializer::BincodeSerializer,
+    test_helpers::ServerTaskGuard,
 };
-use wireframe_testing::TestResult;
+use wireframe_testing::{TestError, TestResult};
 
 use super::{
     fallible_check_equal::check_equal,
@@ -123,42 +126,75 @@ async fn overlapping_connections_receive_distinct_setup_state() -> TestResult<()
 
     let (mut client_a, server_a) = duplex(64);
     let (mut client_b, server_b) = duplex(64);
-    let task_a = spawn_connection(Arc::clone(&root), server_a);
-    wait_for_events(&setups, 1).await?;
-    let a_id = events(&setups)
-        .first()
-        .copied()
-        .ok_or("connection A should set up")?;
+    // Every spawned connection task is owned outside the scenario, so an
+    // early error or panic still aborts and awaits both before propagating.
+    let mut task_a: Option<ServerTaskGuard<()>> =
+        Some(spawn_connection(Arc::clone(&root), server_a));
+    let mut task_b: Option<ServerTaskGuard<()>> = None;
+    let scenario = AssertUnwindSafe(async {
+        wait_for_events(&setups, 1).await?;
+        let a_id = events(&setups)
+            .first()
+            .copied()
+            .ok_or("connection A should set up")?;
 
-    let task_b = spawn_connection(Arc::clone(&root), server_b);
-    wait_for_events(&setups, 2).await?;
-    let setup_ids = events(&setups);
-    let b_id = setup_ids
-        .get(1)
-        .copied()
-        .ok_or("connection B should set up")?;
-    check_equal(
-        &(a_id != b_id),
-        &true,
-        "each connection received its own setup state",
-    )?;
+        task_b = Some(spawn_connection(Arc::clone(&root), server_b));
+        wait_for_events(&setups, 2).await?;
+        let setup_ids = events(&setups);
+        let b_id = setup_ids
+            .get(1)
+            .copied()
+            .ok_or("connection B should set up")?;
+        check_equal(
+            &(a_id != b_id),
+            &true,
+            "each connection received its own setup state",
+        )?;
 
-    client_a.shutdown().await?;
-    finish_connection(task_a).await?;
-    wait_for_events(&teardowns, 1).await?;
-    check_equal(
-        &events(&teardowns),
-        &vec![a_id],
-        "connection A's teardown received its own setup state",
-    )?;
+        client_a.shutdown().await?;
+        let joined_a = task_a.take().ok_or("connection A task missing")?;
+        finish_connection(joined_a).await?;
+        wait_for_events(&teardowns, 1).await?;
+        check_equal(
+            &events(&teardowns),
+            &vec![a_id],
+            "connection A's teardown received its own setup state",
+        )?;
 
-    client_b.shutdown().await?;
-    finish_connection(task_b).await?;
-    wait_for_events(&teardowns, 2).await?;
-    check_equal(
-        &events(&teardowns),
-        &vec![a_id, b_id],
-        "connection B's teardown received its own setup state, once",
-    )?;
-    Ok(())
+        client_b.shutdown().await?;
+        let joined_b = task_b.take().ok_or("connection B task missing")?;
+        finish_connection(joined_b).await?;
+        wait_for_events(&teardowns, 2).await?;
+        check_equal(
+            &events(&teardowns),
+            &vec![a_id, b_id],
+            "connection B's teardown received its own setup state, once",
+        )?;
+        Ok::<(), TestError>(())
+    })
+    .catch_unwind()
+    .await;
+    cleanup_overlapping(&mut client_a, &mut client_b, &mut task_a, &mut task_b).await;
+    match scenario {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(error),
+        Err(payload) => resume_unwind(payload),
+    }
+}
+
+/// Shut down both clients and await any connection task still tracked.
+async fn cleanup_overlapping(
+    client_a: &mut tokio::io::DuplexStream,
+    client_b: &mut tokio::io::DuplexStream,
+    task_a: &mut Option<ServerTaskGuard<()>>,
+    task_b: &mut Option<ServerTaskGuard<()>>,
+) {
+    let _shutdown_a = client_a.shutdown().await;
+    let _shutdown_b = client_b.shutdown().await;
+    if let Some(task) = task_a.take() {
+        let _finish_a = finish_connection(task).await;
+    }
+    if let Some(task) = task_b.take() {
+        let _finish_b = finish_connection(task).await;
+    }
 }

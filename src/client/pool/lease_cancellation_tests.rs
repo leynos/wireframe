@@ -29,6 +29,7 @@ use crate::{
         PoolTestServer,
         TestClientPool,
         build_pooled_client,
+        run_pool_server_scenario,
     },
 };
 
@@ -177,17 +178,19 @@ async fn cancel_checked_out_call(server: &PoolTestServer, lease: &TestLease) -> 
 async fn cancelled_checked_out_call_allows_same_lease_to_progress(
     #[case] follow_up: FollowUpOperation,
 ) -> TestResult {
-    let server = PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?;
-    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    let pool = build_retained_lease_pool(&server, 1, Arc::clone(&preamble_callback_count)).await?;
-    let lease = pool.acquire().await?;
+    run_pool_server_scenario(PoolServerBehavior::LateFirstResponse, async |server| {
+        let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+        let pool =
+            build_retained_lease_pool(server, 1, Arc::clone(&preamble_callback_count)).await?;
+        let lease = pool.acquire().await?;
 
-    cancel_checked_out_call(&server, &lease).await?;
+        cancel_checked_out_call(server, &lease).await?;
 
-    run_follow_up(&lease, follow_up).await?;
-    assert_replacement_socket(&server, &preamble_callback_count);
-
-    Ok(())
+        run_follow_up(&lease, follow_up).await?;
+        assert_replacement_socket(server, &preamble_callback_count);
+        Ok(())
+    })
+    .await
 }
 
 /// A second lease on the same slot must proceed once the first lease's
@@ -195,26 +198,28 @@ async fn cancelled_checked_out_call_allows_same_lease_to_progress(
 #[rstest]
 #[tokio::test]
 async fn cancelled_checked_out_call_allows_second_lease_to_progress() -> TestResult {
-    let server = PoolTestServer::start_with_behavior(PoolServerBehavior::LateFirstResponse).await?;
-    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    let pool = build_retained_lease_pool(&server, 2, Arc::clone(&preamble_callback_count)).await?;
-    let first_lease = pool.acquire().await?;
+    run_pool_server_scenario(PoolServerBehavior::LateFirstResponse, async |server| {
+        let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+        let pool =
+            build_retained_lease_pool(server, 2, Arc::clone(&preamble_callback_count)).await?;
+        let first_lease = pool.acquire().await?;
 
-    cancel_checked_out_call(&server, &first_lease).await?;
+        cancel_checked_out_call(server, &first_lease).await?;
 
-    let second_lease = timeout(GRACE, pool.acquire()).await??;
-    let response: Pong = timeout(GRACE, second_lease.call(&Ping(2))).await??;
-    assert_eq!(
-        response,
-        Pong(2),
-        "another lease on the same slot must complete after cancellation"
-    );
-    assert_replacement_socket(&server, &preamble_callback_count);
-    // Keep the cancelled lease alive until here: the second lease must not
-    // depend on the first lease being dropped to regain the protocol gate.
-    drop(first_lease);
-
-    Ok(())
+        let second_lease = timeout(GRACE, pool.acquire()).await??;
+        let response: Pong = timeout(GRACE, second_lease.call(&Ping(2))).await??;
+        assert_eq!(
+            response,
+            Pong(2),
+            "another lease on the same slot must complete after cancellation"
+        );
+        assert_replacement_socket(server, &preamble_callback_count);
+        // Keep the cancelled lease alive until here: the second lease must not
+        // depend on the first lease being dropped to regain the protocol gate.
+        drop(first_lease);
+        Ok(())
+    })
+    .await
 }
 
 /// Cancelling a blocked checkout with no reply pending must release the
@@ -222,51 +227,52 @@ async fn cancelled_checked_out_call_allows_second_lease_to_progress() -> TestRes
 #[rstest]
 #[tokio::test]
 async fn checkout_cancellation_without_pending_response_releases_protocol_permit() -> TestResult {
-    let server = PoolTestServer::start().await?;
-    let preamble_callback_count = Arc::new(AtomicUsize::new(0));
-    let pool = build_retained_lease_pool(&server, 2, preamble_callback_count).await?;
-    let lease = pool.acquire().await?;
-    let slot = lease.slot().ok_or("lease slot must resolve")?;
-    let held = slot.pool.get().await.map_err(|error| match error {
-        bb8::RunError::User(cause) => TestError::Client(cause),
-        bb8::RunError::TimedOut => {
-            TestError::Msg("pooled connection checkout timed out".to_owned())
-        }
-    })?;
+    run_pool_server_scenario(PoolServerBehavior::EchoPong, async |server| {
+        let preamble_callback_count = Arc::new(AtomicUsize::new(0));
+        let pool = build_retained_lease_pool(server, 2, preamble_callback_count).await?;
+        let lease = pool.acquire().await?;
+        let slot = lease.slot().ok_or("lease slot must resolve")?;
+        let held = slot.pool.get().await.map_err(|error| match error {
+            bb8::RunError::User(cause) => TestError::Client(cause),
+            bb8::RunError::TimedOut => {
+                TestError::Msg("pooled connection checkout timed out".to_owned())
+            }
+        })?;
 
-    {
-        // The held socket forces the call to block in checkout after it has
-        // acquired the protocol gate. Polling once witnesses that state
-        // before the block ends and cancels the call.
-        let request = Ping(1);
-        let mut call = pin!(lease.call::<Ping, Pong>(&request));
+        {
+            // The held socket forces the call to block in checkout after it has
+            // acquired the protocol gate. Polling once witnesses that state
+            // before the block ends and cancels the call.
+            let request = Ping(1);
+            let mut call = pin!(lease.call::<Ping, Pong>(&request));
+            assert!(
+                futures::poll!(call.as_mut()).is_pending(),
+                "call must block on the socket checked out elsewhere"
+            );
+            assert_eq!(
+                slot.available_protocol_permits(),
+                0,
+                "a checkout-blocked call must hold the protocol gate"
+            );
+        }
         assert!(
-            futures::poll!(call.as_mut()).is_pending(),
-            "call must block on the socket checked out elsewhere"
+            lease.pending_response_permit.lock().await.is_none(),
+            "cancelled checkout must not retain a permit without a pending reply"
         );
         assert_eq!(
             slot.available_protocol_permits(),
-            0,
-            "a checkout-blocked call must hold the protocol gate"
+            1,
+            "the protocol gate must return to the slot after cancellation"
         );
-    }
-    assert!(
-        lease.pending_response_permit.lock().await.is_none(),
-        "cancelled checkout must not retain a permit without a pending reply"
-    );
-    assert_eq!(
-        slot.available_protocol_permits(),
-        1,
-        "the protocol gate must return to the slot after cancellation"
-    );
 
-    drop(held);
-    let response: Pong = timeout(GRACE, lease.call(&Ping(2))).await??;
-    assert_eq!(
-        response,
-        Pong(2),
-        "the retained lease must complete after the socket is released"
-    );
-
-    Ok(())
+        drop(held);
+        let response: Pong = timeout(GRACE, lease.call(&Ping(2))).await??;
+        assert_eq!(
+            response,
+            Pong(2),
+            "the retained lease must complete after the socket is released"
+        );
+        Ok(())
+    })
+    .await
 }
