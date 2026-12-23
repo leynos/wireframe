@@ -1,0 +1,1350 @@
+# Implement native frame metadata and reply context for Hotline and Modbus toy servers (21.1.1)
+
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & discoveries`, `Decision log`,
+`Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
+be kept up to date as work proceeds.
+
+Status: DRAFT (design review applied; awaiting user approval)
+
+Branch: `21-1-1-hotline-modbus-frame-metadata-and-reply-context`
+
+Roadmap item: `21.1.1` in `docs/roadmap.md`.
+
+## Purpose / big picture
+
+Wireframe is a Rust framework for implementing clients and servers for binary
+wire protocols that somebody else specified. Today every server built on it
+must translate its protocol into a framework-shaped message called `Envelope`: a
+`u32` route number, an optional `u64` correlation number and a byte payload,
+encoded with the `bincode` serializer. A protocol whose header does not fit
+that shape has to squeeze itself through it. The `mxd` Hotline server does so
+today: its codec parses a native 20-byte header, re-encodes it as a bincode
+`Envelope`, and later unwraps that envelope and parses the payload a second
+time to write the reply.
+
+After this change, a protocol author writes an *adapter*: a small value that
+receives one complete native frame, says what should happen (dispatch a request
+to the application, send a control frame, or close), and later turns the
+application's result into native reply frames. The adapter keeps whatever it
+needs to address the reply in a *reply context* that it alone defines. No
+`Envelope`, serializer, numeric route or integer cast is involved.
+
+Two runnable toy servers prove the boundary with one public API:
+
+- A Modbus TCP toy. A client sends
+  `00 00 00 00 00 06 01 03 00 00 00 02` (transaction 0, unit 1, read two
+  holding registers from address 0) and receives
+  `00 00 00 00 00 07 01 03 04 00 00 00 00`. A request for an unsupported
+  function receives an exception reply whose function code has its high bit
+  set, with the transaction and unit identifiers copied unchanged.
+- A Hotline toy. After the 12-byte `TRTP HOTL` handshake, a login transaction
+  with identifier 1 receives a direct reply with the same identifier, the reply
+  marker set and type zero, while a server notification carries identifier 1
+  from an independent per-connection counter. Neither is rewritten.
+
+Existing `Envelope` applications keep working. The one deliberate change for
+them is the type of the server: `WireframeServer` loses four type parameters
+(see decision D2), which only affects code that names the full server type.
+
+This plan closes roadmap item 21.1.1. It does not deliver the full-duplex
+driver, configurable framing, byte reservations or the finished standalone toy
+servers; those are later items that require this one.
+
+## Constraints
+
+- Implementation begins only after the user approves this plan and answers the
+  owner decisions listed in `Decision log` (OD1 to OD8).
+- Production code under `src/` must contain no protocol-specific parser and no
+  branch on a protocol name. All Hotline and Modbus code lives in the new
+  unpublished crate `crates/wireframe-toys` (decision D8) and reaches Wireframe
+  through public APIs only.
+- The new public boundary must not require `Envelope`, `PacketParts`, a
+  `Serializer`, bincode traits, a numeric route, or an `Option<u64>`
+  correlation value, in any trait bound or signature.
+- A framework-local operation ticket is never a wire identifier. It has no
+  integer conversion and no numeric accessor.
+- A peer's declared length alone must not authorize allocation (terms of
+  reference constraint C2). The driver, not the adapter, enforces inbound and
+  outbound byte caps.
+- Do not pull later roadmap work forward: no configurable length-framing
+  library (21.1.2), no raw-peer scripting harness (21.1.3), no declarative
+  decoding (21.1.4), no reservation kernel or byte budgets (21.2.1), no
+  full-duplex actor (21.2.2), no `mxd` migration (21.2.3), and no Agent Client
+  Protocol, Domain Name System or memcached fixtures (21.7.2, 21.8.7).
+- Do not create a second server, accept loop or test harness. Toys are hosted
+  by `WireframeServer` and started in tests through
+  `wireframe_testing::spawn_wireframe_server`.
+- No compatibility machinery: the crate is `0.4.0-alpha1`, so the server type
+  changes in one step with every caller updated together. No aliases, facade
+  types or deprecated entry points.
+- Repository rules in `AGENTS.md` bind every file: at most 400 lines per code
+  file; a `//!` comment on every module; rustdoc with examples on public items;
+  `thiserror` enums at library boundaries; no `expect`, `unwrap`, indexing or
+  `allow` attributes; no in-process environment mutation in tests;
+  en-GB-oxendict spelling. `clippy.toml` caps functions at four arguments and
+  70 lines, and `dylint.toml` caps cognitive complexity at 9.
+- Formal proofs must not contain `assume`, `admit`, external bodies or trusted
+  annotations. An unproved lemma stays as prose in this plan or in the design
+  record until it is proved.
+- Accepted sections of existing Architectural Decision Records (ADRs) are not
+  rewritten. Changes are dated addenda that name the superseded text.
+- Completed ExecPlans, and the historical records they describe, are not
+  edited.
+- Authorized new dependencies: `insta` as a development dependency only
+  (subject to OD5). `googletest`, `pretty_assertions`, `rstest`, `rstest-bdd`,
+  `proptest` and `trybuild` are already present. No other dependency may be
+  added.
+- Leave the roadmap checkbox for 21.1.1 unticked until milestone `EP-M8`
+  records its evidence.
+
+## Tolerances (exception triggers)
+
+Comparison base: `git merge-base origin/main HEAD`, which is `3965f0f8` at
+drafting. Counts are net lines (additions minus deletions). This ExecPlan file
+is excluded from every count, as are `Cargo.lock`, `typos.toml` (generated by
+`make spelling`) and `insta` snapshot files (`*.snap`, generated). Classify by
+purpose: Rust sources, Verus proofs, Gherkin features, fixture data and
+Makefile recipes are code; `Cargo.toml`, `lading.toml`, `.config/nextest.toml`
+and workflow files are configuration; Markdown outside `docs/execplans/` is
+documentation.
+
+```plaintext
+Working directory: repository root
+git diff --numstat "$(git merge-base origin/main HEAD)" -- \
+  ':!docs/execplans' ':!Cargo.lock' ':!typos.toml' ':!*.snap'
+```
+
+Estimate by milestone, from the survey in `Context and orientation`: `EP-M1`
+300, `EP-M2` 250, `EP-M3` 1,500, `EP-M4` 1,500, `EP-M5` 1,300, `EP-M6` 1,400,
+`EP-M7` 350; total about 6,600 net lines of code. The three most comparable
+earlier plans each exceeded their first code budget by a factor of 1.5 to 2.4
+because they omitted typed errors, negative controls and per-item rustdoc. This
+estimate counts those explicitly, so the contingency is 30% rather than 100%.
+
+- Code: stop and escalate above 8,500 net lines in total, or when any single
+  milestone exceeds its estimate above by more than 40%.
+- Configuration: stop and escalate above 150 net lines.
+- Documentation: stop and escalate above 1,400 net lines.
+- Files: stop and escalate above 120 non-ExecPlan files changed.
+- Interface: stop and escalate if a public API change is needed beyond the
+  `wireframe::adapter` module, the `NativeApp` builder, and the
+  `WireframeServer`/`AppFactory` change in D2; or if any existing public item
+  other than those must change its signature.
+- Dependencies: stop and escalate if any dependency other than `insta` is
+  needed.
+- Architecture: stop and escalate if the native path cannot reuse the shared
+  connection lifecycle (publication, setup, lending, finalization) and would
+  need its own; if the `EP-M0` probe shows the server change touching more than
+  30 Rust files; or if the adapter trait needs a serializer or `Envelope` bound.
+- Proof: stop and escalate if a Kani harness exceeds 8 GiB or 20 minutes, or
+  if a Verus lemma needs an assumption this plan does not list as an axiom.
+- Iterations: stop and escalate if a focused test still fails after five
+  distinct fixes.
+- Ambiguity: stop and present options if a roadmap or Request for Comments
+  (RFC) sentence admits two readings that change a public signature.
+
+Each category is enforced independently. Spare capacity in one does not offset
+another.
+
+## Risks
+
+- Risk: the server type change (D2) breaks inference for existing closures or
+  two blanket `FactoryResult` implementations become incoherent. Severity:
+  high. Likelihood: medium. Mitigation: `EP-M0` probe compiles the change
+  against the whole workspace before any other work; `EP-M1` and `EP-M2` land
+  it alone, validated by the unchanged existing suite.
+- Risk: the interim serial driver is treated as permanent and pinned by tests,
+  making roadmap 21.2.2 fight it. Severity: high. Likelihood: medium.
+  Mitigation: ADR 0033 names it interim, lists every shipped capability it
+  lacks, and names 21.2.2 as its replacement; ordering tests are labelled as
+  serial-driver properties (D5).
+- Risk: the adapter trait changes again at 21.2.2 (unsolicited output, a
+  recovery action, byte charges). Severity: medium. Likelihood: high.
+  Mitigation: accepted and recorded (D6); enums are `#[non_exhaustive]`; the
+  handler receives one extensible context value.
+- Risk: code size overruns as in earlier plans. Severity: medium. Likelihood:
+  high. Mitigation: per-milestone budgets; each milestone is a separately
+  reviewable pull request (OD8).
+- Risk: Verus is not installed on the development host and no proof exists in
+  the repository yet, so the first proof may cost more than estimated or rot
+  because Continuous Integration (CI) does not run it. Severity: medium.
+  Likelihood: medium. Mitigation: `EP-M0` installs it and runs a trivial proof;
+  the proof milestone `EP-M7` is separable and deferrable by OD2.
+- Risk: a Kani harness over the ledger is intractable. Severity: low.
+  Likelihood: low. Mitigation: fixed-capacity slot array, capacity 3, one
+  symbolic operation per harness; measured-intractable protocol in
+  `Verification plan`.
+- Risk: the pinned nightly deprecates `AtomicU64::fetch_update` in favour of
+  `try_update`, while Loom 0.7.2 offers only `fetch_update`. Severity: low.
+  Likelihood: medium. Mitigation: the generation counter uses `fetch_add` with
+  an explicit saturation check, which both provide.
+- Risk: a root development dependency on `crates/wireframe-toys` (which
+  depends on the root crate) confuses the `lading` publish tool or the
+  feature-gate script. Severity: medium. Likelihood: low. Mitigation: `EP-M0`
+  checks both; `lading.toml` gains an exclusion as it has for the other
+  internal crates.
+- Risk: real-socket tests flake under host saturation. Severity: medium.
+  Likelihood: medium. Mitigation: no fixed short receive timeouts; tests wait
+  on the peer's bytes or on `ServerShutdown`, bounded only by a generous
+  `#[timeout]`.
+
+## Progress
+
+- [x] (2026-12-23 20:52Z) Reconnaissance, protocol research, design-panel
+  review and initial draft completed.
+- [ ] Plan approved by the user and OD1 to OD8 answered.
+- [ ] `EP-M0` feasibility probe run and recorded; prototype deleted.
+- [ ] `EP-M1` connection spawner hosts an erased connection service.
+- [ ] `EP-M2` `WireframeServer` hosts any server application.
+- [ ] `EP-M3` adapter contract and settlement ledger, proved within bounds.
+- [ ] `EP-M4` serial native driver, hosted and fault-tested.
+- [ ] `EP-M5` runnable Modbus TCP toy passes independent fixtures.
+- [ ] `EP-M6` runnable Hotline toy passes independent fixtures.
+- [ ] `EP-M7` unbounded settlement proof and its production bridge.
+- [ ] `EP-M8` documentation, decision records and roadmap closure.
+
+## Surprises & discoveries
+
+- Observation: `make kani`, `make kani-full` and `make verus` are placeholders
+  that print `FORMAL-SKIP:` and succeed. No `#[kani::proof]` harness and no
+  `verus/` directory exist. Evidence: `Makefile` targets `kani` and `verus`;
+  `scripts/formal-stub.sh`. Impact: this plan would add the repository's first
+  harness and first proof, overlapping unticked roadmap items 15.3.1 and 15.5.2
+  (OD2, OD3).
+- Observation: RFC 0003 says the handler-visible field set is wholly open
+  under issue 1014, but ADR 0031 has shipped `ConnectionView` with connection
+  identifier, peer address, preamble and lent setup value. Evidence:
+  `src/app/connection_view.rs`. Impact: only native-request fields remain open;
+  an RFC outcome note and an ADR 0031 addendum record this.
+- Observation: RFC 0008 says its harness foundation "lands first, alongside
+  the first RFC 0003 adapter toy", while roadmap 21.1.3 requires 21.1.1.
+  Impact: this plan follows the roadmap and uses the shipped 17.3.3 harness
+  with plain `tokio::net::TcpStream` peers.
+- Observation: the gap survey pins `mxd` at `e0dbf2b`, RFC 0003 at `ff8df8d`.
+  The envelope round trip was confirmed at `ff8df8d` in
+  `src/wireframe/codec/frame.rs`. Impact: none on scope; noted for the owner.
+- Observation: memcached appears in RFC 0003's acceptance text but in no
+  roadmap item. Impact: out of scope here; raised as OD6.
+- Observation: "Hotline"-named fixtures in `wireframe_testing` describe a
+  fixed-header example layout, not the Hotline transaction header. Impact: the
+  toy defines the real 20-byte header itself and does not reuse them.
+
+## Decision log
+
+Design decisions made in this plan:
+
+- D1. Decision: add a public module `wireframe::adapter` holding the contract
+  (`NativeAdapter`, `NativeFraming`, `NativeHandler`, actions, sinks, tickets,
+  typed errors) with no dependency on `app::Envelope`, `serializer` or
+  `message`. Rationale: RFC 0003 requires the boundary to be usable without a
+  serializer; a separate module makes that a compile-time fact. Rejected:
+  extending `FrameCodec`, whose single `Frame` type and payload-centric methods
+  encode the assumptions being removed. Date/Author: 2026-12-23, planning agent.
+- D2. Decision: host native applications on `WireframeServer` by collapsing
+  its four application type parameters. `AppFactory` gains an associated
+  `type App: ServerApplication` (sealed), giving
+  `WireframeServer<F, T = (), S = Unbound>`. Land it as two prefactors: an
+  internal, non-breaking erasure (`EP-M1`), then the public change (`EP-M2`).
+  Rationale: the roadmap forbids a second runtime or harness, and the shipped
+  harness accepts only a `WireframeServer`. Measured blast radius: the
+  parameter list `Ser, Ctx, E, Codec` appears on 110 lines in 17 files, 12 of
+  them Rust sources. Doing it now avoids reworking harness generics again in
+  21.1.3 and avoids coupling a breaking change to the riskier 21.2.2. Rejected:
+  (F) hosting through the raw-phase hand-over, which needs a dummy
+  `WireframeApp` factory (a compulsory envelope in spirit), drops the preamble
+  and receives no drain signal; (G) no hosting, with each toy owning an accept
+  loop, which is a second harness in miniature; (H) recasting the `Envelope`
+  path as an adapter, which is the eventual single runtime but far beyond this
+  item. Needs owner acknowledgement (OD1). Date/Author: 2026-12-23, planning
+  agent after panel review.
+- D3. Decision: cut the shared lifecycle at `process_connection`
+  (`src/app/inbound_handler/mod.rs`), not at `ConnectionRuntime::run`. The
+  protocol-neutral skeleton (publish the connection, run setup with close and
+  drain pre-emption, arm the finalizer, run a processing future under
+  `catch_unwind`, finalize, report) becomes generic over the processing future.
+  Rationale: the connection identifier is allocated only by
+  `publish_connection`; cutting lower would give native handlers
+  `connection_id() == None` and no close control. Date/Author: 2026-12-23,
+  planning agent after panel review.
+- D4. Decision: reply-context ownership is a single non-cloneable record,
+  `Pending { ticket, context }`, created when an action is accepted (not when
+  it is dispatched) and stored in a table owned by the lifecycle shell, outside
+  the cancellable processing future. It is consumed by exactly one of
+  `NativeAdapter::complete` (may write output) or `NativeAdapter::abandon`
+  (cannot write: it receives no sink). The ledger is marked before the adapter
+  is called. Rationale: the panel showed that issuing tickets at dispatch lets
+  later actions' contexts vanish on a mid-list error, and that one `settle`
+  method with a runtime-rejecting sink turns a well-meaning adapter into a
+  contract error on every disconnect. Date/Author: 2026-12-23, planning agent
+  after panel review.
+- D5. Decision: the 21.1.1 driver is serial and interim. One operation is in
+  flight per connection; reads do not progress while a handler runs. It races
+  the whole loop, including writes, against the connection's shutdown and drain
+  signals, as the shipped runtime does. A handler is cancelled by dropping its
+  future; its context is then abandoned with cause `Cancelled`. A handler panic
+  is not caught per operation: it unwinds the processing future, the shell
+  abandons every pending context, teardown runs, and the panic is re-raised so
+  the spawner counts it once, exactly as today. This answers RFC 0003's open
+  decision on `Send` and cancellation: every associated type is
+  `Send + 'static`, the adapter and handler are `Send + Sync`, adapter state is
+  `Send` only. Date/Author: 2026-12-23, planning agent after panel review.
+- D6. Decision: ship only reachable contract surface. No `TimedOut` or
+  `Recovered` cause, no recovery action, no unsolicited-output method, and no
+  byte-charge hook. Enums that will grow are `#[non_exhaustive]`. The trait is
+  therefore expected to change at 21.1.2 (recoverable decode), 21.2.1 (byte
+  charges) and 21.2.2 (unsolicited output, deadlines); the crate is pre-1.0.
+  Rationale: two reviewers objected to untested public variants; one asked for
+  an `announce` method now, which no 21.1.1 driver path could exercise. The
+  dissent is recorded here. Date/Author: 2026-12-23, planning agent after panel
+  review.
+- D7. Decision: framing is a separate value from the adapter, and uses
+  Wireframe-owned `NativeDecoder`/`NativeEncoder` traits rather than
+  `tokio_util::codec`. A decoder error is always "malformed input"; transport
+  errors arise only in the driver's own reads and writes. The driver owns the
+  read buffer and enforces `FrameLimits`. Rationale: RFC 0003 keeps
+  delimitation separate from semantic decoding, RFC 0006 needs a recoverable
+  decode outcome that `Decoder` cannot express, and the driver cannot tell
+  malformed input from transport failure through one error type. Date/Author:
+  2026-12-23, planning agent after panel review.
+- D8. Decision: toy protocol code lives in a new unpublished workspace member
+  `crates/wireframe-toys`, with binaries `modbus-tcp-toy` and `hotline-toy`.
+  Rationale: about 1,400 lines that four later roadmap items must extend cannot
+  live as `#[path]` includes from `examples/`; a separate crate proves "public
+  APIs only" by construction and gives subprocess tests `CARGO_BIN_EXE_*`.
+  Precedent: `crates/wireframe-verification`. Subject to OD4. Date/Author:
+  2026-12-23, planning agent after panel review.
+- D9. Decision: formal methods are applied to one object only, the settlement
+  ledger. Kani proves an inductive step on the production ledger; a property
+  test checks it against an independent reference model; a separate
+  fault-script property test establishes exactly-once settlement in the
+  *driver*, where ownership actually carries it; Verus proves the unbounded
+  trace theorem on an abstract model whose abstraction relation the Kani
+  harness checks step by step. Everything else (codecs, diagnostics, hosting
+  plumbing) uses ordinary tests. Rationale and dissent are in
+  `Verification plan`. Date/Author: 2026-12-23, planning agent after panel
+  review.
+- D10. Decision: the five consumer-fixture criteria are applied through their
+  Hotline and Modbus equivalents. Rationale: roadmap 21.1.1 states them
+  protocol-neutrally and defers Agent Client Protocol qualification to 21.8.7;
+  roadmap 21.2.3 itself speaks of "applicable Hotline equivalents".
+  Date/Author: 2026-12-23, planning agent.
+- D11. Decision: handler-set status must come from the handler. The Modbus
+  exception code and the Hotline error code are fields of the handler's
+  completion value; the adapter only encodes them. Date/Author: 2026-12-23,
+  planning agent after panel review.
+
+Decisions only the owner can make. Each has a recommended default; the plan
+assumes the default unless told otherwise.
+
+- OD1. Accept the breaking `WireframeServer` and `AppFactory` change (D2) in
+  this item? Default: yes. If no, the plan is `BLOCKED`: hosting options F and
+  G each contradict a roadmap sentence, so the roadmap wording would need to
+  change first.
+- OD2. Keep the Verus proof (`EP-M7`) in this item? Default: yes, because the
+  brief asks for a proof-first treatment of contractual logic. Two of three
+  reviewers recommended deferring it to phase 15, since it would be the
+  repository's first proof and CI does not run Verus. Deferral removes `EP-M7`
+  only; nothing else depends on it.
+- OD3. Replace the `make kani` and `make verus` placeholders with real runs
+  of the artefacts this plan adds? Default: yes, leaving `make kani-full` and
+  the CI jobs of roadmap 15.1.5 untouched. Roadmap 15.3.1 and 15.5.2 would then
+  extend, not create, those targets.
+- OD4. Create the unpublished crate `crates/wireframe-toys` (D8)? Default:
+  yes.
+- OD5. Add `insta` for the diagnostic-rendering matrix? Default: yes, scoped
+  to that one use. One reviewer preferred checked-in expected files.
+- OD6. Memcached is named in RFC 0003 acceptance but owned by no roadmap
+  item. Raise a roadmap item or strike it from the RFC? Not needed to start.
+- OD7. Add a third-party Modbus client as a test-only oracle? Default: no.
+  Hand-authored vectors from the specification are the independent source.
+- OD8. Deliver as one pull request per milestone, with the roadmap box ticked
+  only by the last? Default: yes.
+
+Actions only the owner can take: approve this plan; accept ADR 0033 (its status
+moves from Proposed to Accepted only on the owner's word); mark each draft pull
+request ready and merge it; decide OD1 to OD8.
+
+## Outcomes & retrospective
+
+Not started. To be completed at each milestone and at closure, including the
+reconciliation of every discovery with RFC 0003, ADR 0033 and the terms of
+reference.
+
+## Context and orientation
+
+Inspected base revision: `3965f0f8` on `origin/main`. Relocate any symbol with
+the CodeGraph tool (`codegraph_symbol_search`) or `rg -n '<symbol>' src`.
+
+### How a connection is served today
+
+`WireframeServer<F, T, S, Ser, Ctx, E, Codec>` (`src/server/mod.rs`) owns the
+accept loop. `F: AppFactory<Ser, Ctx, E, Codec>` builds one `WireframeApp`,
+which is prepared once into a shared `PreparedApp`. For each accepted socket,
+`spawn_connection_task` (`src/server/connection_spawner.rs`) reads the optional
+preamble and calls
+`PreparedApp::handle_connection_with_shutdown(stream, stop, origin)`.
+
+That reaches `process_connection` (`src/app/inbound_handler/mod.rs`), which
+publishes the connection (allocating its `ConnectionId`), awaits the optional
+setup hook, arms a `ConnectionFinalizer<C>` with the setup value, and calls
+`ConnectionRuntime::run` (`src/app/connection_runtime/mod.rs`). `run` lends the
+setup value to handlers through a `ConnectionView`, drives the frame loop
+`process_stream` inside `catch_unwind`, then runs teardown at most once.
+
+The frame loop is where the envelope is compulsory. Its bounds require
+`S: FrameMetadata<Frame = Envelope>` and
+`Envelope: DecodeWith<S> + EncodeWith<S>`; routes are a
+`HashMap<u32, HandlerService<E>>`; replies are stamped with
+`set_correlation_id(Option<u64>)`. `FrameCodec` (`src/codec/mod.rs`) has one
+`Frame` type for both directions and builds outbound frames from payload bytes
+alone, so a reply cannot carry header fields that differ from the request's.
+
+Terms used below: a *frame* is one complete unit as delimited on the wire. A
+*request* is the application-level operation an adapter extracts from a frame.
+A *completion* is the value the application returns. A *reply context* is the
+adapter's private record of how to address the reply. An *operation ticket* is
+the framework's local name for one dispatched request. *Settling* a context
+means consuming it exactly once, by completion or abandonment.
+
+### What already exists that this work reuses
+
+- `ConnectionView<'conn>` (`src/app/connection_view.rs`): `connection_id()`,
+  `peer_addr()`, `preamble::<P>()`, `state::<T>()`.
+- `ConnectionFinalizer<C>` and the setup-lending helpers
+  (`src/app/connection_runtime/finalizer.rs`, `src/app/lifecycle.rs`).
+- `publish_connection`, `await_setup`, `report_outcome`
+  (`src/app/inbound_handler/actor.rs`, `process_support.rs`), and the
+  pre-emption helper `run_until_preempted_with`
+  (`src/app/inbound_handler/core.rs`).
+- Typed preamble support on the server (`src/server/preamble_strategy.rs`),
+  used for the Hotline handshake.
+- `wireframe_testing::spawn_wireframe_server` and `RunningWireframeServer`
+  (`wireframe_testing/src/server_harness/`), and the abort-and-join guard
+  `ServerTaskGuard` (`src/test_helpers/server_task/mod.rs`).
+
+### Protocol facts the toys implement
+
+Modbus TCP, from the *Modbus Messaging on TCP/IP Implementation Guide V1.0b*:
+every message starts with a seven-byte header of transaction identifier (two
+bytes), protocol identifier (two bytes, zero), length (two bytes, the count of
+following bytes including the unit identifier) and unit identifier (one byte).
+The server copies the transaction, protocol and unit identifiers into the
+response. An exception response sets the high bit of the function code and
+carries one exception-code byte. A whole message is at most 260 bytes.
+
+Hotline, from `leynos/hotline-protocol-docs` at commit `44ee0e5`
+(`docs/protocol/protocol.md` sections 1 to 4, and
+`session-transport-contracts.md`): the handshake is twelve bytes,
+`TRTP HOTL 00 01 00 02`, answered by eight bytes, `TRTP` and a zero status.
+Each transaction then has a 20-byte header: flags (one byte), reply marker (one
+byte), type (two), identifier (four), error code (four), total size (four),
+data size (four). A direct reply copies the request identifier, sets the reply
+marker to one, uses type zero, and carries a status. An empty parameter list is
+the two bytes `00 00`, so an empty reply is 22 bytes. Server notifications take
+identifiers from a per-connection counter that starts at one. Request
+identifiers `0` and `0xFFFFFFFF` are accepted and echoed. A well-formed reply
+frame from the client that matches nothing is consumed silently. An unknown
+request type receives status one with error text in field 100.
+
+### Tooling
+
+Gates are Makefile targets: `make check-fmt`, `make lint` (rustdoc, Clippy,
+Whitaker, YAML and workflow lint), `make test` (workspace tests, all targets
+and features), `make test-bdd`, `make test-doc`, `make test-ui` (trybuild),
+`make test-wireframe-testing`, `make markdownlint` (which runs `make spelling`),
+`make nixie`, `make test-verification` (Stateright). `make fmt` applies Rust
+and Markdown formatting. Kani 0.67.0 is pinned in `tools/kani/VERSION` and
+installed on the development host; Verus `0.2026.05.24.ecee80a` is pinned in
+`tools/verus/` and is not installed (`make install-verus`).
+`make run-verus VERUS_PROOF_FILE=<path>` runs a proof. Behaviour tests use
+`rstest-bdd` 0.6.0: a feature `tests/features/<stem>.feature` with
+`tests/scenarios/<stem>_scenarios.rs`, `tests/steps/<stem>_steps.rs` and
+`tests/fixtures/<stem>.rs`, each declared in its directory's `mod.rs`.
+
+### Budget survey
+
+Files near the 400-line cap that this work touches:
+`src/app/prepared_app/mod.rs` (398), `src/server/mod.rs` (396),
+`src/app/connection_runtime/mod.rs` (393), `src/app/inbound_handler/core.rs`
+(390), `src/server/connection_spawner.rs` (368). Any addition to these needs an
+extraction in the same commit.
+
+Comparable plans: `17-3-3-extract-protocol-agnostic-server-lifecycle-harness`
+budgeted 1,500 code lines and finished at 2,438 over 34 files;
+`17-3-4-caller-supplied-asynchronous-connector` budgeted 1,000 and reached
+1,848; `10-2-2-record-benchmark-acceptance-thresholds` budgeted 800 and reached
+1,879. Each overrun was missed scope (typed errors, negative controls, rustdoc,
+lifecycle fixtures), ratified by the owner afterwards. No earlier plan covers
+phase 21 or RFC 0003.
+
+### Signposts
+
+Documents: `docs/rfcs/rfc-0003-native-message-adapter-boundary.md` (the
+contract), `rfc-0004` (the later duplex driver), `rfc-0006` (later framing),
+`rfc-0007` (later budgets), `rfc-0008` (later harness);
+`docs/developers-guide.md` (naming invariants, tested examples, integration
+test layout, formal tooling); `docs/users-guide.md`;
+`docs/hardening-wireframe-a-guide-to-production-resilience.md` (shutdown, typed
+errors, bounded setup);
+`docs/generic-message-fragmentation-and-re-assembly-design.md` and
+`docs/multi-packet-and-streaming-responses-design.md` (envelope-path features
+the native path deliberately lacks in this item);
+`docs/rstest-bdd-users-guide.md`; `docs/rust-testing-with-rstest-fixtures.md`;
+`docs/rust-doctest-dry-guide.md`;
+`docs/the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md`;
+`docs/formal-verification-methods-in-wireframe.md`;
+`docs/documentation-style-guide.md`.
+
+Skills to load when implementing: `rust-router` first, then
+`rust-types-and-apis` (trait shape), `rust-state-machines` (ledger and driver),
+`rust-async-and-concurrency` (cancellation), `rust-errors`, `rust-unit-testing`,
+`proptest`, `kani`, `verus`, `nextest`, `arch-decision-records`,
+`en-gb-oxendict`, `commit-message`, and `codegraph-mcp` for navigation.
+
+## Conformance basis
+
+Upstream artefacts, each inspected at `3965f0f8`:
+
+- `docs/roadmap.md` section 21.1, item 21.1.1.
+- `docs/rfcs/rfc-0003-native-message-adapter-boundary.md`, status proposed.
+- `docs/terms-of-reference.md`, "Draft v0.1, 23 December 2026": goal G1
+  (preserve the peer's envelope, fields and reply identity), goal G3
+  (predictable cost under explicit limits), success criterion S1, hard
+  constraints C1 and C2.
+- ADR 0004, 0005, 0012, 0014, 0027, 0028 and 0031 (accepted).
+- No technical design document exists for the native boundary. ADR 0033,
+  written in `EP-M3`, becomes it.
+
+Requirements:
+
+- `REQ-native-types`: independent inbound frame, outbound frame, request,
+  completion and reply-context types, with no envelope, serializer, numeric
+  route or integer correlation in any bound.
+- `REQ-same-api`: both toys use the same public traits and builder.
+- `REQ-runnable`: each toy starts from a shell command and answers a peer over
+  a real socket.
+- `REQ-settle-once`: every dispatched reply context is consumed exactly once,
+  on every exit path that resumes inside the connection task.
+- `REQ-ticket-local`: tickets are local, never reused, never wire values.
+- `REQ-reply-differs`: a reply may differ from its request in type or
+  function code, with status set by the handler.
+- `REQ-independent-ids`: equal-valued identifiers from the peer and from the
+  server coexist unmodified.
+- `REQ-boundary-tokens`: zero and maximum identifiers are present tokens.
+- `REQ-silent-consume`: a frame the adapter consumes without output completes
+  normally with no warning-level log.
+- `REQ-handler-context`: the fields a handler can see are enumerated and
+  asserted end to end.
+- `REQ-bounded`: per-frame action count, pending operations, and inbound and
+  outbound frame bytes are capped by the driver.
+- `REQ-typed-errors`: malformed input, adapter failure, contract violation,
+  resource exhaustion and transport failure are distinct error classes.
+
+Gaps at the base revision:
+
+- `GAP-envelope-runtime`: the only serving path requires `Envelope`.
+- `GAP-server-generics`: the server can host only a `WireframeApp`.
+- `GAP-single-frame-type`: `FrameCodec` cannot express differing directions.
+
+Trace:
+
+```plaintext
+G1/C1 -> REQ-native-types      -> ADR-0033 contract -> EP-M3 -> tests/ui/native_adapter_needs_no_serializer.rs
+G1/S1 -> REQ-same-api          -> NativeApp         -> EP-M5, EP-M6 -> tests/features/native_adapter.feature
+roadmap -> REQ-runnable        -> wireframe-toys    -> EP-M5, EP-M6 -> crates/wireframe-toys/tests/*_binary.rs
+RFC0003 -> REQ-settle-once     -> Pending + ledger  -> EP-M3, EP-M4, EP-M7 -> INV-driver-once, L-trace-once
+roadmap -> REQ-ticket-local    -> OperationTicket   -> EP-M3 -> tests/ui/operation_ticket_is_not_an_integer.rs
+RFC0003 -> REQ-reply-differs   -> Completion        -> EP-M5, EP-M6 -> FX-MB-03, FX-HL-02
+RFC0003 -> REQ-independent-ids -> adapter state     -> EP-M6 -> FX-HL-03
+RFC0003 -> REQ-boundary-tokens -> ReplyContext      -> EP-M5, EP-M6 -> FX-MB-05, FX-HL-04
+RFC0003 -> REQ-silent-consume  -> zero actions      -> EP-M6 -> FX-HL-05
+RFC0003 -> REQ-handler-context -> NativeRequestContext -> EP-M5 -> FX-MB-06
+G3/C2  -> REQ-bounded          -> FrameLimits       -> EP-M4 -> tests::native_driver::limits
+RFC0003 -> REQ-typed-errors    -> NativeSessionError -> EP-M4 -> tests::native_driver::error_classes
+GAP-server-generics            -> ServerApplication -> EP-M1, EP-M2 -> existing suite unchanged
+```
+
+RFC 0003 requirements deliberately not met here, with their owners: byte and
+item charges on metadata and context, and action counts reserved from a shared
+budget (21.2.1, 21.8.1); the recovery action and recoverable decode (21.1.2);
+ingress ordinals and bounded reordering (21.2.2, 21.8.4); matching scoped by
+request direction and bounded retired-identifier history (21.8.7; the toys keep
+no such history); encoding into reserved storage (21.8.4; here the driver caps
+each encoded frame); PostgreSQL, Domain Name System and Agent Client Protocol
+fixtures (21.3.3, 21.7.2, 21.8.7).
+
+## Verification plan
+
+### Abstract model
+
+The settlement ledger tracks which operation tickets are outstanding for one
+connection. Model its state as `(cap, next, out, done, open)`: a positive
+capacity `cap`; a natural number `next`, the next ordinal to issue; two sets of
+naturals, `out` (issued, not settled) and `done` (settled); and a flag `open`.
+Initially `next = 0`, both sets are empty and `open` is true.
+
+Operations, each either succeeding with the stated effect or failing and
+leaving the state unchanged:
+
+- `issue`: requires `open`, `|out| < cap` and `next < MAX`. Returns `next`,
+  adds it to `out`, increments `next`.
+- `settle(t)`: requires `t ∈ out`. Moves `t` from `out` to `done`. Fails with
+  `NeverIssued` when `t ≥ next`, `AlreadySettled` when `t ∈ done`.
+- `close`: sets `open` to false. Always succeeds.
+
+A ticket also carries the generation of the ledger that issued it; `settle` on
+a ticket of another generation fails with `ForeignSession`. Generations come
+from a process-wide counter, so two live ledgers never share one.
+
+### Invariants and lemmas
+
+- `INV-partition`: `out ∩ done = ∅` and `out ∪ done = {0, …, next − 1}`.
+- `INV-bounded`: `|out| ≤ cap`.
+- `INV-no-wrap`: `next ≤ MAX`, and `issue` at `next = MAX` fails.
+- `L-step`: every operation preserves `INV-partition`, `INV-bounded` and
+  `INV-no-wrap`, and a failing operation changes nothing.
+- `L-fresh`: a ticket returned by `issue` is in neither `out` nor `done`
+  beforehand. (From `INV-partition`: `next` is outside `{0, …, next − 1}`.)
+- `L-trace-once`: over any finite sequence of operations from the initial
+  state, each ticket has at most one successful `settle`. (By induction on the
+  sequence, using `L-step`: success moves `t` into `done`, `done` never
+  shrinks, and `settle` requires `t ∈ out`, disjoint from `done`.)
+- `L-no-issue-after-close`: after `close`, every `issue` fails.
+- `L-drain-total`: if `open` is false and `out = ∅`, then
+  `done = {0, …, next − 1}`: every issued ticket was settled exactly once.
+- `L-refines`: the production ledger, viewed through the abstraction
+  function α (occupied slots to `out`, `next_ordinal` to `next`, phase to
+  `open`; `done` is `{0..next} ∖ out`), takes exactly the model's step for
+  every operation, including the failure cases.
+- `INV-driver-once`: for every reply context the driver accepts, exactly one
+  of `complete` or `abandon` is called, on every exit that resumes inside the
+  connection task: clean end of stream, decode error, adapter error from
+  `classify` or `complete`, encoder or write error, a close action, shutdown,
+  and a handler panic.
+- `INV-order`: under the serial driver, all output caused by inbound frame
+  *N* is written, in action order then sink order, before any output caused by
+  frame *N + 1*, and is flushed before a handler is awaited or another frame is
+  read.
+- `INV-identity`: for every transaction and unit identifier (Modbus) and
+  every request identifier (Hotline), the reply carries the identical bytes.
+
+### Axioms (trusted, not verified here)
+
+- `AXIOM-move`: Rust's ownership rules prevent using a non-`Clone`,
+  non-`Copy` value after it is moved. `Pending` relies on this.
+- `AXIOM-tokio-io`: `AsyncRead`/`AsyncWrite` on `TcpStream` deliver bytes in
+  order and report closure as documented by Tokio.
+- `AXIOM-unwind`: the build uses unwinding panics. Under `panic = "abort"`
+  no cleanup runs; this is an accepted, already documented gap.
+- `AXIOM-atomic`: `AtomicU64::fetch_add` is atomic and returns distinct
+  previous values to concurrent callers.
+- `AXIOM-tools`: Kani 0.67.0 and the pinned Verus are sound for the features
+  used. Their internals are not verified here.
+
+### Methods per obligation
+
+Ledger step on production code: `L-step`, `L-fresh`, the three invariants and
+`L-refines`.
+
+- Method: Kani inductive-step harnesses.
+- Rationale: the ledger is a small pure state machine. An inductive step from
+  an arbitrary invariant-satisfying state covers traces of every length for the
+  checked capacity, which a five-step trace harness would not.
+- Domain: capacity 3; symbolic `next_ordinal` over all `u64`; symbolic slot
+  contents constrained to satisfy the invariant; one symbolic operation with a
+  symbolic ticket.
+- Artefact: `src/adapter/ledger/kani.rs` under `#[cfg(kani)]`, with harnesses
+  `verify_issue_preserves_invariant`, `verify_settle_preserves_invariant`,
+  `verify_close_preserves_invariant` and `verify_failed_operation_is_identity`.
+- Evidence: `make check-kani-version`, then
+  `cargo kani --harness <name> --exact` for each, reporting
+  `VERIFICATION:- SUCCESSFUL` with every `kani::cover!` reported `SATISFIED`.
+- Non-vacuity: `kani::cover!` for `Saturated`, `Exhausted`, `AlreadySettled`,
+  `NeverIssued`, `ForeignSession`, `Closed`, a successful issue into the last
+  free slot, and a drained-empty ledger. One committed mutation per harness
+  must make it fail: settle leaves the slot occupied; issue ignores the phase;
+  `wrapping_add` in place of the checked add; `>` for `>=` in the capacity
+  test; the generation check removed.
+
+Ledger over long traces and varying capacities: the same properties.
+
+- Method: `proptest` state-machine test against a reference model.
+- Rationale: complements Kani's fixed capacity with sampled capacities and
+  long traces.
+- Domain: capacity 1 to 64; up to 200 operations, including settling stale,
+  future and foreign tickets.
+- Artefact: `src/adapter/ledger/properties.rs`. The oracle is a
+  `BTreeSet`-based model written from the abstract model above, sharing no code
+  with the ledger.
+- Evidence: `cargo test --lib adapter::ledger::properties` fails before the
+  ledger exists (unresolved import) and passes after.
+- Non-vacuity: classification counters require each error class and at least
+  one full drain across the run; regression files are committed under
+  `proptest-regressions/`.
+
+Driver settlement: `INV-driver-once`.
+
+- Method: fault-script property test of the real driver over an in-memory
+  duplex stream.
+- Rationale: exactly-once for contexts is carried by ownership in the driver,
+  not by the ledger. Only running the driver through every failure path can
+  show it.
+- Domain: a test-only adapter whose reply contexts carry a witness identifier
+  and increment shared counters in `complete`, `abandon` and `Drop`. Generated
+  scripts choose, per frame, the action list (including several dispatches and
+  a close at position *i*) and inject one fault: handler panic, `classify`
+  error, `complete` error, encoder error, write failure after *k* bytes,
+  shutdown at step *j*, or end of stream.
+- Artefact: `tests/native_driver/settlement_faults.rs`.
+- Evidence: `cargo test --test native_driver settlement_faults`. The oracle is
+  the counters: for every witness, `complete + abandon == 1` and `drop == 1`.
+- Non-vacuity: classification requires every fault kind and at least one
+  multi-dispatch frame. Seeded faults that must be caught: skipping `abandon`
+  on the write-error path, and dropping untaken actions after a close.
+
+Unbounded trace theorem: `L-trace-once`, `L-no-issue-after-close` and
+`L-drain-total`, for every capacity and every trace length.
+
+- Method: Verus proof on the abstract model.
+- Rationale: these are unbounded claims about contractual logic that RFC 0003
+  acceptance names ("each dispatch context settles exactly once"). Kani
+  establishes the step for one capacity; the trace theorem and the
+  all-capacities claim need induction.
+- Domain: all `cap > 0`; all finite operation sequences.
+- Artefact: `verus/wireframe_proofs.rs` (root) and `verus/native_settlement.rs`.
+- Evidence: `make run-verus` reporting every function verified with zero
+  errors, and `rg -n "assume|admit|external_body" verus` finding nothing.
+- Non-vacuity: a witness lemma exhibits a concrete trace (issue, issue, settle
+  0, close, settle 1) satisfying every precondition. A negative control
+  replaces the `t ∈ out` guard with `t < next`; the proof must then fail at
+  `L-trace-once`.
+- Residual gap, stated plainly: this is a model proof. Its link to production
+  is `L-refines`, checked by Kani for capacity 3 and sampled by `proptest` for
+  other capacities. It is not a proof of the Rust source.
+
+Ordering, flush and cleanup: `INV-order`.
+
+- Method: real-socket tests.
+- Artefact: `tests/native_driver/ordering.rs`, plus the toy fixtures.
+- Evidence: a peer pipelines two requests in one write and reads the replies in
+  request order; a control frame followed by a dispatch arrives before the
+  handler is released (the handler blocks on a test-held gate); teardown
+  observes the transport already closed.
+- Non-vacuity: reversing the action iteration order must fail the test.
+
+Identifier preservation: `INV-identity`.
+
+- Method: `proptest` over the full identifier ranges, with the boundary values
+  also as named `rstest` cases.
+- Artefact: `crates/wireframe-toys/tests/identity_properties.rs`.
+- Evidence: the request bytes are built by the test from the specification
+  layout, not by the toy encoder; the reply's identifier bytes must equal them.
+- Non-vacuity: a seeded fault that replies with the ticket ordinal instead of
+  the transaction identifier must fail.
+
+Type-level requirements: `REQ-native-types`, `REQ-ticket-local`, and the
+three-parameter server.
+
+- Method: `trybuild` fixtures under `tests/ui/`.
+- Artefacts: `native_adapter_needs_no_serializer.rs` (passes: the adapter's
+  types implement no bincode trait); `operation_ticket_is_not_an_integer.rs`
+  (must fail to compile); `server_hosts_native_app.rs` (passes).
+- Evidence: `make test-ui`.
+
+### Formal verification decision
+
+Kani and a model-based property test are warranted for the ledger: it is a
+small, pure, contractual state machine. Verus is warranted for exactly one
+thing, the unbounded trace theorem, and only with the stated abstraction
+relation. Verus is not used for the driver (asynchronous, effectful), the
+codecs (finite layouts, covered by fixtures and properties), diagnostics or
+hosting plumbing. Stateright suits interleavings and is left to roadmap 21.2.2,
+when operations become concurrent. Loom is not needed: the only shared state
+added is one atomic counter. Recorded as D9; the panel's dissent on Verus is
+OD2.
+
+How the proof shaped the design: the model's `settle` precondition (`t ∈ out`)
+forced ticket issue to happen when an action is accepted, not when it is
+dispatched (otherwise contexts exist outside `out`); the need for a tractable
+Kani state forced a fixed-capacity slot array allocated once per connection;
+and the gap between "ledger says settled" and "context was consumed" produced
+the single `Pending` record and the driver fault test.
+
+### Suggested BDD features
+
+Proposed feature file `tests/features/native_adapter.feature`, run by
+`make test-bdd`. Each scenario drives a toy over a real loopback socket.
+
+```gherkin
+Feature: Native protocol adapters
+  Two unrelated protocols are served through one adapter API without an envelope.
+
+  Scenario: A Modbus read reply copies the transaction and unit identifiers
+    Given a running Modbus TCP toy server
+    When a peer sends the read-holding-registers fixture with transaction 0x1234 and unit 0x11
+    Then the reply bytes equal the fixture reply
+    And the reply carries transaction 0x1234 and unit 0x11
+
+  Scenario: A Modbus handler sets an exception status that differs from the request
+    Given a running Modbus TCP toy server
+    When a peer sends a request for unsupported function 0x2B
+    Then the reply function code is 0xAB
+    And the reply exception code is 0x01
+
+  Scenario Outline: Boundary transaction identifiers are present tokens
+    Given a running Modbus TCP toy server
+    When a peer sends a read request with transaction <transaction>
+    Then the reply carries transaction <transaction>
+
+    Examples:
+      | transaction |
+      | 0x0000      |
+      | 0xFFFF      |
+
+  Scenario: A Hotline reply and a server notification share a numeric identifier
+    Given a running Hotline toy server with a completed handshake
+    When a peer sends a login transaction with identifier 1
+    Then a direct reply arrives with identifier 1, reply marker 1 and type 0
+    And a notification arrives with identifier 1 and reply marker 0
+
+  Scenario: An unmatched Hotline reply is consumed without output or warning
+    Given a running Hotline toy server with a completed handshake
+    When a peer sends a reply frame that matches no request
+    And the peer then sends a login transaction with identifier 7
+    Then the only frames received answer identifier 7
+    And no warning was logged
+
+  Scenario: A malformed Modbus header closes the connection without a reply
+    Given a running Modbus TCP toy server
+    When a peer sends a header whose protocol identifier is 1
+    Then the connection closes
+    And no reply bytes were received
+
+  Scenario: A handler sees the documented connection and request fields
+    Given a running Modbus TCP toy server
+    When a peer sends a read request for unit 0x11
+    Then the handler observed the peer address, a connection identifier, the setup value and unit 0x11
+    And the handler did not observe the transaction identifier
+```
+
+## Plan of work
+
+### `EP-M0` feasibility probe (prototype, deleted afterwards)
+
+Resolve six uncertainties on a scratch branch that is never pushed. Record each
+transcript in `Artefacts and notes`, then delete the branch.
+
+1. Server collapse: change `AppFactory` to carry `type App`, drop the four
+   parameters from `WireframeServer`, and run `make typecheck`. Count changed
+   files. Go if closures still infer and at most 30 Rust files change.
+2. Lifecycle cut: make `process_connection`'s skeleton generic over a
+   processing-future constructor and confirm
+   `publish_connection::<A::Outbound>` compiles for a non-envelope frame.
+3. Handler future: confirm a `NativeHandler` future that borrows
+   `ConnectionView<'_>` is `Send`.
+4. Toys crate: add an empty `crates/wireframe-toys` depending on the root,
+   add it as a root development dependency, and run `make test-feature-gate`
+   and the `lading` package check (`make package-crates`).
+5. Kani: write a throwaway three-slot ledger and one inductive-step harness;
+   measure time and memory under `systemd-run --user --scope -p MemoryMax=8G`.
+6. Verus: `make install-verus`, then run a ten-line proof with
+   `make run-verus VERUS_PROOF_FILE=<scratch>`.
+
+A no-go on 1 or 2 sets the plan to `BLOCKED` with the measurements. A no-go on
+5 or 6 triggers the measured-intractable protocol or OD2.
+
+### `EP-M1` connection spawner hosts an erased connection service
+
+Assigned: `GAP-server-generics` (internal half), D2, D3. No public change.
+
+Add a crate-private trait `ConnectionService` in
+`src/server/connection_service.rs` with one method that serves a
+`RewindStream<TcpStream>` given a `ConnectionStop` and a `ConnectionOrigin` and
+returns a boxed future of `io::Result<()>`. Implement it for `PreparedApp`.
+Change `ConnectionTask` and `spawn_connection_task`
+(`src/server/connection_spawner.rs`) and the accept loop
+(`src/server/runtime/accept.rs`) to hold `Arc<dyn ConnectionService>`, which
+removes the serializer and envelope bounds from the spawner and its tests.
+
+In the same milestone, extract the protocol-neutral skeleton of
+`process_connection` into `src/app/connection_lifecycle.rs` as a function
+generic over the setup value and a constructor for the processing future.
+`process_connection` becomes a caller of it.
+
+Red: add `src/server/connection_spawner_service_tests.rs` with a stub
+`ConnectionService` that records its calls; it fails to compile until the trait
+exists. Green: the trait and the spawner change. Refactor: the skeleton
+extraction, with the existing suite as the oracle.
+
+### `EP-M2` `WireframeServer` hosts any server application
+
+Assigned: `GAP-server-generics` (public half), D2, OD1.
+
+Add the sealed public trait `ServerApplication` (`src/server/application.rs`)
+whose `prepare` yields an `Arc<dyn ConnectionService>`. Implement it for
+`WireframeApp<S, C, E, F>`. Change `AppFactory` to the shape below and the
+server to `WireframeServer<F, T = (), S = Unbound>`.
+
+```rust
+pub trait AppFactory {
+    type App: ServerApplication;
+    type Error;
+    fn build(&self) -> Result<Self::App, Self::Error>;
+}
+```
+
+Update every caller together: `src/server/**`,
+`wireframe_testing/src/server_harness/**`,
+`tests/server_protocol_hooks/harness.rs`, examples, and the two trybuild
+`.stderr` snapshots (`make bless-ui`, then review the diff by hand).
+
+Red: `tests/ui/server_type_has_three_parameters.rs`, a passing fixture that
+names `WireframeServer<F, (), Unbound>`; it fails to compile before the change.
+Green: the change. Documentation in this milestone: a section in
+`docs/v0-4-0-migration-guide.md`, the server passages of `docs/users-guide.md`,
+and a `**Breaking:**` bullet in `CHANGELOG.md`.
+
+### `EP-M3` adapter contract and settlement ledger
+
+Assigned: `REQ-native-types`, `REQ-ticket-local`, `REQ-bounded` (item bounds),
+`REQ-typed-errors` (types), the ledger obligations, D1, D4, D6, D7.
+
+Create `src/adapter/` with one concern per file, each under 400 lines: `mod.rs`
+(module documentation and re-exports), `framing.rs` (`NativeFraming`,
+`NativeDecoder`, `NativeEncoder`, `Decoded`, `FrameLimits`), `contract.rs`
+(`NativeAdapter`, `NativeHandler`, `NativeRequestContext`), `action.rs`
+(`Action`, `CloseMode`, `ActionSink`, `OutboundSink`, `Disposition`,
+`AbandonCause`), `ticket.rs` (`OperationTicket`, generation source),
+`ledger/mod.rs` (`SettlementLedger`, `LedgerError`) with `ledger/kani.rs` and
+`ledger/properties.rs`, `pending.rs` (`Pending`, `PendingOperations`), and
+`error.rs` (`NativeSessionError`, `AdapterContractError`). Signatures are in
+`Interfaces and dependencies`.
+
+Write ADR 0033 as Proposed in this milestone, so the contract is reviewed with
+its record.
+
+Red, in order: the ledger property test (fails: no ledger); `rstest` tables for
+sink limits, push-after-close rejection and ticket freshness; the Kani
+harnesses; the three trybuild fixtures. Green: the smallest implementation for
+each. Refactor: split files that approach the cap.
+
+Add `insta` (OD5) and one snapshot test, `src/adapter/diagnostics_tests.rs`,
+rendering the `Display` of every error variant and the `Debug` of
+`OperationTicket` and `AbandonCause`. These strings are what operators filter
+logs on, so their stability across variants is the requirement being pinned.
+
+If OD3 is accepted, replace the `make kani` placeholder with a recipe that runs
+`make check-kani-version` and the four harnesses by exact name.
+
+### `EP-M4` serial native driver, hosted
+
+Assigned: `REQ-settle-once` (driver), `REQ-bounded` (bytes), `REQ-typed-errors`,
+`INV-order`, D3, D5.
+
+Add `src/adapter/app.rs` (`NativeApp` builder with `on_connection_setup` and
+`on_connection_teardown`, and its limits), `src/adapter/prepared.rs`
+(`PreparedNativeApp`, its `ConnectionService` and `ServerApplication`
+implementations, and a public `handle_connection_result` for callers that own a
+transport), and `src/adapter/driver/` (`mod.rs` the loop, `read.rs` the bounded
+read buffer, `write.rs` capped encoding and flushing, `shutdown.rs` the exit
+sequence).
+
+The loop, in prose. The lifecycle shell owns a `PendingOperations` table and
+the adapter state. The processing future borrows both. It races, against the
+connection's shutdown and drain signals, a loop that: reads until the decoder
+yields a frame, failing with `ResourceExhausted` if the buffer would exceed the
+inbound cap and with `Malformed` on a decoder error or a truncated frame at end
+of stream; calls `classify`, which pushes into an `ActionSink` that issues a
+ticket for each dispatch as it is accepted and rejects any push after a close;
+then takes actions in order. A control output is encoded, checked against the
+outbound cap and written. A dispatch flushes, awaits the handler, takes its
+`Pending`, marks the ledger, calls `complete`, writes the outputs and honours
+the returned `Disposition`. A close stops the loop. Output is flushed before
+any handler await and before the next read.
+
+When the processing future ends for any reason (returned, errored, panicked or
+pre-empted), the shell runs the exit sequence: abandon every remaining
+`Pending` with the cause that matches the outcome (`Closed`, `Cancelled` or
+`ProcessingPanicked`); shut down the write half within the configured close
+grace; drop the transport; drop the adapter state; run teardown; then re-raise
+a panic. If the panic arose inside an adapter call, the adapter state is
+considered torn: no further adapter calls are made, the remaining contexts are
+dropped with one `error!` event, and this is documented as an accepted gap
+beside the existing ones.
+
+Logging: zero actions from `classify` is at most a `trace!` event. Decode
+errors and contract violations are `warn!`. Clean end of stream and
+adapter-consumed frames return `Ok(())`.
+
+Red: `tests/native_driver/` (declared as an explicit `[[test]]` in
+`Cargo.toml`) with a test-only adapter: `settlement_faults.rs`, `ordering.rs`,
+`limits.rs` (inbound and outbound caps, action limit, pending cap),
+`error_classes.rs` (one test per `NativeSessionError` class), `shutdown.rs`
+(drain completes while a handler is blocked and while the peer has stopped
+reading), and `hosting.rs` (a `NativeApp` served through
+`spawn_wireframe_server`, asserting `connection_id()` is present). Green: the
+driver. Refactor: extract until every function is under the complexity cap.
+
+### `EP-M5` runnable Modbus TCP toy
+
+Assigned: `REQ-same-api`, `REQ-runnable`, `REQ-reply-differs`,
+`REQ-boundary-tokens`, `REQ-handler-context`, `INV-identity`, D8, D10, D11.
+
+Create `crates/wireframe-toys` (`publish = false`; added to the workspace
+members and to the `lading.toml` exclusions; depends on `wireframe` with
+default features off where the feature set allows, which `EP-M0` confirms).
+Under `src/modbus/`: `frame.rs` (`MbapHeader`, `ModbusRequestFrame`,
+`ModbusResponseFrame` as distinct types, with `TransactionId` and `UnitId`
+newtypes), `framing.rs` (decoder rejecting a non-zero protocol identifier and a
+length of 0 or above 254 before reserving; encoder), `adapter.rs`, `handler.rs`
+(functions `0x03` and `0x06`; exception codes chosen by the handler; a
+per-connection register bank created in `on_connection_setup`), and `server.rs`
+(builds the `WireframeServer`). `src/bin/modbus_tcp_toy.rs` reads `SERVER_ADDR`
+through `mockable::Env` at the composition root.
+
+Handler-visible fields, enumerated for the record: connection identifier, peer
+address, the lent register bank, the unit identifier and the protocol data
+unit. Not visible: the transaction identifier and protocol identifier, which
+stay in the reply context.
+
+Fixtures are hand-authored from the specification, stored as hex text with a
+provenance comment under `crates/wireframe-toys/tests/data/modbus/`, and never
+produced by the toy's encoder:
+
+- `FX-MB-01` read holding registers and its reply.
+- `FX-MB-02` write single register and its echo.
+- `FX-MB-03` unsupported function: reply function code has the high bit set,
+  exception code 01.
+- `FX-MB-04` illegal data address (02) and illegal quantity (03).
+- `FX-MB-05` transaction identifiers `0x0000` and `0xFFFF`.
+- `FX-MB-06` handler-visible context, asserted through a recording handler,
+  with transaction and unit both echoed on the wire.
+- `FX-MB-07` malformed header and oversized declared length: connection
+  closes, no reply, a warning is logged (the negative control for `FX-HL-05`).
+- `FX-MB-08` two requests coalesced in one write and one request split
+  across two writes.
+
+Tests: `rstest` unit tables for the codec; `tests/modbus_fixtures.rs` (real
+sockets through `spawn_wireframe_server`, `googletest` matchers and
+`pretty_assertions` for byte comparisons); `tests/identity_properties.rs`;
+`tests/modbus_binary.rs`, which starts `CARGO_BIN_EXE_modbus-tcp-toy` with
+`Command::env_clear` and only `SERVER_ADDR`, connects, and exchanges
+`FX-MB-01`. Add the Modbus scenarios of the BDD feature, with the root crate
+taking `wireframe-toys` as a development dependency.
+
+Red first: the fixture tests and the feature, failing on the missing crate.
+
+### `EP-M6` runnable Hotline toy
+
+Assigned: `REQ-same-api`, `REQ-runnable`, `REQ-reply-differs`,
+`REQ-independent-ids`, `REQ-boundary-tokens`, `REQ-silent-consume`.
+
+Under `crates/wireframe-toys/src/hotline/`: `handshake.rs` (the 12-byte
+handshake as a typed preamble with the 8-byte reply), `frame.rs`
+(`TransactionHeader` and distinct inbound and outbound transaction types, with
+`TransactionId` and `TransactionType` newtypes), `framing.rs` (20-byte header
+codec; a transaction whose total size differs from its data size is a typed
+"fragmentation unsupported" malformed error, since bounded assembly belongs to
+21.2.1), `adapter.rs` (state holds the notification counter; a reply-marked
+inbound frame yields zero actions), `handler.rs` (login, type 107; anything
+else is status 1 with field 100 text, chosen by the handler), and `server.rs`.
+`src/bin/hotline_toy.rs` mirrors the Modbus binary.
+
+Fixtures under `tests/data/hotline/`, from the pinned protocol documents:
+
+- `FX-HL-01` handshake and its reply.
+- `FX-HL-02` the worked 41-byte login example; the reply has type 0, reply
+  marker 1, the request's identifier and the handler's status.
+- `FX-HL-03` login with identifier 1 followed by a notification with
+  identifier 1 from the server counter.
+- `FX-HL-04` request identifiers `0` and `0xFFFFFFFF` echoed.
+- `FX-HL-05` an unmatched reply frame is consumed; no output; both logging
+  facades (`log` and `tracing`) captured at warning level and above are empty;
+  the next request is served.
+- `FX-HL-06` unknown type: status 1 and field 100.
+- `FX-HL-07` zero size words and a fragmented transaction: connection closes.
+
+Tests mirror `EP-M5`: unit tables, `tests/hotline_fixtures.rs`, the identifier
+property, `tests/hotline_binary.rs`, and the Hotline scenarios. A final test,
+`tests/same_api.rs`, is generic over `A: NativeAdapter` and starts both toys
+through one function, which is the evidence for `REQ-same-api`.
+
+### `EP-M7` unbounded settlement proof
+
+Assigned: `L-trace-once`, `L-no-issue-after-close`, `L-drain-total`, OD2.
+
+Write `verus/wireframe_proofs.rs` (root module) and
+`verus/native_settlement.rs`: the model as `spec` functions, `L-step` per
+operation, then the trace lemmas by induction on the operation sequence, the
+witness lemma and the negative control described above. Add a comment block
+stating the abstraction function α and naming the Kani harnesses that check it.
+If OD3 is accepted, point `make verus` at `make run-verus`. Record the proof
+inventory, what it does and does not establish, and the trigger choices in
+`docs/formal-verification-methods-in-wireframe.md` and the developers' guide.
+
+Proof-engineering detail (auxiliary set lemmas, triggers) is left to this
+milestone. If a lemma proves unnecessary or needs splitting, update
+`Verification plan` first.
+
+### `EP-M8` documentation and delivery closure
+
+- ADR 0033: complete it and, on the owner's acceptance, set it to Accepted
+  with the date. It records the contract, `Pending` ownership, the `Send` and
+  cancellation decision, the hosting change, the interim status of the serial
+  driver with the list of shipped capabilities it lacks (read timeout,
+  inactivity deadline, push queues, recovery hook, memory budgets, middleware,
+  fragmentation and assembly, streaming responses), and the per-toy table of
+  handler-visible fields.
+- Dated addenda to ADR 0004 and ADR 0005 (the envelope is no longer the only
+  path) and ADR 0031 (issue 1014 is partly resolved; native-request fields are
+  adapter-chosen).
+- RFC 0003: an "Implementation outcome" section; status stays proposed.
+- `docs/users-guide.md`: a new section on native adapters with a complete
+  Modbus example, each fence carrying a `tested-example` marker.
+- `docs/developers-guide.md`: replace the "proposed boundaries" wording for
+  RFC 0003; glossary rows for request, completion, reply context and operation
+  ticket; the internal interfaces (`ConnectionService`, the lifecycle skeleton,
+  the driver); the harness and proof inventory; and the reuse strategy (new
+  protocols add a module to `crates/wireframe-toys`; nothing protocol-specific
+  enters `src/`).
+- `docs/repository-layout.md`, `docs/contents.md`, `CHANGELOG.md`.
+- Tick roadmap 21.1.1 with links to the evidence.
+
+Stale-claim search, excluding `docs/execplans/`:
+`rg -n "compulsory|must .* Envelope|only .* WireframeApp" docs --glob '!execplans/**'`.
+
+## Milestones and plateaus
+
+Every milestone ends with the gate sequence in `Concrete steps` passing, and
+with this conformance check answered in `Outcomes & retrospective`:
+requirements assigned are met; the design in ADR 0033 is still followed; no
+upstream assumption was falsified; no public interface or dependency beyond
+`Constraints` was added; no trust boundary or wire format of the existing
+envelope path changed; trace links are current.
+
+- `EP-M1`. Outcome: the spawner serves an erased service; behaviour
+  unchanged. Evidence: the existing suite passes unmodified; the new stub test
+  passes. Recovery: revert the milestone's commits. Remaining: public change.
+  Compatibility: none.
+- `EP-M2`. Outcome: the server type has three parameters; all callers
+  updated. Evidence: `make test`, `make test-ui`,
+  `make test-wireframe-testing`. Recovery: revert; `EP-M1` stands alone.
+  Remaining: nothing native exists yet. Compatibility: none (pre-1.0; migration
+  guide entry only).
+- `EP-M3`. Outcome: the contract compiles and the ledger is verified within
+  bounds; nothing serves traffic. Evidence: property test, four Kani harnesses
+  with satisfied covers, trybuild fixtures. Recovery: the module is additive;
+  revert or continue. Remaining: driver. Compatibility: none.
+- `EP-M4`. Outcome: a native application is hosted and fault-tested with a
+  test adapter. Evidence: `tests/native_driver/*`. Recovery: additive.
+  Remaining: real protocols. Compatibility: none.
+- `EP-M5`. Outcome: the Modbus toy runs and passes `FX-MB-*`. Evidence:
+  fixture tests, binary test, BDD scenarios. Recovery: the crate is additive.
+  Remaining: second protocol. Compatibility: none.
+- `EP-M6`. Outcome: the Hotline toy runs and passes `FX-HL-*`; both use one
+  API. Evidence: as `EP-M5`, plus `same_api.rs`. Remaining: unbounded proof,
+  documents. Compatibility: none.
+- `EP-M7`. Outcome: the trace theorem is proved. Evidence: `make run-verus`.
+  Recovery: deferrable under OD2 without affecting other milestones.
+- `EP-M8`. Outcome: records and guides match the code; roadmap ticked.
+
+## Concrete steps
+
+Run every gate sequentially from the repository root, with output captured and
+the exit status preserved:
+
+```plaintext
+set -o pipefail
+B=$(git branch --show-current)
+make check-fmt            2>&1 | tee /tmp/check-fmt-wireframe-$B.out
+make lint                 2>&1 | tee /tmp/lint-wireframe-$B.out
+make test                 2>&1 | tee /tmp/test-wireframe-$B.out
+make test-ui              2>&1 | tee /tmp/test-ui-wireframe-$B.out
+make test-doc             2>&1 | tee /tmp/test-doc-wireframe-$B.out
+make test-wireframe-testing 2>&1 | tee /tmp/test-wt-wireframe-$B.out
+make markdownlint         2>&1 | tee /tmp/markdownlint-wireframe-$B.out
+make nixie                2>&1 | tee /tmp/nixie-wireframe-$B.out
+```
+
+Focused commands, red then green:
+
+```plaintext
+EP-M1  cargo test --lib server::connection_spawner_service_tests
+       Red: error[E0432] unresolved import `ConnectionService`.  Green: passes.
+EP-M2  make test-ui
+       Red: server_type_has_three_parameters.rs fails to compile.  Green: passes.
+EP-M3  cargo test --lib adapter::
+       Red: unresolved module `adapter`.  Green: all pass.
+       make check-kani-version && cargo kani --harness verify_issue_preserves_invariant --exact
+       Expected: "VERIFICATION:- SUCCESSFUL", every cover "SATISFIED".
+EP-M4  cargo test --test native_driver --all-features
+       Red: test target missing.  Green: all pass.
+EP-M5  cargo test -p wireframe-toys modbus && make test-bdd
+       Red: package `wireframe-toys` not found.  Green: all pass.
+       cargo run -p wireframe-toys --bin modbus-tcp-toy   (SERVER_ADDR=127.0.0.1:1502)
+EP-M6  cargo test -p wireframe-toys hotline && make test-bdd
+EP-M7  make install-verus && make run-verus
+       Expected: "verification results:: N verified, 0 errors".
+```
+
+Proof and host-only checks (Kani, Verus) are not part of `make test`. They are
+run and their transcripts recorded at `EP-M3` and `EP-M7`. Known host effects
+are not regressions: compile-slot queueing under shared build admission, and
+the saturation-sensitive `fragmented_response_pipeline` behaviour test.
+
+Commit after each change with gates passed; push every commit. Only the commit
+that completes a milestone omits the `[skip ci]` trailer.
+
+## Validation and acceptance
+
+The work is done when all of the following can be observed:
+
+- Starting `modbus-tcp-toy` and sending `FX-MB-01` with any raw TCP client
+  returns the fixture reply byte for byte; likewise `hotline-toy` and
+  `FX-HL-01` to `FX-HL-03`.
+- `make test` passes, with every `FX-MB-*` and `FX-HL-*` test, the fault
+  script property, and `same_api.rs` failing before their milestone and passing
+  after.
+- `make test-bdd` passes all scenarios of `native_adapter.feature`.
+- `make test-ui` passes, including the compile-fail ticket fixture.
+- The four Kani harnesses succeed with all covers satisfied, and each
+  committed mutation makes its harness fail.
+- `make run-verus` verifies with zero errors and no trusted annotations
+  (unless deferred by OD2).
+- `make check-fmt`, `make lint`, `make markdownlint` and `make nixie` pass.
+- `rg -n "Envelope|bincode|Serializer" src/adapter` finds nothing outside
+  comments, and `rg -ni "hotline|modbus" src --glob '!**/tests/**'` finds no
+  new production match.
+
+Performance: no threshold is set; the driver boxes one future per connection,
+as the existing runtime does. Security: the byte caps are the security-relevant
+behaviour and are tested in `limits.rs`.
+
+## Idempotence and recovery
+
+Every step is additive or a pure refactor and can be re-run. `EP-M0` works on a
+scratch branch that is deleted. A failed milestone is recovered by reverting
+its commits; milestones `EP-M3` onwards add files without altering the envelope
+path. `make bless-ui` rewrites trybuild snapshots: review its diff before
+committing. Seeded faults and mutations are applied, observed and reverted
+within one step; confirm with `git status` that none remains. No data
+migration, persistent format or deployed peer is involved.
+
+## Artefacts and notes
+
+Reconnaissance observations (not implementation results), at `3965f0f8`:
+
+```plaintext
+Occurrences of "Ser, Ctx, E, Codec": 110 lines in 17 files (12 Rust, 2 .stderr, 3 docs).
+make kani / make verus: print "FORMAL-SKIP: ... not yet implemented" and exit 0.
+cargo kani --version: cargo-kani 0.67.0.   verus: not on PATH.
+```
+
+Design review: a three-agent panel covering six lenses returned two "revise"
+verdicts and one "proceed with conditions". Decisions D2 to D9 and D11 carry
+its findings; the points not adopted are recorded in D6 and OD2.
+
+## Interfaces and dependencies
+
+Target signatures at the end of `EP-M4`. Names are prescriptive; bodies and
+private helpers are not.
+
+```rust
+// wireframe::adapter::framing
+pub trait NativeFraming: Send + Sync + 'static {
+    type Inbound: Send + 'static;
+    type Outbound: Send + 'static;
+    type Decoder: NativeDecoder<Frame = Self::Inbound> + Send;
+    type Encoder: NativeEncoder<Frame = Self::Outbound> + Send;
+    fn decoder(&self) -> Self::Decoder;
+    fn encoder(&self) -> Self::Encoder;
+    fn limits(&self) -> FrameLimits;
+}
+pub trait NativeDecoder {
+    type Frame;
+    type Error: std::error::Error + Send + Sync + 'static;
+    fn decode(&mut self, src: &mut bytes::BytesMut) -> Result<Decoded<Self::Frame>, Self::Error>;
+}
+pub trait NativeEncoder {
+    type Frame;
+    type Error: std::error::Error + Send + Sync + 'static;
+    fn encode(&mut self, frame: Self::Frame, dst: &mut bytes::BytesMut) -> Result<(), Self::Error>;
+}
+#[non_exhaustive]
+pub enum Decoded<F> { Frame(F), NeedMoreBytes }
+
+// wireframe::adapter::contract
+pub trait NativeAdapter: Send + Sync + 'static {
+    type Inbound: Send + 'static;
+    type Outbound: Send + 'static;
+    type Request: Send + 'static;
+    type Completion: Send + 'static;
+    type ReplyContext: Send + 'static;
+    type State: Send + 'static;
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    fn open(&self, connection: &ConnectionView<'_>) -> Self::State;
+    fn classify(
+        &self,
+        state: &mut Self::State,
+        frame: Self::Inbound,
+        actions: &mut ActionSink<'_, Self>,
+    ) -> Result<(), Self::Error>;
+    fn complete(
+        &self,
+        state: &mut Self::State,
+        operation: Operation<Self::ReplyContext>,
+        completion: Self::Completion,
+        out: &mut OutboundSink<'_, Self::Outbound>,
+    ) -> Result<Disposition, Self::Error>;
+    fn abandon(&self, state: &mut Self::State, operation: Operation<Self::ReplyContext>, cause: AbandonCause);
+}
+pub trait NativeHandler<A: NativeAdapter>: Send + Sync + 'static {
+    fn handle(&self, request: A::Request, context: NativeRequestContext<'_>)
+        -> impl Future<Output = A::Completion> + Send;
+}
+
+// wireframe::adapter::action
+#[non_exhaustive]
+pub enum Action<A: NativeAdapter + ?Sized> {
+    Dispatch { request: A::Request, reply_context: A::ReplyContext },
+    SendControl(A::Outbound),
+    Close(CloseMode),
+}
+#[non_exhaustive] pub enum CloseMode { Graceful, Immediate }
+#[non_exhaustive] pub enum Disposition { Continue, Close(CloseMode) }
+#[non_exhaustive] pub enum AbandonCause { Closed, Cancelled, ProcessingPanicked }
+```
+
+`Operation<C>` pairs a reply context with its `OperationTicket` for diagnostics
+and is not `Clone`. `NativeRequestContext<'_>` is `#[non_exhaustive]` and
+exposes `connection() -> &ConnectionView<'_>` and `ticket() -> OperationTicket`.
+`OperationTicket` is `Copy + Eq + Debug` with no conversion to or from an
+integer. `FrameLimits` holds non-zero inbound and outbound byte caps.
+`classify`, `complete` and `abandon` are synchronous and must be bounded; this
+is documented on the trait.
+
+Hosting, at the end of `EP-M4`:
+
+```rust
+let app = NativeApp::new(adapter, framing, handler)
+    .on_connection_setup(|| async { RegisterBank::default() })?;
+let server = WireframeServer::new(move || app.clone()).bind(address)?;
+```
+
+Reuse policy: `wireframe::adapter` owns the contract and the driver;
+`src/app/connection_lifecycle.rs` owns the lifecycle skeleton for both paths;
+`crates/wireframe-toys` owns every protocol. A second lifecycle, a second
+accept loop, or protocol parsing under `src/` would each violate the design.
+Dependencies: `insta` (development only, latest 1.x, plain version requirement)
+and nothing else.
+
+## Revision note
+
+- 2026-12-23: initial draft. Reconciled against `origin/main` at `3965f0f8`:
+  prerequisites 20.1.3 and 17.3.3 to 17.3.5 are shipped; 21.1.2 onwards are out
+  of scope; formal targets are placeholders. A design panel review changed the
+  lifecycle cut, the hosting sequence, the settle/abandon split, ticket issue
+  time, the framing traits, the byte caps and the home of the toy code before
+  this draft was written. No implementation has started.
