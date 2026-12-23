@@ -135,17 +135,26 @@ def _dispatch_report_root(tmp_path: Path) -> Path:
     return report_root
 
 
+def _run_empty_runner(
+    pinned_scripts: dict[str, Path], tmp_path: Path, request: RunnerRequest
+) -> tuple[int, str]:
+    """Run the pinned runner and return its exit code and combined output."""
+    completed = _run_runner(
+        pinned_scripts["mutation_run_cargo.py"], tmp_path, request
+    )
+    return completed.returncode, completed.stdout + completed.stderr
+
+
 def test_scoped_empty_inventory_fails_strict_runner(
     pinned_scripts: dict[str, Path], tmp_path: Path
 ) -> None:
     """A scoped scheduled run that enumerates nothing fails the step."""
-    completed = _run_runner(
-        pinned_scripts["mutation_run_cargo.py"],
+    code, output = _run_empty_runner(
+        pinned_scripts,
         tmp_path,
         RunnerRequest(files="examples/packet_enum_impl/preflight.rs"),
     )
-    output = completed.stdout + completed.stderr
-    assert completed.returncode == 1, output
+    assert code == 1, output
     assert "::error title=Mutation testing::" in output, output
     assert RUNNER_ERROR in output, output
 
@@ -154,13 +163,12 @@ def test_sharded_empty_shard_passes_strict_runner(
     pinned_scripts: dict[str, Path], tmp_path: Path
 ) -> None:
     """One empty root shard is ordinary; the summary sees the whole run."""
-    completed = _run_runner(
-        pinned_scripts["mutation_run_cargo.py"],
+    code, output = _run_empty_runner(
+        pinned_scripts,
         tmp_path,
         RunnerRequest(shard_count=DISPATCH_SHARDS),
     )
-    output = completed.stdout + completed.stderr
-    assert completed.returncode == 0, output
+    assert code == 0, output
     assert "mutation_cargo_outcome=no mutants found in this shard" in output, output
 
 
@@ -168,13 +176,12 @@ def test_opted_in_empty_run_passes_with_a_notice(
     pinned_scripts: dict[str, Path], tmp_path: Path
 ) -> None:
     """The shared opt-out changes the verdict but still announces the empty run."""
-    completed = _run_runner(
-        pinned_scripts["mutation_run_cargo.py"],
+    code, output = _run_empty_runner(
+        pinned_scripts,
         tmp_path,
         RunnerRequest(allow_no_mutants=True),
     )
-    output = completed.stdout + completed.stderr
-    assert completed.returncode == 0, output
+    assert code == 0, output
     assert "::notice title=Mutation testing::" in output, output
     assert OPT_IN_NOTICE in output, output
 
