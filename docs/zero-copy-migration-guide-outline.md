@@ -12,23 +12,16 @@ example that depends on an unimplemented type is labelled **Proposed**.
 
 ## How to read this document
 
-The migration is governed by three accepted decisions and one unaccepted
-proposal. Confusing the two would put unapproved policy into release notes, so
-this document separates them before anything else.
+The accepted alpha serializer policy leaves backend selection open.
 
 | Source                                                                                                | Status                     | What it fixes                                               |
 | ----------------------------------------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------- |
 | [ADR 008](adrs/adr-0008-zero-copy-public-byte-container.md)                                           | Accepted                   | Stable byte container plus explicit edit-on-demand mutation |
-| [ADR 009](adrs/adr-0009-rollout-strategy-for-the-vec-u8-to-zero-copy-migration.md)                    | Accepted                   | Finite compatibility helpers, deprecation, removal timing   |
-| [ADR 010](adrs/adr-0010-transport-frame-boundary-for-the-zero-copy-migration.md)                      | Accepted                   | Actor stays envelope-oriented; codec driver owns frames     |
-| Serializer amendment in ADRs 008 and 009; [#538](https://github.com/leynos/wireframe/issues/538) plan | **Proposed, not accepted** | Serializer writer output and `PayloadBytes` placement       |
+| [ADR 009](adrs/adr-0009-rollout-strategy-for-the-vec-u8-to-zero-copy-migration.md) | Amended | Migrate alpha serializer callers together |
+| [ADR 010](adrs/adr-0010-transport-frame-boundary-for-the-zero-copy-migration.md) | Accepted | Codec driver owns frame emission |
+| [#538](https://github.com/leynos/wireframe/issues/538) | Draft implementation | Reconcile with the backend spike |
 
-The proposed amendment changes three things the accepted text already settles:
-whether a deprecated `serialize_to_vec` shim ships at all, whether the
-serializer returns the wrapper directly, and which release removes the helpers.
-Release guidance must describe the accepted ADR 009 shape until the amendment
-is accepted through roadmap item `11.1.2.1`. The amendment's status is also
-recorded in the [release plan](zero-copy-release-plan.md).
+See the [release plan](zero-copy-release-plan.md) for validation gates.
 
 Every `rust,ignore` fence below is exempt for one of two stated reasons. A
 **Current** example whose type still exists compiles alone once its bindings
@@ -121,14 +114,13 @@ typed frame or its metadata without another hook signature change.
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------- | ----------------------------------------------------------- |
 | `Serializer::serialize`                  | `fn serialize<M>(&self, value: &M) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> where M: EncodeWith<Self>, Self: Sized` | `src/serializer.rs:67`  | Returns the stable wrapper (roadmap `3.2.2`)                |
 | `SerdeSerializerBridge::serialize_serde` | `fn serialize_serde<T: serde::Serialize>(...) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>>`                             | `src/serializer.rs:33`  | Returns the stable wrapper                                  |
-| `BincodeSerializer::serialize`           | `fn serialize<M>(&self, value: &M) -> Result<Vec<u8>, ...>`                                                                 | `src/serializer.rs:122` | Writes directly into the wrapper's buffer                   |
+| `BincodeSerializer::serialize` | Current vector output | `src/serializer.rs:122` | Baseline pending equivalent evidence |
 | `EncodeWith::encode_with`                | `fn encode_with(&self, serializer: &S) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>>`                                    | `src/message.rs:68`     | Returns the stable wrapper                                  |
 | `Message::to_bytes`                      | `fn to_bytes(&self) -> Result<Vec<u8>, EncodeError>`                                                                        | `src/message.rs:97`     | Retained; the bounded native path is not the transport path |
 
-The serializer row is the one blocked by the unaccepted amendment. ADR 009
-already accepts that `serialize` returns the stable wrapper; what is unresolved
-is whether `serialize_to_vec` ships as a deprecated shim and which release
-removes it. That question is tracked under roadmap item `11.1.2.1`.
+These rows describe the packet bridge. A native consumer requires no
+object serializer. The spike informs the final interfaces. Alpha callers
+migrate with them.
 
 ### Custom codec surfaces
 
@@ -272,17 +264,9 @@ let bytes: PayloadBytes = serializer.serialize(&message)?;
 let frame = codec.wrap_payload(bytes.into_bytes());
 ```
 
-**Proposed** (amendment-dependent, not accepted). This sketch stays
-`rust,ignore` because `serialize_to_vec` depends on an unaccepted amendment:
-
-```rust,ignore
-// Only if the ADR 009 amendment is accepted: a deprecated shim for callers
-// that cannot yet take the wrapper.
-let bytes: Vec<u8> = serializer.serialize_to_vec(&message)?;
-```
-
-Publishing the second block as guidance before roadmap item `11.1.2.1`
-completes would state an unaccepted API as policy. It stays labelled until then.
+Where callers need an owned vector, make the conversion explicit and
+document any copy. Never detach a live reservation. The alpha policy
+excludes a `serialize_to_vec` shim.
 
 ### Custom codecs
 
@@ -306,7 +290,7 @@ impl FrameCodec for MyCodec {
 ```
 
 Proposed, for a frame that shares the buffer. This outline stays `rust,ignore`
-because it depends on the unaccepted shared-buffer direction and omits its
+because it depends on the unimplemented shared-buffer API and omits its
 imports:
 
 ```rust,ignore
@@ -335,26 +319,17 @@ codecs, which is why the example has no per-codec vector constructor.
 
 ## Compatibility helpers and their cost
 
-ADR 009 fixes both the helper set and its lifetime. The cost column is what
-most migration guides omit, and it is the part downstream users need.
+Assess explicit vector conversions on functional need. The hook adapter
+retains its separate ADR 009 policy.
 
 | Helper                        | Direction      | Cost                                                      | Removal                                    |
 | ----------------------------- | -------------- | --------------------------------------------------------- | ------------------------------------------ |
-| `PayloadBytes::from_vec`      | `Vec<u8>` in   | May allocate a shared control block; may reuse the vector | Second breaking release after introduction |
-| `PayloadBytes::into_vec`      | `Vec<u8>` out  | Allocates a fresh vector when the buffer is shared        | Same                                       |
-| `serialize_to_vec`            | serializer out | One vector allocation per call                            | Same, if it ships at all                   |
-| `BeforeSendHook::from_vec_fn` | hook adapter   | Copies the payload when the wrapped closure mutates       | Same                                       |
+| `PayloadBytes::from_vec` | Vector in | May reuse the allocation | No automatic sunset |
+| `PayloadBytes::into_vec` | Vector out | May copy shared bytes | No automatic sunset |
+| `BeforeSendHook::from_vec_fn` | Hook adapter | May copy on mutation | Second breaking release after introduction |
 
-Removal timing follows ADR 009's rule: helpers introduced in breaking release
-`0.N` are removed in `0.N+2`; after Wireframe reaches 1.0 the equivalent rule is
-`1.x` to `2.x`. Every helper carries a `#[deprecated(since, note)]` attribute
-whose note names both the migration path and the removal version, so a consumer
-who suppresses the warning still learns the schedule from `cargo doc`.
-
-The removal decision is reviewed, not automatic. Roadmap item `14.2.1`
-re-evaluates each retained helper and either accepts it as a narrow permanent
-shim or schedules its removal. The review is recorded, so a helper cannot
-become permanent by inattention.
+Apply deprecation notices and review under item `14.2.1` to retained
+compatibility shims only.
 
 ## Retained preamble-buffer policy
 
@@ -380,8 +355,6 @@ names an owner item so the resolution is traceable.
 
 | Ambiguity                                                          | Why it blocks guidance                                                                | Owner item |
 | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- | ---------- |
-| Serializer amendment accepted or rejected                          | Decides whether `serialize_to_vec` exists and which release removes it                | `11.1.2.1` |
-| Whether `serialize_to_vec` ships even if the amendment is accepted | ADR 009 says "if it proves necessary"; that is a judgement, not a rule                | `11.1.2.1` |
 | `Envelope` bincode derive versus wrapper traits                    | Decides whether `Envelope`'s wire encoding changes, which is a compatibility question | `3.1.1`    |
 | Middleware editor name and shape                                   | ADR 009 removes `frame_mut` but does not name its replacement                         | `12.1.2`   |
 | Whether `into_inner` survives on middleware wrappers               | Removing it is a second break beyond the editor change                                | `12.1.2`   |

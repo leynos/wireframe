@@ -63,16 +63,9 @@ Success is measured by the following outcomes:
     `BeforeSendHook`, and `Serializer::serialize`.
 - [x] 1.1.2. Approve the compatibility and rollout policy. See
   [ADR 009](adrs/adr-0009-rollout-strategy-for-the-vec-u8-to-zero-copy-migration.md).
-  - [x] Decide whether the major release carries finite compatibility shims,
-    and document their lifetime. Decision: a narrow, finite helper set ships
-    in the default build with `#[deprecated]` attributes and is removed in
-    the second breaking release after introduction.
-  - [x] Decide what compile-time adapters or helper constructors remain for
-    `Vec<u8>` callers during the migration window. Decision:
-    `PayloadBytes::from_vec` / `into_vec`, the serializer returning the
-    stable wrapper (optional `serialize_to_vec` shim), and one
-    `BeforeSendHook` adapter constructor; middleware `&mut Vec<u8>` editors
-    are removed, and runtime bridges are governed by ADR 010.
+  - [x] Update alpha serializer callers together. Omit source shims and
+    automatic sunsets. Review conversions for practical use and preserve
+    deployed wire obligations. Other helpers retain their ADR 009 policy.
   - [x] Success criteria: the release branch has an agreed downstream migration
     story before code changes start landing.
 - [x] 1.1.3. Approve the transport-frame boundary for the zero-copy path. See
@@ -93,25 +86,18 @@ Success is measured by the following outcomes:
   - [x] Include at least one non-length-delimited example codec to confirm the
     plan is not length-delimited specific. `FixedHeaderFrameCodec` fills this
     role.
-- [ ] 1.2.2. Record baseline measurements and acceptance thresholds. Requires
-  1.2.1. Partially delivered: the baselines and proposed thresholds are
-  published in
-  [zero-copy benchmark baselines](zero-copy-benchmark-baselines.md), but the
-  thresholds still need a performance reviewer's agreement, so this item stays
-  open.
+- [x] 1.2.2. Record baseline measurements and acceptance thresholds. Requires
+  1.2.1. See the
+  [review record](zero-copy-benchmark-baselines.md#threshold-review-record).
   - [x] Capture allocations, copied bytes, throughput, and latency for the
     current `Vec<u8>`-bound surfaces. All sixteen matrix rows are captured for
     both codecs and both payload classes, and the copied-byte counts are
     asserted per seam by the test suite.
-  - [ ] Set acceptance thresholds that require removal of the contract-forced
-    serializer materialization on the shared-buffer path, and forbid more than
-    a small agreed regression in throughput or latency. Proposed thresholds now
-    cover every measured workload; agreement remains outstanding.
-  - [ ] Success criteria: the repository contains a benchmark note or report
-    that later phases can compare against directly. The report now covers the
-    full matrix and states its measurement choices rather than implying
-    coverage it does not have; the open part is reviewer agreement on the
-    thresholds.
+  - [x] Adopt Option A. Require shared identity and guard fresh encoding.
+  - [x] Record all seven dispositions. T1 and T2 supply provisional timing
+    references. Keep T3–T7 binding.
+    [#1134](https://github.com/leynos/wireframe/issues/1134)
+    tracks non-blocking calibration.
 - [x] 1.2.3. Inventory downstream breakpoints and draft the migration guide
   outline. Requires 1.1.2. See the
   [zero-copy migration guide outline](zero-copy-migration-guide-outline.md).
@@ -127,8 +113,8 @@ Success is measured by the following outcomes:
   and outbound serialization. Requires 1.1.1.
   - [ ] Update the serializer boundary so the default path can hand encoded
     payload bytes to the codec without an intermediate `Vec<u8>` round-trip.
-  - [ ] Success criteria: the default outbound path is capable of reusing
-    shared byte storage end to end.
+  - [ ] Success criteria: shared storage survives through frame construction.
+    Account for the transport framing copy separately.
 - [ ] 2.1.2. Convert `PacketParts` and `Envelope` to the new payload
   representation. Requires 2.1.1.
   - [ ] Preserve explicit adapter constructors or conversions defined by the
@@ -180,21 +166,14 @@ Success is measured by the following outcomes:
 - [ ] 3.2.1. Replace the `before_send` hook contract with the approved
   edit-on-demand surface. Requires 1.1.1.
   - [ ] Keep hook behaviour observable in tracing and tests.
-- [ ] 3.2.2. Migrate all serializer encode contracts and callers to
-  `PayloadBytes` in one breaking change. Requires 1.1.1 and 1.1.2.
-  - Design complete for issue
-    [#538](https://github.com/leynos/wireframe/issues/538);
-    implementation remains open. Follow EP-M1 and EP-M2 in the
-    [plan](execplans/issue-538-plan-zero-copy-serializer-output-migration.md).
-  - Deliver direct Bincode/Serde writer output, finite vector conversions,
-    no-hook client and server hand-offs, and downstream migration examples.
-  - Success: pointer-sharing and wire-equivalence regressions pass, as does the
-    default/Serde feature end-to-end matrix. Hook signatures and public
-    testing-helper results stay unchanged. Accept the ADR 009 amendment first.
-  - Proposed 2026-10-20: accepting the ADR 009 amendment must also revise the
-    checked-off item 1.1.2 requirements for `serialize_to_vec` and deprecation
-    attributes. Until then, both the accepted policy and this proposal remain
-    visible, and implementation stays gated.
+- [ ] 3.2.2. Migrate affected encoder contracts and callers together.
+  Requires 1.1.1 and 1.1.2. Reconcile the
+  [plan](execplans/issue-538-plan-zero-copy-serializer-output-migration.md)
+  after [#1120](https://github.com/leynos/wireframe/issues/1120).
+  - Preserve shared identity and bound fresh encoding. Keep Bincode as the
+    measured control until a reviewed replacement proves equivalent bounds.
+  - Success: verify server, raw response and no-hook client paths, wire
+    equivalence, supported features, mutation order and downstream examples.
   - This delivers the serializer portion of 2.1.1; packet storage remains
     open under 2.1.2, and hook editing under 3.2.1.
 - [ ] 3.2.3. Re-evaluate client preamble leftovers against the chosen public

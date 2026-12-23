@@ -98,9 +98,14 @@ address and quantity, whereas its successful reply carries a byte count and
 values. The handler supplies the result. The adapter restores the identifiers
 without asking the handler to reconstruct the header.
 
-Borrowed inspection ends before asynchronous dispatch. Dispatch owns its
-request and reply context. Shared slices retain the backing allocation's
-reservation until the last owner releases it. Distinguish framing, layout,
+Borrowed inspection ends before asynchronous dispatch. Handler work owns
+the request. The driver owns the opaque reply context and settles it once.
+Follow the [dispatch contract](rfcs/rfc-0003-native-message-adapter-boundary.md)
+and the copy criteria in
+[ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+for the shared and encoded paths.
+Shared slices retain the backing allocation's reservation until the last
+owner releases it. Distinguish framing, layout,
 limit and application errors. A resource refusal is terminal for that decode.
 Follow [RFC 0006][layout-frame] and [RFC 0007][layout-budget] for recovery,
 admission and ownership.

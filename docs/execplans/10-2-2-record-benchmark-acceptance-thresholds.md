@@ -5,8 +5,9 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: APPROVED (user approval 2026-12-10; decisions D1 to D12 accepted; D13
-accepted 2026-12-14)
+Status: COMPLETE for the threshold decision, 2026-12-23. The review record
+and D14 supersede the earlier proposed status and quiet-host prerequisite.
+The implementation and release gates remain separate.
 
 Branch: `10-2-2-record-benchmark-acceptance-thresholds`
 
@@ -379,8 +380,8 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
     `docs/zero-copy-benchmark-baselines.md`; its verdict is inconclusive on
     this shared host, and the comparison protocol carries the corrected
     per-workload maxima.
-- [ ] `EP-M4` acceptance: ADR 0030 accepted, review record, and roadmap ticks
-  (pull request B).
+- [x] `EP-M4` (2026-12-23) Payton accepted Option A. Record the T1–T2
+  exception, T3–T7 approval and both roadmap decisions.
 
 ## Surprises & discoveries
 
@@ -503,6 +504,12 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   - Impact: the tolerance base is `234b4767`.
 
 ## Decision log
+
+- D14 (2026-12-23). Payton accepted D1 with provisional timing. The
+  [review record](../zero-copy-benchmark-baselines.md#threshold-review-record)
+  pins the baseline blob. Keep deterministic checks binding. Defer timing
+  calibration to [#1134](https://github.com/leynos/wireframe/issues/1134).
+  The following entries record the earlier design and review procedure.
 
 - D1. Decision: the materialization that must be removed is the
   *contract-forced* copy: a payload-sized buffer allocated and filled only
@@ -691,6 +698,9 @@ The budgets rest on a survey, recorded in `Context and orientation`. In summary:
   first and second baseline rounds, and 24 of 34 between the first and third;
   only 7 stayed below 5 % on every comparison. The thresholds remain proposals.
   The full test gate is the only remaining gate.
+- (2026-12-23) EP-M4 records Payton's approval with D14. No new timing run
+  or implementation result is claimed. Validate the documentation change
+  and the coupled regression tests on its own pull request.
 
 ## Context and orientation
 

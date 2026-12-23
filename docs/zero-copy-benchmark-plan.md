@@ -408,7 +408,7 @@ repeated here. The rules they follow are:
 | No inbound copy seam                              | The receive path's one copy was unobserved    | Closed by `record_deserialized` and its assertion                 |
 | Read-only and copying paths not distinguished     | A copy on a read-only path would pass         | Closed by the access-mode policies and the invariants             |
 | Byte bounds were only timed, never asserted       | A payload-sized copy could hide in timing     | Closed by `pipeline_allocation_invariants`                        |
-| Thresholds need a performance reviewer's sign-off | A threshold cannot be "accepted" unilaterally | Open; tracked in the baselines document's Threshold review record |
+| Threshold review | See the baseline review record | Payton accepted Option A on 2026-12-23. Timing remains provisional under #1134. |
 | Baseline comparison against a migrated candidate  | The migration's delta is not yet measurable   | Deferred to roadmap `13.2.1`, after the migration lands           |
 
 The remaining open items are agreement on the proposed thresholds and the

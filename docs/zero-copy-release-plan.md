@@ -28,7 +28,7 @@ Evidence, observed 2026-11-01:
 | Latest published release is `v0.3.0`          | `gh release list`, 2026-11-01 (released 2026-04-06)                                |
 | The project has not cut `1.0`                 | `git ls-remote --tags`, 2026-11-01: tags stop at `v0.3.0`                          |
 | A `0.4.0` migration guide is already in tree  | `docs/v0-4-0-migration-guide.md`                                                   |
-| Helper removal is `0.N` to `0.N+2` before 1.0 | [ADR 009](adrs/adr-0009-rollout-strategy-for-the-vec-u8-to-zero-copy-migration.md) |
+| Retained hook shims follow `0.N` to `0.N+2` | [ADR 009](adrs/adr-0009-rollout-strategy-for-the-vec-u8-to-zero-copy-migration.md) |
 
 Under Cargo's semver rules a `0.x` crate may break compatibility in a minor
 bump, so the next breaking release is a minor increment, not a major one. Two
@@ -39,7 +39,8 @@ string in the migration guide:
   release is `0.4.0`;
 - if `0.4.0` ships first, the zero-copy break is `0.5.0`.
 
-The rule that does not depend on that choice: compatibility helpers introduced
+Only retained compatibility shims follow the rule below. Alpha serializer
+conversions have no sunset. Retained compatibility shims introduced
 in release `N` are removed no earlier than `N+2`. A `0.4.0` introduction
 therefore implies removal at `0.6.0`; a `0.5.0` introduction implies `0.7.0`.
 
@@ -54,7 +55,7 @@ a gate: the next step does not start until the previous one's evidence exists.
 
 | Step | Content                                                            | Roadmap items                        | Evidence produced                       |
 | ---- | ------------------------------------------------------------------ | ------------------------------------ | --------------------------------------- |
-| 1    | Accept or reject the serializer amendment                          | `11.1.2.1`                           | ADR status change, migration text freed |
+| 1 | Apply the accepted alpha serializer policy | `11.1.2.1` | ADR 009 and updated migration guidance |
 | 2    | Land internal byte foundations and the actor/codec boundary        | `11.1.1`, `11.1.3`, `11.2.1`         | Pointer and allocation regressions      |
 | 3    | Deliver shared serializer output through server and no-hook client | `11.1.2`, `11.1.2.2`                 | End-to-end default and Serde matrix     |
 | 4    | Flip the public packet, middleware, hook, and serializer surfaces  | `12.1.1`–`12.1.3`, `12.2.1`–`12.2.3` | Migration examples, updated tests       |
@@ -85,7 +86,7 @@ the convention exists and needs no invention.
 
 Two communication rules follow from the ADR status split:
 
-- the guide must not describe an unaccepted serializer amendment as policy;
+- the guide must distinguish alpha API changes from deployed peer formats;
 - the release notes must name the finite helper set and each helper's removal
   version, because that is the single fact downstream users plan around.
 
@@ -136,7 +137,11 @@ as a pass.
 The benchmark gate is the one that decides whether the migration achieved its
 purpose. It compares against the baselines recorded in
 [zero-copy benchmark baselines](zero-copy-benchmark-baselines.md) and applies
-the thresholds published there.
+the thresholds published there. Payton accepted Option A on 2026-12-23.
+Run and report comparisons, including inconclusive results. Use T1 and T2
+for investigation only pending
+[#1134](https://github.com/leynos/wireframe/issues/1134).
+The release can proceed without Mriya calibration.
 
 ## Rollback criteria
 
@@ -145,8 +150,8 @@ rewriting published history. The triggers, in severity order:
 
 | Trigger                                                                                            | Response                                     |
 | -------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| Any default-path throughput regression beyond the agreed limit                                     | Hold the release; investigate before cut     |
-| The outbound default path still allocates a payload buffer                                         | Hold; the migration's headline claim failed  |
+| Provisional T1 or T2 signal | Record and investigate without an automatic hold |
+| Shared materialization or more than one payload-sized allocation for fresh encoding | Hold and investigate under T3–T6 |
 | A read-only stage gains allocations per operation                                                  | Hold; zero-copy claim is false for that path |
 | Correctness coverage fails in mutation, wire output, correlation, fragmentation, or hook behaviour | Block; fix before any further validation     |
 | A canary breaks without a documented workaround                                                    | Block; fix or publish the workaround         |
@@ -158,13 +163,12 @@ is holding the release until the benchmark and canary gates pass.
 
 ## Owners
 
-No owner is recorded for this programme in the repository, and this plan cannot
-invent one. The roles that must be assigned before step 4 are:
+The remaining programme roles require assignment before step 4.
 
 | Role                 | Responsibility                                           |
 | -------------------- | -------------------------------------------------------- |
 | Migration lead       | Owns steps 1 to 4; answers API questions during the flip |
-| Performance reviewer | Owns the baseline capture and threshold sign-off         |
+| Performance reviewer | Payton (@leynos) accepted Option A on 2026-12-23. Timing remains provisional. |
 | Release owner        | Owns steps 5 to 7, changelog wording, and the tag        |
 | Downstream liaison   | Owns canary results and the workaround list              |
 
@@ -192,11 +196,9 @@ gated.
 
 | Blocker                                                                                                                                                   | Blocks                                                                | Owner item |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------- |
-| Serializer amendment is proposed, not accepted                                                                                                            | Step 1, and the optional `serialize_to_vec` shim example in the guide | `11.1.2.1` |
-| Acceptance thresholds have no performance-reviewer sign-off; [ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md) is Proposed | Step 6 cannot be declared passed                                      | Epic #284  |
 | `PayloadBytes` is unimplemented                                                                                                                           | Steps 3 and 4                                                         | `11.1.1`   |
 | `Envelope`'s bincode derive has no decided wrapper strategy                                                                                               | Step 4                                                                | `3.1.1`    |
-| Programme roles are unassigned                                                                                                                            | Step 4 onwards                                                        | Epic #284  |
+| Other programme roles remain unassigned | Step 4 onwards | Epic #284 |
 | Target release version (`0.4.0` versus `0.5.0`) undecided                                                                                                 | Step 5 wording                                                        | `14.1.1`   |
 
 None of these blockers prevents publishing this plan. Each prevents a claim of
