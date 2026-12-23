@@ -3088,6 +3088,10 @@ and its rationale). Key points for contributors:
   skip cheaply when nothing changed. Manual dispatch (select the branch in the
   Actions "Run workflow" control) runs full mutations, fanned out across eight
   shards with one merged summary.
+- The caller sets `install-mold: 'true'`, because `.cargo/config.toml` selects
+  `mold` for Linux builds and the runner image does not provide it. Without the
+  input, the trybuild tests cannot link and the unmutated baseline fails before
+  any mutant runs.
 - The caller passes `--all-features` so feature-gated tests (e.g. the
   `serializer-serde` bridge round-trips) run against mutants, and excludes the
   example/test-support scaffolding whose survivors are noise — both per issue

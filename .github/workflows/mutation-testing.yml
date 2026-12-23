@@ -29,7 +29,7 @@ jobs:
     uses: leynos/shared-actions/.github/workflows/mutation-cargo.yml@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
     with:
       # The repository's Cargo configuration links with `-fuse-ld=mold`, and
-      # `ubuntu-latest` is the 26.04 image, which ships no mold: without this
+      # the `ubuntu-latest` image (26.04) does not provide `mold`: without this
       # the trybuild link step fails with "collect2: fatal error: cannot find
       # 'ld'". The input is a string, not a boolean.
       install-mold: 'true'
