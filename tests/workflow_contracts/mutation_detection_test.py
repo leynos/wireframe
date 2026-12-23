@@ -32,6 +32,17 @@ COMPANION_PATH = "wireframe_testing/src/echo_server.rs"
 
 
 @dataclasses.dataclass(frozen=True)
+class DetectorRequest:
+    """Inputs for one pinned-detector invocation."""
+
+    run_name: str
+    paths: str
+    event_name: str = "schedule"
+    extra_crate_dirs: str = "wireframe_testing"
+    shard_count: str = "8"
+
+
+@dataclasses.dataclass(frozen=True)
 class DetectorRun:
     """Captured step outputs and summary from one detector invocation."""
 
@@ -99,15 +110,10 @@ def _run_detector(
     scripts: dict[str, Path],
     tmp_path: Path,
     repo: Path,
-    *,
-    run_name: str,
-    event_name: str = "schedule",
-    paths: str,
-    extra_crate_dirs: str = "wireframe_testing",
-    shard_count: str = "8",
+    request: DetectorRequest,
 ) -> DetectorRun:
     """Run the real pinned detector against ``repo`` and capture its outputs."""
-    run_dir = tmp_path / "runs" / run_name
+    run_dir = tmp_path / "runs" / request.run_name
     run_dir.mkdir(parents=True, exist_ok=True)
     output_path = run_dir / "github_output"
     summary_path = run_dir / "github_summary"
@@ -117,12 +123,12 @@ def _run_detector(
         scripts["mutation_detect_changes.py"],
         cwd=repo,
         overrides={
-            "INPUT_EVENT_NAME": event_name,
+            "INPUT_EVENT_NAME": request.event_name,
             "INPUT_WINDOW_HOURS": "25",
-            "INPUT_PATHS": paths,
-            "INPUT_EXTRA_CRATE_DIRS": extra_crate_dirs,
+            "INPUT_PATHS": request.paths,
+            "INPUT_EXTRA_CRATE_DIRS": request.extra_crate_dirs,
             "INPUT_PATHSPEC": "*.rs",
-            "INPUT_SHARD_COUNT": shard_count,
+            "INPUT_SHARD_COUNT": request.shard_count,
             "INPUT_BASE_REF": "main",
             "GITHUB_OUTPUT": str(output_path),
             "GITHUB_STEP_SUMMARY": str(summary_path),
@@ -174,9 +180,11 @@ def test_example_doc_comment_change_skips_with_caller_scope(
         pinned_scripts,
         tmp_path,
         repo,
-        run_name="fixed",
-        paths=_caller_paths(),
-        extra_crate_dirs=_caller_companion(),
+        DetectorRequest(
+            run_name="fixed",
+            paths=_caller_paths(),
+            extra_crate_dirs=_caller_companion(),
+        ),
     )
     assert fixed.outputs["has_changes"] == "false"
     assert fixed.matrix == []
@@ -186,9 +194,11 @@ def test_example_doc_comment_change_skips_with_caller_scope(
         pinned_scripts,
         tmp_path,
         repo,
-        run_name="previous",
-        paths=DEFAULT_PATHS,
-        extra_crate_dirs=_caller_companion(),
+        DetectorRequest(
+            run_name="previous",
+            paths=DEFAULT_PATHS,
+            extra_crate_dirs=_caller_companion(),
+        ),
     )
     assert previous.outputs["has_changes"] == "true"
     assert [entry["files"] for entry in previous.matrix] == [EXAMPLE_PATH]
@@ -210,9 +220,11 @@ def test_bench_only_change_skips_with_caller_scope(
         pinned_scripts,
         tmp_path,
         repo,
-        run_name="fixed",
-        paths=_caller_paths(),
-        extra_crate_dirs=_caller_companion(),
+        DetectorRequest(
+            run_name="fixed",
+            paths=_caller_paths(),
+            extra_crate_dirs=_caller_companion(),
+        ),
     )
     assert fixed.outputs["has_changes"] == "false"
     assert fixed.matrix == []
@@ -229,9 +241,11 @@ def test_no_matching_changes_skips(
         pinned_scripts,
         tmp_path,
         repo,
-        run_name="no-match",
-        paths=_caller_paths(),
-        extra_crate_dirs=_caller_companion(),
+        DetectorRequest(
+            run_name="no-match",
+            paths=_caller_paths(),
+            extra_crate_dirs=_caller_companion(),
+        ),
     )
     assert run.outputs["has_changes"] == "false"
     assert run.matrix == []
@@ -265,9 +279,11 @@ def test_mixed_example_bench_and_root_change_emits_only_root_file(
         pinned_scripts,
         tmp_path,
         repo,
-        run_name="mixed",
-        paths=_caller_paths(),
-        extra_crate_dirs=_caller_companion(),
+        DetectorRequest(
+            run_name="mixed",
+            paths=_caller_paths(),
+            extra_crate_dirs=_caller_companion(),
+        ),
     )
     assert run.outputs["has_changes"] == "true"
     assert len(run.matrix) == 1
@@ -297,9 +313,11 @@ def test_companion_only_change_emits_one_companion_shard(
         pinned_scripts,
         tmp_path,
         repo,
-        run_name="companion",
-        paths=_caller_paths(),
-        extra_crate_dirs=_caller_companion(),
+        DetectorRequest(
+            run_name="companion",
+            paths=_caller_paths(),
+            extra_crate_dirs=_caller_companion(),
+        ),
     )
     assert run.outputs["has_changes"] == "true"
     assert run.outputs["root_files"] == ""
@@ -324,11 +342,13 @@ def test_manual_dispatch_emits_eight_root_shards_and_one_companion_shard(
         pinned_scripts,
         tmp_path,
         repo,
-        run_name="dispatch",
-        event_name="workflow_dispatch",
-        paths=_caller_paths(),
-        extra_crate_dirs=_caller_companion(),
-        shard_count=_caller_shards(),
+        DetectorRequest(
+            run_name="dispatch",
+            event_name="workflow_dispatch",
+            paths=_caller_paths(),
+            extra_crate_dirs=_caller_companion(),
+            shard_count=_caller_shards(),
+        ),
     )
     assert run.outputs["has_changes"] == "true"
     assert run.outputs["root_files"] == ""

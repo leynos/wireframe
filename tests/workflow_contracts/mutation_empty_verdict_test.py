@@ -10,6 +10,7 @@ root shards all enumerate nothing.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shlex
@@ -61,13 +62,19 @@ def _install_stub_cargo(bin_dir: Path, record: Path) -> None:
     cargo.chmod(cargo.stat().st_mode | stat.S_IXUSR)
 
 
+@dataclasses.dataclass(frozen=True)
+class RunnerRequest:
+    """Inputs for one pinned-runner invocation."""
+
+    files: str = ""
+    shard_count: int = 1
+    allow_no_mutants: bool = False
+
+
 def _run_runner(
     script: Path,
     tmp_path: Path,
-    *,
-    files: str = "",
-    shard_count: int = 1,
-    allow_no_mutants: bool = False,
+    request: RunnerRequest,
 ) -> subprocess.CompletedProcess[str]:
     """Run the pinned runner in a scratch crate with a stub ``cargo``."""
     run_dir = tmp_path / "crate"
@@ -82,13 +89,15 @@ def _run_runner(
         overrides={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "INPUT_DIR": ".",
-            "INPUT_FILES": files,
+            "INPUT_FILES": request.files,
             "INPUT_SHARD": "0",
-            "INPUT_SHARD_COUNT": str(shard_count),
+            "INPUT_SHARD_COUNT": str(request.shard_count),
             "INPUT_TIMEOUT_MULTIPLIER": "3",
             "INPUT_EXCLUDE_GLOBS": str(settings["exclude-globs"]),
             "INPUT_EXTRA_ARGS": str(settings["extra-args"]),
-            "INPUT_ALLOW_NO_MUTANTS": "true" if allow_no_mutants else "false",
+            "INPUT_ALLOW_NO_MUTANTS": (
+                "true" if request.allow_no_mutants else "false"
+            ),
         },
     )
     assert record.is_file(), "the stub cargo was not invoked"
@@ -133,7 +142,7 @@ def test_scoped_empty_inventory_fails_strict_runner(
     completed = _run_runner(
         pinned_scripts["mutation_run_cargo.py"],
         tmp_path,
-        files="examples/packet_enum_impl/preflight.rs",
+        RunnerRequest(files="examples/packet_enum_impl/preflight.rs"),
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 1, output
@@ -148,7 +157,7 @@ def test_sharded_empty_shard_passes_strict_runner(
     completed = _run_runner(
         pinned_scripts["mutation_run_cargo.py"],
         tmp_path,
-        shard_count=DISPATCH_SHARDS,
+        RunnerRequest(shard_count=DISPATCH_SHARDS),
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
@@ -162,7 +171,7 @@ def test_opted_in_empty_run_passes_with_a_notice(
     completed = _run_runner(
         pinned_scripts["mutation_run_cargo.py"],
         tmp_path,
-        allow_no_mutants=True,
+        RunnerRequest(allow_no_mutants=True),
     )
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output
