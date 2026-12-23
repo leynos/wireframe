@@ -5,6 +5,9 @@ reference when navigating the project's design and architecture material.
 
 ## Design documents
 
+- [Wireframe terms of reference](terms-of-reference.md) defines the problem,
+  users, scope and success criteria for implementing existing protocols.
+
 - [Wire protocol gap analysis survey](wire-protocol-gap-analysis-survey.md)
   Audit of external protocol support and proposed generic extension RFCs.
 
