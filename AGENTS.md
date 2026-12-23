@@ -1,12 +1,12 @@
 # Assistant instructions
 
 **Project identity.** Wireframe is a Rust framework for implementing clients
-and servers for arbitrary, pre-specified binary communications protocols.
-Its purpose is to let developers declare wire layouts, plug in frame
-envelope codecs and decode messages into typed Rust values for handlers.
-The peer's specification determines the bytes. Graphical user interface
-mock-ups, page layouts and wireframe rendering are outside this project.
-See the [terms of reference](docs/terms-of-reference.md).
+and servers for arbitrary, pre-specified binary communications protocols. Its
+purpose is to let developers declare wire layouts, plug in frame envelope
+codecs and decode messages into typed Rust values for handlers. The peer's
+specification determines the bytes. Graphical user interface mock-ups, page
+layouts and wireframe rendering are outside this project. See the
+[terms of reference](docs/terms-of-reference.md).
 
 ## Code style and structure
 

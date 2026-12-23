@@ -1188,22 +1188,26 @@ ordered multi-message replies for established database protocols.
   - Requires 21.2.2 and 21.3.1.
   - Success: independent clients validate wire versions, order, and no reply.
 - [ ] 21.3.3. Implement a PostgreSQL protocol 3.x toy server with startup,
-  Sync recovery, COPY, and cancellation. Verify phase-dependent layout
-  selection for startup and tagged traffic against independent bytes. See
+  Sync recovery, COPY, and cancellation. Decode startup and tagged traffic
+  through the declaration path and verify phase-dependent layout selection
+  against independent bytes. See
   [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md) and
   [RFC 0007](rfcs/rfc-0007-budgets-scheduling-and-assembly.md).
-  - Requires 21.2.2 and 21.3.1.
+  - Requires 21.1.4, 21.2.2 and 21.3.1.
   - Success: pinned clients verify phase changes, cross-connection cancel, and
-    bounded result streaming.
+    bounded result streaming. Record any custom field logic needed for
+    phase-dependent layouts.
 - [ ] 21.3.4. Implement separate classic MySQL and MariaDB toy servers.
   Cover greeting, TLS transition, sequence progression, continuation packets,
-  no-response commands, and result streams. Check MySQL's three-byte length
-  and both forms of a capability-gated field against independent bytes. See
+  no-response commands, and result streams. Decode through the declaration path
+  and check MySQL's three-byte length and both forms of a capability-gated
+  field against independent bytes. See
   [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md) and
   [RFC 0007](rfcs/rfc-0007-budgets-scheduling-and-assembly.md).
-  - Requires 21.2.2 and 21.3.1.
+  - Requires 21.1.4, 21.2.2 and 21.3.1.
   - Success: each pinned client profile validates independently; protocol
-    libraries are test-only and licence-reviewed.
+    libraries are test-only and licence-reviewed. Record any custom field
+    logic needed for capability-dependent layouts.
 
 - [ ] 21.3.5. Implement an OSCAR FLAP/SNAC toy server with login negotiation,
   sequence validation, and server-originated messages. See

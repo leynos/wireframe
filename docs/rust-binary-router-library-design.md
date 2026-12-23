@@ -21,9 +21,9 @@ known for its intuitive routing, data extraction, and middleware systems.[^1]
 protocols.
 
 The [terms of reference](terms-of-reference.md) define the product goal.
-Section 4.4 proposes how developers can declare a peer's existing binary
-layout and receive typed messages through pluggable envelope codecs. The
-historical library comparisons below leave the implementation choice open.
+Section 4.4 proposes how developers can declare a peer's existing binary layout
+and receive typed messages through pluggable envelope codecs. The historical
+library comparisons below leave the implementation choice open.
 
 > **Implementation status (2026-11-09, extended 2026-11-22).** The extractor
 > and application-data design described in sections 4.5, 5.1–5.3, 5.6, and 7
@@ -607,15 +607,15 @@ complexity that "wireframe" aims to simplify.
 **Proposal, 23 December 2026.** This proposal applies
 [terms of reference v0.1](terms-of-reference.md) G1–G3 and C1–C2 to the
 [phase 21 roadmap](roadmap.md). The original alternatives below describe
-earlier thinking. An object serializer can serve a protocol that specifies
-its format. Swapping object serializers alone cannot satisfy this contract.
+earlier thinking. An object serializer can serve a protocol that specifies its
+format. Swapping object serializers alone cannot satisfy this contract.
 
-Today [inbound dispatch](../src/app/inbound_handler/core.rs) extracts a
-payload and calls `parse_envelope`. A custom frame can therefore carry the
-right header yet still need a second representation. The proposed path
-combines [pluggable codecs][layout-codec] and [message adapters][layout-msg]
-with the [native adapter proposal][layout-native]. It adds typed dispatch
-without reviving the extractors removed by [ADR 017][layout-old].
+Today [inbound dispatch](../src/app/inbound_handler/core.rs) extracts a payload
+and calls `parse_envelope`. A custom frame can therefore carry the right header
+yet still need a second representation. The proposed path combines
+[pluggable codecs][layout-codec] and [message adapters][layout-msg] with the
+[native adapter proposal][layout-native]. It adds typed dispatch without
+reviving the extractors removed by [ADR 017][layout-old].
 
 1. The selected envelope codec delimits a bounded native frame and preserves
    its metadata. It owns incomplete input and framing recovery. A complete
@@ -627,37 +627,37 @@ without reviving the extractors removed by [ADR 017][layout-old].
 3. A declaration maps fields to Rust types. It can obtain a discriminant
    from the header, a count from an earlier field or a version from typed
    session context. Validate counts and reserve capacity before allocation.
-   Account for the exact input consumed. Reject unexpected trailing data
-   within the declared unit while leaving the next frame untouched.
+   Account for the exact input consumed. Reject unexpected trailing data within
+   the declared unit while leaving the next frame untouched.
 4. Bind the operation to a request and permitted completion at registration.
    A mismatched handler or reply must fail to compile. Reject invalid values
    before invoking the handler. Keep the [connection view][layout-view]
-   available. The adapter owns the native reply context and settles it once
-   on completion or cancellation. A local ticket never replaces a wire key.
+   available. The adapter owns the native reply context and settles it once on
+   completion or cancellation. A local ticket never replaces a wire key.
 5. Encode a permitted completion into the protocol's outbound frame type.
-   Inbound and outbound layouts may differ. Control frames and operations
-   with no reply need no fabricated application response.
+   Inbound and outbound layouts may differ. Control frames and operations with
+   no reply need no fabricated application response.
 
-For example, a Modbus TCP codec retains transaction and unit identifiers.
-The function code selects the request layout. A read request carries a
-starting address and quantity, whereas its successful reply carries a byte
-count and values. The handler supplies the result. The adapter restores the
-identifiers without asking the handler to reconstruct the header.
+For example, a Modbus TCP codec retains transaction and unit identifiers. The
+function code selects the request layout. A read request carries a starting
+address and quantity, whereas its successful reply carries a byte count and
+values. The handler supplies the result. The adapter restores the identifiers
+without asking the handler to reconstruct the header.
 
 Borrowed inspection ends before asynchronous dispatch. Dispatch owns its
 request and reply context. Shared slices retain the backing allocation's
 reservation until the last owner releases it. Distinguish framing, layout,
-limit and application errors. A resource refusal is terminal for that
-decode. Follow [RFC 0006][layout-frame] and [RFC 0007][layout-budget] for
-recovery, admission and ownership.
+limit and application errors. A resource refusal is terminal for that decode.
+Follow [RFC 0006][layout-frame] and [RFC 0007][layout-budget] for recovery,
+admission and ownership.
 
 Wireframe owns the public declarations, typed context and error semantics.
-Compare Deku, binrw, bin-proto and wire-rs with a small generated reader on
-the same fixtures. Record how much field code consumers must write, where
-limits apply, what each path copies and which types appear in public
-signatures. Keep custom field readers and writers under the same bounds.
-Record the choice of derive strategy and implementation in an architectural
-decision record after the comparison. No backend or macro syntax has approval.
+Compare Deku, binrw, bin-proto and wire-rs with a small generated reader on the
+same fixtures. Record how much field code consumers must write, where limits
+apply, what each path copies and which types appear in public signatures. Keep
+custom field readers and writers under the same bounds. Record the choice of
+derive strategy and implementation in an architectural decision record after
+the comparison. No backend or macro syntax has approval.
 
 #### Protocol conformance cases
 
@@ -675,8 +675,8 @@ interoperability.
 - **MySQL.** Decode a three-byte packet length and a capability-dependent
   field. Check both presence and absence without shifting the next field.
 - **Domain Name System (DNS).** Decode packed flags and a compressed name.
-  Bound name traversal within the original message and check the cursor
-  after the name. Document which rule needs a custom reader and why.
+  Bound name traversal within the original message and check the cursor after
+  the name. Document which rule needs a custom reader and why.
 
 The first two cases must use the same public interfaces without compulsory
 bincode, Serde, a replacement serializer, backend types or an intermediate

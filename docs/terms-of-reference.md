@@ -5,9 +5,10 @@ reviewers. Maintainer approval remains open. This draft records product intent
 and gives reviewers a basis for assessing the [router design][design] and
 [roadmap][plan]. It makes no release commitment.
 
-The evidence base is the original design (§§4.1–4.4), the [protocol
-survey][survey] and the [mxd migration example][native] at Wireframe revision
-`96c3cd6451a8`, together with the maintainer's clarification on 23 December
+The evidence base is the original design (§§4.1–4.4), the
+[protocol survey][survey] and the [mxd migration example][native] at Wireframe
+revision `96c3cd6451a8`, together with the maintainer's clarification on 23
+December
 2026. Known facts below describe that evidence. Goals and measures describe
 the proposed acceptance standard. Assumptions and questions remain open.
 
@@ -21,18 +22,17 @@ itself while producing bytes that the peer cannot read.
 Wireframe exists to let developers describe that external contract once and
 work with typed requests and replies. In the documented mxd integration, the
 server already understands the Hotline header but must translate it into a
-second envelope for routing. Removing the translation solves only part of
-the problem if developers still have to parse every ordinary field by hand.
+second envelope for routing. Removing the translation solves only part of the
+problem if developers still have to parse every ordinary field by hand.
 
 ## 2. Domain
 
 A *frame* is a unit the receiver can delimit on the wire. Its *envelope*
-carries protocol information such as a length or transaction identifier.
-A *message* is a logical operation or reply. It can span frames. The same
-bytes can mean different things in different session phases. A *layout*
-defines how to interpret those bytes, including any information supplied
-by the envelope or session. *Correlation* associates a reply with the
-operation that prompted it.
+carries protocol information such as a length or transaction identifier. A
+*message* is a logical operation or reply. It can span frames. The same bytes
+can mean different things in different session phases. A *layout* defines how
+to interpret those bytes, including any information supplied by the envelope or
+session. *Correlation* associates a reply with the operation that prompted it.
 
 ## 3. Existing solutions and prior art
 
@@ -40,7 +40,7 @@ The [survey][survey] distinguishes parsing a packet from serving a complete
 exchange. A protocol-specific implementation can handle both but leaves the
 next team to solve framing, dispatch and resource management again. A general
 object format helps peers free to choose an encoding. It cannot dictate the
-representation to an existing peer. Hand-written readers preserve that freedom
+representation to an existing peer. Handwritten readers preserve that freedom
 but repeat offsets, validation and byte-order decisions across message types.
 
 ## 4. Users and stakeholders
@@ -56,10 +56,10 @@ but repeat offsets, validation and byte-order decisions across message types.
 
 ## 5. Job to be done
 
-When I have a wire specification and a peer I cannot change, I want to
-describe its frames and messages in Rust so that my handlers receive the
-right values and the peer accepts my replies, without my having to maintain
-a second protocol inside the application.
+A developer facing a wire specification and an immutable peer describes the
+peer's frames and messages in Rust so that handlers receive the right values
+and the peer accepts the replies, without maintaining a second protocol inside
+the application.
 
 ## 6. Scope
 
@@ -92,8 +92,8 @@ a second protocol inside the application.
   mismatched handler fail to compile and observe invalid input stop before
   handler invocation. Each exceptional field has a documented reason.
 - S3 (G3). At and beyond each configured boundary, tests show the expected
-  acceptance or refusal and account for retained storage through completion
-  and cancellation. No limit refusal triggers a second decoding attempt.
+  acceptance or refusal and account for retained storage through completion and
+  cancellation. No limit refusal triggers a second decoding attempt.
 
 These checks establish implementation fitness. For user outcomes, review the
 mxd migration and the next independent integration with their maintainers.
@@ -112,9 +112,9 @@ challenges G2 even if the fixtures pass. Adoption evidence remains open.
 
 ### 8.2. Assumptions
 
-A1. Hotline and Modbus TCP expose enough variation to identify a useful
-first set of declarations. Test this assumption against phase-dependent
-database messages and a compressed name before generalizing the vocabulary.
+A1. Hotline and Modbus TCP expose enough variation to identify a useful first
+set of declarations. Test this assumption against phase-dependent database
+messages and a compressed name before generalizing the vocabulary.
 
 ### 8.3. Dependencies
 
@@ -131,8 +131,8 @@ unclear. Access to a downstream maintainer gates outcome validation only.
   peer evidence before changing any such representation. Record an explicit
   migration decision for each confirmed obligation.
 
-Owners for Q1 and Q2 remain unassigned. This draft supports design review
-and comparative experiments. Neither question prevents fixture design.
+Owners for Q1 and Q2 remain unassigned. This draft supports design review and
+comparative experiments. Neither question prevents fixture design.
 
 [design]: rust-binary-router-library-design.md
 [plan]: roadmap.md
