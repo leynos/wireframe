@@ -143,6 +143,23 @@ and [#1030](https://github.com/leynos/wireframe/issues/1030)).
 - When RFC 0006 replaces `FrameCodec`, the client's bound moves to the
   replacement together with the server's.
 
+## Addendum (2026-12-24): shared legacy frame-length clamp
+
+This addendum supplements the Frame limits section without changing its
+decisions.
+
+Issue [#992](https://github.com/leynos/wireframe/issues/992) centralizes the
+64-byte to 16-MiB frame-length range in the codec module:
+`ClientCodecConfig::max_frame_length` and `LengthDelimitedFrameCodec::new` both
+call `clamp_frame_length`, and `WireframeApp::buffer_capacity` delegates to the
+server constructor. This preserves the legacy clamping semantics, including the
+1024-byte defaults and four-byte big-endian framing.
+
+That clamp bounds the configured maximum, not the minimum size of an individual
+payload. RFC 0007's proposed fallible policy construction requires invalid
+resource policies to be rejected rather than silently clamped; this addendum
+distinguishes the current compatibility clamp from that future requirement.
+
 ## References
 
 - [ADR 004: pluggable protocol codecs](adr-0004-pluggable-protocol-codecs.md)

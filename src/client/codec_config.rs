@@ -11,14 +11,10 @@ use bytes::{Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder, LengthDelimitedCodec};
 
 use crate::{
-    codec::{BufferState, FrameCodec},
+    codec::{BufferState, FrameCodec, clamp_frame_length},
     frame::{Endianness, LengthFormat},
 };
 
-/// Smallest allowed configured maximum frame length.
-const MIN_FRAME_LENGTH: usize = 64;
-/// Upper bound preventing a peer from forcing an unbounded read allocation.
-const MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
 /// Conservative default that keeps ordinary request buffers small.
 const DEFAULT_MAX_FRAME_LENGTH: usize = 1024;
 
@@ -52,7 +48,12 @@ impl Default for ClientCodecConfig {
 impl ClientCodecConfig {
     /// Set the maximum frame length for encoding and decoding.
     ///
-    /// The value is clamped between 64 bytes and 16 MiB.
+    /// The requested value is clamped to the shared range
+    /// [`MIN_FRAME_LENGTH`](crate::codec::MIN_FRAME_LENGTH)..=
+    /// [`MAX_FRAME_LENGTH`](crate::codec::MAX_FRAME_LENGTH), in the same way
+    /// as [`LengthDelimitedFrameCodec::new`](crate::codec::LengthDelimitedFrameCodec::new).
+    /// The range bounds the configured maximum and does not impose a minimum
+    /// size on individual payloads.
     ///
     /// # Examples
     ///
@@ -64,7 +65,7 @@ impl ClientCodecConfig {
     /// ```
     #[must_use]
     pub fn max_frame_length(mut self, max_frame_length: usize) -> Self {
-        self.max_frame_length = max_frame_length.clamp(MIN_FRAME_LENGTH, MAX_FRAME_LENGTH);
+        self.max_frame_length = clamp_frame_length(max_frame_length);
         self
     }
 
