@@ -11,6 +11,8 @@ use std::{error::Error, time::Instant};
 use futures::SinkExt;
 use tracing::{Instrument, Span};
 
+#[cfg(test)]
+use super::payload_observer;
 use super::{
     ClientError,
     FrameOrigin,
@@ -210,6 +212,8 @@ where
                 };
             }
         };
+        #[cfg(test)]
+        payload_observer::notify(packet.payload());
         let fragments = match self.assembly.fragment_outbound(&packet) {
             Ok(Some(fragments)) => fragments,
             Ok(None) => {
