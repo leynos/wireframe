@@ -1159,8 +1159,8 @@ levels, each with a stated limit.
 
 `src/adapter/ledger/kani.rs` holds four `#[kani::proof]` harnesses at capacity
 three, with a symbolic `next_ordinal` over all `u64`, a symbolic runtime limit
-in `1..=3`, a symbolic ledger generation over all `u64` and one symbolic
-operation:
+in `1..=3`, a symbolic ledger generation over all `u64`, a symbolic ticket
+generation over all `u64` and one symbolic operation:
 
 - `verify_issue_preserves_invariant`
 - `verify_settle_preserves_invariant`
@@ -1185,13 +1185,14 @@ generation, and the issue and settle postconditions require both to be
 preserved. Each run reports six unreachable checks in standard-library support
 code (five `ptr_offset_from::<()>` assertions and one
 `fmt::Arguments::from_str` shift-left assertion). The 21.1.1 ExecPlan records
-ten mutations of the production ledger, each observed to fail its harness:
+eleven mutations of the production ledger, each observed to fail its harness:
 settle leaving the slot occupied, issue ignoring the closed flag,
 `wrapping_add` replacing the checked add, `>` replacing `>=` in the capacity
 test, the generation check removed, `close` clearing a slot, the issue or
-settle error-class precedence swapped, `close` raising the runtime limit, and
-settle bumping the ledger generation. This establishes the ledger's inductive
-step, refinement and failure identity for capacity three; it does not establish
+settle error-class precedence swapped, `close` raising the runtime limit,
+settle bumping the ledger generation, and settle accepting a ticket whose
+generation is `generation + 1`. This establishes the ledger's inductive step,
+refinement and failure identity for capacity three; it does not establish
 capacities above three or unbounded traces.
 
 ### Proptest oracle

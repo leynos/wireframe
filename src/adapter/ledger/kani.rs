@@ -46,8 +46,9 @@ fn snapshot(ledger: &SettlementLedger<CAP>) -> Snapshot {
 /// The runtime limit is symbolic in `1..=CAP` so the capacity test is exercised
 /// when the limit is below the compile-time slot array: a limit of `CAP` makes
 /// the capacity check redundant with the slot search and would let a `>`
-/// mutation survive. The generation is symbolic over all `u64`, so the
-/// generation predicate is checked for every value rather than a fixed one.
+/// mutation survive. The ledger generation is symbolic over all `u64`, and the
+/// settle harness draws the ticket generation independently over all `u64`, so
+/// every ledger and ticket generation pair is checked.
 fn any_state() -> SettlementLedger<CAP> {
     let next_ordinal: u64 = kani::any();
     let open: bool = kani::any();
@@ -296,13 +297,7 @@ fn verify_issue_preserves_invariant() {
 fn verify_settle_preserves_invariant() {
     let mut ledger = any_state();
     let ordinal: u64 = kani::any();
-    let foreign: bool = kani::any();
-    let local_generation = ledger.generation();
-    let generation = if foreign {
-        local_generation.wrapping_add(1)
-    } else {
-        local_generation
-    };
+    let generation: u64 = kani::any();
     let probe = SettleProbe::new(ordinal, generation);
     let ticket = OperationTicket::new(probe.ordinal, probe.generation);
     let before = snapshot(&ledger);
@@ -316,10 +311,12 @@ fn verify_settle_preserves_invariant() {
                 "a foreign ticket must be refused"
             );
             assert_settle_matches_model(&before, &ledger, probe.ordinal);
+            kani::cover!(probe.generation == before.generation);
             kani::cover!(ledger.occupied_count() == 0);
         }
         Err(error) => {
             assert_refused(&before, &ledger, probe.expected(&before), error);
+            kani::cover!(probe.generation != before.generation);
             kani::cover!(matches!(error, LedgerError::NeverIssued));
             kani::cover!(matches!(error, LedgerError::AlreadySettled));
             kani::cover!(matches!(error, LedgerError::ForeignSession));
@@ -364,7 +361,7 @@ fn verify_close_preserves_invariant() {
 fn verify_failed_operation_is_identity() {
     let mut ledger = any_state();
     let kind: u8 = kani::any();
-    kani::assume(kind < 3);
+    kani::assume(kind < 2);
     let before = snapshot(&ledger);
     match kind {
         0 => {
@@ -375,24 +372,20 @@ fn verify_failed_operation_is_identity() {
                 kani::cover!(matches!(error, LedgerError::Exhausted));
             }
         }
-        1 => {
-            let ordinal: u64 = kani::any();
-            let probe = SettleProbe::new(ordinal, before.generation);
-            let ticket = OperationTicket::new(probe.ordinal, probe.generation);
-            if let Err(error) = ledger.settle(ticket) {
-                assert_refused(&before, &ledger, probe.expected(&before), error);
-                kani::cover!(matches!(error, LedgerError::NeverIssued));
-                kani::cover!(matches!(error, LedgerError::AlreadySettled));
-            }
-        }
         _ => {
             let ordinal: u64 = kani::any();
-            let probe = SettleProbe::new(ordinal, before.generation.wrapping_add(1));
+            let generation: u64 = kani::any();
+            let probe = SettleProbe::new(ordinal, generation);
             let ticket = OperationTicket::new(probe.ordinal, probe.generation);
-            let result = ledger.settle(ticket);
-            assert_eq!(result.err(), probe.expected(&before));
-            assert_eq!(snapshot(&ledger), before);
-            kani::cover!(matches!(result, Err(LedgerError::ForeignSession)));
+            match ledger.settle(ticket) {
+                Ok(()) => assert!(probe.expected(&before).is_none()),
+                Err(error) => {
+                    assert_refused(&before, &ledger, probe.expected(&before), error);
+                    kani::cover!(matches!(error, LedgerError::NeverIssued));
+                    kani::cover!(matches!(error, LedgerError::AlreadySettled));
+                    kani::cover!(matches!(error, LedgerError::ForeignSession));
+                }
+            }
         }
     }
     assert_invariants(&ledger);

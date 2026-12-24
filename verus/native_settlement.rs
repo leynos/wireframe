@@ -26,9 +26,9 @@
 //!   `verify_issue_preserves_invariant`, `verify_settle_preserves_invariant`,
 //!   `verify_close_preserves_invariant` and
 //!   `verify_failed_operation_is_identity`, which check α's step for capacity
-//!   three over all `u64` ordinals, capacity-3 runtime limits and all `u64`
-//!   generations, including the exact issue and settle transitions, the
-//!   returned ticket and the generation check;
+//!   three over all `u64` ordinals, capacity-3 runtime limits and independently
+//!   symbolic `u64` ledger and ticket generations, including the exact issue
+//!   and settle transitions, the returned ticket and the generation check;
 //! - the `proptest` oracle in `src/adapter/ledger/properties.rs`, which
 //!   compares production with an independent `BTreeSet` model for capacities
 //!   one to sixty-four over traces of up to two hundred steps, including
