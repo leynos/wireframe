@@ -123,8 +123,14 @@ PROVER_TOOLS ?= uv tool run --python 3.14 --from "$(PROVER_TOOLS_SOURCE)" prover
 # The tool's prebuilt Kani route covers Linux x86_64 only; any other host asks
 # for the compile fallback.
 KANI_INSTALL_FLAGS ?= $(if $(and $(filter Linux,$(shell uname -s)),$(filter x86_64,$(shell uname -m))),,--compile)
-VERUS_PROOF_FILE ?= verus/wireframe_proofs.rs
+VERUS_PROOF_FILES ?= verus/native_settlement.rs
 VERIFICATION_CRATE ?= wireframe-verification
+# Fully qualified Kani harness names for the native settlement ledger.
+KANI_HARNESSES ?= \
+	adapter::ledger::kani::verify_issue_preserves_invariant \
+	adapter::ledger::kani::verify_settle_preserves_invariant \
+	adapter::ledger::kani::verify_close_preserves_invariant \
+	adapter::ledger::kani::verify_failed_operation_is_identity
 # The Loom models live in their own package so a `--cfg loom` build never
 # compiles the TCP test harness. The preemption bound keeps each model's
 # exploration finite; raising it is a decision, not a tuning knob.
@@ -363,20 +369,22 @@ check-kani-version: ## Check the installed Kani verifier version
 install-verus: ## Install the pinned Verus verifier
 	$(PROVER_TOOLS) verus install --repo-root .
 
-run-verus: ## Run the configured Verus proof entry point
-	$(PROVER_TOOLS) verus run --repo-root . --proof-file "$(VERUS_PROOF_FILE)"
+run-verus: ## Run the configured Verus proof entry points
+	$(PROVER_TOOLS) verus run --repo-root . $(foreach proof,$(VERUS_PROOF_FILES),--proof-file "$(proof)")
 
 test-verification: ## Run the Stateright verification crate tests
 	RUSTFLAGS="-D warnings" $(CARGO) test -p $(VERIFICATION_CRATE) $(BUILD_JOBS)
 
-kani: ## Run Kani smoke harnesses (stub until roadmap 15.3.1)
-	@$(FORMAL_STUB) kani "roadmap 15.3.1 adds src/frame Kani smoke harnesses"
+kani: check-kani-version ## Run the native settlement Kani harnesses
+	@set -eu; for harness in $(KANI_HARNESSES); do \
+		$(CARGO) kani -p $(CRATE) --harness "$$harness" --exact; \
+	done
 
 kani-full: ## Run every Kani harness (stub until roadmap 15.3.x)
 	@$(FORMAL_STUB) kani-full "roadmap 15.3.x adds the full Kani harness set"
 
-verus: ## Run Verus proofs (stub until roadmap 15.5.2)
-	@$(FORMAL_STUB) verus "roadmap 15.5.2 adds verus/wireframe_proofs.rs"
+verus: ## Run the configured Verus proof entry points
+	$(PROVER_TOOLS) verus run --repo-root . $(foreach proof,$(VERUS_PROOF_FILES),--proof-file "$(proof)")
 
 formal-pr: test-verification kani verus ## Fast pull-request formal gate
 

@@ -113,6 +113,14 @@ fn register_inactivity_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/inactivity_const_api.rs");
 }
 
+/// Register the native adapter and three-parameter server fixtures.
+fn register_native_adapter_fixtures(t: &trybuild::TestCases) {
+    t.pass("tests/ui/server_type_has_three_parameters.rs");
+    t.pass("tests/ui/native_adapter_needs_no_serializer.rs");
+    t.compile_fail("tests/ui/operation_ticket_is_not_an_integer.rs");
+    t.pass("tests/ui/server_hosts_native_app.rs");
+}
+
 /// Register the typed and legacy preamble fixtures.
 fn register_preamble_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/server_preamble_legacy_callbacks.rs");
@@ -138,6 +146,7 @@ fn compile_tests() {
     register_connection_fixtures(&t);
     register_inactivity_fixtures(&t);
     register_preamble_fixtures(&t);
+    register_native_adapter_fixtures(&t);
 }
 
 /// Pin the v0.6 fallible scenario signature and strict missing-step validation.

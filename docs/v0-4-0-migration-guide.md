@@ -15,6 +15,7 @@ Table 1 classifies each change, so inapplicable changes can be skipped.
 | Priority            | Area                                           | What to do                                                                               |
 | ------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | Required            | Dependencies and Rust 1.95                     | [Update dependencies](#1-update-dependencies)                                            |
+| Required if named   | `WireframeServer<F, Ser, Ctx, E, Codec>`       | [Use three type parameters](#wireframeserver-takes-three-type-parameters)                |
 | Required if called  | Client `linger`                                | [Delete the calls](#client-linger-is-removed)                                            |
 | Required            | Handlers, middleware, and connection setup     | [Take the connection view](#handlers-take-a-connection-view)                             |
 | Required if called  | Extractors and `app_data`                      | [Replace them](#removed-extractors-and-app_data)                                         |
@@ -66,6 +67,33 @@ wireframe_testing = "=0.4.0-alpha1"
 ```
 
 ## 2. Fix what the compiler finds
+
+### `WireframeServer` takes three type parameters
+
+`WireframeServer` no longer carries the application's serializer, connection
+state, packet and codec types. It is now
+`WireframeServer<F, T = (), S = Unbound>`, where `F` is the application factory,
+`T` is the preamble type and `S` is the bound or unbound typestate. Remove the
+four extra parameters from any type annotation:
+
+<!-- tested-example: migration-server-type-annotation -->
+```text
+// Before:
+// WireframeServer<F, TestPreamble, Unbound, BincodeSerializer, (), Envelope, Codec>
+// After:
+// WireframeServer<F, TestPreamble, Unbound>
+```
+
+`AppFactory` gains an associated `App` type bounded by the sealed
+`ServerApplication` trait, and `FactoryResult` gains the same associated type.
+Closures returning a `WireframeApp` or a `Result<WireframeApp, E>` are
+unchanged and still infer the factory type. When the application type is
+otherwise unconstrained, as in
+`let _: WireframeServer<_> = WireframeServer::from_app(WireframeApp::default())`,
+name the application type first: the server no longer carries the
+application's type parameters, so it cannot supply their defaults. Code that
+names the factory's associated type directly should use `F::App` or the
+concrete application type.
 
 ### Client `linger` is removed
 

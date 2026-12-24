@@ -1,0 +1,2 @@
+# FX-MB-01 request: Read Holding Registers (function 0x03), transaction 0x0001, unit 0x11. Source: Modbus Messaging on TCP/IP Implementation Guide V1.0b and Modbus Application Protocol V1.1b3.
+00 01 00 00 00 06 11 03 00 00 00 02

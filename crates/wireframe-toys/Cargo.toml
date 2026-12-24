@@ -1,0 +1,49 @@
+[package]
+name = "wireframe-toys"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "wireframe_toys"
+path = "src/lib.rs"
+
+[[bin]]
+name = "modbus-tcp-toy"
+path = "src/bin/modbus_tcp_toy.rs"
+
+[[bin]]
+name = "hotline-toy"
+path = "src/bin/hotline_toy.rs"
+
+[dependencies]
+bincode = { version = "2.0.1", features = ["serde"] }
+bytes = "1.10.1"
+futures = "0.3.31"
+mockable = "3.0.0"
+thiserror = "2.0.16"
+tokio = { version = "1.47.1", default-features = false, features = [
+    "io-util",
+    "rt",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+wireframe = { version = "0.4.0-alpha1", path = "../..", default-features = false }
+
+[dev-dependencies]
+cap-std = { version = "4.0.2", features = ["fs_utf8"] }
+camino = "1.2.2"
+googletest = "0.14.3"
+pretty_assertions = "1.4.1"
+proptest = "1.7.0"
+rstest = "0.29.0"
+tracing = "0.1.41"
+tracing-test = { version = "0.2.5", features = ["no-env-filter"] }
+wireframe_testing = { path = "../../wireframe_testing" }

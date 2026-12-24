@@ -154,7 +154,7 @@ fn gauge_covers_a_raw_phase_handover() {
         spawn_connection_task(
             ConnectionTask {
                 stream,
-                app,
+                service: app,
                 hooks,
                 connection: ActiveConnection::new(),
                 stop: ConnectionStop::stopped_by(shutdown.clone()),

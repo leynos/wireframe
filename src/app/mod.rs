@@ -15,6 +15,7 @@ mod codec_driver;
 /// connection framing builds its read and write halves separately.
 #[cfg(test)]
 mod combined_codec;
+pub(crate) mod connection_lifecycle;
 pub(crate) mod connection_runtime;
 mod connection_view;
 mod envelope;
@@ -29,6 +30,7 @@ pub(crate) use frame_handling::new_message_assembly_state;
 mod inbound_handler;
 #[cfg(not(loom))]
 pub(crate) use inbound_handler::dispatch::parse_envelope;
+pub(crate) use inbound_handler::{PublishedConnection, report_outcome};
 mod lifecycle;
 mod memory_budgets;
 mod message_assembly_config;
@@ -49,6 +51,7 @@ pub use error::{PrepareError, Result, SendError};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use inbound_handler::benchmark_decode_envelope;
+pub(crate) use lifecycle::SetupHook;
 pub use lifecycle::{ConnectionSetup, ConnectionTeardown};
 pub use memory_budgets::{BudgetBytes, MemoryBudgets};
 pub use message_assembly_config::{

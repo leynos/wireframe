@@ -170,7 +170,7 @@ impl WireframeProtocol for HandOffSignal {
 #[tokio::test]
 async fn accepted_preamble_is_dropped_with_its_connection() -> TestResult {
     let (counter, mut handed_off) = SetupCounter::new();
-    let app = WireframeApp::new()?.with_protocol(HandOffSignal(counter));
+    let app: WireframeApp = WireframeApp::new()?.with_protocol(HandOffSignal(counter));
     let server = WireframeServer::from_app(app)
         .workers(1)
         .with_preamble::<ServedPreamble>();

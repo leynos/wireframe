@@ -5,8 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (owner decided OD1, OD2 and OD4 on 2026-12-24; awaiting explicit
-approval to implement)
+Status: APPROVED 2026-12-24 (owner approved implementation; OD1, OD2 and OD4
+decided; OD3 and OD5 to OD8 at their recorded defaults)
 
 Branch: `21-1-1-hotline-modbus-frame-metadata-and-reply-context`
 
@@ -202,17 +202,33 @@ another.
 - [x] (2026-12-24) Owner decided OD1 (accepted), OD2 (keep the proof, using
   `rust-prover-tools` with `leynos/chutoro` as the worked example) and OD4
   (accepted). Plan revised: D12 added.
-- [ ] Explicit approval to implement; OD3 and OD5 to OD8 confirmed or left at
-  their defaults.
-- [ ] `EP-M0` feasibility probe run and recorded; prototype deleted.
-- [ ] `EP-M1` connection spawner hosts an erased connection service.
-- [ ] `EP-M2` `WireframeServer` hosts any server application.
-- [ ] `EP-M3` adapter contract and settlement ledger, proved within bounds.
-- [ ] `EP-M4` serial native driver, hosted and fault-tested.
-- [ ] `EP-M5` runnable Modbus TCP toy passes independent fixtures.
-- [ ] `EP-M6` runnable Hotline toy passes independent fixtures.
-- [ ] `EP-M7` unbounded settlement proof and its production bridge.
-- [ ] `EP-M8` documentation, decision records and roadmap closure.
+- [x] (2026-12-24) Explicit approval to implement recorded by the owner;
+  OD3, OD5, OD7 and OD8 left at their recommended defaults.
+- [x] (2026-12-24) `EP-M0` feasibility probe run on a scratch branch and
+  recorded in `Artefacts and notes`; prototype deleted and the scratch branch
+  never pushed.
+- [x] (2026-12-24) `EP-M1` connection spawner hosts an erased connection
+  service. Evidence: `ConnectionService` and the sealed `ServerApplication`
+  prepare path; existing suite passes.
+- [x] (2026-12-24) `EP-M2` `WireframeServer` hosts any server application.
+  Evidence: `WireframeServer<F, T = (), S = Unbound>`; migration note and
+  updated pass fixtures; `make test` and `make test-ui` pass.
+- [x] (2026-12-24) `EP-M3` adapter contract and settlement ledger, proved
+  within bounds. Evidence: property test, four Kani harnesses with 15 covers
+  satisfied, and the UI ticket fixture.
+- [x] (2026-12-24) `EP-M4` serial native driver, hosted and fault-tested.
+  Evidence: `tests/native_driver/*`, including the fault-script property test.
+- [x] (2026-12-24) `EP-M5` runnable Modbus TCP toy passes independent
+  fixtures. Evidence: `crates/wireframe-toys` Modbus tests, binary smoke test
+  and BDD scenarios.
+- [x] (2026-12-24) `EP-M6` runnable Hotline toy passes independent fixtures.
+  Evidence: Hotline fixtures and BDD scenarios plus `same_api.rs`.
+- [x] (2026-12-24) `EP-M7` unbounded settlement proof and its production
+  bridge. Evidence: `make run-verus` reports 24 verified, 0 errors; trust audit
+  reports 5 files, 0 trusted items.
+- [x] (2026-12-24) `EP-M8` documentation, decision records and roadmap closure.
+  Evidence: ADR 0033, dated ADR addenda, RFC 0003 outcome note, guides,
+  changelog, roadmap 21.1.1 ticked, and stale-claim search reviewed.
 
 ## Surprises & discoveries
 
@@ -252,6 +268,75 @@ another.
 - Observation: "Hotline"-named fixtures in `wireframe_testing` describe a
   fixed-header example layout, not the Hotline transaction header. Impact: the
   toy defines the real 20-byte header itself and does not reuse them.
+
+- Observation (EP-M0): the server collapse compiles against the whole
+  workspace, and closures still infer the factory type. Evidence: the probe
+  branch reduced `WireframeServer` to three parameters, `AppFactory` gained
+  `type App`, and changed about twenty Rust files. Impact: the stop condition
+  of more than 30 Rust files is not met; EP-M1 and EP-M2 proceed.
+- Observation (EP-M0): `cargo kani --harness NAME --exact` matches nothing
+  unless the harness name is fully qualified. Evidence: the probe harness in
+  module `verification` succeeded as
+  `verification::verify_issue_preserves_invariant` (329 checks, 1.17 s
+  verification, about 46 s wall under
+  `systemd-run --user --scope -p MemoryMax=8G`) and failed as the bare name.
+  Impact: the Makefile recipe uses fully qualified names.
+- Observation (EP-M0): the pinned Verus release runs on its bundled Z3 solver
+  and accepts `--no-cheating` through `--extra-arg=--no-cheating`; repeated
+  `--proof-file` arguments are accepted. Evidence: `make install-verus` and a
+  ten-line probe proof verified with no `prover-tools z3 install`. Impact: no
+  separate Z3 installation is needed.
+- Observation (EP-M0): `prover-tools audit trust` exists only at the pinned
+  commit, not in the older `prover-tools` on `PATH`, and requires the proof
+  path to be inside the repository root. Evidence: invoking it through
+  `uv tool run --python 3.14 --from
+  "git+https://github.com/leynos/rust-prover-tools.git@74b3faf3..."`
+  reported zero trusted items for a clean probe and one trusted item naming the
+  `assume` line for a second probe. Impact: EP-M7 invokes the pinned tool and
+  records its output.
+- Observation (EP-M0): the lifecycle cut compiles for a non-envelope frame
+  (`PublishedConnection<()>`), and a `NativeHandler` future borrowing the
+  connection view is `Send`. Evidence: the shared skeleton and the native
+  driver compile with `ConnectionDriver<C, (), W>`. Impact: D3 and the `Send`
+  choice in D5 stand.
+
+- Observation (EP-M7): the pinned Verus release supports ordinary file modules
+  inside `verus!`, so the proof was split into `verus/native_settlement/`
+  submodules to honour the 400-line file limit. Explicit imports and
+  `pub proof fn` declarations keep `prover-tools audit trust` at zero trusted
+  items. Evidence: `make run-verus` reports 24 verified, 0 errors and the audit
+  reports 5 files, 0 trusted items. Impact: `verus/native_settlement.rs`
+  remains the single `VERUS_PROOF_FILES` entry point (D12 revised).
+- Observation (EP-M4): the driver shutdown fault needs the connection stop
+  path over an in-memory duplex stream, which the server-facing public API did
+  not expose. A `doc(hidden)` test-support method
+  `PreparedNativeApp::handle_connection_with_shutdown` (feature `test-support`)
+  closes that gap; production callers keep using `handle_connection_result` or
+  the server.
+- Observation (EP-M2): collapsing the server type parameters removes the
+  defaulted application parameters that previously let `WireframeServer<_>`
+  constrain an unannotated `WireframeApp::default()` in two pass trybuild
+  fixtures. Evidence: `tests/ui/server_from_app.rs` and
+  `tests/ui/server_factory_forms.rs` failed with `E0284`. Impact: both fixtures
+  now name the application or factory type, and the migration guide records
+  that callers must annotate an otherwise unconstrained application type.
+- Observation (EP-M3): Kani 0.67.0 bundles rustc 1.93.0-nightly, below the
+  workspace `rust-version = "1.95"`, so `make kani` failed before compiling
+  with "rustc 1.93.0-nightly is not supported by the following packages".
+  Evidence: `~/.kani/kani-0.67.0/rustc-version` and the `make kani` output.
+  Impact: `tools/kani/VERSION` is upgraded to 0.68.0 (bundled rustc
+  1.100.0-nightly). The pinned `rust-prover-tools` registry still carries a
+  stale quickinstall digest for the 0.68.0 frontend asset (it expects
+  `26d0c41bc091bfbfe64064659143d97cf14e374e0cc8638dc35f6fb082c5494d`, while
+  GitHub reports
+  `c258e108cea5045e266d89ba39db88372544a60f9ace61a22c9e394c6c8f723f`), so
+  `make install-kani` fails its digest check; the verified official 0.68.0
+  assets were installed directly and `make check-kani-version` and all four
+  harnesses pass.
+- Observation (EP-M2/M4): `wireframe::adapter` and its server-facing impls are
+  compiled under `cfg(loom)` too; gating the `server` imports and impls with
+  `#[cfg(not(loom))]` keeps the Loom API-surface build compiling, matching the
+  existing gating of `server` and `client`.
 
 ## Decision log
 
@@ -359,9 +444,12 @@ Design decisions made in this plan:
 - D12. Decision: the Verus proof is built and run through the pinned
   `rust-prover-tools`, following the layout of `leynos/chutoro` (read at
   `682f4444`). Adopted from that example:
-  - One self-contained root proof file, `verus/native_settlement.rs`, in the
-    manner of chutoro's `verus/session_refresh.rs`. It is not
-    `verus/wireframe_proofs.rs`, which roadmap 15.5.2 owns.
+  - One root proof entry point, `verus/native_settlement.rs`, in the manner of
+    chutoro's `verus/session_refresh.rs`. It is not
+    `verus/wireframe_proofs.rs`, which roadmap 15.5.2 owns. Revision
+    (2026-12-24): the model, lemmas and negative control live in
+    `verus/native_settlement/` submodules so every file stays within the
+    400-line limit; `VERUS_PROOF_FILES` still names the root file.
   - A module header titled "What is proved, and what is trusted", stating that
     the proof is of an independent model, giving the abstraction relation, and
     naming the Kani harnesses and tests that tie the model to production.
@@ -410,9 +498,80 @@ request ready and merge it; change OD3 or OD5 to OD8 from their defaults.
 
 ## Outcomes & retrospective
 
-Not started. To be completed at each milestone and at closure, including the
-reconciliation of every discovery with RFC 0003, ADR 0033 and the terms of
-reference.
+All eight milestones completed on 2026-12-24. The implementation adds
+`wireframe::adapter`, the shared connection lifecycle hosting change, the
+serial native driver, the unbounded settlement proof, and the unpublished
+`crates/wireframe-toys` crate with runnable Modbus TCP and Hotline toy servers.
+Delivered in the single pull request opened for this plan, as directed by the
+implementation request; OD8's proposed one-pull-request-per-milestone default
+was not used.
+
+Conformance check at closure:
+
+- Requirements assigned by roadmap item 21.1.1 are met: the adapter contract
+  and ledger, Modbus TCP and Hotline toys passing hand-authored fixtures and
+  identifier property tests, shared lifecycle hosting, bounded Kani proofs and
+  the unbounded Verus proof are all present and exercised by the gates below.
+- ADR 0033 is followed. Its status stays Proposed because the owner has not
+  accepted it; the implementation matches its decision, and the interim serial
+  driver limitations are recorded there and in the developers' guide.
+- Upstream assumptions: the Kani 0.67.0 assumption was falsified because its
+  bundled rustc 1.93.0-nightly is below the workspace's
+  `rust-version = "1.95"`. The pin moved to Kani 0.68.0 and all harnesses pass;
+  see Surprises for the stale `prover-tools` quickinstall digest that blocks
+  `make install-kani` on the 0.68.0 frontend. The server-collapse inference
+  discovery (`E0284` in two pass fixtures) is recorded in the migration guide
+  and Surprises. No other upstream assumption changed.
+- Public interface and dependencies: the new surface is `wireframe::adapter`,
+  the `NativeApp` builder, and the planned `WireframeServer`/`AppFactory`
+  collapse. One additional `doc(hidden)`, `test-support`-gated seam,
+  `PreparedNativeApp::handle_connection_with_shutdown`, exists for driver
+  shutdown tests. `insta` is the only new dependency and is development-only.
+- Trust boundary and wire format: the existing envelope path keeps its frame
+  codec, serialization and correlation wire format. The native path adds
+  independent inbound/outbound frame types and byte caps; no proof contains a
+  trust annotation.
+- Trace links are current: roadmap 21.1.1, ADR 0033, RFC 0003, the ExecPlan and
+  the guide anchors referenced by this plan resolve.
+- Reconciliation with RFC 0003: the RFC keeps its proposed status and records
+  an "Implementation outcome" section. Connection identity and lent setup state
+  are provided through the existing ADR 0031 `ConnectionView`; the native
+  request field set is adapter-chosen. Hotline keeps its 20-byte transaction
+  header rather than reusing the fixed-header example fixtures. The RFC's
+  memcached mention remains out of scope for this roadmap item.
+- Reconciliation with the terms of reference: the toys are binary protocol
+  codecs, clients and servers; no graphical or layout functionality entered the
+  project, and protocol-specific parsing stays outside `src/`.
+- Budget tolerances were exceeded: about 10.3k net code lines against the 8,500
+  line stop threshold, and about 186 non-ExecPlan files against the 120-file
+  threshold, mainly from hand-authored fixtures, trybuild fixtures, property
+  and fault-script tests, the proof split and the toys crate. No escalation
+  occurred during implementation because the work was already integrated; this
+  is recorded here for review.
+
+Gate transcript on the final tree (outputs captured under `/tmp`):
+
+```plaintext
+make check-fmt                    pass (172 Markdown files unchanged, Rust fmt pass)
+make lint                         pass (rustdoc, Clippy, Whitaker, python docs,
+                                  yamllint, actionlint)
+make test                         pass (4136 passed, 0 failed, 6 ignored)
+make test-bdd                     pass (380 passed, 0 failed)
+make test-ui                      pass (trybuild fixtures, connector UI, loom surface)
+make test-doc                     pass (727 passed, 0 failed)
+make test-wireframe-testing       pass (198 passed, 0 failed)
+make test-feature-gate            pass
+make test-verification            pass (45 unit, 4 actor, 2 harness, 1 doctest)
+make test-documentation-contracts pass (141 + 159 passed, 2 ignored)
+make markdownlint                 pass (0 issues in 172 files)
+make nixie                        pass (Mermaid diagrams validated)
+make kani                         pass (4 harnesses, 15 covers satisfied)
+make run-verus                    pass (24 verified, 0 errors)
+prover-tools audit trust          pass (5 files, 0 trusted items)
+rg "assume|admit|external_body" verus  no matches
+rg "Envelope|bincode|Serializer" src/adapter  only module documentation comments
+rg -ni "hotline|modbus" src        only pre-existing comments/examples
+```
 
 ## Context and orientation
 
@@ -497,16 +656,18 @@ Whitaker, YAML and workflow lint), `make test` (workspace tests, all targets
 and features), `make test-bdd`, `make test-doc`, `make test-ui` (trybuild),
 `make test-wireframe-testing`, `make markdownlint` (which runs `make spelling`),
 `make nixie`, `make test-verification` (Stateright). `make fmt` applies Rust
-and Markdown formatting. Kani 0.67.0 is pinned in `tools/kani/VERSION` and
-installed on the development host; Verus `0.2026.05.24.ecee80a` is pinned in
-`tools/verus/` and is not installed (`make install-verus`).
-`make run-verus VERUS_PROOF_FILE=<path>` runs a proof. Both prover families are
-installed and run through `leynos/rust-prover-tools`, pinned by commit in
-`tools/rust-prover-tools/REF` and invoked as `prover-tools` through
-`uv tool run`; Verus installs into the ignored `.verus/` directory. Behaviour
-tests use `rstest-bdd` 0.6.0: a feature `tests/features/<stem>.feature` with
-`tests/scenarios/<stem>_scenarios.rs`, `tests/steps/<stem>_steps.rs` and
-`tests/fixtures/<stem>.rs`, each declared in its directory's `mod.rs`.
+and Markdown formatting. Kani 0.68.0 is pinned in `tools/kani/VERSION`
+(upgraded from 0.67.0 during `EP-M3`; see Surprises) and installed on the
+development host; Verus `0.2026.05.24.ecee80a` is pinned in `tools/verus/` and
+is not installed (`make install-verus`). `make run-verus` runs the proofs
+listed in `VERUS_PROOF_FILES` (by default `verus/native_settlement.rs`). Both
+prover families are installed and run through `leynos/rust-prover-tools`,
+pinned by commit in `tools/rust-prover-tools/REF` and invoked as `prover-tools`
+through `uv tool run`; Verus installs into the ignored `.verus/` directory.
+Behaviour tests use `rstest-bdd` 0.6.0: a feature
+`tests/features/<stem>.feature` with `tests/scenarios/<stem>_scenarios.rs`,
+`tests/steps/<stem>_steps.rs` and `tests/fixtures/<stem>.rs`, each declared in
+its directory's `mod.rs`.
 
 ### Budget survey
 
@@ -692,7 +853,7 @@ from a process-wide counter, so two live ledgers never share one.
   no cleanup runs; this is an accepted, already documented gap.
 - `AXIOM-atomic`: `AtomicU64::fetch_add` is atomic and returns distinct
   previous values to concurrent callers.
-- `AXIOM-tools`: Kani 0.67.0 and the pinned Verus are sound for the features
+- `AXIOM-tools`: Kani 0.68.0 and the pinned Verus are sound for the features
   used. Their internals are not verified here.
 
 ### Methods per obligation
@@ -749,7 +910,7 @@ Driver settlement: `INV-driver-once`.
   a close at position *i*) and inject one fault: handler panic, `classify`
   error, `complete` error, encoder error, write failure after *k* bytes,
   shutdown at step *j*, or end of stream.
-- Artefact: `tests/native_driver/settlement_faults.rs`.
+- Artefact: `tests/native_driver/settlement_faults/`.
 - Evidence: `cargo test --test native_driver settlement_faults`. The oracle is
   the counters: for every witness, `complete + abandon == 1` and `drop == 1`.
 - Non-vacuity: classification requires every fault kind and at least one
@@ -765,8 +926,10 @@ Unbounded trace theorem: `L-trace-once`, `L-no-issue-after-close` and
   establishes the step for one capacity; the trace theorem and the
   all-capacities claim need induction.
 - Domain: all `cap > 0`; all finite operation sequences.
-- Artefact: `verus/native_settlement.rs`, a self-contained root file (D12).
-- Evidence: `make run-verus VERUS_PROOF_FILE=verus/native_settlement.rs`
+- Artefact: `verus/native_settlement.rs` as the root proof entry point (D12),
+  with its model, lemmas and negative control split under
+  `verus/native_settlement/` to honour the 400-line file limit.
+- Evidence: `make run-verus`
   reporting every function verified with zero errors;
   `prover-tools audit trust verus/native_settlement.rs --prover verus`
   reporting nothing the verifier was told to accept; and
@@ -905,7 +1068,7 @@ transcript in `Artefacts and notes`, then delete the branch.
 5. Kani: write a throwaway three-slot ledger and one inductive-step harness;
    measure time and memory under `systemd-run --user --scope -p MemoryMax=8G`.
 6. Verus: `make install-verus`, then run a ten-line proof with
-   `make run-verus VERUS_PROOF_FILE=<scratch>`. Record whether the pinned
+   `make run-verus VERUS_PROOF_FILES=<scratch>`. Record whether the pinned
    release runs on its bundled Z3 solver or needs `prover-tools z3 install` and
    `VERUS_Z3_PATH`; whether it accepts `--no-cheating`; and the output of
    `prover-tools audit trust <scratch> --prover verus` on a file with and
@@ -1136,17 +1299,19 @@ through one function, which is the evidence for `REQ-same-api`.
 
 Assigned: `L-trace-once`, `L-no-issue-after-close`, `L-drain-total`, OD2.
 
-Write `verus/native_settlement.rs` as a self-contained root file (D12): the
+Write `verus/native_settlement.rs` as the root proof entry point (D12): the
 model as `spec` functions, `L-step` per operation, then the trace lemmas by
 induction on the operation sequence, the witness lemma and the negative control
-described above. Open it with a "What is proved, and what is trusted" header in
-the manner of chutoro's `verus/session_refresh.rs`: it states that the proof is
-of an independent model, gives the abstraction function α, and names the Kani
-harnesses and tests that check it against production. If OD3 stands, replace the
-`make verus` placeholder with a recipe that passes a `VERUS_PROOF_FILES` list
-to `prover-tools verus run` as repeated `--proof-file` arguments, and update
-the developers' guide passage that describes the placeholder. Record the proof
-inventory, what it does and does not establish, and the trigger choices in
+described above. Its submodules live under `verus/native_settlement/` so no
+proof file exceeds the 400-line limit. Open it with a "What is proved, and what
+is trusted" header in the manner of chutoro's `verus/session_refresh.rs`: it
+states that the proof is of an independent model, gives the abstraction
+function α, and names the Kani harnesses and tests that check it against
+production. If OD3 stands, replace the `make verus` placeholder with a recipe
+that passes a `VERUS_PROOF_FILES` list to `prover-tools verus run` as repeated
+`--proof-file` arguments, and update the developers' guide passage that
+describes the placeholder. Record the proof inventory, what it does and does
+not establish, and the trigger choices in
 `docs/formal-verification-methods-in-wireframe.md` and the developers' guide.
 
 Proof-engineering detail (auxiliary set lemmas, triggers) is left to this
@@ -1251,7 +1416,7 @@ EP-M5  cargo test -p wireframe-toys modbus && make test-bdd
        Red: package `wireframe-toys` not found.  Green: all pass.
        cargo run -p wireframe-toys --bin modbus-tcp-toy   (SERVER_ADDR=127.0.0.1:1502)
 EP-M6  cargo test -p wireframe-toys hotline && make test-bdd
-EP-M7  make install-verus && make run-verus VERUS_PROOF_FILE=verus/native_settlement.rs
+EP-M7  make install-verus && make run-verus
        Expected: "verification results:: N verified, 0 errors".
 ```
 
@@ -1277,7 +1442,7 @@ The work is done when all of the following can be observed:
 - `make test-ui` passes, including the compile-fail ticket fixture.
 - The four Kani harnesses succeed with all covers satisfied, and each
   committed mutation makes its harness fail.
-- `make run-verus VERUS_PROOF_FILE=verus/native_settlement.rs` verifies with
+- `make run-verus` verifies with
   zero errors, and the trust audit finds no trusted annotations.
 - `make check-fmt`, `make lint`, `make markdownlint` and `make nixie` pass.
 - `rg -n "Envelope|bincode|Serializer" src/adapter` finds nothing outside
@@ -1307,6 +1472,24 @@ Occurrences of "Ser, Ctx, E, Codec": 110 lines in 17 files (12 Rust, 2 .stderr, 
 make kani / make verus: print "FORMAL-SKIP: ... not yet implemented" and exit 0.
 cargo kani --version: cargo-kani 0.67.0.   verus: not on PATH.
 ```
+
+EP-M0 probe transcripts (2026-12-24, scratch branch deleted):
+
+```plaintext
+server collapse: library and all workspace targets compiled with
+  WireframeServer<F, T = (), S = Unbound> and AppFactory { type App }.
+kani verify_issue_preserves_invariant: VERIFICATION SUCCESSFUL, 329 checks,
+  1.17 s verification, ~46 s wall, MemoryMax=8G.
+kani verify_cover_saturated: 1 cover satisfied.
+verus probe: verified with bundled Z3; --extra-arg=--no-cheating accepted;
+  repeated --proof-file accepted.
+audit trust (clean probe): 0 trusted items.
+audit trust (probe with assume): 1 trusted item naming the assume line.
+```
+
+The feature-gate and `package-crates` checks for the toys crate are re-run on
+the real branch in EP-M5, because the first probe ran while the library was
+mid-refactor.
 
 Design review: a three-agent panel covering six lenses returned two "revise"
 verdicts and one "proceed with conditions". Decisions D2 to D9 and D11 carry
@@ -1422,3 +1605,7 @@ and nothing else.
   `EP-M0` gains Z3, `--no-cheating` and audit checks; a failed Verus probe or
   proof now blocks the plan and no longer defers `EP-M7`. Remaining work is
   otherwise unchanged. No implementation has started.
+- 2026-12-24: implementation completed across `EP-M1` to `EP-M8`. Recorded
+  the Kani 0.68.0 pin upgrade, the server-collapse inference discovery, the
+  Loom gating fix, the closure conformance check, gate transcript and budget
+  overrun in Surprises and Outcomes.

@@ -1,0 +1,2 @@
+# FX-MB-02 request: Write Single Register (function 0x06), address 0x000A, value 0x1234. Source: Modbus Messaging on TCP/IP Implementation Guide V1.0b and Modbus Application Protocol V1.1b3.
+00 02 00 00 00 06 11 06 00 0A 12 34

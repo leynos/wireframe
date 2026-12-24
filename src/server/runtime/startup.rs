@@ -7,39 +7,28 @@ use tokio::select;
 use tracing::error;
 
 use crate::{
-    app::{Envelope, Packet, PrepareError, PreparedApp},
-    codec::FrameCodec,
-    frame::FrameMetadata,
-    message::{DecodeWith, EncodeWith},
+    app::PrepareError,
     metrics::{
         ServerStartupFailureStage,
         ServerStartupOutcome,
         inc_server_startup_failure,
         record_server_startup_duration,
     },
-    serializer::Serializer,
-    server::{AppFactory, ServerError},
+    server::{AppFactory, ConnectionService, ServerApplication, ServerError},
 };
 
 /// Build and prepare an application unless shutdown wins the startup race.
-pub(super) async fn prepare_application_or_shutdown<F, S, Ser, Ctx, E, Codec>(
+pub(super) async fn prepare_application_or_shutdown<F, S>(
     factory: F,
     shutdown: S,
     startup_started: Instant,
-) -> Result<Option<(Arc<PreparedApp<Ser, Ctx, E, Codec>>, std::pin::Pin<Box<S>>)>, ServerError>
+) -> Result<Option<(Arc<dyn ConnectionService>, std::pin::Pin<Box<S>>)>, ServerError>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     S: Future<Output = ()> + Send,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     let app = build_application(&factory, startup_started)?;
-    let prepared = prepare_or_shutdown(app.prepare(), shutdown, startup_started).await?;
-    Ok(prepared
-        .map(|(prepared_app, prepared_shutdown)| (Arc::new(prepared_app), prepared_shutdown)))
+    prepare_or_shutdown(app.prepare(), shutdown, startup_started).await
 }
 
 /// Await preparation unless shutdown completes first, recording its outcome.
@@ -67,36 +56,21 @@ where
 }
 
 /// Build and prepare an application before starting a controlled server.
-pub(super) async fn prepare_application<F, Ser, Ctx, E, Codec>(
+pub(super) async fn prepare_application<F>(
     factory: F,
     startup_started: Instant,
-) -> Result<Arc<PreparedApp<Ser, Ctx, E, Codec>>, ServerError>
+) -> Result<Arc<dyn ConnectionService>, ServerError>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
+    F: AppFactory,
 {
-    prepare_built_application(
-        build_application(&factory, startup_started)?,
-        startup_started,
-    )
-    .await
+    let app = build_application(&factory, startup_started)?;
+    record_preparation_result(app.prepare().await, startup_started)
 }
 
 /// Build an application and record a bounded failure outcome when needed.
-fn build_application<F, Ser, Ctx, E, Codec>(
-    factory: &F,
-    startup_started: Instant,
-) -> Result<crate::app::WireframeApp<Ser, Ctx, E, Codec>, ServerError>
+fn build_application<F>(factory: &F, startup_started: Instant) -> Result<F::App, ServerError>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
+    F: AppFactory,
 {
     factory.build().map_err(|error| {
         record_startup_failure(ServerStartupFailureStage::FactoryBuild, &error);
@@ -106,21 +80,6 @@ where
         );
         ServerError::FactoryBuild(Box::new(error))
     })
-}
-
-/// Prepare a built application and record a bounded failure outcome when needed.
-async fn prepare_built_application<Ser, Ctx, E, Codec>(
-    app: crate::app::WireframeApp<Ser, Ctx, E, Codec>,
-    startup_started: Instant,
-) -> Result<Arc<PreparedApp<Ser, Ctx, E, Codec>>, ServerError>
-where
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
-{
-    record_preparation_result(app.prepare().await, startup_started).map(Arc::new)
 }
 
 /// Record the common typed error and duration for a preparation result.

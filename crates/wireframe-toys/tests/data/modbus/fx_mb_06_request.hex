@@ -1,0 +1,2 @@
+# FX-MB-06 request: transaction 0x1234, unit 0x22. Source: Modbus Messaging on TCP/IP Implementation Guide V1.0b and Modbus Application Protocol V1.1b3.
+12 34 00 00 00 06 22 03 00 00 00 01

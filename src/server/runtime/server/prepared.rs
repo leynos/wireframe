@@ -23,14 +23,10 @@ use super::super::{
     supervisor::{SupervisorRuntime, await_supervisor_termination},
 };
 use crate::{
-    app::{Envelope, Packet, PreparedApp},
-    codec::FrameCodec,
-    frame::FrameMetadata,
-    message::{DecodeWith, EncodeWith},
     metrics::{ServerStartupOutcome, record_server_startup_duration},
     preamble::Preamble,
-    serializer::Serializer,
     server::{
+        ConnectionService,
         PreambleFailure,
         PreambleSuccessSlot,
         ServerError,
@@ -39,15 +35,7 @@ use crate::{
 };
 
 /// State retained exclusively by the supervisor task after preparation.
-pub(super) struct PreparedServerRuntime<
-    T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-> where
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
-{
+pub(super) struct PreparedServerRuntime<T: Preamble> {
     /// Number of accept loops owned by this supervisor.
     pub(super) workers: usize,
     /// Handler run after a successfully decoded connection preamble.
@@ -64,19 +52,11 @@ pub(super) struct PreparedServerRuntime<
     pub(super) backoff_config: BackoffConfig,
     /// Optional deadline for decoding a connection preamble.
     pub(super) preamble_timeout: Option<Duration>,
-    /// Application template shared by independent connection tasks.
-    pub(super) app: Arc<PreparedApp<Ser, Ctx, E, Codec>>,
+    /// Prepared service shared by independent connection tasks.
+    pub(super) service: Arc<dyn ConnectionService>,
 }
 
-impl<T, Ser, Ctx, E, Codec> PreparedServerRuntime<T, Ser, Ctx, E, Codec>
-where
-    T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
-{
+impl<T: Preamble> PreparedServerRuntime<T> {
     /// Spawn accept loops, await their stop condition, and drain tracked work.
     pub(super) async fn run_with_shutdown<S>(
         self,
@@ -96,7 +76,7 @@ where
 
         for _ in 0..self.workers {
             let worker_listener = Arc::clone(&self.listener);
-            let worker_app = Arc::clone(&self.app);
+            let worker_service = Arc::clone(&self.service);
             let preamble_hooks = preamble.clone();
             let token = supervisor.accept_shutdown_token.clone();
             let tracker_clone = supervisor.tracker.clone();
@@ -105,7 +85,7 @@ where
                 accept_loop(
                     worker_listener,
                     AcceptLoopOptions {
-                        app: worker_app,
+                        service: worker_service,
                         preamble: preamble_hooks,
                         shutdown: token,
                         connections: supervisor.connection_stop(),

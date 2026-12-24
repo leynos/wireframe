@@ -25,21 +25,17 @@ mod preamble_failure;
 use preamble_failure::run_preamble_failure;
 
 use crate::{
-    app::{Envelope, Packet, PreparedApp},
     close::ConnectionStop,
-    codec::FrameCodec,
     connection::ActiveConnection,
-    frame::FrameMetadata,
     hooks::{ConnectionOrigin, DecodedPreamble},
-    message::{DecodeWith, EncodeWith},
     preamble::{Preamble, read_preamble},
     rewind_stream::RewindStream,
-    serializer::Serializer,
     server::{
         PreambleOutcome,
         PreambleSuccessSlot,
         PreambleWriteView,
         RawConnectionHandoff,
+        connection_service::{ConnectionService, ConnectionServiceContext},
         runtime::PreambleHooks,
     },
 };
@@ -48,17 +44,11 @@ use crate::{
 ///
 /// The accept loop builds this value the moment `accept()` succeeds, so the
 /// [`ActiveConnection`] guard is created before the task exists.
-pub(super) struct ConnectionTask<T, Ser, Ctx, E, Codec>
-where
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
-{
+pub(super) struct ConnectionTask<T> {
     /// Accepted socket.
     pub(super) stream: TcpStream,
     /// Shared prepared application.
-    pub(super) app: Arc<PreparedApp<Ser, Ctx, E, Codec>>,
+    pub(super) service: Arc<dyn ConnectionService>,
     /// Preamble callbacks configured on the server.
     pub(super) hooks: PreambleHooks<T>,
     /// Accept-side guard held for the whole task lifetime.
@@ -74,17 +64,7 @@ where
 /// connection gauge covers preamble handling, application processing, teardown,
 /// panic unwinding, and cancellation. Cancelling a future that never ran drops
 /// the guard too.
-pub(super) fn spawn_connection_task<T, Ser, Ctx, E, Codec>(
-    task: ConnectionTask<T, Ser, Ctx, E, Codec>,
-    tracker: &TaskTracker,
-) where
-    T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
-{
+pub(super) fn spawn_connection_task<T: Preamble>(task: ConnectionTask<T>, tracker: &TaskTracker) {
     let peer_addr = match task.stream.peer_addr() {
         Ok(addr) => Some(addr),
         Err(e) => {
@@ -120,20 +100,10 @@ pub(super) fn spawn_connection_task<T, Ser, Ctx, E, Codec>(
 /// The accept-side [`ActiveConnection`] guard travels with the task, so the
 /// gauge covers preamble handling, application processing, teardown, panic
 /// unwinding, and cancellation.
-async fn process_stream<T, Ser, Ctx, E, Codec>(
-    task: ConnectionTask<T, Ser, Ctx, E, Codec>,
-    peer_addr: Option<SocketAddr>,
-) where
-    T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
-{
+async fn process_stream<T: Preamble>(task: ConnectionTask<T>, peer_addr: Option<SocketAddr>) {
     let ConnectionTask {
         mut stream,
-        app,
+        service,
         hooks,
         connection,
         stop,
@@ -152,7 +122,8 @@ async fn process_stream<T, Ser, Ctx, E, Codec>(
                 peer_addr,
                 preamble: Some(DecodedPreamble::new(preamble)),
             };
-            handle_app_connection(&app, rewind_stream, stop, origin).await;
+            let context = ConnectionServiceContext::new(stop, origin);
+            handle_app_connection(service.as_ref(), rewind_stream, context).await;
         }
         HandshakeOutcome::Handover { handoff, leftover } => {
             debug!(
@@ -256,23 +227,13 @@ where
     }
 }
 
-/// Run the shared prepared application on the already-handshaken stream.
-async fn handle_app_connection<Ser, Ctx, E, Codec>(
-    app: &PreparedApp<Ser, Ctx, E, Codec>,
+/// Run the prepared service on the already-handshaken stream.
+async fn handle_app_connection(
+    service: &dyn ConnectionService,
     stream: RewindStream<TcpStream>,
-    stop: ConnectionStop,
-    origin: ConnectionOrigin,
-) where
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
-{
-    if let Err(error) = app
-        .handle_connection_with_shutdown(stream, stop, origin)
-        .await
-    {
+    context: ConnectionServiceContext,
+) {
+    if let Err(error) = service.serve(stream, context).await {
         warn!("connection task error: {error:?}");
     }
 }

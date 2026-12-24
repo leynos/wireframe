@@ -207,3 +207,13 @@ ADR 009 amendment must be accepted before implementation.
 
 [serializer-output-plan]:
 ../execplans/issue-538-plan-zero-copy-serializer-output-migration.md
+
+## Addendum: 2026-12-24 — native adapters bypass the serializer
+
+The accepted decision above keeps the `Serializer` abstraction on the envelope
+path. Roadmap item 21.1.1 adds `wireframe::adapter`, where a `NativeAdapter`
+receives complete native frames and returns native request and completion
+types. No `Serializer`, bincode trait, `Envelope`, `PacketParts`, numeric route
+or integer correlation value appears in the native boundary's bounds or
+signatures. The serializer implementations and their migration path remain
+unchanged for envelope applications.

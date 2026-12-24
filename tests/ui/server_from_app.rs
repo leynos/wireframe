@@ -3,5 +3,6 @@
 use wireframe::{app::WireframeApp, server::WireframeServer};
 
 fn main() {
-    let _: WireframeServer<_> = WireframeServer::from_app(WireframeApp::default());
+    let app: WireframeApp = WireframeApp::default();
+    let _: WireframeServer<_> = WireframeServer::from_app(app);
 }

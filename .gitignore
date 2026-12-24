@@ -24,3 +24,6 @@ __pycache__/
 # The standalone feature-gate consumer keeps its own lock file and target dir.
 tests/feature_gate/target/
 tests/feature_gate/Cargo.lock
+
+# Verus compiles the proof root to an executable beside the sources.
+/native_settlement

@@ -4,15 +4,19 @@ This guide defines the architectural vocabulary used across Wireframe source,
 rustdoc, and user-facing documentation. Treat it as the naming contract for new
 APIs and refactors.
 
-## Proposed native-protocol boundaries
+## Native-protocol boundaries
 
-The following RFCs are proposals, not descriptions of implemented APIs. The
-[protocol gap survey](wire-protocol-gap-analysis-survey.md) and
+The [protocol gap survey](wire-protocol-gap-analysis-survey.md) and
 [roadmap phase 21](roadmap.md#21-protocol-neutral-adapters-for-the-first-consumers)
 record the consumer evidence, validation profiles, and delivery order.
+[RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md) is implemented for
+Modbus TCP and Hotline by roadmap item 21.1.1; its outcome is recorded in the
+RFC and [ADR 033](adrs/adr-0033-native-protocol-adapter-boundary.md). The
+remaining RFCs below are still proposals:
 
-- [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md) proposes native
-  frame-to-message adaptation with owned reply context.
+- [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md) defines the
+  implemented native frame-to-message boundary; the serial driver is interim
+  and later RFCs extend it.
 - [RFC 0004](rfcs/rfc-0004-duplex-session-driver.md) proposes a duplex session
   driver with explicit lifecycle, cancellation, and bounded output.
 - [RFC 0005](rfcs/rfc-0005-negotiated-transport-entry-points.md) proposes
@@ -520,13 +524,17 @@ refusal, so a reader reverted to `yaml.safe_load` fails them.
 
 ## Layer model and glossary
 
-| Layer                 | Canonical term  | Primary types                                    | Description                                                                                                                |
-| --------------------- | --------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| Transport framing     | Frame           | `FrameCodec::Frame`, `LengthDelimitedFrameCodec` | Physical wire unit read from or written to the socket.                                                                     |
-| Routing envelope      | Envelope        | `Packet`, `Envelope`, `PacketParts`              | Routable wrapper that carries route id, optional correlation id, and payload bytes (`Packet` names the trait abstraction). |
-| Domain payload        | Message         | `message::Message`                               | Typed application data encoded into envelope payload bytes.                                                                |
-| Transport subdivision | Fragment        | `FragmentHeader`, `Fragmenter`, `Reassembler`    | Size-limited chunk used when a payload exceeds frame budget.                                                               |
-| Native correlation    | Correlation key | `FrameCorrelation`, `MultiplexHandle`            | Protocol-supplied key carried in a codec frame's own metadata and used to route multiplexed replies.                       |
+| Layer                 | Canonical term   | Primary types                                    | Description                                                                                                                |
+| --------------------- | ---------------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| Transport framing     | Frame            | `FrameCodec::Frame`, `LengthDelimitedFrameCodec` | Physical wire unit read from or written to the socket.                                                                     |
+| Routing envelope      | Envelope         | `Packet`, `Envelope`, `PacketParts`              | Routable wrapper that carries route id, optional correlation id, and payload bytes (`Packet` names the trait abstraction). |
+| Domain payload        | Message          | `message::Message`                               | Typed application data encoded into envelope payload bytes.                                                                |
+| Transport subdivision | Fragment         | `FragmentHeader`, `Fragmenter`, `Reassembler`    | Size-limited chunk used when a payload exceeds frame budget.                                                               |
+| Native correlation    | Correlation key  | `FrameCorrelation`, `MultiplexHandle`            | Protocol-supplied key carried in a codec frame's own metadata and used to route multiplexed replies.                       |
+| Native dispatch       | Request          | `NativeAdapter::Request`                         | Adapter-chosen value handed to a native handler; it carries the protocol fields the handler must interpret.                |
+| Native dispatch       | Completion       | `NativeAdapter::Completion`                      | Handler result returned to the adapter, which chooses the native reply frames and the reply status.                        |
+| Native dispatch       | Reply context    | `NativeAdapter::ReplyContext`                    | Adapter-owned value kept out of the handler to address or correlate the reply; consumed exactly once.                      |
+| Native dispatch       | Operation ticket | `OperationTicket`                                | Framework-local `Copy + Eq + Debug` token identifying one dispatched operation; it is never a wire identifier.             |
 
 ## Naming invariants
 
@@ -886,6 +894,79 @@ pending connection setup or the connection loop before its next step; the debug
 record names the preempted `stage` as `setup` or `connection_close`, so the
 counter series stay bounded. None of the labels carries a connection
 identifier, peer address, or error text.
+
+## Native adapter boundary
+
+`wireframe::adapter` serves protocols whose frames are not envelopes without
+duplicating the connection lifecycle. A `NativeApp` pairs a `NativeFraming`
+(`NativeDecoder`, `NativeEncoder`, `FrameLimits`), a `NativeAdapter` and a
+`NativeHandler`, with optional connection setup and teardown hooks and
+`NativeLimits`. Cloning the builder shares those pieces, so a server factory
+can return a fresh clone per run.
+
+`NativeAdapter::classify` receives one complete inbound frame and an
+`ActionSink`. It may dispatch a request with an opaque reply context, send a
+control frame, close gracefully or immediately, or accept the frame without
+output. Accepted dispatches receive an `OperationTicket` from the connection's
+`SettlementLedger`, and the context is stored in the shell-owned pending table.
+`complete` consumes the `Operation` and a handler completion and writes
+outbound frames to an `OutboundSink`; `abandon` consumes an unsettled
+`Operation` and has no sink, so abandonment cannot write. A panic inside an
+adapter call sets a torn flag through a guard: the shell then drops remaining
+contexts with one error event instead of calling the torn adapter again.
+
+### Hosting interfaces
+
+`ServerApplication` is a sealed public trait implemented by `NativeApp` and
+`WireframeApp`. Its `prepare` method erases the application as an
+`Arc<dyn ConnectionService>`. `ConnectionService::serve` receives a
+`RewindStream<TcpStream>` and a `ConnectionServiceContext` carrying the
+connection's stop and origin signals. The server's accept loop, spawner and
+test harness hold only the erased service, which is why `WireframeServer` has
+three type parameters. `PreparedNativeApp::handle_connection_result` is the
+public entry for a caller that owns a transport.
+
+The shared skeleton lives in `src/app/connection_lifecycle.rs`. It publishes
+the connection, awaits setup with close and drain preemption, arms the
+finalizer, runs a `ConnectionDriver`'s processing future under `catch_unwind`,
+calls the driver's finish hook, finalizes teardown at most once and re-raises a
+recovered panic. `ConnectionDriver` implementations are `EnvelopeDriver` for
+the envelope path and `NativeDriver` for the native path. `NativeDriver` owns
+the adapter state, pending table and torn flag outside the cancellable session
+future; its `run_session` races the frame loop against shutdown and drain and
+releases pending contexts with cause `Cancelled` or `Closed` before write-half
+shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
+
+### Harness, test and proof inventory
+
+- `tests/native_driver/` drives `NativeApp` over in-memory duplex streams and
+  loopback sockets. `settlement_faults/` counts completion, abandonment and
+  drop for every reply context across fault scripts; `ordering.rs`, `limits.rs`,
+  `error_classes.rs`, `shutdown.rs` and `hosting.rs` cover the named
+  invariants.
+- `src/adapter/tests.rs` holds rstest tables for sinks, limits and tickets;
+  `src/adapter/diagnostics_tests.rs` pins error and vocabulary rendering with
+  `insta`.
+- `crates/wireframe-toys/tests/` holds the independent protocol fixtures,
+  identifier properties, runnable-binary smoke tests and `same_api.rs`.
+- `tests/features/native_adapter.feature` runs the Modbus and Hotline
+  scenarios over loopback sockets through `tests/fixtures/native_adapter/`.
+- `tests/ui/` carries the trybuild pass and compile-fail fixtures for the
+  native boundary, operation ticket non-integrality and three-parameter server.
+- `src/adapter/ledger/kani.rs` contains the four Kani inductive-step harnesses
+  run by `make kani`; `src/adapter/ledger/properties.rs` compares the ledger
+  with an independent `BTreeSet` model.
+- `verus/native_settlement.rs` proves the unbounded trace theorem on the
+  abstract model described in its header.
+
+### Reuse strategy
+
+New native protocols add a module under `crates/wireframe-toys/src/`; nothing
+protocol-specific enters `src/`. A new protocol supplies its framing, adapter,
+handler and optional server constructor, then reuses `NativeApp` and
+`WireframeServer`. Framework changes stay in `wireframe::adapter` and must keep
+the envelope and native paths on the one lifecycle in
+`src/app/connection_lifecycle.rs`.
 
 ## Client framing boundary
 
@@ -1355,7 +1436,9 @@ boundaries for Epic 635:
   [checklist below](#ownership-and-async-lifetime-checklist).
 - [ADR 012](adrs/adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
   splits `WireframeApp` into a registration builder, an immutable `PreparedApp`
-  template shared by connection tasks, and a per-connection `ConnectionRuntime`.
+  template shared by connection tasks, and a per-connection driver. Since ADR
+  033, the shared connection lifecycle and the envelope or native driver own
+  that per-connection state together.
 - [ADR 013](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md)
   records the client-pool ownership change. Phase 2 stores fixed slots by value
   in `PoolCore` and reduces leases to the core, a checked slot index, and a
@@ -1514,28 +1597,31 @@ user callback.
 
 ### Connection-local runtime
 
-Each accepted connection constructs one crate-private `ConnectionRuntime` from
-the shared `PreparedApp`; the runtime is never shared between tasks and its
-mutable state is not placed behind `Arc<Mutex<_>>`. Construction stages:
+Each accepted connection runs through the shared lifecycle in
+`src/app/connection_lifecycle.rs` with one driver: `EnvelopeDriver` for the
+envelope path or `NativeDriver` for the native adapter path. The lifecycle owns
+publication, setup, `ConnectionFinalizer<C>`, the panic boundary and teardown;
+the driver owns the per-connection frame processing and any retained work
+released when processing stops. Nothing per-connection is shared between tasks
+or placed behind `Arc<Mutex<_>>`.
 
-- the accepted transport and the immutable `InboundConfig` borrowed from the
-  prepared application, including its serializer, codec, protocol hooks and
-  actor protocol, memory budgets, read timeout, and per-connection shutdown
-  token; and
-- `ConnectionFinalizer<C>`, which owns the setup value produced by
-  `on_connection_setup` in exactly one of `NotSetUp`, `Armed(C)`, or
-  `Finalized`.
-
-The finalizer also lends the value. `run` borrows the armed `C` through the
-`StateLender` that `on_connection_setup` captured, passes the erased borrow
-into the processing future, and calls `finalize` only after that future has
-been dropped. `process_stream` combines the borrow with the published
-identifier and the peer address into the `ConnectionView` carried by
-`DispatchContext`; buffered dispatch copies it into each `ServiceRequest`, and
-the streaming slot hands it to each streaming handler. The lender exists so
-that only `on_connection_setup` needs `C: Sync`: every other bound stays
+The finalizer owns the setup value produced by `on_connection_setup` in exactly
+one of `NotSetUp`, `Armed(C)`, or `Finalized`, and lends the value. The
+lifecycle borrows the armed `C` through the `StateLender` that
+`on_connection_setup` captured, passes the erased borrow into the driver's
+processing future, and calls `finalize` only after that future has been
+dropped. The envelope driver's `InboundConfig` borrows the prepared
+application's serializer, codec, protocol hooks and actor protocol, memory
+budgets, read timeout and per-connection shutdown token; the native driver
+holds the shared adapter, framing and handler plus its pending reply-context
+table. `process_stream` combines the borrow with the published identifier and
+the peer address into the `ConnectionView` carried by `DispatchContext`;
+buffered dispatch copies it into each `ServiceRequest`, and the streaming slot
+hands it to each streaming handler. The lender exists so that only
+`on_connection_setup` needs `C: Sync`: every other bound stays
 `Send + 'static`. See
-[ADR 031](adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md).
+[ADR 031](adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md) and
+[ADR 033](adrs/adr-0033-native-protocol-adapter-boundary.md).
 
 The view itself is `src/app/connection_view.rs`. `ConnectionView` carries the
 published `ConnectionId`, the peer address, the accepted preamble (shared
@@ -2625,15 +2711,16 @@ cancelled reply can leave a partial frame behind and each later message would
 be read as part of the broken stream.
 
 The frame-processing future is boxed at exactly one boundary.
-`ConnectionRuntime::run` drives `ConnectionRuntime::process` behind a pinned
-`BoxFuture`, so the runtime's own state machine holds a pointer rather than the
-whole frame-processing tree. A connection nests one `async` layer per stage —
-decoding, assembly, dispatch, the response actor, and the reply pipeline — and
-the streaming dispatch work left it deep enough that rustc's layout query
-exceeded its recursion limit (128) in the `async` blocks of crates that merely
-await a connection. Both the prepared and the compatibility entry points reach
-the loop through that runtime, so a single allocation per connection bounds the
-depth every caller sees.
+`ConnectionDriver::process` returns a pinned `BoxFuture`, and
+`run_connection_lifecycle` drives that future behind `catch_unwind`, so the
+lifecycle holds a pointer rather than the whole frame-processing tree. A
+connection nests one `async` layer per stage — decoding, assembly, dispatch,
+the response actor, and the reply pipeline — and the streaming dispatch work
+left it deep enough that rustc's layout query exceeded its recursion limit
+(128) in the `async` blocks of crates that merely await a connection. Both the
+prepared and the compatibility entry points reach the loop through the shared
+lifecycle, so a single allocation per connection bounds the depth every caller
+sees.
 
 ### Admission wait with the read half observed
 
@@ -4177,8 +4264,9 @@ from the repository root instead of running long `uv tool run` commands by hand:
   `tools/kani/VERSION`.
 - `make install-verus` installs the Verus release named in
   `tools/verus/VERSION` after checking `tools/verus/SHA256SUMS`.
-- `make run-verus` runs the proof file selected by `VERUS_PROOF_FILE`, or
-  `verus/wireframe_proofs.rs` by default.
+- `make run-verus` and `make verus` run every proof file in
+  `VERUS_PROOF_FILES` (by default `verus/native_settlement.rs`) through
+  `prover-tools verus run` as repeated `--proof-file` arguments.
 
 The targets delegate to `prover-tools`, supplied by the pinned
 `rust-prover-tools` source in `tools/rust-prover-tools/REF`. The Makefile
@@ -4187,18 +4275,22 @@ invocation and lets `prover-tools` own Kani installation, Kani version checks,
 Verus download and checksum verification, Verus binary resolution, and Verus
 toolchain handling.
 
-Keep Verus proof files outside the normal Cargo build under `verus/`. The
-`run-verus` target is expected to fail with a clear missing-proof-file
-diagnostic until later formal-verification roadmap work adds
-`verus/wireframe_proofs.rs`.
+Keep Verus proof files outside the normal Cargo build under `verus/`.
+`verus/native_settlement.rs` is the current proof entry point; its root file
+carries the "What is proved, and what is trusted" header and delegates the
+model, step lemmas, trace lemmas and negative control to modules under
+`verus/native_settlement/` so each file stays within the 400-line limit. New
+proofs are added to `VERUS_PROOF_FILES` rather than wired into Cargo.
 
 ### Formal verification execution targets
 
 Run `make test-verification` to execute the Stateright verification crate with
-the repository's ordinary Rust test runner. `make kani`, `make kani-full`, and
-`make verus` are deliberately tool-free placeholders until their owned roadmap
-work supplies Kani harnesses and Verus proofs. Each writes a `FORMAL-SKIP:`
-marker to standard error and succeeds on a clean checkout.
+the repository's ordinary Rust test runner. `make kani` now checks the pinned
+Kani version and runs the four fully qualified harnesses in `KANI_HARNESSES`
+(development `make kani` invokes Kani, so it is not part of `make test`).
+`make verus` runs the proof list in `VERUS_PROOF_FILES`. `make kani-full`
+remains a tool-free placeholder for the later full harness set and writes a
+`FORMAL-SKIP:` marker to standard error.
 
 Use `FORMAL_STRICT=1` with any placeholder target to make that skip fail. This
 is the tripwire for a CI job that must detect a placeholder left behind after
@@ -4206,12 +4298,9 @@ the target should have been activated. `make formal-pr` combines
 `test-verification`, `kani`, and `verus`; `make formal-nightly` replaces the
 smoke target with `kani-full`; `make formal` aliases the pull-request gate.
 
-The owning roadmap item must replace the corresponding one-line placeholder
-recipe rather than adding an automatic readiness check. Roadmap 15.3.1 owns the
-`kani` smoke harnesses, later 15.3.x work owns the full Kani harness set, and
-15.5.2 owns `verus/wireframe_proofs.rs`. Kani activation must use the pinned
-tooling route, and a change that turns a placeholder into a real tool command
-must move or guard its execution test: the default `make test` suite must not
+The owning roadmap item must replace a placeholder recipe rather than adding an
+automatic readiness check. Later 15.3.x work owns `kani-full`; Kani and Verus
+activation use the pinned tooling route. The default `make test` suite must not
 install or invoke Kani or Verus.
 
 ### Formal tooling test support
