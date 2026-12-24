@@ -49,30 +49,29 @@ impl CodecDriverBoundaryWorld {
         )
     }
 
+    /// Project one fragment field and compare it with `expected`.
+    fn assert_fragment_field<T, F>(&self, label: &str, expected: &[T], project: F) -> TestResult<()>
+    where
+        T: std::fmt::Debug + PartialEq,
+        F: Fn(&(u32, bool)) -> T,
+    {
+        let actual: Vec<T> = self.fragment_records.iter().map(project).collect();
+        ensure(
+            actual.as_slice() == expected,
+            format!("fragment {label} were {actual:?}"),
+        )
+    }
+
     /// Check the fragmented reply arrived with indices 0, 1 and 2.
     pub(crate) fn assert_fragment_indices(&self) -> TestResult<()> {
-        let indices: Vec<u32> = self
-            .fragment_records
-            .iter()
-            .map(|(index, _)| *index)
-            .collect();
-        ensure(
-            indices == vec![0, 1, 2],
-            format!("fragment indices were {indices:?}"),
-        )
+        self.assert_fragment_field("indices", &[0_u32, 1, 2], |(index, _)| *index)
     }
 
     /// Check only the final fragment carries the final flag.
     pub(crate) fn assert_only_last_fragment_final(&self) -> TestResult<()> {
-        let flags: Vec<bool> = self
-            .fragment_records
-            .iter()
-            .map(|(_, is_last)| *is_last)
-            .collect();
-        ensure(
-            flags == vec![false, false, true],
-            format!("fragment final flags were {flags:?}"),
-        )
+        self.assert_fragment_field("final flags", &[false, false, true], |(_, is_last)| {
+            *is_last
+        })
     }
 
     /// Check the fixed-header reply carries its native header and payload.

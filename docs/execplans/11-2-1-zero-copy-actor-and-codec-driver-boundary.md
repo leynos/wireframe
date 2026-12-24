@@ -159,7 +159,7 @@ configuration; Markdown outside `docs/execplans` is documentation. A regenerated
 Categories are enforced independently. Reaching any limit sets the status to
 `BLOCKED`, with options recorded in `Decision log`, until the owner decides.
 
-Recorded 2026-12-24: measured code churn is 3,417 lines across 19 non-ExecPlan
+Recorded 2026-12-24: measured code churn is 3,416 lines across 19 non-ExecPlan
 files, above the 1,700 estimate; see `D11`. Documentation churn is 128 lines
 across five files, within the 300-line budget, and the 24-file budget is met
 exactly (19 code plus five documentation files).
@@ -405,9 +405,9 @@ plan records a numeric revision.
   escalates the deviation for ratification and does not silently rewrite the
   tolerance. The proposed revision is a 3,600-line code tolerance; the 24-file
   budget still holds (19 code plus five documentation files). Scope and
-  evidence coverage are as approved. The Clippy repair commits add 40 net
-  lines, so the final measured total is 3,417 lines across the same 19 files,
-  still within the proposed 3,600-line revision. Date/Author: 2026-12-24,
+  evidence coverage are as approved. The test repair commits add 39 net lines,
+  so the final measured total is 3,416 lines across the same 19 files, still
+  within the proposed 3,600-line revision. Date/Author: 2026-12-24,
   implementation agent.
 
 ## Outcomes & retrospective
@@ -1305,6 +1305,6 @@ the owner says otherwise. Scope is unchanged.
 
 2026-12-24, revision 7. `EP-M1` and `EP-M2` completed. The status is `COMPLETE`
 with roadmap item 11.2.1 left unticked pending owner decision item 2. Measured
-code churn is 3,417 lines against the 1,700 estimate; `D11` records the
+code churn is 3,416 lines against the 1,700 estimate; `D11` records the
 deviation and the proposed tolerance revision for owner ratification. Scope and
 evidence coverage are unchanged.
