@@ -3178,31 +3178,32 @@ those if you would rather let the exporter own it. Table 9 lists the server
 metrics. Label values are from fixed sets, so application data never becomes a
 label.
 
-| Metric                                                    | Kind      | Records                                                  |
-| --------------------------------------------------------- | --------- | -------------------------------------------------------- |
-| `wireframe_frames_processed_total`                        | Counter   | Frames, by direction.                                    |
-| `wireframe_errors_total`                                  | Counter   | Errors, by kind.                                         |
-| `wireframe_connection_panics_total`                       | Counter   | Panicking connection tasks.                              |
-| `wireframe_decode_rejections_total`                       | Counter   | Decode limit rejections, by path and reason.             |
-| `wireframe_preamble_rejections_total`                     | Counter   | Rejected preambles.                                      |
-| `wireframe_message_assemblies_expired_total`              | Counter   | Partial messages evicted at their expiry, by `kind`.     |
-| `wireframe_app_response_sends_total`                      | Counter   | Response send attempts, by `outcome`.                    |
-| `wireframe_application_preparations_total`                | Counter   | Preparation attempts, by `outcome`.                      |
-| `wireframe_application_preparation_duration_seconds`      | Histogram | Preparation time, by `outcome`.                          |
-| `wireframe_prepared_connection_uses_total`                | Counter   | Connections handled by a `PreparedApp`.                  |
-| `wireframe_server_startup_failures_total`                 | Counter   | Failed server starts.                                    |
-| `wireframe_server_startup_duration_seconds`               | Histogram | Server start time.                                       |
-| `wireframe_server_accept_loops_exited_total`              | Counter   | Accept loops that have exited.                           |
-| `wireframe_server_supervisor_cancellations_total`         | Counter   | Supervisor cancellations.                                |
-| `wireframe_server_supervisor_abnormal_terminations_total` | Counter   | Unexpected supervisor exits.                             |
-| `wireframe_connections_active`                            | Gauge     | Accepted connections, and actors you run yourself.       |
-| `wireframe_codec_errors_total`                            | Counter   | Decoder failures, by `error_type` and `recovery_policy`. |
-| `wireframe_response_cancellations_total`                  | Counter   | Streamed replies cut short, by `reason`.                 |
-| `wireframe_push_writes_abandoned_total`                   | Counter   | Pushed frames dropped before delivery, by `reason`.      |
-| `wireframe_push_rate_limited_total`                       | Counter   | Only `try_push` calls refused by the rate limit.         |
-| `wireframe_push_refusals_total`                           | Counter   | Awaited pushes refused while setup holds a full lane.    |
-| `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`. |
-| `wireframe_inactivity_expiries_total`                     | Counter   | Expired inactivity deadlines, by `decision`.             |
+| Metric                                                    | Kind      | Records                                                     |
+| --------------------------------------------------------- | --------- | ----------------------------------------------------------- |
+| `wireframe_frames_processed_total`                        | Counter   | Frames, by direction.                                       |
+| `wireframe_errors_total`                                  | Counter   | Errors, by kind.                                            |
+| `wireframe_connection_panics_total`                       | Counter   | Panicking connection tasks.                                 |
+| `wireframe_decode_rejections_total`                       | Counter   | Decode limit rejections, by path and reason.                |
+| `wireframe_preamble_rejections_total`                     | Counter   | Rejected preambles.                                         |
+| `wireframe_message_assemblies_expired_total`              | Counter   | Partial messages evicted at their expiry, by `kind`.        |
+| `wireframe_app_response_sends_total`                      | Counter   | Response send attempts, by `outcome`.                       |
+| `wireframe_application_preparations_total`                | Counter   | Preparation attempts, by `outcome`.                         |
+| `wireframe_application_preparation_duration_seconds`      | Histogram | Preparation time, by `outcome`.                             |
+| `wireframe_prepared_connection_uses_total`                | Counter   | Connections handled by a `PreparedApp`.                     |
+| `wireframe_server_startup_failures_total`                 | Counter   | Failed server starts.                                       |
+| `wireframe_server_startup_duration_seconds`               | Histogram | Server start time.                                          |
+| `wireframe_server_accept_loops_exited_total`              | Counter   | Accept loops that have exited.                              |
+| `wireframe_server_supervisor_cancellations_total`         | Counter   | Supervisor cancellations.                                   |
+| `wireframe_server_supervisor_abnormal_terminations_total` | Counter   | Unexpected supervisor exits.                                |
+| `wireframe_connections_active`                            | Gauge     | Accepted connections, and actors you run yourself.          |
+| `wireframe_codec_errors_total`                            | Counter   | Decoder failures, by `error_type` and `recovery_policy`.    |
+| `wireframe_response_cancellations_total`                  | Counter   | Streamed replies cut short, by `reason`.                    |
+| `wireframe_push_writes_abandoned_total`                   | Counter   | Pushed frames dropped before delivery, by `reason`.         |
+| `wireframe_push_rate_limited_total`                       | Counter   | Only `try_push` calls refused by the rate limit.            |
+| `wireframe_push_refusals_total`                           | Counter   | Awaited pushes refused while setup holds a full lane.       |
+| `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`.    |
+| `wireframe_inactivity_expiries_total`                     | Counter   | Expired inactivity deadlines, by `decision`.                |
+| `wireframe_native_session_terminations_total`             | Counter   | Native sessions ended by a session error, by `error_class`. |
 
 _Table 9: Server metrics._
 
@@ -3221,7 +3222,10 @@ that was applied, rather than the one a hook asked for. The cancellation
 `reason` labels add `close_deadline` and `close_immediate`. The `outcome` of
 `wireframe_push_drops_total` is `no_dlq`, `dlq_full`, or `dlq_closed`, and a
 frame that the dead-letter queue accepted is not counted. The `decision` of
-`wireframe_inactivity_expiries_total` is `close`, `rearm`, or `disarm`.
+`wireframe_inactivity_expiries_total` is `close`, `rearm`, or `disarm`. The
+`error_class` of `wireframe_native_session_terminations_total` is `malformed`,
+`adapter`, `contract`, `resource_exhausted`, or `transport`, and the same label
+appears as the `error_class` field on the native session termination warning.
 
 The `outcome` of `wireframe_app_response_sends_total` is one of `success`,
 `serialization_failure`, `codec_rejected`, or `transport_failure`. A failed

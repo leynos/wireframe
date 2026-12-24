@@ -248,7 +248,13 @@ where
             Ok(())
         }
         Err(error) => {
-            warn!(error = %error, "native connection terminated with a session error");
+            let error_class = error.class();
+            crate::metrics::inc_native_session_termination(error_class);
+            warn!(
+                error_class = error_class.label(),
+                error = %error,
+                "native connection terminated with a session error"
+            );
             shutdown::shutdown_write(writer, CloseMode::Graceful, grace).await;
             Err(io::Error::other(error))
         }

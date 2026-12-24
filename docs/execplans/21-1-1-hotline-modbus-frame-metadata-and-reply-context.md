@@ -466,6 +466,13 @@ Design decisions made in this plan:
   establishes whether a separate `prover-tools z3 install` is needed. No shell
   wrapper is added. Rationale: owner direction on OD2. Date/Author: 2026-12-24,
   planning agent.
+- D13. Decision: a native session that ends on a `NativeSessionError`
+  increments `wireframe_native_session_terminations_total` under a fixed
+  `error_class` label and logs the same label on the termination warning.
+  Rationale: reviewers asked that native-path error rates be observable without
+  parsing error text; the label vocabulary is the one the error enum already
+  defines. Clean close and cancellation increment no series. Date/Author:
+  2026-12-24, implementation agent after CodeRabbit pre-merge review.
 
 Decisions only the owner can make. Each has a recommended default; the plan
 assumes the default unless told otherwise.
@@ -1618,3 +1625,10 @@ and nothing else.
   signature keeps its four contract inputs plus `&self`, so each of the seven
   implementations carries a dated `@codescene` directive naming that contract
   as the reason. Recorded, rather than a further Surprise.
+- 2026-12-24: addressed the three CodeRabbit pre-merge warnings. Added D13 and
+  the native-session termination counter with its `error_class` label, a
+  driver-level observability test, and the metrics-disabled and users-guide
+  documentation. Updated the developer guide's stale formal-verification
+  placeholder paragraph and recorded the Kani 0.68.0 pin reason and the
+  `make install-kani` digest workaround. Signposted the native adapter boundary
+  in the migration guide under "Adopt what is new".

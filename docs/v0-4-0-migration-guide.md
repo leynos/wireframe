@@ -1435,6 +1435,16 @@ These features are opt-in:
   `call_streaming`, and `receive_streaming` keep their behaviour. See
   [Receiving server pushes on the client](users-guide.md#receiving-server-pushes-on-the-client).
 
+### Native protocol adapters
+
+`wireframe::adapter` is new and optional. It hosts protocols whose frames are
+not envelopes through `NativeApp`, `NativeFraming`, `NativeAdapter` and
+`NativeHandler`, on the same `WireframeServer` and connection lifecycle as the
+envelope path. Envelope-based applications need no change. The interim driver
+is serial: it has no read timeout, inactivity deadline, push queue or
+concurrent operations. See
+[Native protocol adapters](users-guide.md#native-protocol-adapters).
+
 ### Receiving an upload
 
 `StreamingBody` was an extractor and never ran inside a route. Register the

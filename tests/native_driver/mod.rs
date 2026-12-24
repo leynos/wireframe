@@ -13,3 +13,5 @@ mod ordering;
 mod settlement_faults;
 mod shutdown;
 mod support;
+#[cfg(feature = "metrics")]
+mod termination_observability;

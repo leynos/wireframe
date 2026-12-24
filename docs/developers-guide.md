@@ -3827,9 +3827,9 @@ workspace-wide exception: they pass `--workspace` so the root, verification,
 and testing helper crates are checked together.
 
 Use `make test-verification` to run `cargo test -p wireframe-verification`, and
-`make test-loom` to run the Loom models (see "Loom models" below). `make kani`,
-`make kani-full`, and `make verus` are tool-free placeholders until their named
-roadmap work activates them.
+`make test-loom` to run the Loom models (see "Loom models" below). `make kani`
+and `make verus` run the native settlement proofs; only `make kani-full`
+remains a tool-free placeholder for the later full harness set.
 
 Use `cargo test -p wireframe_testing` when changing shared test fixtures,
 observability helpers, codec drivers, or other support APIs. Use
@@ -4259,9 +4259,16 @@ through concise Makefile entry points. Contributors should use these targets
 from the repository root instead of running long `uv tool run` commands by hand:
 
 - `make install-kani` installs the Kani version named in
-  `tools/kani/VERSION`.
+  `tools/kani/VERSION`, which is 0.68.0. The pin moved from 0.67.0 because
+  0.67.0 bundles rustc 1.93.0-nightly, below the workspace
+  `rust-version = "1.95"`; 0.68.0 bundles rustc 1.100.0-nightly.
 - `make check-kani-version` verifies that the installed Kani binary matches
   `tools/kani/VERSION`.
+- `make install-kani` currently fails its digest check for the 0.68.0
+  quickinstall frontend because the pinned `rust-prover-tools` registry entry
+  is stale; install the verified official 0.68.0 frontend and bundle assets
+  directly, as recorded in the 21.1.1 ExecPlan, then run
+  `make check-kani-version`.
 - `make install-verus` installs the Verus release named in
   `tools/verus/VERSION` after checking `tools/verus/SHA256SUMS`.
 - `make run-verus` and `make verus` run every proof file in

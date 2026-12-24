@@ -57,7 +57,7 @@ mod action;
 mod app;
 mod contract;
 mod driver;
-mod error;
+pub(crate) mod error;
 mod framing;
 mod ledger;
 mod pending;

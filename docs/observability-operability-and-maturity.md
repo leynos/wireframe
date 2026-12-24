@@ -161,6 +161,12 @@ Message assemblies evicted because they outlived their expiry are counted in
 assembly, so evictions made while admitting a frame are counted as well as
 those made by an idle purge.
 
+Native adapter sessions that end on a session error are counted in
+`wireframe_native_session_terminations_total`. Its `error_class` label is
+`malformed`, `adapter`, `contract`, `resource_exhausted` or `transport`, and
+the same label is recorded as the `error_class` field on the termination
+warning. Clean closes and cancellation increment no series.
+
 **Measurable Objective:** A `wireframe` application, when configured with a
 suitable `tracing-subscriber`, must emit all the metrics listed above, allowing
 for the construction of a comprehensive operational health dashboard.

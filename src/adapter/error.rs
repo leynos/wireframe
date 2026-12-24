@@ -58,6 +58,10 @@ pub enum AdapterContractError {
 }
 
 /// Distinct failure classes of one native session.
+///
+/// The class is the bounded vocabulary shared by the termination counter and
+/// the session warning's `error_class` field, so operators can aggregate
+/// failures without parsing error text.
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum NativeSessionError {
@@ -94,6 +98,52 @@ impl NativeSessionError {
     /// Wrap an adapter-failure source.
     pub(crate) fn adapter(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::Adapter(Box::new(error))
+    }
+
+    /// Return the bounded failure class shared by metrics and logs.
+    pub(crate) const fn class(&self) -> NativeSessionErrorClass {
+        match self {
+            Self::Malformed(_) => NativeSessionErrorClass::Malformed,
+            Self::Adapter(_) => NativeSessionErrorClass::Adapter,
+            Self::Contract(_) => NativeSessionErrorClass::Contract,
+            Self::ResourceExhausted { .. } => NativeSessionErrorClass::ResourceExhausted,
+            Self::Transport(_) => NativeSessionErrorClass::Transport,
+        }
+    }
+}
+
+/// Bounded failure class of one native session.
+///
+/// The same fixed labels name the session-termination counter series and the
+/// `error_class` field of the termination warning, so neither carries error
+/// text, peer addresses or connection identifiers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeSessionErrorClass {
+    /// The peer sent bytes the decoder rejected or the stream ended mid-frame.
+    Malformed,
+    /// The adapter or its encoder failed.
+    Adapter,
+    /// The adapter violated the contract.
+    Contract,
+    /// A driver limit or ledger limit was reached.
+    ResourceExhausted,
+    /// The transport read or write failed.
+    Transport,
+}
+
+impl NativeSessionErrorClass {
+    /// Return the stable label shared by tracing and metrics.
+    ///
+    /// Read unconditionally so tracing keeps the same vocabulary when the
+    /// `metrics` feature is disabled.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Malformed => "malformed",
+            Self::Adapter => "adapter",
+            Self::Contract => "contract",
+            Self::ResourceExhausted => "resource_exhausted",
+            Self::Transport => "transport",
+        }
     }
 }
 

@@ -38,6 +38,7 @@ pub(crate) use client_pool::{
 };
 mod decode_rejections;
 pub(crate) mod inactivity;
+mod native_sessions;
 mod pool_scheduler;
 mod preamble_rejections;
 /// Push and refusal counters, read by the queue lanes.
@@ -78,6 +79,8 @@ pub(crate) use decode_rejections::{
     inc_decode_rejection,
 };
 pub use inactivity::INACTIVITY_EXPIRIES;
+pub use native_sessions::NATIVE_SESSION_TERMINATIONS;
+pub(crate) use native_sessions::inc_native_session_termination;
 pub use pool_scheduler::POOL_SCHEDULER_FAILURES;
 #[cfg(all(feature = "pool", not(loom)))]
 pub(crate) use pool_scheduler::inc_pool_scheduler_failure;
