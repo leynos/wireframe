@@ -507,6 +507,12 @@ merge. This is an unapproved tolerance and process deviation recorded for
 review, not a silently accepted change. No public, wire, error or configuration
 contract changed.
 
+After the assessment follow-up recorded below, the diff against the PR base
+`ee8c286e` excluding ExecPlans is 607 production/caller lines, 2852 test and
+fixture lines, 220 documentation lines and 0 configuration lines (38 files,
++3447/-232). The repair evidence increased the test count by 347 lines and left
+every other category unchanged; the unapproved deviation remains as recorded.
+
 Initial draft incorporates the Wyvern survey and expert review. Owner approved
 the plan on 2026-12-24; implementation completed, and the tolerance deviation
 is recorded under Outcomes & retrospective.
@@ -515,3 +521,25 @@ is recorded under Outcomes & retrospective.
   pre-merge review found `APPROVED` stale; the unapproved tolerance deviation
   remains recorded in the status line and under Outcomes & retrospective. No
   requirements, API or milestone scope changed.
+- 2026-12-24: ExecPlan assessment request `8032027947` and CodeRabbit reply
+  `8032081168` found no runtime correctness defect and four incomplete-evidence
+  items: cancellation coverage for a pending fragmented send, an observation at
+  the production `ClientAssembly::decode_outbound` boundary, a pending third
+  server fragment, and the 400-line limit on `tests/shared_packet_tcp.rs`.
+  Repairs: `tests/shared_packet_cancellation.rs` (single-test binary installing
+  `stats_alloc`'s safe instrumenting allocator, parking the client on the
+  second fragment write, dropping the send future, and asserting both payload
+  allocations were live while parked and released on cancellation);
+  `src/client/tests/fragmentation_views.rs` now decodes through
+  `ClientAssembly::decode_outbound` with an observing serializer and asserts
+  the owner adopts the parse-time payload address; `second_fragment_failure.rs`
+  uses a `2 * cap + 1` payload, guards that at least three fragments are
+  pending, and asserts the write attempts stop at two;
+  `tests/shared_packet_tcp.rs` is now a 124-line driver with
+  `tests/shared_packet_tcp/support.rs` (336 lines). Reverted fault controls: an
+  extra copy in `SharedPacket::from_parts` fails the decode-boundary address
+  assertion, and leaking the shared owner before the loop fails the
+  cancellation release bound (freed 138368 bytes against the 196608-byte floor;
+  `/tmp/wireframe-111-repair/fault-decode-copy.log`,
+  `/tmp/wireframe-111-repair/fault-cancel4.log`). No production code, public
+  contract or milestone scope changed.

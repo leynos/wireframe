@@ -1,10 +1,17 @@
 //! Client-side shared-view evidence for outbound fragmentation.
 //!
-//! These checks decode a serialized envelope and move its payload into the
+//! These checks decode a serialized envelope through the production
+//! `ClientAssembly::decode_outbound` boundary and move its payload into the
 //! crate-private owner. Every pre-encode fragment view must keep the decoded
-//! payload allocation; a copied chunk cannot satisfy the pointer offset check.
+//! payload allocation; a copied chunk, or a copy at the decode boundary, cannot
+//! satisfy the pointer offset check.
 
-use std::{num::NonZeroUsize, time::Duration};
+use std::{
+    error::Error,
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use pretty_assertions::assert_eq;
 use rstest::rstest;
@@ -14,13 +21,82 @@ use crate::{
     client::assembly::{ClientAssembly, EnvelopeOps},
     fragment::{
         FragmentIndex,
-        Fragmentable,
         FragmentationConfig,
         MessageId,
         shared::{SharedFragment, SharedPacket},
     },
-    serializer::{BincodeSerializer, Serializer},
+    frame::FrameMetadata,
+    message::{DecodeWith, DeserializeContext, EncodeWith, Message},
+    serializer::{MessageCompatibilitySerializer, Serializer},
 };
+
+/// Serializer that parses envelopes with bincode and records the parsed
+/// payload address.
+///
+/// `should_deserialize_after_parse` returns `false`, so the envelope returned
+/// by `parse` is the one passed to `SharedPacket`. Recording its payload
+/// address lets the test detect a copy introduced at the production decode
+/// boundary.
+struct ObservingSerializer {
+    /// Address of the payload parsed most recently, or zero before any parse.
+    parsed_payload_address: AtomicUsize,
+}
+
+impl ObservingSerializer {
+    /// Create a serializer with no recorded parse.
+    const fn new() -> Self {
+        Self {
+            parsed_payload_address: AtomicUsize::new(0),
+        }
+    }
+
+    /// Return the payload address recorded by the last parse, or zero if none
+    /// has run.
+    fn parsed_payload_address(&self) -> usize { self.parsed_payload_address.load(Ordering::SeqCst) }
+}
+
+impl MessageCompatibilitySerializer for ObservingSerializer {}
+
+impl Serializer for ObservingSerializer {
+    fn serialize<M>(&self, value: &M) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>>
+    where
+        M: EncodeWith<Self>,
+    {
+        value.encode_with(self)
+    }
+
+    fn deserialize<M>(&self, bytes: &[u8]) -> Result<(M, usize), Box<dyn Error + Send + Sync>>
+    where
+        M: DecodeWith<Self>,
+    {
+        M::decode_with(self, bytes, &DeserializeContext::empty())
+    }
+
+    fn deserialize_with_context<M>(
+        &self,
+        bytes: &[u8],
+        context: &DeserializeContext<'_>,
+    ) -> Result<(M, usize), Box<dyn Error + Send + Sync>>
+    where
+        M: DecodeWith<Self>,
+    {
+        M::decode_with(self, bytes, context)
+    }
+
+    fn should_deserialize_after_parse(&self) -> bool { false }
+}
+
+impl FrameMetadata for ObservingSerializer {
+    type Frame = Envelope;
+    type Error = bincode::error::DecodeError;
+
+    fn parse(&self, src: &[u8]) -> Result<(Self::Frame, usize), Self::Error> {
+        let (envelope, consumed) = Envelope::from_bytes(src)?;
+        self.parsed_payload_address
+            .store(envelope.payload_bytes().as_ptr().addr(), Ordering::SeqCst);
+        Ok((envelope, consumed))
+    }
+}
 
 /// Route identifier used by the client shared-storage packets.
 const ROUTE: u32 = 7;
@@ -45,8 +121,8 @@ struct ExpectedView<'a> {
     cap: usize,
     /// Correlation expected on the owner.
     correlation: Option<u64>,
-    /// Address of the decoded payload before moving it into the owner.
-    input_address: *const u8,
+    /// Address of the decoded payload as recorded at the parse boundary.
+    input_address: usize,
 }
 
 /// Build a payload with either varying or repeated bytes.
@@ -77,7 +153,7 @@ fn boundary_lengths(cap: usize) -> Vec<usize> {
 }
 
 /// Build a client assembly whose fragmenter uses exactly `cap`.
-fn fragmenting_assembly(cap: usize) -> ClientAssembly<BincodeSerializer> {
+fn fragmenting_assembly(cap: usize) -> ClientAssembly<ObservingSerializer> {
     let config = FragmentationConfig {
         fragment_payload_cap: NonZeroUsize::new(cap).expect("cap is non-zero"),
         max_message_size: NonZeroUsize::new(4096).expect("message cap is non-zero"),
@@ -89,8 +165,8 @@ fn fragmenting_assembly(cap: usize) -> ClientAssembly<BincodeSerializer> {
 }
 
 /// Serialize one envelope exactly as the client sends it.
-fn encode(envelope: &Envelope) -> Vec<u8> {
-    BincodeSerializer
+fn encode(serializer: &ObservingSerializer, envelope: &Envelope) -> Vec<u8> {
+    serializer
         .serialize(envelope)
         .expect("envelope serialization succeeds")
 }
@@ -111,7 +187,7 @@ fn verify_owner(owner: &SharedPacket, expected: &ExpectedView<'_>) {
     if !expected.payload.is_empty() {
         assert_eq!(
             owner.payload().as_ptr().addr(),
-            expected.input_address.addr(),
+            expected.input_address,
             "owner must adopt the decoded payload without copying"
         );
     }
@@ -193,21 +269,30 @@ fn check_one_case(case: &ViewCase) {
         correlation,
     } = *case;
     let assembly = fragmenting_assembly(cap);
-    let serialized = encode(&Envelope::new(
-        ROUTE,
-        correlation,
-        payload_for(length, repeated),
-    ));
-    let (envelope, _consumed) = EnvelopeOps::<BincodeSerializer>::new()
-        .decode(&BincodeSerializer, &serialized)
+    let observing = ObservingSerializer::new();
+    let expected_payload = payload_for(length, repeated);
+    let frame_bytes = encode(
+        &observing,
+        &Envelope::new(ROUTE, correlation, expected_payload.clone()),
+    );
+    let owner = assembly
+        .decode_outbound(&observing, &frame_bytes)
         .expect("the serialized frame must decode");
-    let expected_payload = envelope.payload_bytes().to_vec();
-    let input_address = envelope.payload_bytes().as_ptr();
+    let input_address = observing.parsed_payload_address();
+    assert_ne!(
+        input_address, 0,
+        "the production decode boundary must parse the envelope"
+    );
     if !expected_payload.is_empty() {
         assert_ne!(
-            input_address.addr(),
-            serialized.as_ptr().addr(),
+            input_address,
+            frame_bytes.as_ptr().addr(),
             "the decoded envelope payload must have separate storage from the serialized frame"
+        );
+        assert_eq!(
+            owner.payload().as_ptr().addr(),
+            input_address,
+            "the decode boundary must hand the parsed payload to the owner without copying"
         );
     }
     let expected = ExpectedView {
@@ -216,7 +301,6 @@ fn check_one_case(case: &ViewCase) {
         correlation,
         input_address,
     };
-    let owner = SharedPacket::from_parts(envelope.into_fragment_parts());
     verify_owner(&owner, &expected);
     let prepared = assembly
         .fragment_outbound(&owner)
