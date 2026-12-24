@@ -89,8 +89,13 @@ in-flight reassembly state management (including timeout expiry) to
 ### 3.2 Canonical fragment header (November 2025 update)
 
 The opt-in phase 7 helper uses three fields. Protocols with different fragment
-semantics can use native assembly under [RFC 0007][native-parts]. They need no
-synthetic fragment header or final-fragment flag.
+semantics would use the native assembly proposed in [RFC 0007][native-parts].
+That path is not available today: the RFC is proposed, the current assembly
+hook requires first/continuation classification (see
+[Section 9.2](#92-processing-pipeline)), and
+[ADR 0033](adrs/adr-0033-native-wire-contract.md) leaves the native path
+pending acceptance. It would need no synthetic fragment header or
+final-fragment flag.
 
 [native-parts]: rfcs/rfc-0007-budgets-scheduling-and-assembly.md
 
@@ -114,8 +119,8 @@ let header = FragmentHeader::new(MessageId::new(7), FragmentIndex::zero(), false
 assert!(series.accept(header).is_ok());
 ```
 
-These fields describe the helper's internal bookkeeping. A native protocol can
-instead signal completion through a declared total length.
+These fields describe the helper's internal bookkeeping. The proposed native
+path can instead signal completion through a declared total length.
 
 ### 3.3 Fragmenter helper (17 November 2025 update)
 
