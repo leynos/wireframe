@@ -144,9 +144,7 @@ impl CodecDriverBoundaryWorld {
             ReplyObservation::Received(bytes) => Err(TestError::Msg(format!(
                 "expected no reply bytes, received {bytes:?}"
             ))),
-            ReplyObservation::NotRead => {
-                Err(TestError::Msg("the connection was not read".into()))
-            }
+            ReplyObservation::NotRead => Err(TestError::Msg("the connection was not read".into())),
         }
     }
 
