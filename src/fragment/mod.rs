@@ -14,8 +14,10 @@ pub mod id;
 pub mod index;
 pub mod packet;
 pub mod payload;
+pub(crate) mod plan;
 pub mod reassembler;
 pub mod series;
+pub(crate) mod shared;
 
 pub use adapter::{DefaultFragmentAdapter, FragmentAdapter, FragmentAdapterError};
 pub use config::FragmentationConfig;

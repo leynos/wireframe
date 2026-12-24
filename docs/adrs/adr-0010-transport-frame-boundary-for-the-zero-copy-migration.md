@@ -314,6 +314,14 @@ recorded in
 
 ## Amendments
 
+### Amendment by ADR-0033 (2026-12-24)
+
+[ADR 0033](adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md)
+limits roadmap item `11.1.1` to outbound packet storage on the server and
+client fragmentation paths. The inbound `parse_envelope` copy described above
+is not removed by that item and remains a later envelope-migration concern; the
+transport-frame boundary decision is unchanged.
+
 ### Amendment by ADR-0030 (2026-12-10)
 
 [ADR 0030](adr-0030-removal-criteria-for-the-serializer-materialization.md)

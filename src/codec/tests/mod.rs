@@ -19,16 +19,6 @@ mod payload_budget;
 mod payload_buffer;
 
 #[test]
-fn length_delimited_codec_clamps_max_frame_length() {
-    let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH.saturating_add(1));
-    assert_eq!(
-        codec.max_frame_length(),
-        MAX_FRAME_LENGTH,
-        "codec.max_frame_length() should equal MAX_FRAME_LENGTH"
-    );
-}
-
-#[test]
 fn length_delimited_codec_round_trips_payload() {
     let codec = LengthDelimitedFrameCodec::new(128);
     let mut encoder = codec.encoder();

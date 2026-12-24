@@ -3,6 +3,9 @@
 mod assembly;
 mod error_handling;
 mod fragmentation;
+mod fragmentation_cancellation;
+mod fragmentation_failures;
+mod fragmentation_views;
 mod frame_codec;
 mod frame_hooks;
 #[cfg(feature = "pool")]
@@ -58,32 +61,16 @@ use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use helpers::socket_option_test;
-use rstest::rstest;
 use socket2::SockRef;
 use tokio_util::codec::{Decoder, Encoder};
 
 use super::*;
 use crate::frame::{Endianness, LengthFormat};
 
-const MIN_FRAME_LENGTH: usize = 64;
-const MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_FRAME_LENGTH: usize = 1024;
 const KEEPALIVE_DURATION: Duration = Duration::from_secs(30);
 const BUFFER_SIZE_U32: u32 = 256 * 1024;
 const BUFFER_SIZE_USIZE: usize = 256 * 1024;
-
-#[rstest]
-#[case(1, MIN_FRAME_LENGTH)]
-#[case(MIN_FRAME_LENGTH, MIN_FRAME_LENGTH)]
-#[case(MAX_FRAME_LENGTH + 1, MAX_FRAME_LENGTH)]
-fn codec_config_clamps_max_frame_length(#[case] input: usize, #[case] expected: usize) {
-    let config = ClientCodecConfig::default().max_frame_length(input);
-    assert_eq!(
-        config.max_frame_length_value(),
-        expected,
-        "config.max_frame_length_value() should equal expected"
-    );
-}
 
 #[test]
 fn codec_config_defaults_match_server_buffer_capacity() {

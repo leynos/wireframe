@@ -14,11 +14,15 @@ use crate::fragment::{
     encode_fragment_payload,
 };
 
+/// Packet used to exercise the fragment adapter contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct TestPacket {
-    id: u32,
-    correlation_id: Option<u64>,
-    payload: Vec<u8>,
+pub(super) struct TestPacket {
+    /// Route identifier carried on each frame.
+    pub(super) id: u32,
+    /// Optional correlation carried on each frame.
+    pub(super) correlation_id: Option<u64>,
+    /// Payload bytes carried by the packet.
+    pub(super) payload: Vec<u8>,
 }
 
 impl Fragmentable for TestPacket {

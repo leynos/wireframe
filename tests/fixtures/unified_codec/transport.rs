@@ -6,16 +6,18 @@
 #[path = "../../common/unified_codec_transport.rs"]
 mod unified_codec_transport;
 
-use std::{num::NonZeroUsize, time::Duration};
+use std::{num::NonZeroUsize, sync::atomic::Ordering, time::Duration};
 
 use futures::{SinkExt, StreamExt};
 use tokio::{io::AsyncWriteExt, time::timeout};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{Envelope, Packet},
+    correlation::CorrelatableFrame,
     fragment::{
         FragmentationConfig,
         Fragmenter,
+        ReassembledMessage,
         Reassembler,
         decode_fragment_payload,
         encode_fragment_payload,
@@ -103,8 +105,10 @@ impl UnifiedCodecWorld {
     pub async fn collect_single_response(&mut self) -> TestResult {
         let client = self.client.as_mut().ok_or("client not started")?;
         let response = recv_one(client).await?;
+        let correlation = response.correlation_id();
         let payload = response.into_parts().into_payload();
 
+        self.response_correlations.push(correlation);
         self.last_response_fragmented = Some(decode_fragment_payload(&payload)?.is_some());
         self.response_payloads.push(payload);
         Ok(())
@@ -117,7 +121,8 @@ impl UnifiedCodecWorld {
     pub async fn collect_fragmented_response(&mut self) -> TestResult {
         let config = self.fragmentation.ok_or("fragmentation not configured")?;
         let client = self.client.as_mut().ok_or("client not started")?;
-        let payload = Self::read_reassembled(client, &config).await?;
+        let (payload, correlation) = Self::read_reassembled(client, &config).await?;
+        self.response_correlations.push(correlation);
         self.last_response_fragmented = Some(true);
         self.response_payloads.push(payload);
         Ok(())
@@ -131,10 +136,49 @@ impl UnifiedCodecWorld {
         let client = self.client.as_mut().ok_or("client not started")?;
         for _ in 0..count {
             let response = recv_one(client).await?;
+            let correlation = response.correlation_id();
             let payload = response.into_parts().into_payload();
+            self.response_correlations.push(correlation);
             self.response_payloads.push(payload);
         }
         Ok(())
+    }
+
+    /// Drain the frames the client still receives after a failing server
+    /// write, then join the server task.
+    ///
+    /// Returns the frame count, whether any frame claimed to be last, the
+    /// server's write attempts, and whether the server task failed.
+    ///
+    /// # Errors
+    /// Returns an error if reading, decoding, or joining fails.
+    pub async fn observe_failed_second_write(&mut self) -> TestResult<(usize, bool, usize, bool)> {
+        let (frames, saw_last) = {
+            let client = self.client.as_mut().ok_or("client not started")?;
+            let mut frames = 0usize;
+            let mut saw_last = false;
+            while let Some(item) = timeout(Duration::from_secs(2), client.next()).await? {
+                let frame = item?;
+                frames += 1;
+                let (envelope, _) = BincodeSerializer.deserialize::<Envelope>(&frame)?;
+                let payload = envelope.into_parts().into_payload();
+                let (header, _fragment) = decode_fragment_payload(&payload)?
+                    .ok_or("expected a fragment frame before the close")?;
+                saw_last |= header.is_last_fragment();
+            }
+            (frames, saw_last)
+        };
+        let server_failed = match self.server_handle.take() {
+            Some(handle) => super::super::server_guard::join_task(handle)
+                .await?
+                .is_err(),
+            None => false,
+        };
+        let attempts = self
+            .write_attempts
+            .as_ref()
+            .map_or(0, |counter| counter.load(Ordering::SeqCst));
+        Ok((frames, saw_last, attempts, server_failed))
     }
 
     // -- low-level transport helpers ----------------------------------------
@@ -195,7 +239,7 @@ impl UnifiedCodecWorld {
     async fn read_reassembled(
         client: &mut Framed<tokio::io::DuplexStream, LengthDelimitedCodec>,
         cfg: &FragmentationConfig,
-    ) -> TestResult<Vec<u8>> {
+    ) -> TestResult<(Vec<u8>, Option<u64>)> {
         let serializer = BincodeSerializer;
         let mut reassembler = Reassembler::new(
             cfg.max_message_size,
@@ -204,7 +248,7 @@ impl UnifiedCodecWorld {
             cfg.max_buffered_bytes,
         );
 
-        let result: TestResult<Vec<u8>> = timeout(
+        let result: TestResult<(Vec<u8>, Option<u64>)> = timeout(
             Duration::from_secs(2),
             Self::reassemble_loop(client, serializer, &mut reassembler),
         )
@@ -217,11 +261,20 @@ impl UnifiedCodecWorld {
         client: &mut Framed<tokio::io::DuplexStream, LengthDelimitedCodec>,
         serializer: BincodeSerializer,
         reassembler: &mut Reassembler,
-    ) -> TestResult<Vec<u8>> {
+    ) -> TestResult<(Vec<u8>, Option<u64>)> {
+        let mut correlation: Option<Option<u64>> = None;
         while let Some(frame) = client.next().await {
-            let completed = Self::try_reassemble_frame(&frame?, serializer, reassembler)?;
+            let (completed, frame_correlation) =
+                Self::try_reassemble_frame(&frame?, serializer, reassembler)?;
+            match correlation {
+                None => correlation = Some(frame_correlation),
+                Some(seen) if seen != frame_correlation => {
+                    return Err("frames of one reply must share a correlation identifier".into());
+                }
+                Some(_) => {}
+            }
             if let Some(payload) = completed {
-                return Ok(payload);
+                return Ok((payload, correlation.flatten()));
             }
         }
         Err("stream ended before reassembly completed".into())
@@ -231,16 +284,18 @@ impl UnifiedCodecWorld {
         bytes: &bytes::BytesMut,
         serializer: BincodeSerializer,
         reassembler: &mut Reassembler,
-    ) -> TestResult<Option<Vec<u8>>> {
+    ) -> TestResult<(Option<Vec<u8>>, Option<u64>)> {
         let (env, _) = serializer.deserialize::<Envelope>(bytes)?;
+        let correlation = env.correlation_id();
         let payload = env.into_parts().into_payload();
         // `fragment` borrows `payload`, so the unfragmented arm may only move
         // `payload` once that borrow is out of scope in the other arm.
-        match decode_fragment_payload(&payload)? {
+        let completed = match decode_fragment_payload(&payload)? {
             Some((header, fragment)) => reassembler
                 .push(header, fragment)?
-                .map_or_else(|| Ok(None), |message| Ok(Some(message.into_payload()))),
-            None => Ok(Some(payload)),
-        }
+                .map(ReassembledMessage::into_payload),
+            None => Some(payload),
+        };
+        Ok((completed, correlation))
     }
 }

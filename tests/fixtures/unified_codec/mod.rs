@@ -5,8 +5,12 @@
 //! via `WireframeApp::handle_connection_result` over in-memory duplex
 //! streams.
 
+mod failing_stream;
 mod transport;
 
+use std::sync::{Arc, atomic::AtomicUsize};
+
+use failing_stream::ServerStream;
 use rstest::fixture;
 use tokio::{runtime::Runtime, sync::mpsc};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
@@ -22,6 +26,17 @@ const ROUTE_ID: u32 = 42;
 /// Default correlation identifier used in unified codec tests.
 const CORRELATION: Option<u64> = Some(7);
 
+/// Server configuration used by a unified codec scenario.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerMode {
+    /// Fragmentation disabled and the transport healthy.
+    Unfragmented,
+    /// Fragmentation enabled and the transport healthy.
+    Fragmented,
+    /// Fragmentation enabled and the transport fails its second write.
+    FailingSecondWrite,
+}
+
 /// Test world for the unified codec pipeline BDD scenarios.
 #[derive(Debug)]
 pub struct UnifiedCodecWorld {
@@ -35,7 +50,11 @@ pub struct UnifiedCodecWorld {
     /// Handler-observed payloads, in order.
     pub handler_observed: Vec<Vec<u8>>,
     pub(super) response_payloads: Vec<Vec<u8>>,
+    /// Correlation identifiers observed on received response envelopes.
+    pub response_correlations: Vec<Option<u64>>,
     pub(super) last_response_fragmented: Option<bool>,
+    /// Write attempts when the server transport is configured to fail.
+    pub(super) write_attempts: Option<Arc<AtomicUsize>>,
 }
 
 impl Default for UnifiedCodecWorld {
@@ -50,7 +69,9 @@ impl Default for UnifiedCodecWorld {
             sent_payloads: Vec::new(),
             handler_observed: Vec::new(),
             response_payloads: Vec::new(),
+            response_correlations: Vec::new(),
             last_response_fragmented: None,
+            write_attempts: None,
         }
     }
 }
@@ -66,7 +87,11 @@ pub fn unified_codec_world() -> UnifiedCodecWorld {
 }
 
 impl UnifiedCodecWorld {
-    /// Start an echo server with optional fragmentation.
+    /// Start an echo server with the selected fragmentation and transport mode.
+    ///
+    /// When `mode` fails the second write, the server transport fails its
+    /// second physical write and the attempt count is retained for the
+    /// scenario.
     ///
     /// # Errors
     /// Returns an error if app creation or spawning fails.
@@ -78,7 +103,7 @@ impl UnifiedCodecWorld {
         &mut self,
         runtime: &Runtime,
         capacity: usize,
-        fragmentation: bool,
+        mode: ServerMode,
     ) -> TestResult {
         if let Some(previous) = self.server_handle.take() {
             match runtime.block_on(previous.abort_and_join()) {
@@ -99,7 +124,7 @@ impl UnifiedCodecWorld {
         let handler = Self::make_handler(&tx);
         let mut app: WireframeApp = WireframeApp::new()?.buffer_capacity(capacity);
 
-        if fragmentation {
+        if !matches!(mode, ServerMode::Unfragmented) {
             let config = Self::fragmentation_config(capacity)?;
             self.fragmentation = Some(config);
             app = app.fragmentation(Some(config));
@@ -107,8 +132,25 @@ impl UnifiedCodecWorld {
 
         let routed_app = app.route(ROUTE_ID, handler)?;
         let codec = routed_app.length_codec();
-        let (client_stream, server_stream) = tokio::io::duplex(256);
+        // The failing-write scenario counts whole frame writes, so its duplex
+        // buffer must hold at least one complete fragment frame for each
+        // `poll_write` to finish a frame in a single call.
+        let stream_buffer = match mode {
+            ServerMode::FailingSecondWrite => capacity.saturating_mul(8).max(1024),
+            ServerMode::Unfragmented | ServerMode::Fragmented => 256,
+        };
+        let (client_stream, server_transport) = tokio::io::duplex(stream_buffer);
         let client = Framed::new(client_stream, codec.clone());
+        let server_stream = match mode {
+            ServerMode::Unfragmented | ServerMode::Fragmented => {
+                ServerStream::plain(server_transport)
+            }
+            ServerMode::FailingSecondWrite => {
+                let attempts = Arc::new(AtomicUsize::new(0));
+                self.write_attempts = Some(Arc::clone(&attempts));
+                ServerStream::failing(server_transport, 1, attempts)
+            }
+        };
         let server = super::server_guard::guard_connection(
             runtime.spawn(async move { routed_app.handle_connection_result(server_stream).await }),
         );
@@ -117,6 +159,22 @@ impl UnifiedCodecWorld {
         self.server_handle = Some(server);
         self.runtime_handle = Some(runtime.handle().clone());
         Ok(())
+    }
+
+    /// Return the configured fragment payload cap for this world.
+    ///
+    /// A world with fragmentation disabled still derives the same cap from its
+    /// buffer capacity so boundary scenarios can name payloads past it.
+    ///
+    /// # Errors
+    /// Returns an error if the capacity cannot support fragmentation.
+    pub fn fragment_payload_cap(&self) -> TestResult<usize> {
+        match self.fragmentation {
+            Some(config) => Ok(config.fragment_payload_cap.get()),
+            None => Ok(Self::fragmentation_config(self.capacity)?
+                .fragment_payload_cap
+                .get()),
+        }
     }
 
     /// Verify that all handler-observed payloads match the sent payloads.

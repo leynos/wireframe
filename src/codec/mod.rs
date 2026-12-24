@@ -53,19 +53,33 @@ pub use recovery::{
     RecoveryPolicyHook,
 };
 
-/// Minimum frame length in bytes.
+/// Smallest maximum frame length accepted by the built-in client and server
+/// codecs.
 ///
-/// Frame lengths passed to codec constructors are clamped to at least this
-/// value to ensure enough space for protocol overhead.
+/// Requested maxima passed to the built-in client configuration and the
+/// length-delimited server codec constructor are clamped to at least this
+/// value. This is a floor for the configured maximum, not a minimum payload
+/// size: individual payloads may be shorter. Custom [`FrameCodec`]
+/// implementations define their own limits.
 pub const MIN_FRAME_LENGTH: usize = 64;
 
-/// Maximum frame length in bytes (16 MiB).
+/// Largest maximum frame length accepted by the built-in client and server
+/// codecs (16 MiB).
 ///
-/// Frame lengths passed to codec constructors are clamped to at most this
-/// value to prevent unbounded memory allocation.
+/// Requested maxima passed to the built-in client configuration and the
+/// length-delimited server codec constructor are clamped to at most this
+/// value to prevent unbounded memory allocation. Custom [`FrameCodec`]
+/// implementations define their own limits.
 pub const MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
 
-/// Clamp a requested frame length to the supported range.
+/// Clamp a requested maximum frame length to the shared supported range.
+///
+/// The inclusive range is [`MIN_FRAME_LENGTH`]..=[`MAX_FRAME_LENGTH`]. This
+/// legacy compatibility policy is used by the built-in client and server
+/// codec constructors and clamps the configured maximum; it does not impose a
+/// minimum size on individual payloads. RFC 0007 proposes fallible
+/// resource-policy construction that rejects an invalid limit instead of
+/// clamping it, which is a separate future requirement.
 pub(crate) fn clamp_frame_length(value: usize) -> usize {
     value.clamp(MIN_FRAME_LENGTH, MAX_FRAME_LENGTH)
 }

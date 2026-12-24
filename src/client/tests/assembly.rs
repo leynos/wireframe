@@ -16,7 +16,11 @@ use crate::{
         assembly::{Absorbed, ClientAssembly, EnvelopeOps},
     },
     correlation::CorrelatableFrame,
-    fragment::{FragmentBatch, FragmentationConfig, encode_fragment_payload},
+    fragment::{
+        FragmentationConfig,
+        encode_fragment_payload,
+        shared::{SharedFragment, SharedPacket},
+    },
     message_assembler::{FrameSequence, MessageKey},
     serializer::{BincodeSerializer, Serializer},
     test_helpers::{TestAssembler, continuation_frame_payload, first_frame_payload},
@@ -57,13 +61,23 @@ fn decode(bytes: &[u8]) -> Envelope {
     envelope
 }
 
-/// Split one envelope into serialized wire frames.
-fn wire_frames(batch: FragmentBatch) -> Vec<Vec<u8>> {
-    batch
-        .into_iter()
+/// Build a shared outbound packet through the assembly decoder.
+fn outbound_packet(
+    assembly: &ClientAssembly<BincodeSerializer>,
+    envelope: &Envelope,
+) -> SharedPacket {
+    assembly
+        .decode_outbound(&BincodeSerializer, &encode(envelope))
+        .expect("outbound envelope decodes")
+}
+
+/// Split shared fragment views into serialized wire frames.
+fn wire_frames(fragments: &[SharedFragment]) -> Vec<Vec<u8>> {
+    fragments
+        .iter()
         .map(|fragment| {
-            let (header, body) = fragment.into_parts();
-            let encoded = encode_fragment_payload(header, &body).expect("fragment encoding");
+            let encoded = encode_fragment_payload(fragment.header(), fragment.payload_bytes())
+                .expect("fragment encoding");
             encode(&Envelope::new(7, Some(9), encoded))
         })
         .collect()
@@ -74,12 +88,13 @@ fn fragmented_message_round_trips_through_the_assembly_layer() {
     let mut assembly = fragmenting_assembly(Duration::from_secs(30));
     let payload = vec![0xab_u8; 2048];
     let envelope = Envelope::new(7, Some(9), payload.clone());
+    let packet = outbound_packet(&assembly, &envelope);
     let batch = assembly
-        .fragment_outbound(&envelope)
+        .fragment_outbound(&packet)
         .expect("fragment preparation succeeds")
         .expect("the payload needs more than one fragment");
 
-    let frames = wire_frames(batch);
+    let frames = wire_frames(&batch);
     assert!(frames.len() > 1, "the message must span several frames");
 
     let mut completed = None;
@@ -158,11 +173,12 @@ fn assembler_completes_a_protocol_multi_frame_message() {
 fn abandoned_fragment_series_reports_a_typed_timeout() {
     let mut assembly = fragmenting_assembly(Duration::from_millis(1));
     let envelope = Envelope::new(7, Some(9), vec![0x11_u8; 2048]);
+    let packet = outbound_packet(&assembly, &envelope);
     let batch = assembly
-        .fragment_outbound(&envelope)
+        .fragment_outbound(&packet)
         .expect("fragment preparation succeeds")
         .expect("the payload needs more than one fragment");
-    let frames = wire_frames(batch);
+    let frames = wire_frames(&batch);
     let first = frames.first().expect("a first fragment");
     let second = frames.get(1).expect("a continuation fragment");
 
@@ -206,10 +222,13 @@ proptest! {
     ) {
         let mut assembly = fragmenting_assembly(Duration::from_secs(30));
         let envelope = Envelope::new(7, Some(9), payload.clone());
+        let packet = outbound_packet(&assembly, &envelope);
         let batch = assembly
-            .fragment_outbound(&envelope)
+            .fragment_outbound(&packet)
             .expect("fragment preparation succeeds");
-        let frames = batch.map_or_else(|| vec![encode(&envelope)], wire_frames);
+        let frames = batch
+            .as_deref()
+            .map_or_else(|| vec![encode(&envelope)], wire_frames);
 
         let mut completed = None;
         for frame in &frames {

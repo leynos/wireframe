@@ -7,8 +7,9 @@
 //! in a benchmark report.
 //!
 //! Some assertions here state the pre-migration totals on purpose: roadmap
-//! items `11.1.1` and `11.1.2` remove the copies they count, so their failure
-//! is the signal that the migration arrived. The register in
+//! item `11.1.2` removes the serializer copy, while the inbound copy remains
+//! for a later envelope migration, so their failure is the signal that the
+//! relevant migration arrived. The register in
 //! `docs/zero-copy-benchmark-baselines.md` records which test each item flips;
 //! the [`inversion_register`] module checks that it names tests that still
 //! exist in this file and in the allocation target.
@@ -189,7 +190,10 @@ fn inbound_decode_copies_the_payload_once(#[case] payload_class: PayloadClass) {
     );
     assert_eq!(
         copied.deserialized, payload_len,
-        "inbound decode must copy exactly one payload; roadmap item 11.1.1 drives this to zero"
+        concat!(
+            "inbound decode must copy exactly one payload; ",
+            "outbound packet storage does not change this seam"
+        )
     );
     assert_eq!(
         copied.serialized, 0,

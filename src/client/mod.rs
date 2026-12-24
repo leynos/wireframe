@@ -31,6 +31,8 @@ mod hooks;
 mod messaging;
 pub mod multiplex;
 mod operation_helpers;
+#[cfg(test)]
+mod payload_observer;
 #[cfg(feature = "pool")]
 mod pool;
 mod preamble_builder;

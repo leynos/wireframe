@@ -727,6 +727,39 @@ so a terminal first fragment follows the same index rule as a partial one. The
 [fragment design](generic-message-fragmentation-and-re-assembly-design.md)
 describes the surrounding reassembly boundary.
 
+### Shared outbound packet storage
+
+The server `fragment_packet` path and the client `send_fragmented` path share
+one payload allocation across a fragment batch. `src/fragment/shared.rs` holds
+the crate-private `SharedPacket` owner (route, correlation and `bytes::Bytes`),
+`SharedFragment` views, and `SharedFragmentBatch`; the checked cursor walk
+lives in `src/fragment/plan.rs` and feeds both the public owned
+`Fragmenter::fragment_bytes` path and the crate-private
+`Fragmenter::fragment_shared` path. `Fragmenter::with_fresh_id` is the one
+identifier allocation point for a fragmentation call.
+
+Keep views batch-local: a `SharedFragment` borrows the owner's allocation and
+must not be stored on `ClientAssembly`, `FramePipeline`, or any other
+connection state. Pass a view to `encode_fragment_payload` by borrow rather
+than copying it. Singleton payloads take no views, and
+`SharedPacket::into_fragment_parts` recovers the sole vector for pass-through
+at the existing `FragmentParts` boundary. `encode_fragment_payload` still
+materializes the contiguous wire vector, and the public `Fragmenter` API still
+returns owned frames for short-lived borrowed inputs; serializer output stays
+`Vec<u8>` until roadmap item `11.1.2`; and `ClientAssembly::decode_outbound`
+still copies the payload through `parse_envelope` into a fresh `Envelope`
+vector. Shared views span the fragment batch from that decoded owner onward, so
+the outbound path is not end-to-end copy-free. See
+[ADR 033](adrs/adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md)
+and the
+[fragment design](generic-message-fragmentation-and-re-assembly-design.md#53-shared-packet-storage-december-2026).
+
+Evidence for this boundary is sampled: pointer-sharing unit tests check view
+addresses against the live owner, a `proptest` compares against a slice
+`chunks` oracle, driver and behaviour tests cover failure classification, and a
+loopback TCP capture pins the wire bytes. No new Kani or Verus obligation is
+introduced because the partition arithmetic and errors are reused.
+
 ### Inactivity deadline
 
 `src/inactivity/` owns the per-connection inactivity deadline recorded in
@@ -1026,11 +1059,12 @@ The pieces are:
   `TcpStream` recipe, and `connect_with(stream)` for the recipe's selected
   stream type. `WireframeClientBuilder::for_stream` re-types the recipe before
   callbacks are registered.
-- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`.
-  Its `ClientLengthDelimitedDecoder` classifies buffered input with the
-  crate-visible `BufferState::classify_with` and passes only complete or
-  oversized frames to `tokio_util`'s `LengthDelimitedCodec`. An incomplete
-  frame therefore stays in `Framed`'s read buffer. Its frame type is
+- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec` and
+  delegates its frame-length clamp to the shared `clamp_frame_length` helper in
+  `src/codec/mod.rs`. Its `ClientLengthDelimitedDecoder` classifies buffered
+  input with the crate-visible `BufferState::classify_with` and passes only
+  complete or oversized frames to `tokio_util`'s `LengthDelimitedCodec`. An
+  incomplete frame therefore stays in `Framed`'s read buffer. Its frame type is
   `BytesMut`, the type the inner decoder yields, so the default receive path
   gains no copy.
 - `src/client/transport.rs` — the consuming operations for any transport:
@@ -1038,6 +1072,17 @@ The pieces are:
   the stream with the framing buffer followed by any unreplayed rewind leftover.
 - `src/client/tcp_transport.rs` — the `tcp_stream` accessor that applies only
   to a client over `RewindStream<TcpStream>`, for any codec.
+
+The inclusive 64-byte to 16-MiB frame-length range (`MIN_FRAME_LENGTH`,
+`MAX_FRAME_LENGTH`) and the `clamp_frame_length` helper are owned by
+`src/codec/mod.rs`. `ClientCodecConfig::max_frame_length` and
+`LengthDelimitedFrameCodec::new` both use that helper, and
+`WireframeApp::buffer_capacity` delegates to the server constructor. The clamp
+bounds the configured maximum only; custom `FrameCodec` implementations define
+their own limits. The
+[ADR 022 addendum](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md#addendum-2026-12-24-shared-legacy-frame-length-clamp)
+records the rationale and distinguishes the legacy clamp from RFC 0007's
+proposed fallible policy construction.
 
 The client relies on two provided `FrameCodec` methods. Keep both contracts in
 mind when writing or wrapping a codec:

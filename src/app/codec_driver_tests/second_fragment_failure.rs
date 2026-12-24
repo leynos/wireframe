@@ -2,8 +2,8 @@
 //!
 //! A fragmented response that fails part-way leaves the peer with an
 //! incomplete fragment series. These tests pin the contract that the failure
-//! is reported, the remaining fragments are discarded rather than retried, and
-//! the pipeline retains no output.
+//! is reported, a pending third fragment is discarded rather than written or
+//! retried, and the pipeline retains no output.
 
 use std::{
     io,
@@ -89,11 +89,23 @@ fn fragmenting_config() -> FragmentationConfig {
         .expect("frame budget must exceed fragmentation overhead")
 }
 
-/// Payload long enough to produce more than one fragment under
+/// Payload long enough to produce at least three fragments under
 /// [`fragmenting_config`].
 fn multi_fragment_payload() -> Vec<u8> {
     let payload_cap = fragmenting_config().fragment_payload_cap.get();
-    vec![7; payload_cap.saturating_add(16)]
+    vec![7; payload_cap.saturating_mul(2).saturating_add(1)]
+}
+
+/// Guard the fixture shape: after the second write fails, a third fragment
+/// must still be pending so the tests can prove it is discarded.
+fn assert_a_third_fragment_is_pending() {
+    let payload_cap = fragmenting_config().fragment_payload_cap.get();
+    let length = multi_fragment_payload().len();
+    assert!(
+        length > payload_cap.saturating_mul(2),
+        "the fixture payload must span at least three fragments: {length} bytes with payload cap \
+         {payload_cap}"
+    );
 }
 
 /// Pipeline already holding one envelope split across several fragments.
@@ -113,6 +125,7 @@ fn failing_framed(codec: &TestCodec) -> Framed<FailingWriter, ConnectionCodec<Te
 /// A failure on the second fragment is reported and abandons the rest.
 #[tokio::test]
 async fn flush_reports_a_failure_on_the_second_fragment() {
+    assert_a_third_fragment_is_pending();
     let mut pipeline = fragmented_pipeline();
     let codec = TestCodec::default();
     let mut framed = failing_framed(&codec);
@@ -135,7 +148,7 @@ async fn flush_reports_a_failure_on_the_second_fragment() {
     assert_eq!(
         framed.get_ref().attempts(),
         2,
-        "the flush must stop at the failed write rather than retry"
+        "the flush must stop at the failed second write and never attempt a third"
     );
     assert!(
         pipeline.drain_output().is_empty(),
@@ -146,6 +159,7 @@ async fn flush_reports_a_failure_on_the_second_fragment() {
 /// `send_frame` surfaces the same second-fragment failure to the actor.
 #[tokio::test]
 async fn send_frame_reports_a_failure_on_the_second_fragment() {
+    assert_a_third_fragment_is_pending();
     // The sink fragments through the pipeline, so the pipeline must carry the
     // fragmentation config even though it starts empty.
     let mut pipeline: FramePipeline<Bytes> = FramePipeline::new(Some(fragmenting_config()));
@@ -166,7 +180,7 @@ async fn send_frame_reports_a_failure_on_the_second_fragment() {
     assert_eq!(
         framed.get_ref().attempts(),
         2,
-        "the sink must stop at the failed write rather than retry"
+        "the sink must stop at the failed second write and never attempt a third"
     );
     assert!(
         pipeline.drain_output().is_empty(),

@@ -530,7 +530,7 @@ slice; packet storage and the remaining public API migration stay separate.
 Establish shared ownership at serializer and packet boundaries, then use the
 ownership and wire evidence to guide channel and replay-buffer migration.
 
-- [ ] 11.1.1. Convert internal packet payload storage to the approved
+- [x] 11.1.1. Convert internal packet payload storage to the approved
   zero-copy-capable byte representation. Requires 10.1.1. Serializer output is
   tracked by 11.1.2.
 - [ ] 11.1.2. Deliver shared serializer output through server and no-hook
@@ -555,7 +555,7 @@ ownership and wire evidence to guide channel and replay-buffer migration.
     custom serializers, hook mutation/order, and serialize/send failures.
     Success: record each supported combination and passing test evidence.
   - Packet storage is not a prerequisite for this serializer-only slice.
-    Keep 11.1.1 and 12.2.1 open for their remaining packet and hook work.
+    Keep 12.2.1 open for its remaining hook work.
 - [ ] 11.1.3. Update zero-copy-capable internal channels and replay buffers
   identified in the inventory so they no longer force `Vec<u8>` hand-offs.
   Requires 11.1.1.
