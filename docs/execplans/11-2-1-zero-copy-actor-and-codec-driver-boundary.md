@@ -163,7 +163,7 @@ Categories are enforced independently. Reaching any limit sets the status to
 Recorded 2026-12-24: the revised tolerances in `D11` (3,600 code lines and 25
 non-ExecPlan files) are accepted under the owner's standing direction to
 deliver and merge. Measured code churn is 3,575 lines across 19 non-ExecPlan
-code files; documentation churn is 128 lines across five files; the total is 24
+code files; documentation churn is 130 lines across five files; the total is 24
 files, within the revised file budget (19 code plus five documentation files).
 
 The one comparable plan with a recorded revision is
@@ -407,7 +407,7 @@ plan records a numeric revision.
   and 25 non-ExecPlan files) were disclosed in this plan and the PR
   description; the owner's standing direction to deliver the pull request
   through equilibrium and merge accepts the revision. After the assessment
-  repairs the measured total is 3,575 code lines across 19 code files, plus 128
+  repairs the measured total is 3,575 code lines across 19 code files, plus 130
   documentation lines across five files, for 24 files overall. Scope and
   evidence coverage are as approved. Date/Author: 2026-12-24, implementation
   agent.
