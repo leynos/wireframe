@@ -1,6 +1,7 @@
 # 11.1.1 Convert internal packet payload storage to shared bytes
 
-Status: APPROVED
+Status: COMPLETE (2026-12-24), with unapproved tolerance deviation recorded for
+review under Outcomes & retrospective
 
 ## Purpose / big picture
 
@@ -509,3 +510,8 @@ contract changed.
 Initial draft incorporates the Wyvern survey and expert review. Owner approved
 the plan on 2026-12-24; implementation completed, and the tolerance deviation
 is recorded under Outcomes & retrospective.
+
+- 2026-12-24: Status updated to `COMPLETE` after M1 to M3 and the hosted
+  pre-merge review found `APPROVED` stale; the unapproved tolerance deviation
+  remains recorded in the status line and under Outcomes & retrospective. No
+  requirements, API or milestone scope changed.
