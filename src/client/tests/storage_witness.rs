@@ -19,7 +19,15 @@ use pretty_assertions::assert_eq;
 use tokio::io::DuplexStream;
 use tokio_util::codec::{Decoder, Encoder};
 
-use crate::{app::Envelope, client::WireframeClient, codec::FrameCodec};
+use crate::{
+    app::Envelope,
+    client::{
+        ClientCodecConfig,
+        WireframeClient,
+        codec_config::{ClientLengthDelimitedDecoder, ClientLengthDelimitedEncoder},
+    },
+    codec::FrameCodec,
+};
 
 /// Payload size the witness uses.
 const PAYLOAD_BYTES: usize = 48;
@@ -99,16 +107,81 @@ impl FrameCodec for RecordingCodec {
     fn max_frame_length(&self) -> usize { 1024 }
 }
 
-/// The hook allocation reaches the encoder without a copy.
-#[tokio::test]
-async fn client_hook_output_reaches_the_encoder_without_copying() {
+/// Default client codec wrapper that records addresses at wrap and encode.
+#[derive(Clone)]
+struct DefaultObservingCodec {
+    /// Inner default client codec.
+    inner: ClientCodecConfig,
+    /// Cell holding the address after the default conversion.
+    wrap_address: Arc<AtomicUsize>,
+    /// Cell holding the address at the encoder.
+    frame_address: Arc<AtomicUsize>,
+}
+
+/// Default codec encoder that records the frame payload address.
+struct DefaultObservingEncoder {
+    /// Inner default codec encoder.
+    inner: ClientLengthDelimitedEncoder,
+    /// Cell holding the address at the encoder.
+    address: Arc<AtomicUsize>,
+}
+
+impl Encoder<BytesMut> for DefaultObservingEncoder {
+    type Error = io::Error;
+
+    fn encode(&mut self, item: BytesMut, dst: &mut BytesMut) -> io::Result<()> {
+        self.address.store(item.as_ptr().addr(), Ordering::SeqCst);
+        self.inner.encode(item, dst)
+    }
+}
+
+impl FrameCodec for DefaultObservingCodec {
+    type Frame = BytesMut;
+    type Decoder = ClientLengthDelimitedDecoder;
+    type Encoder = DefaultObservingEncoder;
+
+    fn decoder(&self) -> Self::Decoder { self.inner.decoder() }
+
+    fn encoder(&self) -> Self::Encoder {
+        DefaultObservingEncoder {
+            inner: self.inner.encoder(),
+            address: Arc::clone(&self.frame_address),
+        }
+    }
+
+    fn frame_payload(frame: &Self::Frame) -> &[u8] { ClientCodecConfig::frame_payload(frame) }
+
+    fn frame_payload_bytes(frame: &Self::Frame) -> Bytes {
+        ClientCodecConfig::frame_payload_bytes(frame)
+    }
+
+    fn into_payload_buffer(frame: Self::Frame) -> BytesMut {
+        ClientCodecConfig::into_payload_buffer(frame)
+    }
+
+    fn wrap_payload(&self, payload: Bytes) -> Self::Frame {
+        let frame = self.inner.wrap_payload(payload);
+        self.wrap_address
+            .store(frame.as_ptr().addr(), Ordering::SeqCst);
+        frame
+    }
+
+    fn max_frame_length(&self) -> usize {
+        <ClientCodecConfig as FrameCodec>::max_frame_length(&self.inner)
+    }
+
+    fn max_payload_length(&self) -> usize {
+        <ClientCodecConfig as FrameCodec>::max_payload_length(&self.inner)
+    }
+}
+
+/// Drive one client send and return the hook, wrap, and encoder addresses.
+async fn client_handoff_addresses<F: FrameCodec>(
+    codec: F,
+    wrap_address: &Arc<AtomicUsize>,
+    frame_address: &Arc<AtomicUsize>,
+) -> (usize, usize, usize) {
     let hook_address = Arc::new(AtomicUsize::new(0));
-    let wrap_address = Arc::new(AtomicUsize::new(0));
-    let frame_address = Arc::new(AtomicUsize::new(0));
-    let codec = RecordingCodec {
-        wrap_address: Arc::clone(&wrap_address),
-        frame_address: Arc::clone(&frame_address),
-    };
     let hook_slot = Arc::clone(&hook_address);
     let (client_stream, _peer) = tokio::io::duplex(4096);
     let mut client = WireframeClient::builder()
@@ -120,17 +193,30 @@ async fn client_hook_output_reaches_the_encoder_without_copying() {
         .connect_with(client_stream)
         .await
         .expect("the client should connect over the duplex stream");
-
     let payload = vec![0x5a; PAYLOAD_BYTES];
     client
         .send(&Envelope::new(7, Some(9), payload))
         .await
         .expect("the client send should succeed");
     drop(client);
+    (
+        hook_address.load(Ordering::SeqCst),
+        wrap_address.load(Ordering::SeqCst),
+        frame_address.load(Ordering::SeqCst),
+    )
+}
 
-    let hook = hook_address.load(Ordering::SeqCst);
-    let wrapped = wrap_address.load(Ordering::SeqCst);
-    let encoded = frame_address.load(Ordering::SeqCst);
+/// The hook allocation reaches the encoder without a copy.
+#[tokio::test]
+async fn client_hook_output_reaches_the_encoder_without_copying() {
+    let wrap_address = Arc::new(AtomicUsize::new(0));
+    let frame_address = Arc::new(AtomicUsize::new(0));
+    let codec = RecordingCodec {
+        wrap_address: Arc::clone(&wrap_address),
+        frame_address: Arc::clone(&frame_address),
+    };
+    let (hook, wrapped, encoded) =
+        client_handoff_addresses(codec, &wrap_address, &frame_address).await;
     assert_ne!(hook, 0, "the hook must record the vector address");
     assert_eq!(
         wrapped, hook,
@@ -139,5 +225,28 @@ async fn client_hook_output_reaches_the_encoder_without_copying() {
     assert_eq!(
         encoded, hook,
         "the encoded frame must carry the hook's allocation"
+    );
+}
+
+/// The default codec's wrap conversion reaches its encoder without copying.
+#[tokio::test]
+async fn default_codec_hand_off_reaches_the_encoder_without_copying() {
+    let wrap_address = Arc::new(AtomicUsize::new(0));
+    let frame_address = Arc::new(AtomicUsize::new(0));
+    let codec = DefaultObservingCodec {
+        inner: ClientCodecConfig::default(),
+        wrap_address: Arc::clone(&wrap_address),
+        frame_address: Arc::clone(&frame_address),
+    };
+    let (hook, wrapped, encoded) =
+        client_handoff_addresses(codec, &wrap_address, &frame_address).await;
+    assert_ne!(hook, 0, "the hook must record the vector address");
+    assert_eq!(
+        wrapped, hook,
+        "the default codec must reuse the hook allocation when wrapping"
+    );
+    assert_eq!(
+        encoded, hook,
+        "the default codec encoder must receive the hook's allocation"
     );
 }

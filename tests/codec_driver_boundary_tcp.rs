@@ -205,6 +205,24 @@ async fn wait_for_push_handle(log: &HookLog) -> TestResult<PushHandle<Bytes>> {
     }
 }
 
+/// Wait for the connection's completion hook to be recorded.
+async fn wait_for_command_end(log: &HookLog) -> TestResult<()> {
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    loop {
+        if log
+            .events()
+            .iter()
+            .any(|event| matches!(event, Event::CommandEnd))
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("on_command_end did not run before the timeout".into());
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Build a fragmentation configuration and its payload cap.
 fn fragmentation() -> TestResult<(FragmentationConfig, usize)> {
     let message_cap = NonZeroUsize::new(MESSAGE_CAP).ok_or("message cap must be non-zero")?;

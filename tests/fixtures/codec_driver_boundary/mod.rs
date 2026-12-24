@@ -10,7 +10,7 @@ mod support;
 
 use std::{
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 use bytes::Bytes;
@@ -126,6 +126,8 @@ pub struct CodecDriverBoundaryWorld {
     prepared: Option<PreparedApp<BincodeSerializer, (), Envelope>>,
     /// Bytes captured before the scripted write failure.
     stream_captured: Option<Vec<u8>>,
+    /// Number of write attempts the scripted stream observed.
+    stream_attempts: Option<usize>,
     /// Error text reported by the failing connection.
     stream_error: Option<String>,
     /// Expected wire bytes of the first fragment frame.
@@ -167,6 +169,7 @@ pub fn codec_driver_boundary_world() -> TestResult<CodecDriverBoundaryWorld> {
         pushed: None,
         prepared: None,
         stream_captured: None,
+        stream_attempts: None,
         stream_error: None,
         expected_first_fragment: None,
         client_addr: None,
@@ -323,8 +326,10 @@ impl CodecDriverBoundaryWorld {
             encode_default_frame(&serialize_envelope(ROUTE, Some(CORRELATION), b"request")?)?;
         let stream = ScriptedStream::new(request);
         let captured = stream.captured_handle();
+        let attempts = stream.attempts_handle();
         let result = prepared.handle_connection_result(stream).await;
         self.stream_captured = Some(lock(&captured).clone());
+        self.stream_attempts = Some(attempts.load(Ordering::SeqCst));
         self.stream_error = result.err().map(|error| error.to_string());
         Ok(())
     }

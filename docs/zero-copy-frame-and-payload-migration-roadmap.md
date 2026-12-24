@@ -149,7 +149,7 @@ Success is measured by the following outcomes:
 
   Evidence: `EV-tcp-suite`, `EV-bdd`, `EV-stage-order`, `EV-storage-witness`,
   `EV-bridge-independence`, and `EV-no-production-diff` in the
-  [11.2.1 ExecPlan](../execplans/11-2-1-zero-copy-actor-and-codec-driver-boundary.md#artefacts-and-notes).
+  [11.2.1 ExecPlan](execplans/11-2-1-zero-copy-actor-and-codec-driver-boundary.md#artefacts-and-notes).
   The client codec driver remains a deviation tracked by roadmap item 11.2.4.
 - [ ] 2.2.2. Remove core `Vec<u8>` frame bridges that exist only because the
   actor and codec layers were previously misaligned. Requires 2.2.1.

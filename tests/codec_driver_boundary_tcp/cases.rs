@@ -166,6 +166,7 @@ async fn push_then_reply_runs_before_send_once_per_frame() -> TestResult<()> {
         marked(serialized.clone()),
         "the reply is hooked once on the wire"
     );
+    wait_for_command_end(&log).await?;
     assert_eq!(
         log.events(),
         vec![
@@ -214,6 +215,7 @@ async fn streamed_reply_writes_terminator_before_command_end() -> TestResult<()>
         marked(terminator.to_vec()),
         "the terminator is written as supplied after the hook"
     );
+    wait_for_command_end(&log).await?;
     assert_eq!(
         log.events(),
         vec![
@@ -247,6 +249,7 @@ async fn before_send_mutation_reaches_the_wire() -> TestResult<()> {
         marked(serialized.clone()),
         "the hook mutation must reach the wire"
     );
+    wait_for_command_end(&log).await?;
     assert_eq!(
         log.events(),
         vec![

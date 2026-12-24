@@ -738,7 +738,9 @@ emit their own frame, as deviations recorded in the 2026-12-24
 [ADR 010](adrs/adr-0010-transport-frame-boundary-for-the-zero-copy-migration.md#addendum-boundary-evidence-and-client-symmetry-2026-12-24)
 addendum. `tests/client_emission_boundary_tcp.rs` and
 `src/client/tests/storage_witness.rs` characterize those sites so the roadmap
-item 11.2.4 refactor keeps them green.
+item 11.2.4 refactor keeps them green; the client witnesses cover both a
+recording codec and the default client codec's `BytesMut` conversion, proving
+the hook allocation reaches the encoder in either case.
 
 A new emission path is not complete until the boundary suites cover it and it
 is added to the production `wrap_payload` inventory; until the durable guard in

@@ -10,7 +10,12 @@ use std::{
     io,
     num::NonZeroUsize,
     pin::Pin,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc,
+        Mutex,
+        PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -187,7 +192,7 @@ pub(super) struct ScriptedStream {
     /// Offset of the next byte to replay.
     read_pos: usize,
     /// Number of write attempts so far.
-    writes: usize,
+    attempts: Arc<AtomicUsize>,
     /// Bytes accepted by earlier write attempts.
     captured: Arc<Mutex<Vec<u8>>>,
 }
@@ -198,13 +203,16 @@ impl ScriptedStream {
         Self {
             input,
             read_pos: 0,
-            writes: 0,
+            attempts: Arc::new(AtomicUsize::new(0)),
             captured: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// Share the buffer of bytes accepted by earlier write attempts.
     pub(super) fn captured_handle(&self) -> Arc<Mutex<Vec<u8>>> { Arc::clone(&self.captured) }
+
+    /// Share the write-attempt count.
+    pub(super) fn attempts_handle(&self) -> Arc<AtomicUsize> { Arc::clone(&self.attempts) }
 }
 
 impl AsyncRead for ScriptedStream {
@@ -231,13 +239,13 @@ impl AsyncWrite for ScriptedStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.writes == 1 {
+        let attempt = this.attempts.fetch_add(1, Ordering::SeqCst);
+        if attempt == 1 {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "scripted write failure",
             )));
         }
-        this.writes += 1;
         lock(&this.captured).extend_from_slice(buf);
         Poll::Ready(Ok(buf.len()))
     }

@@ -169,6 +169,13 @@ impl CodecDriverBoundaryWorld {
 
     /// Check the failed second write ended the connection with an error.
     pub(crate) fn assert_write_error_reported(&self) -> TestResult<()> {
+        let attempts = self.stream_attempts.ok_or_else(|| {
+            TestError::Msg("the connection write attempts were not recorded".into())
+        })?;
+        ensure(
+            attempts == 2,
+            format!("expected two write attempts, observed {attempts}"),
+        )?;
         let error = self
             .stream_error
             .as_ref()

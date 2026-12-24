@@ -97,7 +97,7 @@ struct ScriptedStream {
     /// Offset of the next byte to replay.
     read_pos: usize,
     /// Number of write attempts so far.
-    writes: usize,
+    attempts: Arc<AtomicUsize>,
     /// Zero-based write attempt that fails.
     fail_on_write: usize,
     /// Bytes accepted by earlier write attempts.
@@ -110,7 +110,7 @@ impl ScriptedStream {
         Self {
             input,
             read_pos: 0,
-            writes: 0,
+            attempts: Arc::new(AtomicUsize::new(0)),
             fail_on_write,
             captured: Arc::new(Mutex::new(Vec::new())),
         }
@@ -118,6 +118,9 @@ impl ScriptedStream {
 
     /// Share the buffer of bytes accepted by earlier write attempts.
     fn captured_handle(&self) -> Arc<Mutex<Vec<u8>>> { Arc::clone(&self.captured) }
+
+    /// Share the write-attempt count.
+    fn attempts_handle(&self) -> Arc<AtomicUsize> { Arc::clone(&self.attempts) }
 }
 
 impl AsyncRead for ScriptedStream {
@@ -144,13 +147,13 @@ impl AsyncWrite for ScriptedStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.writes == this.fail_on_write {
+        let attempt = this.attempts.fetch_add(1, Ordering::SeqCst);
+        if attempt == this.fail_on_write {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "scripted write failure",
             )));
         }
-        this.writes += 1;
         this.captured
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -254,6 +257,7 @@ async fn write_failure_stops_fragment_batch_and_tears_down_once() -> TestResult<
         .map_err(|error| format!("prepare failed: {error}"))?;
     let stream = ScriptedStream::new(request_wire()?, 1);
     let captured_handle = stream.captured_handle();
+    let attempts_handle = stream.attempts_handle();
 
     let error = prepared
         .handle_connection_result(stream)
@@ -276,6 +280,11 @@ async fn write_failure_stops_fragment_batch_and_tears_down_once() -> TestResult<
         &captured_snapshot(&captured_handle),
         eq(&expected),
         "the peer receives exactly the first fragment frame"
+    );
+    assert_that!(
+        attempts_handle.load(Ordering::SeqCst),
+        eq(2usize),
+        "the failed second write stops the batch before another fragment is attempted"
     );
     assert_that!(
         teardown_calls.load(Ordering::SeqCst),
