@@ -1065,12 +1065,15 @@ Unbounded trace theorem: `L-trace-once`, `L-no-issue-after-close` and
 - Non-vacuity: a witness lemma exhibits a concrete trace (issue, issue, settle
   0, close, settle 1) satisfying every precondition. The separate weak-guard
   control in `verus/native_settlement/negative.rs` proves a counterexample
-  settles one ticket twice. A second negative-control run on 2026-12-24
-  replaced the `t ∈ out` guard in `verus/native_settlement/model.rs` with
-  `t < next` and ran `make verus`: the proof failed at
-  `lemma_done_member_blocks_settle` (`lemmas_trace.rs:77:9`, postcondition
-  `!step_succeeds(...)`) with `23 verified, 1 errors`; the source was restored
-  afterwards.
+  settles one ticket twice. A second negative-control run on 2026-12-24 in
+  `verus/native_settlement/model.rs` removed the `done` and `out` membership
+  checks from the settle branch of `step`, leaving an unconditional success for
+  any `ticket < next` (the same shape as `step_with_weak_guard`), and ran
+  `make verus`: the proof failed at `lemma_done_member_blocks_settle`
+  (`lemmas_trace.rs:77:9`, postcondition `!step_succeeds(...)`) with
+  `23 verified, 1 errors`; the source was restored afterwards. Removing the
+  `out` check alone would not reproduce this, because `step` already rejects a
+  settled ticket through its `done` check before reaching `out`.
 - Residual gap, stated plainly: this is a model proof. Its link to production
   is `L-refines`, checked by Kani for capacity 3 and sampled by `proptest` for
   other capacities. It is not a proof of the Rust source.
@@ -1787,7 +1790,8 @@ and nothing else.
   EP-M4 drain test uses an instrumented `PendingWrite` transport plus a
   test-support `ConnectionDrain` seam, so the drain is requested only after a
   pending write is deterministically observed. Recorded the executed Verus
-  negative-control run (`t ∈ out` guard weakened to `ticket < next`:
+  negative-control run (the `done` and `out` membership checks removed from the
+  settle branch of `step`, admitting any `ticket < next`:
   `23 verified, 1 errors` at `lemmas_trace.rs:77:9`) and clarified that the
   ledger proptest writes no regression file because its fixed-seed runner has
   no source file. Updated D14, the Verification plan and the guides.

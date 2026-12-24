@@ -1228,10 +1228,14 @@ abstraction function α to the production fields. The file proves:
   every issued ticket.
 - A witness trace settles two tickets once each, and a negative-control trace
   under the weakened `ticket < next` guard settles the same ticket twice.
-- A negative-control run on 2026-12-24 weakened the `t ∈ out` guard in
-  `verus/native_settlement/model.rs` to `ticket < next` and ran `make verus`:
+- A negative-control run on 2026-12-24 removed the `done` and `out` membership
+  checks from the settle branch of `step` in
+  `verus/native_settlement/model.rs`, leaving an unconditional success for any
+  `ticket < next` (the shape of `step_with_weak_guard`), and ran `make verus`:
   `lemma_done_member_blocks_settle` failed (`lemmas_trace.rs:77:9`) with
-  `23 verified, 1 errors`; the source was restored afterwards.
+  `23 verified, 1 errors`; the source was restored afterwards. Removing only the
+  `out` check would still reject a settled ticket through the preceding `done`
+  check.
 
 The headers trust-boundary list is the bridge: the proof is of the model, not
 of the Rust source. Kani and the proptest oracle check the production step for
