@@ -571,6 +571,9 @@ ownership and wire evidence to guide channel and replay-buffer migration.
 - [ ] 11.2.3. Add allocation and pointer-reuse regressions for the internal
   byte hand-off path on the default codec and at least one protocol-native
   codec. Requires 11.1.2 and 11.2.1.
+- [ ] 11.2.4. Give the client one codec driver that owns framing and emission,
+  symmetrical with the server's, so no client send path calls
+  `FrameCodec::wrap_payload` outside it. Requires 11.1.1.
 
 ## 12. Public API migration
 

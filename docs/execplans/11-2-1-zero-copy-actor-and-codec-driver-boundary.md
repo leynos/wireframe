@@ -5,9 +5,10 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: APPROVED (owner go-ahead received 2026-12-24; scope: Option B now,
-Option C as a follow-on item. Owner decision item 2 is unanswered, so 11.2.1
-stays unticked unless the owner says otherwise)
+Status: COMPLETE (owner go-ahead received 2026-12-24; Option B evidence and
+documentation landed. Owner decision item 2 is unanswered, so 11.2.1 stays
+unticked unless the owner says otherwise. Code-churn tolerance deviation is
+recorded in D11 for owner ratification.)
 
 Branch: `11-2-1-zero-copy-actor-and-codec-driver-boundary`
 
@@ -158,6 +159,11 @@ configuration; Markdown outside `docs/execplans` is documentation. A regenerated
 Categories are enforced independently. Reaching any limit sets the status to
 `BLOCKED`, with options recorded in `Decision log`, until the owner decides.
 
+Recorded 2026-12-24: measured code churn is 3,417 lines across 19 non-ExecPlan
+files, above the 1,700 estimate; see `D11`. Documentation churn is 128 lines
+across five files, within the 300-line budget, and the 24-file budget is met
+exactly (19 code plus five documentation files).
+
 The one comparable plan with a recorded revision is
 `docs/execplans/10-2-2-record-benchmark-acceptance-thresholds.md`: its code
 budget rose from 800 to 1,800 net lines (1,879 measured, accepted on
@@ -224,7 +230,11 @@ plan records a numeric revision.
   feature, bridge experiment and eight seeded-fault controls. Focused runs exit
   0; bridge transcript and fault logs are recorded in `Artefacts and notes`.
 - [x] `EP-M1` Evidence: characterization suites, witnesses, bridge experiment.
-- [ ] `EP-M2` Documentation and delivery closure.
+- [x] (2026-12-24 07:55Z) `EP-M2` documentation landed: ADR 010 addendum,
+  developers' guide, inventory coordination notes, migration roadmap, roadmap
+  item 11.2.4 and issues #1140 and #1141. `EV-no-production-diff` is empty; all
+  evidence identifiers are filled in.
+- [x] `EP-M2` Documentation and delivery closure.
 
 ## Surprises & discoveries
 
@@ -395,8 +405,10 @@ plan records a numeric revision.
   escalates the deviation for ratification and does not silently rewrite the
   tolerance. The proposed revision is a 3,600-line code tolerance; the 24-file
   budget still holds (19 code plus five documentation files). Scope and
-  evidence coverage are as approved. Date/Author: 2026-12-24, implementation
-  agent.
+  evidence coverage are as approved. The Clippy repair commits add 40 net
+  lines, so the final measured total is 3,417 lines across the same 19 files,
+  still within the proposed 3,600-line revision. Date/Author: 2026-12-24,
+  implementation agent.
 
 ## Outcomes & retrospective
 
@@ -406,6 +418,12 @@ plan records a numeric revision.
   library checks and failed both controls; all eight seeded faults were
   rejected; focused suites exit 0. No production code changed. Code churn
   exceeds the plan estimate and is recorded in `D11`. `EP-M2` remains.
+- (2026-12-24) `EP-M2` complete: the dated ADR 010 addendum, developers' guide
+  paragraphs, inventory and migration roadmap updates, roadmap follow-on 11.2.4
+  and issues #1140 and #1141 are recorded; `EV-no-production-diff` is empty;
+  all evidence identifiers are filled in. Roadmap item 11.2.1 remains unticked
+  pending owner decision item 2; 11.2.2 and 11.2.3 remain open. No copy was
+  removed and no proof is claimed.
 
 ## Context and orientation
 
@@ -587,6 +605,13 @@ REQ-no-hidden-copy  -> GAP-copy-witness    -> EP-M1 -> EV-storage-witness
 REQ-driver-emits    -> GAP-adr-inventory   -> EP-M2 -> EV-emission-inventory, ADR 010 addendum
 REQ-no-shim         -> (preserved)         -> EP-M2 -> EV-no-production-diff
 ```
+
+Reconciled 2026-12-24: `REQ-actor-packet` and `REQ-bridge-free` are evidenced by
+`EV-bridge-independence`; `REQ-explicit-stages` by `EV-tcp-suite`, `EV-bdd` and
+`EV-stage-order`; `REQ-no-hidden-copy` by `EV-storage-witness` and the seeded
+storage faults; `REQ-driver-emits` by `EV-emission-inventory` and the ADR 010
+addendum; `REQ-no-shim` by `EV-no-production-diff`. `GAP-client-driver` remains
+open and is recorded in ADR 010 and roadmap item 11.2.4.
 
 ## Verification plan
 
@@ -1076,7 +1101,12 @@ cargo --config tools/dev-fast/config.toml test --all-features --lib \
 ```
 
 It exits 0 on all six targets; log
-`/tmp/test-boundary-focused2-wireframe-11-2-1.out`.
+`/tmp/test-boundary-focused2-wireframe-11-2-1.out`. After the Clippy repair
+commits at `43f52d92`, the boundary, unit and BDD focused reruns also exit 0;
+logs `/tmp/test-boundary-repair-wireframe-11-2-1.out` and
+`/tmp/test-boundary-bdd-repair2-wireframe-11-2-1.out`. The repair commits
+changed only test code, so the bridge experiment and seeded-fault records at
+`37ae0f92` remain the evidence for those controls.
 
 - `EV-tcp-suite`: that run passes 16 tests in `codec_driver_boundary_tcp` and
   6 in `client_emission_boundary_tcp`.
@@ -1102,8 +1132,27 @@ It exits 0 on all six targets; log
   `git status --short` printed nothing. `cargo check` compiles no doctests; the
   two documentation examples naming `Vec<u8>` (`src/push/queues/builder.rs`,
   `src/push/queues/handle/close.rs`) need only `FrameLike`.
-- `EV-emission-inventory`: pending `EP-M2`.
-- `EV-no-production-diff`: pending `EP-M2`.
+- `EV-emission-inventory`: recorded 2026-12-24 with CodeGraph
+  `codegraph_search_by_pattern` (`wrap_payload\(`, scope `function_body`) on
+  the worktree, applying the exclusion rule. Five production callers remain:
+  `encode_message_frame` (`src/app/outbound_encoding.rs` 22-43), `write_frame`
+  (`src/client/send_pipeline.rs` 155-175), `emit_stream_frame`
+  (`src/client/send_streaming/core.rs` 193-220), `call_payload`
+  (`src/client/multiplex/handle.rs` 190-196), and `call_payload_inner`
+  (`src/client/multiplex/handle.rs` 199-206). This matches the planning
+  transcript; `encode_payloads_with_codec` in `src/testkit/support.rs` and the
+  test/helper wrappers are excluded by the rule. The query returned 33 matches
+  in total; log `/tmp/emission-inventory-wireframe-11-2-1.out`.
+- `EV-no-production-diff`: run 2026-12-24 at the final commit; it exits 0 and
+  prints nothing, log `/tmp/no-production-diff-wireframe-11-2-1.out`:
+
+  ```bash
+  git diff --stat d9cfcd6fd2b98a9674ae5d3d544d572c27ce2e1f -- src \
+    ':(exclude)src/**/tests/**' ':(exclude)src/**/*tests.rs' \
+    ':(exclude)src/app/codec_driver_tests/**'
+  ```
+
+  `docs/users-guide.md` and `CHANGELOG.md` are unchanged.
 
 Seeded-fault controls at `37ae0f92`, each applied alone, reverted with
 `git checkout -- <file>` and confirmed by an empty `git status --short`:
@@ -1253,3 +1302,9 @@ implement, and whether 11.2.1 may be ticked before that client item lands.
 moved to `APPROVED`, with `BASE` recorded as `d9cfcd6f`. Owner decision item 2
 is still unanswered; by the rule already stated, 11.2.1 stays unticked unless
 the owner says otherwise. Scope is unchanged.
+
+2026-12-24, revision 7. `EP-M1` and `EP-M2` completed. The status is `COMPLETE`
+with roadmap item 11.2.1 left unticked pending owner decision item 2. Measured
+code churn is 3,417 lines against the 1,700 estimate; `D11` records the
+deviation and the proposed tolerance revision for owner ratification. Scope and
+evidence coverage are unchanged.
