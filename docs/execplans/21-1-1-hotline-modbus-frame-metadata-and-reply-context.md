@@ -310,10 +310,13 @@ another.
   remains the single `VERUS_PROOF_FILES` entry point (D12 revised).
 - Observation (EP-M4): the driver shutdown fault needs the connection stop
   path over an in-memory duplex stream, which the server-facing public API did
-  not expose. A `doc(hidden)` test-support method
-  `PreparedNativeApp::handle_connection_with_shutdown` (feature `test-support`)
-  closes that gap; production callers keep using `handle_connection_result` or
-  the server.
+  not expose. `doc(hidden)` test-support seams
+  `PreparedNativeApp::handle_connection_with_shutdown` and
+  `PreparedNativeApp::handle_connection_with_drain` (with the `ConnectionDrain`
+  handle, feature `test-support`) close that gap; production callers keep using
+  `handle_connection_result` or the server. The drain test uses `PendingWrite`,
+  an instrumented transport that reports the reply write pending and signals
+  the test, so the drain is requested only after a pending write is observed.
 - Observation (EP-M2): collapsing the server type parameters removes the
   defaulted application parameters that previously let `WireframeServer<_>`
   constrain an unannotated `WireframeApp::default()` in two pass trybuild
@@ -485,15 +488,21 @@ Design decisions made in this plan:
      would hide them from both the cap and the end-of-stream check.
   2. `NativeDriver::release_pending` catches a panic from `adapter.abandon`,
      reports one torn-state error event for the remaining contexts and stops
-     calling the torn adapter; the shared lifecycle also catches a panic from
-     `ConnectionDriver::finish`, still finalizes teardown, and re-raises the
-     processing panic when there is one (otherwise the cleanup panic).
+     calling the torn adapter, then re-raises the caught panic; the shared
+     lifecycle catches a panic from `ConnectionDriver::finish`, still finalizes
+     teardown, and re-raises the processing panic when there is one (otherwise
+     the cleanup panic, including an abandonment panic with clean processing).
   3. The Kani harnesses assert the exact `issue` and `settle` transitions, the
      returned ticket and the successful settle generation, with a symbolic
-     runtime limit; each mutation named in the Verification plan was run and
-     observed to fail.
+     runtime limit; every success and failure must match the outcome and error
+     class the abstract model predicts, and the close harness compares the
+     state before and after `close`. Each mutation named in the Verification
+     plan was run and observed to fail.
   4. The generation source fails closed at exhaustion through a counter type
      that accepts an arbitrary start for boundary tests.
+  5. The EP-M4 drain test uses an instrumented transport that deterministically
+     reports the reply write pending and signals the test before the drain is
+     requested, through a test-support drain seam on `PreparedNativeApp`.
   Rationale: each finding identified a real gap between the plan's contract and
   the shipped code; fixing the code keeps the contract honest. Date/Author:
   2026-12-24, implementation agent after CodeRabbit assessments.
@@ -578,7 +587,9 @@ Conformance check at closure:
   threshold, mainly from hand-authored fixtures, trybuild fixtures, property
   and fault-script tests, the proof split and the toys crate. No escalation
   occurred during implementation because the work was already integrated; this
-  is recorded here for review.
+  is recorded here for review. Disposition: recorded for the owner at review;
+  the plan's tolerances treat these overruns as an exception trigger, and this
+  record is the escalation.
 
 Gate transcript on the tree after the assessment repairs (2026-12-24, outputs
 captured under `/tmp`):
@@ -589,7 +600,7 @@ make markdownlint                 pass (spelling gate pass, 0 issues in 172 file
 make nixie                        pass (Mermaid diagrams validated)
 make lint                         pass (rustdoc, Clippy, Whitaker, python docs,
                                   yamllint, actionlint)
-make test                         pass (4153 passed, 0 failed, 6 ignored, 153 binaries)
+make test                         pass (4154 passed, 0 failed, 6 ignored, 153 binaries)
 make test-bdd                     pass (380 passed, 0 failed)
 make test-ui                      pass (trybuild fixtures, connector UI, loom surface)
 make test-doc                     pass (727 passed, 0 failed, 122 ignored)
@@ -602,7 +613,7 @@ make test-feature-gate            pass
 make test-pool-no-metrics         pass
 make check-loom-warnings          pass (both Loom configurations with -Dwarnings)
 make unsafe-boundary              pass
-make formal-pr                    pass (Kani 0.68.0: 629/4, 583/4, 676/1, 588/6 checks
+make formal-pr                    pass (Kani 0.68.0: 724/4, 672/4, 767/1, 706/6 checks
                                   passed with all covers; Verus: 24 verified, 0 errors)
 ```
 
@@ -943,33 +954,44 @@ Ledger step on production code: `L-step`, `L-fresh`, the three invariants and
   preserve every earlier ordinal (`assert_issue_matches_model`). A successful
   `settle` must remove the named ordinal, lower the occupied count by one,
   preserve every other ordinal, and leave `next_ordinal` and the open flag
-  unchanged (`assert_settle_matches_model`). The close harness settles the
-  first occupied ordinal and checks the same settle postcondition; the settle
-  harness asserts that a successful result is never a foreign-generation
-  ticket. Each Kani run reports six unreachable checks: five
-  `ptr_offset_from::<()>` assertions and one `fmt::Arguments::from_str`
-  shift-left assertion in standard-library code reached only on an assertion's
-  formatting path.
+  unchanged (`assert_settle_matches_model`). Every success and failure must
+  also match the outcome and error class the model predicts:
+  `expected_issue_error` returns `Closed`, `Saturated` or `Exhausted` in the
+  production precedence, `SettleProbe::expected` returns `ForeignSession`,
+  `NeverIssued` or `AlreadySettled` in the production precedence, and
+  `assert_issue_succeeds`, `assert_settle_succeeds`, `assert_issue_fails` and
+  `assert_settle_fails` compare the actual result with that prediction. The
+  close harness snapshots the state before `close`, requires
+  `after_close == (before_next, before_slots, false)`, asserts the closed issue
+  error class, and requires settling the first occupied local ticket to succeed
+  with the model's settle postcondition. Each Kani run reports six unreachable
+  checks: five `ptr_offset_from::<()>` assertions and one
+  `fmt::Arguments::from_str` shift-left assertion in standard-library code
+  reached only on an assertion's formatting path.
 - Non-vacuity: `kani::cover!` for `Saturated`, `Exhausted`, `AlreadySettled`,
   `NeverIssued`, `ForeignSession`, `Closed`, a successful issue into the last
   free slot, and a drained-empty ledger. Each committed mutation below was
   applied to production `src/adapter/ledger/mod.rs` on 2026-12-24, run against
   the named harness, observed to report `VERIFICATION:- FAILED`, and reverted:
 
-  | Mutation                               | Harness                             | Failing check                               |
-  | -------------------------------------- | ----------------------------------- | ------------------------------------------- |
-  | settle leaves the slot occupied        | `verify_settle_preserves_invariant` | `!holds_ordinal(&after.slots, ordinal)`     |
-  | issue ignores the closed flag          | `verify_issue_preserves_invariant`  | `before_open`                               |
-  | `wrapping_add` replaces `checked_add`  | `verify_issue_preserves_invariant`  | `ordinal < ledger.next_ordinal`             |
-  | `>` replaces `>=` in the capacity test | `verify_issue_preserves_invariant`  | `ledger.occupied_count() <= ledger.limit()` |
-  | generation check removed from `settle` | `verify_settle_preserves_invariant` | `ticket.generation() == GENERATION`         |
+  | Mutation                                | Harness                             | Failing check                                |
+  | --------------------------------------- | ----------------------------------- | -------------------------------------------- |
+  | settle leaves the slot occupied         | `verify_settle_preserves_invariant` | `!holds_ordinal(&after.slots, ordinal)`      |
+  | issue ignores the closed flag           | `verify_issue_preserves_invariant`  | `before_open`                                |
+  | `wrapping_add` replaces `checked_add`   | `verify_issue_preserves_invariant`  | `ordinal < ledger.next_ordinal`              |
+  | `>` replaces `>=` in the capacity test  | `verify_issue_preserves_invariant`  | `ledger.occupied_count() <= ledger.limit()`  |
+  | generation check removed from `settle`  | `verify_settle_preserves_invariant` | `ticket.generation() == GENERATION`          |
+  | `close` clears the first slot           | `verify_close_preserves_invariant`  | `after_close == (before.0, before.1, false)` |
+  | issue checks capacity before closed     | `verify_issue_preserves_invariant`  | `Some(error) == expected`                    |
+  | settle checks ordinal before generation | `verify_settle_preserves_invariant` | `Some(error) == expected`                    |
 
   Two of these mutations initially survived: the capacity mutation was masked
   by the slot search while the runtime limit was fixed at the compile-time
   capacity, and the generation mutation returned `NeverIssued` instead of
   `ForeignSession` without any postcondition checking the error class. The
-  symbolic runtime limit and the generation postcondition were added to close
-  both gaps; the other four mutations failed on the first attempt.
+  symbolic runtime limit, the error-class postconditions and the pre-close
+  snapshot were added to close those gaps; the other mutations failed on the
+  first attempt.
 
 Ledger over long traces and varying capacities: the same properties.
 
@@ -984,8 +1006,13 @@ Ledger over long traces and varying capacities: the same properties.
 - Evidence: `cargo test --lib adapter::ledger::properties` fails before the
   ledger exists (unresolved import) and passes after.
 - Non-vacuity: classification counters require each error class and at least
-  one full drain across the run; regression files are committed under
-  `proptest-regressions/`.
+  one full drain across the run. The runner uses a fixed seed
+  (`RngSeed::Fixed(0x5eed_1ed6)`) and `TestRunner::new` with no source file
+  recorded, so proptest's default `SourceParallel` persistence resolves to no
+  file and no ledger regression seed was written; the existing
+  `proptest-regressions/` files belong to the pre-existing envelope and client
+  properties. A failure is reproduced from the seed printed in the failing
+  assertion.
 
 Driver settlement: `INV-driver-once`.
 
@@ -1030,9 +1057,14 @@ Unbounded trace theorem: `L-trace-once`, `L-no-issue-after-close` and
   reporting nothing the verifier was told to accept; and
   `rg -n "assume|admit|external_body" verus` finding nothing.
 - Non-vacuity: a witness lemma exhibits a concrete trace (issue, issue, settle
-  0, close, settle 1) satisfying every precondition. A negative control
-  replaces the `t ∈ out` guard with `t < next`; the proof must then fail at
-  `L-trace-once`.
+  0, close, settle 1) satisfying every precondition. The separate weak-guard
+  control in `verus/native_settlement/negative.rs` proves a counterexample
+  settles one ticket twice. A second negative-control run on 2026-12-24
+  replaced the `t ∈ out` guard in `verus/native_settlement/model.rs` with
+  `t < next` and ran `make verus`: the proof failed at
+  `lemma_done_member_blocks_settle` (`lemmas_trace.rs:77:9`, postcondition
+  `!step_succeeds(...)`) with `23 verified, 1 errors`; the source was restored
+  afterwards.
 - Residual gap, stated plainly: this is a model proof. Its link to production
   is `L-refines`, checked by Kani for capacity 3 and sampled by `proptest` for
   other capacities. It is not a proof of the Rust source.
@@ -1734,8 +1766,22 @@ and nothing else.
   mutation failures; and a fail-closed, injectable generation counter with
   `ResourceKind::SessionGenerations`. Added the EP-M1
   `connection_spawner_service_tests.rs` stub-service test, the EP-M4
-  backpressured-write drain test, the EP-M6 `hotline_silent_consume.rs`
-  two-facade `FX-HL-05` test, and the `ordering.rs` emission-order case used by
-  the mutation check. Recorded the seeded-fault and mutation results in the
+  pending-write drain test, the EP-M6 `hotline_silent_consume.rs` two-facade
+  `FX-HL-05` test, and the `ordering.rs` emission-order case used by the
+  mutation check. Recorded the seeded-fault and mutation results in the
   Verification plan and updated the guides, RFC outcome and ADR addendum. Plan
   revision blob recorded in the ledger after commit.
+- 2026-12-24: addressed the follow-up completeness assessment. `release_pending`
+  re-raises an `abandon` panic after reporting torn state, so a cleanup panic
+  with clean processing is propagated after teardown (new regression test with
+  no earlier processing panic, and both panic tests assert the re-raised
+  payload's message); the Kani harnesses now require the model's outcome and
+  error class for every success and failure, and the close harness compares the
+  state before and after `close` (three further mutations recorded); and the
+  EP-M4 drain test uses an instrumented `PendingWrite` transport plus a
+  test-support `ConnectionDrain` seam, so the drain is requested only after a
+  pending write is deterministically observed. Recorded the executed Verus
+  negative-control run (`t ∈ out` guard weakened to `ticket < next`:
+  `23 verified, 1 errors` at `lemmas_trace.rs:77:9`) and clarified that the
+  ledger proptest writes no regression file because its fixed-seed runner has
+  no source file. Updated D14, the Verification plan and the guides.

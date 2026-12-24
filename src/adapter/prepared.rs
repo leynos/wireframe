@@ -33,6 +33,31 @@ use crate::{
     session::SessionRegistry,
 };
 
+/// Test-support handle for requesting a drain on one native connection.
+///
+/// It wraps the crate-private [`DrainSignal`](crate::close::DrainSignal) so a
+/// harness that owns the transport can drive the connection's drain path
+/// directly. Production callers request a drain through a server's
+/// `stop_with_drain`.
+#[cfg(all(any(test, feature = "test-support"), not(loom)))]
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionDrain {
+    /// Signal shared with the connection driver.
+    drain: crate::close::DrainSignal,
+}
+
+#[cfg(all(any(test, feature = "test-support"), not(loom)))]
+impl ConnectionDrain {
+    /// Request that the connection finish accepted work and close within
+    /// `deadline`.
+    ///
+    /// Returns `true` when this is the first request; a later request leaves
+    /// the first deadline in force.
+    #[must_use]
+    pub fn request(&self, deadline: std::time::Duration) -> bool { self.drain.request(deadline) }
+}
+
 /// A prepared native application that can serve connections.
 pub struct PreparedNativeApp<A, Fr, H, C = ()>
 where
@@ -149,6 +174,36 @@ where
         let stop = ConnectionStop {
             shutdown,
             drain: crate::close::DrainSignal::default(),
+        };
+        self.handle_connection_with(stream, stop, ConnectionOrigin::default())
+            .await
+    }
+
+    /// Serve one connection on a caller-owned transport with an injectable
+    /// drain signal.
+    ///
+    /// This is a test-support seam for driving the graceful drain path over an
+    /// in-memory stream, including a write that is pending when the drain is
+    /// requested. Production callers request a drain through a server's
+    /// `stop_with_drain`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`io::Error`] if stream processing or handler execution
+    /// fails.
+    #[cfg(all(any(test, feature = "test-support"), not(loom)))]
+    #[doc(hidden)]
+    pub async fn handle_connection_with_drain<W>(
+        &self,
+        stream: W,
+        drain: ConnectionDrain,
+    ) -> io::Result<()>
+    where
+        W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let stop = ConnectionStop {
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            drain: drain.drain,
         };
         self.handle_connection_with(stream, stop, ConnectionOrigin::default())
             .await

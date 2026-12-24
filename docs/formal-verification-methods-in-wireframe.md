@@ -1174,16 +1174,21 @@ exact model transition: a successful `issue` returns
 count by one, holds the new ordinal and preserves earlier ordinals; a successful
 `settle` removes the named ordinal, lowers the occupied count by one,
 preserves every other ordinal and leaves `next_ordinal` and the open flag
-unchanged; and a successful settle is never a foreign-generation ticket. Each
-run reports six unreachable checks in standard-library support code (five
+unchanged; and a successful settle is never a foreign-generation ticket. Every
+success and failure must also match the model's predicted outcome and error
+class (`Closed`, `Saturated`, `Exhausted`; `ForeignSession`, `NeverIssued`,
+`AlreadySettled`), and the close harness compares the state before and after
+`close`, requiring only the open flag to change. Each run reports six
+unreachable checks in standard-library support code (five
 `ptr_offset_from::<()>` assertions and one `fmt::Arguments::from_str`
-shift-left assertion). The 21.1.1 ExecPlan records five mutations of the
+shift-left assertion). The 21.1.1 ExecPlan records seven mutations of the
 production ledger, each observed to fail its harness: settle leaving the slot
 occupied, issue ignoring the closed flag, `wrapping_add` replacing the checked
-add, `>` replacing `>=` in the capacity test, and the generation check removed.
-This establishes the ledger's inductive step, refinement and failure identity
-for capacity three; it does not establish capacities above three or unbounded
-traces.
+add, `>` replacing `>=` in the capacity test, the generation check removed,
+`close` clearing a slot, and the issue or settle error-class precedence
+swapped. This establishes the ledger's inductive step, refinement and failure
+identity for capacity three; it does not establish capacities above three or
+unbounded traces.
 
 ### Proptest oracle
 
@@ -1191,8 +1196,10 @@ traces.
 an independent `BTreeSet` model over capacities one to sixty-four and traces of
 up to two hundred operations, including stale, future and foreign tickets and
 an exhausted ordinal space. Coverage counters require every error class and a
-full drain to occur. This is sampled evidence for the capacities Kani does not
-enumerate.
+full drain to occur. The runner uses a fixed seed (`0x5eed_1ed6`) and records
+no source file, so no proptest regression file is written for this property; a
+failure is reproduced from the printed seed. This is sampled evidence for the
+capacities Kani does not enumerate.
 
 ### Driver settlement faults
 
@@ -1218,6 +1225,10 @@ abstraction function α to the production fields. The file proves:
   every issued ticket.
 - A witness trace settles two tickets once each, and a negative-control trace
   under the weakened `ticket < next` guard settles the same ticket twice.
+- A negative-control run on 2026-12-24 weakened the `t ∈ out` guard in
+  `verus/native_settlement/model.rs` to `ticket < next` and ran `make verus`:
+  `lemma_done_member_blocks_settle` failed (`lemmas_trace.rs:77:9`) with
+  `23 verified, 1 errors`; the source was restored afterwards.
 
 The headers trust-boundary list is the bridge: the proof is of the model, not
 of the Rust source. Kani and the proptest oracle check the production step for

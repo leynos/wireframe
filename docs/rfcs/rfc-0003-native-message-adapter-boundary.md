@@ -229,9 +229,10 @@ set stays open.
 Settlement is checked at three levels: Kani harnesses on the production ledger,
 a `proptest` model oracle over longer traces and capacities, and driver
 fault-script tests that count completion, abandonment and drop for every reply
-context. The Kani harnesses assert the exact issue and settle transitions and
-the returned ticket against the abstract model, with a symbolic runtime limit,
-and each named mutation was observed to fail its harness.
+context. The Kani harnesses assert the exact issue and settle transitions, the
+returned ticket, the model's outcome and error class, and the state before and
+after `close`, against the abstract model with a symbolic runtime limit, and
+each named mutation was observed to fail its harness.
 `verus/native_settlement.rs` proves the unbounded trace theorem on an
 independent model with a stated abstraction function and no trusted proof
 annotations; its link to production is the Kani and property checks named in

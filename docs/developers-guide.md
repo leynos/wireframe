@@ -915,10 +915,10 @@ outbound frames to an `OutboundSink`; `abandon` consumes an unsettled
 adapter call sets a torn flag through a guard: the shell then drops remaining
 contexts with one error event instead of calling the torn adapter again. A
 panic from `abandon` is caught per call in the driver, so the remaining
-contexts are dropped with that same event and teardown still runs; a panic from
-a `ConnectionDriver`'s finish hook is caught by the shared lifecycle, which
-finalizes teardown before re-raising the processing panic (or the cleanup panic
-when processing did not panic).
+contexts are dropped with that same event, the panic is re-raised, and teardown
+still runs; a panic from a `ConnectionDriver`'s finish hook is caught by the
+shared lifecycle, which finalizes teardown before re-raising the processing
+panic (or the cleanup panic when processing did not panic).
 
 The driver counts bytes a `NativeDecoder` consumes into its own state toward
 the inbound cap of the frame in progress, so a decoder that retains partial
@@ -955,12 +955,13 @@ shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
 - `tests/native_driver/` drives `NativeApp` over in-memory duplex streams and
   loopback sockets. `settlement_faults/` counts completion, abandonment and
   drop for every reply context across fault scripts, including a panicking
-  `abandon` with two pending contexts; `ordering.rs`, `limits.rs`,
-  `error_classes.rs`, `shutdown.rs` and `hosting.rs` cover the named
-  invariants, with `limits.rs` exercising an incremental decoder that retains
-  bytes and `shutdown.rs` a backpressured write.
-  `src/server/connection_spawner_service_tests.rs` checks the erased-service
-  hand-over with a stub `ConnectionService`, and
+  `abandon` with two pending contexts (with and without an earlier processing
+  panic); `ordering.rs`, `limits.rs`, `error_classes.rs`, `shutdown.rs` and
+  `hosting.rs` cover the named invariants, with `limits.rs` exercising an
+  incremental decoder that retains bytes and `shutdown.rs` a write that an
+  instrumented transport deterministically reports pending before the drain
+  request. `src/server/connection_spawner_service_tests.rs` checks the
+  erased-service hand-over with a stub `ConnectionService`, and
   `src/app/connection_runtime/lifecycle_finish_tests.rs` checks teardown when a
   driver's finish hook panics.
   `crates/wireframe-toys/tests/hotline_silent_consume.rs` is the `FX-HL-05`

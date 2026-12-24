@@ -195,17 +195,19 @@ settlement" subsection; it supersedes nothing in them.
 - A panic while `NativeAdapter::abandon` is releasing a context is caught by
   the driver shell: the torn-state error event names the remaining context
   count, those contexts are dropped without further adapter calls, and the
-  shared lifecycle still finalizes teardown. A processing panic remains the
-  panic re-raised; a cleanup panic is re-raised only when processing did not
-  panic.
+  panic is re-raised so the shared lifecycle still finalizes teardown and
+  propagates it. A processing panic remains the panic re-raised; the cleanup
+  panic is re-raised only when processing did not panic.
 - The process-wide generation counter reserves `0` and `u64::MAX` and fails
   closed at exhaustion with `NativeSessionError::ResourceExhausted` and
   `ResourceKind::SessionGenerations`, reported before the adapter's `open`. Two
   live ledgers therefore never share a generation.
 - The Kani harnesses assert the exact `issue` and `settle` transitions and the
-  returned ticket against the abstract model, with a symbolic runtime limit, so
-  the model-to-production step (`L-refines`) is checked rather than only the
-  invariants.
+  returned ticket against the abstract model, with a symbolic runtime limit,
+  and require the same outcome and error class the model predicts for every
+  success and failure; the close harness compares the state before and after
+  `close`. The model-to-production step (`L-refines`) is therefore checked
+  rather than only the invariants.
 
 ## References
 

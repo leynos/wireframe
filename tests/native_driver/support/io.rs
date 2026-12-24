@@ -3,11 +3,17 @@
 use std::{
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf},
+    sync::Notify,
+};
 use wireframe::{
     adapter::{NativeAdapter, NativeApp, NativeFraming, NativeHandler, PreparedNativeApp},
     app::PrepareError,
@@ -111,3 +117,84 @@ pub fn expect_error(result: io::Result<()>, needle: &str) -> TestResult {
 
 /// Split a duplex pair and return the client and server halves.
 pub fn duplex() -> (DuplexStream, DuplexStream) { tokio::io::duplex(4096) }
+
+/// Transport that accepts `pending_after` written bytes and then reports
+/// `Pending` forever, announcing the pending state through `blocked` and
+/// `notify`.
+///
+/// The test awaits `notify` before requesting a drain, so the pending write is
+/// observed rather than inferred from timing.
+pub struct PendingWrite {
+    /// Server end of the duplex transport.
+    inner: DuplexStream,
+    /// Written bytes accepted before every write reports `Pending`.
+    pending_after: usize,
+    /// Written bytes accepted so far.
+    written: usize,
+    /// Set once a write is reported `Pending`.
+    blocked: Arc<AtomicBool>,
+    /// Signalled when a write is reported `Pending`.
+    notify: Arc<Notify>,
+}
+
+impl PendingWrite {
+    /// Wrap `inner`, reporting `Pending` once `pending_after` bytes are written.
+    pub const fn new(
+        inner: DuplexStream,
+        pending_after: usize,
+        blocked: Arc<AtomicBool>,
+        notify: Arc<Notify>,
+    ) -> Self {
+        Self {
+            inner,
+            pending_after,
+            written: 0,
+            blocked,
+            notify,
+        }
+    }
+}
+
+impl AsyncRead for PendingWrite {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PendingWrite {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if this.written >= this.pending_after {
+            this.blocked.store(true, Ordering::SeqCst);
+            this.notify.notify_one();
+            return Poll::Pending;
+        }
+        let allowed = this.pending_after - this.written;
+        let len = buf.len().min(allowed);
+        match Pin::new(&mut this.inner).poll_write(cx, buf.get(..len).unwrap_or_default()) {
+            Poll::Ready(Ok(bytes)) => {
+                this.written += bytes;
+                Poll::Ready(Ok(bytes))
+            }
+            other => other,
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut this.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        Pin::new(&mut this.inner).poll_shutdown(cx)
+    }
+}

@@ -16,6 +16,7 @@ use bytes::BytesMut;
 pub use handler::TestHandler;
 pub use io::{
     FailingIo,
+    PendingWrite,
     TestResult,
     duplex,
     expect_error,
@@ -315,6 +316,13 @@ impl NativeAdapter for TestAdapter {
                 // second makes the adapter's `abandon` panic.
                 self.dispatch_named(b"PANIC", b"PANIC", actions);
                 self.dispatch_named(b"APANIC", b"APANIC", actions);
+            }
+            b'V' => {
+                // The first completion closes the connection while the second
+                // context stays pending; abandoning it panics with no earlier
+                // processing panic.
+                self.dispatch_named(b"APANIC", b"CLOSE", actions);
+                self.dispatch_named(b"APANIC", b"CLOSE", actions);
             }
             _ => {}
         }

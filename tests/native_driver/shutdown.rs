@@ -1,16 +1,35 @@
-//! Server drain completes while a handler is blocked and the peer is stalled,
-//! and while the driver's write to a peer that has stopped reading is
-//! backpressured.
+//! Server drain completes while a handler is blocked and while a pending
+//! write cannot make progress.
 
 use std::{
-    sync::{Arc, atomic::AtomicUsize},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
-use tokio::{net::TcpStream, sync::oneshot, time::timeout};
-use wireframe::{adapter::NativeApp, server::WireframeServer};
+use tokio::{
+    net::TcpStream,
+    sync::{Notify, oneshot},
+    time::{Instant, timeout},
+};
+use wireframe::{
+    adapter::{ConnectionDrain, NativeApp},
+    server::WireframeServer,
+};
 
-use super::support::{LineFraming, Recorder, TestAdapter, TestHandler, TestResult, write_line};
+use super::support::{
+    LineFraming,
+    PendingWrite,
+    Recorder,
+    TestAdapter,
+    TestHandler,
+    TestResult,
+    duplex,
+    prepare,
+    write_line,
+};
 
 #[tokio::test]
 async fn drain_cancels_a_blocked_handler_with_a_stalled_peer() -> TestResult {
@@ -50,83 +69,58 @@ async fn drain_cancels_a_blocked_handler_with_a_stalled_peer() -> TestResult {
     Ok(())
 }
 
-/// Size of the echo payload whose reply is large enough to exceed the socket
-/// buffers a peer that stops reading leaves available.
-const BACKPRESSURED_PAYLOAD: usize = 1024 * 1024;
-
-/// Poll the recorder until `needle` appears, within `budget`.
-async fn wait_for_event(recorder: &Recorder, needle: &str, budget: Duration) -> TestResult {
-    let deadline = tokio::time::Instant::now() + budget;
-    loop {
-        if recorder.has(needle) {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(
-                format!("event {needle:?} did not appear: {:?}", recorder.snapshot()).into(),
-            );
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
+/// Drain must finish promptly while the driver's reply write is pending.
+///
+/// The instrumented writer reports `Pending` for every write after the first
+/// few bytes and signals the test, so the drain is requested only once a write
+/// is deterministically observed pending, not inferred from timing.
 #[tokio::test]
-async fn drain_completes_while_a_write_is_backpressured() -> TestResult {
+async fn drain_completes_while_a_write_is_pending() -> TestResult {
     let recorder = Recorder::default();
-    let adapter = TestAdapter::new(recorder.clone(), Arc::new(AtomicUsize::new(0)));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let adapter = TestAdapter::new(recorder.clone(), Arc::clone(&drops));
     let handler = TestHandler::new(recorder.clone());
-    let framing = LineFraming::new(4 * 1024 * 1024, 8 * 1024 * 1024);
-    let app = NativeApp::new(adapter, framing, handler);
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let server = WireframeServer::new(move || app.clone())
-        .workers(1)
-        .bind_existing_listener(listener)?;
-    let addr = server.local_addr().ok_or("bound server has no address")?;
-    let (ready_tx, ready_rx) = oneshot::channel();
-    let shutdown = server.ready_signal(ready_tx).spawn().await?;
-    if ready_rx.await.is_err() {
-        return Err("server exited before signalling ready".into());
+    let framing = LineFraming::new(65_536, 65_536);
+    let prepared = prepare(NativeApp::new(adapter, framing, handler)).await?;
+    let (mut client, server) = duplex();
+    let blocked = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(Notify::new());
+    let transport = PendingWrite::new(server, 8, Arc::clone(&blocked), Arc::clone(&notify));
+    let drain = ConnectionDrain::default();
+    let task = tokio::spawn({
+        let connection = Arc::clone(&prepared);
+        let connection_drain = drain.clone();
+        async move {
+            connection
+                .handle_connection_with_drain(transport, connection_drain)
+                .await
+        }
+    });
+    write_line(&mut client, b"Dpayload").await?;
+    timeout(Duration::from_secs(30), notify.notified())
+        .await
+        .map_err(|_| "the reply write never became pending")?;
+    if !blocked.load(Ordering::SeqCst) {
+        return Err("write was not reported pending before drain".into());
     }
-    let mut client = TcpStream::connect(addr).await?;
-    // A small receive buffer makes the server's write fill the pipe quickly.
-    socket2::SockRef::from(&client).set_recv_buffer_size(4096)?;
-    let mut frame = Vec::with_capacity(BACKPRESSURED_PAYLOAD + 1);
-    frame.push(b'D');
-    frame.extend(std::iter::repeat_n(b'x', BACKPRESSURED_PAYLOAD));
-    timeout(Duration::from_secs(30), write_line(&mut client, &frame))
+    let started = Instant::now();
+    if !drain.request(Duration::from_secs(10)) {
+        return Err("the first drain request must be accepted".into());
+    }
+    let joined = timeout(Duration::from_secs(30), task)
         .await
-        .map_err(|_| "request write did not finish")??;
-    // The adapter completes the operation before the driver writes the reply;
-    // seeing the completion proves the driver is now writing, not handling.
-    wait_for_event(&recorder, "complete:", Duration::from_secs(30)).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let started = tokio::time::Instant::now();
-    shutdown.stop_with_drain(Duration::from_secs(10));
-    timeout(Duration::from_secs(30), shutdown.drained())
-        .await
-        .map_err(|_| "drain did not finish while the write was backpressured")??;
+        .map_err(|_| "drain did not finish while the reply write was pending")?;
+    joined??;
     let elapsed = started.elapsed();
     if elapsed >= Duration::from_secs(5) {
-        return Err(format!("drain waited {elapsed:?} for a backpressured write").into());
+        return Err(format!("drain waited {elapsed:?} for a pending write").into());
     }
     let events = recorder.snapshot();
     if events.iter().any(|event| event.starts_with("abandon:")) {
         return Err(format!("completed operation must not be abandoned: {events:?}").into());
     }
-    let mut buf = vec![0_u8; 64 * 1024];
-    let mut received = 0_usize;
-    while let Ok(read) = client.try_read(&mut buf) {
-        if read == 0 {
-            break;
-        }
-        received += read;
-    }
-    let reply_len = BACKPRESSURED_PAYLOAD * 2 + 1;
-    if received >= reply_len {
-        return Err(format!(
-            "peer received the whole {received} byte reply; the write was not backpressured"
-        )
-        .into());
+    if drops.load(Ordering::Relaxed) != 1 {
+        return Err("the completed context must drop exactly once".into());
     }
     Ok(())
 }

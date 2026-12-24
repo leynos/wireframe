@@ -333,11 +333,13 @@ where
                 let _guard = AdapterCallGuard::new(&self.torn);
                 self.adapter.abandon(&mut state, operation, cause);
             }));
-            if abandoned.is_err() {
+            if let Err(payload) = abandoned {
                 // The guard marked the state torn; make no further adapter
-                // calls and drop whatever contexts remain with one event.
+                // calls, drop whatever contexts remain with one event, and
+                // propagate the panic so the lifecycle re-raises it after
+                // teardown even when processing itself did not panic.
                 report_torn_state(remaining);
-                return;
+                std::panic::resume_unwind(payload);
             }
         }
     }

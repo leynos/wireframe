@@ -72,6 +72,8 @@ mod diagnostics_tests;
 #[path = "tests.rs"]
 mod tests;
 
+#[cfg(all(any(test, feature = "test-support"), not(loom)))]
+pub use self::prepared::ConnectionDrain;
 pub use self::{
     action::{AbandonCause, Action, ActionSink, CloseMode, Disposition, OutboundSink},
     app::{NativeApp, NativeLimits},
