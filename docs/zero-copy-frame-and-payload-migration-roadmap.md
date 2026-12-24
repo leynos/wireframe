@@ -142,15 +142,20 @@ Success is measured by the following outcomes:
 
 ### 2.2. Stabilize the actor and codec-driver boundary
 
-- [x] 2.2.1. Implement the boundary chosen in ADR 010. Requires 1.1.3.
-  - [x] Ensure the default codec path does not regain a hidden copy while
+- [ ] 2.2.1. Implement the boundary chosen in ADR 010. Requires 1.1.3.
+  - [x] Ensure the default server codec path does not regain a hidden copy while
     crossing between actor output and transport frame emission.
-  - [x] Keep correlation, fragmentation, and protocol hook behaviour explicit.
+  - [x] Keep correlation, fragmentation, and protocol hook behaviour explicit on
+    the server.
+  - [ ] Give the client one codec driver symmetrical with the server's (roadmap
+    item 11.2.4).
 
-  Evidence: `EV-tcp-suite`, `EV-bdd`, `EV-stage-order`, `EV-storage-witness`,
-  `EV-bridge-independence`, and `EV-no-production-diff` in the
+  Server evidence: `EV-tcp-suite`, `EV-bdd`, `EV-stage-order`,
+  `EV-storage-witness`, `EV-bridge-independence`, and `EV-no-production-diff`
+  in the
   [11.2.1 ExecPlan](execplans/11-2-1-zero-copy-actor-and-codec-driver-boundary.md#artefacts-and-notes).
-  The client codec driver remains a deviation tracked by roadmap item 11.2.4.
+  The client codec driver remains a deviation tracked by roadmap item 11.2.4,
+  so item 2.2.1 and its dependent items 2.2.2 and 2.2.3 stay open.
 - [ ] 2.2.2. Remove core `Vec<u8>` frame bridges that exist only because the
   actor and codec layers were previously misaligned. Requires 2.2.1.
   - [ ] Move `CorrelatableFrame for Vec<u8>` out of the core runtime once the

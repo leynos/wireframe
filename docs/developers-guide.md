@@ -742,15 +742,17 @@ item 11.2.4 refactor keeps them green; the client witnesses cover both a
 recording codec and the default client codec's `BytesMut` conversion, proving
 the hook allocation reaches the encoder in either case.
 
-A new emission path is not complete until the boundary suites cover it and it
-is added to the production `wrap_payload` inventory; until the durable guard in
-roadmap item 11.2.3 lands, reviews verify that inventory by hand. Reuse
-`tests/common/boundary_harness.rs` through `#[path]` inclusion: it supplies a
-generic server spawn, a bounded raw reader, and hand-built layout encoders, so
-expected bytes never come from the codec under test. No formal proof covers
-this boundary. The properties are call-graph and compile-time facts plus
-asynchronous I/O ordering, which Verus and Kani do not model, so seeded-fault
-controls and the compile experiment carry that burden instead.
+A new packet-path emission path is incomplete until the boundary suites cover
+it and it is added to the production `wrap_payload` inventory; record a new
+already-native emission path separately, without adding it to that caller
+inventory. Until the durable guard in roadmap item 11.2.3 lands, reviews verify
+that inventory by hand. Reuse `tests/common/boundary_harness.rs` through
+`#[path]` inclusion: it supplies a generic server spawn, a bounded raw reader,
+and hand-built layout encoders, so expected bytes never come from the codec
+under test. No formal proof covers this boundary. The properties are call-graph
+and compile-time facts plus asynchronous I/O ordering, which Verus and Kani do
+not model, so seeded-fault controls and the compile experiment carry that
+burden instead.
 
 ### Inactivity deadline
 

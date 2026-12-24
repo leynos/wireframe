@@ -161,3 +161,10 @@ fn then_client_frames_layout(
 ) -> TestResult {
     codec_driver_boundary_world.assert_client_frames_match_layout()
 }
+
+#[then("the codec boundary teardown finishes cleanly")]
+fn then_teardown_finishes(
+    codec_driver_boundary_world: &mut CodecDriverBoundaryWorld,
+) -> TestResult {
+    codec_driver_boundary_world.finish()
+}

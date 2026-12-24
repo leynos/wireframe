@@ -162,8 +162,8 @@ Categories are enforced independently. Reaching any limit sets the status to
 
 Recorded 2026-12-24: the revised tolerances in `D11` (4,000 code lines and 26
 non-ExecPlan files) are accepted under the owner's standing direction to
-deliver and merge. Measured code churn is 3,826 lines across 20 non-ExecPlan
-code files; documentation churn is 130 lines across five files; the total is 25
+deliver and merge. Measured code churn is 3,853 lines across 20 non-ExecPlan
+code files; documentation churn is 135 lines across five files; the total is 25
 files, within the revised file budget (20 code plus five documentation files).
 
 The one comparable plan with a recorded revision is
@@ -407,10 +407,11 @@ plan records a numeric revision.
   and 26 non-ExecPlan files) were disclosed in this plan and the PR
   description; the owner's standing direction to deliver the pull request
   through equilibrium and merge accepts the revision. After the assessment
-  repairs, including the ordered terminator-write observation, the measured
-  total is 3,826 code lines across 20 code files, plus 130 documentation lines
-  across five files, for 25 files overall. Scope and evidence coverage are as
-  approved. Date/Author: 2026-12-24, implementation agent.
+  repairs, including the ordered terminator-write observation and the formal
+  review repairs, the measured total is 3,853 code lines across 20 code files,
+  plus 135 documentation lines across five files, for 25 files overall. Scope
+  and evidence coverage are as approved. Date/Author: 2026-12-24,
+  implementation agent.
 
 ## Outcomes & retrospective
 
@@ -954,10 +955,12 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
    suites live and what each pins, the rule for a new emission path (add it to
    the boundary suites and the inventory), how to reuse
    `tests/common/boundary_harness.rs`, and why no proof was used.
-4. Update the coordination notes in `docs/frame-vec-u8-inventory.md` and tick
-   item 2.2.1 with its sub-items in
-   `docs/zero-copy-frame-and-payload-migration-roadmap.md`, citing the evidence
-   identifiers.
+4. Update the coordination notes in `docs/frame-vec-u8-inventory.md` and record
+   the server boundary in
+   `docs/zero-copy-frame-and-payload-migration-roadmap.md` item 2.2.1, citing
+   the evidence identifiers. Tick only the server sub-items and leave item
+   2.2.1 itself, with its client codec-driver sub-item, open until roadmap item
+   11.2.4 lands.
 5. `docs/users-guide.md` and `CHANGELOG.md`: no change, because nothing a
    consumer can observe changes. Confirm with `EV-no-production-diff`:
 
@@ -993,7 +996,8 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
   Evidence: `EV-emission-inventory`, `EV-no-production-diff`, the ADR 010
   addendum. Conformance: every trace link has recorded evidence; upstream
   artefacts reconciled. Recovery: documentation revert. Remaining: the owner's
-  decision on ticking 11.2.1; 11.2.2 and 11.2.3 stay open. Compatibility: none.
+  decision on ticking 11.2.1; migration roadmap item 2.2.1 stays open until the
+  client codec driver lands; 11.2.2 and 11.2.3 stay open. Compatibility: none.
 
 ## Concrete steps
 
@@ -1119,7 +1123,11 @@ changed only test code, so the bridge experiment and seeded-fault records at
   terminator write precedes `on_command_end`. The focused rerun exits 0 with 16
   tests, log `/tmp/repair-write-order2-wireframe-11-2-1.out`.
 - `EV-bdd`: that run passes 380 tests in `bdd` including the seven
-  `@codec_driver_boundary` scenarios, and 45 in `bdd_wiring`.
+  `@codec_driver_boundary` scenarios, and 45 in `bdd_wiring`. Each scenario
+  ends with the `the codec boundary teardown finishes cleanly` step, which calls
+  `CodecDriverBoundaryWorld::finish` and propagates a server drain error; the
+  world's `Drop` keeps a best-effort stop only for scenarios that fail before
+  that step.
 - `EV-stage-order`: that run passes 1,890 `--lib` tests with 4 ignored,
   including the four `stage_order` tests.
 - `EV-storage-witness`: that run includes the server and client
@@ -1347,3 +1355,15 @@ same order log, proving the terminator write precedes `on_command_end`. `D11`
 records the proposed tolerance revision (4,000 code lines and 26 files),
 accepted under the owner's standing direction; the final measured code churn is
 3,826 lines across 20 code files, 25 files overall.
+
+2026-12-24, revision 10. The formal review repairs make three changes. The
+developers' guide now limits the `wrap_payload` inventory rule to packet-path
+emission paths and asks for already-native paths to be recorded separately.
+Migration roadmap item 2.2.1 stays unticked, with its server sub-items ticked
+and an open client codec-driver sub-item, so items 2.2.2 and 2.2.3 remain
+gated. The behavioural world gains `finish`, called by a final
+`the codec boundary teardown finishes cleanly` step in every scenario, which
+propagates a server drain error while `Drop` stays best-effort. The final
+measured churn is 3,853 code lines across 20 code files, 135 documentation
+lines across five files, 25 files overall. Scope and evidence coverage are
+unchanged.

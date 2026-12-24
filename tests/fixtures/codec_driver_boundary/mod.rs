@@ -192,6 +192,19 @@ impl CodecDriverBoundaryWorld {
     #[must_use]
     pub(crate) fn handle(&self) -> tokio::runtime::Handle { self.runtime.handle().clone() }
 
+    /// Stop any owned server and propagate drain failures.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server does not finish draining after a stop
+    /// request.
+    pub(crate) fn finish(&mut self) -> TestResult<()> {
+        let Some(server) = self.server.take() else {
+            return Ok(());
+        };
+        self.runtime.block_on(stop(&server.shutdown))
+    }
+
     /// Return the running server's address.
     fn server_addr(&self) -> TestResult<SocketAddr> {
         self.server
