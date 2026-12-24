@@ -883,8 +883,8 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
    conforming, listing its packet-path sites as deviations and naming the item
    that will give the client one codec driver; records the bridge-independence
    result and that both `Vec<u8>` implementations must move together in 11.2.2;
-   states that 11.2.2 and 11.2.3 remain open and what each now targets; and
-   claims no copy removal.
+   states that 11.2.2 and 11.2.3 remain open and what each now targets; carries
+   the corrections and issue links in `D10`; and claims no copy removal.
 3. Update the "Actor and codec-driver boundary" section of
    `docs/developers-guide.md` in prose and inline code only (no new fence, so no
    `tested-example` marker is needed): the two provenances, where the new
@@ -1122,11 +1122,6 @@ option, replaces the Red-Green stage with seeded-fault controls, and adds a
 generic test harness and a stricter bridge experiment. Remaining work is
 unchanged in kind: the owner decides `D1`, then `EP-M1` and `EP-M2` run.
 
-2026-12-24, revision 4. The owner confirmed the ADR 010 addendum (`D7`) and the
-guard's place in 11.2.3 (`D6`), and said the `D5` findings have no other owner
-(`D10`). `EP-M2` now corrects the ADR citation in the addendum and raises
-issues for the two findings that belong to other items.
-
 2026-12-24, revision 3. The owner confirmed that ADR 010's codec driver covers
 the client and that client and server are symmetrical (`D9`). The plan now
 records the client's missing driver as `GAP-client-driver`, has the addendum
@@ -1134,3 +1129,8 @@ state the symmetry and list the client sites as deviations, proposes the client
 driver as a follow-on item after pull request 1109, and asks whether 11.2.1 may
 be ticked before that item lands. `EP-M1` is unchanged; `EP-M2` gains the gap
 record and the proposed roadmap wording.
+
+2026-12-24, revision 4. The owner confirmed the ADR 010 addendum (`D7`) and the
+guard's place in 11.2.3 (`D6`), and said the `D5` findings have no other owner
+(`D10`). `EP-M2` now corrects the ADR citation in the addendum and raises
+issues for the two findings that belong to other items.
