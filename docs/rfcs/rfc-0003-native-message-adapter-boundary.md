@@ -222,7 +222,7 @@ are neither rewritten (`FX-HL-03`); Modbus transaction identifiers zero and
 `0xFFFF` are present tokens (`FX-MB-05`, plus property tests over the full
 `u16` and `u32` ranges); a reply-marked Hotline frame is consumed silently
 (`FX-HL-05`); and `FX-MB-06` asserts the documented connection and
-native-request fields. ADR 033 records the per-protocol handler-visible table,
+native-request fields. ADR 034 records the per-protocol handler-visible table,
 which settles the native-request half of issue #1014 while the envelope field
 set stays open.
 

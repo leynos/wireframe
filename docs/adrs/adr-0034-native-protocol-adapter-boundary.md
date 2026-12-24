@@ -1,4 +1,4 @@
-# Architectural decision record (ADR) 033: native protocol adapter boundary
+# Architectural decision record (ADR) 034: native protocol adapter boundary
 
 ## Status
 

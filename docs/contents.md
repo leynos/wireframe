@@ -120,7 +120,7 @@ reference when navigating the project's design and architecture material.
   values, and the expiry counter.
 - [ADR 032: per-connection inactivity deadline][adr-032]
   Accepted connection-scoped deadline, activity rules, and expiry hook.
-- [ADR 033: native protocol adapter boundary](adrs/adr-0033-native-protocol-adapter-boundary.md)
+- [ADR 034: native protocol adapter boundary](adrs/adr-0034-native-protocol-adapter-boundary.md)
   Proposed native framing, adapter and reply-context contract, the shared
   lifecycle hosting change and the interim serial driver limits.
 

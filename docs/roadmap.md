@@ -1058,7 +1058,7 @@ the shared connection-local lifecycle from 20.1.3 and test harness work from
     criteria in
     [RFC 0003 acceptance](rfcs/rfc-0003-native-message-adapter-boundary.md#acceptance);
     qualification of the complete ACP toy remains in 21.8.7.
-  - Evidence: [ADR 033](adrs/adr-0033-native-protocol-adapter-boundary.md),
+  - Evidence: [ADR 034](adrs/adr-0034-native-protocol-adapter-boundary.md),
     `crates/wireframe-toys`, [the native adapter BDD
     feature](../tests/features/native_adapter.feature), and
     [the settlement proof](../verus/native_settlement.rs).

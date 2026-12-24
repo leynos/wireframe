@@ -158,7 +158,7 @@ another.
   it alone, validated by the unchanged existing suite.
 - Risk: the interim serial driver is treated as permanent and pinned by tests,
   making roadmap 21.2.2 fight it. Severity: high. Likelihood: medium.
-  Mitigation: ADR 0033 names it interim, lists every shipped capability it
+  Mitigation: ADR 034 names it interim, lists every shipped capability it
   lacks, and names 21.2.2 as its replacement; ordering tests are labelled as
   serial-driver properties (D5).
 - Risk: the adapter trait changes again at 21.2.2 (unsolicited output, a
@@ -228,7 +228,7 @@ another.
   bridge. Evidence: `make run-verus` reports 24 verified, 0 errors; trust audit
   reports 5 files, 0 trusted items.
 - [x] (2026-12-24) `EP-M8` documentation, decision records and roadmap closure.
-  Evidence: ADR 0033, dated ADR addenda, RFC 0003 outcome note, guides,
+  Evidence: ADR 034, dated ADR addenda, RFC 0003 outcome note, guides,
   changelog, roadmap 21.1.1 ticked, and stale-claim search reviewed.
 
 ## Surprises & discoveries
@@ -538,7 +538,7 @@ assumes the default unless told otherwise.
 - OD8. Deliver as one pull request per milestone, with the roadmap box ticked
   only by the last? Default: yes.
 
-Actions only the owner can take: approve this plan; accept ADR 0033 (its status
+Actions only the owner can take: approve this plan; accept ADR 034 (its status
 moves from Proposed to Accepted only on the owner's word); mark each draft pull
 request ready and merge it; change OD3 or OD5 to OD8 from their defaults.
 
@@ -558,7 +558,7 @@ Conformance check at closure:
   and ledger, Modbus TCP and Hotline toys passing hand-authored fixtures and
   identifier property tests, shared lifecycle hosting, bounded Kani proofs and
   the unbounded Verus proof are all present and exercised by the gates below.
-- ADR 0033 is followed. Its status stays Proposed because the owner has not
+- ADR 034 is followed. Its status stays Proposed because the owner has not
   accepted it; the implementation matches its decision, and the interim serial
   driver limitations are recorded there and in the developers' guide.
 - Upstream assumptions: the Kani 0.67.0 assumption was falsified because its
@@ -579,7 +579,7 @@ Conformance check at closure:
   codec, serialization and correlation wire format. The native path adds
   independent inbound/outbound frame types and byte caps; no proof contains a
   trust annotation.
-- Trace links are current: roadmap 21.1.1, ADR 0033, RFC 0003, the ExecPlan and
+- Trace links are current: roadmap 21.1.1, ADR 034, RFC 0003, the ExecPlan and
   the guide anchors referenced by this plan resolve.
 - Reconciliation with RFC 0003: the RFC keeps its proposed status and records
   an "Implementation outcome" section. Connection identity and lent setup state
@@ -803,7 +803,7 @@ Upstream artefacts, each inspected at `3965f0f8`:
   (predictable cost under explicit limits), success criterion S1, hard
   constraints C1 and C2.
 - ADR 0004, 0005, 0012, 0014, 0027, 0028 and 0031 (accepted).
-- No technical design document exists for the native boundary. ADR 0033,
+- No technical design document exists for the native boundary. ADR 034,
   written in `EP-M3`, becomes it.
 
 Requirements:
@@ -840,7 +840,7 @@ Gaps at the base revision:
 Trace:
 
 ```plaintext
-G1/C1 -> REQ-native-types      -> ADR-0033 contract -> EP-M3 -> tests/ui/native_adapter_needs_no_serializer.rs
+G1/C1 -> REQ-native-types      -> ADR-034 contract -> EP-M3 -> tests/ui/native_adapter_needs_no_serializer.rs
 G1/S1 -> REQ-same-api          -> NativeApp         -> EP-M5, EP-M6 -> tests/features/native_adapter.feature
 roadmap -> REQ-runnable        -> wireframe-toys    -> EP-M5, EP-M6 -> crates/wireframe-toys/tests/*_binary.rs
 RFC0003 -> REQ-settle-once     -> Pending + ledger  -> EP-M3, EP-M4, EP-M7 -> INV-driver-once, L-trace-once
@@ -1305,7 +1305,7 @@ Create `src/adapter/` with one concern per file, each under 400 lines: `mod.rs`
 `error.rs` (`NativeSessionError`, `AdapterContractError`). Signatures are in
 `Interfaces and dependencies`.
 
-Write ADR 0033 as Proposed in this milestone, so the contract is reviewed with
+Write ADR 034 as Proposed in this milestone, so the contract is reviewed with
 its record.
 
 Red, in order: the ledger property test (fails: no ledger); `rstest` tables for
@@ -1479,7 +1479,7 @@ milestone. If a lemma proves unnecessary or needs splitting, update
 
 ### `EP-M8` documentation and delivery closure
 
-- ADR 0033: complete it and, on the owner's acceptance, set it to Accepted
+- ADR 034: complete it and, on the owner's acceptance, set it to Accepted
   with the date. It records the contract, `Pending` ownership, the `Send` and
   cancellation decision, the hosting change, the interim status of the serial
   driver with the list of shipped capabilities it lacks (read timeout,
@@ -1508,7 +1508,7 @@ Stale-claim search, excluding `docs/execplans/`:
 
 Every milestone ends with the gate sequence in `Concrete steps` passing, and
 with this conformance check answered in `Outcomes & retrospective`:
-requirements assigned are met; the design in ADR 0033 is still followed; no
+requirements assigned are met; the design in ADR 034 is still followed; no
 upstream assumption was falsified; no public interface or dependency beyond
 `Constraints` was added; no trust boundary or wire format of the existing
 envelope path changed; trace links are current.
@@ -1858,3 +1858,8 @@ and nothing else.
   teardown ran; reverting to the unrecorded error made it fail with
   `error_class=resource_exhausted should count 1, got 0`. Updated D13, the
   observability document, users' guide and developers' guide.
+- 2026-12-24: renumbered the native protocol adapter ADR from 033 to 034 after
+  `main` took ADR 033 for the shared packet payload storage record (11.1.1).
+  Updated the file name, title, contents index, and every cross-reference
+  (CHANGELOG, roadmap, RFC 0003, developer and plan text) in one atomic commit
+  before merging `main`.

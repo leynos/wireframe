@@ -17,7 +17,7 @@ All notable changes to this project will be documented in this file.
   `crates/wireframe-toys` crate proves the boundary with runnable Modbus TCP
   (`modbus-tcp-toy`) and Hotline (`hotline-toy`) servers, hand-authored fixture
   exchanges, identifier property tests and a shared-API test. See
-  [ADR 033](docs/adrs/adr-0033-native-protocol-adapter-boundary.md).
+  [ADR 034](docs/adrs/adr-0034-native-protocol-adapter-boundary.md).
 - **Breaking:** Collapse `WireframeServer` to three type parameters,
   `WireframeServer<F, T = (), S = Unbound>`. The server no longer carries the
   application's serializer, connection state, packet and codec types; an

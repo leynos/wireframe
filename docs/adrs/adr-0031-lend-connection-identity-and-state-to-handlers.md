@@ -366,7 +366,7 @@ handler sees the connection identifier, peer address, accepted preamble and
 lent setup value, and the setup value still passes to teardown at most once.
 
 The native request fields a handler sees are chosen by the adapter for its
-protocol rather than by the framework. ADR 033 records the shipped table:
+protocol rather than by the framework. ADR 034 records the shipped table:
 Modbus exposes the unit identifier and protocol data unit while keeping the
 transaction and protocol identifiers in the reply context; Hotline exposes the
 transaction type and parameter payload while keeping the transaction identifier

@@ -11,7 +11,7 @@ The [protocol gap survey](wire-protocol-gap-analysis-survey.md) and
 record the consumer evidence, validation profiles, and delivery order.
 [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md) is implemented for
 Modbus TCP and Hotline by roadmap item 21.1.1; its outcome is recorded in the
-RFC and [ADR 033](adrs/adr-0033-native-protocol-adapter-boundary.md). The
+RFC and [ADR 034](adrs/adr-0034-native-protocol-adapter-boundary.md). The
 remaining RFCs below are still proposals:
 
 - [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md) defines the
@@ -1469,7 +1469,7 @@ boundaries for Epic 635:
 - [ADR 012](adrs/adr-0012-prepared-application-templates-and-connection-local-runtimes.md)
   splits `WireframeApp` into a registration builder, an immutable `PreparedApp`
   template shared by connection tasks, and a per-connection driver. Since ADR
-  033, the shared connection lifecycle and the envelope or native driver own
+  034, the shared connection lifecycle and the envelope or native driver own
   that per-connection state together.
 - [ADR 013](adrs/adr-0013-single-owner-client-pool-scheduler-and-slot-graph.md)
   records the client-pool ownership change. Phase 2 stores fixed slots by value
@@ -1653,7 +1653,7 @@ hands it to each streaming handler. The lender exists so that only
 `on_connection_setup` needs `C: Sync`: every other bound stays
 `Send + 'static`. See
 [ADR 031](adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md) and
-[ADR 033](adrs/adr-0033-native-protocol-adapter-boundary.md).
+[ADR 034](adrs/adr-0034-native-protocol-adapter-boundary.md).
 
 The view itself is `src/app/connection_view.rs`. `ConnectionView` carries the
 published `ConnectionId`, the peer address, the accepted preamble (shared
