@@ -3108,6 +3108,17 @@ and its rationale). Key points for contributors:
   `extra-crate-dirs`. The caller keeps `allow-no-mutants: false`: scheduled
   runs with no matching paths skip in detection, while any executed run that
   still enumerates nothing fails instead of passing vacuously.
+- Two known limitations affect the scheduled `wireframe_testing` companion
+  target under the pinned shared workflow and cargo-mutants 27.1.0.
+  Companion-only changes dispatch a companion shard with a crate-relative
+  `--file` path that enumerates no mutants
+  ([shared-actions #795](https://github.com/leynos/shared-actions/issues/795)),
+  and the companion `mutants.out` is written at the workspace root while the
+  upload and inventory steps read `wireframe_testing/mutants.out`
+  ([shared-actions #590](https://github.com/leynos/shared-actions/issues/590)),
+  so such a run currently passes with an unreadable-inventory warning. The
+  scope decision is recorded in ADR-007 and tracked in
+  [#1145](https://github.com/leynos/wireframe/issues/1145).
 - The caller sets `install-mold: 'true'`, because `.cargo/config.toml` selects
   `mold` for Linux builds and the runner image does not provide it. Without the
   input, the trybuild tests cannot link and the unmutated baseline fails before
@@ -3229,7 +3240,13 @@ configuration input — rather than letting the breakage surface only in a
 scheduled run. The tests live in
 `tests/workflow_contracts/mutation_testing_test.py` and
 `tests/workflow_contracts/shared_actions_test.py`, and parse the workflows with
-PyYAML. Run them locally with `make test-workflow-contracts`. They validate:
+PyYAML. Run them locally with `make test-workflow-contracts`. The
+mutation-script tests download four shared scripts from
+`https://raw.githubusercontent.com/leynos/shared-actions/<sha>/workflow_scripts/`
+into a temporary directory outside the checkout, where `<sha>` is the commit in
+`jobs.mutation.uses` in `.github/workflows/mutation-testing.yml`. The tests
+run the scripts through `uv run --script`, so `make test-workflow-contracts`
+needs network access to GitHub raw content and `uv` on `PATH`. They validate:
 
 - every `leynos/shared-actions` invocation across the repository workflows
   targets an approved action or reusable workflow path, uses a full

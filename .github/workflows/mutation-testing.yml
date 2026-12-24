@@ -41,7 +41,11 @@ jobs:
       # 'ld'". The input is a string, not a boolean.
       install-mold: 'true'
       # Mutate the companion crate too; `make test-doc` keeps the doctests in
-      # its unmutated baseline compiling (#578).
+      # its unmutated baseline compiling (#578). Retained in scheduled scope
+      # despite the pinned workflow's crate-relative companion --file path and
+      # report-path mismatch, which leave companion-only scheduled runs
+      # enumerating nothing and passing on an unreadable inventory; see
+      # ADR-007 and #1145.
       extra-crate-dirs: "wireframe_testing"
       # Illustrative codecs and test-support scaffolding whose
       # survivors are noise (#571). `src/test_helpers/**` covers the module
