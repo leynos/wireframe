@@ -10,7 +10,7 @@ use std::array::from_fn;
 
 use super::{
     ledger::{LedgerError, SettlementLedger},
-    ticket::{OperationTicket, next_generation},
+    ticket::{GenerationSource, OperationTicket},
 };
 use crate::adapter::contract::Operation;
 
@@ -40,13 +40,14 @@ pub(crate) struct PendingOperations<C> {
 }
 
 impl<C> PendingOperations<C> {
-    /// Build an empty table with a fresh ledger generation.
+    /// Build an empty table with a fresh ledger generation from `source`.
     ///
     /// `limit` is the pending-operation cap, clamped into
-    /// `1..=PENDING_CAPACITY`. Returns `None` once the process-wide generation
-    /// space is exhausted, so no two live tables ever share a generation.
-    pub(crate) fn new(limit: usize) -> Option<Self> {
-        let generation = next_generation()?;
+    /// `1..=PENDING_CAPACITY`. Production passes [`super::ticket::next_generation`],
+    /// the process-wide counter; returns `None` once that source is exhausted,
+    /// so no two live tables ever share a generation.
+    pub(crate) fn new(limit: usize, source: GenerationSource) -> Option<Self> {
+        let generation = source()?;
         Some(Self {
             ledger: SettlementLedger::new(generation, limit),
             entries: from_fn(|_| None),

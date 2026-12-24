@@ -16,6 +16,7 @@ use super::{
     action::QueuedAction,
     ledger::LedgerError,
     pending::PendingOperations,
+    ticket::next_generation,
 };
 use crate::app::ConnectionView;
 
@@ -74,7 +75,7 @@ fn dispatch_over_a_limit_is_rejected(
 ) {
     let mut actions: Vec<QueuedAction<DummyAdapter>> = Vec::new();
     let mut pending: PendingOperations<u8> =
-        PendingOperations::new(pending_limit).expect("fresh generation");
+        PendingOperations::new(pending_limit, next_generation).expect("fresh generation");
     let mut sink = ActionSink::new(&mut actions, &mut pending, action_limit);
     for _ in 0..pushes {
         sink.dispatch(1, 9);
@@ -94,7 +95,8 @@ fn dispatch_over_a_limit_is_rejected(
 #[test]
 fn push_after_close_is_rejected_without_issuing_a_ticket() {
     let mut actions: Vec<QueuedAction<DummyAdapter>> = Vec::new();
-    let mut pending: PendingOperations<u8> = PendingOperations::new(4).expect("fresh generation");
+    let mut pending: PendingOperations<u8> =
+        PendingOperations::new(4, next_generation).expect("fresh generation");
     let mut sink = ActionSink::new(&mut actions, &mut pending, 4);
     sink.close(CloseMode::Graceful);
     sink.dispatch(1, 9);
@@ -116,7 +118,8 @@ fn push_after_close_is_rejected_without_issuing_a_ticket() {
 #[test]
 fn control_actions_do_not_consume_pending_slots() {
     let mut actions: Vec<QueuedAction<DummyAdapter>> = Vec::new();
-    let mut pending: PendingOperations<u8> = PendingOperations::new(4).expect("fresh generation");
+    let mut pending: PendingOperations<u8> =
+        PendingOperations::new(4, next_generation).expect("fresh generation");
     let mut sink = ActionSink::new(&mut actions, &mut pending, 4);
     sink.send_control(());
     sink.send_control(());
@@ -127,8 +130,10 @@ fn control_actions_do_not_consume_pending_slots() {
 
 #[test]
 fn tickets_from_distinct_tables_are_not_interchangeable() {
-    let mut first: PendingOperations<u8> = PendingOperations::new(1).expect("fresh generation");
-    let mut second: PendingOperations<u8> = PendingOperations::new(1).expect("fresh generation");
+    let mut first: PendingOperations<u8> =
+        PendingOperations::new(1, next_generation).expect("fresh generation");
+    let mut second: PendingOperations<u8> =
+        PendingOperations::new(1, next_generation).expect("fresh generation");
     let ticket = first.reserve(7).expect("first table accepts one context");
     assert_ne!(first.generation(), second.generation());
     assert!(matches!(

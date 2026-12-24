@@ -17,6 +17,13 @@ static NEXT_GENERATION: GenerationCounter = GenerationCounter::new(1);
 /// shares a generation with an earlier one.
 pub(crate) fn next_generation() -> Option<u64> { NEXT_GENERATION.allocate() }
 
+/// Source of ledger generations for a new pending table.
+///
+/// Production uses [`next_generation`], the process-wide counter. A driver
+/// carries a source so a test can inject exhaustion deterministically without
+/// touching the static counter.
+pub(crate) type GenerationSource = fn() -> Option<u64>;
+
 /// A counter that hands out distinct, non-zero ledger generations.
 ///
 /// The counter stops at [`u64::MAX`] and reports exhaustion instead of

@@ -926,7 +926,13 @@ frames cannot exceed the cap; end of stream with a frame in progress is a
 malformed truncated frame, and bytes past a yielded frame must stay in the
 driver buffer. Ledger generations come from a process-wide counter that reserves
 `0` and `u64::MAX` and fails closed at exhaustion with
-`ResourceExhausted { kind: SessionGenerations }`.
+`ResourceExhausted { kind: SessionGenerations }`. That failure is recorded
+before the adapter opens: the driver counts one `resource_exhausted`
+termination in `wireframe_native_session_terminations_total` and emits the
+matching termination warning, then returns the error so the shared lifecycle
+still runs teardown. `NativeApp::with_generation_source` is a `doc(hidden)`
+`test-support` seam that lets a harness inject an exhausted source; production
+connections use the process-wide counter.
 
 ### Hosting interfaces
 
@@ -956,12 +962,13 @@ shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
   loopback sockets. `settlement_faults/` counts completion, abandonment and
   drop for every reply context across fault scripts, including a panicking
   `abandon` with two pending contexts (with and without an earlier processing
-  panic); `ordering.rs`, `limits.rs`, `error_classes.rs`, `shutdown.rs` and
-  `hosting.rs` cover the named invariants, with `limits.rs` exercising an
-  incremental decoder that retains bytes and `shutdown.rs` a write that an
-  instrumented transport deterministically reports pending before the drain
-  request. `src/server/connection_spawner_service_tests.rs` checks the
-  erased-service hand-over with a stub `ConnectionService`, and
+  panic); `ordering.rs`, `limits.rs`, `error_classes.rs`, `shutdown.rs`,
+  `termination_observability.rs` and `hosting.rs` cover the named invariants,
+  with `limits.rs` exercising an incremental decoder that retains bytes and
+  `shutdown.rs` a write that an instrumented transport deterministically
+  reports pending before the drain request.
+  `src/server/connection_spawner_service_tests.rs` checks the erased-service
+  hand-over with a stub `ConnectionService`, and
   `src/app/connection_runtime/lifecycle_finish_tests.rs` checks teardown when a
   driver's finish hook panics.
   `crates/wireframe-toys/tests/hotline_silent_consume.rs` is the `FX-HL-05`

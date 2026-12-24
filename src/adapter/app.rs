@@ -13,6 +13,7 @@ use super::{
     NativeHandler,
     error::NativeConfigError,
     pending::{DEFAULT_MAX_PENDING_OPERATIONS, PENDING_CAPACITY},
+    ticket::{GenerationSource, next_generation},
 };
 use crate::app::{ConnectionSetup, ConnectionTeardown, SetupHook};
 #[cfg(not(loom))]
@@ -98,6 +99,7 @@ type NativeAppParts<A, Fr, H, C> = (
     Option<Arc<SetupHook<C>>>,
     Option<Arc<ConnectionTeardown<C>>>,
     NativeLimits,
+    GenerationSource,
 );
 
 /// Builder pairing one native adapter, framing and handler.
@@ -119,6 +121,8 @@ where
     teardown: Option<Arc<ConnectionTeardown<C>>>,
     /// Driver limits applied to every connection.
     limits: NativeLimits,
+    /// Source of ledger generations for each connection's pending table.
+    generation_source: GenerationSource,
 }
 
 impl<A, Fr, H, C> Clone for NativeApp<A, Fr, H, C>
@@ -135,6 +139,7 @@ where
             setup: self.setup.clone(),
             teardown: self.teardown.clone(),
             limits: self.limits,
+            generation_source: self.generation_source,
         }
     }
 }
@@ -155,6 +160,7 @@ where
             setup: None,
             teardown: None,
             limits: NativeLimits::default(),
+            generation_source: next_generation,
         }
     }
 }
@@ -169,6 +175,19 @@ where
     #[must_use]
     pub const fn with_limits(mut self, limits: NativeLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Replace the ledger generation source used for each connection.
+    ///
+    /// This is a `doc(hidden)` test-support seam: it lets a harness inject an
+    /// exhausted source and exercise the fail-closed path deterministically.
+    /// Production connections use the process-wide counter.
+    #[cfg(all(any(test, feature = "test-support"), not(loom)))]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_generation_source(mut self, source: fn() -> Option<u64>) -> Self {
+        self.generation_source = source;
         self
     }
 
@@ -200,6 +219,7 @@ where
             setup: Some(Arc::new(hook)),
             teardown: None,
             limits: self.limits,
+            generation_source: self.generation_source,
         })
     }
 
@@ -253,6 +273,7 @@ where
             self.setup,
             self.teardown,
             self.limits,
+            self.generation_source,
         )
     }
 }

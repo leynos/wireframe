@@ -19,6 +19,7 @@ use super::{
     NativeLimits,
     app::NativeApp,
     driver::{NativeDriver, NativeDriverParts},
+    ticket::GenerationSource,
 };
 use crate::{
     app::{
@@ -81,6 +82,8 @@ where
     push_queues: PushQueuesBuilder<()>,
     /// Registry each connection registers its push handle with.
     session_registry: std::sync::Arc<SessionRegistry<()>>,
+    /// Source of ledger generations for each connection's pending table.
+    generation_source: GenerationSource,
 }
 
 impl<A, Fr, H, C> PreparedNativeApp<A, Fr, H, C>
@@ -92,7 +95,8 @@ where
 {
     /// Prepare a native application once for a server run.
     pub(crate) fn from_app(app: NativeApp<A, Fr, H, C>) -> Self {
-        let (adapter, framing, handler, setup, teardown, limits) = app.into_parts();
+        let (adapter, framing, handler, setup, teardown, limits, generation_source) =
+            app.into_parts();
         Self {
             adapter,
             framing,
@@ -102,6 +106,7 @@ where
             limits,
             push_queues: PushQueuesBuilder::default(),
             session_registry: std::sync::Arc::new(SessionRegistry::new()),
+            generation_source,
         }
     }
 
@@ -125,7 +130,7 @@ where
         };
         let parts =
             NativeDriverParts::new(&self.adapter, &self.framing, &self.handler, self.limits);
-        let mut driver = NativeDriver::new(&parts, stop.clone());
+        let mut driver = NativeDriver::new(&parts, stop.clone(), self.generation_source);
         report_outcome(
             run_connection_lifecycle::<C, (), _, _>(stream, lifecycle, &mut driver).await,
         )

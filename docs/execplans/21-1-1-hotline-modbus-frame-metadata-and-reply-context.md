@@ -472,11 +472,15 @@ Design decisions made in this plan:
   planning agent.
 - D13. Decision: a native session that ends on a `NativeSessionError`
   increments `wireframe_native_session_terminations_total` under a fixed
-  `error_class` label and logs the same label on the termination warning.
-  Rationale: reviewers asked that native-path error rates be observable without
-  parsing error text; the label vocabulary is the one the error enum already
-  defines. Clean close and cancellation increment no series. Date/Author:
-  2026-12-24, implementation agent after CodeRabbit pre-merge review.
+  `error_class` label and logs the same label on the termination warning,
+  including the `ResourceExhausted { kind: SessionGenerations }` failure
+  returned before the adapter opens. Rationale: reviewers asked that
+  native-path error rates be observable without parsing error text; the label
+  vocabulary is the one the error enum already defines. Clean close and
+  cancellation increment no series. A `doc(hidden)` test-support
+  `NativeApp::with_generation_source` seam injects exhaustion
+  deterministically. Date/Author: 2026-12-24, implementation agent after
+  CodeRabbit pre-merge review.
 - D14. Decision: close the four completeness and proof assessment findings in
   the implementation rather than in documentation alone:
   1. The inbound byte cap counts bytes a decoder consumes into its own state
@@ -568,7 +572,9 @@ Conformance check at closure:
   the `NativeApp` builder, and the planned `WireframeServer`/`AppFactory`
   collapse. One additional `doc(hidden)`, `test-support`-gated seam,
   `PreparedNativeApp::handle_connection_with_shutdown`, exists for driver
-  shutdown tests. `insta` is the only new dependency and is development-only.
+  shutdown tests, and `NativeApp::with_generation_source` (`test-support`,
+  `doc(hidden)`) injects generation exhaustion for the observability test.
+  `insta` is the only new dependency and is development-only.
 - Trust boundary and wire format: the existing envelope path keeps its frame
   codec, serialization and correlation wire format. The native path adds
   independent inbound/outbound frame types and byte caps; no proof contains a
@@ -1837,3 +1843,18 @@ and nothing else.
   eleven recorded mutations. Harness runs pass at 828/4, 739/6, 860/1, 758/6
   with six unreachable checks each. The proof header's Kani scope line now
   names independently symbolic ledger and ticket generations.
+- 2026-12-24: addressed the pre-merge reconciliation follow-up on the
+  Observability row. Generation exhaustion in `NativeDriver::process` was
+  returned directly from `PendingOperations::new` without reaching
+  `finish_transport`, so no counter increment or termination warning was
+  recorded. The fail-closed path now shares `record_session_termination` with
+  `finish_transport` through `generation_exhausted`, counts one
+  `resource_exhausted` termination and emits the matching warning before
+  returning the error with the adapter still unopened and teardown still run.
+  `NativeApp::with_generation_source` (test-support, `doc(hidden)`) injects an
+  exhausted source; new test
+  `tests/native_driver/termination_observability.rs::generation_exhaustion_is_counted_and_refused_before_open`
+  checks the counter, the warning, that `open` was not called and that
+  teardown ran; reverting to the unrecorded error made it fail with
+  `error_class=resource_exhausted should count 1, got 0`. Updated D13, the
+  observability document, users' guide and developers' guide.

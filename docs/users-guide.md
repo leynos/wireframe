@@ -3231,7 +3231,9 @@ frame that the dead-letter queue accepted is not counted. The `decision` of
 `wireframe_inactivity_expiries_total` is `close`, `rearm`, or `disarm`. The
 `error_class` of `wireframe_native_session_terminations_total` is `malformed`,
 `adapter`, `contract`, `resource_exhausted`, or `transport`, and the same label
-appears as the `error_class` field on the native session termination warning.
+appears as the `error_class` field on the native session termination warning. A
+native connection refused before the adapter opens because the ledger
+generation space is exhausted counts as `resource_exhausted`.
 
 The `outcome` of `wireframe_app_response_sends_total` is one of `success`,
 `serialization_failure`, `codec_rejected`, or `transport_failure`. A failed

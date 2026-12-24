@@ -39,6 +39,7 @@ use super::{
     NativeLimits,
     NativeSessionError,
     pending::PendingOperations,
+    ticket::GenerationSource,
 };
 use crate::{
     app::{
@@ -133,6 +134,8 @@ where
     exit_cause: AbandonCause,
     /// Whether a panic unwound through an adapter call.
     torn: AtomicBool,
+    /// Source of ledger generations for the pending table.
+    generation_source: GenerationSource,
 }
 
 impl<A, Fr, H> NativeDriver<A, Fr, H>
@@ -142,7 +145,11 @@ where
     H: NativeHandler<A>,
 {
     /// Build a driver shell from the prepared application parts.
-    pub(crate) fn new(parts: &NativeDriverParts<'_, A, Fr, H>, stop: ConnectionStop) -> Self {
+    pub(crate) fn new(
+        parts: &NativeDriverParts<'_, A, Fr, H>,
+        stop: ConnectionStop,
+        generation_source: GenerationSource,
+    ) -> Self {
         let NativeDriverParts {
             adapter,
             framing,
@@ -161,6 +168,7 @@ where
             state: None,
             exit_cause: AbandonCause::Closed,
             torn: AtomicBool::new(false),
+            generation_source,
         }
     }
 
@@ -248,17 +256,34 @@ where
             Ok(())
         }
         Err(error) => {
-            let error_class = error.class();
-            crate::metrics::inc_native_session_termination(error_class);
-            warn!(
-                error_class = error_class.label(),
-                error = %error,
-                "native connection terminated with a session error"
-            );
+            record_session_termination(&error);
             shutdown::shutdown_write(writer, CloseMode::Graceful, grace).await;
             Err(io::Error::other(error))
         }
     }
+}
+
+/// Count and warn about a native session that ended on `error`.
+fn record_session_termination(error: &NativeSessionError) {
+    let error_class = error.class();
+    crate::metrics::inc_native_session_termination(error_class);
+    warn!(
+        error_class = error_class.label(),
+        error = %error,
+        "native connection terminated with a session error"
+    );
+}
+
+/// Build and record the fail-closed error for an exhausted generation source.
+///
+/// The pending table is never created, so the adapter is not opened; the
+/// shared lifecycle still tears the connection down after this error returns.
+fn generation_exhausted() -> io::Error {
+    let error = NativeSessionError::ResourceExhausted {
+        kind: super::ResourceKind::SessionGenerations,
+    };
+    record_session_termination(&error);
+    io::Error::other(error)
 }
 
 impl<C, A, Fr, H, W> ConnectionDriver<C, (), W> for NativeDriver<A, Fr, H>
@@ -281,10 +306,9 @@ where
         } = input;
         Box::pin(async move {
             let view = identity.with_lent_state(state);
-            let Some(pending) = PendingOperations::new(self.pending_limit) else {
-                return Err(io::Error::other(NativeSessionError::ResourceExhausted {
-                    kind: super::ResourceKind::SessionGenerations,
-                }));
+            let Some(pending) = PendingOperations::new(self.pending_limit, self.generation_source)
+            else {
+                return Err(generation_exhausted());
             };
             self.pending = Some(pending);
             {
