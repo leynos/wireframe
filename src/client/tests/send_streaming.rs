@@ -28,20 +28,26 @@ async fn test_frames_sent_for_body(
     chunk_size: usize,
     expected_frames: u64,
 ) -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
+    let server = spawn_receiving_server().await?;
 
-    let body_vec;
-    let body: &[u8] = if body_size == 0 {
-        &[]
+    let body = if body_size == 0 {
+        Vec::new()
     } else {
-        body_vec = test_body(body_size);
-        &body_vec
+        test_body(body_size)
     };
 
-    let config = SendStreamingConfig::default().with_chunk_size(chunk_size);
-
-    let outcome = client.send_streaming(protocol_header, body, config).await?;
+    let (outcome, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let config = SendStreamingConfig::default().with_chunk_size(chunk_size);
+            let outcome = client
+                .send_streaming(protocol_header, &body[..], config)
+                .await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(outcome)
+        })
+        .await?;
 
     if outcome.frames_sent() != expected_frames {
         return Err(format!(
@@ -50,9 +56,6 @@ async fn test_frames_sent_for_body(
         )
         .into());
     }
-
-    drop(client);
-    let received = server.collect_frames().await?;
 
     let expected_len = usize::try_from(expected_frames)?;
     if received.len() != expected_len {
@@ -79,22 +82,28 @@ async fn emits_correct_number_of_frames(protocol_header: Vec<u8>) -> TestResult 
 #[rstest]
 #[tokio::test]
 async fn frame_payload_contains_correct_body_bytes(protocol_header: Vec<u8>) -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
-
+    let server = spawn_receiving_server().await?;
     let body = test_body(250);
-    let config = SendStreamingConfig::default().with_chunk_size(100);
 
-    let outcome = client
-        .send_streaming(&protocol_header, &body[..], config)
+    let body_slice = body.as_slice();
+    let header_slice = protocol_header.as_slice();
+    let (outcome, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let config = SendStreamingConfig::default().with_chunk_size(100);
+            let outcome = client
+                .send_streaming(header_slice, body_slice, config)
+                .await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(outcome)
+        })
         .await?;
 
     if outcome.frames_sent() != 3 {
         return Err(format!("expected 3 frames, got {}", outcome.frames_sent()).into());
     }
 
-    drop(client);
-    let received = server.collect_frames().await?;
     let hlen = protocol_header.len();
 
     let f0 = received.first().ok_or("missing frame 0")?;
@@ -132,14 +141,22 @@ async fn exact_chunk_boundary_produces_single_frame(protocol_header: Vec<u8>) ->
 #[rstest]
 #[tokio::test]
 async fn partial_final_chunk(protocol_header: Vec<u8>) -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
-
+    let server = spawn_receiving_server().await?;
     let body = test_body(101);
-    let config = SendStreamingConfig::default().with_chunk_size(100);
 
-    let outcome = client
-        .send_streaming(&protocol_header, &body[..], config)
+    let body_slice = body.as_slice();
+    let header_slice = protocol_header.as_slice();
+    let (outcome, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let config = SendStreamingConfig::default().with_chunk_size(100);
+            let outcome = client
+                .send_streaming(header_slice, body_slice, config)
+                .await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(outcome)
+        })
         .await?;
 
     if outcome.frames_sent() != 2 {
@@ -150,8 +167,6 @@ async fn partial_final_chunk(protocol_header: Vec<u8>) -> TestResult {
         .into());
     }
 
-    drop(client);
-    let received = server.collect_frames().await?;
     let hlen = protocol_header.len();
     let last_frame = received.get(1).ok_or("missing frame 1")?;
     let body_len = last_frame
@@ -178,26 +193,33 @@ async fn empty_body_sends_zero_frames(protocol_header: Vec<u8>) -> TestResult {
 #[rstest]
 #[tokio::test]
 async fn auto_derives_chunk_size_from_max_frame_length(protocol_header: Vec<u8>) -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
+    let server = spawn_receiving_server().await?;
 
     let hlen = protocol_header.len();
     let expected_chunk = DEFAULT_MAX_FRAME - hlen;
 
     // Body is exactly 2 * expected_chunk bytes so we get exactly 2 frames.
     let body = test_body(expected_chunk * 2);
-    let config = SendStreamingConfig::default(); // no explicit chunk_size
 
-    let outcome = client
-        .send_streaming(&protocol_header, &body[..], config)
+    let body_slice = body.as_slice();
+    let header_slice = protocol_header.as_slice();
+    let (outcome, received) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            // No explicit chunk_size, so it is derived from the max frame.
+            let config = SendStreamingConfig::default();
+            let outcome = client
+                .send_streaming(header_slice, body_slice, config)
+                .await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(outcome)
+        })
         .await?;
 
     if outcome.frames_sent() != 2 {
         return Err(format!("expected 2 frames, got {}", outcome.frames_sent()).into());
     }
-
-    drop(client);
-    let received = server.collect_frames().await?;
     // Each frame should be exactly max_frame_length bytes.
     for (i, frame) in received.iter().enumerate() {
         if frame.len() != DEFAULT_MAX_FRAME {
@@ -244,11 +266,21 @@ async fn test_send_streaming_rejects(
     expected_error: io::ErrorKind,
 ) -> TestResult {
     let server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
-    assert_io_error(
-        client.send_streaming(header, body, config).await,
-        expected_error,
-    )
+    let owned_header = header.to_vec();
+    let owned_body = body.to_vec();
+    let (result, _frames) = server
+        .run_guarded(|addr| async move {
+            let mut client = create_send_client(addr).await?;
+            let outcome = client
+                .send_streaming(&owned_header[..], &owned_body[..], config)
+                .await;
+            // A rejected send writes nothing, so the serve loop is parked
+            // in its frame read; the guard still joins it on client drop.
+            drop(client);
+            Ok(outcome)
+        })
+        .await?;
+    assert_io_error(result, expected_error)
 }
 
 #[tokio::test]
@@ -266,22 +298,30 @@ async fn rejects_zero_chunk_size() -> TestResult {
 
 #[tokio::test]
 async fn clamps_chunk_size_to_available_capacity() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    // Use a small max frame to make the test deterministic.
-    let mut client = create_send_client_with_max_frame(server.addr, 100).await?;
-
+    let server = spawn_receiving_server().await?;
     let header = vec![0xab; 10]; // 10-byte header → 90 bytes available
     let body = test_body(180); // 2 frames at 90 bytes each
-    let config = SendStreamingConfig::default().with_chunk_size(9999); // too large
 
-    let outcome = client.send_streaming(&header, &body[..], config).await?;
+    let header_slice = header.as_slice();
+    let body_slice = body.as_slice();
+    let (outcome, received) = server
+        .run_guarded(|addr| async move {
+            // A small max frame makes the test deterministic.
+            let mut client = create_send_client_with_max_frame(addr, 100).await?;
+            // The requested chunk is larger than a frame allows.
+            let config = SendStreamingConfig::default().with_chunk_size(9999);
+            let outcome = client
+                .send_streaming(header_slice, body_slice, config)
+                .await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(outcome)
+        })
+        .await?;
 
     if outcome.frames_sent() != 2 {
         return Err(format!("expected 2 frames, got {}", outcome.frames_sent()).into());
     }
-
-    drop(client);
-    let received = server.collect_frames().await?;
     for (i, frame) in received.iter().enumerate() {
         if frame.len() > 100 {
             return Err(format!(
@@ -302,47 +342,33 @@ async fn clamps_chunk_size_to_available_capacity() -> TestResult {
 #[tokio::test]
 async fn invokes_error_hook_on_transport_failure() -> TestResult {
     let (server, shutdown_done) = spawn_dropping_server().await?;
-    let (mut client, hook_invoked) = create_send_client_with_error_hook(server.addr).await?;
 
-    // Wait for the server to accept and shut down the write side.
-    shutdown_done.notified().await;
+    // Setup, the shutdown wait and every assertion run under the guard, so an
+    // early `?` or a panicking assertion still aborts and awaits the server.
+    server
+        .run(|addr| async move {
+            let (mut client, hook_invoked) = create_send_client_with_error_hook(addr).await?;
 
-    // Use a large body to ensure we attempt multiple writes.
-    let body = test_body(10_000);
-    let config = SendStreamingConfig::default().with_chunk_size(100);
+            // Wait for the server to accept and shut down the write side.
+            shutdown_done.notified().await;
 
-    let result = client.send_streaming(b"\x01", &body[..], config).await;
+            // Use a large body to ensure we attempt multiple writes.
+            let body = test_body(10_000);
+            let config = SendStreamingConfig::default().with_chunk_size(100);
+            let result = client.send_streaming(b"\x01", &body[..], config).await;
 
-    if result.is_ok() {
-        return Err("expected transport error, got Ok".into());
-    }
-    if !hook_invoked.load(Ordering::SeqCst) {
-        return Err("error hook should be invoked on transport failure".into());
-    }
+            drop(client);
 
-    Ok(())
+            if result.is_ok() {
+                return Err("expected transport error, got Ok".into());
+            }
+            if !hook_invoked.load(Ordering::SeqCst) {
+                return Err("error hook should be invoked on transport failure".into());
+            }
+            Ok(())
+        })
+        .await
 }
 
-// -----------------------------------------------------------------------
-// Outcome reporting
-// -----------------------------------------------------------------------
-
-#[rstest]
-#[tokio::test]
-async fn reports_frames_sent(protocol_header: Vec<u8>) -> TestResult {
-    let server = spawn_receiving_server().await?;
-    let mut client = create_send_client(server.addr).await?;
-
-    let body = test_body(500);
-    let config = SendStreamingConfig::default().with_chunk_size(100);
-
-    let outcome = client
-        .send_streaming(&protocol_header, &body[..], config)
-        .await?;
-
-    if outcome != SendStreamingOutcome::new(5) {
-        return Err(format!("expected 5 frames, got {}", outcome.frames_sent()).into());
-    }
-
-    Ok(())
-}
+#[path = "send_streaming_reports.rs"]
+mod reports;

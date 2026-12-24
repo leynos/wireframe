@@ -2,13 +2,11 @@
 //!
 //! These cover RFC 0001 §7.5: repeated and cancelled shutdown calls converge,
 //! a schedule of connections leaves nothing behind, and parallel handles are
-//! independent. Each case runs on a fresh runtime inside a ten-second bound,
-//! so a hang becomes a printable, shrinkable failure instead of a stuck suite.
+//! independent. Each case records watchdog expiry after owned cleanup settles.
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
 use std::{
-    future::Future,
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
@@ -21,7 +19,6 @@ use proptest::{
 use rstest::rstest;
 use tokio::{
     net::TcpStream,
-    runtime::Builder,
     time::{Instant, timeout},
 };
 use wireframe::server::WireframeServer;
@@ -35,8 +32,9 @@ use wireframe_testing::{
     wait_for_listener_release,
 };
 
-/// Internal bound for one generated case.
-const CASE_TIMEOUT: Duration = Duration::from_secs(10);
+#[path = "common/server_harness_property_runtime.rs"]
+mod property_runtime;
+use property_runtime::run_bounded_case;
 /// Bound for a final drain to complete once its causes are gone.
 const FINAL_DRAIN: Duration = Duration::from_secs(5);
 
@@ -69,19 +67,6 @@ fn trace_operation_strategy() -> impl Strategy<Value = TraceOperation> {
 /// Strategy for the terminal action.
 fn terminal_action_strategy() -> impl Strategy<Value = TerminalAction> {
     prop_oneof![Just(TerminalAction::Shutdown), Just(TerminalAction::Drop)]
-}
-
-/// Run one property case on a fresh runtime, failing instead of hanging.
-fn run_bounded_case(case: impl Future<Output = TestCaseResult>) -> TestCaseResult {
-    let runtime = Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| TestCaseError::fail(error.to_string()))?;
-    runtime.block_on(async {
-        timeout(CASE_TIMEOUT, case)
-            .await
-            .map_err(|_| TestCaseError::fail("case exceeded 10 s"))?
-    })
 }
 
 /// Spawn one harness server for a generated case.

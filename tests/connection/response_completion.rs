@@ -7,6 +7,7 @@
 //! difference observable.
 
 use std::{
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -15,12 +16,11 @@ use std::{
     time::Duration,
 };
 
-use futures::stream;
+use futures::{FutureExt as _, stream};
 use rstest::rstest;
 use serial_test::serial;
 use tokio::{
     sync::{Notify, watch},
-    task::JoinHandle,
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
@@ -29,8 +29,9 @@ use wireframe::{
     hooks::{ConnectionContext, CustomProtocolHooks, ProtocolHooks},
     push::{PushHandle, PushQueues},
     response::{FrameStream, WireframeError},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
-use wireframe_testing::TestResult;
+use wireframe_testing::{TestError, TestResult};
 
 /// How the response stream completes on its first poll.
 #[derive(Clone, Copy, Debug)]
@@ -59,9 +60,6 @@ const HOOK_WAIT: Duration = Duration::from_millis(500);
 
 /// The actor run's terminal result and its buffered output.
 type ActorOutcome = (Result<(), WireframeError<Kaboom>>, Vec<u8>);
-
-/// A spawned actor driver.
-type ActorTask = JoinHandle<ActorOutcome>;
 
 /// Counters and signals populated by the completion hooks.
 struct HookObservations {
@@ -229,41 +227,53 @@ fn actor_with_completing_response(
     })
 }
 
-/// Cancel and abort the actor after a failed wait.
-fn stop_actor(shutdown: &CancellationToken, join: &ActorTask) {
-    shutdown.cancel();
-    join.abort();
+/// Settle the actor after the test body completes.
+///
+/// On success the body has already requested shutdown, so the actor join is
+/// bounded by [`HOOK_WAIT`] and the actor's result is returned. A body error or
+/// panic aborts and awaits the actor before propagating that outcome.
+async fn settle_actor(
+    guard: ServerTaskGuard<ActorOutcome>,
+    body_outcome: Result<Result<(), TestError>, Box<dyn std::any::Any + Send>>,
+) -> TestResult<ActorOutcome> {
+    match body_outcome {
+        Ok(Ok(())) => match guard.join_within(HOOK_WAIT).await {
+            JoinOutcome::Finished(outcome) => Ok(outcome),
+            JoinOutcome::Failed(error) => Err(format!("the actor task failed: {error}").into()),
+            JoinOutcome::TimedOut => Err("the actor did not stop after cancellation".into()),
+        },
+        Ok(Err(error)) => {
+            let _cleanup = guard.abort_and_join().await;
+            Err(error)
+        }
+        Err(payload) => {
+            let _cleanup = guard.abort_and_join().await;
+            resume_unwind(payload)
+        }
+    }
 }
 
 /// Push a follow-up frame and wait until it is written.
 ///
-/// The push and the write wait are both bounded. A stalled actor is cancelled
-/// and aborted, so the test reports a failure instead of hanging.
+/// The push and the write wait are both bounded; failures propagate to the
+/// caller, whose guarded settlement aborts and awaits the actor.
 async fn wait_for_follow_up(
     observations: &mut HookObservations,
     push_handle: &PushHandle<u8>,
-    join: &ActorTask,
-    shutdown: &CancellationToken,
 ) -> TestResult<()> {
-    if let Ok(result) = timeout(HOOK_WAIT, push_handle.push_high_priority(FOLLOW_UP_FRAME)).await {
-        result.map_err(|error| format!("the follow-up push failed: {error}"))?;
-    } else {
-        stop_actor(shutdown, join);
-        return Err("the follow-up push stalled".into());
-    }
-    let written = timeout(
+    timeout(HOOK_WAIT, push_handle.push_high_priority(FOLLOW_UP_FRAME))
+        .await
+        .map_err(|_| "the follow-up push stalled")?
+        .map_err(|error| format!("the follow-up push failed: {error}"))?;
+    timeout(
         HOOK_WAIT,
         observations
             .before_send_rx
             .wait_for(|frame| *frame == FOLLOW_UP_FRAME),
     )
-    .await;
-    if let Ok(result) = written {
-        result.map_err(|_| "the before_send channel closed before the follow-up frame")?;
-    } else {
-        stop_actor(shutdown, join);
-        return Err("the follow-up frame was never written".into());
-    }
+    .await
+    .map_err(|_| "the follow-up frame was never written")?
+    .map_err(|_| "the before_send channel closed before the follow-up frame")?;
     Ok(())
 }
 
@@ -342,36 +352,36 @@ async fn completed_response_is_not_repolled(#[case] completion: Completion) -> T
         post_completion_polls,
         response_dropped,
     } = actor_with_completing_response(completion, shutdown.clone(), hooks)?;
-    let mut join: ActorTask = tokio::spawn(async move {
+    let guard = ServerTaskGuard::new(tokio::spawn(async move {
         let mut out = Vec::new();
         let result = actor.run(&mut out).await;
         (result, out)
-    });
+    }));
 
-    timeout(HOOK_WAIT, observations.command_end_signal.notified())
-        .await
-        .map_err(|_| "on_command_end did not fire")?;
+    let outcome = AssertUnwindSafe(async {
+        timeout(HOOK_WAIT, observations.command_end_signal.notified())
+            .await
+            .map_err(|_| "on_command_end did not fire")?;
 
-    // Clearing the response drops the stream before any push can be selected.
-    assert!(
-        response_dropped.load(Ordering::SeqCst),
-        "the completed response must be cleared before the follow-up push"
-    );
+        // Clearing the response drops the stream before any push can be selected.
+        assert!(
+            response_dropped.load(Ordering::SeqCst),
+            "the completed response must be cleared before the follow-up push"
+        );
 
-    wait_for_follow_up(&mut observations, &push_handle, &join, &shutdown).await?;
+        wait_for_follow_up(&mut observations, &push_handle).await?;
 
-    assert!(
-        !join.is_finished(),
-        "the actor must still run after the response completes"
-    );
-    shutdown.cancel();
-    let join_result = timeout(HOOK_WAIT, &mut join).await;
-    let (result, out) = if let Ok(outcome) = join_result {
-        outcome?
-    } else {
-        join.abort();
-        return Err("the actor did not stop after cancellation".into());
-    };
+        assert!(
+            guard.is_running(),
+            "the actor must still run after the response completes"
+        );
+        shutdown.cancel();
+        Ok::<(), TestError>(())
+    })
+    .catch_unwind()
+    .await;
+
+    let (result, out) = settle_actor(guard, outcome).await?;
     result.map_err(|error| format!("actor run failed: {error:?}"))?;
     assert_completion_outcome(completion, &observations, &post_completion_polls, &out);
     Ok(())

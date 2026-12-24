@@ -19,6 +19,10 @@ SHARED_ACTION_USES_RE = re.compile(
     r"workflows/[a-z0-9][a-z0-9-]*\.yml)@(?P<version>[0-9a-f]{40})$"
 )
 
+#: Opens an issue when a scheduled run fails. It builds nothing, so it moves on
+#: its own pin.
+REPORTER = "actions/report-scheduled-failure"
+
 
 def _workflow_paths(entries: Iterable[Path]) -> Iterator[Path]:
     """Yield supported workflow paths in deterministic order."""
@@ -76,7 +80,10 @@ def _shared_action_invocations() -> list[tuple[Path, str]]:
 
 
 def _shared_action_versions() -> list[tuple[Path, str]]:
-    """Return validated workflow paths and their shared-action versions."""
+    """Return validated workflow paths and their shared-action versions.
+
+    Every reference is validated; the reporter's version is then left out.
+    """
     versions = []
     for workflow_path, uses in _shared_action_invocations():
         match = SHARED_ACTION_USES_RE.fullmatch(uses)
@@ -85,7 +92,8 @@ def _shared_action_versions() -> list[tuple[Path, str]]:
             f"pinned to a 40-character lowercase hex commit SHA, "
             f"not {uses!r}"
         )
-        versions.append((workflow_path, match["version"]))
+        if match["target"] != REPORTER:
+            versions.append((workflow_path, match["version"]))
     return versions
 
 

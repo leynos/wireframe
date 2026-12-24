@@ -9,11 +9,11 @@ use std::net::SocketAddr;
 
 use futures::StreamExt;
 use rstest::fixture;
-use tokio::task::JoinHandle;
 use wireframe::{
     client::{ClientError, StreamingResponseExt, WireframeClient},
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
+    test_helpers::ServerTaskGuard,
 };
 pub use wireframe_testing::TestResult;
 
@@ -27,10 +27,10 @@ type _StreamingServerModeReexportAnchor = StreamingServerMode;
 
 /// Test world for client streaming scenarios.
 pub struct ClientStreamingWorld {
-    runtime: Option<tokio::runtime::Runtime>,
+    pub(super) runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     addr: Option<SocketAddr>,
-    server: Option<JoinHandle<()>>,
+    pub(super) server: Option<ServerTaskGuard<()>>,
     client: Option<WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>>,
     received_frames: Vec<StreamTestEnvelope>,
     typed_items: Vec<TypedStreamingItem>,
@@ -54,6 +54,25 @@ impl std::fmt::Debug for ClientStreamingWorld {
 #[fixture]
 pub fn client_streaming_world() -> ClientStreamingWorld {
     ClientStreamingWorld::new()
+}
+
+impl Drop for ClientStreamingWorld {
+    /// Drop the client, then stop and await any remaining server task.
+    ///
+    /// `Drop` cannot report a panicking server, so the abort-and-join outcome
+    /// is discarded; the await still guarantees the task never outlives the
+    /// world. The runtime is borrowed before the client is taken so the guard
+    /// can be awaited on the runtime its task belongs to.
+    fn drop(&mut self) {
+        self.client.take();
+        let Some(server) = self.server.take() else {
+            return;
+        };
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        let _cleanup = runtime.block_on(server.abort_and_join());
+    }
 }
 
 impl ClientStreamingWorld {
@@ -140,9 +159,15 @@ impl ClientStreamingWorld {
             .as_deref()
             .unwrap_or("runtime unavailable");
         let rt = self.runtime.take().ok_or(err_msg)?;
-        let result = rt.block_on(f(self));
+        // Restore the runtime before resuming a panic, so the world's `Drop`
+        // can still await the guarded server task.
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(f(self))));
         self.runtime = Some(rt);
-        Ok(result)
+        match result {
+            Ok(value) => Ok(value),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     /// Connect a client to the server.
@@ -155,15 +180,8 @@ impl ClientStreamingWorld {
 
     /// Send a streaming request and consume the response stream.
     pub async fn send_streaming_request(&mut self) -> TestResult {
-        self.execute_stream_call(
-            |client| {
-                Box::pin(async move {
-                    let stream = client
-                        .call_streaming::<StreamTestEnvelope>(Self::build_request())
-                        .await?;
-                    Ok(stream.collect().await)
-                })
-            },
+        self.collect_stream(
+            |frame| Ok(Some(frame)),
             |world, frame| world.received_frames.push(frame),
         )
         .await
@@ -171,17 +189,30 @@ impl ClientStreamingWorld {
 
     /// Send a streaming request and collect only typed data items.
     pub async fn send_typed_streaming_request(&mut self) -> TestResult {
+        self.collect_stream(map_streaming_item, |world, item| {
+            world.typed_items.push(item);
+        })
+        .await
+    }
+
+    /// Collect mapped response items into the world through `push`.
+    async fn collect_stream<Item, Map, Push>(&mut self, map: Map, push: Push) -> TestResult
+    where
+        Item: 'static,
+        Map: FnMut(StreamTestEnvelope) -> Result<Option<Item>, ClientError> + Unpin + 'static,
+        Push: FnMut(&mut Self, Item),
+    {
         self.execute_stream_call(
             |client| {
                 Box::pin(async move {
                     let stream = client
                         .call_streaming::<StreamTestEnvelope>(Self::build_request())
                         .await?
-                        .typed_with(map_streaming_item);
+                        .typed_with(map);
                     Ok(stream.collect().await)
                 })
             },
-            |world, item| world.typed_items.push(item),
+            push,
         )
         .await
     }

@@ -17,6 +17,7 @@ use crate::{
     inactivity_support::{
         Captured,
         Connection,
+        ConnectionPeer,
         InactivityApp,
         PERIOD,
         ROUTE,
@@ -109,13 +110,16 @@ impl InactivityWorld {
             .inactivity(InactivityConfig::new(PERIOD).rearm_on(self.rule))
             .route(ROUTE, handler)?
             .with_protocol(protocol);
-        let mut connection = Connection::start(app).await?;
-        if let Some((event, after)) = mid_period {
-            sleep(after).await;
-            apply(event, &mut connection, &deadline).await?;
-        }
-        let (received, closed_at) = connection.read_until_closed().await?;
-        let teardowns = connection.finish().await?;
+        let connection = Connection::start(app).await?;
+        let ((received, closed_at), teardowns) = connection
+            .run(async |peer| {
+                if let Some((event, after)) = mid_period {
+                    sleep(after).await;
+                    apply(event, peer, &deadline).await?;
+                }
+                peer.read_until_closed().await
+            })
+            .await?;
         Ok(Outcome {
             received,
             closed_at,
@@ -187,15 +191,15 @@ impl InactivityWorld {
 /// Apply one mid-period event to a running connection.
 async fn apply(
     event: MidPeriod,
-    connection: &mut Connection,
+    peer: &mut ConnectionPeer,
     deadline: &Captured<InactivityHandle>,
 ) -> TestResult {
     match event {
         MidPeriod::CompleteRequest => {
-            connection.client.write_all(&request_frame(ROUTE)?).await?;
+            peer.client.write_all(&request_frame(ROUTE)?).await?;
         }
         MidPeriod::UnfinishedFrame => {
-            connection.client.write_all(&unfinished_request()?).await?;
+            peer.client.write_all(&unfinished_request()?).await?;
         }
         MidPeriod::ApplicationTouch => deadline.get()?.touch(),
     }

@@ -4,21 +4,24 @@
 //! supplies the two fallible assertions the tests use in place of panicking
 //! macros.
 
-use std::{io, time::Duration};
+use std::{future::Future, io, sync::Arc, time::Duration};
 
 use bytes::{Buf, Bytes, BytesMut};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
+    sync::Notify,
     task::JoinHandle,
     time::timeout,
 };
 use tokio_util::codec::Encoder;
 use wireframe::{
+    byte_order::write_network_u32,
     client::{ClientError, FrameCorrelation, MultiplexConfig, MultiplexHandle, multiplex},
     codec::{
         FrameCodec,
         examples::{FixedHeaderFrame, FixedHeaderFrameCodec},
     },
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::TestResult;
 
@@ -102,6 +105,150 @@ pub(super) fn frame_key(frame: &[u8]) -> io::Result<u32> {
     parse_header(frame)
         .map(|header| header.transaction_id)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// Spawn a scripted peer under an owning guard.
+pub(super) fn spawn_peer<F>(future: F) -> ServerTaskGuard<io::Result<()>>
+where
+    F: Future<Output = io::Result<()>> + Send + 'static,
+{
+    ServerTaskGuard::new(tokio::spawn(future))
+}
+
+/// Report a scripted peer's join outcome without discarding its I/O error.
+fn check_peer_outcome(outcome: JoinOutcome<io::Result<()>>) -> TestResult {
+    match outcome {
+        JoinOutcome::Finished(result) => {
+            result.map_err(|error| format!("scripted peer failed: {error}").into())
+        }
+        JoinOutcome::Failed(error) => Err(format!("scripted peer task failed: {error}").into()),
+        JoinOutcome::TimedOut => Err("scripted peer did not finish within the call timeout".into()),
+    }
+}
+
+/// Run a peer scenario to completion, bounding and preserving the peer join.
+///
+/// A body error or panic aborts and awaits the peer before propagating. On
+/// success the peer is joined within [`CALL_TIMEOUT`], with an expired join
+/// aborted and awaited by [`ServerTaskGuard`] before the timeout is reported.
+pub(super) async fn run_with_peer<R, Fut>(
+    peer: ServerTaskGuard<io::Result<()>>,
+    body: Fut,
+) -> TestResult<R>
+where
+    Fut: Future<Output = TestResult<R>>,
+{
+    let (value, outcome) = peer.run_and_join_within(CALL_TIMEOUT, body).await?;
+    check_peer_outcome(outcome)?;
+    Ok(value)
+}
+
+/// Notifiers that let a scripted peer rendezvous with its scenario.
+#[derive(Clone)]
+pub(super) struct PeerSignals {
+    /// Raised by the peer once it has read both requests.
+    pub(super) both_received: Arc<Notify>,
+    /// Raised by the test when the peer may answer.
+    pub(super) release: Arc<Notify>,
+    /// Raised by the test when the peer may write its late reply.
+    pub(super) late_reply: Arc<Notify>,
+    /// Raised by the test when the peer may stop and close its stream.
+    pub(super) peer_release: Arc<Notify>,
+}
+
+impl PeerSignals {
+    /// Build an unsignalled set of notifiers.
+    pub(super) fn new() -> Self {
+        Self {
+            both_received: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+            late_reply: Arc::new(Notify::new()),
+            peer_release: Arc::new(Notify::new()),
+        }
+    }
+}
+
+/// Read both requests, then answer the second before the first.
+pub(super) async fn reverse_order_peer(
+    mut peer: DuplexStream,
+    signals: PeerSignals,
+) -> io::Result<()> {
+    // Record the order the requests arrive in, so the replies are guaranteed
+    // to leave in the opposite order whatever the scheduler does.
+    let first_key = frame_key(&read_frame(&mut peer).await?)?;
+    let second_key = frame_key(&read_frame(&mut peer).await?)?;
+    signals.both_received.notify_one();
+    signals.release.notified().await;
+    write_reply(&mut peer, second_key, &write_network_u32(second_key)).await?;
+    write_reply(&mut peer, first_key, &write_network_u32(first_key)).await
+}
+
+/// Read both requests, answer the survivor, then answer the abandoned key.
+pub(super) async fn dropped_waiter_peer(
+    mut peer: DuplexStream,
+    signals: PeerSignals,
+) -> io::Result<()> {
+    let _first = read_frame(&mut peer).await?;
+    let _second = read_frame(&mut peer).await?;
+    signals.both_received.notify_one();
+    signals.release.notified().await;
+    write_reply(&mut peer, 11, b"survivor").await?;
+    signals.late_reply.notified().await;
+    write_reply(&mut peer, 10, b"abandoned").await?;
+    signals.peer_release.notified().await;
+    Ok(())
+}
+
+/// Start a session and a scripted peer task guarded from spawn.
+pub(super) fn start_with_peer<Fut, MakePeer>(
+    max_pending: usize,
+    make_peer: MakePeer,
+) -> TestResult<(Session, PeerSignals, ServerTaskGuard<io::Result<()>>)>
+where
+    MakePeer: FnOnce(DuplexStream, PeerSignals) -> Fut,
+    Fut: Future<Output = io::Result<()>> + Send + 'static,
+{
+    let mut session = Session::new(max_pending);
+    let peer = session.take_peer()?;
+    let signals = PeerSignals::new();
+    let peer_task = spawn_peer(make_peer(peer, signals.clone()));
+    Ok((session, signals, peer_task))
+}
+
+/// Run a scripted peer scenario and shut the session down on success.
+///
+/// The peer task is owned from spawn and joined within [`CALL_TIMEOUT`]. A
+/// body error or panic aborts and awaits the peer before propagating, and the
+/// peer's own I/O error is reported rather than discarded.
+pub(super) async fn run_peer_scenario<R, Fut, MakePeer, Body>(
+    max_pending: usize,
+    make_peer: MakePeer,
+    body: Body,
+) -> TestResult<R>
+where
+    MakePeer: FnOnce(DuplexStream, PeerSignals) -> Fut,
+    Fut: Future<Output = io::Result<()>> + Send + 'static,
+    Body: AsyncFnOnce(&Session, &PeerSignals) -> TestResult<R>,
+{
+    let (mut session, signals, peer_task) = start_with_peer(max_pending, make_peer)?;
+    let value = run_with_peer(peer_task, async { body(&session, &signals).await }).await?;
+    session.shutdown().await?;
+    Ok(value)
+}
+
+/// Wait until the session releases every retained key.
+///
+/// # Errors
+///
+/// Returns an error when the drain does not finish within [`CALL_TIMEOUT`].
+pub(super) async fn wait_for_drain(handle: &Handle) -> TestResult {
+    timeout(CALL_TIMEOUT, async {
+        while handle.pending_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    Ok(())
 }
 
 /// One running session and its in-memory peer.

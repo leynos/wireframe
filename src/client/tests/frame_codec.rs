@@ -19,6 +19,8 @@ use crate::{
     codec::{FrameCodec, examples::MysqlFrameCodec},
     frame::LengthFormat,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
+    testkit::TestError,
 };
 
 /// Result type for tests that propagate setup failures.
@@ -241,7 +243,7 @@ fn with_codec_keeps_the_other_builder_settings() {
 /// the same codec writes.
 async fn spawn_mysql_streaming_peer(
     frames: Vec<TestStreamEnvelope>,
-) -> TestResult<(std::net::SocketAddr, tokio::task::JoinHandle<TestResult>)> {
+) -> TestResult<(std::net::SocketAddr, ServerTaskGuard<TestResult>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
@@ -260,30 +262,58 @@ async fn spawn_mysql_streaming_peer(
         Ok(())
     });
 
-    Ok((addr, peer))
+    Ok((addr, ServerTaskGuard::new(peer)))
 }
 
 /// Collect a streaming response over `MySQL` framing from a peer that sends
 /// `frames`.
+///
+/// The client, the response stream and the peer's join all run inside the
+/// guarded body, so a failed connection, decode error or timeout aborts and
+/// awaits the peer instead of detaching it. On success the peer's result is
+/// returned through the guard, so a peer-side failure still reaches the test.
 async fn collect_mysql_stream(
     frames: Vec<TestStreamEnvelope>,
     correlation_id: CorrelationId,
 ) -> TestResult<Vec<TestStreamEnvelope>> {
     let (addr, peer) = spawn_mysql_streaming_peer(frames).await?;
-    let mut client = WireframeClient::builder()
-        .with_codec(MysqlFrameCodec::new(1024))
-        .connect(addr)
-        .await?;
-    let request =
-        TestStreamEnvelope::data(MessageId::new(1), correlation_id, Payload::new(Vec::new()));
-    let mut stream = client.call_streaming::<TestStreamEnvelope>(request).await?;
+    let (received, outcome) = peer
+        .run_and_join_within(EXCHANGE_BOUND, async move {
+            let exchange = async move {
+                let mut client = WireframeClient::builder()
+                    .with_codec(MysqlFrameCodec::new(1024))
+                    .connect(addr)
+                    .await?;
+                let request = TestStreamEnvelope::data(
+                    MessageId::new(1),
+                    correlation_id,
+                    Payload::new(Vec::new()),
+                );
+                let mut stream = client.call_streaming::<TestStreamEnvelope>(request).await?;
 
-    let mut received = Vec::new();
-    while let Some(frame) = stream.next().await {
-        received.push(frame?);
+                let mut received = Vec::new();
+                while let Some(frame) = stream.next().await {
+                    received.push(frame?);
+                }
+                Ok::<_, TestError>(received)
+            };
+            timeout(EXCHANGE_BOUND, exchange)
+                .await
+                .map_err(|_| "the MySQL-framed streaming exchange stalled")?
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(peer_result) => {
+            peer_result.map_err(|error| format!("MySQL streaming peer failed: {error}"))?;
+            Ok(received)
+        }
+        JoinOutcome::Failed(error) => {
+            Err(format!("MySQL streaming peer task failed: {error}").into())
+        }
+        JoinOutcome::TimedOut => {
+            Err(format!("MySQL streaming peer did not finish within {EXCHANGE_BOUND:?}").into())
+        }
     }
-    peer.await??;
-    Ok(received)
 }
 
 #[tokio::test]
@@ -298,10 +328,10 @@ async fn streaming_responses_arrive_through_a_replacement_codec() {
     frames.push(TestStreamEnvelope::terminator(correlation_id));
 
     // A framing disagreement leaves both ends waiting on each other, so the
-    // exchange is bounded to report that as a failure instead of hanging.
-    let received = timeout(EXCHANGE_BOUND, collect_mysql_stream(frames, correlation_id))
+    // guarded exchange bounds both the client work and the peer join instead
+    // of letting an outer timeout drop the peer unawaited.
+    let received = collect_mysql_stream(frames, correlation_id)
         .await
-        .expect("the MySQL-framed streaming exchange should not stall")
         .expect("the stream should complete without a transport or decode error");
 
     assert_eq!(

@@ -21,7 +21,8 @@ use std::{
     time::Duration,
 };
 
-use futures::poll;
+#[path = "../wireframe_testing/src/test_attempt.rs"]
+mod test_attempt;
 use parked_response::{
     HeldClient,
     STEP_TIMEOUT,
@@ -30,6 +31,7 @@ use parked_response::{
     open_held_request,
     release_handler,
 };
+use test_attempt::Attempt;
 use tokio::{
     sync::{Notify, oneshot},
     time::timeout,
@@ -98,11 +100,11 @@ async fn startup_failure_calls_the_connector_zero_times() -> TestResult {
 
     match result {
         Err(TestError::Server(ServerError::FactoryBuild(_))) => {}
-        other => {
-            return Err(TestError::Msg(format!(
-                "expected the typed factory error, got {other:?}"
-            )));
+        Ok((mut returned_server, ())) => {
+            let _cleanup = returned_server.shutdown().await;
+            return Err("expected the typed factory error, got a running server".into());
         }
+        Err(error) => return Err(format!("expected the typed factory error, got {error}").into()),
     }
     ensure(
         calls.load(Ordering::SeqCst) == 0,
@@ -128,72 +130,138 @@ async fn ready_server_calls_the_connector_once_with_its_address() -> TestResult 
         })
         .await?;
 
-    ensure(
-        calls.load(Ordering::SeqCst) == 1,
-        "the connector must run exactly once",
-    )?;
-    ensure(
-        connector_addr == handle.local_addr(),
-        "the connector must receive the handle's address",
-    )?;
-    ensure(
-        reply.correlation_id == Some(CORRELATION),
-        "the reply must carry the request correlation",
-    )?;
-    let (echo, consumed) = Echo::from_bytes(&reply.payload)?;
-    ensure(echo == Echo(42), "the reply must carry the echoed payload")?;
-    ensure(
-        consumed == reply.payload.len(),
-        "the reply decoder must consume every payload byte",
-    )?;
-    handle.shutdown().await
+    let assertions = (|| -> TestResult {
+        ensure(
+            calls.load(Ordering::SeqCst) == 1,
+            "the connector must run exactly once",
+        )?;
+        ensure(
+            connector_addr == handle.local_addr(),
+            "the connector must receive the handle's address",
+        )?;
+        ensure(
+            reply.correlation_id == Some(CORRELATION),
+            "the reply must carry the request correlation",
+        )?;
+        let (echo, consumed) = Echo::from_bytes(&reply.payload)?;
+        ensure(echo == Echo(42), "the reply must carry the echoed payload")?;
+        ensure(
+            consumed == reply.payload.len(),
+            "the reply decoder must consume every payload byte",
+        )?;
+        Ok(())
+    })();
+    let cleanup = handle.shutdown().await;
+    assertions?;
+    cleanup
 }
 
-#[tokio::test]
-async fn connector_failure_drains_before_returning_the_original_error() -> TestResult {
+/// One ready server address and the peer holding its response open.
+type CapturedPeer = (SocketAddr, HeldClient);
+
+/// Finish both observations even when reading the parked response fails.
+async fn settle_captured_peer(captured: Option<CapturedPeer>, release: &Notify) -> TestResult {
+    let Some((addr, peer)) = captured else {
+        return Ok(());
+    };
+    let response = release_handler(peer, release).await;
+    let listener = wait_for_listener_release(addr).await;
+    response.and(listener)
+}
+
+/// Capture the held peer while keeping an early operation result owned.
+async fn capture_held_peer<F: std::future::Future>(
+    helper: &mut Attempt<F>,
+    receiver: oneshot::Receiver<CapturedPeer>,
+) -> (Option<CapturedPeer>, TestResult) {
+    tokio::select! {
+        biased;
+        captured = receiver => captured.map_or_else(
+            |_| (None, Err("the connector never captured its peer".into())),
+            |peer| (Some(peer), Ok(())),
+        ),
+        () = helper.ready() => (
+            None,
+            Err("the helper returned before the response was parked".into()),
+        ),
+    }
+}
+
+/// The clean-drain case must remain pending while its response is parked.
+async fn observe_connector_drain<F: std::future::Future>(
+    helper: &mut Attempt<F>,
+    addr: SocketAddr,
+    dual_failure: bool,
+) -> TestResult {
+    if dual_failure {
+        return Ok(());
+    }
+    tokio::select! {
+        () = helper.ready() => return Err("the helper returned before the drain completed".into()),
+        released = wait_for_listener_release(addr) => released?,
+    }
+    ensure(
+        !helper.poll_ready().await,
+        "the helper must await the parked response",
+    )
+}
+
+/// Keep the peer parked only when exercising a deliberate drain timeout.
+fn prepare_drain(release: &Notify, dual_failure: bool, failed: bool) -> Duration {
+    if !dual_failure || failed {
+        release.notify_one();
+    }
+    if dual_failure {
+        DUAL_DRAIN_STEP
+    } else {
+        STEP_TIMEOUT
+    }
+}
+
+/// Retain the public helper while observing its drain and releasing held work.
+async fn retained_connector_failure(dual_failure: bool) -> TestResult<TestError> {
     let release = Arc::new(Notify::new());
     let server = WireframeServer::from_app(held_app(Arc::clone(&release))?).workers(1);
     let request = build_request()?;
     let (peer_tx, peer_rx) = oneshot::channel();
-    let mut helper = Box::pin(spawn_wireframe_server_and_connect(
+    let mut helper = Attempt::new(spawn_wireframe_server_and_connect(
         server,
         move |addr| async move { parked_connector(addr, &request, peer_tx).await },
     ));
-
-    let (addr, peer) = tokio::select! {
-        result = &mut helper => {
-            return Err(TestError::Msg(format!(
-                "the helper returned before the response was parked: {result:?}"
-            )));
+    let (captured, mut observation) = capture_held_peer(&mut helper, peer_rx).await;
+    if observation.is_ok()
+        && let Some((addr, _)) = &captured
+    {
+        observation = observe_connector_drain(&mut helper, *addr, dual_failure).await;
+    }
+    let bound = prepare_drain(&release, dual_failure, observation.is_err());
+    let (result, watchdog) = helper.finish(bound, || release.notify_one()).await;
+    release.notify_one();
+    let peer_cleanup = settle_captured_peer(captured, &release).await;
+    let error = match result {
+        Err(error) => error,
+        Ok((mut returned_server, ())) => {
+            let _cleanup = returned_server.shutdown().await;
+            TestError::Msg("the connector unexpectedly succeeded".to_owned())
         }
-        captured = peer_rx => captured.map_err(|_| {
-            TestError::Msg("the connector never captured its peer".to_owned())
-        })?,
     };
+    watchdog?;
+    observation?;
+    peer_cleanup?;
+    Ok(error)
+}
 
-    tokio::select! {
-        result = &mut helper => {
-            return Err(TestError::Msg(format!(
-                "the helper returned before the drain completed: {result:?}"
-            )));
-        }
-        released = wait_for_listener_release(addr) => released?,
-    }
-    ensure(
-        poll!(helper.as_mut()).is_pending(),
-        "the helper must await the parked response",
-    )?;
-
-    release_handler(peer, &release).await?;
-    let result = timeout(STEP_TIMEOUT, helper)
-        .await
-        .map_err(|_| TestError::Msg("the connector failure never resolved".to_owned()))?;
-    match result {
-        Err(TestError::Io(error)) if error.to_string() == SENTINEL => Ok(()),
-        other => Err(TestError::Msg(format!(
-            "expected the connector sentinel, got {other:?}"
-        ))),
-    }
+#[test]
+fn connector_failure_drains_before_returning_the_original_error() -> TestResult {
+    test_attempt::test_runtime::run(
+        async move {
+            match retained_connector_failure(false).await? {
+                TestError::Io(error) if error.to_string() == SENTINEL => Ok(()),
+                other => Err(format!("expected the connector sentinel, got {other:?}").into()),
+            }
+        },
+        DUAL_DRAIN_STEP + STEP_TIMEOUT,
+    )?
 }
 
 #[tokio::test]
@@ -211,64 +279,43 @@ async fn dropping_the_helper_while_connecting_stops_the_server() -> TestResult {
 
     let addr = tokio::select! {
         result = &mut helper => {
-            return Err(TestError::Msg(format!(
-                "the helper returned while the connector was parked: {result:?}"
-            )));
+            if let Ok((mut returned_server, ())) = result { let _cleanup = returned_server.shutdown().await; }
+            return Err("the helper returned while the connector was parked".into());
         }
-        captured = addr_rx => captured.map_err(|_| {
-            TestError::Msg("the connector never published the ready address".to_owned())
-        })?,
+        captured = addr_rx => {
+            let Ok(addr) = captured else {
+                if let Ok((mut returned_server, ())) = helper.await { let _cleanup = returned_server.shutdown().await; }
+                return Err("the connector never published the ready address".into());
+            };
+            addr
+        },
     };
     drop(helper);
     wait_for_listener_release(addr).await
 }
 
-#[tokio::test]
-async fn public_helper_reports_a_timed_out_drain_after_the_connector_cause() -> TestResult {
-    let release = Arc::new(Notify::new());
-    let server = WireframeServer::from_app(held_app(Arc::clone(&release))?).workers(1);
-    let request = build_request()?;
-    let (peer_tx, peer_rx) = oneshot::channel();
-    let mut helper = Box::pin(spawn_wireframe_server_and_connect(
-        server,
-        move |addr| async move {
-            let peer = open_held_request(addr, &request).await?;
-            drop(peer_tx.send(peer));
-            Err::<(), TestError>(TestError::Io(io::Error::other(SENTINEL)))
+#[test]
+fn public_helper_reports_a_timed_out_drain_after_the_connector_cause() -> TestResult {
+    test_attempt::test_runtime::run(
+        async move {
+            let result: TestResult<()> = Err(retained_connector_failure(true).await?);
+            let Err(TestError::Msg(message)) = &result else {
+                return Err(TestError::Msg(format!(
+                    "expected the combined drain message, got {result:?}"
+                )));
+            };
+            let elapsed = timeout(Duration::ZERO, std::future::pending::<()>())
+                .await
+                .expect_err("a zero timeout must elapse");
+            let expected = format!("{CONNECTOR_PREFIX}{SENTINEL}{SHUTDOWN_MARKER}{elapsed}");
+            if *message == expected {
+                Ok(())
+            } else {
+                Err(TestError::Msg(format!(
+                    "expected {expected:?}, got {message:?}"
+                )))
+            }
         },
-    ));
-
-    let peer = tokio::select! {
-        biased;
-        captured = peer_rx => captured.map_err(|_| {
-            TestError::Msg("the connector never parked its request".to_owned())
-        })?,
-        result = &mut helper => {
-            return Err(TestError::Msg(format!(
-                "the helper returned before the request was parked: {result:?}"
-            )));
-        }
-    };
-
-    let result = timeout(DUAL_DRAIN_STEP, helper).await.map_err(|_| {
-        TestError::Msg("the helper never returned after its drain bound".to_owned())
-    })?;
-    release.notify_one();
-    drop(peer);
-    let Err(TestError::Msg(message)) = &result else {
-        return Err(TestError::Msg(format!(
-            "expected the combined drain message, got {result:?}"
-        )));
-    };
-    let elapsed = timeout(Duration::ZERO, std::future::pending::<()>())
-        .await
-        .expect_err("a zero timeout must elapse");
-    let expected = format!("{CONNECTOR_PREFIX}{SENTINEL}{SHUTDOWN_MARKER}{elapsed}");
-    if *message == expected {
-        Ok(())
-    } else {
-        Err(TestError::Msg(format!(
-            "expected {expected:?}, got {message:?}"
-        )))
-    }
+        DUAL_DRAIN_STEP + STEP_TIMEOUT,
+    )?
 }

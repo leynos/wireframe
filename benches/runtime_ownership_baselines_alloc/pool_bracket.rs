@@ -10,7 +10,12 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use wireframe_testing::{
     benchmark_alloc_support::count_allocations,
-    runtime_ownership_benchmarks::{MeasurementError, PoolHarness, PoolWorkload},
+    runtime_ownership_benchmarks::{
+        MeasurementError,
+        PoolHarness,
+        PoolWorkload,
+        finish_pool_measurement,
+    },
 };
 
 use crate::{probes::expect_bench, scopes::ALLOCATION_ITERATIONS};
@@ -37,10 +42,18 @@ pub(crate) fn run_pool_acquisition(
 ) -> Result<Duration, String> {
     let harness = runtime.block_on(PoolHarness::build(workload))?;
     let started = Instant::now();
-    let measured = runtime.block_on(harness.measure(iterations));
-    let elapsed = started.elapsed();
-    runtime.block_on(harness.close());
-    measured.map(|_| elapsed).map_err(|error| error.to_string())
+    let measurement = runtime.block_on(harness.measure(iterations));
+    let elapsed_time = started.elapsed();
+    let closed = runtime.block_on(harness.close());
+    let outcome = measurement
+        .map(|_| elapsed_time)
+        .map_err(|error| error.to_string());
+    let combined = match (&outcome, &closed) {
+        (Err(error), Err(close)) => Some(format!("{error}; pool harness shutdown failed: {close}")),
+        _ => None,
+    };
+    finish_pool_measurement(outcome, closed, |error| error)
+        .map_err(|error| combined.unwrap_or(error))
 }
 
 /// Count the allocations of one pool scope, with construction outside the window.
@@ -84,11 +97,9 @@ pub(crate) fn count_pool_acquisition_window(
             })
     });
     // Outside the window: teardown.
-    runtime.block_on(harness.close());
-    match counted {
-        Ok(allocations) => Ok(allocations),
-        Err(message) => Err(failure.unwrap_or(MeasurementError::Failed(message))),
-    }
+    let closed = runtime.block_on(harness.close());
+    let measured = counted.map_err(|message| failure.unwrap_or(MeasurementError::Failed(message)));
+    finish_pool_measurement(measured, closed, MeasurementError::Failed)
 }
 
 /// Take one reading from each window over the same workload.

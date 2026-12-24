@@ -22,7 +22,6 @@ use std::{
 use bytes::Bytes;
 use tokio::{
     io::{AsyncReadExt, DuplexStream, duplex},
-    task::JoinHandle,
     time::{Instant, timeout},
 };
 use wireframe::{
@@ -31,6 +30,7 @@ use wireframe::{
     inactivity::{InactivityDecision, InactivityExpiry},
     push::PushHandle,
     serializer::BincodeSerializer,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{TestResult, encode_frame};
 
@@ -157,16 +157,49 @@ impl WireframeProtocol for ScriptedProtocol {
     }
 }
 
-/// One prepared connection driven over an in-memory stream.
-pub struct Connection {
+/// The peer half of a prepared connection, lent to a guarded test body.
+pub struct ConnectionPeer {
     /// The peer's end of the stream.
     pub client: DuplexStream,
-    /// Task running the server side of the connection.
-    server: JoinHandle<io::Result<()>>,
-    /// Number of times the application's teardown callback ran.
-    teardowns: Arc<AtomicUsize>,
     /// Virtual instant at which the connection started.
     started: Instant,
+}
+
+impl ConnectionPeer {
+    /// Return the virtual time since the connection started.
+    pub fn elapsed(&self) -> Duration { self.started.elapsed() }
+
+    /// Read until the server closes, returning the bytes and the closing time.
+    ///
+    /// The time is virtual and measured from the start of the connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server has not closed within [`CLOSE_BOUND`],
+    /// so a deadline that never fires fails the test instead of hanging it.
+    pub async fn read_until_closed(&mut self) -> TestResult<(Vec<u8>, Duration)> {
+        let mut received = Vec::new();
+        timeout(CLOSE_BOUND, self.client.read_to_end(&mut received))
+            .await
+            .map_err(|_| "the server did not close the connection within the bound")??;
+        Ok((received, self.elapsed()))
+    }
+}
+
+/// One prepared connection driven over an in-memory stream.
+///
+/// The server task is guarded from the moment it is spawned. Tests must run
+/// every fallible step against the peer through [`Self::run`] or
+/// [`Self::run_within`], which abort and await the server task before
+/// propagating a body error or panic.
+pub struct Connection {
+    /// The peer's end of the stream.
+    peer: ConnectionPeer,
+    /// Task running the server side of the connection, guarded so a failed
+    /// assertion still aborts and awaits it.
+    server: ServerTaskGuard<io::Result<()>>,
+    /// Number of times the application's teardown callback ran.
+    teardowns: Arc<AtomicUsize>,
 }
 
 impl Connection {
@@ -196,44 +229,74 @@ impl Connection {
             .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
         let (client, server_stream) = duplex(buffer);
         let started = Instant::now();
-        let server =
-            tokio::spawn(async move { prepared.handle_connection_result(server_stream).await });
+        let server = ServerTaskGuard::new(tokio::spawn(async move {
+            prepared.handle_connection_result(server_stream).await
+        }));
         Ok(Self {
-            client,
+            peer: ConnectionPeer { client, started },
             server,
             teardowns,
-            started,
         })
     }
 
-    /// Return the virtual time since the connection started.
-    pub fn elapsed(&self) -> Duration { self.started.elapsed() }
-
-    /// Read until the server closes, returning the bytes and the closing time.
-    ///
-    /// The time is virtual and measured from the start of the connection.
+    /// Run `body` against the peer half and join the server within
+    /// [`CLOSE_BOUND`].
     ///
     /// # Errors
     ///
-    /// Returns an error when the server has not closed within [`CLOSE_BOUND`],
-    /// so a deadline that never fires fails the test instead of hanging it.
-    pub async fn read_until_closed(&mut self) -> TestResult<(Vec<u8>, Duration)> {
-        let mut received = Vec::new();
-        timeout(CLOSE_BOUND, self.client.read_to_end(&mut received))
-            .await
-            .map_err(|_| "the server did not close the connection within the bound")??;
-        Ok((received, self.elapsed()))
+    /// Returns the body's error, the connection task's panic or I/O error, or
+    /// an error when the task does not finish within [`CLOSE_BOUND`].
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the connection task is aborted and
+    /// awaited.
+    pub async fn run<R, F>(self, body: F) -> TestResult<(R, usize)>
+    where
+        F: AsyncFnOnce(&mut ConnectionPeer) -> TestResult<R>,
+    {
+        self.run_within(CLOSE_BOUND, body).await
     }
 
-    /// Wait for the server side to finish and return its teardown count.
+    /// Run `body` against the peer half and join the server within `bound`.
+    ///
+    /// The body owns every fallible step after spawning. A body error or panic
+    /// aborts and awaits the connection task before being propagated; a
+    /// successful body joins the task under `bound`, aborting and awaiting it
+    /// first if the bound expires.
     ///
     /// # Errors
     ///
-    /// Returns an error when the connection task panicked or the connection
-    /// ended with an I/O error: an inactivity close is a normal completion.
-    pub async fn finish(self) -> TestResult<usize> {
-        self.server.await??;
-        Ok(self.teardowns.load(Ordering::SeqCst))
+    /// Returns the body's error, the connection task's panic or I/O error, or
+    /// an error when the task does not finish within `bound`.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the body's panic after the connection task is aborted and
+    /// awaited.
+    pub async fn run_within<R, F>(self, bound: Duration, body: F) -> TestResult<(R, usize)>
+    where
+        F: AsyncFnOnce(&mut ConnectionPeer) -> TestResult<R>,
+    {
+        let Self {
+            mut peer,
+            server,
+            teardowns,
+        } = self;
+        let outcome = server
+            .run_and_join_within(bound, async { body(&mut peer).await })
+            .await?;
+        let value = match outcome {
+            (value, JoinOutcome::Finished(result)) => {
+                result?;
+                value
+            }
+            (_, JoinOutcome::Failed(error)) => return Err(error.into()),
+            (_, JoinOutcome::TimedOut) => {
+                return Err(format!("the connection did not finish within {bound:?}").into());
+            }
+        };
+        Ok((value, teardowns.load(Ordering::SeqCst)))
     }
 }
 

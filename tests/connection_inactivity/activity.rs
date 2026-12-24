@@ -93,14 +93,21 @@ impl Input {
 
 #[tokio::test(start_paused = true)]
 async fn a_connection_that_completes_no_message_expires_after_the_period() -> TestResult {
-    let mut connection =
+    let connection =
         Connection::start(app(ActivityRule::CompletedMessage, silent_handler())?).await?;
 
-    let (received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            let (received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&closed_at, &PERIOD, "closed at")?;
-    check(received.is_empty(), "no frame is owed to an idle peer")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            check_equal(&closed_at, &PERIOD, "closed at")?;
+            Ok(check(
+                received.is_empty(),
+                "no frame is owed to an idle peer",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -138,31 +145,44 @@ async fn input_postpones_expiry_only_when_the_rule_counts_it(
     #[case] input: Input,
     #[case] closes_at: Duration,
 ) -> TestResult {
-    let mut connection = Connection::start(app(rule, silent_handler())?).await?;
+    let connection = Connection::start(app(rule, silent_handler())?).await?;
 
-    sleep(SENT_AT).await;
-    connection.client.write_all(&input.bytes()?).await?;
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            sleep(SENT_AT).await;
+            peer.client.write_all(&input.bytes()?).await?;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&closed_at, &closes_at, "closed at")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            Ok(check_equal(&closed_at, &closes_at, "closed at")?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_handler_that_outlasts_the_period_does_not_expire_its_connection() -> TestResult {
     let busy = PERIOD * 2;
-    let mut connection =
+    let connection =
         Connection::start(app(ActivityRule::CompletedMessage, slow_handler(busy))?).await?;
 
-    sleep(SENT_AT).await;
-    connection.client.write_all(&request_frame(ROUTE)?).await?;
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            sleep(SENT_AT).await;
+            peer.client.write_all(&request_frame(ROUTE)?).await?;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    // The period restarts when the reply cycle ends, not when the request
-    // arrived, so the connection gets a full period after its handler returns.
-    check_equal(&closed_at, &(SENT_AT + busy + PERIOD), "closed at")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            // The period restarts when the reply cycle ends, not when the
+            // request arrived, so the connection gets a full period after its
+            // handler returns.
+            Ok(check_equal(
+                &closed_at,
+                &(SENT_AT + busy + PERIOD),
+                "closed at",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -173,40 +193,49 @@ async fn a_touch_from_another_task_restarts_a_manual_deadline() -> TestResult {
     let protocol = ScriptedProtocol::new(&[InactivityDecision::Close], None)
         .with_setup(move |_pushes, ctx| captured.set(ctx.inactivity().cloned()));
     let log = protocol.log();
-    let mut connection =
+    let connection =
         Connection::start(app(ActivityRule::Manual, silent_handler())?.with_protocol(protocol))
             .await?;
 
-    sleep(SENT_AT).await;
-    deadline.get()?.touch();
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            sleep(SENT_AT).await;
+            deadline.get()?.touch();
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&closed_at, &(SENT_AT + PERIOD), "closed at")?;
-    check_equal(
-        &log.expiries(),
-        &vec![PERIOD],
-        "expiries the protocol observed",
-    )?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            check_equal(&closed_at, &(SENT_AT + PERIOD), "closed at")?;
+            Ok(check_equal(
+                &log.expiries(),
+                &vec![PERIOD],
+                "expiries the protocol observed",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_connection_without_a_deadline_is_never_closed_for_inactivity() -> TestResult {
-    let mut connection =
+    let connection =
         Connection::start(InactivityApp::new()?.route(ROUTE, silent_handler())?).await?;
 
-    // The read must stay pending for the whole quiet interval: a sleep here
-    // would not notice a connection the server had already closed.
-    let mut byte = [0_u8; 1];
-    let quiet = timeout(PERIOD * 10, connection.client.read(&mut byte)).await;
-    check(quiet.is_err(), "a connection without a deadline stays open")?;
-    connection.client.shutdown().await?;
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            // The read must stay pending for the whole quiet interval: a sleep
+            // here would not notice a connection the server had already
+            // closed.
+            let mut byte = [0_u8; 1];
+            let quiet = timeout(PERIOD * 10, peer.client.read(&mut byte)).await;
+            check(quiet.is_err(), "a connection without a deadline stays open")?;
+            peer.client.shutdown().await?;
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    // Only the peer's own close ended the connection.
-    check_equal(&closed_at, &(PERIOD * 10), "closed at")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            // Only the peer's own close ended the connection.
+            Ok(check_equal(&closed_at, &(PERIOD * 10), "closed at")?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }
 
@@ -239,31 +268,39 @@ async fn a_frame_read_during_a_blocked_write_is_judged_by_its_arrival(
     let captured = pushes.clone();
     let protocol = ScriptedProtocol::new(&[InactivityDecision::Close], None)
         .with_setup(move |handle, _ctx| captured.set(Some(handle.clone())));
-    let mut connection = Connection::start_with_buffer(
+    let connection = Connection::start_with_buffer(
         app(ActivityRule::InboundFrame, silent_handler())?.with_protocol(protocol),
         1,
     )
     .await?;
 
-    sleep(SENT_AT).await;
-    pushes
-        .get()?
-        .push_high_priority(Bytes::from_static(b"push"))
-        .await?;
-    if matches!(arrival, Arrival::BeforeDeadline) {
-        connection.client.write_all(&MALFORMED_FRAME).await?;
-    }
-    // The deadline passes with the write still blocked. The stall stays inside
-    // the grace a blocked push write is allowed, so it is the deadline, not an
-    // abandoned write, that this test observes.
-    sleep(STALLED_FOR).await;
-    if matches!(arrival, Arrival::AfterDeadline) {
-        connection.client.write_all(&MALFORMED_FRAME).await?;
-    }
-    let resumed_at = connection.elapsed();
-    let (_received, closed_at) = connection.read_until_closed().await?;
+    let ((), teardowns) = connection
+        .run(async |peer| {
+            sleep(SENT_AT).await;
+            pushes
+                .get()?
+                .push_high_priority(Bytes::from_static(b"push"))
+                .await?;
+            if matches!(arrival, Arrival::BeforeDeadline) {
+                peer.client.write_all(&MALFORMED_FRAME).await?;
+            }
+            // The deadline passes with the write still blocked. The stall stays
+            // inside the grace a blocked push write is allowed, so it is the
+            // deadline, not an abandoned write, that this test observes.
+            sleep(STALLED_FOR).await;
+            if matches!(arrival, Arrival::AfterDeadline) {
+                peer.client.write_all(&MALFORMED_FRAME).await?;
+            }
+            let resumed_at = peer.elapsed();
+            let (_received, closed_at) = peer.read_until_closed().await?;
 
-    check_equal(&closed_at, &(resumed_at + open_for), "closed at")?;
-    check_equal(&connection.finish().await?, &1, "teardown count")?;
+            Ok(check_equal(
+                &closed_at,
+                &(resumed_at + open_for),
+                "closed at",
+            )?)
+        })
+        .await?;
+    check_equal(&teardowns, &1, "teardown count")?;
     Ok(())
 }

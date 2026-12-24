@@ -4,7 +4,7 @@ use std::{fmt, future::Future, num::NonZeroUsize, str::FromStr, time::Duration};
 
 use futures::SinkExt;
 use rstest::fixture;
-use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
+use tokio::{io::DuplexStream, sync::mpsc};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{BudgetBytes, Envelope, Handler, MemoryBudgets, WireframeApp},
@@ -55,7 +55,7 @@ pub struct MemoryBudgetBackpressureWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     client: Option<Framed<DuplexStream, LengthDelimitedCodec>>,
-    server: Option<JoinHandle<std::io::Result<()>>>,
+    server: Option<super::server_guard::ConnectionGuard>,
     observed_rx: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
     processed_rx: Option<mpsc::UnboundedReceiver<()>>,
     observed_payloads: Vec<Vec<u8>>,
@@ -185,10 +185,15 @@ impl MemoryBudgetBackpressureWorld {
         let (client_stream, server_stream) = tokio::io::duplex(2048);
         let client = Framed::new(client_stream, codec);
 
+        let mut previous = self.server.take();
+        let reaped = self.block_on(super::server_guard::reap_connection(&mut previous));
+        self.server = previous;
+        reaped??;
         self.block_on(async { tokio::time::pause() })?;
-        let server = self
-            .runtime()?
-            .spawn(async move { app.handle_connection_result(server_stream).await });
+        let server = super::server_guard::guard_connection(
+            self.runtime()?
+                .spawn(async move { app.handle_connection_result(server_stream).await }),
+        );
 
         self.client = Some(client);
         self.server = Some(server);
@@ -354,5 +359,11 @@ impl MemoryBudgetBackpressureWorld {
         }
         self.observed_rx = Some(observed_rx);
         Ok(())
+    }
+}
+
+impl Drop for MemoryBudgetBackpressureWorld {
+    fn drop(&mut self) {
+        super::server_guard::abort_connection(self.runtime.as_ref(), self.server.take());
     }
 }

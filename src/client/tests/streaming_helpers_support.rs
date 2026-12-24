@@ -7,7 +7,7 @@ use super::streaming_infra::{
     MessageId,
     Payload,
     TestStreamEnvelope,
-    setup_streaming_test,
+    run_scripted_stream,
 };
 use crate::{
     client::{ClientError, StreamingResponseExt},
@@ -26,12 +26,14 @@ pub(super) async fn collect_typed_items<F>(
 where
     F: FnMut(TestStreamEnvelope) -> Result<Option<Vec<u8>>, ClientError> + Send + Unpin + 'static,
 {
-    let (mut client, _server) = setup_streaming_test(frames).await?;
-    let items: Vec<Vec<u8>> = client
-        .call_streaming(build_request(cid))
-        .await?
-        .typed_with(mapper)
-        .try_collect()
-        .await?;
-    Ok(items)
+    run_scripted_stream(frames, |mut client| async move {
+        let items: Vec<Vec<u8>> = client
+            .call_streaming(build_request(cid))
+            .await?
+            .typed_with(mapper)
+            .try_collect()
+            .await?;
+        Ok(items)
+    })
+    .await
 }

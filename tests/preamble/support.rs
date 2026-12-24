@@ -13,11 +13,12 @@ use std::{
     error::Error,
     io,
     net::SocketAddr,
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
 };
 
 use bincode::error::DecodeError;
-use futures::future::BoxFuture;
+use futures::{FutureExt, future::BoxFuture};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
@@ -29,6 +30,7 @@ use wireframe::{
     codec::LengthDelimitedFrameCodec,
     serializer::{BincodeSerializer, Serializer},
     server::{AppFactory, WireframeServer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{TestResult, encode_frame, unused_listener};
 
@@ -159,19 +161,40 @@ where
         .local_addr()
         .ok_or_else(|| Box::<dyn Error + Send + Sync>::from("server missing local addr"))?;
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let handle = tokio::spawn(async move {
+    let handle = ServerTaskGuard::new(tokio::spawn(async move {
         bound_server
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
+    }));
 
-    block(addr).await?;
-    let _shutdown_sent = shutdown_tx.send(());
-    let run_result = handle.await?;
-    run_result?;
-    Ok(())
+    let result = AssertUnwindSafe(async {
+        let result = block(addr).await;
+        let _shutdown_sent = shutdown_tx.send(());
+        result
+    })
+    .catch_unwind()
+    .await;
+    let outcome = match result {
+        Ok(Ok(())) => handle.join_within(WAIT_LIMIT).await,
+        Ok(Err(error)) => {
+            let _cleanup = handle.abort_and_join().await;
+            return Err(error);
+        }
+        Err(payload) => {
+            let _cleanup = handle.abort_and_join().await;
+            std::panic::resume_unwind(payload);
+        }
+    };
+    match outcome {
+        JoinOutcome::Finished(joined_result) => {
+            joined_result?;
+            Ok(())
+        }
+        JoinOutcome::Failed(error) => Err(error.into()),
+        JoinOutcome::TimedOut => Err("the server did not stop within the wait limit".into()),
+    }
 }
 
 /// Alternate preamble used to verify handler overrides.

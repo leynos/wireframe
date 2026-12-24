@@ -127,7 +127,8 @@ fn then_timeout_error(client_preamble_world: &mut ClientPreambleWorld) -> TestRe
     if !client_preamble_world.was_timeout_error() {
         return Err("expected timeout error".into());
     }
-    client_preamble_world.abort_server();
+    let runtime = client_preamble_world.runtime();
+    runtime.block_on(client_preamble_world.abort_server())?;
     Ok(())
 }
 
@@ -159,7 +160,8 @@ fn then_failure_callback_invoked(client_preamble_world: &mut ClientPreambleWorld
     if !client_preamble_world.failure_invoked() {
         return Err("expected failure callback to be invoked".into());
     }
-    client_preamble_world.abort_server();
+    let runtime = client_preamble_world.runtime();
+    runtime.block_on(client_preamble_world.abort_server())?;
     Ok(())
 }
 

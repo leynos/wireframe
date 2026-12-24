@@ -11,6 +11,7 @@ use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{Envelope, Packet, PacketParts},
     fragment::{FRAGMENT_MAGIC, FragmentationConfig, Fragmenter},
+    test_helpers::ServerTaskGuard,
 };
 
 use crate::fragment_helpers::{
@@ -21,6 +22,7 @@ use crate::fragment_helpers::{
     fragment_envelope,
     fragmentation_config,
     make_app,
+    run_against_server,
     send_envelopes,
     spawn_app,
 };
@@ -28,7 +30,7 @@ use crate::fragment_helpers::{
 /// Test setup holding client, server, fragments, and receiver channel.
 struct FragmentRejectionSetup {
     client: Framed<tokio::io::DuplexStream, LengthDelimitedCodec>,
-    server: tokio::task::JoinHandle<std::io::Result<()>>,
+    server: ServerTaskGuard<std::io::Result<()>>,
     fragments: Vec<Envelope>,
     rx: mpsc::UnboundedReceiver<Vec<u8>>,
 }
@@ -72,15 +74,17 @@ where
         mut rx,
     } = FragmentRejectionSetup::new(buffer_capacity, config, fragment_mutator)?;
 
-    send_envelopes(&mut client, &fragments).await?;
-    tokio::io::AsyncWriteExt::shutdown(client.get_mut()).await?;
+    run_against_server(server, async {
+        send_envelopes(&mut client, &fragments).await?;
+        tokio::io::AsyncWriteExt::shutdown(client.get_mut()).await?;
 
-    if let Ok(Some(_)) = timeout(Duration::from_millis(200), rx.recv()).await {
-        return Err(TestError::Assertion(rejection_message.to_owned()));
-    }
-
-    drop(client);
-    server.await??;
+        if let Ok(Some(_)) = timeout(Duration::from_millis(200), rx.recv()).await {
+            return Err(TestError::Assertion(rejection_message.to_owned()));
+        }
+        drop(client);
+        Ok::<_, TestError>(())
+    })
+    .await?;
 
     Ok(())
 }

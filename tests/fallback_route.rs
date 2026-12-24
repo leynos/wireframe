@@ -31,6 +31,7 @@ use wireframe::{
     app::{Envelope, Handler, Packet, ResponseHandler, WireframeApp},
     correlation::CorrelatableFrame,
     response::Response,
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::{LoggerHandle, TestResult};
 
@@ -48,10 +49,8 @@ use self::{
         assert_seen,
         assert_silent,
         assert_unknown_warning,
-        bounded,
         close_client,
         connect,
-        finish_server,
         read_envelope,
         reply_within,
         replying_fallback,
@@ -190,12 +189,15 @@ async fn fallback_receives_the_original_identity_and_replies() -> TestResult {
     let recorder = Recorder::default();
     let server = serve_with(recording_factory(recorder.clone())).await?;
     logger.clear();
-    let mut client = connect(server.address).await?;
-
-    send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
-    let reply = read_envelope(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+    let reply = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
+            send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
+            let reply = read_envelope(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok(reply)
+        })
+        .await?;
 
     assert_reply(&reply, UNKNOWN_ID, CORRELATION_ID, b"unknown");
     assert_seen(
@@ -215,13 +217,16 @@ async fn fallback_receives_the_original_identity_and_replies() -> TestResult {
 #[tokio::test]
 async fn fallback_may_reply_with_several_frames() -> TestResult {
     let server = serve_with(control_and_fallback_factory(multi_frame_fallback())).await?;
-    let mut client = connect(server.address).await?;
-
-    send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
-    let first = read_envelope(&mut client).await?;
-    let second = read_envelope(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+    let (first, second) = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
+            send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
+            let first = read_envelope(&mut client).await?;
+            let second = read_envelope(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok((first, second))
+        })
+        .await?;
 
     // Every reply frame inherits the request's correlation identifier.
     assert_reply(&first, 11, CORRELATION_ID, b"one");
@@ -254,14 +259,17 @@ async fn an_unmatched_identifier_is_silent_and_the_connection_continues(
         }
         UnmatchedApp::NoFallback => serve_with(control_only_factory()).await?,
     };
-    let mut client = connect(server.address).await?;
-
-    send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
-    let has_reply = reply_within(&mut client, SETTLE_WAIT).await?;
-    send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
-    let reply = read_envelope(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+    let (has_reply, reply) = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
+            send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
+            let has_reply = reply_within(&mut client, SETTLE_WAIT).await?;
+            send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
+            let reply = read_envelope(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok((has_reply, reply))
+        })
+        .await?;
 
     assert_silent(has_reply, "an unmatched identifier must not be answered");
     assert_reply(&reply, CONTROL_ID, CORRELATION_ID, b"known");
@@ -285,22 +293,26 @@ async fn deprecated_entrypoint_answers_unknown_identifiers_over_a_socket() -> Te
         .fallback(socket_fallback());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let server = tokio::spawn(async move {
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
         app.handle_connection_result(stream).await
-    });
-    let mut client = connect(address).await?;
+    }));
+    let ((has_reply, control), outcome) = server
+        .run_and_join(async {
+            let mut client = connect(address).await?;
+            send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
+            let reply = read_envelope(&mut client).await?;
+            assert_reply(&reply, UNKNOWN_ID, CORRELATION_ID, b"unknown");
 
-    send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
-    let reply = read_envelope(&mut client).await?;
-    assert_reply(&reply, UNKNOWN_ID, CORRELATION_ID, b"unknown");
-
-    send_request(&mut client, EMPTY_ID, CORRELATION_ID, b"ping").await?;
-    let has_reply = reply_within(&mut client, SETTLE_WAIT).await?;
-    send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
-    let control = read_envelope(&mut client).await?;
-    close_client(&mut client).await?;
-    let outcome = bounded("the server task finishing", server).await??;
+            send_request(&mut client, EMPTY_ID, CORRELATION_ID, b"ping").await?;
+            let has_reply = reply_within(&mut client, SETTLE_WAIT).await?;
+            send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
+            let control = read_envelope(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok::<_, wireframe_testing::TestError>((has_reply, control))
+        })
+        .await
+        .map_err(|error| format!("connection task failed: {error}"))?;
     outcome?;
 
     assert_silent(has_reply, "an empty fallback reply must write nothing");
@@ -312,14 +324,17 @@ async fn deprecated_entrypoint_answers_unknown_identifiers_over_a_socket() -> Te
 #[tokio::test]
 async fn registered_route_wins_over_the_fallback() -> TestResult {
     let server = serve_with(precedence_factory()).await?;
-    let mut client = connect(server.address).await?;
-
-    send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
-    let registered = read_envelope(&mut client).await?;
-    send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
-    let unmatched = read_envelope(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+    let (registered, unmatched) = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
+            send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"ping").await?;
+            let registered = read_envelope(&mut client).await?;
+            send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"ping").await?;
+            let unmatched = read_envelope(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok((registered, unmatched))
+        })
+        .await?;
 
     assert_reply(&registered, CONTROL_ID, CORRELATION_ID, b"route");
     assert_reply(&unmatched, UNKNOWN_ID, CORRELATION_ID, b"fallback");
@@ -331,14 +346,17 @@ async fn registered_route_wins_over_the_fallback() -> TestResult {
 async fn fallback_bypasses_wrap_middleware() -> TestResult {
     let transforms = Arc::new(AtomicUsize::new(0));
     let server = serve_with(tagged_factory(Arc::clone(&transforms))).await?;
-    let mut client = connect(server.address).await?;
-
-    send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"x").await?;
-    let fallback_reply = read_envelope(&mut client).await?;
-    send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"x").await?;
-    let control_reply = read_envelope(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+    let (fallback_reply, control_reply) = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
+            send_request(&mut client, UNKNOWN_ID, CORRELATION_ID, b"x").await?;
+            let fallback_reply = read_envelope(&mut client).await?;
+            send_request(&mut client, CONTROL_ID, CORRELATION_ID, b"x").await?;
+            let control_reply = read_envelope(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok((fallback_reply, control_reply))
+        })
+        .await?;
 
     assert_middleware_exclusion(&fallback_reply, &control_reply, &transforms);
     Ok(())

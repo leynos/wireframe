@@ -8,6 +8,8 @@
 fn loom_build_omits_non_loom_helpers() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/ui/loom_non_loom_exports.rs");
+    #[cfg(feature = "runtime-benchmarks")]
+    cases.compile_fail("tests/ui/pool_scenario_export.rs");
 }
 
 /// The public metric name is part of the API surface the Loom build keeps.

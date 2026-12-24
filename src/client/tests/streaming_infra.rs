@@ -18,6 +18,7 @@ use crate::{
     correlation::CorrelatableFrame,
     rewind_stream::RewindStream,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
     testkit::TestResult,
 };
 
@@ -141,22 +142,79 @@ impl TestStreamEnvelope {
 pub(super) type TestClient =
     WireframeClient<BincodeSerializer, RewindStream<tokio::net::TcpStream>>;
 
-/// Context for a streaming test: the server address and a handle to join the
-/// server task. Automatically aborts the server on drop.
+/// Context for a streaming test: the server address and guarded ownership of
+/// the server task.
+///
+/// The task is a scripted server whose serve loop ends when the client
+/// disconnects. Tests drive their complete client work through
+/// [`TestServer::run`] or [`TestServer::run_with_client`], which join the
+/// server on success and abort and await it on error or panic. Dropping an
+/// unrun server falls back to the guard's abort-on-drop, the cancellation path
+/// for a test that never reached its own cleanup.
 pub(super) struct TestServer {
     pub addr: SocketAddr,
-    handle: tokio::task::JoinHandle<()>,
+    handle: ServerTaskGuard<()>,
 }
 
 impl TestServer {
     /// Construct a `TestServer` from a pre-spawned task handle.
     pub(super) fn from_handle(addr: SocketAddr, handle: tokio::task::JoinHandle<()>) -> Self {
-        Self { addr, handle }
+        Self {
+            addr,
+            handle: ServerTaskGuard::new(handle),
+        }
     }
-}
 
-impl Drop for TestServer {
-    fn drop(&mut self) { self.handle.abort(); }
+    /// Run `body` against the server's address, then join the server.
+    ///
+    /// Connection setup, the test's assertions and the client's last use all
+    /// belong inside `body`: that is what puts their errors and panics under
+    /// the guard. The callback that builds `body` is invoked inside the guarded
+    /// future too, so even a synchronous panic while constructing it aborts
+    /// and awaits the server before resuming. On a body error or panic the
+    /// server is aborted and awaited before the original outcome continues, so
+    /// an early `?` never falls back to the guard's abort-only `Drop`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the body's own error unchanged, or a
+    /// [`TestError`](crate::testkit::TestError) when the server panicked after a
+    /// successful body.
+    pub(super) async fn run<T, Fut, F>(self, body: F) -> TestResult<T>
+    where
+        Fut: std::future::Future<Output = TestResult<T>>,
+        F: FnOnce(SocketAddr) -> Fut,
+    {
+        let addr = self.addr;
+        let (value, ()) = self
+            .handle
+            .run_and_join(async move { body(addr).await })
+            .await?;
+        Ok(value)
+    }
+
+    /// Run `body` with a connected default client, then join the server.
+    ///
+    /// The client connection is created inside the guarded future, so a
+    /// connection failure aborts and awaits the server before returning the
+    /// error, exactly as a body error or panic does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the connection or body error unchanged, or a
+    /// [`TestError`](crate::testkit::TestError) when the server panicked after a
+    /// successful body.
+    pub(super) async fn run_with_client<T, Fut, F>(self, body: F) -> TestResult<T>
+    where
+        Fut: std::future::Future<Output = TestResult<T>>,
+        F: FnOnce(TestClient) -> Fut,
+    {
+        self.run(|addr| async move {
+            let client = create_test_client(addr).await?;
+            body(client).await
+        })
+        .await
+    }
 }
 
 /// Serialize a `TestStreamEnvelope` to bytes for transmission.
@@ -207,7 +265,7 @@ pub(super) async fn spawn_test_server(
         }
     });
 
-    Ok(TestServer { addr, handle })
+    Ok(TestServer::from_handle(addr, handle))
 }
 
 /// Spawn a test server that sends a frame with a mismatched correlation ID.
@@ -239,7 +297,7 @@ pub(super) async fn spawn_mismatch_server(
         drop(transport.send(encoded).await);
     });
 
-    Ok(TestServer { addr, handle })
+    Ok(TestServer::from_handle(addr, handle))
 }
 
 /// Spawn a test server that sends invalid bytes (for decode-error testing).
@@ -264,7 +322,7 @@ pub(super) async fn spawn_malformed_server() -> TestResult<TestServer> {
         drop(transport.send(invalid_bytes).await);
     });
 
-    Ok(TestServer { addr, handle })
+    Ok(TestServer::from_handle(addr, handle))
 }
 
 /// Create a connected `WireframeClient` for the given address.
@@ -275,16 +333,25 @@ pub(super) async fn create_test_client(addr: SocketAddr) -> TestResult<TestClien
     Ok(WireframeClient::builder().connect(addr).await?)
 }
 
-/// Spawn a test server with the given frames and return a connected client.
+/// Spawn a scripted server and run `body` with a connected default client.
+///
+/// The connection setup, client work and assertions all run inside the
+/// server's guarded body, so every error or panic aborts and awaits the server
+/// before propagating.
 ///
 /// # Errors
-/// Returns an error if server setup or client connection fails.
-pub(super) async fn setup_streaming_test(
+/// Returns an error if server setup, the client connection, the body, or the
+/// server join fails.
+pub(super) async fn run_scripted_stream<T, Fut, F>(
     frames: Vec<TestStreamEnvelope>,
-) -> TestResult<(TestClient, TestServer)> {
+    body: F,
+) -> TestResult<T>
+where
+    Fut: std::future::Future<Output = TestResult<T>>,
+    F: FnOnce(TestClient) -> Fut,
+{
     let server = spawn_test_server(frames, false).await?;
-    let client = create_test_client(server.addr).await?;
-    Ok((client, server))
+    server.run_with_client(body).await
 }
 
 // ---------------------------------------------------------------------------
@@ -297,3 +364,7 @@ pub(super) async fn setup_streaming_test(
 pub(super) fn correlation_id() -> CorrelationId {
     CorrelationId::new(42)
 }
+
+#[cfg(test)]
+#[path = "streaming_infra_tests.rs"]
+mod tests;

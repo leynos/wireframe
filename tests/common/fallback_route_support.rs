@@ -8,13 +8,14 @@
 use std::{
     future::Future,
     net::SocketAddr,
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
-use tokio::{net::TcpStream, sync::oneshot, task::JoinHandle, time::timeout};
+use futures::{FutureExt, SinkExt, StreamExt};
+use tokio::{net::TcpStream, sync::oneshot, time::timeout};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{Envelope, Packet, ResponseHandler, WireframeApp},
@@ -22,6 +23,7 @@ use wireframe::{
     response::Response,
     serializer::{BincodeSerializer, Serializer},
     server::{ServerError, WireframeServer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
     LoggerHandle,
@@ -112,9 +114,9 @@ pub(crate) struct RunningServer {
     /// Address the server is listening on.
     pub(crate) address: SocketAddr,
     /// Trigger that asks the server to stop accepting and drain.
-    shutdown: oneshot::Sender<()>,
+    shutdown: Option<oneshot::Sender<()>>,
     /// Supervisor task, so a test can prove the server shut down cleanly.
-    task: JoinHandle<Result<(), ServerError>>,
+    task: Option<ServerTaskGuard<Result<(), ServerError>>>,
 }
 
 /// Serve `factory` on an unused loopback port until the test stops it.
@@ -130,36 +132,91 @@ where
         .ok_or_else(|| "server did not report a bound address".to_owned())?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown, shutdown_rx) = oneshot::channel();
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
-    wait_for_server_readiness(ready_rx).await?;
+    }));
+    if let Err(error) = wait_for_server_readiness(ready_rx).await {
+        let _cleanup = task.abort_and_join().await;
+        return Err(error);
+    }
     Ok(RunningServer {
         address,
-        shutdown,
-        task,
+        shutdown: Some(shutdown),
+        task: Some(task),
     })
 }
 
-/// Stop the server and prove it exited without error.
-pub(crate) async fn finish_server(server: RunningServer) -> TestResult {
-    let RunningServer {
-        address,
-        shutdown,
-        task,
-    } = server;
-    shutdown
-        .send(())
-        .map_err(|()| "the server shutdown receiver was dropped")?;
-    let joined = bounded("the server task finishing", task).await??;
-    joined?;
-    wait_for_listener_release(address).await?;
-    Ok(())
+impl RunningServer {
+    /// Stop the server gracefully and prove it exited without error.
+    ///
+    /// The bounded join aborts and awaits the task when it expires, so a
+    /// failed stop never leaves the serve loop running.
+    pub(crate) async fn stop(&mut self) -> TestResult {
+        let mut signal_error = None;
+        if let Some(shutdown) = self.shutdown.take()
+            && shutdown.send(()).is_err()
+        {
+            signal_error = Some("the server shutdown receiver was dropped");
+        }
+        if let Some(task) = self.task.take() {
+            match task.join_within(NETWORK_WAIT).await {
+                JoinOutcome::Finished(result) => result?,
+                JoinOutcome::Failed(error) => {
+                    return Err(format!("the server task failed: {error}").into());
+                }
+                JoinOutcome::TimedOut => {
+                    return Err(format!("the server did not stop within {NETWORK_WAIT:?}").into());
+                }
+            }
+        }
+        if let Some(error) = signal_error {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    /// Abort and await the server if the body did not already stop it.
+    async fn abort(&mut self) {
+        let _ = self.shutdown.take();
+        if let Some(task) = self.task.take() {
+            let _cleanup = task.abort_and_join().await;
+        }
+    }
+
+    /// Run the scenario under the server guard, then stop and await the server.
+    ///
+    /// A body error or panic aborts and awaits the server before propagating;
+    /// a successful body stops the server gracefully and waits for its listener
+    /// to be released.
+    pub(crate) async fn run<R>(
+        mut self,
+        body: impl AsyncFnOnce(&mut Self) -> TestResult<R>,
+    ) -> TestResult<R> {
+        let address = self.address;
+        let result = AssertUnwindSafe(async { body(&mut self).await })
+            .catch_unwind()
+            .await;
+        match result {
+            Ok(Ok(value)) => {
+                self.stop().await?;
+                wait_for_listener_release(address).await?;
+                Ok(value)
+            }
+            Ok(Err(error)) => {
+                self.abort().await;
+                Err(error)
+            }
+            Err(payload) => {
+                self.abort().await;
+                resume_unwind(payload)
+            }
+        }
+    }
 }
 
 /// Wait for `step` to finish, bounding it by [`NETWORK_WAIT`].

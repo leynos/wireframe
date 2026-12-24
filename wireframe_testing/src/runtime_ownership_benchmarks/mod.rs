@@ -63,6 +63,7 @@ pub use client_pool_benchmark_support::{
     PoolMeasurement,
     PoolWorkload,
     contended_fifo_pool_workloads,
+    finish_pool_measurement,
     measure_contended_latency,
     measure_pool_acquisition,
     observe_contended_allocations,

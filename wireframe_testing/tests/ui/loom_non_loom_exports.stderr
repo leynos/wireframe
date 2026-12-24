@@ -11,8 +11,8 @@ note: found an item that was configured out
   |
   | #[cfg(not(loom))]
   |          ------ the item is gated here
-  | pub use server_task::ServerTaskGuard;
-  |                      ^^^^^^^^^^^^^^^
+  | pub use server_task::{JoinOutcome, ServerTaskGuard};
+  |                                    ^^^^^^^^^^^^^^^
 
 error[E0432]: unresolved import `wireframe_testing::client_pair`
  --> tests/ui/loom_non_loom_exports.rs:5:5

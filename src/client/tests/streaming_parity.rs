@@ -17,7 +17,7 @@ use super::streaming_infra::{
     Payload,
     TestStreamEnvelope,
     correlation_id,
-    setup_streaming_test,
+    run_scripted_stream,
 };
 use crate::{
     connection::{ConnectionActor, ConnectionChannels, FairnessConfig},
@@ -237,24 +237,27 @@ async fn call_streaming_preserves_interleaved_fairness_order(
     correlation_id: CorrelationId,
 ) -> TestResult {
     let frames = collect_interleaved_fairness_frames(correlation_id).await?;
-    let (mut client, _server) = setup_streaming_test(frames).await?;
+    run_scripted_stream(frames, |mut client| async move {
+        let mut stream = client
+            .call_streaming::<TestStreamEnvelope>(request_with_correlation(correlation_id))
+            .await?;
 
-    let mut stream = client
-        .call_streaming::<TestStreamEnvelope>(request_with_correlation(correlation_id))
-        .await?;
+        let mut payloads = Vec::new();
+        while let Some(next) = stream.next().await {
+            let frame = next?;
+            payloads.push(frame.payload);
+        }
 
-    let mut payloads = Vec::new();
-    while let Some(next) = stream.next().await {
-        let frame = next?;
-        payloads.push(frame.payload);
-    }
+        assert_eq!(
+            payloads,
+            vec![vec![1], vec![2], vec![3], vec![4], vec![10], vec![11]],
+            "interleaved high/low fairness ordering regressed",
+        );
+        drop(stream);
 
-    assert_eq!(
-        payloads,
-        vec![vec![1], vec![2], vec![3], vec![4], vec![10], vec![11]],
-        "interleaved high/low fairness ordering regressed",
-    );
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 #[rstest]
@@ -268,21 +271,25 @@ async fn call_streaming_preserves_shared_rate_limit_across_priorities(
         "expected second push to block under shared cross-priority rate limiting",
     );
 
-    let (mut client, _server) = setup_streaming_test(frames).await?;
-    let mut stream = client
-        .call_streaming::<TestStreamEnvelope>(request_with_correlation(correlation_id))
-        .await?;
+    run_scripted_stream(frames, |mut client| async move {
+        let mut stream = client
+            .call_streaming::<TestStreamEnvelope>(request_with_correlation(correlation_id))
+            .await?;
 
-    let mut payloads = Vec::new();
-    while let Some(next) = stream.next().await {
-        let frame = next?;
-        payloads.push(frame.payload);
-    }
+        let mut payloads = Vec::new();
+        while let Some(next) = stream.next().await {
+            let frame = next?;
+            payloads.push(frame.payload);
+        }
 
-    assert_eq!(
-        payloads,
-        vec![vec![1], vec![2]],
-        "shared rate limiting should not allow low-priority bypass",
-    );
-    Ok(())
+        assert_eq!(
+            payloads,
+            vec![vec![1], vec![2]],
+            "shared rate limiting should not allow low-priority bypass",
+        );
+        drop(stream);
+
+        Ok(())
+    })
+    .await
 }

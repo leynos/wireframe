@@ -11,7 +11,7 @@ use std::{
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use rstest::fixture;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     byte_order::{read_network_u32, write_network_u32},
@@ -26,7 +26,12 @@ use wireframe::{
     message_assembler::{FrameSequence, MessageKey},
     rewind_stream::RewindStream,
     serializer::{BincodeSerializer, Serializer},
-    test_helpers::{TestAssembler, continuation_frame_payload, first_frame_payload},
+    test_helpers::{
+        ServerTaskGuard,
+        TestAssembler,
+        continuation_frame_payload,
+        first_frame_payload,
+    },
 };
 use wireframe_testing::{
     CommonTestApp,
@@ -52,27 +57,19 @@ enum RawMode {
     Receive,
 }
 
-/// Loopback server used by the raw-frame scenarios.
-struct RawServer {
+/// Loopback server; `collect_server_frames` or the world's `Drop` reaps it.
+pub(super) struct RawServer {
     /// Address the client connects to.
-    addr: SocketAddr,
-    /// Task collecting received frames or holding the connection open.
-    handle: Option<JoinHandle<io::Result<Vec<Vec<u8>>>>>,
-}
-
-impl Drop for RawServer {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
-    }
+    pub(super) addr: SocketAddr,
+    /// Guarded task reading frames, or holding the connection open.
+    pub(super) handle: ServerTaskGuard<io::Result<Vec<Vec<u8>>>>,
 }
 
 /// Mutable test world for the client fragmentation scenarios.
 pub struct ClientFragmentationAssemblyWorld {
-    runtime: Option<tokio::runtime::Runtime>,
+    pub(super) runtime: Option<tokio::runtime::Runtime>,
     pair: Option<wireframe_testing::WireframePair>,
-    server: Option<RawServer>,
+    pub(super) server: Option<RawServer>,
     client: Option<WorldClient>,
     reply: Option<CommonTestEnvelope>,
     error: Option<ClientError>,
@@ -90,11 +87,16 @@ impl std::fmt::Debug for ClientFragmentationAssemblyWorld {
 }
 
 impl Drop for ClientFragmentationAssemblyWorld {
+    /// Drop the client, then abort and await any remaining raw server task.
+    ///
+    /// `Drop` cannot report a panicking server, so the outcome is discarded.
     fn drop(&mut self) {
         self.client.take();
-        self.server.take();
-        if let Some(pair) = self.pair.take() {
-            drop(pair);
+        if let (Some(server), Some(runtime)) = (self.server.take(), self.runtime.as_ref()) {
+            let _cleanup = runtime.block_on(server.handle.abort_and_join());
+        }
+        if let (Some(mut pair), Some(runtime)) = (self.pair.take(), self.runtime.as_ref()) {
+            drop(runtime.block_on(pair.shutdown()));
         }
     }
 }
@@ -105,26 +107,18 @@ impl Drop for ClientFragmentationAssemblyWorld {
 ///
 /// Returns an error if the Tokio runtime cannot be created.
 #[fixture]
+#[rustfmt::skip]
 pub fn client_fragmentation_assembly_world() -> TestResult<ClientFragmentationAssemblyWorld> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
         .map_err(|error| format!("client fragmentation fixture setup failed: {error}"))?;
     Ok(ClientFragmentationAssemblyWorld {
-        runtime: Some(runtime),
-        pair: None,
-        server: None,
-        client: None,
-        reply: None,
-        error: None,
-        received_frames: Vec::new(),
-        frames_sent: None,
-        generated_header_budget: 0,
+        runtime: Some(runtime), pair: None, server: None, client: None, reply: None,
+        error: None, received_frames: Vec::new(), frames_sent: None, generated_header_budget: 0,
     })
 }
 
 impl ClientFragmentationAssemblyWorld {
-    /// Run a future on the world's runtime.
+    /// Run a future on the world's runtime, restoring it before a panic resumes.
     pub fn block_on<T>(
         &mut self,
         f: impl for<'a> FnOnce(
@@ -132,13 +126,17 @@ impl ClientFragmentationAssemblyWorld {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
     ) -> TestResult<T> {
         let runtime = self.runtime.take().ok_or("runtime unavailable")?;
-        let result = runtime.block_on(f(self));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.block_on(f(self))));
         self.runtime = Some(runtime);
-        Ok(result)
+        Ok(result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
     }
 
     /// Start a fragmenting echo server and a fragmenting client.
     pub async fn start_fragmenting_pair(&mut self) -> TestResult {
+        if let Some(mut previous) = self.pair.take() {
+            previous.shutdown().await?;
+        }
         let counter = Arc::new(AtomicUsize::new(0));
         let handler = echo_handler(&counter);
         let factory = move || -> TestResult<CommonTestApp> {
@@ -277,18 +275,14 @@ impl ClientFragmentationAssemblyWorld {
         Ok(())
     }
 
-    /// Drop the client and collect the frames the server received.
+    /// Drop the client and collect frames under the shared bounded join.
+    /// A stalled receiver is aborted and reaped before reporting timeout.
     pub async fn collect_server_frames(&mut self) -> TestResult {
         self.client.take();
-        let Some(mut server) = self.server.take() else {
+        let Some(server) = self.server.take() else {
             return Err("server is not running".into());
         };
-        let Some(handle) = server.handle.take() else {
-            return Ok(());
-        };
-        self.received_frames = handle
-            .await
-            .map_err(|error| format!("server task panicked: {error}"))??;
+        self.received_frames = super::server_guard::join_task(server.handle).await??;
         Ok(())
     }
 
@@ -340,12 +334,17 @@ impl ClientFragmentationAssemblyWorld {
 
     /// Bind a loopback listener and start the scripted server.
     async fn start_raw_server(&mut self, mode: RawMode) -> TestResult {
+        if let Some(previous) = self.server.take()
+            && let Some(Err(error)) = previous.handle.abort_and_join().await?
+        {
+            return Err(format!("previous raw server failed: {error}").into());
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let handle = tokio::spawn(run_raw_server(listener, mode));
+        let guard = ServerTaskGuard::new(tokio::spawn(run_raw_server(listener, mode)));
         self.server = Some(RawServer {
             addr,
-            handle: Some(handle),
+            handle: guard,
         });
         Ok(())
     }

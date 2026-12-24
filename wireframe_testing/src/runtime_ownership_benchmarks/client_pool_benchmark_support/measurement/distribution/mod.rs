@@ -287,8 +287,8 @@ pub async fn measure_contended_latency(
     // Close before deciding what to report, so a sampling failure still tears
     // the pool down. The samples are already taken, so closing first cannot
     // change them.
-    harness.close().await;
-    measured
+    let closed = harness.close().await;
+    super::finish_pool_measurement(measured, closed, BurstError::Cleanup)
 }
 
 /// Burst timings a benchmark asks for when nothing else is specified.

@@ -1,0 +1,15 @@
+error[E0432]: unresolved import `wireframe::test_helpers::run_pool_server_scenario`
+ --> tests/ui/pool_scenario_export.rs:3:9
+  |
+3 | pub use wireframe::test_helpers::run_pool_server_scenario;
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^------------------------
+  |                                  |
+  |                                  no `run_pool_server_scenario` in `test_helpers`
+  |
+note: found an item that was configured out
+ --> $WORKSPACE/src/test_helpers/mod.rs
+  |
+  | #[cfg(all(feature = "pool", not(loom), feature = "testkit"))]
+  |                                ------ the item is gated here
+  | pub use pool_builders::run_pool_server_scenario;
+  |                        ^^^^^^^^^^^^^^^^^^^^^^^^
