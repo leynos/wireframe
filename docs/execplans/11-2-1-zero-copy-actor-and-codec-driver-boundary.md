@@ -219,7 +219,11 @@ plan records a numeric revision.
   base `BASE` is `d9cfcd6f`. Owner decision item 2 (whether 11.2.1 may be
   ticked before the client driver exists) was not answered, so 11.2.1 stays
   unticked unless the owner says otherwise.
-- [ ] `EP-M1` Evidence: characterization suites, witnesses, bridge experiment.
+- [x] (2026-12-24 05:45Z) `EP-M1` evidence committed as `37ae0f92`:
+  characterization suites, stage-order and storage witnesses, behavioural
+  feature, bridge experiment and eight seeded-fault controls. Focused runs exit
+  0; bridge transcript and fault logs are recorded in `Artefacts and notes`.
+- [x] `EP-M1` Evidence: characterization suites, witnesses, bridge experiment.
 - [ ] `EP-M2` Documentation and delivery closure.
 
 ## Surprises & discoveries
@@ -265,6 +269,13 @@ plan records a numeric revision.
   while the roadmap's bridge item is `14.1.3`; and it says "Amended by
   ADR-0030" while ADR 0030 is still Proposed on `main` (pull request 1135
   records its acceptance). Impact: reported under `D5`.
+- Observation: the approved 1,700-line code estimate underestimated the
+  documentation and split needed by the test suites. The `EP-M1` changes
+  measure 3,377 added lines across 19 non-ExecPlan files at `37ae0f92`
+  (`git diff --numstat d9cfcd6f -- . ':(exclude)docs/execplans'`), because
+  denied lints require rustdoc on private test items and the 400-line file
+  limit splits the behavioural world and TCP cases. Impact: recorded as a
+  tolerance deviation in `D11`; scope is unchanged.
 
 ## Decision log
 
@@ -373,10 +384,28 @@ plan records a numeric revision.
     existing issue.
   - The 10.1.3 ExecPlan stays untouched; it is a historical record.
   Date/Author: 2026-12-24, owner; handling drafted by the planning agent.
+- D11. Deviation (2026-12-24, implementation agent): the `EP-M1` tests and
+  witnesses exceed the plan's 1,700-line code tolerance. Measured at `37ae0f92`
+  against `d9cfcd6f`, excluding ExecPlans: 19 files, 3,377 added lines, all
+  under tests or `#[cfg(test)]` modules. The overrun comes from denied
+  `missing_docs_in_private_items` rustdoc on every helper and struct field and
+  from the 400-line file limit forcing the behavioural world and server TCP
+  cases into submodules; no production code, dependency, or interface changed.
+  The plan's rule sets status to `BLOCKED` until the owner decides; this record
+  escalates the deviation for ratification and does not silently rewrite the
+  tolerance. The proposed revision is a 3,600-line code tolerance; the 24-file
+  budget still holds (19 code plus five documentation files). Scope and
+  evidence coverage are as approved. Date/Author: 2026-12-24, implementation
+  agent.
 
 ## Outcomes & retrospective
 
-Planning only. No runtime change, measurement, or proof result is claimed.
+- (2026-12-24) `EP-M1` complete: server and client TCP suites, stage-order and
+  storage-identity witnesses, the failure suite and the
+  `@codec_driver_boundary` feature are added; the bridge experiment passed six
+  library checks and failed both controls; all eight seeded faults were
+  rejected; focused suites exit 0. No production code changed. Code churn
+  exceeds the plan estimate and is recorded in `D11`. `EP-M2` remains.
 
 ## Context and orientation
 
@@ -1036,10 +1065,84 @@ If the disk or `/tmp` fills, stop and tell the owner.
 
 ## Artefacts and notes
 
-Evidence identifiers to fill in during implementation, each with commit,
-command, exit code and log path: `EV-tcp-suite`, `EV-bdd`, `EV-stage-order`,
-`EV-storage-witness`, `EV-bridge-independence`, `EV-emission-inventory`,
-`EV-no-production-diff`.
+Evidence identifiers, each with commit, command, exit code and log path:
+
+Focused run at `37ae0f92`:
+
+```bash
+cargo --config tools/dev-fast/config.toml test --all-features --lib \
+  --test bdd_wiring --test bdd --test codec_driver_boundary_tcp \
+  --test client_emission_boundary_tcp --test codec_driver_boundary_failure
+```
+
+It exits 0 on all six targets; log
+`/tmp/test-boundary-focused2-wireframe-11-2-1.out`.
+
+- `EV-tcp-suite`: that run passes 16 tests in `codec_driver_boundary_tcp` and
+  6 in `client_emission_boundary_tcp`.
+- `EV-bdd`: that run passes 380 tests in `bdd` including the seven
+  `@codec_driver_boundary` scenarios, and 45 in `bdd_wiring`.
+- `EV-stage-order`: that run passes 1,890 `--lib` tests with 4 ignored,
+  including the four `stage_order` tests.
+- `EV-storage-witness`: that run includes the server and client
+  `storage_witness` tests, and the failure suite passes 2 tests.
+- `EV-bridge-independence`: clean tree at `37ae0f92`; transcript
+  `/tmp/bridge-wireframe-11-2-1.out`. Baseline and the arm with
+  `impl CorrelatableFrame for Vec<u8>` deleted from `src/correlation.rs` each
+  exit 0 for all three feature commands; the positive control
+  (`--features test-support`) exits 101 naming `Vec<u8>: CorrelatableFrame` at
+  `src/connection/test_support.rs:39`, and the sensitivity control adding this
+  default-build assertion exits 101 at `src/correlation.rs:17`:
+
+  ```rust
+  const _: fn() = || { fn needs<T: CorrelatableFrame>() {} needs::<Vec<u8>>(); };
+  ```
+
+  `git checkout -- src/correlation.rs` restored the tree and
+  `git status --short` printed nothing. `cargo check` compiles no doctests; the
+  two documentation examples naming `Vec<u8>` (`src/push/queues/builder.rs`,
+  `src/push/queues/handle/close.rs`) need only `FrameLike`.
+- `EV-emission-inventory`: pending `EP-M2`.
+- `EV-no-production-diff`: pending `EP-M2`.
+
+Seeded-fault controls at `37ae0f92`, each applied alone, reverted with
+`git checkout -- <file>` and confirmed by an empty `git status --short`:
+
+- Fault 1, truncate the payload in `encode_message_frame`: the 10
+  `reply_layout_matches_documented_wire_format` cases fail, eight on
+  `reply bytes must follow the documented layout`
+  (`tests/codec_driver_boundary_tcp/cases.rs:45`) and two on
+  `an over-limit reply must write no bytes` (`cases.rs:41`);
+  `/tmp/fault-1-wireframe-11-2-1.out`.
+- Fault 2, reverse `drain_output`:
+  `two_requests_on_one_connection_small_then_fragmented` fails
+  `the reply must arrive as three fragments` (`cases.rs:111`);
+  `/tmp/fault-2-wireframe-11-2-1.out`.
+- Fault 3, copy in `encode_message_frame`: the server storage witness fails
+  `the serialized allocation must reach the sink without a copy`
+  (`src/app/codec_driver_tests/storage_witness.rs:113`);
+  `/tmp/fault-3-wireframe-11-2-1.out`.
+- Fault 4, copy in `write_frame`: the client storage witness fails
+  `the hook's vector must become the wrapped Bytes without a copy`
+  (`src/client/tests/storage_witness.rs:131`);
+  `/tmp/fault-4-wireframe-11-2-1.out`.
+- Fault 5, remove the `before_send` call from `send_envelope`: all four
+  `stage_order` tests fail the "runs each stage once" or "deadline is checked
+  after the hook" assertions; `/tmp/fault-5-wireframe-11-2-1.out`.
+- Fault 6, call `before_send` twice: all four `stage_order` tests fail the same
+  assertions; `/tmp/fault-6-wireframe-11-2-1.out`.
+- Fault 7, check the deadline before the hook: three `stage_order` tests pass
+  and `expired_deadline_rejects_after_the_hook_and_before_the_write` fails
+  `the deadline is checked after the hook` (`stage_order.rs:385`);
+  `/tmp/fault-7-wireframe-11-2-1.out`.
+- Fault 8, swallow errors and keep the fragment loop: both failure tests fail,
+  `write_failure_stops_fragment_batch_and_tears_down_once` on
+  `a failed fragment write must be reported` and the serializer test on
+  `a serializer rejection must fail the send`
+  (`tests/codec_driver_boundary_failure.rs:252,299`);
+  `/tmp/fault-8-wireframe-11-2-1.out`.
+
+Fault summary: `/tmp/faults-wireframe-11-2-1.out`.
 
 Planning-time transcript: CodeGraph `codegraph_search_by_pattern` for
 `wrap_payload\(` at `3965f0f8`, after the exclusion rule in `EP-M2` step 1:
