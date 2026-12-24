@@ -140,11 +140,13 @@ impl CodecDriverBoundaryWorld {
     /// Check the serialization failure closed the connection with no bytes.
     pub(crate) fn assert_no_reply_bytes(&self) -> TestResult<()> {
         match &self.reply_bytes {
-            Some(None) => Ok(()),
-            Some(Some(bytes)) => Err(TestError::Msg(format!(
+            ReplyObservation::Closed => Ok(()),
+            ReplyObservation::Received(bytes) => Err(TestError::Msg(format!(
                 "expected no reply bytes, received {bytes:?}"
             ))),
-            None => Err(TestError::Msg("the connection was not read".into())),
+            ReplyObservation::NotRead => {
+                Err(TestError::Msg("the connection was not read".into()))
+            }
         }
     }
 
@@ -196,7 +198,7 @@ impl CodecDriverBoundaryWorld {
         first_chunk.extend_from_slice(first_body);
         let mut second_chunk = STREAM_HEADER.to_vec();
         second_chunk.extend_from_slice(second_body);
-        let expected = vec![
+        let expected = [
             encode_default_frame(&serialize_envelope(
                 ROUTE,
                 Some(CORRELATION),

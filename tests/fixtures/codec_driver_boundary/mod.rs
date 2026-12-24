@@ -92,6 +92,16 @@ enum ServerKind {
     FixedHeader,
 }
 
+/// Outcome of reading the first reply byte from a failing connection.
+enum ReplyObservation {
+    /// No read has been attempted yet.
+    NotRead,
+    /// The peer closed cleanly before sending a byte.
+    Closed,
+    /// The read returned these bytes.
+    Received(Vec<u8>),
+}
+
 /// Behavioural world for the codec-driver boundary scenarios.
 pub struct CodecDriverBoundaryWorld {
     /// Runtime that drives async world methods from synchronous steps.
@@ -107,7 +117,7 @@ pub struct CodecDriverBoundaryWorld {
     /// Expected serialized reply envelope.
     reply_serialized: Option<Vec<u8>>,
     /// First byte (or clean close) read from a failing connection.
-    reply_bytes: Option<Option<Vec<u8>>>,
+    reply_bytes: ReplyObservation,
     /// Fragment index and final flag for each received fragment.
     fragment_records: Vec<(u32, bool)>,
     /// Push frame read during connection setup.
@@ -152,7 +162,7 @@ pub fn codec_driver_boundary_world() -> TestResult<CodecDriverBoundaryWorld> {
         observed: Arc::new(Mutex::new(Vec::new())),
         reply: None,
         reply_serialized: None,
-        reply_bytes: None,
+        reply_bytes: ReplyObservation::NotRead,
         fragment_records: Vec::new(),
         pushed: None,
         prepared: None,
@@ -297,7 +307,9 @@ impl CodecDriverBoundaryWorld {
         let request =
             encode_default_frame(&serialize_envelope(ROUTE, Some(CORRELATION), b"request")?)?;
         timeout(EVENT_TIMEOUT, client.write_all(&request)).await??;
-        self.reply_bytes = Some(read_n_or_eof(&mut client, 1).await?);
+        self.reply_bytes = read_n_or_eof(&mut client, 1)
+            .await?
+            .map_or(ReplyObservation::Closed, ReplyObservation::Received);
         Ok(())
     }
 
