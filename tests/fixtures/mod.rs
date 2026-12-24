@@ -21,6 +21,7 @@ pub mod client_send_streaming;
 pub mod client_streaming;
 pub mod client_tracing;
 pub mod client_unsolicited;
+pub mod codec_driver_boundary;
 pub mod codec_error;
 pub mod codec_error_regressions;
 pub mod codec_fixtures;

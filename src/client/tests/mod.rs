@@ -37,6 +37,7 @@ mod send_streaming_config;
 mod send_streaming_header;
 mod send_streaming_infra;
 mod send_streaming_timeout;
+mod storage_witness;
 mod streaming;
 mod streaming_helpers;
 mod streaming_helpers_support;
