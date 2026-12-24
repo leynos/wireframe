@@ -5,8 +5,9 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (scope decided: Option B now, Option C as a follow-on item;
-awaiting the owner's go-ahead to implement)
+Status: APPROVED (owner go-ahead received 2026-12-24; scope: Option B now,
+Option C as a follow-on item. Owner decision item 2 is unanswered, so 11.2.1
+stays unticked unless the owner says otherwise)
 
 Branch: `11-2-1-zero-copy-actor-and-codec-driver-boundary`
 
@@ -214,8 +215,10 @@ plan records a numeric revision.
   symmetrical under ADR 010 (`D9`); plan revised.
 - [x] (2026-12-24 10:00Z) Owner confirmed `D6` and `D7`, said the `D5`
   findings have no other owner (`D10`), and accepted "B now, then C" (`D1`).
-- [ ] Owner gives the go-ahead to implement and decides when 11.2.1 may be
-  ticked.
+- [x] (2026-12-24 03:30Z) Owner gave the go-ahead to implement. Comparison
+  base `BASE` is `d9cfcd6f`. Owner decision item 2 (whether 11.2.1 may be
+  ticked before the client driver exists) was not answered, so 11.2.1 stays
+  unticked unless the owner says otherwise.
 - [ ] `EP-M1` Evidence: characterization suites, witnesses, bridge experiment.
 - [ ] `EP-M2` Documentation and delivery closure.
 
@@ -1142,3 +1145,8 @@ issues for the two findings that belong to other items.
 records the scope as decided, and `EP-M2` now adds the client codec-driver item
 to the roadmap instead of only proposing it. Still open: the go-ahead to
 implement, and whether 11.2.1 may be ticked before that client item lands.
+
+2026-12-24, revision 6. The owner gave the go-ahead to implement and the status
+moved to `APPROVED`, with `BASE` recorded as `d9cfcd6f`. Owner decision item 2
+is still unanswered; by the rule already stated, 11.2.1 stays unticked unless
+the owner says otherwise. Scope is unchanged.
