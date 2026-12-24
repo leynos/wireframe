@@ -1111,7 +1111,7 @@ changed only test code, so the bridge experiment and seeded-fault records at
 `37ae0f92` remain the evidence for those controls.
 
 - `EV-tcp-suite`: that run passes 16 tests in `codec_driver_boundary_tcp` and
-  6 in `client_emission_boundary_tcp`. At `23e3c547`,
+  6 in `client_emission_boundary_tcp`. At `a8224d2e`,
   `streamed_reply_writes_terminator_before_command_end`
   (`tests/codec_driver_boundary_tcp/write_order.rs`) replaced the streamed
   case's callback-only assertion with one ordered log of protocol callbacks and
@@ -1128,6 +1128,18 @@ changed only test code, so the bridge experiment and seeded-fault records at
   (`default_codec_hand_off_reaches_the_encoder_without_copying`); the
   `storage_witness` rerun exits 0 with three tests, log
   `/tmp/repair-storage-witness-wireframe-11-2-1.out`.
+- Final gates at the final head, all exit 0 and run sequentially:
+  `make check-fmt` (`/tmp/check-fmt-final-assessed-wireframe-11-2-1.out`),
+  `make markdownlint` (`/tmp/markdownlint-final-assessed-wireframe-11-2-1.out`),
+  `make nixie` (`/tmp/nixie-final-assessed-wireframe-11-2-1.out`), `make lint`
+  (`/tmp/lint-final-assessed-wireframe-11-2-1.out`), `make test`
+  (`/tmp/test-final-assessed-wireframe-11-2-1.out`: 143 suites, 4,096 passed, 0
+  failed, 6 ignored), `make test-doc`
+  (`/tmp/test-doc-final-assessed-wireframe-11-2-1.out`: 724 passed, 0 failed,
+  122 ignored), `make test-verification`
+  (`/tmp/test-verification-final-assessed-wireframe-11-2-1.out`: 52 passed), and
+  `git diff --check d9cfcd6f`
+  (`/tmp/whitespace-final-assessed-wireframe-11-2-1.out`: empty).
 - `EV-bridge-independence`: clean tree at `37ae0f92`; transcript
   `/tmp/bridge-wireframe-11-2-1.out`. Baseline and the arm with
   `impl CorrelatableFrame for Vec<u8>` deleted from `src/correlation.rs` each
