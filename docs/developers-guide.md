@@ -4559,7 +4559,7 @@ render without breaking the gate. Issue #881 reduced that set: examples needing
 only a little more context, or a runtime the workspace already builds, now
 compile, and every fence that remains carries its reason in the prose beside it.
 
-At the time of writing, 123 `rust,ignore` fences remain, spread over ten
+At the time of writing, 122 `rust,ignore` fences remain, spread over ten
 published guides, two design documents, an RFC, an ExecPlan, an outline and an
 example source file, grouped by the five reasons listed below.
 `tests/documentation_examples_tests/exemptions.rs` holds the exemption ledger:

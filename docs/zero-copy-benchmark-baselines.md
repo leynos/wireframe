@@ -6,19 +6,18 @@
 > `FixedHeaderFrameCodec`. The rows are preserved as measured; only the current
 > harness label changed.
 
-This document publishes the measured baselines and accepted criteria
-with thresholds for the zero-copy migration in Epic
+This document publishes the measured baselines and accepted criteria with
+thresholds for the zero-copy migration in Epic
 [#284](https://github.com/leynos/wireframe/issues/284). It is the companion to
 the [zero-copy benchmark plan](zero-copy-benchmark-plan.md), which defines the
 measurement matrix; this document records what that matrix currently produces.
 
 All sixteen matrix rows now have a harness, and all four measurement kinds —
-latency, throughput, allocations, and copied bytes — are reported.
-The [threshold review record](#threshold-review-record) settles item
-`1.2.2` of the
+latency, throughput, allocations, and copied bytes — are reported. The
+[threshold review record](#threshold-review-record) settles item `1.2.2` of the
 [zero-copy roadmap](zero-copy-frame-and-payload-migration-roadmap.md)
-and item `10.2.2` of the [project roadmap](roadmap.md).
-[ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
+and item `10.2.2` of the
+[project roadmap](roadmap.md). [ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
 names the serializer materialization the thresholds measure, and the
 [threshold register](#threshold-register) ties each threshold to its enforcing
 tests or procedure.
@@ -577,8 +576,8 @@ which is why its two passes are separate rows rather than an access-mode split.
 Payton accepted the following criteria on 2026-12-23 for all sixteen rows.
 Apply T3–T7 as written. Use the existing captures as rough timing references.
 Until calibration, the T1 failure rule and T2 tripwires flag investigations
-only. Neither a timing flag nor an inconclusive run blocks a release.
-Record uncertainty explicitly and keep the comparison procedure reproducible.
+only. Neither a timing flag nor an inconclusive run blocks a release. Record
+uncertainty explicitly and keep the comparison procedure reproducible.
 
 ### Comparison protocol
 
@@ -597,8 +596,8 @@ Record uncertainty explicitly and keep the comparison procedure reproducible.
   `A₂` are the baseline runs from adjacent rounds. The 1 % floor matches
   Criterion 0.8.2's default `noise_threshold`.
 - A workload is inconclusive, not failed, only when `|A₁ − A₂| ≥ 5 %`, half of
-  the 10 % regression limit. Report an inconclusive workload and schedule
-  a re-run. Never present an inconclusive result as a pass.
+  the 10 % regression limit. Report an inconclusive workload and schedule a
+  re-run. Never present an inconclusive result as a pass.
 - Record `/proc/loadavg` with each round, and `/proc/pressure/cpu` where the
   kernel exposes pressure-stall information (this host does not, so its absence
   is recorded rather than treated as an error). Report the per-workload maximum
@@ -985,8 +984,8 @@ unvalidated candidate is not evidence.
 Payton (@leynos), performance reviewer, accepted
 [ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
 Option A on 2026-12-23. All seven dispositions refer to the pre-decision
-baseline blob `67ef7676442b8634689de8a1c638cb4265161320` in
-revision `1fc7db08f92c0cccf7d4167f2b618cc2af81f7ab`.
+baseline blob `67ef7676442b8634689de8a1c638cb4265161320` in revision
+`1fc7db08f92c0cccf7d4167f2b618cc2af81f7ab`.
 
 - T1 — Provisional. Use +10 % median time, the 1 % floor and 5 % drift
   rule for investigation. The shared-host A–A result remains inconclusive.
@@ -999,8 +998,8 @@ revision `1fc7db08f92c0cccf7d4167f2b618cc2af81f7ab`.
 - T7 — Accepted. Identify unmeasured stages and exceptions.
 
 [Follow-up #1134](https://github.com/leynos/wireframe/issues/1134) requires
-reproducible Mriya runs before hardening T1 and T2. It is non-blocking.
-Neither this approval nor calibration establishes delivery of `11.1.2`.
+reproducible Mriya runs before hardening T1 and T2. It is non-blocking. Neither
+this approval nor calibration establishes delivery of `11.1.2`.
 
 ## Justified exceptions
 

@@ -14,12 +14,12 @@ example that depends on an unimplemented type is labelled **Proposed**.
 
 The accepted alpha serializer policy leaves backend selection open.
 
-| Source                                                                                                | Status                     | What it fixes                                               |
-| ----------------------------------------------------------------------------------------------------- | -------------------------- | ----------------------------------------------------------- |
-| [ADR 008](adrs/adr-0008-zero-copy-public-byte-container.md)                                           | Accepted                   | Stable byte container plus explicit edit-on-demand mutation |
-| [ADR 009](adrs/adr-0009-rollout-strategy-for-the-vec-u8-to-zero-copy-migration.md) | Amended | Migrate alpha serializer callers together |
-| [ADR 010](adrs/adr-0010-transport-frame-boundary-for-the-zero-copy-migration.md) | Accepted | Codec driver owns frame emission |
-| [#538](https://github.com/leynos/wireframe/issues/538) | Draft implementation | Reconcile with the backend spike |
+| Source                                                                             | Status               | What it fixes                                               |
+| ---------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------- |
+| [ADR 008](adrs/adr-0008-zero-copy-public-byte-container.md)                        | Accepted             | Stable byte container plus explicit edit-on-demand mutation |
+| [ADR 009](adrs/adr-0009-rollout-strategy-for-the-vec-u8-to-zero-copy-migration.md) | Amended              | Migrate alpha serializer callers together                   |
+| [ADR 010](adrs/adr-0010-transport-frame-boundary-for-the-zero-copy-migration.md)   | Accepted             | Codec driver owns frame emission                            |
+| [#538](https://github.com/leynos/wireframe/issues/538)                             | Draft implementation | Reconcile with the backend spike                            |
 
 See the [release plan](zero-copy-release-plan.md) for validation gates.
 
@@ -114,13 +114,13 @@ typed frame or its metadata without another hook signature change.
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------- | ----------------------------------------------------------- |
 | `Serializer::serialize`                  | `fn serialize<M>(&self, value: &M) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> where M: EncodeWith<Self>, Self: Sized` | `src/serializer.rs:67`  | Returns the stable wrapper (roadmap `3.2.2`)                |
 | `SerdeSerializerBridge::serialize_serde` | `fn serialize_serde<T: serde::Serialize>(...) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>>`                             | `src/serializer.rs:33`  | Returns the stable wrapper                                  |
-| `BincodeSerializer::serialize` | Current vector output | `src/serializer.rs:122` | Baseline pending equivalent evidence |
+| `BincodeSerializer::serialize`           | Current vector output                                                                                                       | `src/serializer.rs:122` | Baseline pending equivalent evidence                        |
 | `EncodeWith::encode_with`                | `fn encode_with(&self, serializer: &S) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>>`                                    | `src/message.rs:68`     | Returns the stable wrapper                                  |
 | `Message::to_bytes`                      | `fn to_bytes(&self) -> Result<Vec<u8>, EncodeError>`                                                                        | `src/message.rs:97`     | Retained; the bounded native path is not the transport path |
 
-These rows describe the packet bridge. A native consumer requires no
-object serializer. The spike informs the final interfaces. Alpha callers
-migrate with them.
+These rows describe the packet bridge. A native consumer requires no object
+serializer. The spike informs the final interfaces. Alpha callers migrate with
+them.
 
 ### Custom codec surfaces
 
@@ -264,9 +264,9 @@ let bytes: PayloadBytes = serializer.serialize(&message)?;
 let frame = codec.wrap_payload(bytes.into_bytes());
 ```
 
-Where callers need an owned vector, make the conversion explicit and
-document any copy. Never detach a live reservation. The alpha policy
-excludes a `serialize_to_vec` shim.
+Where callers need an owned vector, make the conversion explicit and document
+any copy. Never detach a live reservation. The alpha policy excludes a
+`serialize_to_vec` shim.
 
 ### Custom codecs
 
@@ -290,8 +290,7 @@ impl FrameCodec for MyCodec {
 ```
 
 Proposed, for a frame that shares the buffer. This outline stays `rust,ignore`
-because it depends on the unimplemented shared-buffer API and omits its
-imports:
+because `MyCodec`, `Bytes` and `FrameCodec` are omitted from the excerpt:
 
 ```rust,ignore
 struct MyFrame {
@@ -319,14 +318,14 @@ codecs, which is why the example has no per-codec vector constructor.
 
 ## Compatibility helpers and their cost
 
-Assess explicit vector conversions on functional need. The hook adapter
-retains its separate ADR 009 policy.
+Assess explicit vector conversions on functional need. The hook adapter retains
+its separate ADR 009 policy.
 
-| Helper                        | Direction      | Cost                                                      | Removal                                    |
-| ----------------------------- | -------------- | --------------------------------------------------------- | ------------------------------------------ |
-| `PayloadBytes::from_vec` | Vector in | May reuse the allocation | No automatic sunset |
-| `PayloadBytes::into_vec` | Vector out | May copy shared bytes | No automatic sunset |
-| `BeforeSendHook::from_vec_fn` | Hook adapter | May copy on mutation | Second breaking release after introduction |
+| Helper                        | Direction    | Cost                     | Removal                                    |
+| ----------------------------- | ------------ | ------------------------ | ------------------------------------------ |
+| `PayloadBytes::from_vec`      | Vector in    | May reuse the allocation | No automatic sunset                        |
+| `PayloadBytes::into_vec`      | Vector out   | May copy shared bytes    | No automatic sunset                        |
+| `BeforeSendHook::from_vec_fn` | Hook adapter | May copy on mutation     | Second breaking release after introduction |
 
 Apply deprecation notices and review under item `14.2.1` to retained
 compatibility shims only.
@@ -353,12 +352,12 @@ consistently with the rest of the client surface.
 These must be closed before roadmap item `13.1.2` publishes the guide. Each
 names an owner item so the resolution is traceable.
 
-| Ambiguity                                                          | Why it blocks guidance                                                                | Owner item |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------- | ---------- |
-| `Envelope` bincode derive versus wrapper traits                    | Decides whether `Envelope`'s wire encoding changes, which is a compatibility question | `3.1.1`    |
-| Middleware editor name and shape                                   | ADR 009 removes `frame_mut` but does not name its replacement                         | `12.1.2`   |
-| Whether `into_inner` survives on middleware wrappers               | Removing it is a second break beyond the editor change                                | `12.1.2`   |
-| Target release version                                             | Decides every deprecation `since` and removal version string in the guide             | `14.1.1`   |
+| Ambiguity                                            | Why it blocks guidance                                                                | Owner item |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------- |
+| `Envelope` bincode derive versus wrapper traits      | Decides whether `Envelope`'s wire encoding changes, which is a compatibility question | `3.1.1`    |
+| Middleware editor name and shape                     | ADR 009 removes `frame_mut` but does not name its replacement                         | `12.1.2`   |
+| Whether `into_inner` survives on middleware wrappers | Removing it is a second break beyond the editor change                                | `12.1.2`   |
+| Target release version                               | Decides every deprecation `since` and removal version string in the guide             | `14.1.1`   |
 
 The version row is not pedantry. `Cargo.toml` currently declares
 `0.4.0-alpha1`, and the repository already carries a

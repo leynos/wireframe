@@ -193,15 +193,15 @@ generic ingress order or a flushed frame cannot stand in for either.
 ## Ownership and backpressure
 
 The session owns reader, writer, cancellation token, child work, and terminal
-notification. Handler jobs own requests. The driver retains each opaque
-reply context under the
-[dispatch contract](rfc-0003-native-message-adapter-boundary.md).
-It settles the ticket once and fences stale completions. A bounded submission
-interface reserves item, byte and work capacity before acceptance.
-Payload charges survive dequeue, serialization, buffering, and partial writes
-until their owners release them. Reserve a bounded response obligation before
-admitting a reverse request; a full ordinary output budget must not prevent a
-small policy-approved refusal. Control capacity itself is finite and charged.
+notification. Handler jobs own requests. The driver retains each opaque reply
+context under the
+[dispatch contract](rfc-0003-native-message-adapter-boundary.md). It settles
+the ticket once and fences stale completions. A bounded submission interface
+reserves item, byte and work capacity before acceptance. Payload charges
+survive dequeue, serialization, buffering, and partial writes until their
+owners release them. Reserve a bounded response obligation before admitting a
+reverse request; a full ordinary output budget must not prevent a small
+policy-approved refusal. Control capacity itself is finite and charged.
 
 Quiescing stops new work but permits admitted obligations to settle under a
 drain deadline. Closing fences the generation, settles waiters and contexts,

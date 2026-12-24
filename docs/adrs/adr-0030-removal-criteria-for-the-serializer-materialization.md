@@ -3,9 +3,9 @@
 ## Status
 
 Accepted. Payton (@leynos), performance reviewer, approved Option A on
-2026-12-23. The [review record][review]
-records the timing exception. Copy and allocation criteria remain binding.
-This decision defines success for item `11.1.2`. Delivery remains open.
+2026-12-23. The [review record][review] records the timing exception. Copy and
+allocation criteria remain binding. This decision defines success for item
+`11.1.2`. Delivery remains open.
 
 ## Date
 
@@ -95,13 +95,14 @@ default path also drops to one payload copy. This needs either a fused
 serializer and encoder or vectored writes that bypass `Framed`. Both cross ADR
 010's packet boundary and are outside item `11.1.2`.
 
-Defer the native equivalent. A complete native frame can reach the sole
-writer once and still incur a buffering copy. After the
+Defer the native equivalent. A complete native frame can reach the sole writer
+once and still incur a buffering copy. After the
 [Deku spike](https://github.com/leynos/wireframe/issues/1120), use its
-measurements to [plan Option B](https://github.com/leynos/wireframe/issues/1133)
-under [#1119](https://github.com/leynos/wireframe/issues/1119). Compare
-direct construction with vectored output and scalar fallback. This decision
-adds no writer phase or implementation commitment.
+measurements to
+[plan Option B](https://github.com/leynos/wireframe/issues/1133) under
+[#1119](https://github.com/leynos/wireframe/issues/1119). Compare direct
+construction with vectored output and scalar fallback. This decision adds no
+writer phase or implementation commitment.
 
 ### Option C: keep the existing thresholds
 
@@ -169,10 +170,10 @@ acceptance thresholds say so plainly.
 Item `11.1.2` carries these obligations:
 
 1. Move `record_serialized` from the seam (`encode_message_frame` and the
-   client `send_pipeline`) to the sites that build a buffer.
-   Instrument the actual encoder and any materializing conversions. Charge a
-   write once and never count a transfer of existing shared ownership.
-   Delete the harness's explicit `record_serialized` call in
+   client `send_pipeline`) to the sites that build a buffer. Instrument the
+   actual encoder and any materializing conversions. Charge a write once and
+   never count a transfer of existing shared ownership. Delete the harness's
+   explicit `record_serialized` call in
    `wireframe_testing/src/codec_benchmarks/pipeline_outbound.rs` to avoid
    double counting. The harness edit is counter-only and leaves the timed
    region unchanged, so the published captures remain valid.
@@ -188,9 +189,9 @@ Item `11.1.2` carries these obligations:
    class, and allocation bytes below `2P`. Bincode's own `encode_to_vec` meets
    the operation count by running a size pass before allocating; the decision
    states the outcome, not the mechanism. Keep this control until a reviewed
-   replacement proves equivalent bounds. A size pass is allowed. A new
-   Bincode writer or permanent Bincode fallback is unnecessary. The table
-   above includes the measured packet framing copy. Measure native framing
+   replacement proves equivalent bounds. A size pass is allowed. A new Bincode
+   writer or permanent Bincode fallback is unnecessary. The table above
+   includes the measured packet framing copy. Measure native framing
    independently and preserve the peer's bytes.
 
 ## Known risks and limitations

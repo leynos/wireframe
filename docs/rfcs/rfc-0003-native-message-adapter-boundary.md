@@ -192,48 +192,48 @@ native boundary, not a Hotline-specific core API.
 
 ### Accepted dispatch boundaries (2026-12-23)
 
-The maintainer accepted the following boundaries for the initial adapter.
-The rest of this RFC remains proposed. Prototype alongside the RFC 0008
-foundation and integrate with RFC 0004. Bound dispatches per frame and in
-aggregate. The ACP toy rejects batches.
+The maintainer accepted the following boundaries for the initial adapter. The
+rest of this RFC remains proposed. Prototype alongside the RFC 0008 foundation
+and integrate with RFC 0004. Bound dispatches per frame and in aggregate. The
+ACP toy rejects batches.
 
 - Synchronous inspection can borrow without blanket concurrency bounds.
   End the input borrow before asynchronous dispatch. Transfer owned typed
   requests or charged shared views without an object serialization round trip.
 - Require `Send` for state held across suspension by a movable session,
-  including adapter state, opaque reply context and scoped handler futures.
-  A scoped future may borrow the connection view. Independently spawned
-  work requires a `Send + 'static` future and result, with owned inputs.
-  Require `Sync` where concurrent shared access needs it. Standalone
-  synchronous codecs inherit no executor bounds.
+  including adapter state, opaque reply context and scoped handler futures. A
+  scoped future may borrow the connection view. Independently spawned work
+  requires a `Send + 'static` future and result, with owned inputs. Require
+  `Sync` where concurrent shared access needs it. Standalone synchronous codecs
+  inherit no executor bounds.
 - Keep each opaque reply context in a bounded driver record keyed by
-  generation and operation ticket. The handler owns the request and sees
-  only a read-only cancellation signal for that operation. Session shutdown
-  can signal all children. Cancelling one operation leaves siblings alone.
+  generation and operation ticket. The handler owns the request and sees only a
+  read-only cancellation signal for that operation. Session shutdown can signal
+  all children. Cancelling one operation leaves siblings alone.
 - The driver serializes terminal decisions. Commit completion once or fence
-  the ticket and explicitly settle cancellation, timeout, recovery, failure
-  or close. Reject late results without encoding a second reply. Graceful
-  close drains eligible work until its deadline. Immediate close or expiry
-  stops waiting for cooperation. Drop scoped futures or abort and reap
-  asynchronous jobs. Report incomplete cleanup for workers that outlive
-  close. Never restart a partial write from byte zero.
+  the ticket and explicitly settle cancellation, timeout, recovery, failure or
+  close. Reject late results without encoding a second reply. Graceful close
+  drains eligible work until its deadline. Immediate close or expiry stops
+  waiting for cooperation. Drop scoped futures or abort and reap asynchronous
+  jobs. Report incomplete cleanup for workers that outlive close. Never restart
+  a partial write from byte zero.
 - Charge retained backing capacity once until its last owner releases it.
   Charge each view separately for metadata. Reserve before copying. Never
   export a raw owning handle that could outlive its reservation. Logical
   settlement alone releases no live storage or running worker capacity.
 
 Use compile-pass and compile-fail fixtures for scoped and spawned work.
-Generate cancellation and completion races, including panic, generation
-reuse attempts, a stalled handler and a worker that survives close. Check
-one settlement, no duplicate output and conservation of charges.
+Generate cancellation and completion races, including panic, generation reuse
+attempts, a stalled handler and a worker that survives close. Check one
+settlement, no duplicate output and conservation of charges.
 
 Risks include making context too opaque to inspect in diagnostics and making
 native borrowing impossible for zero-copy users. Provide safe debug metadata
 and owned/shared byte handles without exposing private driver internals.
 
-Exercise identity, peer address, accepted preamble and typed setup state
-in the Modbus fixture. The protocol declaration supplies request fields.
-Keep opaque reply context private throughout.
+Exercise identity, peer address, accepted preamble and typed setup state in the
+Modbus fixture. The protocol declaration supplies request fields. Keep opaque
+reply context private throughout.
 
 Supersede the mandatory-envelope assumptions in ADR 004 and ADR 005; preserve
 useful codec/serializer implementations only where they remain simpler than the

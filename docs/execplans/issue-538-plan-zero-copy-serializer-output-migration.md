@@ -7,9 +7,9 @@ using [#1120](https://github.com/leynos/wireframe/issues/1120) and its
 maintainer disposition. No production backend has been selected.
 
 Bincode supplies the comparison control until reviewed equivalent evidence
-exists. A negative spike requires a revised decision. Do not install a
-Bincode fallback, add alpha compatibility shims or require a native consumer
-to implement a serializer. Preserve peer bytes, reservation lifetime and the
+exists. A negative spike requires a revised decision. Do not install a Bincode
+fallback, add alpha compatibility shims or require a native consumer to
+implement a serializer. Preserve peer bytes, reservation lifetime and the
 shared and freshly encoded budgets independently of the backend.
 
 ## Purpose / big picture
@@ -154,17 +154,17 @@ newtype with a private `bytes::Bytes` field and derive `Clone`, `Debug`,
 `Deref<Target = [u8]>`, `len`, and `is_empty`. These read-only operations must
 not materialize a vector. Do not expose mutable access or edit-on-demand yet.
 
-If justified, make vector transfer explicit. `into_vec` promises contents
-only. Record any allocation or copy. Enforced paths must retain the charge
-for any exported ownership, including a clone or shared slice.
+If justified, make vector transfer explicit. `into_vec` promises contents only.
+Record any allocation or copy. Enforced paths must retain the charge for any
+exported ownership, including a clone or shared slice.
 
 Change the success type of `Serializer::serialize`, `EncodeWith::encode_with`,
 and feature-gated `SerdeSerializerBridge::serialize_serde` to `PayloadBytes`.
 Keep `Box<dyn Error + Send + Sync>`, all existing bounds, and default methods.
 Document that callers can transfer owned output to codecs without copying.
 
-The original comparison design below describes the Bincode bridge only.
-It does not prescribe a replacement encoder or a fallback.
+The original comparison design below describes the Bincode bridge only. It does
+not prescribe a replacement encoder or a fallback.
 
 Use a crate-private writer wrapper over `BytesMut` implementing Bincode 2.0.1's
 `bincode::enc::write::Writer`. Its `write` appends the entire supplied slice
@@ -341,8 +341,7 @@ rg -n '\.serialize\(|\.encode_with\(' src examples tests wireframe_testing
 For implementation, record baseline and red results using `make test` and
 `make test-bdd` before production edits. After the API migration, rerun those
 commands and expect the new ownership, wire, conversion and hook tests to pass.
-The
-missing-type red failure alone is insufficient: record the runtime negative
+The missing-type red failure alone is insufficient: record the runtime negative
 control for V1 and the V2–V4 witnesses above.
 
 Run gates sequentially, capturing output with `tee` and `set -o pipefail`:

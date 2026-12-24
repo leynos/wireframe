@@ -36,7 +36,7 @@ Out of scope:
 - wire-format changes;
 - multi-host or network-scale benchmarking;
 - acceptance thresholds that have not been agreed by a performance reviewer.
-  The proposed thresholds live in
+  The accepted thresholds and their dispositions live in
   [zero-copy benchmark baselines](zero-copy-benchmark-baselines.md).
 
 ## The four stages
@@ -400,20 +400,21 @@ repeated here. The rules they follow are:
 
 ## Gaps and follow-up work
 
-| Gap                                               | Consequence                                   | Disposition                                                       |
-| ------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------- |
-| Harnesses for the three non-codec stages          | Roadmap `1.2.2` could not be completed        | Closed by `pipeline_performance` and `_alloc` targets             |
-| No copied-byte metric                             | Copy regressions were invisible               | Closed by `benchmark-counters` and `copied_bytes.rs`              |
-| No `hotline` rows for the three new stages        | Codec-independence claim was untested         | Closed; both codecs are measured for every stage                  |
-| No inbound copy seam                              | The receive path's one copy was unobserved    | Closed by `record_deserialized` and its assertion                 |
-| Read-only and copying paths not distinguished     | A copy on a read-only path would pass         | Closed by the access-mode policies and the invariants             |
-| Byte bounds were only timed, never asserted       | A payload-sized copy could hide in timing     | Closed by `pipeline_allocation_invariants`                        |
-| Threshold review | See the baseline review record | Payton accepted Option A on 2026-12-23. Timing remains provisional under #1134. |
-| Baseline comparison against a migrated candidate  | The migration's delta is not yet measurable   | Deferred to roadmap `13.2.1`, after the migration lands           |
+| Gap                                              | Consequence                                 | Disposition                                                                     |
+| ------------------------------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------- |
+| Harnesses for the three non-codec stages         | Roadmap `1.2.2` could not be completed      | Closed by `pipeline_performance` and `_alloc` targets                           |
+| No copied-byte metric                            | Copy regressions were invisible             | Closed by `benchmark-counters` and `copied_bytes.rs`                            |
+| No `hotline` rows for the three new stages       | Codec-independence claim was untested       | Closed; both codecs are measured for every stage                                |
+| No inbound copy seam                             | The receive path's one copy was unobserved  | Closed by `record_deserialized` and its assertion                               |
+| Read-only and copying paths not distinguished    | A copy on a read-only path would pass       | Closed by the access-mode policies and the invariants                           |
+| Byte bounds were only timed, never asserted      | A payload-sized copy could hide in timing   | Closed by `pipeline_allocation_invariants`                                      |
+| Threshold review                                 | See the baseline review record              | Payton accepted Option A on 2026-12-23. Timing remains provisional under #1134. |
+| Baseline comparison against a migrated candidate | The migration's delta is not yet measurable | Deferred to roadmap `13.2.1`, after the migration lands                         |
 
-The remaining open items are agreement on the proposed thresholds and the
-post-migration comparison. Neither is a harness gap, and neither is closed by
-this document.
+Payton accepted Option A on 2026-12-23. The post-migration comparison under
+roadmap `13.2.1` and timing calibration under
+[#1134](https://github.com/leynos/wireframe/issues/1134) remain open follow-up
+work. Neither is a harness gap, and neither is closed by this document.
 
 ## References
 

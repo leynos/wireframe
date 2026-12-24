@@ -40,7 +40,7 @@ pub(super) const EXEMPTION_LEDGER: &[(&str, usize)] = &[
         3,
     ),
     ("docs/rust-binary-router-library-design.md", 1),
-    ("docs/zero-copy-migration-guide-outline.md", 11),
+    ("docs/zero-copy-migration-guide-outline.md", 10),
     // Framework adapters, BDD scenarios and fragments the prose completes.
     (
         "docs/hardening-wireframe-a-guide-to-production-resilience.md",

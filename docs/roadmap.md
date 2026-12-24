@@ -1036,13 +1036,13 @@ This step answers whether the public adapter boundary can replace mxd's
 Envelope translation and provide a small unrelated protocol vertical slice. The
 toy servers are the first evidence for the later runtime work. Phase 21 uses
 the shared connection-local lifecycle from 20.1.3 and test harness work from
-17.3.3–17.3.5. Use the running server (17.3.3) before the connector
-(17.3.4) for TCP integration. Keep the companion gates (17.3.5) green
-before publication. Develop standalone raw peers alongside 21.1.1.
-Complete 21.1.2 and 21.1.3 against its public contract before 21.1.4.
-The disposable [spike](https://github.com/leynos/wireframe/issues/1120)
-can run independently. Feed its comparative evidence into 21.1.4 before
-the integrated exchanges in 21.2.3.
+17.3.3–17.3.5. Use the running server (17.3.3) before the connector (17.3.4)
+for TCP integration. Keep the companion gates (17.3.5) green before
+publication. Develop standalone raw peers alongside 21.1.1. Complete 21.1.2 and
+21.1.3 against its public contract before 21.1.4. The disposable
+[spike](https://github.com/leynos/wireframe/issues/1120) can run independently.
+Feed its comparative evidence into 21.1.4 before the integrated exchanges in
+21.2.3.
 
 - [ ] 21.1.1. Implement native frame metadata and reply context for a Hotline
   toy server and a Modbus TCP toy server. See

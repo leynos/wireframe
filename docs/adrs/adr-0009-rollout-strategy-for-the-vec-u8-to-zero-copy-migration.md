@@ -2,9 +2,9 @@
 
 ## Status
 
-Accepted. The 2026-12-23 amendment supersedes the serializer compatibility
-and sunset clauses below during alpha. The original policy continues to
-govern unrelated helpers.
+Accepted. The 2026-12-23 addendum supersedes the serializer compatibility and
+sunset clauses it names during alpha. The original policy continues to govern
+unrelated helpers.
 
 Accepted on 2026-06-15. Wireframe will ship the zero-copy public API as a
 staged breaking release (Option C) with a narrow, finite set of `Vec<u8>`
@@ -123,11 +123,16 @@ The accepted rollout policy is:
 The compatibility surface is deliberately narrow. There is a single conversion
 surface, not one adapter per call site:
 
-- **Stable byte wrapper.** Prefer borrowed inspection and shared ownership.
-  Allow explicit vector conversions only for demonstrated functional needs.
-  These conversions carry no automatic deprecation or removal schedule.
-- **Serializer.** Update affected implementations and callers together.
-  Omit `serialize_to_vec`. Native layouts need no object serializer.
+- **Stable byte wrapper.** `PayloadBytes::from_vec` and
+  `PayloadBytes::into_vec` are the only `Vec<u8>` conversion helpers for
+  transport hand-offs. Packet, envelope, and serializer code routes through the
+  wrapper; no per-call-site `PacketParts::from_vec` or `Envelope::from_vec`
+  constructors are added. The exact internal representation is settled by
+  roadmap items `11.1.1`, `12.1.1`, and `12.2.1`; this ADR commits to the names.
+- **Serializer.** `Serializer::serialize` returns the stable byte wrapper.
+  If a `serialize_to_vec` shim proves necessary for downstream code that cannot
+  yet accept the wrapper, it ships as a thin `#[deprecated]` wrapper over
+  `PayloadBytes::into_vec`.
 - **Middleware editing is removed, not retained.**
   `ServiceRequest::frame_mut`, `ServiceResponse::frame_mut`, and
   `ServiceResponse::into_inner` (the `&mut Vec<u8>` / owned-`Vec<u8>`
@@ -157,7 +162,7 @@ surface, not one adapter per call site:
 - Helpers ship in the **default build**, not behind a feature flag, so the
   deprecation warning reaches every consumer rather than only those who read
   the changelog.
-- Each retained compatibility shim carries a `#[deprecated]` note naming the
+- Every helper carries a `#[deprecated]` attribute whose `note` names both the
   recommended migration path and the removal version, so users who suppress the
   warning still learn the removal version from `cargo doc`. The release-time
   form is:
@@ -172,8 +177,11 @@ surface, not one adapter per call site:
 - The `<release-version>` and `<target-removal-version>` placeholders are
   substituted at release-cut time by roadmap item `14.1.1`. This ADR commits to
   the substitution rule, not to literal version strings.
-- If an explicit vector conversion is useful, document its potential copy
-  cost and show borrowed and shared alternatives. It is a conversion API.
+- The `PayloadBytes::into_vec` `note` must steer users to a zero-copy path
+  (`PayloadBytes::as_slice`, `bytes::Bytes::freeze`, or the edit-on-demand
+  editor) rather than only to the editor, because `into_vec` itself allocates
+  and copies and the recommended replacement should preserve the zero-copy
+  intent.
 
 ### Removal signal
 
@@ -225,8 +233,11 @@ public API flip lands.
 
 ### Phase 2: land the breaking release with bounded helpers
 
-Update alpha serializer callers together. Apply deprecation and removal
-dates only to retained compatibility shims outside that change.
+Ship the new canonical API together with the explicitly documented helper set
+above: `PayloadBytes::from_vec` / `into_vec`, the serializer returning the
+stable wrapper, and one `BeforeSendHook` adapter constructor. Each helper
+carries a `#[deprecated(since, note)]` attribute whose `note` names both the
+migration path and the scheduled removal version.
 
 ### Phase 3: evaluate retained helpers after the release
 
@@ -259,16 +270,20 @@ fresh review point.
   forking. The deprecation `note` should direct re-exporters to add their own
   wrapper rather than re-export the Wireframe item, and the `10.2.3` migration
   guide should include a "for downstream library authors" section.
-- A shared buffer may require a copy to produce an owned vector. Make this
-  visible at the call site and in the migration guide.
+- `PayloadBytes::into_vec` allocates and copies, so it can become a
+  performance footgun if its `note` only points at the editor. The accepted
+  policy requires the `note` to steer users to zero-copy paths first.
 
 ## Outstanding Decisions
 
 All previously outstanding decisions are resolved by this acceptance:
 
-- _Which compatibility helpers ship?_ Keep the hook adapter policy. The
-  alpha serializer has no source-compatibility shim. Runtime bridges remain
-  under ADR 010.
+- _Which compatibility helpers ship in the breaking release?_ The narrow set
+  in "Accepted helper set and dispositions": `PayloadBytes::from_vec` /
+  `into_vec`, the serializer returning the wrapper (with an optional
+  `serialize_to_vec` shim), and one `BeforeSendHook` adapter constructor.
+  Middleware `&mut Vec<u8>` editors are removed, not retained; runtime bridges
+  are governed by ADR 010.
 - _Feature-gated or default build?_ Default build, with `#[deprecated]`
   attributes. Feature-gating is rejected because it hides the warning from
   users who do not read the changelog.
@@ -334,24 +349,39 @@ to borrow through `AsRef<[u8]>`, transfer shared ownership with `into_bytes`,
 or use the edit-on-demand editor. `BytesMut::freeze` is the operation that
 freezes a mutable buffer into `Bytes`.
 
-### Alpha serializer policy for issue #538 — 2026-12-23
+### Proposed serializer amendment for issue #538 — 2026-10-20
 
-Accepted by the maintainer. This replaces the 2026-10-20 proposal. During
-alpha, update callers with the affected contracts. Reject the proposed
-two-breaking-release sunset for serializer conversions. Do not introduce
-`serialize_to_vec` or retain Bincode solely for source compatibility.
-Review deployed peer formats separately. Preserve required bytes or record
-an explicit transition backed by peer evidence.
+Status: proposed; not accepted. See the [serializer migration plan]
+[serializer-output-plan]. The accepted rollout policy above remains in force
+until this amendment is explicitly accepted.
 
-Prefer `AsRef<[u8]>` for inspection. Allow `from_vec` and `into_vec` where
-they serve actual callers. Promise contents only. A conversion must never
-detach a reservation from live backing storage. Keep ownership charged or
-reserve and account for an independent copy before creating it.
+- Do not add `serialize_to_vec`. It helps callers only, cannot preserve old
+  trait implementations, and duplicates the explicit `into_vec` conversion.
+- Keep `PayloadBytes::from_vec` and `into_vec` finite, available in the default
+  build, and documented with their introduction and scheduled removal releases.
+  The proposal omits `#[deprecated]` from these two methods so warning-denying
+  tests can exercise required hook and helper conversions without lint
+  suppressions. Acceptance must explicitly revise the currently accepted
+  deprecation rule for these methods.
+- Retain removal in the second breaking release after introduction, with
+  review at every intervening breaking release. For example, introduction in
+  0.N implies removal in 0.N+2; introduction in 1.x implies removal in 3.0.
+  Record concrete versions at release cut. Migrate internal hook and helper
+  consumers before removal, or accept a dated extension under the existing
+  policy; never remove a helper while retained APIs depend on it.
+- Preserve legacy serializer algorithms through `from_vec`, not unchanged
+  method signatures. Teach callers to borrow with `AsRef<[u8]>` or transfer
+  shared ownership through `into_bytes` before choosing `into_vec`.
+- Do not promise that `into_vec` preserves allocation or pointer identity.
+  `BytesMut::freeze`, not `Bytes::freeze`, is the freezing operation, and the
+  proposed wrapper uses `AsRef<[u8]>`, not an `as_slice` method.
 
-Revise the [implementation plan][serializer-output-plan]
-after [#1120](https://github.com/leynos/wireframe/issues/1120). The spike
-informs the backend and interface. This decision preserves existing hook,
-middleware and packet work outside the alpha serializer change.
+Hook adapter constructors, middleware editing, and packet storage remain out of
+scope; their accepted rollout policy is unchanged. If the amendment is
+accepted, reconcile the earlier accepted helper and deprecation sections,
+including checked-off roadmap item 1.1.2 in the dedicated roadmap, before
+implementation. This proposal does not itself update or supersede those
+requirements.
 
 [serializer-output-plan]:
 ../execplans/issue-538-plan-zero-copy-serializer-output-migration.md
@@ -405,3 +435,53 @@ require another hook signature change.
 
 [#1032]: https://github.com/leynos/wireframe/issues/1032
 [#1027]: https://github.com/leynos/wireframe/issues/1027
+
+### Alpha serializer policy for issue #538 — 2026-12-23
+
+Status: accepted by the maintainer. This addendum replaces the proposed
+serializer amendment dated 2026-10-20 above and supersedes the following
+accepted clauses during alpha:
+
+- **Accepted helper set and dispositions → Stable byte wrapper:** prefer
+  borrowed inspection and shared ownership, and allow `PayloadBytes::from_vec`
+  and `PayloadBytes::into_vec` where they serve actual callers. These
+  conversions carry no automatic deprecation or removal schedule. The
+  single-conversion surface, the prohibition on per-call-site constructors, and
+  the roadmap ownership of the representation remain in force.
+- **Accepted helper set and dispositions → Serializer:** update affected
+  implementations and callers together. Do not add `serialize_to_vec`, and do
+  not retain Bincode solely for source compatibility; keep it as the historical
+  control until a reviewed replacement proves equivalent bounds. Native layouts
+  need no object serializer. Preserve required peer-defined bytes, or record an
+  explicit transition backed by peer evidence.
+- **Visibility and deprecation discipline → “Every helper carries a
+  `#[deprecated]` attribute” and “The `PayloadBytes::into_vec` `note` must
+  steer users to a zero-copy path”:** the automatic `#[deprecated]` attribute
+  and scheduled removal apply only to retained compatibility shims outside this
+  alpha serializer change. For `PayloadBytes::into_vec`, document its potential
+  copy cost and show borrowed and shared alternatives instead of requiring its
+  note to steer to a zero-copy path.
+- **Removal signal:** the second-breaking-release removal rule and the
+  event-based review apply to those retained compatibility shims and not to the
+  alpha vector conversions.
+- **Migration Plan → Phase 2:** update alpha serializer callers together; apply
+  deprecation attributes and removal dates only to retained compatibility shims
+  outside that change.
+- **Known Risks and Limitations → “`PayloadBytes::into_vec` allocates and
+  copies”:** a shared buffer may require a copy to produce an owned vector;
+  make this visible at the call site and in the migration guide.
+- **Outstanding Decisions → Which compatibility helpers ship in the breaking
+  release?:** keep the `BeforeSendHook` adapter policy, middleware removal and
+  runtime-bridge disposition. The alpha serializer has no source-compatibility
+  shim, and `PayloadBytes::from_vec` and `PayloadBytes::into_vec` have no
+  automatic sunset.
+
+Prefer `AsRef<[u8]>` for inspection. Allow `from_vec` and `into_vec` where they
+serve actual callers. Promise contents only. A conversion must never detach a
+reservation from live backing storage. Keep ownership charged or reserve and
+account for an independent copy before creating it.
+
+Revise the [implementation plan][serializer-output-plan] after
+[#1120](https://github.com/leynos/wireframe/issues/1120). The spike informs the
+backend and interface. This decision preserves existing hook, middleware and
+packet work outside the alpha serializer change.
