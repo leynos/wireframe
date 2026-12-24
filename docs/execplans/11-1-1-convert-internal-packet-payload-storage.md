@@ -1,6 +1,6 @@
 # 11.1.1 Convert internal packet payload storage to shared bytes
 
-Status: DRAFT
+Status: APPROVED
 
 ## Purpose / big picture
 
@@ -324,15 +324,78 @@ gates. Never rewrite shared history.
 
 - [x] 2026-12-21 11:20 UTC. Confirmed base, dependency and public boundary.
 - [x] 2026-12-21 11:23 UTC. Reviewed ownership and wire evidence.
-- [ ] Owner approval.
+- [x] 2026-12-24 Owner approval. Plan approved before implementation began;
+      the two outbound packet paths (server `fragment_envelope` through
+      `fragment_packet`, client `send_fragmented` through
+      `ClientAssembly::fragment_outbound`) define 11.1.1.
 - [ ] EP-M1 server evidence.
 - [ ] EP-M2 client evidence.
 - [ ] EP-M3 documentation and closure.
+
+Implementation notes in flight (2026-12-24):
+
+- PR #1109 title normalized to remove the `Plan:` prefix; implementation
+  Lody session `6c8833b7-2f9e-4f72-8bcf-12760a783d16` recorded alongside the
+  planning session.
+- Planned shape: a crate-private `SharedPacket` owner (route, correlation,
+  `bytes::Bytes`) and `SharedFragment` views in `src/fragment/shared.rs`; the
+  checked cursor walk factored into `src/fragment/plan.rs` and shared by the
+  public owned path and the packet path. `Fragmenter::with_fresh_id` keeps
+  identifier allocation in one place. Singleton payloads take no views and
+  recover the sole vector at `fragment_parts` reconstruction.
+- V1 is written first against the current chunk copy so the pointer assertion
+  fails before the shared path exists. Red run on 2026-12-24: both capacities
+  (1 and 20) failed `shared_packet_views_keep_owner_offsets` on a live
+  multi-chunk input with view addresses outside the owner's allocation
+  (`test result: FAILED. 0 passed; 2 failed`, exit 101, log
+  `/tmp/red-wireframe-11-1-1-shared-packet.out`).
+- M1 production code is in place: `src/fragment/plan.rs` holds the checked
+  cursor walk, `src/fragment/shared.rs` holds the crate-private owner, views
+  and batch, and `src/fragment/fragmenter.rs` and `src/fragment/packet.rs`
+  route the shared server path through them. The first green run exposed a
+  test-side assumption that one fragmenter instance served every case while
+  message ids ascend per call; each V1 case now uses a fresh fragmenter so the
+  first allocation is id zero, matching the fixture's expectation.
+  `cargo test --all-features --lib fragment` passed 124 tests
+  (`/tmp/green-wireframe-11-1-1-fragments3.out`), and
+  `cargo test --all-features --test shared_packet_tcp` passed both socket
+  checks including the pinned pre-change fragments
+  (`/tmp/green-wireframe-11-1-1-tcp.out`).
+- The first behavioural build exposed two V3 fixture wiring faults: the new
+  response-correlation field was not visible to the sibling steps module, and
+  the shared async step helper required a unit result. The field is now public
+  to the test harness and the helper is generic over the result payload. The
+  rerun passed 366 behavioural tests with no failures
+  (`/tmp/green-wireframe-11-1-1-bdd2.out`).
+- Client V1 ran against the original copy path before any client production
+  change. Both capacities failed the view-offset assertion
+  (`test result: FAILED. 0 passed; 2 failed`, exit 101, log
+  `/tmp/red-wireframe-11-1-1-client-views.out`). The retained pre-M2 client
+  baseline then passed 18 tests, including the pinned request wire capture and
+  the hook-rejection and partial-write failure checks
+  (`/tmp/green-wireframe-11-1-1-client-baseline.out`).
+- M1 focused checks passed after removing the red-only client module: 11
+  `shared_packet` tests (`/tmp/green-wireframe-11-1-1-m1-shared-packet.out`),
+  126 `fragment` tests (`/tmp/green-wireframe-11-1-1-m1-fragment.out`), and
+  both loopback TCP checks including pinned wire bytes
+  (`/tmp/green-wireframe-11-1-1-m1-tcp.out`).
 
 ## Surprises & discoveries
 
 The adapter and client take independent routes. The transport round-trip helper
 uses a duplex stream. Neither alone establishes server TCP behaviour.
+
+On 2026-12-24 the first green V1 run failed only because one fragmenter was
+shared across every case while each enabled fragmentation call, including a
+singleton, consumes one identifier. V1 now builds a fresh fragmenter per case
+so its first fragment is id zero. The pre-change TCP capture also confirmed the
+derived second fragment pin once the small reply and first fragment were pinned
+from the actual pre-change output.
+
+The client failure fixture must call `enable_fragmentation` before
+`for_stream`: the fragmentation builder methods are implemented for the default
+TCP stream builder, while `for_stream` carries the configured fragmentation
+state into the supplied-stream builder.
 
 ## Decision log
 
