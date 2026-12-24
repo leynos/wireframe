@@ -4,7 +4,7 @@ use std::{fmt, future::Future, num::NonZeroUsize, str::FromStr, time::Duration};
 
 use futures::SinkExt;
 use rstest::fixture;
-use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
+use tokio::{io::DuplexStream, sync::mpsc};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{BudgetBytes, Envelope, Handler, MemoryBudgets, WireframeApp},
@@ -55,7 +55,7 @@ pub struct BudgetTransitionsWorld {
     runtime: Option<tokio::runtime::Runtime>,
     runtime_error: Option<String>,
     client: Option<Framed<DuplexStream, LengthDelimitedCodec>>,
-    server: Option<JoinHandle<std::io::Result<()>>>,
+    server: Option<super::server_guard::ConnectionGuard>,
     observed_rx: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
     processed_rx: Option<mpsc::UnboundedReceiver<()>>,
     observed_payloads: Vec<Vec<u8>>,
@@ -147,9 +147,8 @@ impl BudgetTransitionsWorld {
         reason = "fixture covers the legacy builder connection API"
     )]
     pub fn start_app(&mut self, config: TransitionConfig) -> TestResult {
-        let Some(fragment_limit) = NonZeroUsize::new(BUFFER_CAPACITY.saturating_mul(16)) else {
-            return Err("buffer-derived fragment limit should be non-zero".into());
-        };
+        let fragment_limit = NonZeroUsize::new(BUFFER_CAPACITY.saturating_mul(16))
+            .ok_or("buffer-derived fragment limit should be non-zero")?;
         let fragmentation = FragmentationConfig::for_frame_budget(
             BUFFER_CAPACITY,
             fragment_limit,
@@ -173,9 +172,7 @@ impl BudgetTransitionsWorld {
         let handler: Handler<Envelope> = std::sync::Arc::new(move |envelope: &Envelope, _| {
             let sender = tx.clone();
             let payload = envelope.payload_bytes().to_vec();
-            Box::pin(async move {
-                drop(sender.send(payload));
-            })
+            Box::pin(async move { drop(sender.send(payload)) })
         });
 
         let app: WireframeApp = WireframeApp::new()?
@@ -189,10 +186,15 @@ impl BudgetTransitionsWorld {
         let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
         let client = Framed::new(client_stream, codec);
 
+        let mut previous = self.server.take();
+        let reaped = self.block_on(super::server_guard::reap_connection(&mut previous));
+        self.server = previous;
+        reaped??;
         self.block_on(async { tokio::time::pause() })?;
-        let server = self
-            .runtime()?
-            .spawn(async move { app.handle_connection_result(server_stream).await });
+        let server = super::server_guard::guard_connection(
+            self.runtime()?
+                .spawn(async move { app.handle_connection_result(server_stream).await }),
+        );
 
         self.client = Some(client);
         self.server = Some(server);
@@ -353,11 +355,7 @@ impl BudgetTransitionsWorld {
         self.client = Some(client);
 
         let result = send_result.and_then(|io_result| io_result.map_err(Into::into));
-        if let Err(ref error) = result {
-            self.last_send_error = Some(error.to_string());
-        } else {
-            self.last_send_error = None;
-        }
+        self.last_send_error = result.as_ref().err().map(ToString::to_string);
         result?;
         self.spin_runtime()
     }
@@ -365,13 +363,10 @@ impl BudgetTransitionsWorld {
     /// Join the server task with a bounded timeout.
     fn join_server(&mut self) -> TestResult<std::io::Result<()>> {
         let server = self.server.take().ok_or("server not initialized")?;
-        let join_result =
-            self.block_on(async { tokio::time::timeout(SERVER_JOIN_TIMEOUT, server).await })?;
-        match join_result {
-            Ok(Ok(io_result)) => Ok(io_result),
-            Ok(Err(join_error)) => Err(format!("server task panicked: {join_error}").into()),
-            Err(_elapsed) => Err("server task did not complete within timeout".into()),
-        }
+        self.block_on(super::server_guard::join_connection(
+            server,
+            SERVER_JOIN_TIMEOUT,
+        ))?
     }
 
     /// Yield cooperatively to runtime tasks for a bounded number of turns.
@@ -395,5 +390,11 @@ impl BudgetTransitionsWorld {
         }
         self.observed_rx = Some(observed_rx);
         Ok(())
+    }
+}
+
+impl Drop for BudgetTransitionsWorld {
+    fn drop(&mut self) {
+        super::server_guard::abort_connection(self.runtime.as_ref(), self.server.take());
     }
 }

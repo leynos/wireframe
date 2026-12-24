@@ -1,0 +1,16 @@
+error: unused `JoinOutcome` that must be used
+  --> tests/ui/join_outcome_is_must_use.rs:14:5
+   |
+14 |     guard.join_within(Duration::from_secs(1)).await;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: a discarded outcome hides a failed or timed-out server
+note: the lint level is defined here
+  --> tests/ui/join_outcome_is_must_use.rs:5:9
+   |
+ 5 | #![deny(unused_must_use)]
+   |         ^^^^^^^^^^^^^^^
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
+   |
+14 |     let _unused = guard.join_within(Duration::from_secs(1)).await;
+   |     +++++++++++++

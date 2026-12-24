@@ -52,6 +52,24 @@ const SECOND_REQUEST_FRAGMENT_HEX: &str = "000000120701030e465241470003000100a5a
 /// big-endian length prefix.
 const THIRD_REQUEST_FRAGMENT_HEX: &str = "0000000e0701030a465241470003000201a5";
 
+/// Build the fragmentation config pinned to the request capture's payload cap.
+fn pinned_request_config() -> TestResult<FragmentationConfig> {
+    let config = FragmentationConfig::for_frame_budget(
+        REQUEST_FRAME_BUDGET,
+        NonZeroUsize::new(4096).ok_or("message limit must be non-zero")?,
+        Duration::from_secs(5),
+    )
+    .ok_or("frame budget must exceed fragment overhead")?;
+    if config.fragment_payload_cap.get() != REQUEST_CAP {
+        return Err(format!(
+            "the pinned capture expects cap {REQUEST_CAP}, got {}",
+            config.fragment_payload_cap.get()
+        )
+        .into());
+    }
+    Ok(config)
+}
+
 /// Decode one received frame into its envelope.
 fn decode_envelope(frame: &[u8]) -> TestResult<Envelope> {
     let (envelope, _consumed) = BincodeSerializer.deserialize(frame)?;
@@ -205,55 +223,49 @@ fn verify_request_frames(frames: &[Vec<u8>], payload: &[u8]) -> TestResult {
 
 #[tokio::test]
 async fn fragmented_request_emits_transport_fragments() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let config = FragmentationConfig::for_frame_budget(
-        REQUEST_FRAME_BUDGET,
-        NonZeroUsize::new(4096).ok_or("message limit must be non-zero")?,
-        Duration::from_secs(5),
-    )
-    .ok_or("frame budget must exceed fragment overhead")?;
-    if config.fragment_payload_cap.get() != REQUEST_CAP {
-        return Err(format!(
-            "the pinned capture expects cap {REQUEST_CAP}, got {}",
-            config.fragment_payload_cap.get()
-        )
-        .into());
-    }
-    let mut client = WireframeClient::builder()
-        .fragmentation(Some(config))
-        .connect(server.addr)
-        .await?;
-
+    let server = spawn_receiving_server().await?;
     let payload = vec![0xa5_u8; REQUEST_CAP.saturating_mul(2).saturating_add(1)];
-    let request = Envelope::new(7, Some(3), payload.clone());
-    client.send(&request).await?;
+    let sent_payload = payload.clone();
+    let frames = server
+        .run_guarded(|addr| async move {
+            let config = pinned_request_config()?;
+            let mut client = WireframeClient::builder()
+                .fragmentation(Some(config))
+                .connect(addr)
+                .await?;
+            client
+                .send(&Envelope::new(7, Some(3), sent_payload))
+                .await?;
 
-    drop(client);
-    let frames = server.collect_frames().await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(())
+        })
+        .await?
+        .1;
     verify_request_frames(&frames, &payload)
 }
 
 #[tokio::test]
 async fn request_at_fragment_cap_stays_unfragmented() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let config = FragmentationConfig::for_frame_budget(
-        REQUEST_FRAME_BUDGET,
-        NonZeroUsize::new(4096).ok_or("message limit must be non-zero")?,
-        Duration::from_secs(5),
-    )
-    .ok_or("frame budget must exceed fragment overhead")?;
-    let mut client = WireframeClient::builder()
-        .fragmentation(Some(config))
-        .connect(server.addr)
-        .await?;
-
+    let server = spawn_receiving_server().await?;
     let payload = vec![0xa5_u8; REQUEST_CAP];
-    let request = Envelope::new(7, Some(3), payload);
+    let request = Envelope::new(7, Some(3), payload.clone());
     let expected = BincodeSerializer.serialize(&request)?;
-    client.send(&request).await?;
-
-    drop(client);
-    let frames = server.collect_frames().await?;
+    let frames = server
+        .run_guarded(|addr| async move {
+            let config = pinned_request_config()?;
+            let mut client = WireframeClient::builder()
+                .fragmentation(Some(config))
+                .connect(addr)
+                .await?;
+            client.send(&Envelope::new(7, Some(3), payload)).await?;
+            // Drop the client so the server observes EOF and can be joined.
+            drop(client);
+            Ok(())
+        })
+        .await?
+        .1;
     if frames.len() != 1 {
         return Err(format!("expected one frame, got {}", frames.len()).into());
     }
@@ -314,24 +326,11 @@ async fn a_smaller_codec_rejects_a_config_sized_for_the_old_one() -> TestResult 
 
 #[tokio::test]
 async fn preparation_failure_notifies_the_error_hook() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
-    let notifications = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&notifications);
-    let mut client = WireframeClient::builder()
-        .enable_fragmentation()
-        .on_error(move |_error| {
-            let callback_counter = counter.clone();
-            async move {
-                callback_counter.fetch_add(1, Ordering::SeqCst);
-            }
-        })
-        .connect(server.addr)
-        .await?;
+    let server = spawn_receiving_server().await?;
 
-    let error = client
-        .send(&NotAnEnvelope(1))
-        .await
-        .expect_err("a non-envelope message cannot be fragmented");
+    let ((error, notifications), frames) = server
+        .run_guarded(send_non_envelope_under_fragmentation)
+        .await?;
     if !matches!(error, ClientError::FragmentPrepare(_)) {
         return Err(format!("expected FragmentPrepare, got {error:?}").into());
     }
@@ -343,8 +342,6 @@ async fn preparation_failure_notifies_the_error_hook() -> TestResult {
         )
         .into());
     }
-    drop(client);
-    let frames = server.collect_frames().await?;
     if !frames.is_empty() {
         return Err(format!(
             "a preparation failure must send no frames, sent {}",
@@ -353,4 +350,35 @@ async fn preparation_failure_notifies_the_error_hook() -> TestResult {
         .into());
     }
     Ok(())
+}
+
+/// Connect a fragmenting client with an error hook, send a non-envelope, and
+/// report the send error plus the hook notifications.
+///
+/// Kept as a named function so the guarded body stays shallow: nesting the
+/// builder and the callback inside `run_guarded`'s closure trips Clippy's
+/// `excessive_nesting`.
+async fn send_non_envelope_under_fragmentation(
+    addr: std::net::SocketAddr,
+) -> crate::testkit::TestResult<(ClientError, Arc<AtomicUsize>)> {
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&notifications);
+    let mut client = WireframeClient::builder()
+        .enable_fragmentation()
+        .on_error(move |_error| {
+            let callback_counter = counter.clone();
+            async move {
+                callback_counter.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .connect(addr)
+        .await?;
+
+    let error = client
+        .send(&NotAnEnvelope(1))
+        .await
+        .expect_err("a non-envelope message cannot be fragmented");
+    // Drop the client so the server observes EOF and can be joined.
+    drop(client);
+    Ok((error, notifications))
 }

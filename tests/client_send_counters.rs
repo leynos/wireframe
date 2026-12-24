@@ -20,7 +20,7 @@
 use std::{error::Error, hint::black_box, io, net::SocketAddr};
 
 use futures::StreamExt;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::Envelope,
@@ -28,6 +28,7 @@ use wireframe::{
     client::WireframeClient,
     message::{DecodeWith, DeserializeContext, EncodeWith},
     serializer::{BincodeSerializer, MessageCompatibilitySerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 
 /// Result alias for the test body.
@@ -96,11 +97,11 @@ impl Serializer for SpareCapacitySerializer {
 ///
 /// The send path completes once the frame reaches the socket, so the peer only
 /// has to accept and read; a reply would add a second seam to the measurement.
-async fn spawn_draining_server() -> io::Result<(SocketAddr, JoinHandle<()>)> {
+async fn spawn_draining_server() -> io::Result<(SocketAddr, ServerTaskGuard<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
 
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         let Ok((stream, _)) = listener.accept().await else {
             return;
         };
@@ -108,7 +109,7 @@ async fn spawn_draining_server() -> io::Result<(SocketAddr, JoinHandle<()>)> {
         while let Some(Ok(frame)) = framed.next().await {
             black_box(frame.len());
         }
-    });
+    }));
 
     Ok((addr, task))
 }
@@ -116,45 +117,50 @@ async fn spawn_draining_server() -> io::Result<(SocketAddr, JoinHandle<()>)> {
 #[tokio::test]
 async fn client_send_hands_off_through_the_counter_seam() -> TestResult {
     let (addr, server) = spawn_draining_server().await?;
-    let mut client = WireframeClient::builder()
-        .serializer(SpareCapacitySerializer)
-        .connect(addr)
+    let ((), ()) = server
+        .run_and_join(async {
+            let mut client = WireframeClient::builder()
+                .serializer(SpareCapacitySerializer)
+                .connect(addr)
+                .await?;
+
+            let envelope = Envelope::new(1, Some(7), vec![0x5a; PAYLOAD_BYTES]);
+            // The encoder's own output length includes the envelope metadata, so
+            // it cannot be derived from `PAYLOAD_BYTES` alone.
+            let encoded_len = BincodeSerializer.serialize(&envelope)?.len() as u64;
+
+            // Reset after connecting: the preamble exchange sends through the
+            // client too, and its traffic belongs to connection setup, not this
+            // measurement.
+            benchmark_counters::reset();
+            client.send_envelope(envelope).await?;
+            let copied = benchmark_counters::snapshot();
+
+            check(
+                &copied.serialized,
+                &encoded_len,
+                "the client boundary must record the serializer's materialization",
+            )?;
+            check(
+                &copied.handoff,
+                &0,
+                "a spare-capacity vector must hand off without copying its payload",
+            )?;
+            check(
+                &copied.framed,
+                &0,
+                "the client hands the frame to the sink; it does not frame into a transport buffer",
+            )?;
+            check(
+                &benchmark_counters::handoff_seam_calls(),
+                &1,
+                "the send path must hand off through `bytes_from_vec`; reverting to `Bytes::from` \
+                 leaves this at zero",
+            )?;
+
+            drop(client);
+            Ok::<(), Box<dyn Error + Send + Sync>>(())
+        })
         .await?;
-
-    let envelope = Envelope::new(1, Some(7), vec![0x5a; PAYLOAD_BYTES]);
-    // The encoder's own output length includes the envelope metadata, so it
-    // cannot be derived from `PAYLOAD_BYTES` alone.
-    let encoded_len = BincodeSerializer.serialize(&envelope)?.len() as u64;
-
-    // Reset after connecting: the preamble exchange sends through the client
-    // too, and its traffic belongs to connection setup, not this measurement.
-    benchmark_counters::reset();
-    client.send_envelope(envelope).await?;
-    let copied = benchmark_counters::snapshot();
-
-    check(
-        &copied.serialized,
-        &encoded_len,
-        "the client boundary must record the serializer's materialization",
-    )?;
-    check(
-        &copied.handoff,
-        &0,
-        "a spare-capacity vector must hand off without copying its payload",
-    )?;
-    check(
-        &copied.framed,
-        &0,
-        "the client hands the frame to the sink; it does not frame into a transport buffer",
-    )?;
-    check(
-        &benchmark_counters::handoff_seam_calls(),
-        &1,
-        "the send path must hand off through `bytes_from_vec`; reverting to `Bytes::from` leaves \
-         this at zero",
-    )?;
-
-    drop(client);
-    server.await?;
     Ok(())
 }

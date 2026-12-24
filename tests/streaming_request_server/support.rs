@@ -10,16 +10,16 @@ use std::{
     io,
     net::SocketAddr,
     num::NonZeroUsize,
+    panic::{AssertUnwindSafe, resume_unwind},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
+use futures::{FutureExt, SinkExt, StreamExt};
 use tokio::{
     net::TcpStream,
     sync::{Notify, oneshot},
-    task::JoinHandle,
     time::timeout,
 };
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
@@ -30,6 +30,7 @@ use wireframe::{
     serializer::{BincodeSerializer, Serializer},
     server::{ServerError, WireframeServer},
     test_helpers,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
     TestResult,
@@ -66,9 +67,9 @@ pub(crate) struct RunningServer {
     /// Address the server is listening on.
     pub(crate) address: SocketAddr,
     /// Trigger that asks the server to stop accepting and drain.
-    shutdown: oneshot::Sender<()>,
+    shutdown: Option<oneshot::Sender<()>>,
     /// Supervisor task, so a test can prove the server shut down cleanly.
-    task: JoinHandle<Result<(), ServerError>>,
+    task: Option<ServerTaskGuard<Result<(), ServerError>>>,
 }
 
 /// Serve `factory` on an unused loopback port until the test stops it.
@@ -84,20 +85,91 @@ where
         .ok_or_else(|| "server did not report a bound address".to_owned())?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown, shutdown_rx) = oneshot::channel();
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
-    wait_for_server_readiness(ready_rx).await?;
+    }));
+    if let Err(error) = wait_for_server_readiness(ready_rx).await {
+        let _cleanup = task.abort_and_join().await;
+        return Err(error);
+    }
     Ok(RunningServer {
         address,
-        shutdown,
-        task,
+        shutdown: Some(shutdown),
+        task: Some(task),
     })
+}
+
+impl RunningServer {
+    /// Stop the server gracefully and prove it exited without error.
+    ///
+    /// The bounded join aborts and awaits the task when it expires, so a
+    /// failed stop never leaves the serve loop running.
+    pub(crate) async fn stop(&mut self) -> TestResult {
+        let mut signal_error = None;
+        if let Some(shutdown) = self.shutdown.take()
+            && shutdown.send(()).is_err()
+        {
+            signal_error = Some("the server shutdown receiver was dropped");
+        }
+        if let Some(task) = self.task.take() {
+            match task.join_within(NETWORK_WAIT).await {
+                JoinOutcome::Finished(result) => result?,
+                JoinOutcome::Failed(error) => {
+                    return Err(format!("the server task failed: {error}").into());
+                }
+                JoinOutcome::TimedOut => {
+                    return Err(format!("the server did not stop within {NETWORK_WAIT:?}").into());
+                }
+            }
+        }
+        if let Some(error) = signal_error {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    /// Abort and await the server if the body did not already stop it.
+    async fn abort(&mut self) {
+        let _ = self.shutdown.take();
+        if let Some(task) = self.task.take() {
+            let _cleanup = task.abort_and_join().await;
+        }
+    }
+
+    /// Run the scenario under the server guard, then stop and await the server.
+    ///
+    /// A body error or panic aborts and awaits the server before propagating;
+    /// a successful body stops the server gracefully and waits for its listener
+    /// to be released.
+    pub(crate) async fn run<R>(
+        mut self,
+        body: impl AsyncFnOnce(&mut Self) -> TestResult<R>,
+    ) -> TestResult<R> {
+        let address = self.address;
+        let result = AssertUnwindSafe(async { body(&mut self).await })
+            .catch_unwind()
+            .await;
+        match result {
+            Ok(Ok(value)) => {
+                self.stop().await?;
+                wait_for_listener_release(address).await?;
+                Ok(value)
+            }
+            Ok(Err(error)) => {
+                self.abort().await;
+                Err(error)
+            }
+            Err(payload) => {
+                self.abort().await;
+                resume_unwind(payload)
+            }
+        }
+    }
 }
 
 /// Inbound limits a scenario server is built with.
@@ -157,24 +229,6 @@ pub(crate) async fn serve_routes_within(
         Ok(app)
     })
     .await
-}
-
-/// Stop the server and prove it exited without error.
-pub(crate) async fn finish_server(server: RunningServer) -> TestResult {
-    let RunningServer {
-        address,
-        shutdown,
-        task,
-    } = server;
-    shutdown
-        .send(())
-        .map_err(|()| "the server shutdown receiver was dropped")?;
-    // The join, then the supervisor's own result: a server that exits with an
-    // error must fail the test rather than pass silently.
-    let joined = bounded("the server task finishing", task).await??;
-    joined?;
-    wait_for_listener_release(address).await?;
-    Ok(())
 }
 
 /// Wait for `step` to finish, bounding it by [`NETWORK_WAIT`].
@@ -324,58 +378,4 @@ fn record_kind(observed: &Mutex<Option<io::ErrorKind>>, kind: io::ErrorKind) {
     }
 }
 
-/// Assert a reply frame carried the expected payload.
-pub(crate) fn assert_payload(actual: &[u8], expected: &[u8], expectation: &str) {
-    assert_eq!(actual, expected, "{expectation}");
-}
-
-/// Assert the handler received exactly `expected`, one chunk at a time.
-pub(crate) fn assert_chunks(actual: &[Vec<u8>], expected: &[Vec<u8>], expectation: &str) {
-    assert_eq!(actual, expected, "{expectation}");
-}
-
-/// Assert the handler received a body equal to `expected` across its chunks.
-pub(crate) fn assert_body(actual: &[Vec<u8>], expected: &[u8], expectation: &str) {
-    assert_eq!(actual.concat(), expected, "{expectation}");
-}
-
-/// Assert the handler observed the truncated body.
-pub(crate) fn assert_truncated(kind: Option<io::ErrorKind>) {
-    assert_eq!(
-        kind,
-        Some(io::ErrorKind::UnexpectedEof),
-        "the handler should observe the truncated body"
-    );
-}
-
-/// Assert the server sent no reply frame.
-pub(crate) fn assert_no_reply(has_reply: bool) {
-    assert!(!has_reply, "an errored body sends no streaming reply");
-}
-
-/// Assert the peer was still blocked when its observation window closed.
-///
-/// The assertions in this module are free functions rather than statements in
-/// the scenarios because a scenario returns a `Result`: a failure there must be
-/// reported as an error, and `clippy::panic_in_result_fn` (denied here) rejects
-/// an `assert!` inside such a function.
-pub(crate) fn assert_blocked(blocked: bool, detail: &dyn std::fmt::Debug) {
-    assert!(
-        blocked,
-        "a stalled handler must stop the connection reading, so the peer cannot finish sending: \
-         {detail:?}"
-    );
-}
-
-/// Assert the parked message was not answered while another body was live.
-pub(crate) fn assert_not_answered_early(has_reply: bool) {
-    assert!(
-        !has_reply,
-        "a message parked behind a live body must not be answered before it ends"
-    );
-}
-
-/// Assert two counts match, reporting `expectation` on failure.
-pub(crate) fn assert_count(actual: usize, expected: usize, expectation: &str) {
-    assert_eq!(actual, expected, "{expectation}");
-}
+pub(crate) use super::assertions::*;

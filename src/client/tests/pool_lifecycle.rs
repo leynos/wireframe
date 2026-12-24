@@ -28,6 +28,7 @@ use crate::{
         TestClientPool,
         build_lifecycle_pool,
         build_pooled_client,
+        run_pool_server_scenario,
     },
     testkit::TestResult,
 };
@@ -126,18 +127,20 @@ async fn wait_for_capacity_waits(observer: &PoolTaskChurnObserver, expected: u64
 async fn close_refuses_later_handle_acquisitions(
     client_pool_config: ClientPoolConfig,
 ) -> TestResult {
-    let server = PoolTestServer::start().await?;
-    let pool = build_pooled_client(
-        server.addr,
-        client_pool_config.pool_size(1),
-        Arc::new(AtomicUsize::new(0)),
-    )
-    .await?;
+    run_pool_server_scenario(PoolServerBehavior::EchoPong, async move |server| {
+        let pool = build_pooled_client(
+            server.addr,
+            client_pool_config.pool_size(1),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await?;
 
-    let mut handle = pool.handle();
-    pool.close().await;
+        let mut handle = pool.handle();
+        pool.close().await;
 
-    expect_pool_closed(handle.acquire()).await
+        expect_pool_closed(handle.acquire()).await
+    })
+    .await
 }
 
 /// Kills the `ordered_slots` rotation mutant: round-robin acquisition must
@@ -152,30 +155,32 @@ async fn close_refuses_later_handle_acquisitions(
 async fn slot_rotation_serves_each_pool_connection(
     client_pool_config: ClientPoolConfig,
 ) -> TestResult {
-    let server = PoolTestServer::start().await?;
-    let pool = build_pooled_client(
-        server.addr,
-        client_pool_config.pool_size(2).max_in_flight_per_socket(1),
-        Arc::new(AtomicUsize::new(0)),
-    )
-    .await?;
+    run_pool_server_scenario(PoolServerBehavior::EchoPong, async move |server| {
+        let pool = build_pooled_client(
+            server.addr,
+            client_pool_config.pool_size(2).max_in_flight_per_socket(1),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await?;
 
-    for ping in 1..=4 {
-        run_ping_round_trip(&pool, ping).await?;
-        tokio::task::yield_now().await;
-    }
+        for ping in 1..=4 {
+            run_ping_round_trip(&pool, ping).await?;
+            tokio::task::yield_now().await;
+        }
 
-    assert_eq!(
-        wait_for_serviced_connections(&server, 2).await,
-        2,
-        "round-robin acquisition must dispatch work on both pool slots"
-    );
-    assert_eq!(
-        server.connection_count(),
-        2,
-        "both configured slots must establish a physical connection"
-    );
-    Ok(())
+        assert_eq!(
+            wait_for_serviced_connections(server, 2).await,
+            2,
+            "round-robin acquisition must dispatch work on both pool slots"
+        );
+        assert_eq!(
+            server.connection_count(),
+            2,
+            "both configured slots must establish a physical connection"
+        );
+        Ok(())
+    })
+    .await
 }
 
 /// Kills the `notify_shutdown` mutant: a waiter still queued when the pool
@@ -189,50 +194,52 @@ async fn slot_rotation_serves_each_pool_connection(
 #[rstest]
 #[tokio::test(flavor = "current_thread")]
 async fn shutdown_drains_a_queued_waiter(client_pool_config: ClientPoolConfig) -> TestResult {
-    let server = PoolTestServer::start().await?;
-    let pool = build_pooled_client(
-        server.addr,
-        client_pool_config.pool_size(1).max_in_flight_per_socket(1),
-        Arc::new(AtomicUsize::new(0)),
-    )
-    .await?;
+    run_pool_server_scenario(PoolServerBehavior::EchoPong, async move |server| {
+        let pool = build_pooled_client(
+            server.addr,
+            client_pool_config.pool_size(1).max_in_flight_per_socket(1),
+            Arc::new(AtomicUsize::new(0)),
+        )
+        .await?;
 
-    // Hold the only permit so both acquisitions below have to queue.
-    let held_lease = pool.acquire().await?;
-    let churn = pool.task_churn_observer();
-    let mut first_handle = pool.handle();
-    let mut second_handle = pool.handle();
+        // Hold the only permit so both acquisitions below have to queue.
+        let held_lease = pool.acquire().await?;
+        let churn = pool.task_churn_observer();
+        let mut first_handle = pool.handle();
+        let mut second_handle = pool.handle();
 
-    let first = tokio::spawn(async move { first_handle.acquire().await.map(|_lease| ()) });
-    let second = tokio::spawn(async move { second_handle.acquire().await.map(|_lease| ()) });
+        let first = tokio::spawn(async move { first_handle.acquire().await.map(|_lease| ()) });
+        let second = tokio::spawn(async move { second_handle.acquire().await.map(|_lease| ()) });
 
-    // Do not close until both acquisitions have recorded a capacity wait;
-    // otherwise either could fail at the initial shutdown check and this test
-    // would not exercise the drain path.
-    assert_eq!(
-        wait_for_capacity_waits(&churn, 2).await,
-        2,
-        "both acquisitions must be parked on capacity before shutdown"
-    );
+        // Do not close until both acquisitions have recorded a capacity wait;
+        // otherwise either could fail at the initial shutdown check and this
+        // test would not exercise the drain path.
+        assert_eq!(
+            wait_for_capacity_waits(&churn, 2).await,
+            2,
+            "both acquisitions must be parked on capacity before shutdown"
+        );
 
-    pool.close().await;
+        pool.close().await;
 
-    let first_result = timeout(PROMPT, first).await??;
-    let second_result = timeout(PROMPT, second).await??;
+        let first_result = timeout(PROMPT, first).await??;
+        let second_result = timeout(PROMPT, second).await??;
 
-    let first_error = first_result.expect_err("first waiter must fail once the pool closes");
-    let second_error = second_result.expect_err("second waiter must fail once the pool closes");
-    assert!(
-        is_pool_closed(&first_error),
-        "first waiter must report PoolClosed, got {first_error:?}"
-    );
-    assert!(
-        is_pool_closed(&second_error),
-        "second waiter must report PoolClosed, got {second_error:?}"
-    );
+        let first_error = first_result.expect_err("first waiter must fail once the pool closes");
+        let second_error = second_result.expect_err("second waiter must fail once the pool closes");
+        assert!(
+            is_pool_closed(&first_error),
+            "first waiter must report PoolClosed, got {first_error:?}"
+        );
+        assert!(
+            is_pool_closed(&second_error),
+            "second waiter must report PoolClosed, got {second_error:?}"
+        );
 
-    drop(held_lease);
-    Ok(())
+        drop(held_lease);
+        Ok(())
+    })
+    .await
 }
 
 /// Outer bound for the reconnect scenario: longer than every inner wait, so a
@@ -315,22 +322,28 @@ async fn assert_next_teardown(
 
 /// Drive one decode failure, a reconnect, and both teardown reports.
 async fn run_lifecycle_reconnect_scenario(config: ClientPoolConfig) -> TestResult {
-    let server =
-        PoolTestServer::start_with_behavior(PoolServerBehavior::MalformedFirstResponse).await?;
-    let (pool, mut counters) = build_lifecycle_pool(server.addr, config.pool_size(1)).await?;
+    run_pool_server_scenario(
+        PoolServerBehavior::MalformedFirstResponse,
+        async move |server| {
+            let (pool, mut counters) =
+                build_lifecycle_pool(server.addr, config.pool_size(1)).await?;
 
-    fail_first_lease(&pool).await?;
+            fail_first_lease(&pool).await?;
 
-    // The broken socket is discarded as it returns to the pool, so the first
-    // connection is torn down and reports the generation its setup produced.
-    assert_next_teardown(&mut counters, 1, "first connection").await?;
+            // The broken socket is discarded as it returns to the pool, so the
+            // first connection is torn down and reports the generation its
+            // setup produced.
+            assert_next_teardown(&mut counters, 1, "first connection").await?;
 
-    use_replacement_connection(&pool, &server).await?;
-    assert_hooks_observed(&counters);
+            use_replacement_connection(&pool, server).await?;
+            assert_hooks_observed(&counters);
 
-    pool.close().await;
-    assert_next_teardown(&mut counters, 2, "replacement connection").await?;
-    Ok(())
+            pool.close().await;
+            assert_next_teardown(&mut counters, 2, "replacement connection").await?;
+            Ok(())
+        },
+    )
+    .await
 }
 
 /// Kills the `LifecycleHooks::clone` default-value mutant: cloning the build

@@ -89,6 +89,12 @@ runs, so a green run is not evidence that the scalar is well formed.
 The first term sends a push to `main` to the hosted pool as well, for the
 reason the next section gives.
 
+The Ubicloud jobs (`build-test`, `cache-warmup`, `coverage-warmup` and
+`coverage-baseline`) start with the shared `ci-telemetry-start` action and end
+with `ci-telemetry-finish`. The pair prints busy cores, peak memory, least free
+disk and `sccache` statistics as one line in the job log, which the estate's CI
+collector reads.
+
 ### A push to `main` pays only for the cache warm-up
 
 A push to `main` used to rerun the whole pull-request lane on Ubicloud: the UI,
@@ -3112,6 +3118,10 @@ and its rationale). Key points for contributors:
   skip cheaply when nothing changed. Manual dispatch (select the branch in the
   Actions "Run workflow" control) runs full mutations, fanned out across eight
   shards with one merged summary.
+- The caller sets `install-mold: 'true'`, because `.cargo/config.toml` selects
+  `mold` for Linux builds and the runner image does not provide it. Without the
+  input, the trybuild tests cannot link and the unmutated baseline fails before
+  any mutant runs.
 - The caller passes `--all-features` so feature-gated tests (e.g. the
   `serializer-serde` bridge round-trips) run against mutants, and excludes the
   example/test-support scaffolding whose survivors are noise — both per issue
@@ -3946,7 +3956,15 @@ subscriber and exporter. `memchr` is likewise a root development dependency
 `memchr::memmem::find` for its bounded CRLF search in
 `examples/resp_codec_impl/line.rs`, and the dependency stays out of the runtime
 `[dependencies]` table, which
-`tests/workflow_contracts/dependency_scoping_test.py` enforces.
+`tests/workflow_contracts/dependency_scoping_test.py` enforces. `rstest_reuse`
+(`0.7.2`), `tempfile` (`3.20.0`) and `rstest-bdd-harness` (`0.6.0`) are root
+`[dev-dependencies]` for documentation examples: the template and
+temporary-file examples in `docs/rust-testing-with-rstest-fixtures.md` use
+`rstest_reuse` and `tempfile`, and the standalone harness examples in
+`docs/rstest-bdd-users-guide.md` and
+`docs/rstest-bdd-v0-6-0-migration-guide.md` use `rstest-bdd-harness`. The
+workspace builds these crates so guide fences can compile and run against them
+instead of being rendered untested.
 
 The example codecs live in `src/codec/examples/`: `fixed_header.rs` implements
 the custom 20-byte fixed-header format and `mysql.rs` the classic MySQL packet
@@ -4393,6 +4411,12 @@ an empty first token, and it rejects `ignore`, `no_run`, `compile_fail` and
 attribute names no language. Write `rust,ignore` for an excerpt that must not
 be compiled and `rust,no_run` for one that must compile without running.
 
+The accepted Rust fence labels are listed in
+`tests/documentation_examples_tests/example_validation.rs`: `rust`,
+`rust,no_run`, `rust,compile_fail` and `rust,test_harness`. A
+`rust,test_harness` fence runs under a test harness, so its `#[test]` functions
+execute instead of merely compiling.
+
 The published-document inventory and shared loader live in
 `tests/common/tested_examples.rs`. The integration test and the
 behaviour-driven scenario both load the exact Markdown source through that
@@ -4428,22 +4452,26 @@ every container shape. Blank lines carry no indentation of their own, so a
 contained example keeps them and published examples indented inside a list item
 still load.
 
-The gates are proved on the shipped documents, not only on a fixture. The
-workflow contract `the_rustdoc_gate_runs_shipped_documents` in
-`tests/workflow_contracts/tested_documentation_doctest_test.py` copies the
-repository to a temporary root and runs both gates there. `make test-doc` on
-the untouched copy passes, and appending a non-compiling fence to a shipped
-guide makes it fail with `error[E0308]`. The missing-marker case belongs to the
-loader gate, `cargo test --test documentation_examples`: removing one marker
-from a shipped guide makes that command report the document path and
-`missing its marker`, whereas `make test-doc` runs doctests only. The copy
-borrows the repository's `target` directory, so only this crate and its
-doctests are rebuilt.
+Both gates read the shipped documents, not only a fixture. The CI `Doctests`
+step runs `make test-doc`, which compiles the Rust fences in the published
+guides. The loader gate, `cargo test --test documentation_examples`, reads the
+same files: removing one marker from a shipped guide makes it report the
+document path and `missing its marker`, whereas `make test-doc` runs doctests
+only. No test injects a broken fence to show that `make test-doc` rejects it.
+
+The nested-example contracts in
+`tests/workflow_contracts/nested_documentation_doctest_test.py` compile each
+marked Rust fence in `docs/rust-doctest-dry-guide.md` that embeds a doc-comment
+code block as the root of a scratch `mycrate` library crate. Rustdoc then
+extracts and runs those embedded examples, so a missing import or a scope error
+fails the contract; `test_a_broken_nested_example_fails_the_library_doctests`
+proves that failure, and a rewritten tilde fence whose nested import was
+removed proves the contract still catches it.
 
 Prefer a compiling fence. Mark an excerpt `ignore` only when it depends on a
 crate the workspace does not build, an async runtime a doctest cannot start, or
-context the surrounding prose supplies; issue #881 tracks the remaining
-exemptions.
+context the surrounding prose supplies. Every remaining exemption names that
+reason in the prose beside it, and the count is held by a test described below.
 
 The shared style guide states the requirement without exceptions: every fenced
 example in a user-facing document is executable and exercised by the test
@@ -4463,8 +4491,58 @@ revised canonical text exists yet. The wording change is tracked upstream in
 [leynos/agent-helper-scripts#258](https://github.com/leynos/agent-helper-scripts/issues/258)
 and in that repository's guide-acceptance criteria; importing it here is a
 follow-up once it lands. Until then the enforcement above is the strongest form
-of the requirement this repository can apply, and issue #881 tracks the fences
-that still need a code change before they can compile.
+of the requirement this repository can apply.
+
+### The `rust,ignore` exemptions
+
+Adopting the shared guide brought the published documents into the Rustdoc
+suite, and the fences that cannot compile were labelled `rust,ignore` so they
+render without breaking the gate. Issue #881 reduced that set: examples needing
+only a little more context, or a runtime the workspace already builds, now
+compile, and every fence that remains carries its reason in the prose beside it.
+
+At the time of writing, 123 `rust,ignore` fences remain, spread over ten
+published guides, two design documents, an RFC, an ExecPlan, an outline and an
+example source file, grouped by the five reasons listed below.
+`tests/documentation_examples_tests/exemptions.rs` holds the exemption ledger:
+it lists each exempt Markdown document or Rust source file with the exact
+number of `rust,ignore` fences it contains; the comments group the entries by
+the reason they stay exempt. The count covers Markdown fences under `docs/` and
+Rustdoc comment fences in `.rs` files under `docs/` and `examples/`; for Rust
+sources, it reads line (`///`, `//!`) and block (`/**`, `/*!`) doc comments
+while skipping ordinary comments and string literals, and resets fence state at
+each documented item boundary. Adding, removing or reclassifying a fence
+without updating the ledger fails that test, and so does a fence in a document
+the ledger does not name.
+
+The total is `EXEMPTION_LEDGER`'s sum, and the test reads the figure quoted in
+the paragraph above and compares it with that sum, so the number and the ledger
+must agree for the gate to pass.
+
+The listed files are exempt for five reasons:
+
+- A guide describes crates the workspace does not build or does not expose to
+  its doctests. The Cucumber guide is kept for historical context after
+  Cucumber was replaced by `rstest-bdd`, so its `cucumber`, `wiremock` and
+  `reqwest` examples cannot compile here. The `rstest-bdd` server, locale and
+  Japanese-ledger examples likewise name `rstest-bdd-server`, `unic_langid` and
+  the example crate's `japanese_ledger::HouseholdLedger`, which are not direct
+  doctest dependencies of this workspace.
+- A guide teaches a framework the workspace does not depend on. The `rstest-bdd`
+  guides show Bevy and GPUI harness adapters, which need those frameworks.
+- A fence binds a Gherkin scenario. `#[scenario]` reads its feature file at
+  macro-expansion time, so a compiling form would need a matching file under
+  `tests/features` and the scenario, fixture and harness registrations the BDD
+  wiring contract requires; a documentation example must not create test
+  targets.
+- A fence is a fragment whose bindings the prose supplies, or shows a superseded
+  API, and completing it would misrepresent the API it demonstrates. The
+  ExecPlan, design documents, RFC and zero-copy outline in this category are
+  not in the Rustdoc inventory, so `make test-doc` never compiles them.
+- A Rustdoc example in an example source file names crate-private items
+  that a standalone doctest cannot import. The four fences in
+  `examples/packet_enum_impl/preflight.rs` each state the crate-private item
+  beside them.
 
 ### The documents a new user reads first
 
@@ -4700,6 +4778,12 @@ Scenario bindings take literal `path` and `name` arguments:
     name = "Streamed frames reuse the request correlation id"
 )]
 ```
+
+This excerpt is the attribute alone, with no item to attach it to.
+`#[scenario]` reads its feature file at expansion time, so a compiling form
+would need both a real `tests/features/correlation.feature` scenario and a
+registered step set; the surrounding text already points at the working
+binding. It stays `rust,ignore` for that reason rather than to hide an error.
 
 The `path` must name the family's own feature file. Titles are read with the
 same `gherkin` parser that `rstest-bdd` uses, so every standard heading counts:
@@ -4992,15 +5076,18 @@ in `tests/fixtures/client_lifecycle.rs` and the precedent in
 `tests/fixtures/client_preamble/mod.rs`.
 
 **The server-task cleanup contract**, as implemented by `ServerTaskGuard` in
-`src/test_helpers/server_task.rs`: a helper that spawns a server moves the
+`src/test_helpers/server_task/mod.rs`: a helper that spawns a server moves the
 handle into the guard *before* it builds a client, so every exit path owns the
 task. `run_and_join` covers a server whose loop ends with the client: on
 success it joins the task and returns both the body and the server outcomes, so
 a `JoinError` or the server's own I/O error reaches the caller. `run_and_abort`
 covers a long-lived sample server: on success it aborts and awaits the task,
-treating the cancellation as clean.
+treating the cancellation as clean. `run_and_join_within(bound, body)` is
+`run_and_join` with an upper bound on the server join: an expired bound aborts
+and awaits the task before reporting the timeout, and a body error or panic
+still aborts and awaits the task before propagating.
 
-Both runners abort and await the task *before* propagating a body error or
+Each runner aborts and awaits the task *before* propagating a body error or
 resuming a body panic, so the body outcome takes precedence over anything
 cleanup observes. Connection setup, the test's assertions, and the client's
 last use belong inside the guarded body; that is what puts their errors and
@@ -5011,20 +5098,125 @@ fallback for a cleanup future that is itself cancelled: cancellation cannot
 await, so the task stops but its outcome is discarded. It is not a substitute
 for the runners, because it observes nothing.
 
+A test that reads a response frame by frame cannot know how long the serve loop
+needs to finish, but it must still fail rather than hang if the loop stalls in
+cleanup. `join_within(bound)` is `join` with an upper bound: it returns
+`JoinOutcome::Finished`, `Failed`, or `TimedOut`, and the expired path aborts
+and awaits the task, so the caller reports the timeout knowing nothing is still
+running. Do not wrap a consuming `join` in `tokio::time::timeout`: cancelling
+that future drops the guard, and the task is stopped without being observed.
+The bound belongs on the guard, not on the future around it.
+
 The rule, by server lifetime: **join naturally a server whose loop is bounded
 by its client; abort and await a long-lived server once the body succeeds,
 because a natural join there has no disconnect to end it; and on the failure
-and panic paths always abort and await, whatever the server.**
+and panic paths always abort and await, whatever the server.** Where that join
+could stall, bound it with `join_within` instead of a timeout around the future.
 
-The contract covers `with_echo_client` in `src/client/tests/tracing.rs`,
+New and changed async harnesses that spawn a server task must follow this
+contract. Adoption across the existing suite was tracked by
+[#942](https://github.com/leynos/wireframe/issues/942), and does not cover
+every helper task: a short-lived producer or client driver owned by a test is
+not a server task. Harnesses that follow the contract include
+`with_echo_client` in `src/client/tests/tracing.rs`,
 `run_hook_test_with_server` in `src/client/tests/request_hooks_support.rs`, the
 messaging unit tests in `src/client/tests/messaging.rs`, the sample-server
-integration tests in `tests/client_runtime.rs`, and the `ClientMessagingWorld`
-and `ClientTracingWorld` BDD fixtures. Streaming `TestServer` guards, the
-send-streaming, streaming, and request-hooks BDD worlds,
-`src/test_helpers/pool_client.rs`, and the bounded drop cleanup in
-`WireframePair` still own their tasks directly; migrating them is tracked by
-[#942](https://github.com/leynos/wireframe/issues/942).
+integration tests in `tests/client_runtime.rs`, the streaming `TestServer`
+guards in `src/client/tests/streaming_infra.rs` and
+`src/client/tests/send_streaming_infra.rs`, the guarded `ByteSink` recording
+peer in `tests/common/byte_sink.rs`, the send-streaming, streaming, and
+request-hooks BDD worlds, the panic, codec-stateful, client-lifecycle, and
+client-preamble fixtures, the pooled-client fixture in
+`src/test_helpers/pool_client.rs`, the server-side lifecycle and
+terminator-observation tests, the typed preamble lifecycle support in
+`tests/preamble/typed_support.rs`, the inactivity connection fixture in
+`tests/common/inactivity_support.rs`, the connection-lifecycle composition test
+in `tests/connection_lifecycle/graceful_close_wins.rs`, the streaming watch
+support in `src/app/inbound_handler/stream_watch_support.rs`, the
+server-runtime unit tests, and the `ClientMessagingWorld` and
+`ClientTracingWorld` BDD fixtures. Other harnesses may still contain ad hoc
+server spawns; when touching one, move it onto the guard rather than copying
+its local pattern.
+
+`PoolTestServer` stops its accept loop through an awaited `shutdown` method and
+drains every accepted connection task before returning. Scenario wrappers call
+that method on success, error, and panic, so a pool test does not depend on
+`Drop` to stop its server. `run_pool_server_scenario` is the shared wrapper: it
+starts a fresh `PoolTestServer`, runs the body under an unwind boundary, awaits
+`shutdown` on every outcome, then returns the body's value or error or resumes
+its panic after cleanup.
+
+The paired harness catches panics in its client configuration and connector
+callbacks. `start_pair` disables the shutdown deadline, so the pair awaits the
+drain before resuming the panic. A stuck drain can hang the test.
+
+The generic `RunningWireframeServer` connector uses the configured shutdown
+deadline, which defaults to five seconds. If it expires, the panic resumes
+while in-flight work may still run. Dropping the handle requests shutdown
+without awaiting the drain.
+
+### Guarded test runners and outer deadlines
+
+Use a guarded runner whenever a test owns a spawned server or connection task.
+For a finite server whose loop should end with the client, use a natural join.
+For a long-lived sample that has no client event to end its loop, use an abort
+and join runner after the body succeeds. If natural completion can stall, use a
+bounded join so expiry aborts and awaits the task before reporting timeout.
+Body errors and panics still trigger cleanup first.
+
+The shared runners follow these rules. `Scenario::run_within` in
+`src/app/inbound_handler/stream_watch_support.rs` joins a connection under a
+bound, while `Scenario::run_and_abort` stops a long-lived connection after its
+body. `run_guarded` in `tests/common/server_streaming_scenario.rs` runs the
+producer and client body inside the bounded connection runner. The streaming
+`TestServer::run` and `run_with_client` methods in
+`src/client/tests/streaming_infra.rs`, and `run_scripted_stream` in the same
+module, naturally join their finite servers. `run_guarded` on `ReceivingServer`
+in `src/client/tests/send_streaming_infra.rs` also joins after the body closes
+the client. `run_pair` in `tests/common/pair_scenario.rs` awaits pair shutdown
+on success, error and panic.
+
+`Connection::run` and `Connection::run_within` in
+`tests/common/inactivity_support.rs` run the body with a `ConnectionPeer` and
+join the connection task. `run` uses `CLOSE_BOUND`, while `run_within` accepts
+a caller-supplied bound. `RawServer::run_and_abort` and
+`RawServer::run_and_collect` in
+`tests/client_fragmentation_assembly/support.rs` reap the raw server after
+client work. The collecting form also bounds receiver completion.
+`ByteSink::run_and_collect` in `tests/common/byte_sink.rs` bounds the sink join
+and returns the bytes it received. These runners keep finite work joined and
+give long-lived or potentially stalled tasks an awaited cleanup path.
+
+Use `Attempt::new` from `wireframe_testing/src/test_attempt.rs` before a
+fallible observation of a future that owns cleanup. It pins the future.
+`Attempt::ready` waits for completion and stores the result, so a later
+`Attempt::finish` can return it without polling the completed future again. If
+the future is pending, `finish` starts an inner watchdog. On expiry it calls
+the release callback to unblock parked work and continues awaiting completion.
+Run this sequence under an independent outer deadline.
+
+`test_runtime::run` and `run_multi` in `wireframe_testing/src/test_runtime.rs`
+impose an outer deadline independent of an operation's inner watchdog.
+`run_multi` supplies two workers for cases that need concurrent worker progress.
+`run_on` retains the runtime after a successful operation and consumes it on
+expiry. `reap` drops an owned runtime and checks that its tasks have stopped.
+The deadline covers cooperative async work. Non-yielding code and blocking
+destructors need process isolation because runtime shutdown cannot pre-empt
+them.
+
+`finish_pool_measurement` and the fallible `PoolHarness::close` method are
+benchmark helpers. `PoolHarness::close` now returns `Result<(), String>`. It
+closes the pool before shutting down the server. `finish_pool_measurement`
+preserves the measurement error if both operations fail and reports a cleanup
+failure after a successful measurement.
+
+`WireframePair` needs no `ServerTaskGuard`: its server is owned by a
+`RunningWireframeServer`, not a spawned `JoinHandle`, so there is no detached
+serve-loop task to leak. Its startup task is aborted if the awaiting future is
+cancelled and awaited on success, and the pair's documented `shutdown` path
+closes the client and awaits the drain. It cannot use `ServerTaskGuard` because
+`wireframe_testing` builds against `wireframe` without the `test-support`
+feature, where `test_helpers` is not compiled.
 
 **Loopback server helpers** in `src/client/tests/helpers.rs` — `bind_loopback`,
 `spawn_listener`, `spawn_frame_server`, and `is_expected_disconnect` — provide
@@ -5070,6 +5262,12 @@ mod fallible_check_equal;
 
 use fallible_check_equal::check_equal;
 ```
+
+The `#[path]` target exists only inside an integration-test crate, so a doctest
+cannot resolve it: `common/` is relative to `tests/`, and the module's
+`pub(super)` helpers resolve to that crate root. The excerpt stays
+`rust,ignore` because compiling it would need the whole test tree beside it,
+not because the code is wrong.
 
 The helpers are declared `pub(super)`, which resolves to crate visibility
 because the test file is the crate root. That is why the `#[path]` attribute

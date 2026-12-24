@@ -30,8 +30,9 @@ use tokio::{
 use wireframe::{
     app::WireframeApp,
     codec::LengthDelimitedFrameCodec,
-    push::PushError,
+    push::{PushError, PushHandle},
     session::SessionRegistry,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::TestResult;
 
@@ -185,17 +186,45 @@ async fn queued_pushes_are_drained_after_a_clean_peer_close() -> TestResult<()> 
         .await
         .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
     let prepared_template = Arc::new(prepared);
-    let (mut peer, server) = tokio::io::duplex(BUFFER);
+    let (peer, server) = tokio::io::duplex(BUFFER);
     // The connection borrows the prepared template, so the task owns a handle
     // to it rather than a borrow that cannot outlive this function.
-    let connection = tokio::spawn({
+    let connection = ServerTaskGuard::new(tokio::spawn({
         let owned_template = Arc::clone(&prepared_template);
         async move { owned_template.handle_connection_result(server).await }
-    });
+    }));
     let (_, handle) = only_connection(&protocol).await?;
+    // Keep a clone for the late-push assertion after the connection is joined.
+    let late_handle = handle.clone();
+    let registry_ref = Arc::clone(&registry);
 
+    let ((), outcome) = connection
+        .run_and_join_within(
+            EVENT_TIMEOUT,
+            drive_queued_drain(handle, peer, registry_ref, IN_FLIGHT),
+        )
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => result?,
+        JoinOutcome::Failed(error) => {
+            return Err(format!("the connection task failed after the drain: {error}").into());
+        }
+        JoinOutcome::TimedOut => {
+            return Err("the connection task should finish after the drain".into());
+        }
+    }
+    assert_late_push_rejected(late_handle).await
+}
+
+/// Queue pushes while the peer is blocked, then half-close and read the drain.
+async fn drive_queued_drain(
+    handle: PushHandle<Bytes>,
+    mut peer: tokio::io::DuplexStream,
+    registry: Arc<SessionRegistry<Bytes>>,
+    in_flight_len: usize,
+) -> TestResult<()> {
     handle
-        .push_high_priority(Bytes::from(vec![b'a'; IN_FLIGHT]))
+        .push_high_priority(Bytes::from(vec![b'a'; in_flight_len]))
         .await
         .map_err(|error| format!("in-flight push should be accepted: {error:?}"))?;
     // The high lane holds one frame, so this push cannot complete until the
@@ -204,16 +233,16 @@ async fn queued_pushes_are_drained_after_a_clean_peer_close() -> TestResult<()> 
     handle
         .push_high_priority(Bytes::from_static(b"drained-high"))
         .await
-        .map_err(|error| format!("queued high-priority push should be accepted: {error:?}"))?;
+        .map_err(|error| format!("queued high push must be accepted: {error:?}"))?;
     handle
         .push_low_priority(Bytes::from_static(b"drained-low"))
         .await
-        .map_err(|error| format!("queued low-priority push should be accepted: {error:?}"))?;
+        .map_err(|error| format!("queued low push must be accepted: {error:?}"))?;
 
     peer.shutdown().await?;
 
     let in_flight = timeout(EVENT_TIMEOUT, read_frame(&mut peer)).await??;
-    if in_flight != vec![b'a'; IN_FLIGHT] {
+    if in_flight != vec![b'a'; in_flight_len] {
         return Err("the in-flight frame should arrive intact".into());
     }
     let high = timeout(EVENT_TIMEOUT, read_frame(&mut peer)).await??;
@@ -224,12 +253,11 @@ async fn queued_pushes_are_drained_after_a_clean_peer_close() -> TestResult<()> 
 
     // The read half stays open, so an emptied registry proves the connection
     // ended on the half-close rather than when the socket dropped.
-    wait_until_registry_empty(&registry).await?;
-    let joined = timeout(EVENT_TIMEOUT, connection)
-        .await
-        .map_err(|_| "the connection task should finish after the drain")??;
-    joined?;
+    wait_until_registry_empty(&registry).await
+}
 
+/// Assert a push after the connection ended is rejected without hanging.
+async fn assert_late_push_rejected(handle: PushHandle<Bytes>) -> TestResult<()> {
     let pushed = timeout(
         EVENT_TIMEOUT,
         handle.push_high_priority(Bytes::from_static(b"late")),

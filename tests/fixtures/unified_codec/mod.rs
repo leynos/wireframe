@@ -8,14 +8,11 @@
 mod failing_stream;
 mod transport;
 
-use std::{
-    io,
-    sync::{Arc, atomic::AtomicUsize},
-};
+use std::sync::{Arc, atomic::AtomicUsize};
 
 use failing_stream::ServerStream;
 use rstest::fixture;
-use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
+use tokio::{runtime::Runtime, sync::mpsc};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 use wireframe::{
     app::{Envelope, Handler, Packet, WireframeApp},
@@ -46,7 +43,8 @@ pub struct UnifiedCodecWorld {
     pub(super) capacity: usize,
     pub(super) fragmentation: Option<FragmentationConfig>,
     pub(super) client: Option<Framed<tokio::io::DuplexStream, LengthDelimitedCodec>>,
-    pub(super) server_handle: Option<JoinHandle<io::Result<()>>>,
+    pub(super) server_handle: Option<super::server_guard::ConnectionGuard>,
+    pub(super) runtime_handle: Option<tokio::runtime::Handle>,
     pub(super) handler_rx: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
     pub(super) sent_payloads: Vec<Vec<u8>>,
     /// Handler-observed payloads, in order.
@@ -66,6 +64,7 @@ impl Default for UnifiedCodecWorld {
             fragmentation: None,
             client: None,
             server_handle: None,
+            runtime_handle: None,
             handler_rx: None,
             sent_payloads: Vec::new(),
             handler_observed: Vec::new(),
@@ -106,6 +105,17 @@ impl UnifiedCodecWorld {
         capacity: usize,
         mode: ServerMode,
     ) -> TestResult {
+        if let Some(previous) = self.server_handle.take() {
+            match runtime.block_on(previous.abort_and_join()) {
+                Ok(Some(Err(error))) => {
+                    return Err(format!("previous server task failed: {error}").into());
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    return Err(format!("previous server task panicked: {error}").into());
+                }
+            }
+        }
         self.capacity = capacity;
 
         let (tx, rx) = mpsc::unbounded_channel();
@@ -141,11 +151,13 @@ impl UnifiedCodecWorld {
                 ServerStream::failing(server_transport, 1, attempts)
             }
         };
-        let server =
-            runtime.spawn(async move { routed_app.handle_connection_result(server_stream).await });
+        let server = super::server_guard::guard_connection(
+            runtime.spawn(async move { routed_app.handle_connection_result(server_stream).await }),
+        );
 
         self.client = Some(client);
         self.server_handle = Some(server);
+        self.runtime_handle = Some(runtime.handle().clone());
         Ok(())
     }
 
@@ -196,10 +208,10 @@ impl UnifiedCodecWorld {
     /// Await server shutdown.
     ///
     /// # Errors
-    /// Returns an error if the server task panicked or returned an error.
+    /// Returns an error if the server task panicked, timed out or returned an error.
     pub async fn await_server(&mut self) -> TestResult {
         if let Some(handle) = self.server_handle.take() {
-            handle.await??;
+            super::server_guard::join_task(handle).await??;
         }
         Ok(())
     }
@@ -233,5 +245,16 @@ impl UnifiedCodecWorld {
                 );
             })
         })
+    }
+}
+
+impl Drop for UnifiedCodecWorld {
+    fn drop(&mut self) {
+        let Some(handle) = self.server_handle.take() else {
+            return;
+        };
+        if let Some(runtime) = self.runtime_handle.take() {
+            let _cleanup = runtime.block_on(handle.abort_and_join());
+        }
     }
 }

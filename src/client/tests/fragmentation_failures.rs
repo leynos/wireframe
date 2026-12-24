@@ -150,7 +150,33 @@ fn verify_first_fragment_was_sent(frames: &[Vec<u8>]) -> TestResult {
 /// A hook rejection on the second fragment stops the send after the first.
 #[tokio::test]
 async fn shared_packet_client_hook_rejection_stops_after_first_fragment() -> TestResult {
-    let mut server = spawn_receiving_server().await?;
+    let server = spawn_receiving_server().await?;
+    let ((error, observed_hook_calls, observed_notifications), frames) =
+        server.run_guarded(send_hook_rejected_request).await?;
+    match error {
+        ClientError::HookRejected { origin, .. } => {
+            if origin != FrameOrigin::Request {
+                return Err("hook rejection must name the request direction".into());
+            }
+        }
+        other => return Err(format!("expected HookRejected, got {other:?}").into()),
+    }
+    if observed_hook_calls != 2 {
+        return Err(format!("expected two hook calls, got {observed_hook_calls}").into());
+    }
+    if observed_notifications != 1 {
+        return Err(format!(
+            "the error hook must notify exactly once, got {observed_notifications}"
+        )
+        .into());
+    }
+    verify_first_fragment_was_sent(&frames)
+}
+
+/// Connect a fragmenting client whose hook rejects the second fragment.
+async fn send_hook_rejected_request(
+    addr: std::net::SocketAddr,
+) -> crate::testkit::TestResult<(ClientError, usize, usize)> {
     let notifications = Arc::new(AtomicUsize::new(0));
     let hook_calls = Arc::new(AtomicUsize::new(0));
     let error_counter = Arc::clone(&notifications);
@@ -171,35 +197,18 @@ async fn shared_packet_client_hook_rejection_stops_after_first_fragment() -> Tes
                 counter.fetch_add(1, Ordering::SeqCst);
             }
         })
-        .connect(server.addr)
+        .connect(addr)
         .await?;
     let payload = vec![0xa5_u8; 2048];
     let error = client
         .send(&Envelope::new(7, Some(3), payload))
         .await
         .expect_err("the second fragment hook must reject");
-    match error {
-        ClientError::HookRejected { origin, .. } => {
-            if origin != FrameOrigin::Request {
-                return Err("hook rejection must name the request direction".into());
-            }
-        }
-        other => return Err(format!("expected HookRejected, got {other:?}").into()),
-    }
     let observed_hook_calls = hook_calls.load(Ordering::SeqCst);
-    if observed_hook_calls != 2 {
-        return Err(format!("expected two hook calls, got {observed_hook_calls}").into());
-    }
     let observed_notifications = notifications.load(Ordering::SeqCst);
-    if observed_notifications != 1 {
-        return Err(format!(
-            "the error hook must notify exactly once, got {observed_notifications}"
-        )
-        .into());
-    }
+    // Drop the client so the server observes EOF and can be joined.
     drop(client);
-    let frames = server.collect_frames().await?;
-    verify_first_fragment_was_sent(&frames)
+    Ok((error, observed_hook_calls, observed_notifications))
 }
 
 /// Check the wire bytes observed after a second-fragment transport failure.

@@ -28,11 +28,15 @@ async fn run_to_close(decisions: &[InactivityDecision]) -> TestResult {
         .inactivity(InactivityConfig::new(PERIOD))
         .route(ROUTE, handler)?
         .with_protocol(ScriptedProtocol::new(decisions, None));
-    let mut connection = Connection::start(app).await?;
-    sleep(PERIOD * 3).await;
-    connection.client.shutdown().await?;
-    connection.read_until_closed().await?;
-    connection.finish().await?;
+    let connection = Connection::start(app).await?;
+    let ((), _teardowns) = connection
+        .run(async |peer| {
+            sleep(PERIOD * 3).await;
+            peer.client.shutdown().await?;
+            peer.read_until_closed().await?;
+            Ok(())
+        })
+        .await?;
     Ok(())
 }
 

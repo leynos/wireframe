@@ -13,14 +13,19 @@
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::SocketAddr,
+    panic::{AssertUnwindSafe, resume_unwind},
+    sync::Arc,
+    time::Duration,
+};
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use tokio::{
     io::AsyncWriteExt,
     net::TcpStream,
     sync::{Notify, oneshot},
-    task::JoinHandle,
     time::{sleep, timeout},
 };
 use tokio_util::codec::Framed;
@@ -29,7 +34,8 @@ use wireframe::{
     codec::{FrameCodec, LengthDelimitedFrameCodec},
     response::{FrameStream, Response},
     serializer::{BincodeSerializer, Serializer},
-    server::{ServerError, ServerShutdown, WireframeServer},
+    server::{ServerShutdown, WireframeServer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
     TestError,
@@ -294,29 +300,54 @@ async fn resolved_shutdown_future_releases_listener_before_the_request_finishes(
     let addr = server.local_addr().ok_or("server local address missing")?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let task: JoinHandle<Result<(), ServerError>> =
-        tokio::spawn(server.ready_signal(ready_tx).run_with_shutdown(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(
+        server.ready_signal(ready_tx).run_with_shutdown(async move {
             shutdown_rx.await.ok();
-        }));
-    wait_for_server_readiness(ready_rx).await?;
+        }),
+    ));
+    let body = AssertUnwindSafe(async {
+        wait_for_server_readiness(ready_rx).await?;
 
-    let client = park_request(addr, &started).await?;
-    shutdown_tx
-        .send(())
-        .map_err(|()| TestError::Msg("the shutdown future was already dropped".into()))?;
-    assert_released_while_request_in_flight(addr).await?;
+        let client = park_request(addr, &started).await?;
+        shutdown_tx
+            .send(())
+            .map_err(|()| TestError::Msg("the shutdown future was already dropped".into()))?;
+        assert_released_while_request_in_flight(addr).await?;
 
-    // The foreground future still awaits its tracker, so the request keeps its
-    // connection until the handler is released.
-    ensure(
-        !task.is_finished(),
-        "run_with_shutdown returned before the in-flight request finished",
-    )?;
+        // The foreground future still awaits its tracker, so the request keeps
+        // its connection until the handler is released.
+        ensure(
+            task.is_running(),
+            "run_with_shutdown returned before the in-flight request finished",
+        )?;
 
-    finish_request(client, &release).await?;
-    timeout(FRAME_TIMEOUT, task)
-        .await
-        .map_err(|_| TestError::Msg("run_with_shutdown did not return after the drain".into()))?
-        .map_err(|error| TestError::Msg(format!("server task failed: {error}")))??;
+        finish_request(client, &release).await?;
+        Ok::<(), TestError>(())
+    })
+    .catch_unwind()
+    .await;
+    match body {
+        Ok(Ok(())) => match task.join_within(FRAME_TIMEOUT).await {
+            JoinOutcome::Finished(result) => {
+                result.map_err(|error| TestError::Msg(format!("server task failed: {error}")))?;
+            }
+            JoinOutcome::Failed(error) => {
+                return Err(TestError::Msg(format!("server task failed: {error}")));
+            }
+            JoinOutcome::TimedOut => {
+                return Err(TestError::Msg(
+                    "run_with_shutdown did not return after the drain".into(),
+                ));
+            }
+        },
+        Ok(Err(error)) => {
+            let _cleanup = task.abort_and_join().await;
+            return Err(error);
+        }
+        Err(payload) => {
+            let _cleanup = task.abort_and_join().await;
+            resume_unwind(payload);
+        }
+    }
     Ok(())
 }

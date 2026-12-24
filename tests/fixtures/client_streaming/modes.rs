@@ -8,6 +8,7 @@ use wireframe::{
     client::ClientError,
     correlation::CorrelatableFrame,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 
 use super::{
@@ -94,7 +95,7 @@ impl ClientStreamingWorld {
     }
 
     async fn start_server(&mut self, mode: StreamingServerMode) -> TestResult {
-        self.abort_server();
+        self.abort_server().await?;
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
@@ -120,7 +121,7 @@ impl ClientStreamingWorld {
         });
 
         self.addr = Some(addr);
-        self.server = Some(handle);
+        self.server = Some(ServerTaskGuard::new(handle));
         Ok(())
     }
 
@@ -243,10 +244,17 @@ impl ClientStreamingWorld {
         }
     }
 
-    /// Abort the server task.
-    pub fn abort_server(&mut self) {
-        if let Some(handle) = self.server.take() {
-            handle.abort();
-        }
+    /// Abort the server task and await its termination.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the server task panicked before the abort took
+    /// effect, so a server fault is never mistaken for a clean restart.
+    pub async fn abort_server(&mut self) -> TestResult {
+        let Some(server) = self.server.take() else {
+            return Ok(());
+        };
+        let _ = server.abort_and_join().await?;
+        Ok(())
     }
 }

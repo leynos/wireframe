@@ -24,7 +24,7 @@ use tokio::{
 
 use super::{
     frame_hooks_support::lock_log,
-    streaming_infra::{TestStreamEnvelope, spawn_malformed_server, spawn_test_server},
+    streaming_infra::{TestServer, TestStreamEnvelope, spawn_malformed_server, spawn_test_server},
     unsolicited_support::{TEST_CID, push, reply, request, router, terminator},
 };
 use crate::{
@@ -38,6 +38,7 @@ use crate::{
         UnsolicitedRouter,
         UnsolicitedSinkError,
         WireframeClient,
+        WireframeClientBuilder,
     },
     rewind_stream::RewindStream,
     serializer::BincodeSerializer,
@@ -167,35 +168,85 @@ async fn assert_gated_terminal_error(
     );
 }
 
+/// Expected stream observation before checking the terminal error.
+struct TerminalExpectation<P> {
+    /// Optional payload expected from the first streamed frame.
+    first_payload: Option<Vec<u8>>,
+    /// Predicate the terminal error must satisfy.
+    predicate: P,
+}
+
+/// Run one gated terminal-error scenario against `server`.
+///
+/// The setup, first-frame check when requested, and gated terminal-error
+/// assertions all run inside the server's guarded body, so every failure or
+/// panic aborts and awaits the server before returning.
+async fn run_gated_scenario<C, P>(
+    server: TestServer,
+    initial_router: UnsolicitedRouter<TestStreamEnvelope>,
+    configure: C,
+    expectation: TerminalExpectation<P>,
+) where
+    C: FnOnce(WireframeClientBuilder) -> WireframeClientBuilder,
+    P: Fn(&ClientError) -> bool,
+{
+    let gate = GatedErrorHandler::new();
+    server
+        .run(|addr| async move {
+            let mut client = configure(WireframeClient::builder().on_error(gate.handler()))
+                .connect(addr)
+                .await
+                .expect("connected client");
+            let mut router = initial_router;
+            let mut stream = client
+                .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut router)
+                .await
+                .expect("routed stream");
+
+            if let Some(expected) = expectation.first_payload {
+                let first = stream
+                    .next()
+                    .await
+                    .expect("the reply frame")
+                    .expect("reply");
+                assert_eq!(first.payload, expected, "the reply precedes the close");
+            }
+
+            assert_gated_terminal_error(&mut stream, &gate, expectation.predicate).await;
+            drop(stream);
+            Ok(())
+        })
+        .await
+        .expect("scripted server joins");
+}
+
 #[tokio::test]
 async fn hook_rejection_notifies_before_yielding_once() {
     let frames = vec![reply(TEST_CID, &[1])];
     let server = spawn_test_server(frames, true)
         .await
         .expect("scripted server");
-    let gate = GatedErrorHandler::new();
-    let mut client = WireframeClient::builder()
-        .on_error(gate.handler())
-        .try_after_receive(|_ctx| Err(ClientHookError::new("routed stream frame rejected")))
-        .connect(server.addr)
-        .await
-        .expect("connected client");
-    let (mut unsolicited, _sink) = router(8);
-
-    let mut stream = client
-        .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut unsolicited)
-        .await
-        .expect("routed stream");
-
-    assert_gated_terminal_error(&mut stream, &gate, |error| {
-        matches!(
-            error,
-            ClientError::HookRejected {
-                origin: FrameOrigin::StreamResponse,
-                ..
-            }
-        )
-    })
+    let (router, _sink) = router(8);
+    run_gated_scenario(
+        server,
+        router,
+        |builder| {
+            builder
+                .try_after_receive(|_ctx| Err(ClientHookError::new("routed stream frame rejected")))
+        },
+        TerminalExpectation {
+            first_payload: None,
+            predicate: |error: &ClientError| {
+                matches!(
+                    error,
+                    ClientError::HookRejected {
+                        origin: FrameOrigin::StreamResponse,
+                        ..
+                    }
+                )
+            },
+        },
+    )
     .await;
 }
 
@@ -205,54 +256,39 @@ async fn peer_disconnect_notifies_before_yielding_once() {
     let server = spawn_test_server(frames, true)
         .await
         .expect("scripted server");
-    let gate = GatedErrorHandler::new();
-    let mut client = WireframeClient::builder()
-        .on_error(gate.handler())
-        .connect(server.addr)
-        .await
-        .expect("connected client");
-    let (mut unsolicited, _sink) = router(8);
-
-    let mut stream = client
-        .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut unsolicited)
-        .await
-        .expect("routed stream");
-
-    let first = stream
-        .next()
-        .await
-        .expect("the reply frame")
-        .expect("reply");
-    assert_eq!(first.payload, vec![10], "the reply precedes the close");
-
-    assert_gated_terminal_error(&mut stream, &gate, |error| {
-        matches!(error, ClientError::Wireframe(crate::WireframeError::Io(_)))
-    })
+    let (router, _sink) = router(8);
+    run_gated_scenario(
+        server,
+        router,
+        |builder| builder,
+        TerminalExpectation {
+            first_payload: Some(vec![10]),
+            predicate: |error: &ClientError| {
+                matches!(error, ClientError::Wireframe(crate::WireframeError::Io(_)))
+            },
+        },
+    )
     .await;
 }
 
 #[tokio::test]
 async fn decode_error_notifies_before_yielding_once() {
     let server = spawn_malformed_server().await.expect("malformed server");
-    let gate = GatedErrorHandler::new();
-    let mut client = WireframeClient::builder()
-        .on_error(gate.handler())
-        .connect(server.addr)
-        .await
-        .expect("connected client");
-    let (mut unsolicited, _sink) = router(8);
-
-    let mut stream = client
-        .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut unsolicited)
-        .await
-        .expect("routed stream");
-
-    assert_gated_terminal_error(&mut stream, &gate, |error| {
-        matches!(
-            error,
-            ClientError::Wireframe(crate::WireframeError::Protocol(_))
-        )
-    })
+    let (router, _sink) = router(8);
+    run_gated_scenario(
+        server,
+        router,
+        |builder| builder,
+        TerminalExpectation {
+            first_payload: None,
+            predicate: |error: &ClientError| {
+                matches!(
+                    error,
+                    ClientError::Wireframe(crate::WireframeError::Protocol(_))
+                )
+            },
+        },
+    )
     .await;
 }
 
@@ -266,26 +302,22 @@ async fn sink_failure_notifies_before_yielding_once() {
     let server = spawn_test_server(frames, false)
         .await
         .expect("scripted server");
-    let gate = GatedErrorHandler::new();
-    let mut client = WireframeClient::builder()
-        .on_error(gate.handler())
-        .connect(server.addr)
-        .await
-        .expect("connected client");
     let (sender, receiver) = mpsc::channel(2);
     drop(receiver);
-    let mut unsolicited = UnsolicitedRouter::new(CorrelationClassifier, sender);
-
-    let mut stream = client
-        .call_streaming_routed::<TestStreamEnvelope, _>(request(TEST_CID), &mut unsolicited)
-        .await
-        .expect("routed stream");
-
-    assert_gated_terminal_error(&mut stream, &gate, |error| {
-        matches!(
-            error,
-            ClientError::UnsolicitedSink(UnsolicitedSinkError::Closed)
-        )
-    })
+    let router = UnsolicitedRouter::new(CorrelationClassifier, sender);
+    run_gated_scenario(
+        server,
+        router,
+        |builder| builder,
+        TerminalExpectation {
+            first_payload: None,
+            predicate: |error: &ClientError| {
+                matches!(
+                    error,
+                    ClientError::UnsolicitedSink(UnsolicitedSinkError::Closed)
+                )
+            },
+        },
+    )
     .await;
 }

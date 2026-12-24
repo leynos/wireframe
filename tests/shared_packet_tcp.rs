@@ -223,47 +223,79 @@ fn verify_reply_fragments(expectation: ReplyExpectation<'_>) -> TestResult {
         return Err("expected one fragment frame per expected length".into());
     }
     let mut reassembled = Vec::new();
+    let total = frames.len();
     for (position, frame) in frames.iter().enumerate() {
-        let envelope = decode_envelope(frame)?;
-        if envelope.id() != ROUTE_ID {
-            return Err("every fragment frame must keep the route identifier".into());
-        }
-        if envelope.correlation_id() != identity.correlation {
-            return Err("every fragment frame must inherit the request correlation".into());
-        }
-        let inspected = inspect_fragment(envelope.payload_bytes())?;
-        if inspected.header.message_id() != identity.message_id {
-            return Err("the fragments must share the allocated message identifier".into());
-        }
-        let expected_index = u32::try_from(position)?;
-        if inspected.header.fragment_index().get() != expected_index {
-            return Err(format!(
-                "expected fragment index {expected_index}, got {}",
-                inspected.header.fragment_index().get()
-            )
-            .into());
-        }
-        let is_last = position + 1 == frames.len();
-        if inspected.header.is_last_fragment() != is_last {
-            return Err("only the final fragment must carry the last marker".into());
-        }
         let expected_len = lengths
             .get(position)
             .copied()
             .ok_or("missing expected fragment length")?;
-        if inspected.suffix.len() != expected_len {
-            return Err(format!(
-                "fragment {position} must carry {expected_len} bytes, got {}",
-                inspected.suffix.len()
-            )
-            .into());
-        }
-        reassembled.extend_from_slice(inspected.suffix);
+        let frame_expectation = ReplyFrameExpectation {
+            position,
+            total,
+            identity: &identity,
+            expected_len,
+        };
+        let suffix = verify_reply_frame(frame, frame_expectation)?;
+        reassembled.extend_from_slice(&suffix);
     }
     if reassembled != payload {
         return Err("concatenating fragment suffixes must recover the payload".into());
     }
     Ok(())
+}
+
+/// Expected position and identity of one reply frame.
+#[derive(Clone, Copy)]
+struct ReplyFrameExpectation<'a> {
+    /// Zero-based fragment position.
+    position: usize,
+    /// Total number of frames in the reply.
+    total: usize,
+    /// Correlation and message identity for the reply.
+    identity: &'a ReplyIdentity,
+    /// Expected suffix length for this frame.
+    expected_len: usize,
+}
+
+/// Check one reply frame's identity, position, last marker and suffix length.
+fn verify_reply_frame(frame: &[u8], expectation: ReplyFrameExpectation<'_>) -> TestResult<Vec<u8>> {
+    let ReplyFrameExpectation {
+        position,
+        total,
+        identity,
+        expected_len,
+    } = expectation;
+    let envelope = decode_envelope(frame)?;
+    if envelope.id() != ROUTE_ID {
+        return Err("every fragment frame must keep the route identifier".into());
+    }
+    if envelope.correlation_id() != identity.correlation {
+        return Err("every fragment frame must inherit the request correlation".into());
+    }
+    let inspected = inspect_fragment(envelope.payload_bytes())?;
+    if inspected.header.message_id() != identity.message_id {
+        return Err("the fragments must share the allocated message identifier".into());
+    }
+    let expected_index = u32::try_from(position)?;
+    if inspected.header.fragment_index().get() != expected_index {
+        return Err(format!(
+            "expected fragment index {expected_index}, got {}",
+            inspected.header.fragment_index().get()
+        )
+        .into());
+    }
+    let is_last = position + 1 == total;
+    if inspected.header.is_last_fragment() != is_last {
+        return Err("only the final fragment must carry the last marker".into());
+    }
+    if inspected.suffix.len() != expected_len {
+        return Err(format!(
+            "fragment {position} must carry {expected_len} bytes, got {}",
+            inspected.suffix.len()
+        )
+        .into());
+    }
+    Ok(inspected.suffix.to_vec())
 }
 
 /// Read the first reply frame and check it is the unfragmented small reply.

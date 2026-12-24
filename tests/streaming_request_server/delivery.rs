@@ -17,7 +17,6 @@ use super::support::{
     bounded,
     close_client,
     connect,
-    finish_server,
     observing_handler,
     progressing_handler,
     read_reply,
@@ -36,23 +35,28 @@ async fn streaming_body_reaches_the_handler_over_tcp() -> TestResult {
         progressing_handler(Arc::clone(&received), Arc::clone(&first_chunk_seen)),
     )])
     .await?;
-    let mut client = connect(server.address).await?;
+    let reply = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
 
-    let first = test_helpers::first_frame_payload(1.into(), b"alpha", false, None)?;
-    let last = test_helpers::continuation_frame_payload(1.into(), 1.into(), b"beta", true)?;
-    send_envelope(&mut client, STREAM_ROUTE, &first).await?;
-    // The final frame is only sent once the handler has the first chunk, so a
-    // passing test proves the body streamed rather than arriving at the end.
-    bounded(
-        "the handler receiving the first chunk",
-        first_chunk_seen.notified(),
-    )
-    .await?;
-    send_envelope(&mut client, STREAM_ROUTE, &last).await?;
+            let first = test_helpers::first_frame_payload(1.into(), b"alpha", false, None)?;
+            let last = test_helpers::continuation_frame_payload(1.into(), 1.into(), b"beta", true)?;
+            send_envelope(&mut client, STREAM_ROUTE, &first).await?;
+            // The final frame is only sent once the handler has the first
+            // chunk, so a passing test proves the body streamed rather than
+            // arriving at the end.
+            bounded(
+                "the handler receiving the first chunk",
+                first_chunk_seen.notified(),
+            )
+            .await?;
+            send_envelope(&mut client, STREAM_ROUTE, &last).await?;
 
-    let reply = read_reply(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+            let reply = read_reply(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok(reply)
+        })
+        .await?;
     let chunks = received
         .lock()
         .map_err(|_| "handler buffer poisoned")?
@@ -85,14 +89,18 @@ async fn a_single_frame_body_arrives_as_one_chunk() -> TestResult {
         progressing_handler(Arc::clone(&received), Arc::clone(&first_chunk_seen)),
     )])
     .await?;
-    let mut client = connect(server.address).await?;
+    let reply = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
 
-    let whole = test_helpers::first_frame_payload(2.into(), b"whole", true, None)?;
-    send_envelope(&mut client, STREAM_ROUTE, &whole).await?;
+            let whole = test_helpers::first_frame_payload(2.into(), b"whole", true, None)?;
+            send_envelope(&mut client, STREAM_ROUTE, &whole).await?;
 
-    let reply = read_reply(&mut client).await?;
-    close_client(&mut client).await?;
-    finish_server(server).await?;
+            let reply = read_reply(&mut client).await?;
+            close_client(&mut client).await?;
+            Ok(reply)
+        })
+        .await?;
     let chunks = received
         .lock()
         .map_err(|_| "handler buffer poisoned")?
@@ -116,13 +124,16 @@ async fn closing_the_connection_mid_body_reports_unexpected_eof() -> TestResult 
         observing_handler(Arc::clone(&observed)),
     )])
     .await?;
-    let mut client = connect(server.address).await?;
+    let has_reply = server
+        .run(async move |running| {
+            let mut client = connect(running.address).await?;
 
-    let first = test_helpers::first_frame_payload(3.into(), b"partial", false, None)?;
-    send_envelope(&mut client, STREAM_ROUTE, &first).await?;
-    close_client(&mut client).await?;
-    let has_reply = reply_within(&mut client, NETWORK_WAIT).await?;
-    finish_server(server).await?;
+            let first = test_helpers::first_frame_payload(3.into(), b"partial", false, None)?;
+            send_envelope(&mut client, STREAM_ROUTE, &first).await?;
+            close_client(&mut client).await?;
+            reply_within(&mut client, NETWORK_WAIT).await
+        })
+        .await?;
     let kind = *observed.lock().map_err(|_| "observation slot poisoned")?;
 
     assert_truncated(kind);

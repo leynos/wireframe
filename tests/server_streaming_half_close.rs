@@ -26,17 +26,31 @@ use scenario::{
     REQUEST_CORRELATION,
     STALLED_ROUTE,
     STATE_TIMEOUT,
-    Scenario,
     ensure,
-    finish,
     read_payloads,
+    run_guarded,
     spawn_scenario,
 };
-use streaming_io::{join_producers, request_bytes, write_frame};
+use streaming_io::{producers::join_producers, request_bytes, write_frame};
 use tokio::{io::AsyncWriteExt, time::timeout};
 use tokio_util::codec::Framed;
 use wireframe::codec::{FrameCodec, LengthDelimitedFrameCodec};
 use wireframe_testing::{TestError, TestResult};
+
+/// A scenario plus the handle its teardown counter is read through.
+struct WithTeardowns {
+    /// The prepared connection under test.
+    scenario: scenario::Scenario,
+    /// Teardown hook counter, cloned before the scenario moves into the guard.
+    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Spawn a scenario and clone its teardown counter for the guarded body.
+async fn spawn_with_teardowns() -> TestResult<WithTeardowns> {
+    let scenario = spawn_scenario().await?;
+    let count = std::sync::Arc::clone(&scenario.teardowns);
+    Ok(WithTeardowns { scenario, count })
+}
 
 /// The production idle grace, restated because the constant is crate-private.
 ///
@@ -64,38 +78,34 @@ const GRACE_BEFORE_DEADLINE: Duration = Duration::from_millis(29_999);
 /// connection, because the deadline is renewed per frame.
 #[tokio::test(start_paused = true)]
 async fn half_close_still_delivers_a_progressing_stream() -> TestResult {
-    let Scenario {
-        client,
-        connection,
-        producers,
-        ..
-    } = spawn_scenario().await?;
+    let scenario = spawn_scenario().await?;
+    run_guarded(scenario, |client, producers| async move {
+        let (reader, mut writer) = tokio::io::split(client);
+        write_frame(
+            &mut writer,
+            &request_bytes(PACED_ROUTE, REQUEST_CORRELATION)?,
+        )
+        .await?;
+        // Close only the sending half: the peer still reads every frame.
+        writer.shutdown().await?;
 
-    let (reader, mut writer) = tokio::io::split(client);
-    write_frame(
-        &mut writer,
-        &request_bytes(PACED_ROUTE, REQUEST_CORRELATION)?,
-    )
-    .await?;
-    // Close only the sending half: the peer still reads every response frame.
-    writer.shutdown().await?;
+        let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
+        let mut framed = Framed::new(reader, codec.decoder());
+        let payloads = timeout(
+            CONNECTION_SETTLE,
+            read_payloads(&mut framed, PACED_FRAME_COUNT),
+        )
+        .await
+        .map_err(|_| TestError::Msg("a half-close truncated a progressing stream".into()))??;
+        ensure(
+            payloads == vec![vec![1], vec![2], vec![3]],
+            format!("every paced frame must be delivered in order: {payloads:?}"),
+        )?;
 
-    let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
-    let mut framed = Framed::new(reader, codec.decoder());
-    let payloads = timeout(
-        CONNECTION_SETTLE,
-        read_payloads(&mut framed, PACED_FRAME_COUNT),
-    )
+        drop(framed);
+        join_producers(&producers).await
+    })
     .await
-    .map_err(|_| TestError::Msg("a half-close truncated a progressing stream".into()))??;
-    ensure(
-        payloads == vec![vec![1], vec![2], vec![3]],
-        format!("every paced frame must be delivered in order: {payloads:?}"),
-    )?;
-
-    drop(framed);
-    finish(connection).await?;
-    join_producers(&producers).await
 }
 
 /// Wait *up to* `bound` for the next frame and require that none arrives.
@@ -164,43 +174,39 @@ where
 /// grace, and cancelled once the deadline passes.
 #[tokio::test(start_paused = true)]
 async fn a_half_closed_peer_keeps_a_stalled_response_until_the_grace_expires() -> TestResult {
-    let Scenario {
-        client,
-        connection,
-        teardowns,
-        producers,
-    } = spawn_scenario().await?;
+    let teardowns = spawn_with_teardowns().await?;
+    run_guarded(teardowns.scenario, |client, producers| async move {
+        let (reader, mut writer) = tokio::io::split(client);
+        write_frame(
+            &mut writer,
+            &request_bytes(STALLED_ROUTE, REQUEST_CORRELATION)?,
+        )
+        .await?;
+        writer.shutdown().await?;
 
-    let (reader, mut writer) = tokio::io::split(client);
-    write_frame(
-        &mut writer,
-        &request_bytes(STALLED_ROUTE, REQUEST_CORRELATION)?,
-    )
-    .await?;
-    writer.shutdown().await?;
+        let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
+        let mut framed = Framed::new(reader, codec.decoder());
+        let first = timeout(STATE_TIMEOUT, read_payloads(&mut framed, 1))
+            .await
+            .map_err(|_| TestError::Msg("the stalled stream produced no first frame".into()))??;
+        ensure(
+            first == vec![vec![1]],
+            format!("the first stalled frame must be delivered: {first:?}"),
+        )?;
 
-    let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
-    let mut framed = Framed::new(reader, codec.decoder());
-    let first = timeout(STATE_TIMEOUT, read_payloads(&mut framed, 1))
-        .await
-        .map_err(|_| TestError::Msg("the stalled stream produced no first frame".into()))??;
-    ensure(
-        first == vec![vec![1]],
-        format!("the first stalled frame must be delivered: {first:?}"),
-    )?;
+        ensure_cancelled_at_the_grace(
+            &mut framed,
+            "a stalled response must stay active until the idle grace expires",
+        )
+        .await?;
 
-    ensure_cancelled_at_the_grace(
-        &mut framed,
-        "a stalled response must stay active until the idle grace expires",
-    )
-    .await?;
-
-    finish(connection).await?;
-    ensure(
-        teardowns.load(Ordering::SeqCst) == 1,
-        "teardown runs once after the grace cancels the response",
-    )?;
-    join_producers(&producers).await
+        ensure(
+            teardowns.count.load(Ordering::SeqCst) == 1,
+            "teardown runs once after the grace cancels the response",
+        )?;
+        join_producers(&producers).await
+    })
+    .await
 }
 
 /// A cancelled response must end the connection before the buffered request.
@@ -211,52 +217,49 @@ async fn a_half_closed_peer_keeps_a_stalled_response_until_the_grace_expires() -
 /// connection closes instead and the client sees end-of-file.
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_stream_ends_the_connection_before_the_buffered_request() -> TestResult {
-    let Scenario {
-        client,
-        connection,
-        teardowns,
-        producers,
-    } = spawn_scenario().await?;
+    let teardowns = spawn_with_teardowns().await?;
+    run_guarded(teardowns.scenario, |client, producers| async move {
+        let (reader, mut writer) = tokio::io::split(client);
+        write_frame(
+            &mut writer,
+            &request_bytes(STALLED_ROUTE, REQUEST_CORRELATION)?,
+        )
+        .await?;
+        let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
+        let mut framed = Framed::new(reader, codec.decoder());
+        // The first frame arrives immediately; the producer then stalls for
+        // longer than the idle grace.
+        let first = timeout(STATE_TIMEOUT, read_payloads(&mut framed, 1))
+            .await
+            .map_err(|_| TestError::Msg("the stalled stream produced no first frame".into()))??;
+        ensure(
+            first == vec![vec![1]],
+            format!("the first stalled frame must be delivered: {first:?}"),
+        )?;
 
-    let (reader, mut writer) = tokio::io::split(client);
-    write_frame(
-        &mut writer,
-        &request_bytes(STALLED_ROUTE, REQUEST_CORRELATION)?,
-    )
-    .await?;
-    let codec = LengthDelimitedFrameCodec::new(MAX_FRAME_LENGTH);
-    let mut framed = Framed::new(reader, codec.decoder());
-    // The first frame arrives immediately; the producer then stalls for longer
-    // than the idle grace.
-    let first = timeout(STATE_TIMEOUT, read_payloads(&mut framed, 1))
-        .await
-        .map_err(|_| TestError::Msg("the stalled stream produced no first frame".into()))??;
-    ensure(
-        first == vec![vec![1]],
-        format!("the first stalled frame must be delivered: {first:?}"),
-    )?;
+        // The fast request is buffered behind the stalled response, so the
+        // read half stops being polled and the response is bounded by the
+        // idle grace.
+        write_frame(
+            &mut writer,
+            &request_bytes(FAST_ROUTE, REQUEST_CORRELATION)?,
+        )
+        .await?;
 
-    // The fast request is buffered behind the stalled response, so the read
-    // half stops being polled and the response is bounded by the idle grace.
-    write_frame(
-        &mut writer,
-        &request_bytes(FAST_ROUTE, REQUEST_CORRELATION)?,
-    )
-    .await?;
+        // The buffered request is what stops the countdown from being
+        // anchored in the future: the connection task reads it and arms the
+        // grace before the paused clock can advance past this point.
+        ensure_cancelled_at_the_grace(
+            &mut framed,
+            "a buffered request must not cancel the response before the grace expires",
+        )
+        .await?;
 
-    // The buffered request is what stops the countdown from being anchored in
-    // the future: the connection task reads it and arms the grace before the
-    // paused clock can advance past this point.
-    ensure_cancelled_at_the_grace(
-        &mut framed,
-        "a buffered request must not cancel the response before the grace expires",
-    )
-    .await?;
-
-    finish(connection).await?;
-    ensure(
-        teardowns.load(Ordering::SeqCst) == 1,
-        "teardown runs once after a cancelled stream closes the connection",
-    )?;
-    join_producers(&producers).await
+        ensure(
+            teardowns.count.load(Ordering::SeqCst) == 1,
+            "teardown runs once after a cancelled stream closes the connection",
+        )?;
+        join_producers(&producers).await
+    })
+    .await
 }

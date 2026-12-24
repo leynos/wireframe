@@ -14,14 +14,11 @@ use std::{
 
 use futures::StreamExt;
 use rstest::fixture;
-use tokio::{io::AsyncWriteExt, net::TcpListener, task::JoinHandle};
+use tokio::{io::AsyncWriteExt, net::TcpListener};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 use super::streaming_infra::TestServer;
-use crate::{
-    client::WireframeClient,
-    testkit::{TestError, TestResult},
-};
+use crate::{client::WireframeClient, test_helpers::ServerTaskGuard, testkit::TestResult};
 
 /// Default maximum frame length used in send-streaming tests.
 ///
@@ -43,40 +40,35 @@ pub(super) fn protocol_header() -> Vec<u8> {
 
 /// A test server that collects all frames sent by the client.
 ///
-/// Frames are returned by awaiting the server task via
-/// [`collect_frames`](Self::collect_frames), which provides deterministic
-/// synchronization without fixed sleeps.
+/// The guard owns the accept-and-read loop; a test drives its own client inside
+/// [`run_guarded`](Self::run_guarded), which joins the server and returns the
+/// collected frames.
 pub(super) struct ReceivingServer {
     pub addr: SocketAddr,
-    handle: Option<JoinHandle<Vec<Vec<u8>>>>,
+    handle: ServerTaskGuard<Vec<Vec<u8>>>,
 }
 
 impl ReceivingServer {
-    /// Await the server task and return the collected frames.
+    /// Run `body` against this server, then join it exactly once.
     ///
-    /// The caller must drop the client beforehand so the server sees EOF
-    /// and the task completes.
+    /// The body owns the client, the send, and its assertions, so a failed send
+    /// or a panicking assertion still reaps the server. The body must drop the
+    /// client before returning: the serve loop ends on the peer's EOF, and its
+    /// collected frames are returned here.
     ///
     /// # Errors
     ///
-    /// Returns an error if the server task panicked or was already
-    /// collected.
-    pub(super) async fn collect_frames(&mut self) -> TestResult<Vec<Vec<u8>>> {
-        let handle = self
-            .handle
-            .take()
-            .ok_or("server handle already collected")?;
-        handle
+    /// Returns the body's own error unchanged, or an error when the server
+    /// task panicked.
+    pub(super) async fn run_guarded<T, Fut, F>(self, body: F) -> TestResult<(T, Vec<Vec<u8>>)>
+    where
+        Fut: std::future::Future<Output = TestResult<T>>,
+        F: FnOnce(SocketAddr) -> Fut,
+    {
+        let addr = self.addr;
+        self.handle
+            .run_and_join(async move { body(addr).await })
             .await
-            .map_err(|error| TestError::Msg(format!("server task panicked: {error}")))
-    }
-}
-
-impl Drop for ReceivingServer {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
     }
 }
 
@@ -104,7 +96,7 @@ pub(super) async fn spawn_receiving_server() -> TestResult<ReceivingServer> {
 
     Ok(ReceivingServer {
         addr,
-        handle: Some(handle),
+        handle: ServerTaskGuard::new(handle),
     })
 }
 
@@ -207,3 +199,7 @@ pub(super) fn blocking_reader() -> BlockingReader {
     let reader = tokio_util::io::StreamReader::new(stream);
     (reader, tx)
 }
+
+#[cfg(test)]
+#[path = "send_streaming_infra_tests.rs"]
+mod tests;

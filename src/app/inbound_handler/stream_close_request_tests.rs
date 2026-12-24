@@ -19,7 +19,7 @@ use tokio::{io::AsyncWriteExt, sync::Notify, time::Instant};
 use super::watch_support::{
     App,
     DUPLEX_CAPACITY,
-    Scenario,
+    STEP_WAIT,
     bounded,
     ensure,
     open_body,
@@ -131,37 +131,37 @@ async fn a_graceful_close_lets_a_running_streaming_handler_reply() -> TestResult
     let body_end = BodyEnd::default();
     let (app, registry) =
         scenario_app(Arc::clone(&started), Arc::clone(&release), body_end.clone())?;
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(app).await?;
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    let handle = only_handle(&registry)?;
+    let scenario = spawn_connection(app).await?;
+    scenario
+        .run_within(STEP_WAIT, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            let handle = only_handle(&registry)?;
 
-    // Recorded synchronously, so the close is known to precede the release
-    // of a handler that is still running.
-    let request = handle.request_close(CloseMode::graceful(DEADLINE));
-    ensure(
-        request == Ok(CloseRequest::Accepted),
-        format!("the close request should be recorded: {request:?}"),
-    )?;
-    release.notify_one();
+            // Recorded synchronously, so the close is known to precede the
+            // release of a handler that is still running.
+            let request = handle.request_close(CloseMode::graceful(DEADLINE));
+            ensure(
+                request == Ok(CloseRequest::Accepted),
+                format!("the close request should be recorded: {request:?}"),
+            )?;
+            release.notify_one();
 
-    let reply = read_reply(&mut client, "the live handler's reply").await?;
-    ensure(
-        reply == b"live",
-        "the admitted handler's reply must be written",
-    )?;
-    ensure(
-        body_end.kind() == Some(io::ErrorKind::ConnectionAborted),
-        format!(
-            "the close must end the admitted body with an abort, got {:?}",
-            body_end.kind()
-        ),
-    )?;
-    let end = bounded("the end of the stream", client.next()).await?;
-    ensure(end.is_none(), "the connection should end after the reply")?;
-    bounded("the connection task", connection).await???;
+            let reply = read_reply(client, "the live handler's reply").await?;
+            ensure(
+                reply == b"live",
+                "the admitted handler's reply must be written",
+            )?;
+            ensure(
+                body_end.kind() == Some(io::ErrorKind::ConnectionAborted),
+                format!(
+                    "the close must end the admitted body with an abort, got {:?}",
+                    body_end.kind()
+                ),
+            )?;
+            let end = bounded("the end of the stream", client.next()).await?;
+            ensure(end.is_none(), "the connection should end after the reply")
+        })
+        .await?;
     Ok(())
 }
 
@@ -175,30 +175,30 @@ async fn a_graceful_close_abandons_a_streaming_handler_at_its_deadline() -> Test
         Arc::clone(&release),
         BodyEnd::default(),
     )?;
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection(app).await?;
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    let handle = only_handle(&registry)?;
-    let requested = Instant::now();
+    let scenario = spawn_connection(app).await?;
+    scenario
+        .run_within(STEP_WAIT, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            let handle = only_handle(&registry)?;
+            let requested = Instant::now();
 
-    let outcome = handle
-        .close(CloseMode::graceful(DEADLINE))
-        .await
-        .map_err(|error| TestError::Msg(format!("the close was refused: {error}")))?;
+            let outcome = handle
+                .close(CloseMode::graceful(DEADLINE))
+                .await
+                .map_err(|error| TestError::Msg(format!("the close was refused: {error}")))?;
 
-    ensure(
-        outcome == CloseOutcome::Abandoned,
-        format!("an expired close flushes nothing: {outcome:?}"),
-    )?;
-    ensure(
-        requested.elapsed() == DEADLINE,
-        "the handler should keep the whole deadline before it is abandoned",
-    )?;
-    let end = bounded("the end of the stream", client.next()).await?;
-    ensure(end.is_none(), "no reply follows an abandoned handler")?;
-    bounded("the connection task", connection).await???;
+            ensure(
+                outcome == CloseOutcome::Abandoned,
+                format!("an expired close flushes nothing: {outcome:?}"),
+            )?;
+            ensure(
+                requested.elapsed() == DEADLINE,
+                "the handler should keep the whole deadline before it is abandoned",
+            )?;
+            let end = bounded("the end of the stream", client.next()).await?;
+            ensure(end.is_none(), "no reply follows an abandoned handler")
+        })
+        .await?;
     Ok(())
 }
 
@@ -216,25 +216,23 @@ async fn a_stop_arriving_with_a_graceful_close_does_not_wait_for_the_handler() -
         Arc::clone(&release),
         BodyEnd::default(),
     )?;
-    let (
-        Scenario {
-            mut client,
-            connection,
-        },
-        stop,
-    ) = spawn_stoppable_connection(app, DUPLEX_CAPACITY).await?;
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    let handle = only_handle(&registry)?;
-    let requested = Instant::now();
+    let (scenario, stop) = spawn_stoppable_connection(app, DUPLEX_CAPACITY).await?;
 
-    stop.cancel();
-    let request = handle.request_close(CloseMode::graceful(DEADLINE));
-    ensure(
-        request == Ok(CloseRequest::Accepted),
-        format!("the close request should be recorded: {request:?}"),
-    )?;
+    let (requested, _client) = scenario
+        .run_within(STEP_WAIT, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            let handle = only_handle(&registry)?;
+            let requested = Instant::now();
 
-    bounded("the connection task", connection).await???;
+            stop.cancel();
+            let request = handle.request_close(CloseMode::graceful(DEADLINE));
+            ensure(
+                request == Ok(CloseRequest::Accepted),
+                format!("the close request should be recorded: {request:?}"),
+            )?;
+            Ok(requested)
+        })
+        .await?;
     ensure(
         requested.elapsed() < DEADLINE,
         "a stopped connection must not wait out the close deadline for a handler",
@@ -254,27 +252,27 @@ async fn a_stop_ends_a_hung_terminal_handler_wait() -> TestResult {
     let body_end = BodyEnd::default();
     let (app, registry) =
         scenario_app(Arc::clone(&started), Arc::clone(&release), body_end.clone())?;
-    let (
-        Scenario {
-            mut client,
-            connection,
-        },
-        stop,
-    ) = spawn_stoppable_connection(app, DUPLEX_CAPACITY).await?;
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    let handle = only_handle(&registry)?;
-    let requested = Instant::now();
-    let request = handle.request_close(CloseMode::graceful(DEADLINE));
-    ensure(
-        request == Ok(CloseRequest::Accepted),
-        format!("the close request should be recorded: {request:?}"),
-    )?;
-    // The terminal exchange has started once the handler has observed the
-    // body's ending; only then is there a wait for the stop to interrupt.
-    bounded("the terminal body error", body_end.observed.notified()).await?;
+    let (scenario, stop) = spawn_stoppable_connection(app, DUPLEX_CAPACITY).await?;
 
-    stop.cancel();
-    bounded("the connection task", connection).await???;
+    let (requested, _client) = scenario
+        .run_within(STEP_WAIT, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            let handle = only_handle(&registry)?;
+            let requested = Instant::now();
+            let request = handle.request_close(CloseMode::graceful(DEADLINE));
+            ensure(
+                request == Ok(CloseRequest::Accepted),
+                format!("the close request should be recorded: {request:?}"),
+            )?;
+            // The terminal exchange has started once the handler has observed
+            // the body's ending; only then is there a wait for the stop to
+            // interrupt.
+            bounded("the terminal body error", body_end.observed.notified()).await?;
+
+            stop.cancel();
+            Ok(requested)
+        })
+        .await?;
     ensure(
         requested.elapsed() < DEADLINE,
         "a stop must end the terminal handler wait instead of waiting out the deadline",
@@ -305,43 +303,48 @@ async fn a_drain_during_a_push_write_does_not_flush_a_live_exchange() -> TestRes
         Arc::clone(&release),
         BodyEnd::default(),
     )?;
-    let Scenario {
-        mut client,
-        connection,
-    } = spawn_connection_buffering(app, DRAIN_CAPACITY).await?;
-    open_body(&mut client, LIVE_ROUTE, LIVE_KEY, &started).await?;
-    let handle = only_handle(&registry)?;
-    handle
-        .push_high_priority(Bytes::from(vec![b'p'; BLOCKING_PUSH]))
-        .await
-        .map_err(|error| TestError::Msg(format!("the push should be accepted: {error:?}")))?;
-    // Let the loop enter the push write and stall on the small transport.
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    // The peer half-closes its write side, which the stalled write observes.
-    client
-        .get_mut()
-        .shutdown()
-        .await
-        .map_err(|error| TestError::Msg(format!("the peer should half-close: {error}")))?;
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    // The close is recorded while the stalled write still owes the peer its
-    // frame, so the drain cannot have completed yet.
-    let close = handle.close(CloseMode::graceful(DEADLINE));
-    let (ending, frame) = bounded("the close and the pushed frame", async {
-        tokio::join!(close, client.next())
-    })
-    .await?;
-    let payload = frame.ok_or_else(|| TestError::Msg("the connection ended early".into()))??;
-    ensure(
-        payload.len() == BLOCKING_PUSH,
-        "the queued push must be written in full",
-    )?;
-    let outcome =
-        ending.map_err(|error| TestError::Msg(format!("the close was refused: {error}")))?;
-    ensure(
-        outcome == CloseOutcome::Abandoned,
-        format!("an aborted live exchange must report an abandonment: {outcome:?}"),
-    )?;
-    bounded("the connection task", connection).await???;
+    let scenario = spawn_connection_buffering(app, DRAIN_CAPACITY).await?;
+    scenario
+        .run_within(STEP_WAIT, async |client| {
+            open_body(client, LIVE_ROUTE, LIVE_KEY, &started).await?;
+            let handle = only_handle(&registry)?;
+            handle
+                .push_high_priority(Bytes::from(vec![b'p'; BLOCKING_PUSH]))
+                .await
+                .map_err(|error| {
+                    TestError::Msg(format!("the push should be accepted: {error:?}"))
+                })?;
+            // Let the loop enter the push write and stall on the small
+            // transport.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            // The peer half-closes its write side, which the stalled write
+            // observes.
+            client
+                .get_mut()
+                .shutdown()
+                .await
+                .map_err(|error| TestError::Msg(format!("the peer should half-close: {error}")))?;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            // The close is recorded while the stalled write still owes the peer
+            // its frame, so the drain cannot have completed yet.
+            let close = handle.close(CloseMode::graceful(DEADLINE));
+            let (ending, frame) = bounded("the close and the pushed frame", async {
+                tokio::join!(close, client.next())
+            })
+            .await?;
+            let payload =
+                frame.ok_or_else(|| TestError::Msg("the connection ended early".into()))??;
+            ensure(
+                payload.len() == BLOCKING_PUSH,
+                "the queued push must be written in full",
+            )?;
+            let outcome = ending
+                .map_err(|error| TestError::Msg(format!("the close was refused: {error}")))?;
+            ensure(
+                outcome == CloseOutcome::Abandoned,
+                format!("an aborted live exchange must report an abandonment: {outcome:?}"),
+            )
+        })
+        .await?;
     Ok(())
 }

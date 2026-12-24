@@ -30,6 +30,11 @@ Release guidance must describe the accepted ADR 009 shape until the amendment
 is accepted through roadmap item `11.1.2.1`. The amendment's status is also
 recorded in the [release plan](zero-copy-release-plan.md).
 
+Every `rust,ignore` fence below is exempt for one of two stated reasons. A
+**Current** example whose type still exists compiles alone once its bindings
+are supplied; a **Proposed** example cannot, because `PayloadBytes` and the
+`ServiceRequest` editor do not exist yet. The label above each pair says which.
+
 A second caveat applies to every example below: `PayloadBytes` does not exist
 in the source tree. `src/payload.rs` is absent, and the serializer, hooks, and
 middleware still use `Vec<u8>`. The type is specified by ADR 008 and by the
@@ -161,16 +166,18 @@ contrast them.
 
 ### Packets
 
-Current:
+Current. This fragment stays `rust,ignore` because `correlation` is a
+caller-supplied variable:
 
 ```rust,ignore
 use wireframe::app::PacketParts;
 
-let parts = PacketParts::new(7, Some(correlation), payload_vec);
-assert_eq!(parts.payload_bytes(), &payload_vec[..]);
+let parts = PacketParts::new(7, Some(correlation), vec![1_u8]);
+assert_eq!(parts.payload_bytes(), &[1_u8]);
 ```
 
-**Proposed**:
+**Proposed**. This sketch stays `rust,ignore` because `PayloadBytes` is a
+proposed type and `payload_bytes` and `payload_vec` are caller-supplied:
 
 ```rust,ignore
 use wireframe::app::PacketParts;
@@ -189,7 +196,8 @@ representation.
 
 ### Middleware
 
-Current:
+Current. This fragment stays `rust,ignore` because it omits the `wireframe`
+imports and the surrounding middleware module:
 
 ```rust,ignore
 fn tag_request(request: &mut ServiceRequest) {
@@ -197,7 +205,8 @@ fn tag_request(request: &mut ServiceRequest) {
 }
 ```
 
-**Proposed**:
+**Proposed**. This sketch stays `rust,ignore` because `request.edit()` is a
+proposed API and the imports are omitted:
 
 ```rust,ignore
 // Read-only middleware: no copy, no allocation.
@@ -218,7 +227,8 @@ guide must publish whatever that item lands, not this sketch.
 
 ### Client hooks
 
-Current:
+Current. This fragment stays `rust,ignore` because `client` and `header` are
+supplied by the caller:
 
 ```rust,ignore
 client.before_send(|bytes: &mut Vec<u8>| {
@@ -226,7 +236,8 @@ client.before_send(|bytes: &mut Vec<u8>| {
 });
 ```
 
-**Proposed**:
+**Proposed**. This sketch stays `rust,ignore` because `PayloadEditor` and
+`before_send_from_vec_fn` are proposed APIs not present in the crate:
 
 ```rust,ignore
 // New surface: an editor that copies only when the hook mutates.
@@ -245,21 +256,24 @@ depends on roadmap item `3.2.1`.
 
 ### Serializers
 
-Current:
+Current. This fragment stays `rust,ignore` because `serializer`, `codec` and
+`message` are caller-supplied variables:
 
 ```rust,ignore
 let bytes: Vec<u8> = serializer.serialize(&message)?;
 let frame = codec.wrap_payload(bytes::Bytes::from(bytes));
 ```
 
-**Proposed** (accepted direction):
+**Proposed** (accepted direction). This sketch stays `rust,ignore` because
+`PayloadBytes` is a proposed type not present in the crate:
 
 ```rust,ignore
 let bytes: PayloadBytes = serializer.serialize(&message)?;
 let frame = codec.wrap_payload(bytes.into_bytes());
 ```
 
-**Proposed** (amendment-dependent, not accepted):
+**Proposed** (amendment-dependent, not accepted). This sketch stays
+`rust,ignore` because `serialize_to_vec` depends on an unaccepted amendment:
 
 ```rust,ignore
 // Only if the ADR 009 amendment is accepted: a deprecated shim for callers
@@ -272,7 +286,8 @@ completes would state an unaccepted API as policy. It stays labelled until then.
 
 ### Custom codecs
 
-Current, for a frame that owns a vector:
+Current, for a frame that owns a vector. This outline stays `rust,ignore`
+because `MyCodec`, `Bytes` and `FrameCodec` are omitted from the excerpt:
 
 ```rust,ignore
 struct MyFrame {
@@ -290,7 +305,9 @@ impl FrameCodec for MyCodec {
 }
 ```
 
-Proposed, for a frame that shares the buffer:
+Proposed, for a frame that shares the buffer. This outline stays `rust,ignore`
+because it depends on the unaccepted shared-buffer direction and omits its
+imports:
 
 ```rust,ignore
 struct MyFrame {

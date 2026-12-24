@@ -11,13 +11,13 @@
 use std::{future::Future, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
+use futures::FutureExt;
 use metrics::with_local_recorder;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     runtime::Builder,
     sync::{mpsc, oneshot},
-    task::JoinHandle,
     time::{Instant, timeout},
 };
 use tokio_util::codec::{Decoder, Encoder};
@@ -37,6 +37,7 @@ use wireframe::{
     },
     serializer::{BincodeSerializer, Serializer},
     server::{ServerError, WireframeServer},
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
     ObservabilityHandle,
@@ -116,9 +117,9 @@ struct RunningServer {
     /// Bound address clients connect to.
     address: SocketAddr,
     /// Signal that starts a graceful shutdown.
-    shutdown: oneshot::Sender<()>,
+    shutdown: Option<oneshot::Sender<()>>,
     /// Supervisor task, awaited after shutdown.
-    task: JoinHandle<Result<(), ServerError>>,
+    task: Option<ServerTaskGuard<Result<(), ServerError>>>,
 }
 
 /// Start a one-worker server for `app` and wait until it accepts connections.
@@ -136,32 +137,88 @@ where
         .ok_or_else(|| "server did not report a bound address".to_owned())?;
     let (ready_tx, ready_rx) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
-    wait_for_server_readiness(ready_rx).await?;
+    }));
+    if let Err(error) = wait_for_server_readiness(ready_rx).await {
+        let _cleanup = task.abort_and_join().await;
+        return Err(error);
+    }
     Ok(RunningServer {
         address,
-        shutdown: shutdown_tx,
-        task,
+        shutdown: Some(shutdown_tx),
+        task: Some(task),
     })
 }
 
 impl RunningServer {
     /// Ask the supervisor to stop and await its result.
-    async fn stop(self) -> TestResult {
-        self.shutdown
-            .send(())
-            .map_err(|()| "server shutdown receiver was dropped")?;
-        timeout(STEP_TIMEOUT, self.task)
-            .await
-            .map_err(|_| "server did not shut down")???;
+    ///
+    /// The bounded join aborts and awaits the task when it expires, so a
+    /// failed stop never leaves the serve loop running.
+    async fn stop(&mut self) -> TestResult {
+        let mut signal_error = None;
+        if let Some(shutdown) = self.shutdown.take()
+            && shutdown.send(()).is_err()
+        {
+            signal_error = Some("server shutdown receiver was dropped");
+        }
+        if let Some(task) = self.task.take() {
+            match task.join_within(STEP_TIMEOUT).await {
+                JoinOutcome::Finished(result) => result?,
+                JoinOutcome::Failed(error) => {
+                    return Err(format!("the server task failed: {error}").into());
+                }
+                JoinOutcome::TimedOut => return Err("server did not shut down".into()),
+            }
+        }
+        if let Some(error) = signal_error {
+            return Err(error.into());
+        }
         Ok(())
+    }
+
+    /// Connect one client, run `body`, then close the client and stop the server.
+    ///
+    /// The connection and body run under failure handling: an error or panic
+    /// closes the client, aborts and awaits the server, then propagates.
+    async fn run<R>(
+        mut self,
+        body: impl AsyncFnOnce(&mut Self, &mut TcpStream) -> TestResult<R>,
+    ) -> TestResult<R> {
+        let result = std::panic::AssertUnwindSafe(async {
+            let mut client = TcpStream::connect(self.address).await?;
+            body(&mut self, &mut client).await
+        })
+        .catch_unwind()
+        .await;
+        match result {
+            Ok(Ok(value)) => {
+                self.stop().await?;
+                Ok(value)
+            }
+            Ok(Err(error)) => {
+                self.abort().await;
+                Err(error)
+            }
+            Err(payload) => {
+                self.abort().await;
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+
+    /// Abort and await the server if the body did not already stop it.
+    async fn abort(&mut self) {
+        let _ = self.shutdown.take();
+        if let Some(task) = self.task.take() {
+            let _cleanup = task.abort_and_join().await;
+        }
     }
 }
 
@@ -276,3 +333,6 @@ use self::test_codec::{
 
 #[path = "codec_recovery_server/cases.rs"]
 mod cases;
+
+#[path = "codec_recovery_server/cleanup_tests.rs"]
+mod cleanup_tests;

@@ -169,7 +169,9 @@ impl UnifiedCodecWorld {
             (frames, saw_last)
         };
         let server_failed = match self.server_handle.take() {
-            Some(handle) => handle.await?.is_err(),
+            Some(handle) => super::super::server_guard::join_task(handle)
+                .await?
+                .is_err(),
             None => false,
         };
         let attempts = self

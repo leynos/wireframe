@@ -14,12 +14,15 @@ use super::{
         MessageId,
         Payload,
         TestStreamEnvelope,
-        setup_streaming_test,
+        run_scripted_stream,
         spawn_test_server,
     },
     tracing::span_assertion,
 };
-use crate::client::{TracingConfig, WireframeClient};
+use crate::{
+    client::{TracingConfig, WireframeClient},
+    testkit::TestError,
+};
 
 #[rstest]
 #[traced_test]
@@ -32,22 +35,26 @@ async fn call_streaming_emits_span_with_correlation_id() {
     ];
 
     let server = spawn_test_server(frames, false).await.expect("server");
-    let mut client = WireframeClient::builder()
-        .tracing_config(TracingConfig::default().with_streaming_timing(true))
-        .connect(server.addr)
-        .await
-        .expect("connect");
+    server
+        .run(|addr| async move {
+            let mut client = WireframeClient::builder()
+                .tracing_config(TracingConfig::default().with_streaming_timing(true))
+                .connect(addr)
+                .await?;
 
-    let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
-    let mut stream = client
-        .call_streaming::<TestStreamEnvelope>(request)
-        .await
-        .expect("call_streaming");
+            let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
+            let mut stream = client.call_streaming::<TestStreamEnvelope>(request).await?;
 
-    // Consume the stream — frame events carry the call_streaming span context.
-    while let Some(result) = stream.next().await {
-        let _frame = result.expect("data frame");
-    }
+            // Consume the stream — frame events carry the call_streaming span context.
+            while let Some(result) = stream.next().await {
+                let _frame = result.expect("data frame");
+            }
+            drop(stream);
+            drop(client);
+            Ok::<(), TestError>(())
+        })
+        .await
+        .expect("scripted server joins");
 
     // With streaming timing enabled, the elapsed_us event fires within
     // the client.call_streaming span, making the span name visible.
@@ -69,24 +76,25 @@ async fn response_stream_emits_frame_events() {
         TestStreamEnvelope::terminator(cid),
     ];
 
-    let (mut client, _server) = setup_streaming_test(frames).await.expect("setup");
+    run_scripted_stream(frames, |mut client| async move {
+        let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
+        let mut stream = client.call_streaming::<TestStreamEnvelope>(request).await?;
 
-    let request = TestStreamEnvelope::data(MessageId::new(99), cid, Payload::new(vec![]));
-    let mut stream = client
-        .call_streaming::<TestStreamEnvelope>(request)
-        .await
-        .expect("call_streaming");
+        while let Some(result) = stream.next().await {
+            let _frame = result.expect("data frame");
+        }
 
-    while let Some(result) = stream.next().await {
-        let _frame = result.expect("data frame");
-    }
-
-    // Only data frames increment the counter; the terminator does not.
-    assert_eq!(
-        stream.frame_count(),
-        3,
-        "frame_count should only include successfully decoded data frames"
-    );
+        // Only data frames increment the counter; the terminator does not.
+        assert_eq!(
+            stream.frame_count(),
+            3,
+            "frame_count should only include successfully decoded data frames"
+        );
+        drop(stream);
+        Ok(())
+    })
+    .await
+    .expect("setup");
 
     logs_assert(|lines: &[&str]| {
         let frame_events = lines

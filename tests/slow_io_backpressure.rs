@@ -9,22 +9,25 @@
 // computing the layout of the async test bodies below. The compiler recommends
 // a higher limit for this crate.
 
+#[path = "common/slow_io_support.rs"]
+mod slow_io_support;
+
 use std::{io, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use futures::future::BoxFuture;
 use rstest::rstest;
-use tokio::task::JoinHandle;
+use slow_io_support::{assert_task_pending, join_drive, run_paced_codec_test};
 use wireframe::{
     app::{Envelope, WireframeApp},
     codec::examples::FixedHeaderFrameCodec,
     serializer::{BincodeSerializer, Serializer},
+    test_helpers::ServerTaskGuard,
 };
 use wireframe_testing::{
     MAX_SLOW_IO_CAPACITY,
     SlowIoConfig,
     SlowIoPacing,
     decode_frames,
-    drive_with_codec_payloads,
     drive_with_slow_codec_payloads,
     drive_with_slow_frames,
     drive_with_slow_payloads,
@@ -47,7 +50,7 @@ fn panic_route() -> EchoRoute {
     })
 }
 
-fn build_echo_app(
+pub(crate) fn build_echo_app(
     codec: FixedHeaderFrameCodec,
 ) -> io::Result<WireframeApp<BincodeSerializer, (), Envelope, FixedHeaderFrameCodec>> {
     WireframeApp::<BincodeSerializer, (), Envelope>::new()
@@ -64,7 +67,7 @@ fn build_length_delimited_echo_app() -> io::Result<WireframeApp<BincodeSerialize
         .map_err(|e| io::Error::other(format!("route: {e}")))
 }
 
-fn serialize_envelope(payload: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn serialize_envelope(payload: &[u8]) -> io::Result<Vec<u8>> {
     BincodeSerializer
         .serialize(&Envelope::new(1, Some(7), payload.to_vec()))
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("serialize: {e}")))
@@ -86,7 +89,7 @@ fn deserialize_single_envelope(raw: &[u8]) -> io::Result<Envelope> {
     Ok(env)
 }
 
-fn deserialize_echo_payloads(bytes: &[Vec<u8>]) -> io::Result<Vec<Vec<u8>>> {
+pub(crate) fn deserialize_echo_payloads(bytes: &[Vec<u8>]) -> io::Result<Vec<Vec<u8>>> {
     bytes
         .iter()
         .map(|raw| Ok(deserialize_single_envelope(raw)?.payload_bytes().to_vec()))
@@ -101,61 +104,6 @@ fn build_panic_app(
         .with_codec(codec)
         .route(1, panic_route())
         .map_err(|e| io::Error::other(format!("route: {e}")))
-}
-
-fn join_error(error: &tokio::task::JoinError) -> io::Error {
-    io::Error::other(format!("join failed: {error}"))
-}
-
-async fn assert_task_pending(task: &JoinHandle<io::Result<Vec<Vec<u8>>>>) -> io::Result<()> {
-    tokio::task::yield_now().await;
-    if task.is_finished() {
-        return Err(io::Error::other("expected paced drive to remain pending"));
-    }
-    Ok(())
-}
-
-async fn run_paced_codec_test(
-    payload: Vec<u8>,
-    codec: FixedHeaderFrameCodec,
-    config: SlowIoConfig,
-    final_advance_millis: u64,
-) -> io::Result<()> {
-    let serialized = serialize_envelope(&payload)?;
-
-    let baseline = drive_with_codec_payloads(
-        build_echo_app(codec.clone())?,
-        &codec,
-        vec![serialized.clone()],
-    )
-    .await?;
-    let expected_payloads = vec![payload];
-    let baseline_payloads = deserialize_echo_payloads(&baseline)?;
-    if baseline_payloads != expected_payloads {
-        return Err(io::Error::other(format!(
-            "unexpected baseline echo payloads: expected {expected_payloads:?}, got \
-             {baseline_payloads:?}"
-        )));
-    }
-
-    let paced_app = build_echo_app(codec.clone())?;
-    let task = tokio::spawn(async move {
-        drive_with_slow_codec_payloads(paced_app, &codec, vec![serialized], config).await
-    });
-
-    assert_task_pending(&task).await?;
-    tokio::time::advance(Duration::from_millis(20)).await;
-    assert_task_pending(&task).await?;
-
-    tokio::time::advance(Duration::from_millis(final_advance_millis)).await;
-    let response = task.await.map_err(|error| join_error(&error))??;
-    let payloads = deserialize_echo_payloads(&response)?;
-    if payloads != expected_payloads {
-        return Err(io::Error::other(format!(
-            "unexpected paced echo payloads: expected {expected_payloads:?}, got {payloads:?}"
-        )));
-    }
-    Ok(())
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -287,13 +235,16 @@ async fn combined_slow_reader_and_writer_round_trip_cleanly() -> io::Result<()> 
         .with_writer_pacing(writer)
         .with_reader_pacing(reader)
         .with_capacity(64);
-    let task = tokio::spawn(async move {
+    let task = ServerTaskGuard::new(tokio::spawn(async move {
         drive_with_slow_codec_payloads(app, &codec, vec![serialized_a, serialized_b], config).await
-    });
+    }));
 
-    assert_task_pending(&task).await?;
+    if let Err(error) = assert_task_pending(&task).await {
+        let _cleanup = task.abort_and_join().await;
+        return Err(error);
+    }
     tokio::time::advance(Duration::from_millis(250)).await;
-    let response = task.await.map_err(|error| join_error(&error))??;
+    let response = join_drive(task, "combined").await?;
     let actual_payloads = deserialize_echo_payloads(&response)?;
     let expected_payloads = vec![payload_a, payload_b];
     if actual_payloads != expected_payloads {

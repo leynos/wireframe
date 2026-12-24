@@ -26,6 +26,8 @@ mod pool_concurrency;
 #[cfg(feature = "pool")]
 mod pool_handle;
 #[cfg(feature = "pool")]
+mod pool_handle_queue;
+#[cfg(feature = "pool")]
 mod pool_lifecycle;
 mod preamble_builder;
 mod preamble_error;

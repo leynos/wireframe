@@ -67,6 +67,8 @@ pub use connection_startup::{
     noop_handler,
 };
 pub use frame_codec::{CloneCountingCodec, TestAdapter, TestCodec, TestFrame};
+#[cfg(all(feature = "pool", not(loom), feature = "testkit"))]
+pub use pool_builders::run_pool_server_scenario;
 #[cfg(all(feature = "pool", not(loom)))]
 pub use pool_builders::{
     ContextualPoolControls,
@@ -91,7 +93,7 @@ pub use pool_client::{
     acquire_and_record,
 };
 #[cfg(not(loom))]
-pub use server_task::ServerTaskGuard;
+pub use server_task::{JoinOutcome, ServerTaskGuard};
 pub use teardown::{UnitFuture, counting_teardown};
 
 /// Test-friendly message assembler implementation that shares parsing logic.

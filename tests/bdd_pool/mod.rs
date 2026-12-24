@@ -7,4 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod fixtures;
+
+#[path = "../fixtures/pool_scenario_guard.rs"]
+mod pool_scenario_guard;
 mod scenarios;

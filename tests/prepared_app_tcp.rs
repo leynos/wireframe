@@ -31,8 +31,10 @@ use wireframe::{
     app::{Envelope, Handler, WireframeApp},
     serializer::BincodeSerializer,
     server::WireframeServer,
+    test_helpers::{JoinOutcome, ServerTaskGuard},
 };
 use wireframe_testing::{
+    TestError,
     TestResult,
     unused_listener,
     wait_for_listener_release,
@@ -60,17 +62,22 @@ async fn prepared_app_serves_tcp_connection_without_retransforming() -> TestResu
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let server = tokio::spawn(async move {
+    let server = ServerTaskGuard::new(tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
         prepared.handle_connection_result(stream).await
-    });
+    }));
 
-    let mut client = TcpStream::connect(address).await?;
-    client.write_all(&build_frame(1, vec![b'X'])?).await?;
-    client.shutdown().await?;
-    let mut response = Vec::new();
-    client.read_to_end(&mut response).await?;
-    server.await??;
+    let (response, server_result) = server
+        .run_and_join(async {
+            let mut client = TcpStream::connect(address).await?;
+            client.write_all(&build_frame(1, vec![b'X'])?).await?;
+            client.shutdown().await?;
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await?;
+            Ok::<_, wireframe_testing::TestError>(response)
+        })
+        .await?;
+    server_result?;
 
     check_equal(
         &response_payload(&response)?,
@@ -113,57 +120,56 @@ async fn from_app_serves_concurrent_tcp_connections_from_one_prepared_root() -> 
         .ok_or_else(|| "server did not report a bound address".to_owned())?;
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let server_task = tokio::spawn(async move {
+    let server_task = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
+    }));
 
-    wait_for_server_readiness(ready_rx).await?;
-    let frame = build_frame(1, vec![b'X'])?;
-    let (first, second) = tokio::join!(
-        exchange_frame(address, frame.clone()),
-        exchange_frame(address, frame)
-    );
-    check_equal(
-        &first?,
-        b"XAA",
-        "the first concurrent connection should follow middleware order",
-    )?;
-    check_equal(
-        &second?,
-        b"XAA",
-        "the second concurrent connection should follow middleware order",
-    )?;
-    check_equal(
-        &transforms.load(Ordering::SeqCst),
-        &1,
-        "from_app should prepare the application once for both workers",
-    )?;
-
-    shutdown_tx
-        .send(())
-        .map_err(|()| "server shutdown receiver was dropped")?;
-    await_server_stop(server_task).await?;
+    if let Err(error) = wait_for_server_readiness(ready_rx).await {
+        let _cleanup = server_task.abort_and_join().await;
+        return Err(error);
+    }
+    let transforms_in_body = Arc::clone(&transforms);
+    let ((), outcome) = server_task
+        .run_and_join_within(Duration::from_secs(10), async move {
+            let frame = build_frame(1, vec![b'X'])?;
+            let (first, second) = tokio::join!(
+                exchange_frame(address, frame.clone()),
+                exchange_frame(address, frame)
+            );
+            check_equal(
+                &first?,
+                b"XAA",
+                "the first concurrent connection should follow middleware order",
+            )?;
+            check_equal(
+                &second?,
+                b"XAA",
+                "the second concurrent connection should follow middleware order",
+            )?;
+            check_equal(
+                &transforms_in_body.load(Ordering::SeqCst),
+                &1,
+                "from_app should prepare the application once for both workers",
+            )?;
+            shutdown_tx
+                .send(())
+                .map_err(|()| "server shutdown receiver was dropped")?;
+            Ok::<(), TestError>(())
+        })
+        .await?;
+    match outcome {
+        JoinOutcome::Finished(result) => result?,
+        JoinOutcome::Failed(error) => {
+            return Err(format!("server task failed to join: {error}").into());
+        }
+        JoinOutcome::TimedOut => return Err("server did not stop within 10 seconds".into()),
+    }
     wait_for_listener_release(address).await
-}
-
-/// Wait for the spawned server task under a deadline.
-///
-/// A shutdown regression must fail the test instead of hanging it until the
-/// CI job limit, so both the join result and the server result propagate
-/// through a bounded wait.
-async fn await_server_stop(
-    server_task: tokio::task::JoinHandle<Result<(), wireframe::server::ServerError>>,
-) -> TestResult<()> {
-    timeout(Duration::from_secs(10), server_task)
-        .await
-        .map_err(|_| "server did not stop within 10 seconds")?
-        .map_err(|error| format!("server task failed to join: {error}"))??;
-    Ok(())
 }
 
 /// Handler that panics on its first invocation and succeeds after.
@@ -239,6 +245,18 @@ async fn send_frame_expecting_closure(address: SocketAddr, frame: &[u8]) -> Test
     }
 }
 
+/// Convert a bounded server join into the test outcome.
+fn join_server_outcome<E>(outcome: JoinOutcome<Result<(), E>>) -> TestResult<()>
+where
+    E: Into<TestError>,
+{
+    match outcome {
+        JoinOutcome::Finished(result) => result.map_err(Into::into),
+        JoinOutcome::Failed(error) => Err(format!("server task failed to join: {error}").into()),
+        JoinOutcome::TimedOut => Err("server did not stop within 10 seconds".into()),
+    }
+}
+
 /// A handler panic over TCP finalizes once and the server serves the next peer.
 #[tokio::test]
 async fn handler_panic_over_tcp_finalizes_and_serves_the_next_connection() -> TestResult<()> {
@@ -261,16 +279,54 @@ async fn handler_panic_over_tcp_finalizes_and_serves_the_next_connection() -> Te
         .ok_or_else(|| "server did not report a bound address".to_owned())?;
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let server_task = tokio::spawn(async move {
+    let server_task = ServerTaskGuard::new(tokio::spawn(async move {
         server
             .ready_signal(ready_tx)
             .run_with_shutdown(async {
                 drop(shutdown_rx.await);
             })
             .await
-    });
-    wait_for_server_readiness(ready_rx).await?;
+    }));
+    if let Err(error) = wait_for_server_readiness(ready_rx).await {
+        let _cleanup = server_task.abort_and_join().await;
+        return Err(error);
+    }
 
+    let observation = PanicObservation {
+        address,
+        teardowns,
+        handler_calls,
+        receipts,
+    };
+    let ((), outcome) = server_task
+        .run_and_join_within(
+            Duration::from_secs(10),
+            verify_connections_after_panic(observation, shutdown_tx),
+        )
+        .await?;
+    join_server_outcome(outcome)?;
+    wait_for_listener_release(address).await
+}
+
+/// Shared observations for the panicking-connection test.
+struct PanicObservation {
+    address: SocketAddr,
+    teardowns: Arc<AtomicUsize>,
+    handler_calls: Arc<AtomicUsize>,
+    receipts: Arc<Mutex<Vec<u64>>>,
+}
+
+/// Exercise the panicking and healthy connections and check their receipts.
+async fn verify_connections_after_panic(
+    observation: PanicObservation,
+    shutdown_tx: tokio::sync::oneshot::Sender<()>,
+) -> TestResult<()> {
+    let PanicObservation {
+        address,
+        teardowns,
+        handler_calls,
+        receipts,
+    } = observation;
     let frame = build_frame(1, vec![b'X'])?;
     send_frame_expecting_closure(address, &frame).await?;
     wait_for_teardown(&teardowns, 1).await?;
@@ -286,7 +342,6 @@ async fn handler_panic_over_tcp_finalizes_and_serves_the_next_connection() -> Te
     shutdown_tx
         .send(())
         .map_err(|()| "server shutdown receiver was dropped")?;
-    await_server_stop(server_task).await?;
     check_equal(
         &teardowns.load(Ordering::SeqCst),
         &2usize,
@@ -304,5 +359,5 @@ async fn handler_panic_over_tcp_finalizes_and_serves_the_next_connection() -> Te
         &vec![1_u64, 2],
         "each connection should receive exactly one teardown receipt",
     )?;
-    wait_for_listener_release(address).await
+    Ok(())
 }

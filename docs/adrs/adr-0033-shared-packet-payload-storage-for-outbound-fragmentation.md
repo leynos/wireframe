@@ -61,10 +61,11 @@ checked walk.
 Option C is adopted.
 
 - `src/fragment/shared.rs` defines `SharedPacket` (route, optional correlation,
-  and one `Bytes` adopted from `Vec<u8>` via `Bytes::from` without copying;
-  `into_fragment_parts` recovers the sole vector when unique), `SharedFragment`
-  (header plus a `Bytes::slice` view), and `SharedFragmentBatch` (`Singleton` or
-  `Fragmented`). A singleton creates no views.
+  and one `Bytes` value adopted from `Vec<u8>` via `Bytes::from` without
+  copying; `into_fragment_parts` recovers the sole vector when unique),
+  `SharedFragment` (header plus a `Bytes::slice` view), and
+  `SharedFragmentBatch` (`Singleton` or `Fragmented`). A singleton creates no
+  views.
 - `src/fragment/plan.rs` factors the cursor walk from
   `Fragmenter::build_fragments_from`. It returns validated headers and ranges
   or the existing `SliceBounds` and `IndexOverflow` errors before either path

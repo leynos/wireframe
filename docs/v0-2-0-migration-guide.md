@@ -14,8 +14,11 @@ en-GB-oxendict "-ize" spelling.
 Update any references accordingly, including documentation and code examples.
 
 <!-- tested-example: v0-1-0-to-v0-2-0-migration-guide-001 -->
-```rust,ignore
-let config = BackoffConfig::normalized(...);
+```rust
+use wireframe::server::BackoffConfig;
+
+let config = BackoffConfig::default().normalized();
+assert_eq!(config, BackoffConfig::default());
 ```
 
 ## Cargo feature gate rename
@@ -48,14 +51,18 @@ The consuming payload accessors were renamed to follow Rust idioms.
   `FragmentParts::into_payload(self)` instead.
 
 <!-- tested-example: v0-1-0-to-v0-2-0-migration-guide-003 -->
-```rust,ignore
-// Before
-let packet_payload = packet_parts.payload();
-let fragment_payload = fragment_parts.payload();
+```rust
+use wireframe::app::PacketParts;
+use wireframe::fragment::FragmentParts;
 
-// After
+let packet_parts = PacketParts::new(7, None, vec![1, 2]);
+let fragment_parts = FragmentParts::new(7, None, vec![3, 4]);
+
 let packet_payload = packet_parts.into_payload();
 let fragment_payload = fragment_parts.into_payload();
+
+assert_eq!(packet_payload, vec![1, 2]);
+assert_eq!(fragment_payload, vec![3, 4]);
 ```
 
 ## Vocabulary normalization by layer
@@ -89,14 +96,13 @@ Wireframe now exposes one canonical crate-level error type:
   variants on the same `wireframe::WireframeError` type.
 
 <!-- tested-example: v0-1-0-to-v0-2-0-migration-guide-004 -->
-```rust,ignore
-// Before
-use wireframe::app::WireframeError as AppError;
-use wireframe::response::WireframeError as StreamError;
+```rust
+// After: both former error paths now resolve to the crate-root types.
+use wireframe::{Result, WireframeError};
 
-// After
-use wireframe::WireframeError;
-use wireframe::Result;
+fn report() -> Result<()> {
+    Err(WireframeError::DuplicateRoute(7))
+}
 ```
 
 ## Public API surface reorganization
@@ -175,16 +181,19 @@ owning modules, and root re-exports were removed.
 Example migration:
 
 <!-- tested-example: v0-1-0-to-v0-2-0-migration-guide-005 -->
-```rust,ignore
-// Before
-use wireframe::{Response, Serializer, WireframeClient};
-
-// After
+```rust
+// After: the three items moved into their feature modules.
 use wireframe::{
     client::WireframeClient,
     response::Response,
     serializer::Serializer,
 };
+
+fn assert_in_scope(
+    _: Option<WireframeClient>,
+    _: Option<Response<Vec<u8>>>,
+    _: Option<&dyn Serializer>,
+) {}
 ```
 
 ## Test support visibility changes

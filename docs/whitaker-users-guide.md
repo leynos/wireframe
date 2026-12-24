@@ -254,20 +254,27 @@ branches and would trigger the lint.
 **How to fix:** Extract complex conditions into helper functions:
 
 <!-- tested-example: whitaker-users-guide-013 -->
-```rust,ignore
-// Before: Too many branches
-if condition_a && condition_b && condition_c {
-    // action
+```rust
+// Before: the caller inlines three branches into one condition.
+fn run_inline(condition_a: bool, condition_b: bool, condition_c: bool) {
+    if condition_a && condition_b && condition_c {
+        // action
+    }
 }
 
-// After: Extract to helper function
-fn should_proceed() -> bool {
+// After: one named predicate carries the branches instead.
+fn should_proceed(condition_a: bool, condition_b: bool, condition_c: bool) -> bool {
     condition_a && condition_b && condition_c
 }
 
-if should_proceed() {
-    // action
+fn run_extracted(condition_a: bool, condition_b: bool, condition_c: bool) {
+    if should_proceed(condition_a, condition_b, condition_c) {
+        // action
+    }
 }
+
+run_inline(true, true, true);
+run_extracted(true, true, true);
 ```
 
 ______________________________________________________________________
@@ -279,7 +286,7 @@ Ensures doc comments appear before all other outer attributes on functions.
 **How to fix:** Move doc comments to appear before other attributes:
 
 <!-- tested-example: whitaker-users-guide-014 -->
-```rust,ignore
+```rust
 // Wrong
 #[inline]
 /// This function does something.
@@ -288,7 +295,9 @@ fn example() {}
 // Correct
 /// This function does something.
 #[inline]
-fn example() {}
+fn second_example() {}
+
+let _ = (example(), second_example());
 ```
 
 ______________________________________________________________________
@@ -368,19 +377,18 @@ operations without triggering diagnostics. This is useful for:
 **How to fix:** Replace `std::fs` with `cap_std`:
 
 <!-- tested-example: whitaker-users-guide-019 -->
-```rust,ignore
-// Before
-use std::fs;
-fn read_config() -> std::io::Result<String> {
-    fs::read_to_string("config.toml")
-}
+```rust
+// After: read through a directory capability instead of ambient `std::fs`.
+use std::io;
 
-// After
-use cap_std::fs::Dir;
 use camino::Utf8Path;
-fn read_config(config_dir: &Dir, path: &Utf8Path) -> std::io::Result<String> {
+use cap_std::fs::Dir;
+
+fn read_config(config_dir: &Dir, path: &Utf8Path) -> io::Result<String> {
     config_dir.read_to_string(path)
 }
+
+let _ = read_config;
 ```
 
 ______________________________________________________________________
