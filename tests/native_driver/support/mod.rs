@@ -227,15 +227,19 @@ impl TestAdapter {
 
     /// Build a dispatch action for `payload`.
     fn dispatch(&self, payload: &[u8], actions: &mut ActionSink<'_, Self>) {
-        let header = payload.to_vec();
+        self.dispatch_named(payload, payload, actions);
+    }
+
+    /// Build a dispatch action with distinct request and reply-context headers.
+    fn dispatch_named(&self, header: &[u8], payload: &[u8], actions: &mut ActionSink<'_, Self>) {
         let request = TestRequest {
-            header: header.clone(),
+            header: header.to_vec(),
             payload: payload.to_vec(),
         };
         actions.dispatch(
             request,
             ReplyContext {
-                header,
+                header: header.to_vec(),
                 drops: Arc::clone(&self.drops),
             },
         );
@@ -306,6 +310,12 @@ impl NativeAdapter for TestAdapter {
                 self.dispatch(payload, actions);
                 panic_requested("classify panic after dispatch requested");
             }
+            b'W' => {
+                // Two pending contexts: the first makes the handler panic, the
+                // second makes the adapter's `abandon` panic.
+                self.dispatch_named(b"PANIC", b"PANIC", actions);
+                self.dispatch_named(b"APANIC", b"APANIC", actions);
+            }
             _ => {}
         }
         Ok(())
@@ -346,6 +356,9 @@ impl NativeAdapter for TestAdapter {
         cause: AbandonCause,
     ) {
         let (ticket, context) = operation.into_parts();
+        if context.header.starts_with(b"APANIC") {
+            panic_requested("abandon panic requested");
+        }
         self.recorder.push(format!(
             "abandon:{ticket:?}:{}:{cause}",
             String::from_utf8_lossy(&context.header)

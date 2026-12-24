@@ -23,9 +23,6 @@ pub(crate) const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Delay that lets the server observe the first half of a split request.
 pub(crate) const SPLIT_DELAY: Duration = Duration::from_millis(20);
 
-/// How long a test waits to prove the server writes nothing.
-pub(crate) const SILENCE_WINDOW: Duration = Duration::from_millis(150);
-
 /// Load a hex fixture from `tests/data`.
 pub(crate) fn fixture(relative: &str) -> TestResult<Vec<u8>> {
     let tests = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -89,6 +86,9 @@ pub(crate) async fn read_to_end(stream: &mut TcpStream) -> TestResult<Vec<u8>> {
     timeout(IO_TIMEOUT, stream.read_to_end(&mut buf)).await??;
     Ok(buf)
 }
+
+/// How long a test waits to prove the server writes nothing.
+pub(crate) const SILENCE_WINDOW: Duration = Duration::from_millis(150);
 
 /// Fail unless the server writes nothing for [`SILENCE_WINDOW`].
 pub(crate) async fn expect_silence(stream: &mut TcpStream) -> TestResult {

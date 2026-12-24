@@ -1649,11 +1649,17 @@ envelope path:
   connection view and the local `OperationTicket`.
 
 The driver enforces the byte caps, the per-frame action limit and the pending
-operation limit. The transaction or message identifiers stay in the adapter's
-reply context unless the adapter puts them in its request type; the handler
-never needs bincode traits, an `Envelope`, a numeric route or a cast to an
-integer correlation value. The shipped 21.1.1 driver is serial and interim: it
-has no read timeout, inactivity deadline, push queue or concurrent operations.
+operation limit. Bytes a decoder consumes into its own state count toward the
+inbound cap of the frame in progress, and a stream that ends with a frame in
+progress is malformed; a decoder may retain incomplete bytes, but cannot use
+that to exceed the cap. The transaction or message identifiers stay in the
+adapter's reply context unless the adapter puts them in its request type; the
+handler never needs bincode traits, an `Envelope`, a numeric route or a cast to
+an integer correlation value. A session fails closed with
+`ResourceExhausted { kind: SessionGenerations }` when the process-wide ledger
+generation space is exhausted. The shipped 21.1.1 driver is serial and interim:
+it has no read timeout, inactivity deadline, push queue or concurrent
+operations.
 
 This complete program serves the read-holding-registers request from the Modbus
 TCP specification and copies the transaction and unit identifiers into the

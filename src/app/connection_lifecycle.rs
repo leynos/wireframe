@@ -194,14 +194,72 @@ where
         })
     };
     let processing_outcome = AssertUnwindSafe(processing_future).catch_unwind().await;
+    finalize_connection(driver, &mut finalizer, teardown, processing_outcome).await
+}
+
+/// Release the driver, finalize teardown, and resolve the connection's outcome.
+///
+/// Teardown always runs, even when the driver panicked while releasing its
+/// work. The processing panic, when present, is the original failure that
+/// triggered cleanup and is the one re-raised; otherwise a cleanup panic is
+/// re-raised after teardown.
+async fn finalize_connection<C, Fr, W, D>(
+    driver: &mut D,
+    finalizer: &mut ConnectionFinalizer<C>,
+    teardown: Option<&ConnectionTeardown<C>>,
+    processing_outcome: Result<io::Result<()>, PanicPayload>,
+) -> io::Result<()>
+where
+    C: Send + 'static,
+    Fr: FrameLike,
+    W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    D: ConnectionDriver<C, Fr, W>,
+{
     let outcome = classify_processing_outcome(&processing_outcome);
     let cause = match outcome {
         FinalizationOutcome::ProcessingPanic => AbandonCause::ProcessingPanicked,
         FinalizationOutcome::Clean | FinalizationOutcome::ReturnedError => driver.exit_cause(),
     };
-    driver.finish(cause);
-    finalizer.finalize(teardown, outcome).await;
-    resolve_processing_outcome(processing_outcome)
+    let finish_panic = finish_driver(driver, cause).await;
+    let teardown_panic = AssertUnwindSafe(finalizer.finalize(teardown, outcome))
+        .catch_unwind()
+        .await
+        .err();
+    match (processing_outcome, finish_panic, teardown_panic) {
+        (Ok(result), None, None) => result,
+        (Err(payload), ..) | (_, Some(payload), _) | (_, _, Some(payload)) => {
+            std::panic::resume_unwind(payload)
+        }
+    }
+}
+
+/// Run the driver's release step under a panic boundary.
+///
+/// The driver is adapter code, so a panic while abandoning its pending work
+/// must neither skip teardown nor replace a processing panic. The panic payload
+/// is returned for the caller to re-raise after finalization.
+async fn finish_driver<C, Fr, W, D>(driver: &mut D, cause: AbandonCause) -> Option<PanicPayload>
+where
+    C: Send + 'static,
+    Fr: FrameLike,
+    W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    D: ConnectionDriver<C, Fr, W>,
+{
+    let finished = AssertUnwindSafe(async move { driver.finish(cause) })
+        .catch_unwind()
+        .await;
+    match finished {
+        Ok(()) => None,
+        Err(payload) => {
+            error!(
+                stage = "connection_lifecycle",
+                operation = "finish",
+                "connection driver panicked while releasing pending work; finalizing and \
+                 re-raising"
+            );
+            Some(payload)
+        }
+    }
 }
 
 /// Classify a processing result and record a recovered panic.
@@ -219,18 +277,5 @@ fn classify_processing_outcome(
             );
             FinalizationOutcome::ProcessingPanic
         }
-    }
-}
-
-/// Return the processing result, re-raising a recovered panic.
-///
-/// Finalization has already run by the time this is called, so the payload is
-/// re-raised purely for supervision's existing logging and metric path.
-pub(crate) fn resolve_processing_outcome(
-    processing: Result<io::Result<()>, PanicPayload>,
-) -> io::Result<()> {
-    match processing {
-        Ok(result) => result,
-        Err(payload) => std::panic::resume_unwind(payload),
     }
 }

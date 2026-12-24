@@ -229,10 +229,16 @@ set stays open.
 Settlement is checked at three levels: Kani harnesses on the production ledger,
 a `proptest` model oracle over longer traces and capacities, and driver
 fault-script tests that count completion, abandonment and drop for every reply
-context. `verus/native_settlement.rs` proves the unbounded trace theorem on an
+context. The Kani harnesses assert the exact issue and settle transitions and
+the returned ticket against the abstract model, with a symbolic runtime limit,
+and each named mutation was observed to fail its harness.
+`verus/native_settlement.rs` proves the unbounded trace theorem on an
 independent model with a stated abstraction function and no trusted proof
 annotations; its link to production is the Kani and property checks named in
-its header.
+its header. The driver counts bytes a decoder consumes into its own state
+toward the inbound cap and treats end of stream with a frame in progress as
+malformed, so the decoder retaining incomplete bytes in this section's contract
+cannot bypass the cap.
 
 Still owned by later roadmap items: recoverable decode and a recovery action
 (21.1.2), reserved bounded encode storage and byte budgets (21.2.1), the

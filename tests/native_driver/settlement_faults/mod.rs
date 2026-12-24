@@ -10,6 +10,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use tracing_test::traced_test;
 use wireframe::adapter::{NativeApp, NativeLimits};
 
 use super::support::{
@@ -163,5 +164,63 @@ async fn early_close_abandons_remaining_accepted_contexts_as_closed() -> TestRes
     if drops.load(Ordering::Relaxed) != 3 {
         return Err("each of the three contexts must drop exactly once".into());
     }
+    Ok(())
+}
+
+/// Panicking while abandoning one context must not skip teardown, replace the
+/// handler's panic, or hide the torn-state error event.
+#[traced_test]
+#[tokio::test]
+async fn abandon_panic_preserves_teardown_and_original_panic() -> TestResult {
+    let recorder = Recorder::default();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let adapter = TestAdapter::new(recorder.clone(), Arc::clone(&drops));
+    let handler = TestHandler::new(recorder.clone());
+    let teardown_recorder = recorder.clone();
+    let app = NativeApp::new(adapter, LineFraming::default(), handler)
+        .on_connection_setup(|| async { TestLent { label: "lent" } })?
+        .on_connection_teardown(move |lent: TestLent| {
+            let teardown_log = teardown_recorder.clone();
+            async move {
+                teardown_log.push(format!("teardown:{}", lent.label));
+            }
+        })?;
+    let prepared = prepare(app).await?;
+    let (mut client, server) = duplex();
+    let task = tokio::spawn({
+        let connection = Arc::clone(&prepared);
+        async move { connection.handle_connection_result(server).await }
+    });
+    write_line(&mut client, b"W").await?;
+    let Ok(joined) = tokio::time::timeout(std::time::Duration::from_secs(30), task).await else {
+        return Err("abandon panic did not finish the connection".into());
+    };
+    let Err(join_error) = joined else {
+        return Err("the handler panic must be re-raised".into());
+    };
+    if !join_error.is_panic() {
+        return Err(format!("join error was not the handler panic: {join_error}").into());
+    }
+    let events = recorder.snapshot();
+    if !events.iter().any(|event| event == "teardown:lent") {
+        return Err(format!("abandon panic skipped teardown: {events:?}").into());
+    }
+    if drops.load(Ordering::Relaxed) != 2 {
+        return Err(format!(
+            "both pending contexts must drop exactly once, got {}",
+            drops.load(Ordering::Relaxed)
+        )
+        .into());
+    }
+    logs_assert(|lines: &[&str]| {
+        let found = lines
+            .iter()
+            .any(|line| line.contains(" ERROR ") && line.contains("native adapter state is torn"));
+        if found {
+            Ok(())
+        } else {
+            Err(format!("no torn-state error event: {lines:?}"))
+        }
+    });
     Ok(())
 }

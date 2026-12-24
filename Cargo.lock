@@ -3862,6 +3862,7 @@ dependencies = [
  "cap-std",
  "futures",
  "googletest",
+ "log",
  "mockable",
  "pretty_assertions",
  "proptest",

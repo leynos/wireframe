@@ -913,7 +913,20 @@ output. Accepted dispatches receive an `OperationTicket` from the connection's
 outbound frames to an `OutboundSink`; `abandon` consumes an unsettled
 `Operation` and has no sink, so abandonment cannot write. A panic inside an
 adapter call sets a torn flag through a guard: the shell then drops remaining
-contexts with one error event instead of calling the torn adapter again.
+contexts with one error event instead of calling the torn adapter again. A
+panic from `abandon` is caught per call in the driver, so the remaining
+contexts are dropped with that same event and teardown still runs; a panic from
+a `ConnectionDriver`'s finish hook is caught by the shared lifecycle, which
+finalizes teardown before re-raising the processing panic (or the cleanup panic
+when processing did not panic).
+
+The driver counts bytes a `NativeDecoder` consumes into its own state toward
+the inbound cap of the frame in progress, so a decoder that retains partial
+frames cannot exceed the cap; end of stream with a frame in progress is a
+malformed truncated frame, and bytes past a yielded frame must stay in the
+driver buffer. Ledger generations come from a process-wide counter that reserves
+`0` and `u64::MAX` and fails closed at exhaustion with
+`ResourceExhausted { kind: SessionGenerations }`.
 
 ### Hosting interfaces
 
@@ -941,9 +954,17 @@ shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
 
 - `tests/native_driver/` drives `NativeApp` over in-memory duplex streams and
   loopback sockets. `settlement_faults/` counts completion, abandonment and
-  drop for every reply context across fault scripts; `ordering.rs`, `limits.rs`,
+  drop for every reply context across fault scripts, including a panicking
+  `abandon` with two pending contexts; `ordering.rs`, `limits.rs`,
   `error_classes.rs`, `shutdown.rs` and `hosting.rs` cover the named
-  invariants.
+  invariants, with `limits.rs` exercising an incremental decoder that retains
+  bytes and `shutdown.rs` a backpressured write.
+  `src/server/connection_spawner_service_tests.rs` checks the erased-service
+  hand-over with a stub `ConnectionService`, and
+  `src/app/connection_runtime/lifecycle_finish_tests.rs` checks teardown when a
+  driver's finish hook panics.
+  `crates/wireframe-toys/tests/hotline_silent_consume.rs` is the `FX-HL-05`
+  test that captures both logging facades.
 - `src/adapter/tests.rs` holds rstest tables for sinks, limits and tickets;
   `src/adapter/diagnostics_tests.rs` pins error and vocabulary rendering with
   `insta`.
@@ -954,8 +975,11 @@ shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
 - `tests/ui/` carries the trybuild pass and compile-fail fixtures for the
   native boundary, operation ticket non-integrality and three-parameter server.
 - `src/adapter/ledger/kani.rs` contains the four Kani inductive-step harnesses
-  run by `make kani`; `src/adapter/ledger/properties.rs` compares the ledger
-  with an independent `BTreeSet` model.
+  run by `make kani`, each also asserting the exact issue and settle transition
+  and returned ticket against the abstract model under a symbolic runtime limit;
+  `src/adapter/ledger/properties.rs` compares the ledger with an independent
+  `BTreeSet` model. The 21.1.1 ExecPlan's Verification plan records the
+  mutation run for each harness.
 - `verus/native_settlement.rs` proves the unbounded trace theorem on the
   abstract model described in its header.
 

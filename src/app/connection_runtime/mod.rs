@@ -86,6 +86,10 @@ mod lending_tests;
 #[path = "publish_failure_tests.rs"]
 mod publish_failure_tests;
 
+#[cfg(test)]
+#[path = "lifecycle_finish_tests.rs"]
+mod lifecycle_finish_tests;
+
 use std::{collections::HashMap, io};
 
 use tokio::io::{AsyncRead, AsyncWrite};

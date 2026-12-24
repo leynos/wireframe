@@ -22,9 +22,16 @@ fn snapshot(ledger: &SettlementLedger<CAP>) -> Snapshot {
 }
 
 /// Build an arbitrary state satisfying the ledger invariants.
+///
+/// The runtime limit is symbolic in `1..=CAP` so the capacity test is exercised
+/// when the limit is below the compile-time slot array: a limit of `CAP` makes
+/// the capacity check redundant with the slot search and would let a `>`
+/// mutation survive.
 fn any_state() -> SettlementLedger<CAP> {
     let next_ordinal: u64 = kani::any();
     let open: bool = kani::any();
+    let limit: usize = kani::any();
+    kani::assume(limit >= 1 && limit <= CAP);
     let slots: [Option<u64>; CAP] = kani::any();
     for slot in &slots {
         if let Some(ordinal) = *slot {
@@ -34,9 +41,10 @@ fn any_state() -> SettlementLedger<CAP> {
     for (index, first) in slots.iter().enumerate() {
         assume_distinct_later(*first, index, &slots);
     }
+    kani::assume(occupied_in(&slots) <= limit);
     SettlementLedger {
         generation: GENERATION,
-        limit: CAP,
+        limit,
         next_ordinal,
         slots,
         open,
@@ -70,6 +78,75 @@ fn assert_invariants(ledger: &SettlementLedger<CAP>) {
     }
 }
 
+/// Count occupied slots without iterator adapters, keeping CBMC's unwind
+/// bound small.
+fn occupied_in(slots: &[Option<u64>; CAP]) -> usize {
+    let mut count = 0_usize;
+    for slot in slots {
+        if slot.is_some() {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Whether `slots` holds `ordinal` in some occupied slot.
+fn holds_ordinal(slots: &[Option<u64>; CAP], ordinal: u64) -> bool {
+    let mut found = false;
+    for slot in slots {
+        if let Some(held) = *slot {
+            if held == ordinal {
+                found = true;
+            }
+        }
+    }
+    found
+}
+
+/// Assert every ordinal in `earlier` is also present in `later`.
+fn assert_preserves_ordinals(earlier: &[Option<u64>; CAP], later: &[Option<u64>; CAP]) {
+    for slot in earlier {
+        if let Some(ordinal) = *slot {
+            assert!(holds_ordinal(later, ordinal));
+        }
+    }
+}
+
+/// Assert the issue step matches the abstract model's transition.
+fn assert_issue_matches_model(
+    before: &Snapshot,
+    after: &SettlementLedger<CAP>,
+    ticket: OperationTicket,
+) {
+    let (before_next, before_slots, before_open) = *before;
+    assert!(before_open);
+    assert!(before_next < u64::MAX);
+    assert_eq!(ticket.ordinal(), before_next);
+    assert_eq!(ticket.generation(), GENERATION);
+    assert_eq!(after.next_ordinal, before_next + 1);
+    assert_eq!(after.open, before_open);
+    assert_eq!(occupied_in(&after.slots), occupied_in(&before_slots) + 1);
+    assert!(holds_ordinal(&after.slots, before_next));
+    assert_preserves_ordinals(&before_slots, &after.slots);
+}
+
+/// Assert the successful settle step matches the abstract model's transition.
+fn assert_settle_matches_model(before: &Snapshot, after: &SettlementLedger<CAP>, ordinal: u64) {
+    let (before_next, before_slots, before_open) = *before;
+    assert_eq!(after.next_ordinal, before_next);
+    assert_eq!(after.open, before_open);
+    assert!(holds_ordinal(&before_slots, ordinal));
+    assert!(!holds_ordinal(&after.slots, ordinal));
+    assert_eq!(occupied_in(&before_slots), occupied_in(&after.slots) + 1);
+    for slot in &before_slots {
+        if let Some(held) = *slot {
+            if held != ordinal {
+                assert!(holds_ordinal(&after.slots, held));
+            }
+        }
+    }
+}
+
 /// Assert `ordinal` differs from every slot after `index`.
 fn assert_distinct_later(ordinal: u64, index: usize, slots: &[Option<u64>; CAP]) {
     for (later_index, slot) in slots.iter().enumerate() {
@@ -86,6 +163,17 @@ fn assert_other_ordinal(ordinal: u64, later: Option<u64>) {
     }
 }
 
+/// Return the first occupied ordinal in `slots`, if any.
+fn first_occupied(slots: &[Option<u64>; CAP]) -> Option<u64> {
+    let mut first = None;
+    for slot in slots {
+        if first.is_none() {
+            first = *slot;
+        }
+    }
+    first
+}
+
 /// Issue preserves the invariants and a refused issue changes nothing.
 #[kani::proof]
 fn verify_issue_preserves_invariant() {
@@ -94,7 +182,8 @@ fn verify_issue_preserves_invariant() {
     let result = ledger.issue();
     assert_invariants(&ledger);
     match result {
-        Ok(_ticket) => {
+        Ok(ticket) => {
+            assert_issue_matches_model(&before, &ledger, ticket);
             kani::cover!(ledger.occupied_count() == CAP);
         }
         Err(error) => {
@@ -119,6 +208,12 @@ fn verify_settle_preserves_invariant() {
     assert_invariants(&ledger);
     match result {
         Ok(()) => {
+            assert_eq!(
+                ticket.generation(),
+                GENERATION,
+                "a foreign ticket must be refused"
+            );
+            assert_settle_matches_model(&before, &ledger, ordinal);
             kani::cover!(ledger.occupied_count() == 0);
         }
         Err(error) => {
@@ -142,9 +237,11 @@ fn verify_close_preserves_invariant() {
     let issue = ledger.issue();
     assert!(matches!(issue, Err(LedgerError::Closed)));
     assert_eq!(snapshot(&ledger), before);
-    if let Some(ordinal) = ledger.slots.iter().flatten().next().copied() {
+    if let Some(ordinal) = first_occupied(&ledger.slots) {
+        let before_settle = snapshot(&ledger);
         let ticket = OperationTicket::new(ordinal, GENERATION);
         assert!(ledger.settle(ticket).is_ok());
+        assert_settle_matches_model(&before_settle, &ledger, ordinal);
     }
     assert_invariants(&ledger);
     kani::cover!(!ledger.is_open() && ledger.occupied_count() == 0);

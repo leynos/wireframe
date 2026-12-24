@@ -8,21 +8,48 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Process-wide source of ledger generations; zero is never issued.
-static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_GENERATION: GenerationCounter = GenerationCounter::new(1);
 
 /// Allocate a generation that no live ledger shares.
 ///
-/// `fetch_add` is available on both the standard library and Loom. The
-/// explicit saturation check keeps the final generation from wrapping straight
-/// back to an earlier one; reaching it would need `2^64` ledgers in one
-/// process.
-pub(crate) fn next_generation() -> u64 {
-    let previous = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-    if previous == 0 || previous == u64::MAX {
-        NEXT_GENERATION.store(u64::MAX, Ordering::Relaxed);
-        return u64::MAX;
+/// Returns `None` once the generation space is exhausted. The last
+/// representable value is a sentinel that is never issued, so a ledger never
+/// shares a generation with an earlier one.
+pub(crate) fn next_generation() -> Option<u64> { NEXT_GENERATION.allocate() }
+
+/// A counter that hands out distinct, non-zero ledger generations.
+///
+/// The counter stops at [`u64::MAX`] and reports exhaustion instead of
+/// wrapping, so two live ledgers can never share a generation. The type is
+/// constructible with an arbitrary start so tests can exercise the boundary.
+#[derive(Debug)]
+pub(crate) struct GenerationCounter {
+    /// Next generation to consider issuing.
+    next: AtomicU64,
+}
+
+impl GenerationCounter {
+    /// Build a counter whose first allocation returns `start`.
+    pub(crate) const fn new(start: u64) -> Self {
+        Self {
+            next: AtomicU64::new(start),
+        }
     }
-    previous
+
+    /// Allocate the next generation, or `None` once the space is exhausted.
+    ///
+    /// `u64::MAX` is reserved as a sentinel and never issued.
+    pub(crate) fn allocate(&self) -> Option<u64> {
+        self.next
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                if current == 0 || current == u64::MAX {
+                    None
+                } else {
+                    Some(current + 1)
+                }
+            })
+            .ok()
+    }
 }
 
 /// Framework-local name for one dispatched request.
@@ -52,4 +79,36 @@ impl OperationTicket {
 
     /// Generation of the issuing ledger, for foreign-session rejection.
     pub(super) const fn generation(self) -> u64 { self.generation }
+}
+
+#[cfg(all(test, not(loom)))]
+mod tests {
+    //! Generation counter boundary coverage.
+
+    use super::GenerationCounter;
+
+    /// The counter issues consecutive generations from its start value.
+    #[test]
+    fn consecutive_allocations_are_distinct_and_ordered() {
+        let counter = GenerationCounter::new(1);
+        assert_eq!(counter.allocate(), Some(1));
+        assert_eq!(counter.allocate(), Some(2));
+        assert_eq!(counter.allocate(), Some(3));
+    }
+
+    /// The counter refuses to issue the sentinel or wrap to zero.
+    #[test]
+    fn exhaustion_fails_closed() {
+        let counter = GenerationCounter::new(u64::MAX - 1);
+        assert_eq!(counter.allocate(), Some(u64::MAX - 1));
+        assert_eq!(counter.allocate(), None);
+        assert_eq!(counter.allocate(), None);
+    }
+
+    /// A counter started on the sentinel never issues a generation.
+    #[test]
+    fn sentinel_start_is_already_exhausted() {
+        let counter = GenerationCounter::new(u64::MAX);
+        assert_eq!(counter.allocate(), None);
+    }
 }

@@ -22,6 +22,8 @@ pub enum ResourceKind {
     PendingOperations,
     /// The operation ticket ordinal space is exhausted.
     FrameOrdinal,
+    /// The process-wide ledger generation space is exhausted.
+    SessionGenerations,
 }
 
 impl fmt::Display for ResourceKind {
@@ -32,6 +34,7 @@ impl fmt::Display for ResourceKind {
             Self::Actions => "per-frame actions",
             Self::PendingOperations => "pending operations",
             Self::FrameOrdinal => "operation ticket ordinals",
+            Self::SessionGenerations => "session generations",
         })
     }
 }

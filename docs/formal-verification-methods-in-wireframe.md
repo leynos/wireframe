@@ -1158,7 +1158,8 @@ levels, each with a stated limit.
 ### Kani on the settlement ledger
 
 `src/adapter/ledger/kani.rs` holds four `#[kani::proof]` harnesses at capacity
-three, with a symbolic `next_ordinal` over all `u64` and one symbolic operation:
+three, with a symbolic `next_ordinal` over all `u64`, a symbolic runtime limit
+in `1..=3` and one symbolic operation:
 
 - `verify_issue_preserves_invariant`
 - `verify_settle_preserves_invariant`
@@ -1167,9 +1168,22 @@ three, with a symbolic `next_ordinal` over all `u64` and one symbolic operation:
 
 `make kani` runs `make check-kani-version` and each fully qualified harness with
 `--exact`. Every failure class and the interesting successes are guarded by
-`kani::cover!` so the checks are non-vacuous. This establishes the ledger's
-inductive step and failure identity for capacity three; it does not establish
-capacities above three or unbounded traces.
+`kani::cover!` so the checks are non-vacuous. Each harness also checks the
+exact model transition: a successful `issue` returns
+`(before_next, GENERATION)`, increments `next_ordinal`, raises the occupied
+count by one, holds the new ordinal and preserves earlier ordinals; a successful
+`settle` removes the named ordinal, lowers the occupied count by one,
+preserves every other ordinal and leaves `next_ordinal` and the open flag
+unchanged; and a successful settle is never a foreign-generation ticket. Each
+run reports six unreachable checks in standard-library support code (five
+`ptr_offset_from::<()>` assertions and one `fmt::Arguments::from_str`
+shift-left assertion). The 21.1.1 ExecPlan records five mutations of the
+production ledger, each observed to fail its harness: settle leaving the slot
+occupied, issue ignoring the closed flag, `wrapping_add` replacing the checked
+add, `>` replacing `>=` in the capacity test, and the generation check removed.
+This establishes the ledger's inductive step, refinement and failure identity
+for capacity three; it does not establish capacities above three or unbounded
+traces.
 
 ### Proptest oracle
 

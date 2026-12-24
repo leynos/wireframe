@@ -26,7 +26,8 @@
 //!   `verify_issue_preserves_invariant`, `verify_settle_preserves_invariant`,
 //!   `verify_close_preserves_invariant` and
 //!   `verify_failed_operation_is_identity`, which check α's step for capacity
-//!   three over all `u64` ordinals;
+//!   three over all `u64` ordinals, including the exact issue and settle
+//!   transitions, the returned ticket and the generation check;
 //! - the `proptest` oracle in `src/adapter/ledger/properties.rs`, which
 //!   compares production with an independent `BTreeSet` model for capacities
 //!   one to sixty-four over traces of up to two hundred steps, including
@@ -38,8 +39,8 @@
 //! asynchronous driver's ownership transfer, or the atomic generation counter.
 //! Those are tested as listed above and rely on the stated trusted boundaries:
 //! Rust ownership and unwind semantics, Tokio's ordered stream delivery, the
-//! atomic counter's distinctness, and the soundness of the pinned Kani and
-//! Verus releases.
+//! atomic counter's distinctness and fail-closed exhaustion, and the soundness
+//! of the pinned Kani and Verus releases.
 //!
 //! Negative control: replacing `settle`'s `ticket ∈ out` guard with
 //! `ticket < next` would let a ticket settle twice; the concrete trace

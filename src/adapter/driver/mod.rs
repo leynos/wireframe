@@ -281,11 +281,16 @@ where
         } = input;
         Box::pin(async move {
             let view = identity.with_lent_state(state);
+            let Some(pending) = PendingOperations::new(self.pending_limit) else {
+                return Err(io::Error::other(NativeSessionError::ResourceExhausted {
+                    kind: super::ResourceKind::SessionGenerations,
+                }));
+            };
+            self.pending = Some(pending);
             {
                 let _guard = AdapterCallGuard::new(&self.torn);
                 self.state = Some(self.adapter.open(&view));
             }
-            self.pending = Some(PendingOperations::new(self.pending_limit));
             self.run_session(stream, published, view).await
         })
     }
@@ -313,11 +318,7 @@ where
             return;
         }
         if cause == AbandonCause::ProcessingPanicked && self.torn.load(Ordering::Relaxed) {
-            tracing::error!(
-                count = operations.len(),
-                "native adapter state is torn after a panic inside an adapter call; dropping \
-                 pending reply contexts"
-            );
+            report_torn_state(operations.len());
             drop(operations);
             self.state = None;
             return;
@@ -325,9 +326,28 @@ where
         let Some(mut state) = self.state.take() else {
             return;
         };
+        let mut remaining = operations.len();
         for operation in operations {
-            let _guard = AdapterCallGuard::new(&self.torn);
-            self.adapter.abandon(&mut state, operation, cause);
+            remaining = remaining.saturating_sub(1);
+            let abandoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = AdapterCallGuard::new(&self.torn);
+                self.adapter.abandon(&mut state, operation, cause);
+            }));
+            if abandoned.is_err() {
+                // The guard marked the state torn; make no further adapter
+                // calls and drop whatever contexts remain with one event.
+                report_torn_state(remaining);
+                return;
+            }
         }
     }
+}
+
+/// Report that an adapter call panicked and `count` contexts were dropped.
+fn report_torn_state(count: usize) {
+    tracing::error!(
+        count,
+        "native adapter state is torn after a panic inside an adapter call; dropping pending \
+         reply contexts"
+    );
 }

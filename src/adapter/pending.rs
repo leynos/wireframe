@@ -43,12 +43,14 @@ impl<C> PendingOperations<C> {
     /// Build an empty table with a fresh ledger generation.
     ///
     /// `limit` is the pending-operation cap, clamped into
-    /// `1..=PENDING_CAPACITY`.
-    pub(crate) fn new(limit: usize) -> Self {
-        Self {
-            ledger: SettlementLedger::new(next_generation(), limit),
+    /// `1..=PENDING_CAPACITY`. Returns `None` once the process-wide generation
+    /// space is exhausted, so no two live tables ever share a generation.
+    pub(crate) fn new(limit: usize) -> Option<Self> {
+        let generation = next_generation()?;
+        Some(Self {
+            ledger: SettlementLedger::new(generation, limit),
             entries: from_fn(|_| None),
-        }
+        })
     }
 
     /// Issue a ticket for `context` and store the pending record.

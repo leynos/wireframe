@@ -324,6 +324,10 @@ mod active_tests;
 #[path = "connection_spawner_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "connection_spawner_service_tests.rs"]
+mod service_tests;
+
 #[cfg(all(test, feature = "metrics"))]
 #[path = "connection_spawner_typed_metrics_tests.rs"]
 mod typed_metrics_tests;

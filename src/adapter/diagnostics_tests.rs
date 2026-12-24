@@ -31,6 +31,7 @@ fn render_errors() -> String {
         ResourceKind::Actions,
         ResourceKind::PendingOperations,
         ResourceKind::FrameOrdinal,
+        ResourceKind::SessionGenerations,
     ] {
         lines.push(format!("resource: {kind}"));
     }

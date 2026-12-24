@@ -61,6 +61,26 @@ async fn pipelined_requests_reply_in_request_order() -> TestResult {
 }
 
 #[tokio::test]
+async fn actions_within_one_frame_run_in_emission_order() -> TestResult {
+    let recorder = Recorder::default();
+    let adapter = TestAdapter::new(recorder.clone(), Arc::new(AtomicUsize::new(0)));
+    let handler = TestHandler::new(recorder.clone());
+    let prepared = prepare(NativeApp::new(adapter, LineFraming::default(), handler)).await?;
+    let (mut client, _addr) = accept_one(Arc::clone(&prepared)).await?;
+    // `M` emits a control frame and then a dispatch in the same classify call.
+    // Reversing the action loop would write the dispatch reply first.
+    write_line(&mut client, b"MPING").await?;
+    let first = read_line(&mut client).await?;
+    let second = read_line(&mut client).await?;
+    if first != b"CTRL" || second != b"PING:PING" {
+        return Err(
+            format!("one frame's actions ran out of order: {first:?} then {second:?}").into(),
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn control_frame_is_written_before_the_blocked_handler() -> TestResult {
     let recorder = Recorder::default();
     let adapter = TestAdapter::new(recorder.clone(), Arc::new(AtomicUsize::new(0)));

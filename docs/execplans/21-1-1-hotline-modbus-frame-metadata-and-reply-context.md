@@ -182,9 +182,10 @@ another.
   symbolic operation per harness; measured-intractable protocol in
   `Verification plan`.
 - Risk: the pinned nightly deprecates `AtomicU64::fetch_update` in favour of
-  `try_update`, while Loom 0.7.2 offers only `fetch_update`. Severity: low.
-  Likelihood: medium. Mitigation: the generation counter uses `fetch_add` with
-  an explicit saturation check, which both provide.
+  `try_update`, while an older Loom offered only `fetch_update`. Severity: low.
+  Likelihood: low. Mitigation: the lockfile resolves Loom 0.7.3, whose atomics
+  expose `try_update`, so the generation counter uses one compare-exchange
+  update under both builds and `make check-loom-warnings` passes.
 - Risk: a root development dependency on `crates/wireframe-toys` (which
   depends on the root crate) confuses the `lading` publish tool or the
   feature-gate script. Severity: medium. Likelihood: low. Mitigation: `EP-M0`
@@ -473,6 +474,29 @@ Design decisions made in this plan:
   parsing error text; the label vocabulary is the one the error enum already
   defines. Clean close and cancellation increment no series. Date/Author:
   2026-12-24, implementation agent after CodeRabbit pre-merge review.
+- D14. Decision: close the four completeness and proof assessment findings in
+  the implementation rather than in documentation alone:
+  1. The inbound byte cap counts bytes a decoder consumes into its own state
+     for the frame in progress, so an incremental decoder cannot exceed the
+     cap, and end of stream with consumed bytes or buffered bytes is a
+     truncated frame. Because the driver resets the count when it receives a
+     frame, the `NativeDecoder` contract requires bytes past the yielded frame
+     to stay in the driver buffer; a decoder holding bytes for a later frame
+     would hide them from both the cap and the end-of-stream check.
+  2. `NativeDriver::release_pending` catches a panic from `adapter.abandon`,
+     reports one torn-state error event for the remaining contexts and stops
+     calling the torn adapter; the shared lifecycle also catches a panic from
+     `ConnectionDriver::finish`, still finalizes teardown, and re-raises the
+     processing panic when there is one (otherwise the cleanup panic).
+  3. The Kani harnesses assert the exact `issue` and `settle` transitions, the
+     returned ticket and the successful settle generation, with a symbolic
+     runtime limit; each mutation named in the Verification plan was run and
+     observed to fail.
+  4. The generation source fails closed at exhaustion through a counter type
+     that accepts an arbitrary start for boundary tests.
+  Rationale: each finding identified a real gap between the plan's contract and
+  the shipped code; fixing the code keeps the contract honest. Date/Author:
+  2026-12-24, implementation agent after CodeRabbit assessments.
 
 Decisions only the owner can make. Each has a recommended default; the plan
 assumes the default unless told otherwise.
@@ -556,7 +580,33 @@ Conformance check at closure:
   occurred during implementation because the work was already integrated; this
   is recorded here for review.
 
-Gate transcript on the final tree (outputs captured under `/tmp`):
+Gate transcript on the tree after the assessment repairs (2026-12-24, outputs
+captured under `/tmp`):
+
+```plaintext
+make check-fmt                    pass (172 Markdown files unchanged, Rust fmt pass)
+make markdownlint                 pass (spelling gate pass, 0 issues in 172 files)
+make nixie                        pass (Mermaid diagrams validated)
+make lint                         pass (rustdoc, Clippy, Whitaker, python docs,
+                                  yamllint, actionlint)
+make test                         pass (4153 passed, 0 failed, 6 ignored, 153 binaries)
+make test-bdd                     pass (380 passed, 0 failed)
+make test-ui                      pass (trybuild fixtures, connector UI, loom surface)
+make test-doc                     pass (727 passed, 0 failed, 122 ignored)
+make test-wireframe-testing       pass (198 passed, 0 failed)
+make test-verification            pass (45 unit, 4 actor, 2 harness, 1 doctest)
+make test-documentation-contracts pass (141 + 159 passed, 2 ignored)
+make test-workflow-contracts      pass (657 passed)
+make test-release-scripts         pass (266 passed)
+make test-feature-gate            pass
+make test-pool-no-metrics         pass
+make check-loom-warnings          pass (both Loom configurations with -Dwarnings)
+make unsafe-boundary              pass
+make formal-pr                    pass (Kani 0.68.0: 629/4, 583/4, 676/1, 588/6 checks
+                                  passed with all covers; Verus: 24 verified, 0 errors)
+```
+
+Gate transcript on the final tree at closure (outputs captured under `/tmp`):
 
 ```plaintext
 make check-fmt                    pass (172 Markdown files unchanged, Rust fmt pass)
@@ -816,7 +866,11 @@ leaving the state unchanged:
 
 A ticket also carries the generation of the ledger that issued it; `settle` on
 a ticket of another generation fails with `ForeignSession`. Generations come
-from a process-wide counter, so two live ledgers never share one.
+from a process-wide counter that never wraps or reissues a value: it reserves
+`0` and `u64::MAX` as sentinels and returns `None` once the space is exhausted,
+so two live ledgers never share one. Exhaustion fails the connection closed with
+`ResourceExhausted { kind: SessionGenerations }` before the adapter is opened,
+and is tested at the boundary with an injectable `GenerationCounter`.
 
 ### Invariants and lemmas
 
@@ -858,8 +912,9 @@ from a process-wide counter, so two live ledgers never share one.
   order and report closure as documented by Tokio.
 - `AXIOM-unwind`: the build uses unwinding panics. Under `panic = "abort"`
   no cleanup runs; this is an accepted, already documented gap.
-- `AXIOM-atomic`: `AtomicU64::fetch_add` is atomic and returns distinct
-  previous values to concurrent callers.
+- `AXIOM-atomic`: `AtomicU64::try_update` is atomic; a counter whose update
+  accepts each value only while it is unused yields distinct previous values to
+  concurrent callers and refuses once the sentinels are reached.
 - `AXIOM-tools`: Kani 0.68.0 and the pinned Verus are sound for the features
   used. Their internals are not verified here.
 
@@ -872,21 +927,49 @@ Ledger step on production code: `L-step`, `L-fresh`, the three invariants and
 - Rationale: the ledger is a small pure state machine. An inductive step from
   an arbitrary invariant-satisfying state covers traces of every length for the
   checked capacity, which a five-step trace harness would not.
-- Domain: capacity 3; symbolic `next_ordinal` over all `u64`; symbolic slot
-  contents constrained to satisfy the invariant; one symbolic operation with a
-  symbolic ticket.
+- Domain: capacity 3; symbolic `next_ordinal` over all `u64`; symbolic runtime
+  limit in `1..=3` (so the capacity test is not redundant with the slot
+  search); symbolic slot contents constrained to satisfy the invariant; one
+  symbolic operation with a symbolic ticket.
 - Artefact: `src/adapter/ledger/kani.rs` under `#[cfg(kani)]`, with harnesses
   `verify_issue_preserves_invariant`, `verify_settle_preserves_invariant`,
   `verify_close_preserves_invariant` and `verify_failed_operation_is_identity`.
 - Evidence: `make check-kani-version`, then
   `cargo kani --harness <name> --exact` for each, reporting
   `VERIFICATION:- SUCCESSFUL` with every `kani::cover!` reported `SATISFIED`.
+- Refinement postconditions: a successful `issue` must return the ticket
+  `(before_next, GENERATION)`, increment `next_ordinal` by one, leave the open
+  flag unchanged, raise the occupied count by one, hold the new ordinal, and
+  preserve every earlier ordinal (`assert_issue_matches_model`). A successful
+  `settle` must remove the named ordinal, lower the occupied count by one,
+  preserve every other ordinal, and leave `next_ordinal` and the open flag
+  unchanged (`assert_settle_matches_model`). The close harness settles the
+  first occupied ordinal and checks the same settle postcondition; the settle
+  harness asserts that a successful result is never a foreign-generation
+  ticket. Each Kani run reports six unreachable checks: five
+  `ptr_offset_from::<()>` assertions and one `fmt::Arguments::from_str`
+  shift-left assertion in standard-library code reached only on an assertion's
+  formatting path.
 - Non-vacuity: `kani::cover!` for `Saturated`, `Exhausted`, `AlreadySettled`,
   `NeverIssued`, `ForeignSession`, `Closed`, a successful issue into the last
-  free slot, and a drained-empty ledger. One committed mutation per harness
-  must make it fail: settle leaves the slot occupied; issue ignores the phase;
-  `wrapping_add` in place of the checked add; `>` for `>=` in the capacity
-  test; the generation check removed.
+  free slot, and a drained-empty ledger. Each committed mutation below was
+  applied to production `src/adapter/ledger/mod.rs` on 2026-12-24, run against
+  the named harness, observed to report `VERIFICATION:- FAILED`, and reverted:
+
+  | Mutation                               | Harness                             | Failing check                               |
+  | -------------------------------------- | ----------------------------------- | ------------------------------------------- |
+  | settle leaves the slot occupied        | `verify_settle_preserves_invariant` | `!holds_ordinal(&after.slots, ordinal)`     |
+  | issue ignores the closed flag          | `verify_issue_preserves_invariant`  | `before_open`                               |
+  | `wrapping_add` replaces `checked_add`  | `verify_issue_preserves_invariant`  | `ordinal < ledger.next_ordinal`             |
+  | `>` replaces `>=` in the capacity test | `verify_issue_preserves_invariant`  | `ledger.occupied_count() <= ledger.limit()` |
+  | generation check removed from `settle` | `verify_settle_preserves_invariant` | `ticket.generation() == GENERATION`         |
+
+  Two of these mutations initially survived: the capacity mutation was masked
+  by the slot search while the runtime limit was fixed at the compile-time
+  capacity, and the generation mutation returned `NeverIssued` instead of
+  `ForeignSession` without any postcondition checking the error class. The
+  symbolic runtime limit and the generation postcondition were added to close
+  both gaps; the other four mutations failed on the first attempt.
 
 Ledger over long traces and varying capacities: the same properties.
 
@@ -921,8 +1004,13 @@ Driver settlement: `INV-driver-once`.
 - Evidence: `cargo test --test native_driver settlement_faults`. The oracle is
   the counters: for every witness, `complete + abandon == 1` and `drop == 1`.
 - Non-vacuity: classification requires every fault kind and at least one
-  multi-dispatch frame. Seeded faults that must be caught: skipping `abandon`
-  on the write-error path, and dropping untaken actions after a close.
+  multi-dispatch frame. Seeded faults applied on 2026-12-24 and observed to
+  fail: skipping `abandon` entirely in `release_pending` fails
+  `settlement_faults::property::generated_fault_scripts_settle_every_witness_once`;
+  continuing past a close action instead of stopping fails
+  `settlement_faults::early_close_abandons_remaining_accepted_contexts_as_closed`;
+  and reversing the action loop in `Session::run_actions` fails
+  `ordering::actions_within_one_frame_run_in_emission_order`.
 
 Unbounded trace theorem: `L-trace-once`, `L-no-issue-after-close` and
 `L-drain-total`, for every capacity and every trace length.
@@ -954,10 +1042,13 @@ Ordering, flush and cleanup: `INV-order`.
 - Method: real-socket tests.
 - Artefact: `tests/native_driver/ordering.rs`, plus the toy fixtures.
 - Evidence: a peer pipelines two requests in one write and reads the replies in
-  request order; a control frame followed by a dispatch arrives before the
+  request order; one frame's control action and dispatch reply arrive in
+  emission order; a control frame followed by a dispatch arrives before the
   handler is released (the handler blocks on a test-held gate); teardown
   observes the transport already closed.
-- Non-vacuity: reversing the action iteration order must fail the test.
+- Non-vacuity: reversing the action iteration order fails
+  `ordering::actions_within_one_frame_run_in_emission_order` (observed
+  2026-12-24).
 
 Identifier preservation: `INV-identity`.
 
@@ -966,8 +1057,11 @@ Identifier preservation: `INV-identity`.
 - Artefact: `crates/wireframe-toys/tests/identity_properties.rs`.
 - Evidence: the request bytes are built by the test from the specification
   layout, not by the toy encoder; the reply's identifier bytes must equal them.
-- Non-vacuity: a seeded fault that replies with the ticket ordinal instead of
-  the transaction identifier must fail.
+- Non-vacuity: the planned seeded fault of replying with the ticket ordinal is
+  not expressible to an adapter, because `OperationTicket` exposes no numeric
+  accessor by design (the compile-fail fixture pins that). Replacing the echoed
+  transaction identifier with a fixed value in `ModbusAdapter::complete` failed
+  both boundary `rstest` cases and the `proptest` (observed 2026-12-24).
 
 Type-level requirements: `REQ-native-types`, `REQ-ticket-local`, and the
 three-parameter server.
@@ -1632,3 +1726,16 @@ and nothing else.
   placeholder paragraph and recorded the Kani 0.68.0 pin reason and the
   `make install-kani` digest workaround. Signposted the native adapter boundary
   in the migration guide under "Adopt what is new".
+- 2026-12-24: addressed the CodeRabbit completeness and proof assessments. Added
+  D14 and the four repairs: inbound-cap byte accounting across decoder-owned
+  state with incremental-decoder and EOF tests; a guarded `abandon` and a
+  guarded lifecycle `finish` that preserve teardown and the original panic;
+  Kani refinement postconditions with a symbolic runtime limit and recorded
+  mutation failures; and a fail-closed, injectable generation counter with
+  `ResourceKind::SessionGenerations`. Added the EP-M1
+  `connection_spawner_service_tests.rs` stub-service test, the EP-M4
+  backpressured-write drain test, the EP-M6 `hotline_silent_consume.rs`
+  two-facade `FX-HL-05` test, and the `ordering.rs` emission-order case used by
+  the mutation check. Recorded the seeded-fault and mutation results in the
+  Verification plan and updated the guides, RFC outcome and ADR addendum. Plan
+  revision blob recorded in the ledger after commit.

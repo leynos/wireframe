@@ -3,6 +3,9 @@
 //! The driver owns the read buffer and enforces the inbound byte cap: a
 //! decoder error is malformed input, a buffer that cannot hold the next frame
 //! is resource exhaustion, and a transport failure is distinct from both.
+//! Bytes a decoder consumes into its own state are counted toward the cap of
+//! the frame in progress, so an incremental decoder cannot exceed the cap or
+//! hide a truncated frame at end of stream.
 
 use bytes::BytesMut;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -38,17 +41,23 @@ where
     D: NativeDecoder,
 {
     let mut chunk = [0_u8; READ_CHUNK];
+    // Bytes the decoder consumed into its own state for the frame in progress.
+    let mut consumed = 0_usize;
     loop {
-        if let Some(frame) = accept_frame(decoder, buf)? {
-            return Ok(Some(frame));
+        let before = buf.len();
+        match accept_frame(decoder, buf)? {
+            Some(frame) => return Ok(Some(frame)),
+            None => consumed = consumed.saturating_add(before.saturating_sub(buf.len())),
         }
-        if buf.len() >= inbound_cap {
+        let buffered = consumed.saturating_add(buf.len());
+        if buffered >= inbound_cap {
             return Err(NativeSessionError::ResourceExhausted {
                 kind: ResourceKind::InboundBytes,
             });
         }
-        if !fill_chunk(reader, buf, &mut chunk, inbound_cap).await? {
-            return eof_result(buf);
+        let limit = inbound_cap.saturating_sub(buffered);
+        if !fill_chunk(reader, buf, &mut chunk, limit).await? {
+            return eof_result(buf, consumed);
         }
     }
 }
@@ -73,13 +82,12 @@ async fn fill_chunk<R>(
     reader: &mut R,
     buf: &mut BytesMut,
     chunk: &mut [u8; READ_CHUNK],
-    inbound_cap: usize,
+    allowance: usize,
 ) -> Result<bool, NativeSessionError>
 where
     R: AsyncRead + Unpin,
 {
-    let remaining = inbound_cap.saturating_sub(buf.len());
-    let limit = remaining.min(READ_CHUNK);
+    let limit = allowance.min(READ_CHUNK);
     let (target, _) = chunk.split_at_mut(limit);
     let read = reader
         .read(target)
@@ -95,9 +103,9 @@ where
     Ok(true)
 }
 
-/// Report clean end of stream for an empty buffer, or a truncated frame.
-fn eof_result<T>(buf: &BytesMut) -> Result<Option<T>, NativeSessionError> {
-    if buf.is_empty() {
+/// Report clean end of stream for an empty frame, or a truncated frame.
+fn eof_result<T>(buf: &BytesMut, consumed: usize) -> Result<Option<T>, NativeSessionError> {
+    if consumed == 0 && buf.is_empty() {
         Ok(None)
     } else {
         Err(NativeSessionError::malformed(TruncatedFrame))

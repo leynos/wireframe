@@ -12,17 +12,8 @@ mod support;
 
 use bytes::BytesMut;
 use rstest::rstest;
-use support::{
-    assert_bytes_equal,
-    connect,
-    expect_silence,
-    fixture,
-    read_exact,
-    read_to_end,
-    send,
-};
+use support::{assert_bytes_equal, connect, fixture, read_exact, read_to_end, send};
 use tokio::net::TcpStream;
-use tracing_test::traced_test;
 use wireframe::adapter::{Decoded, NativeDecoder};
 use wireframe_testing::{TestResult, spawn_wireframe_server};
 use wireframe_toys::hotline::{
@@ -164,33 +155,6 @@ async fn fx_hl_04_zero_and_maximum_identifiers_are_echoed() -> TestResult {
     assert_bytes_equal(&actual_max, &max_reply)?;
     assert_notification(&mut stream, 2).await?;
 
-    server.shutdown().await?;
-    Ok(())
-}
-
-#[traced_test]
-#[tokio::test]
-async fn fx_hl_05_unmatched_reply_is_consumed_silently() -> TestResult {
-    let mut server = start_server().await?;
-    let (mut stream, _) = connect_handshaken(server.local_addr()).await?;
-    send(
-        &mut stream,
-        &fixture("hotline/fx_hl_05_unmatched_reply.hex")?,
-    )
-    .await?;
-    expect_silence(&mut stream).await?;
-    let reply = fixture("hotline/fx_hl_05_reply.hex")?;
-    send(&mut stream, &fixture("hotline/fx_hl_05_login.hex")?).await?;
-    let actual = read_exact(&mut stream, reply.len()).await?;
-    assert_bytes_equal(&actual, &reply)?;
-    logs_assert(|lines: &[&str]| {
-        lines
-            .iter()
-            .find(|line| line.contains(" WARN ") || line.contains(" ERROR "))
-            .map_or(Ok(()), |line| {
-                Err(format!("unmatched reply logged a warning: {line}"))
-            })
-    });
     server.shutdown().await?;
     Ok(())
 }

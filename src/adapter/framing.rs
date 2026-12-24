@@ -79,9 +79,17 @@ impl Default for FrameLimits {
 
 /// Decodes bounded inbound bytes into complete native frames.
 ///
-/// A decoder is called with the driver-owned buffer and retains incomplete
-/// bytes itself. Every error is treated as malformed input; transport errors
-/// arise only from the driver's own reads and writes.
+/// A decoder is called with the driver-owned buffer and may retain incomplete
+/// bytes in its own state. Bytes it consumes count toward the inbound byte cap
+/// of the frame in progress, so an incremental decoder cannot exceed the cap;
+/// ending the stream with a frame in progress is malformed input even when the
+/// driver-owned buffer is empty. Every error is treated as malformed input;
+/// transport errors arise only from the driver's own reads and writes.
+///
+/// When returning a frame, the decoder is responsible for the bytes of that
+/// frame alone. Any bytes past the frame must stay in `src`, because the driver
+/// resets the frame-in-progress count when it receives a frame and cannot see
+/// bytes the decoder holds for a later frame.
 pub trait NativeDecoder: Send {
     /// Complete inbound frame type.
     type Frame;
