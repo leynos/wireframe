@@ -440,6 +440,10 @@ Implementation notes (2026-12-24):
   for the inbound seam. The focused copied-bytes suite passed 51 tests after
   the fix, and the clean final gate run is recorded in
   `/tmp/wireframe-111-m3.final/`.
+- After that clean run, main advanced to `ee8c286e` (shared frame-length range
+  policy). Merging it auto-merged `docs/developers-guide.md` and
+  `src/client/tests/mod.rs` without conflicts; the final gates were repeated on
+  the merged tree and are recorded in the same final log directory.
 
 ## Surprises & discoveries
 
