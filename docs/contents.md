@@ -117,6 +117,9 @@ reference when navigating the project's design and architecture material.
   values, and the expiry counter.
 - [ADR 032: per-connection inactivity deadline][adr-032]
   Accepted connection-scoped deadline, activity rules, and expiry hook.
+- [ADR 033: shared packet payload storage for outbound fragmentation][adr-033]
+  Accepted outbound packet owner and shared views for server and client
+  fragmentation, with residual copies retained.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
@@ -130,6 +133,7 @@ reference when navigating the project's design and architecture material.
 [adr-029]: adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md
 [adr-031]: adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md
 [adr-032]: adrs/adr-0032-per-connection-inactivity-deadline.md
+[adr-033]: adrs/adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md
 
 ## Execution plans
 

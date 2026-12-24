@@ -611,8 +611,8 @@ All notable changes to this project will be documented in this file.
 - **Breaking:** `benchmark_counters::CopiedBytes` gains a `deserialized` field,
   and `benchmark_counters::record_deserialized` records the payload a decoded
   frame materializes. The zero-copy copied-byte gate therefore covers four
-  seams rather than three, including the inbound copy that roadmap item
-  `11.1.1` removes. A `benchmark-counters` build that constructs `CopiedBytes`
+  seams rather than three, including the inbound copy that a later envelope
+  migration removes. A `benchmark-counters` build that constructs `CopiedBytes`
   exhaustively must name the new field; see the
   [v0.3-to-v0.4 migration guide](docs/v0-4-0-migration-guide.md#copied-byte-counters).
   The same change adds a buffer-identity and allocation-invariant gate to

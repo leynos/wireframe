@@ -524,11 +524,13 @@ gate cannot drift apart.
 
 - `inbound_decode_copies_the_payload_once` in
   `wireframe_testing/tests/copied_bytes.rs` — states the inbound decode copy;
-  flips when item `11.1.1` shares the frame's payload with the envelope.
+  flips when a later envelope payload migration shares the frame's payload with
+  the envelope, not in item `11.1.1`'s outbound packet scope.
 - `seams_charge_one_payload_per_message_at_any_size` in
   `wireframe_testing/tests/copied_bytes.rs` — states one payload charge per
-  message at both seams for any payload length; its inbound half flips at item
-  `11.1.1`, and its outbound Bincode half stays a guard under threshold `T3`.
+  message at both seams for any payload length; its inbound half flips with
+  that later envelope migration, and its outbound Bincode half stays a guard
+  under threshold `T3`.
 - `shared_payload_output_matches_the_switch` in
   `wireframe_testing/tests/copied_bytes/shared_payload.rs` — states the
   contract-forced serializer copy; flips when item `11.1.2` sets

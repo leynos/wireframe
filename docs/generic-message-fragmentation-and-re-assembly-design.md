@@ -359,6 +359,39 @@ The outbound path is simpler and purely procedural.
    - Each fully formed fragment is then passed individually to the next
      codec.
 
+### 5.3 Shared packet storage (December 2026)
+
+The two internal outbound packet paths — the server's `fragment_packet` used by
+`DefaultFragmentAdapter` and the client's `send_fragmented` used by
+`ClientAssembly` — fragment one immutable `bytes::Bytes` payload instead of
+copying every chunk into a new vector. The decision is recorded in
+[ADR 033](adrs/adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md).
+
+A crate-private `SharedPacket` owns a packet's route identifier, optional
+correlation identifier, and payload `Bytes`. Consuming `FragmentParts` into the
+owner adopts the vector through `Bytes::from` without copying. The checked
+cursor walk lives once in `src/fragment/plan.rs`; both the public
+`Fragmenter::fragment_bytes` path and the crate-private
+`Fragmenter::fragment_shared` path validate every range and index through it.
+The public path still copies each validated range into an owned `FragmentFrame`
+because its borrowed input may not outlive the batch. The shared path returns
+`SharedFragmentBatch::Singleton` without making any views when the payload fits
+one fragment, and otherwise returns `SharedFragment` views made with
+`Bytes::slice` after bounds validation. `Fragmenter::with_fresh_id` keeps one
+identifier allocation per call, including empty and singleton input.
+
+The server path encodes each borrowed view into the contiguous wire payload at
+`encode_fragment_payload` and rebuilds packets with the owner's route and
+correlation; a singleton recovers the sole payload vector at `FragmentParts`
+reconstruction. The client decodes into the same owner, keeps the original
+serialized frame bytes for singleton sends, and carries the packet's route and
+correlation separately from the request hook correlation. Views are batch-local
+and never stored on connection state.
+
+Residual copies remain deliberate: `encode_fragment_payload` still builds each
+contiguous wire vector, the public `Fragmenter` path still yields owned frames,
+and serializer output remains `Vec<u8>` until roadmap item `11.1.2`.
+
 ## 6. Synergy with other 1.0 features
 
 This feature is designed as a foundational layer that other features build upon.

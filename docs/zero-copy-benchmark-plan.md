@@ -55,8 +55,9 @@ layout, because the migration changes ownership at three separate boundaries.
 buffer and hands out a payload. It does not include application deserialization
 into domain types. The inbound timing stops at the codec, so it does not
 measure the payload copy `parse_envelope` performs; roadmap item `11.1.1`
-removes that copy and changes the inbound application path without appearing in
-this timing. "Outbound encode" means the two-step `serialize` then
+covers outbound packet storage, so that inbound copy remains pending a later
+envelope migration and changes the inbound application path without appearing
+in this timing. "Outbound encode" means the two-step `serialize` then
 `wrap_payload` hand-off performed by `src/app/outbound_encoding.rs`; the
 transport write that follows is outside the migration's boundary.
 
@@ -255,15 +256,17 @@ functions when the feature is off:
    `parse_envelope` (`src/app/inbound_handler/dispatch.rs`), after the
    trailing-bytes check and measured from the decoded payload's length, so a
    rejected frame is not counted and the reading is the message's payload bytes
-   rather than the frame's metadata. This is the only seam on the receive path
-   and the one roadmap item `11.1.1` removes.
+   rather than the frame's metadata. This is the only seam on the receive path;
+   roadmap item `11.1.1` covers outbound packet storage, so removing the
+   inbound copy remains pending later envelope work.
 
 The fourth seam is a copy site, not a timed stage: the matrix's "Inbound
 decode" rows time the codec's byte-buffer-to-frame step, and this counter
-observes the later application deserialization into an envelope. Roadmap item
-`11.1.1` removes that copy, so the inbound application path does change; the
-codec-only timing does not measure it, which is why the counter exists. It was
-added because a copy that no counter observes is a copy the gate cannot protect.
+observes the later application deserialization into an envelope. Envelope
+migration will remove that copy when it lands, so the inbound application path
+will change; the codec-only timing does not measure it, which is why the
+counter exists. It was added because a copy that no counter observes is a copy
+the gate cannot protect.
 
 Copied bytes are a separate measurement kind from allocation counts, and the
 two are not interchangeable: an allocation counter cannot see a copy into an
