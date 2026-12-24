@@ -210,6 +210,8 @@ plan records a numeric revision.
 - [x] (2026-12-23 22:30Z) Expert design review by three reviewers across six
   lenses; plan revised. The recommendation changed to evidence-only closure; see
   `D8`.
+- [x] (2026-12-24 09:00Z) Owner decided that the client and server are
+  symmetrical under ADR 010 (`D9`); plan revised.
 - [ ] Owner decides `D1` and approves the plan.
 - [ ] `EP-M1` Evidence: characterization suites, witnesses, bridge experiment.
 - [ ] `EP-M2` Documentation and delivery closure.
@@ -280,9 +282,11 @@ plan records a numeric revision.
   - Rationale for B: ADR 010 governs the server actor and driver, which are
     aligned; the remaining risk is that the alignment is unproven and
     unrecorded. B removes that risk with no production diff and no conflict
-    with open work. Extending "sole emitter" to the client is an
-    interpretation of the ADR, and the owner should make it explicitly.
-  - Date/Author: 2026-12-23, planning agent; awaiting owner.
+    with open work. Under `D9` the client is part of the boundary, so B
+    records the client's missing driver as an open gap and does not claim the
+    client half is implemented.
+  - Date/Author: 2026-12-23, planning agent; revised 2026-12-24 after `D9`;
+    awaiting owner.
 - D2. Decision: under Option B the storage witnesses span call sites, not
   codecs. Rationale: `wrap_payload` reuse is already pinned in
   `src/codec/tests/mod.rs`; the only place a hidden copy could appear is
@@ -325,6 +329,29 @@ plan records a numeric revision.
   ADR addendum goes before `## Amendments`; budgets raised and the document
   shortened. Rejected: pulling the 11.2.3 guard forward (`D6`). Date/Author:
   2026-12-23, planning agent and review panel.
+
+- D9. Decision (owner, 2026-12-24): ADR 010's "codec driver" covers the
+  client. The client and server are intended to be symmetrical. Consequences:
+  - The client does not yet meet the boundary. It has no single owner of
+    `framed` and `codec`: `write_frame`, `emit_stream_frame`, `call_payload`
+    and `call_payload_inner` each wrap and emit. This is recorded as
+    `GAP-client-driver`.
+  - Evidence-only closure (Option B) cannot close `GAP-client-driver`. Under
+    B, the ADR addendum states the symmetry, lists the client sites as
+    deviations to be removed, and names the item that removes them; `EP-M1`'s
+    client suite and witness become the characterization that refactor must
+    keep green.
+  - The recommendation becomes "B now, then C": deliver the evidence in this
+    item, and deliver the client codec-driver type as a separate roadmap item
+    sequenced after pull request 1109, which rewrites the same client send
+    functions. Whether 11.2.1 may be ticked before the client item lands, or
+    must stay open until it does, is the owner's call (`Owner decisions`).
+    The planning agent's view: 11.2.1's text names "the runtime", so it should
+    stay unticked until the client item lands, unless the roadmap is edited to
+    split the client half out.
+  - This plan does not edit `docs/roadmap.md` to add that item; it proposes
+    the wording in `EP-M2` for the owner to accept.
+  Date/Author: 2026-12-24, owner; consequences drafted by the planning agent.
 
 ## Outcomes & retrospective
 
@@ -498,7 +525,9 @@ Requirements:
 Gaps: `GAP-bridge-proof` (no evidence that production compiles without the
 bridge); `GAP-socket-evidence` (no real-socket suite pins the boundary);
 `GAP-copy-witness` (no witness spans a producer-to-sink call site);
-`GAP-adr-inventory` (the ADR's call-site inventory is stale).
+`GAP-adr-inventory` (the ADR's call-site inventory is stale);
+`GAP-client-driver` (the client has no single codec driver; recorded here and
+in the addendum, closed by the follow-on item in `D9`, not by this plan).
 
 ```plaintext
 REQ-bridge-free     -> GAP-bridge-proof    -> EP-M1 -> EV-bridge-independence
@@ -834,11 +863,14 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
    heading; leave the Status paragraph and every accepted section unchanged.
    The addendum names what it supersedes (the "Tracked transport-frame call
    sites" section and the Decision Outcome sentence beginning "Today the only
-   production `FrameCodec::wrap_payload` caller"); states the boundary as
-   implemented (server packet path, client packet-path sites, already-native
-   paths); records the bridge-independence result and that both `Vec<u8>`
-   implementations must move together in 11.2.2; states that 11.2.2 and 11.2.3
-   remain open and what each now targets; and claims no copy removal.
+   production `FrameCodec::wrap_payload` caller"); states that the boundary
+   covers client and server symmetrically (`D9`); describes the server as
+   implemented (packet path and already-native paths) and the client as not yet
+   conforming, listing its packet-path sites as deviations and naming the item
+   that will give the client one codec driver; records the bridge-independence
+   result and that both `Vec<u8>` implementations must move together in 11.2.2;
+   states that 11.2.2 and 11.2.3 remain open and what each now targets; and
+   claims no copy removal.
 3. Update the "Actor and codec-driver boundary" section of
    `docs/developers-guide.md` in prose and inline code only (no new fence, so no
    `tested-example` marker is needed): the two provenances, where the new
@@ -858,10 +890,16 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
    ```
 
    It must print nothing.
-6. Only when every evidence identifier is recorded in `Artefacts and notes`:
-   tick 11.2.1 in `docs/roadmap.md`, run the full gates, reconcile
-   `Conformance basis`, and set the status to `COMPLETE`. Leave 11.2.2 and
-   11.2.3 unchecked.
+6. Propose, in the pull request description and not in `docs/roadmap.md`
+   unless the owner has accepted it, the follow-on roadmap item: "Give the
+   client one codec driver that owns framing and emission, symmetrical with the
+   server's, so no client send path calls `FrameCodec::wrap_payload` outside
+   it. Requires 11.1.1."
+7. Only when every evidence identifier is recorded in `Artefacts and notes`,
+   and only if the owner has said 11.2.1 may close before the client driver
+   exists: tick 11.2.1 in `docs/roadmap.md`. In either case run the full gates,
+   reconcile `Conformance basis`, and set the status to `COMPLETE`. Leave
+   11.2.2 and 11.2.3 unchecked.
 
 ## Milestones and plateaus
 
@@ -1035,8 +1073,10 @@ Only the owner can decide the following. Nothing needs a command run by hand.
 1. Choose the scope in `D1`: B (recommended), A, C, or D. Expected result:
    the status becomes `APPROVED` with the option recorded, or the plan is
    revised.
-2. Say whether ADR 010's "codec driver" is meant to cover the client. The
-   addendum's wording depends on it (`D7`).
+2. Decided on 2026-12-24 (`D9`): the client is covered and the two sides are
+   symmetrical. Follow-up decision: under Option B, may 11.2.1 be ticked once
+   the evidence and addendum land, with the client driver tracked as a new
+   roadmap item, or must it stay open until the client driver exists?
 3. Confirm an ADR 010 addendum is the right record, or ask for a new ADR.
 4. Confirm the `wrap_payload` guard stays in 11.2.3 (`D6`).
 5. Assign owners for the findings in `D5`; none belongs to this item.
@@ -1067,3 +1107,11 @@ recommends evidence-only closure, moves the seam to an appendix as an owner
 option, replaces the Red-Green stage with seeded-fault controls, and adds a
 generic test harness and a stricter bridge experiment. Remaining work is
 unchanged in kind: the owner decides `D1`, then `EP-M1` and `EP-M2` run.
+
+2026-12-24, revision 3. The owner confirmed that ADR 010's codec driver covers
+the client and that client and server are symmetrical (`D9`). The plan now
+records the client's missing driver as `GAP-client-driver`, has the addendum
+state the symmetry and list the client sites as deviations, proposes the client
+driver as a follow-on item after pull request 1109, and asks whether 11.2.1 may
+be ticked before that item lands. `EP-M1` is unchanged; `EP-M2` gains the gap
+record and the proposed roadmap wording.
