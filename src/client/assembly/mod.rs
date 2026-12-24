@@ -34,7 +34,13 @@ use tokio::time::Sleep;
 use super::ClientError;
 use crate::{
     app::Envelope,
-    fragment::{FragmentBatch, FragmentationConfig, Fragmenter, Reassembler},
+    fragment::{
+        Fragmentable,
+        FragmentationConfig,
+        Fragmenter,
+        Reassembler,
+        shared::{SharedFragment, SharedPacket},
+    },
     message_assembler::{MessageAssembler, MessageAssemblyState},
 };
 
@@ -360,33 +366,33 @@ fn new_reassembler(config: FragmentationConfig) -> Reassembler {
 
 /// Outbound preparation for the fragment stage.
 impl<S> ClientAssembly<S> {
-    /// Decode a serialized outbound message into its envelope.
+    /// Decode a serialized outbound message into its shared packet owner.
     pub(crate) fn decode_outbound(
         &self,
         serializer: &S,
         bytes: &[u8],
-    ) -> Result<Envelope, ClientError> {
+    ) -> Result<SharedPacket, ClientError> {
         let ops = self
             .ops
             .as_ref()
             .ok_or_else(ClientError::assembly_disabled)?;
         ops.decode(serializer, bytes)
-            .map(|(envelope, _consumed)| envelope)
+            .map(|(envelope, _consumed)| SharedPacket::from_parts(envelope.into_fragment_parts()))
             .map_err(ClientError::FragmentPrepare)
     }
 
-    /// Split an envelope into transport fragments, or return `None` when it
-    /// fits in one frame and should be sent unchanged.
+    /// Split a shared packet into transport fragments, or return `None` when
+    /// it fits in one frame and should be sent unchanged.
     pub(crate) fn fragment_outbound(
         &self,
-        envelope: &Envelope,
-    ) -> Result<Option<FragmentBatch>, ClientError> {
+        packet: &SharedPacket,
+    ) -> Result<Option<Vec<SharedFragment>>, ClientError> {
         let Some(fragmenter) = self.fragmenter.as_ref() else {
             return Ok(None);
         };
         let batch = fragmenter
-            .fragment_bytes(envelope.payload_bytes())
+            .fragment_shared(packet.payload())
             .map_err(|err| ClientError::FragmentPrepare(Box::new(err)))?;
-        Ok(batch.is_fragmented().then_some(batch))
+        Ok(batch.into_fragmented())
     }
 }

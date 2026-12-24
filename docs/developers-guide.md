@@ -719,6 +719,39 @@ so a terminal first fragment follows the same index rule as a partial one. The
 [fragment design](generic-message-fragmentation-and-re-assembly-design.md)
 describes the surrounding reassembly boundary.
 
+### Shared outbound packet storage
+
+The server `fragment_packet` path and the client `send_fragmented` path share
+one payload allocation across a fragment batch. `src/fragment/shared.rs` holds
+the crate-private `SharedPacket` owner (route, correlation and `bytes::Bytes`),
+`SharedFragment` views, and `SharedFragmentBatch`; the checked cursor walk
+lives in `src/fragment/plan.rs` and feeds both the public owned
+`Fragmenter::fragment_bytes` path and the crate-private
+`Fragmenter::fragment_shared` path. `Fragmenter::with_fresh_id` is the one
+identifier allocation point for a fragmentation call.
+
+Keep views batch-local: a `SharedFragment` borrows the owner's allocation and
+must not be stored on `ClientAssembly`, `FramePipeline`, or any other
+connection state. Pass a view to `encode_fragment_payload` by borrow rather
+than copying it. Singleton payloads take no views, and
+`SharedPacket::into_fragment_parts` recovers the sole vector for pass-through
+at the existing `FragmentParts` boundary. `encode_fragment_payload` still
+materializes the contiguous wire vector, and the public `Fragmenter` API still
+returns owned frames for short-lived borrowed inputs; serializer output stays
+`Vec<u8>` until roadmap item `11.1.2`; and `ClientAssembly::decode_outbound`
+still copies the payload through `parse_envelope` into a fresh `Envelope`
+vector. Shared views span the fragment batch from that decoded owner onward, so
+the outbound path is not end-to-end copy-free. See
+[ADR 033](adrs/adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md)
+and the
+[fragment design](generic-message-fragmentation-and-re-assembly-design.md#53-shared-packet-storage-december-2026).
+
+Evidence for this boundary is sampled: pointer-sharing unit tests check view
+addresses against the live owner, a `proptest` compares against a slice
+`chunks` oracle, driver and behaviour tests cover failure classification, and a
+loopback TCP capture pins the wire bytes. No new Kani or Verus obligation is
+introduced because the partition arithmetic and errors are reused.
+
 ### Inactivity deadline
 
 `src/inactivity/` owns the per-connection inactivity deadline recorded in

@@ -4,7 +4,14 @@
 //! function used by both the connection actor and the application layer to
 //! split oversized payloads into transport-safe fragment frames.
 
-use super::{FragmentationError, Fragmenter, encode_fragment_payload};
+use super::{
+    FragmentationError,
+    Fragmenter,
+    encode_fragment_payload,
+    shared::{SharedFragment, SharedFragmentBatch, SharedPacket},
+};
+#[cfg(test)]
+use super::{MessageId, plan::FragmentCursor};
 
 /// Component values extracted from or used to build a [`Fragmentable`] packet.
 ///
@@ -83,29 +90,66 @@ pub fn fragment_packet<E: Fragmentable>(
     fragmenter: &Fragmenter,
     packet: E,
 ) -> Result<Vec<E>, FragmentationError> {
-    let parts = packet.into_fragment_parts();
-    let id = parts.id();
-    let correlation = parts.correlation_id();
-    let payload = parts.into_payload();
+    fragment_packet_inner(fragmenter, packet, |_, _| {})
+}
 
-    let batch = fragmenter.fragment_bytes(&payload)?;
-    if !batch.is_fragmented() {
-        return Ok(vec![E::from_fragment_parts(FragmentParts::new(
-            id,
-            correlation,
-            payload,
-        ))]);
-    }
+/// Split a packet into frames while letting a caller observe the shared
+/// pre-encode views.
+fn fragment_packet_inner<E, Observe>(
+    fragmenter: &Fragmenter,
+    packet: E,
+    observe: Observe,
+) -> Result<Vec<E>, FragmentationError>
+where
+    E: Fragmentable,
+    Observe: FnOnce(&SharedPacket, &[SharedFragment]),
+{
+    let owner = SharedPacket::from_parts(packet.into_fragment_parts());
+    let batch = fragmenter.fragment_shared(owner.payload())?;
+    observe(&owner, batch.fragments());
+    rebuild_packet(owner, batch)
+}
 
-    let mut frames = Vec::with_capacity(batch.len());
-    for fragment in batch {
-        let (header, fragment_payload) = fragment.into_parts();
-        let encoded = encode_fragment_payload(header, &fragment_payload)?;
+/// Rebuild a packet from its shared batch, reading each view by borrow.
+fn rebuild_packet<E: Fragmentable>(
+    owner: SharedPacket,
+    batch: SharedFragmentBatch,
+) -> Result<Vec<E>, FragmentationError> {
+    let Some(fragments) = batch.into_fragmented() else {
+        return Ok(vec![E::from_fragment_parts(owner.into_fragment_parts())]);
+    };
+    let mut frames = Vec::with_capacity(fragments.len());
+    for fragment in &fragments {
+        let encoded = encode_fragment_payload(fragment.header(), fragment.payload_bytes())?;
         frames.push(E::from_fragment_parts(FragmentParts::new(
-            id,
-            correlation,
+            owner.route(),
+            owner.correlation_id(),
             encoded,
         )));
     }
     Ok(frames)
+}
+
+/// Fragment a packet and observe the shared owner and pre-encode views.
+#[cfg(test)]
+pub(crate) fn fragment_packet_observing<E: Fragmentable>(
+    fragmenter: &Fragmenter,
+    packet: E,
+    observe: impl FnOnce(&SharedPacket, &[SharedFragment]),
+) -> Result<Vec<E>, FragmentationError> {
+    fragment_packet_inner(fragmenter, packet, observe)
+}
+
+/// Fragment a packet from a custom cursor, returning before any rebuild when
+/// the cursor is invalid.
+#[cfg(test)]
+pub(crate) fn fragment_packet_at_for_tests<E: Fragmentable>(
+    fragmenter: &Fragmenter,
+    packet: E,
+    cursor: FragmentCursor,
+) -> Result<Vec<E>, FragmentationError> {
+    let owner = SharedPacket::from_parts(packet.into_fragment_parts());
+    let batch =
+        fragmenter.fragment_shared_from_for_tests(MessageId::new(0), owner.payload(), cursor)?;
+    rebuild_packet(owner, batch)
 }

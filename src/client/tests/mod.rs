@@ -3,6 +3,9 @@
 mod assembly;
 mod error_handling;
 mod fragmentation;
+mod fragmentation_cancellation;
+mod fragmentation_failures;
+mod fragmentation_views;
 mod frame_codec;
 mod frame_hooks;
 #[cfg(feature = "pool")]
