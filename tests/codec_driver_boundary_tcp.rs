@@ -15,6 +15,8 @@ mod boundary_harness;
 mod cases;
 #[path = "common/hook_recorder.rs"]
 mod hook_recorder;
+#[path = "codec_driver_boundary_tcp/write_order.rs"]
+mod write_order;
 
 use std::{
     net::SocketAddr,
@@ -40,7 +42,6 @@ use boundary_harness::{
     stop,
 };
 use bytes::Bytes;
-use futures::stream;
 use hook_recorder::{Event, HookLog, MARKER, RecordingProtocol};
 use tokio::{
     io::{AsyncRead, AsyncWriteExt},
@@ -53,7 +54,7 @@ use wireframe::{
     fragment::{FragmentHeader, FragmentationConfig, decode_fragment_payload},
     hooks::{ConnectionContext, WireframeProtocol},
     push::PushHandle,
-    response::{FrameStream, Response},
+    response::Response,
     serializer::{BincodeSerializer, Serializer},
     server::ServerShutdown,
 };
@@ -126,17 +127,6 @@ fn reply_handler(payload: Vec<u8>) -> ResponseHandler<Envelope> {
 
 /// Echo handler: the unit route forwards the request payload as the reply.
 fn echo_handler() -> Handler<Envelope> { Arc::new(|_request: &Envelope, _| Box::pin(async {})) }
-
-/// Handler that streams one frame, so the connection emits a terminator.
-fn stream_handler(frame: Envelope) -> ResponseHandler<Envelope> {
-    Arc::new(move |_request: &Envelope, _| {
-        let reply = frame.clone();
-        Box::pin(async move {
-            let frames: FrameStream<Envelope, ()> = Box::pin(stream::iter(vec![Ok(reply)]));
-            Response::Stream(frames)
-        })
-    })
-}
 
 /// Protocol whose hook grows every frame past the codec limit.
 struct GrowingProtocol {

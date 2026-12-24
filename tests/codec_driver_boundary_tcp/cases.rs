@@ -182,56 +182,6 @@ async fn push_then_reply_runs_before_send_once_per_frame() -> TestResult<()> {
 }
 
 #[tokio::test]
-async fn streamed_reply_writes_terminator_before_command_end() -> TestResult<()> {
-    let terminator = Bytes::from_static(b"END");
-    let log = Arc::new(HookLog::default());
-    let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
-        .route_response(
-            ROUTE,
-            stream_handler(Envelope::new(ROUTE, None, b"streamed".to_vec())),
-        )?
-        .with_protocol(RecordingProtocol::new(
-            Arc::clone(&log),
-            Some(terminator.clone()),
-        ));
-    let (addr, shutdown) = spawn_server(app).await?;
-    let mut client = TcpStream::connect(addr).await?;
-    write_request(&mut client, CodecKind::Default, CORRELATION, b"").await?;
-
-    let reply = read_default_frame_or_eof(&mut client)
-        .await?
-        .ok_or("the streamed reply did not arrive")?;
-    let terminator_frame = read_default_frame_or_eof(&mut client)
-        .await?
-        .ok_or("the stream terminator did not arrive")?;
-    let serialized = serialize_envelope(ROUTE, Some(CORRELATION), b"streamed")?;
-    assert_eq!(
-        reply.payload,
-        marked(serialized.clone()),
-        "the streamed reply is hooked once and written first"
-    );
-    assert_eq!(
-        terminator_frame.payload,
-        marked(terminator.to_vec()),
-        "the terminator is written as supplied after the hook"
-    );
-    wait_for_command_end(&log).await?;
-    assert_eq!(
-        log.events(),
-        vec![
-            Event::Setup,
-            Event::BeforeSend(serialized),
-            Event::StreamEnd,
-            Event::BeforeSend(terminator.to_vec()),
-            Event::CommandEnd,
-        ],
-        "the terminator precedes the completion hook"
-    );
-    drop(client);
-    stop(&shutdown).await
-}
-
-#[tokio::test]
 async fn before_send_mutation_reaches_the_wire() -> TestResult<()> {
     let log = Arc::new(HookLog::default());
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
