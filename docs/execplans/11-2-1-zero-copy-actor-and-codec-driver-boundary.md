@@ -353,6 +353,20 @@ plan records a numeric revision.
     the wording in `EP-M2` for the owner to accept.
   Date/Author: 2026-12-24, owner; consequences drafted by the planning agent.
 
+- D10. Decision (owner, 2026-12-24): `D6` and `D7` are confirmed, and nobody
+  else owns the `D5` findings. So that they are not lost, `EP-M2` carries them
+  as far as this item's scope allows:
+  - The ADR 010 addendum corrects the `14.2.1` citation to `14.1.3` and notes
+    ADR 0030's status as it stands on `main` at that time.
+  - The implementer raises one GitHub issue for each finding that needs code
+    owned by another item, and links it from the addendum: the two uncounted
+    `Bytes::from` hand-offs (for 11.1.2), and the inbound `parse_envelope` copy
+    that ADR 010 assigns to 11.1.1 but the 11.1.1 draft plan excludes. Check
+    first that each finding still holds on the current base and has no
+    existing issue.
+  - The 10.1.3 ExecPlan stays untouched; it is a historical record.
+  Date/Author: 2026-12-24, owner; handling drafted by the planning agent.
+
 ## Outcomes & retrospective
 
 Planning only. No runtime change, measurement, or proof result is claimed.
@@ -1077,9 +1091,9 @@ Only the owner can decide the following. Nothing needs a command run by hand.
    symmetrical. Follow-up decision: under Option B, may 11.2.1 be ticked once
    the evidence and addendum land, with the client driver tracked as a new
    roadmap item, or must it stay open until the client driver exists?
-3. Confirm an ADR 010 addendum is the right record, or ask for a new ADR.
-4. Confirm the `wrap_payload` guard stays in 11.2.3 (`D6`).
-5. Assign owners for the findings in `D5`; none belongs to this item.
+3. Decided on 2026-12-24: an ADR 010 addendum is the right record (`D7`).
+4. Decided on 2026-12-24: the `wrap_payload` guard stays in 11.2.3 (`D6`).
+5. Decided on 2026-12-24: the `D5` findings have no other owner (`D10`).
 
 To approve, reply on the draft pull request or in the session with "Approved,
 option B" (or the chosen option and any changes). Implementation does not start
@@ -1107,6 +1121,11 @@ recommends evidence-only closure, moves the seam to an appendix as an owner
 option, replaces the Red-Green stage with seeded-fault controls, and adds a
 generic test harness and a stricter bridge experiment. Remaining work is
 unchanged in kind: the owner decides `D1`, then `EP-M1` and `EP-M2` run.
+
+2026-12-24, revision 4. The owner confirmed the ADR 010 addendum (`D7`) and the
+guard's place in 11.2.3 (`D6`), and said the `D5` findings have no other owner
+(`D10`). `EP-M2` now corrects the ADR citation in the addendum and raises
+issues for the two findings that belong to other items.
 
 2026-12-24, revision 3. The owner confirmed that ADR 010's codec driver covers
 the client and that client and server are symmetrical (`D9`). The plan now
