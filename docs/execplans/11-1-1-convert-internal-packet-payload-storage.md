@@ -379,6 +379,28 @@ Implementation notes in flight (2026-12-24):
   126 `fragment` tests (`/tmp/green-wireframe-11-1-1-m1-fragment.out`), and
   both loopback TCP checks including pinned wire bytes
   (`/tmp/green-wireframe-11-1-1-m1-tcp.out`).
+- M1 full gates first failed only at Clippy: 11 diagnostics in new test code
+  (`/tmp/wireframe-111-m1.AEIvzj/lint.log`), then 2 in the BDD fixture
+  (`/tmp/wireframe-111-m1b.H9pi0F/lint.log`). After fixing both sets, the final
+  M1 gate run passed every gate in order: `fmt`, `check-fmt`, `markdownlint`,
+  `nixie`, `lint`, `test-bdd` (366), `test` (3925 passed), `test-doc` (679
+  passed), and `git diff --check HEAD` (`/tmp/wireframe-111-m1c.Rf29aG/`).
+  EP-M1 was committed as `93d37e79f5fc7de049a2b8aec8c0d33789a2178f` and pushed.
+- Fault controls for the shared path were run on 2026-12-24 and reverted after
+  each observation: copying each view failed all six server and client
+  pointer-offset checks (`/tmp/fault-wireframe-11-1-1-copied-view.out`);
+  inverting the final-fragment flag failed the property oracle
+  (`/tmp/fault-wireframe-11-1-1-final-flag.out`); continuing after a fragment
+  error failed both client stop tests with three attempts
+  (`/tmp/fault-wireframe-11-1-1-third-attempt.out`); swapping the first two
+  chunks failed both TCP checks and the request pin
+  (`/tmp/fault-wireframe-11-1-1-chunk-swap.out`).
+- EP-M2 moved `ClientAssembly::decode_outbound` onto `SharedPacket`,
+  `fragment_outbound` onto `fragment_shared`, and `send_fragmented` onto
+  borrowed `SharedFragment` views with separate route, packet correlation and
+  hook correlation. Focused client tests passed 263 tests
+  (`/tmp/green-wireframe-11-1-1-m2-client.out`), and the reverted shared-packet
+  checks passed 13 (`/tmp/green-wireframe-11-1-1-m2-shared-packet.out`).
 
 ## Surprises & discoveries
 
