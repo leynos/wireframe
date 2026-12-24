@@ -913,11 +913,12 @@ The pieces are:
   `TcpStream` recipe, and `connect_with(stream)` for the recipe's selected
   stream type. `WireframeClientBuilder::for_stream` re-types the recipe before
   callbacks are registered.
-- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`.
-  Its `ClientLengthDelimitedDecoder` classifies buffered input with the
-  crate-visible `BufferState::classify_with` and passes only complete or
-  oversized frames to `tokio_util`'s `LengthDelimitedCodec`. An incomplete
-  frame therefore stays in `Framed`'s read buffer. Its frame type is
+- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec` and
+  delegates its frame-length clamp to the shared `clamp_frame_length` helper in
+  `src/codec/mod.rs`. Its `ClientLengthDelimitedDecoder` classifies buffered
+  input with the crate-visible `BufferState::classify_with` and passes only
+  complete or oversized frames to `tokio_util`'s `LengthDelimitedCodec`. An
+  incomplete frame therefore stays in `Framed`'s read buffer. Its frame type is
   `BytesMut`, the type the inner decoder yields, so the default receive path
   gains no copy.
 - `src/client/transport.rs` — the consuming operations for any transport:
@@ -925,6 +926,17 @@ The pieces are:
   the stream with the framing buffer followed by any unreplayed rewind leftover.
 - `src/client/tcp_transport.rs` — the `tcp_stream` accessor that applies only
   to a client over `RewindStream<TcpStream>`, for any codec.
+
+The inclusive 64-byte to 16-MiB frame-length range (`MIN_FRAME_LENGTH`,
+`MAX_FRAME_LENGTH`) and the `clamp_frame_length` helper are owned by
+`src/codec/mod.rs`. `ClientCodecConfig::max_frame_length` and
+`LengthDelimitedFrameCodec::new` both use that helper, and
+`WireframeApp::buffer_capacity` delegates to the server constructor. The clamp
+bounds the configured maximum only; custom `FrameCodec` implementations define
+their own limits. The
+[ADR 022 addendum](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md#addendum-2026-12-24-shared-legacy-frame-length-clamp)
+records the rationale and distinguishes the legacy clamp from RFC 0007's
+proposed fallible policy construction.
 
 The client relies on two provided `FrameCodec` methods. Keep both contracts in
 mind when writing or wrapping a codec:

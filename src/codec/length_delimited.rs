@@ -24,6 +24,17 @@ pub struct LengthDelimitedFrameCodec {
 
 impl LengthDelimitedFrameCodec {
     /// Construct a new codec with a maximum frame length.
+    ///
+    /// The requested maximum is clamped to the shared inclusive range
+    /// [`MIN_FRAME_LENGTH`](crate::codec::MIN_FRAME_LENGTH)..=
+    /// [`MAX_FRAME_LENGTH`](crate::codec::MAX_FRAME_LENGTH). The range bounds
+    /// the configured maximum and does not impose a minimum size on individual
+    /// payloads.
+    ///
+    /// This legacy compatibility policy clamps the requested maximum. RFC 0007
+    /// proposes fallible resource-policy construction that rejects an invalid
+    /// limit instead of clamping it; that future requirement is separate from
+    /// this compatibility behaviour.
     #[must_use]
     pub fn new(max_frame_length: usize) -> Self {
         Self {
