@@ -19,10 +19,9 @@ use super::{
     tracing_config::TracingConfig,
 };
 use crate::{
-    app::{Envelope, Packet},
+    app::Envelope,
     codec::FrameCodec,
-    correlation::CorrelatableFrame,
-    fragment::{FragmentFrame, encode_fragment_payload},
+    fragment::{encode_fragment_payload, shared::SharedFragment},
     message::EncodeWith,
     serializer::Serializer,
 };
@@ -177,12 +176,12 @@ where
     /// Encode one transport fragment as a server-compatible envelope.
     fn encode_fragment(
         &self,
-        envelope: &Envelope,
-        fragment: FragmentFrame,
+        fragment: &SharedFragment,
+        message: &FragmentMessage,
     ) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
-        let (header, fragment_payload) = fragment.into_parts();
-        let encoded = encode_fragment_payload(header, &fragment_payload)?;
-        let fragment_envelope = Envelope::new(envelope.id(), envelope.correlation_id(), encoded);
+        let encoded = encode_fragment_payload(fragment.header(), fragment.payload_bytes())?;
+        let fragment_envelope =
+            Envelope::new(message.route, message.packet_correlation_id, encoded);
         self.assembly
             .encode_envelope(&self.serializer, &fragment_envelope)
             .map_err(|err| Box::new(err) as Box<dyn Error + Send + Sync>)
@@ -202,8 +201,8 @@ where
     where
         SpanFn: FnMut(&TracingConfig, usize) -> Span,
     {
-        let envelope = match self.assembly.decode_outbound(&self.serializer, &bytes) {
-            Ok(envelope) => envelope,
+        let packet = match self.assembly.decode_outbound(&self.serializer, &bytes) {
+            Ok(packet) => packet,
             Err(err) => {
                 return FrameWrite {
                     span: None,
@@ -211,9 +210,10 @@ where
                 };
             }
         };
-        let batch = match self.assembly.fragment_outbound(&envelope) {
-            Ok(Some(batch)) => batch,
+        let fragments = match self.assembly.fragment_outbound(&packet) {
+            Ok(Some(fragments)) => fragments,
             Ok(None) => {
+                drop(packet);
                 return self
                     .send_unfragmented(bytes, correlation_id, span_for_frame)
                     .await;
@@ -228,11 +228,13 @@ where
 
         let mut last_span = None;
         let mut message = FragmentMessage {
-            envelope: &envelope,
-            correlation_id,
+            route: packet.route(),
+            packet_correlation_id: packet.correlation_id(),
+            hook_correlation_id: correlation_id,
             frames_sent: 0,
         };
-        for fragment in batch {
+        drop(packet);
+        for fragment in &fragments {
             match self.send_fragment(fragment, &message, span_for_frame).await {
                 Ok(span) => {
                     last_span = span;
@@ -246,6 +248,7 @@ where
                 }
             }
         }
+        drop(fragments);
 
         FrameWrite {
             span: last_span,
@@ -260,22 +263,22 @@ where
     /// event.
     async fn send_fragment<SpanFn>(
         &mut self,
-        fragment: FragmentFrame,
-        message: &FragmentMessage<'_>,
+        fragment: &SharedFragment,
+        message: &FragmentMessage,
         span_for_frame: &mut SpanFn,
     ) -> Result<Option<Span>, (Option<Span>, ClientError)>
     where
         SpanFn: FnMut(&TracingConfig, usize) -> Span,
     {
         let mut fragment_bytes = self
-            .encode_fragment(message.envelope, fragment)
+            .encode_fragment(fragment, message)
             .map_err(|err| (None, partial_write(err, message.frames_sent)))?;
         crate::benchmark_counters::record_serialized(fragment_bytes.len());
 
         if let Err(source) = self.invoke_outbound_hooks(
             &mut fragment_bytes,
             FrameOrigin::Request,
-            message.correlation_id,
+            message.hook_correlation_id,
         ) {
             return Err((
                 None,
@@ -311,13 +314,16 @@ pub(crate) fn classify_write_error(error: ClientError, frames_sent: u64) -> Clie
 
 /// One outbound logical message being fragmented.
 ///
-/// The envelope and its correlation identifier travel together so the
-/// per-fragment helper takes one context rather than loose arguments.
-struct FragmentMessage<'a> {
-    /// Envelope whose payload is being split.
-    envelope: &'a Envelope,
+/// Route and packet correlation travel separately from the request hook
+/// correlation so the shared packet owner can be dropped before encoding and
+/// per-frame hooks run.
+struct FragmentMessage {
+    /// Application route or packet identifier copied from the owner.
+    route: u32,
+    /// Correlation value carried by the packet frames.
+    packet_correlation_id: Option<u64>,
     /// Correlation identifier stamped on the request, when known.
-    correlation_id: Option<u64>,
+    hook_correlation_id: Option<u64>,
     /// Fragments of this message already written.
     frames_sent: u64,
 }

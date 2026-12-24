@@ -233,6 +233,42 @@ async fn fragmented_request_emits_transport_fragments() -> TestResult {
     verify_request_frames(&frames, &payload)
 }
 
+#[tokio::test]
+async fn request_at_fragment_cap_stays_unfragmented() -> TestResult {
+    let mut server = spawn_receiving_server().await?;
+    let config = FragmentationConfig::for_frame_budget(
+        REQUEST_FRAME_BUDGET,
+        NonZeroUsize::new(4096).ok_or("message limit must be non-zero")?,
+        Duration::from_secs(5),
+    )
+    .ok_or("frame budget must exceed fragment overhead")?;
+    let mut client = WireframeClient::builder()
+        .fragmentation(Some(config))
+        .connect(server.addr)
+        .await?;
+
+    let payload = vec![0xa5_u8; REQUEST_CAP];
+    let request = Envelope::new(7, Some(3), payload);
+    let expected = BincodeSerializer.serialize(&request)?;
+    client.send(&request).await?;
+
+    drop(client);
+    let frames = server.collect_frames().await?;
+    if frames.len() != 1 {
+        return Err(format!("expected one frame, got {}", frames.len()).into());
+    }
+    let frame = frames.first().ok_or("expected one unfragmented frame")?;
+    if frame.as_slice() != expected.as_slice() {
+        return Err(format!(
+            "singleton request must keep original bytes\n  actual: {}\n  expected: {}",
+            encode_hex(frame),
+            encode_hex(&expected)
+        )
+        .into());
+    }
+    Ok(())
+}
+
 #[test]
 fn a_write_failure_after_one_frame_is_a_partial_write() {
     let transport = |kind| ClientError::from(io::Error::new(kind, "transport"));
