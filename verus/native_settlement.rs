@@ -26,8 +26,9 @@
 //!   `verify_issue_preserves_invariant`, `verify_settle_preserves_invariant`,
 //!   `verify_close_preserves_invariant` and
 //!   `verify_failed_operation_is_identity`, which check α's step for capacity
-//!   three over all `u64` ordinals, including the exact issue and settle
-//!   transitions, the returned ticket and the generation check;
+//!   three over all `u64` ordinals, capacity-3 runtime limits and all `u64`
+//!   generations, including the exact issue and settle transitions, the
+//!   returned ticket and the generation check;
 //! - the `proptest` oracle in `src/adapter/ledger/properties.rs`, which
 //!   compares production with an independent `BTreeSet` model for capacities
 //!   one to sixty-four over traces of up to two hundred steps, including
@@ -42,13 +43,17 @@
 //! atomic counter's distinctness and fail-closed exhaustion, and the soundness
 //! of the pinned Kani and Verus releases.
 //!
-//! Negative control: replacing `settle`'s `ticket ∈ out` guard with
-//! `ticket < next` would let a ticket settle twice; the concrete trace
-//! `issue, settle 0, settle 0` settles ordinal zero twice under
-//! [`step_with_weak_guard`], and `lemma_negative_control_settles_twice`
-//! exhibits it. The proof of [`lemma_trace_settles_at_most_once`] fails for
-//! that weakened step because `done` no longer robs a settled ticket of a
-//! second success.
+//! Negative control: the faulty settle step in
+//! [`step_with_weak_guard`] drops both the `done` and `out` membership
+//! checks and succeeds whenever `ticket < next`, so a ticket can settle twice;
+//! the concrete trace `issue, settle 0, settle 0` settles ordinal zero twice
+//! under that step, and `lemma_negative_control_settles_twice` exhibits it.
+//! The negative-control run recorded in the ExecPlan instead removed both
+//! membership checks from the production model's `step`; the proof of
+//! [`lemma_trace_settles_at_most_once`] then fails because
+//! `lemma_done_member_blocks_settle` can no longer discharge its
+//! postcondition. Weakening only the `out` guard would not reproduce that
+//! failure, because the preceding `done` check still refuses a settled ticket.
 
 use vstd::prelude::*;
 

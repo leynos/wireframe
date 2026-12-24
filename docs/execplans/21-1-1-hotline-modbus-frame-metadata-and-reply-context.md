@@ -494,8 +494,9 @@ Design decisions made in this plan:
      the cleanup panic, including an abandonment panic with clean processing).
   3. The Kani harnesses assert the exact `issue` and `settle` transitions, the
      returned ticket and the successful settle generation, with a symbolic
-     runtime limit; every success and failure must match the outcome and error
-     class the abstract model predicts, the snapshot includes the runtime limit
+     runtime limit and a symbolic ledger generation; every success and
+     failure must match the outcome and error class the abstract model
+     predicts, the snapshot includes the runtime limit
      (the model's `cap`) and the ledger generation, and the close harness
      compares the complete state before and after `close`. Each mutation named
      in the Verification plan was run and observed to fail.
@@ -614,7 +615,7 @@ make test-feature-gate            pass
 make test-pool-no-metrics         pass
 make check-loom-warnings          pass (both Loom configurations with -Dwarnings)
 make unsafe-boundary              pass
-make formal-pr                    pass (Kani 0.68.0: 828/4, 740/4, 860/1, 758/6 checks
+make formal-pr                    pass (Kani 0.68.0: 828/4, 745/4, 860/1, 757/6 checks
                                   passed with all covers; Verus: 24 verified, 0 errors)
 ```
 
@@ -941,8 +942,9 @@ Ledger step on production code: `L-step`, `L-fresh`, the three invariants and
   checked capacity, which a five-step trace harness would not.
 - Domain: capacity 3; symbolic `next_ordinal` over all `u64`; symbolic runtime
   limit in `1..=3` (so the capacity test is not redundant with the slot
-  search); symbolic slot contents constrained to satisfy the invariant; one
-  symbolic operation with a symbolic ticket.
+  search); symbolic ledger generation over all `u64` (local and foreign tickets
+  are derived from it by `wrapping_add(1)`); symbolic slot contents constrained
+  to satisfy the invariant; one symbolic operation with a symbolic ticket.
 - Artefact: `src/adapter/ledger/kani.rs` under `#[cfg(kani)]`, with harnesses
   `verify_issue_preserves_invariant`, `verify_settle_preserves_invariant`,
   `verify_close_preserves_invariant` and `verify_failed_operation_is_identity`.
@@ -950,13 +952,13 @@ Ledger step on production code: `L-step`, `L-fresh`, the three invariants and
   `cargo kani --harness <name> --exact` for each, reporting
   `VERIFICATION:- SUCCESSFUL` with every `kani::cover!` reported `SATISFIED`.
 - Refinement postconditions: a successful `issue` must return the ticket
-  `(before_next, GENERATION)`, increment `next_ordinal` by one, leave the open
-  flag unchanged, raise the occupied count by one, hold the new ordinal, and
-  preserve every earlier ordinal (`assert_issue_matches_model`). A successful
-  `settle` must remove the named ordinal, lower the occupied count by one,
-  preserve every other ordinal, and leave `next_ordinal` and the open flag
-  unchanged (`assert_settle_matches_model`). Every success and failure must
-  also match the outcome and error class the model predicts:
+  `(before_next, before.generation)`, increment `next_ordinal` by one, leave
+  the open flag unchanged, raise the occupied count by one, hold the new
+  ordinal, and preserve every earlier ordinal (`assert_issue_matches_model`). A
+  successful `settle` must remove the named ordinal, lower the occupied count
+  by one, preserve every other ordinal, and leave `next_ordinal` and the open
+  flag unchanged (`assert_settle_matches_model`). Every success and failure
+  must also match the outcome and error class the model predicts:
   `expected_issue_error` returns `Closed`, `Saturated` or `Exhausted` in the
   production precedence, `SettleProbe::expected` returns `ForeignSession`,
   `NeverIssued` or `AlreadySettled` in the production precedence, and
@@ -983,7 +985,7 @@ Ledger step on production code: `L-step`, `L-fresh`, the three invariants and
   | issue ignores the closed flag           | `verify_issue_preserves_invariant`  | `before_open`                               |
   | `wrapping_add` replaces `checked_add`   | `verify_issue_preserves_invariant`  | `ordinal < ledger.next_ordinal`             |
   | `>` replaces `>=` in the capacity test  | `verify_issue_preserves_invariant`  | `ledger.occupied_count() <= ledger.limit()` |
-  | generation check removed from `settle`  | `verify_settle_preserves_invariant` | `ticket.generation() == GENERATION`         |
+  | generation check removed from `settle`  | `verify_settle_preserves_invariant` | `probe.generation == before.generation`     |
   | `close` clears the first slot           | `verify_close_preserves_invariant`  | `after_close == expected_close`             |
   | issue checks capacity before closed     | `verify_issue_preserves_invariant`  | `Some(error) == expected`                   |
   | settle checks ordinal before generation | `verify_settle_preserves_invariant` | `Some(error) == expected`                   |
@@ -997,7 +999,9 @@ Ledger step on production code: `L-step`, `L-fresh`, the three invariants and
   symbolic runtime limit, the error-class postconditions and the pre-close
   snapshot were added to close those gaps; the limit and generation snapshot
   fields were added after the follow-up assessment noted those fields were not
-  compared; the other mutations failed on the first attempt.
+  compared; the ledger generation was made symbolic over all `u64` after the
+  proof assessment noted it was fixed at `1`; the other mutations failed on the
+  first attempt.
 
 Ledger over long traces and varying capacities: the same properties.
 
@@ -1801,6 +1805,16 @@ and nothing else.
   to either is detected; two further mutations (`close` raising the runtime
   limit, settle bumping the generation) were observed to fail. The complete
   close transition compares the full snapshot before and after `close`. Four
-  harness runs pass at 828/4, 740/4, 860/1, 758/6 with six unreachable checks
+  harness runs pass at 828/4, 745/4, 860/1, 757/6 with six unreachable checks
   each. The completeness reply confirmed the abandonment panic, EP-M4 pending
   write and other earlier findings resolved.
+- 2026-12-24: addressed the second follow-up proof assessment. `any_state` now
+  draws the ledger generation symbolically over all `u64`, and the settle
+  harnesses derive local and foreign ticket generations from it
+  (`wrapping_add(1)`), so the generation predicate is exercised for every `u64`
+  rather than `1` and `2`; harness runs pass at 828/4, 745/4, 860/1, 757/6 with
+  six unreachable checks each (only the settle harness's check count changed).
+  Corrected the `verus/native_settlement.rs` header: the negative-control run
+  removes both the `done` and `out` membership checks (the shape of
+  `step_with_weak_guard`), and weakening only `out` would not reproduce the
+  failure because `done` still refuses a settled ticket.

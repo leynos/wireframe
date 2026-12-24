@@ -1159,7 +1159,8 @@ levels, each with a stated limit.
 
 `src/adapter/ledger/kani.rs` holds four `#[kani::proof]` harnesses at capacity
 three, with a symbolic `next_ordinal` over all `u64`, a symbolic runtime limit
-in `1..=3` and one symbolic operation:
+in `1..=3`, a symbolic ledger generation over all `u64` and one symbolic
+operation:
 
 - `verify_issue_preserves_invariant`
 - `verify_settle_preserves_invariant`
@@ -1170,10 +1171,10 @@ in `1..=3` and one symbolic operation:
 `--exact`. Every failure class and the interesting successes are guarded by
 `kani::cover!` so the checks are non-vacuous. Each harness also checks the
 exact model transition: a successful `issue` returns
-`(before_next, GENERATION)`, increments `next_ordinal`, raises the occupied
-count by one, holds the new ordinal and preserves earlier ordinals; a successful
-`settle` removes the named ordinal, lowers the occupied count by one,
-preserves every other ordinal and leaves `next_ordinal` and the open flag
+`(before_next, before.generation)`, increments `next_ordinal`, raises the
+occupied count by one, holds the new ordinal and preserves earlier ordinals; a
+successful `settle` removes the named ordinal, lowers the occupied count by
+one, preserves every other ordinal and leaves `next_ordinal` and the open flag
 unchanged; and a successful settle is never a foreign-generation ticket. Every
 success and failure must also match the model's predicted outcome and error
 class (`Closed`, `Saturated`, `Exhausted`; `ForeignSession`, `NeverIssued`,

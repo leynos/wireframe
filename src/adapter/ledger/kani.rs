@@ -11,8 +11,6 @@ use crate::adapter::ticket::OperationTicket;
 
 /// Capacity instantiated for every harness in this module.
 const CAP: usize = 3;
-/// Ledger generation used by these harnesses.
-const GENERATION: u64 = 1;
 
 /// Snapshot of the complete ledger state, compared to detect change.
 ///
@@ -48,10 +46,12 @@ fn snapshot(ledger: &SettlementLedger<CAP>) -> Snapshot {
 /// The runtime limit is symbolic in `1..=CAP` so the capacity test is exercised
 /// when the limit is below the compile-time slot array: a limit of `CAP` makes
 /// the capacity check redundant with the slot search and would let a `>`
-/// mutation survive.
+/// mutation survive. The generation is symbolic over all `u64`, so the
+/// generation predicate is checked for every value rather than a fixed one.
 fn any_state() -> SettlementLedger<CAP> {
     let next_ordinal: u64 = kani::any();
     let open: bool = kani::any();
+    let generation: u64 = kani::any();
     let limit: usize = kani::any();
     kani::assume(limit >= 1 && limit <= CAP);
     let slots: [Option<u64>; CAP] = kani::any();
@@ -65,7 +65,7 @@ fn any_state() -> SettlementLedger<CAP> {
     }
     kani::assume(occupied_in(&slots) <= limit);
     SettlementLedger {
-        generation: GENERATION,
+        generation,
         limit,
         next_ordinal,
         slots,
@@ -297,7 +297,12 @@ fn verify_settle_preserves_invariant() {
     let mut ledger = any_state();
     let ordinal: u64 = kani::any();
     let foreign: bool = kani::any();
-    let generation = if foreign { GENERATION + 1 } else { GENERATION };
+    let local_generation = ledger.generation();
+    let generation = if foreign {
+        local_generation.wrapping_add(1)
+    } else {
+        local_generation
+    };
     let probe = SettleProbe::new(ordinal, generation);
     let ticket = OperationTicket::new(probe.ordinal, probe.generation);
     let before = snapshot(&ledger);
@@ -382,7 +387,7 @@ fn verify_failed_operation_is_identity() {
         }
         _ => {
             let ordinal: u64 = kani::any();
-            let probe = SettleProbe::new(ordinal, before.generation + 1);
+            let probe = SettleProbe::new(ordinal, before.generation.wrapping_add(1));
             let ticket = OperationTicket::new(probe.ordinal, probe.generation);
             let result = ledger.settle(ticket);
             assert_eq!(result.err(), probe.expected(&before));

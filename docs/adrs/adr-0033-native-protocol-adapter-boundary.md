@@ -203,11 +203,11 @@ settlement" subsection; it supersedes nothing in them.
   `ResourceKind::SessionGenerations`, reported before the adapter's `open`. Two
   live ledgers therefore never share a generation.
 - The Kani harnesses assert the exact `issue` and `settle` transitions and the
-  returned ticket against the abstract model, with a symbolic runtime limit,
-  and require the same outcome and error class the model predicts for every
-  success and failure; the close harness compares the state before and after
-  `close`. The model-to-production step (`L-refines`) is therefore checked
-  rather than only the invariants.
+  returned ticket against the abstract model, with a symbolic runtime limit and
+  a symbolic ledger generation, and require the same outcome and error class
+  the model predicts for every success and failure; the close harness compares
+  the state before and after `close`. The model-to-production step
+  (`L-refines`) is therefore checked rather than only the invariants.
 
 ## References
 
