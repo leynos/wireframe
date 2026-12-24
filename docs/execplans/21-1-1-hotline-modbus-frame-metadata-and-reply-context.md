@@ -5,7 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (design review applied; awaiting user approval)
+Status: DRAFT (owner decided OD1, OD2 and OD4 on 2026-12-24; awaiting explicit
+approval to implement)
 
 Branch: `21-1-1-hotline-modbus-frame-metadata-and-reply-context`
 
@@ -53,8 +54,9 @@ servers; those are later items that require this one.
 
 ## Constraints
 
-- Implementation begins only after the user approves this plan and answers the
-  owner decisions listed in `Decision log` (OD1 to OD8).
+- Implementation begins only after the user explicitly approves this plan.
+  OD1, OD2 and OD4 in `Decision log` are decided. OD3 and OD5 to OD8 stand at
+  their recorded defaults unless the owner says otherwise.
 - Production code under `src/` must contain no protocol-specific parser and no
   branch on a protocol name. All Hotline and Modbus code lives in the new
   unpublished crate `crates/wireframe-toys` (decision D8) and reaches Wireframe
@@ -169,8 +171,12 @@ another.
 - Risk: Verus is not installed on the development host and no proof exists in
   the repository yet, so the first proof may cost more than estimated or rot
   because Continuous Integration (CI) does not run it. Severity: medium.
-  Likelihood: medium. Mitigation: `EP-M0` installs it and runs a trivial proof;
-  the proof milestone `EP-M7` is separable and deferrable by OD2.
+  Likelihood: medium. Mitigation: the repository already delegates installation
+  and runs to the pinned `rust-prover-tools`, and `leynos/chutoro` is a worked
+  example of the same wiring with real proofs (D12); `EP-M0` installs Verus and
+  runs a trivial proof before any design depends on it. The owner has decided
+  the proof stays (OD2), so a failure blocks the plan and is not a silent
+  deferral. CI coverage remains with roadmap 15.1.5 (OD3).
 - Risk: a Kani harness over the ledger is intractable. Severity: low.
   Likelihood: low. Mitigation: fixed-capacity slot array, capacity 3, one
   symbolic operation per harness; measured-intractable protocol in
@@ -193,7 +199,11 @@ another.
 
 - [x] (2026-12-23 20:52Z) Reconnaissance, protocol research, design-panel
   review and initial draft completed.
-- [ ] Plan approved by the user and OD1 to OD8 answered.
+- [x] (2026-12-24) Owner decided OD1 (accepted), OD2 (keep the proof, using
+  `rust-prover-tools` with `leynos/chutoro` as the worked example) and OD4
+  (accepted). Plan revised: D12 added.
+- [ ] Explicit approval to implement; OD3 and OD5 to OD8 confirmed or left at
+  their defaults.
 - [ ] `EP-M0` feasibility probe run and recorded; prototype deleted.
 - [ ] `EP-M1` connection spawner hosts an erased connection service.
 - [ ] `EP-M2` `WireframeServer` hosts any server application.
@@ -212,6 +222,19 @@ another.
   `scripts/formal-stub.sh`. Impact: this plan would add the repository's first
   harness and first proof, overlapping unticked roadmap items 15.3.1 and 15.5.2
   (OD2, OD3).
+- Observation: the prover tooling the owner pointed to is already wired in.
+  `tools/rust-prover-tools/REF` pins `leynos/rust-prover-tools` at `74b3faf3`,
+  and `make install-kani`, `make check-kani-version`, `make install-verus` and
+  `make run-verus` delegate to it. At that pin `prover-tools verus run` accepts
+  a repeated `--proof-file`, and `prover-tools audit trust` reports what a
+  proof's sources ask the verifier to accept. Evidence: `Makefile` lines 119 to
+  126 and 357 to 367; `prover-tools --help` run at the pinned ref on
+  2026-12-24. Impact: `EP-M7` adds a proof file and a Makefile list, not
+  tooling (D12).
+- Observation: the developers' guide reserves `verus/wireframe_proofs.rs` for
+  roadmap 15.5.2. Evidence: `docs/developers-guide.md`, formal tooling section.
+  Impact: this plan's proof is the self-contained root file
+  `verus/native_settlement.rs`, leaving that path free (D12).
 - Observation: RFC 0003 says the handler-visible field set is wholly open
   under issue 1014, but ADR 0031 has shipped `ConnectionView` with connection
   identifier, peer address, preamble and lent setup value. Evidence:
@@ -256,8 +279,8 @@ Design decisions made in this plan:
   and receives no drain signal; (G) no hosting, with each toy owning an accept
   loop, which is a second harness in miniature; (H) recasting the `Envelope`
   path as an adapter, which is the eventual single runtime but far beyond this
-  item. Needs owner acknowledgement (OD1). Date/Author: 2026-12-23, planning
-  agent after panel review.
+  item. Accepted by the owner (OD1) on 2026-12-24. Date/Author: 2026-12-23,
+  planning agent after panel review.
 - D3. Decision: cut the shared lifecycle at `process_connection`
   (`src/app/inbound_handler/mod.rs`), not at `ConnectionRuntime::run`. The
   protocol-neutral skeleton (publish the connection, run setup with close and
@@ -312,8 +335,8 @@ Design decisions made in this plan:
   Rationale: about 1,400 lines that four later roadmap items must extend cannot
   live as `#[path]` includes from `examples/`; a separate crate proves "public
   APIs only" by construction and gives subprocess tests `CARGO_BIN_EXE_*`.
-  Precedent: `crates/wireframe-verification`. Subject to OD4. Date/Author:
-  2026-12-23, planning agent after panel review.
+  Precedent: `crates/wireframe-verification`. Accepted by the owner (OD4) on
+  2026-12-24. Date/Author: 2026-12-23, planning agent after panel review.
 - D9. Decision: formal methods are applied to one object only, the settlement
   ledger. Kani proves an inductive step on the production ledger; a property
   test checks it against an independent reference model; a separate
@@ -333,25 +356,45 @@ Design decisions made in this plan:
   exception code and the Hotline error code are fields of the handler's
   completion value; the adapter only encodes them. Date/Author: 2026-12-23,
   planning agent after panel review.
+- D12. Decision: the Verus proof is built and run through the pinned
+  `rust-prover-tools`, following the layout of `leynos/chutoro` (read at
+  `682f4444`). Adopted from that example:
+  - One self-contained root proof file, `verus/native_settlement.rs`, in the
+    manner of chutoro's `verus/session_refresh.rs`. It is not
+    `verus/wireframe_proofs.rs`, which roadmap 15.5.2 owns.
+  - A module header titled "What is proved, and what is trusted", stating that
+    the proof is of an independent model, giving the abstraction relation, and
+    naming the Kani harnesses and tests that tie the model to production.
+  - If OD3 stands, `make verus` runs a `VERUS_PROOF_FILES` list as repeated
+    `--proof-file` arguments, so roadmap 15.5.2 appends its file to the list.
+  - The trust inventory is taken with `prover-tools audit trust`, alongside
+    the text search already planned.
+
+  Not adopted: chutoro's Kani harness manifest and checker binary
+  (`tools/kani/harnesses.toml`, `kani_suite`), which is machinery for a much
+  larger harness set; this plan adds four, run by exact name. Not assumed:
+  chutoro pins Verus `0.2026.01.30.44ebdee` and relies on its bundled Z3
+  solver, while this repository pins `0.2026.05.24.ecee80a`, so `EP-M0`
+  establishes whether a separate `prover-tools z3 install` is needed. No shell
+  wrapper is added. Rationale: owner direction on OD2. Date/Author: 2026-12-24,
+  planning agent.
 
 Decisions only the owner can make. Each has a recommended default; the plan
 assumes the default unless told otherwise.
 
 - OD1. Accept the breaking `WireframeServer` and `AppFactory` change (D2) in
-  this item? Default: yes. If no, the plan is `BLOCKED`: hosting options F and
-  G each contradict a roadmap sentence, so the roadmap wording would need to
-  change first.
-- OD2. Keep the Verus proof (`EP-M7`) in this item? Default: yes, because the
-  brief asks for a proof-first treatment of contractual logic. Two of three
-  reviewers recommended deferring it to phase 15, since it would be the
-  repository's first proof and CI does not run Verus. Deferral removes `EP-M7`
-  only; nothing else depends on it.
+  this item? Decided 2026-12-24: accepted.
+- OD2. Keep the Verus proof (`EP-M7`) in this item? Decided 2026-12-24: keep
+  the proof. The owner directed that it use `leynos/rust-prover-tools`, with
+  `leynos/chutoro` as the worked example (D12). Two of three reviewers had
+  recommended deferring it to phase 15; that advice is not followed.
 - OD3. Replace the `make kani` and `make verus` placeholders with real runs
   of the artefacts this plan adds? Default: yes, leaving `make kani-full` and
   the CI jobs of roadmap 15.1.5 untouched. Roadmap 15.3.1 and 15.5.2 would then
-  extend, not create, those targets.
-- OD4. Create the unpublished crate `crates/wireframe-toys` (D8)? Default:
-  yes.
+  extend, not create, those targets. A CI job for Verus stays with roadmap
+  15.1.5; chutoro's `verus-proofs` job is the template for it.
+- OD4. Create the unpublished crate `crates/wireframe-toys` (D8)? Decided
+  2026-12-24: accepted.
 - OD5. Add `insta` for the diagnostic-rendering matrix? Default: yes, scoped
   to that one use. One reviewer preferred checked-in expected files.
 - OD6. Memcached is named in RFC 0003 acceptance but owned by no roadmap
@@ -363,7 +406,7 @@ assumes the default unless told otherwise.
 
 Actions only the owner can take: approve this plan; accept ADR 0033 (its status
 moves from Proposed to Accepted only on the owner's word); mark each draft pull
-request ready and merge it; decide OD1 to OD8.
+request ready and merge it; change OD3 or OD5 to OD8 from their defaults.
 
 ## Outcomes & retrospective
 
@@ -457,8 +500,11 @@ and features), `make test-bdd`, `make test-doc`, `make test-ui` (trybuild),
 and Markdown formatting. Kani 0.67.0 is pinned in `tools/kani/VERSION` and
 installed on the development host; Verus `0.2026.05.24.ecee80a` is pinned in
 `tools/verus/` and is not installed (`make install-verus`).
-`make run-verus VERUS_PROOF_FILE=<path>` runs a proof. Behaviour tests use
-`rstest-bdd` 0.6.0: a feature `tests/features/<stem>.feature` with
+`make run-verus VERUS_PROOF_FILE=<path>` runs a proof. Both prover families are
+installed and run through `leynos/rust-prover-tools`, pinned by commit in
+`tools/rust-prover-tools/REF` and invoked as `prover-tools` through
+`uv tool run`; Verus installs into the ignored `.verus/` directory. Behaviour
+tests use `rstest-bdd` 0.6.0: a feature `tests/features/<stem>.feature` with
 `tests/scenarios/<stem>_scenarios.rs`, `tests/steps/<stem>_steps.rs` and
 `tests/fixtures/<stem>.rs`, each declared in its directory's `mod.rs`.
 
@@ -495,6 +541,13 @@ the native path deliberately lacks in this item);
 `docs/the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md`;
 `docs/formal-verification-methods-in-wireframe.md`;
 `docs/documentation-style-guide.md`.
+
+Prover references: the users' guide of `leynos/rust-prover-tools` (every
+`prover-tools` command and option), and in `leynos/chutoro` the files
+`verus/session_refresh.rs` (a model proof with its trust statement),
+`verus/edge_harvest_proofs.rs` (a root file with sub-modules), the `verus`
+target and `VERUS_PROOF_FILES` in its `Makefile`, and the `verus-proofs` job in
+`.github/workflows/ci.yml`.
 
 Skills to load when implementing: `rust-router` first, then
 `rust-types-and-apis` (trait shape), `rust-state-machines` (ledger and driver),
@@ -712,9 +765,12 @@ Unbounded trace theorem: `L-trace-once`, `L-no-issue-after-close` and
   establishes the step for one capacity; the trace theorem and the
   all-capacities claim need induction.
 - Domain: all `cap > 0`; all finite operation sequences.
-- Artefact: `verus/wireframe_proofs.rs` (root) and `verus/native_settlement.rs`.
-- Evidence: `make run-verus` reporting every function verified with zero
-  errors, and `rg -n "assume|admit|external_body" verus` finding nothing.
+- Artefact: `verus/native_settlement.rs`, a self-contained root file (D12).
+- Evidence: `make run-verus VERUS_PROOF_FILE=verus/native_settlement.rs`
+  reporting every function verified with zero errors;
+  `prover-tools audit trust verus/native_settlement.rs --prover verus`
+  reporting nothing the verifier was told to accept; and
+  `rg -n "assume|admit|external_body" verus` finding nothing.
 - Non-vacuity: a witness lemma exhibits a concrete trace (issue, issue, settle
   0, close, settle 1) satisfying every precondition. A negative control
   replaces the `t ∈ out` guard with `t < next`; the proof must then fail at
@@ -761,8 +817,8 @@ relation. Verus is not used for the driver (asynchronous, effectful), the
 codecs (finite layouts, covered by fixtures and properties), diagnostics or
 hosting plumbing. Stateright suits interleavings and is left to roadmap 21.2.2,
 when operations become concurrent. Loom is not needed: the only shared state
-added is one atomic counter. Recorded as D9; the panel's dissent on Verus is
-OD2.
+added is one atomic counter. Recorded as D9. The panel's dissent on Verus was
+put to the owner as OD2, who decided the proof stays.
 
 How the proof shaped the design: the model's `settle` precondition (`t ∈ out`)
 forced ticket issue to happen when an action is accepted, not when it is
@@ -849,10 +905,16 @@ transcript in `Artefacts and notes`, then delete the branch.
 5. Kani: write a throwaway three-slot ledger and one inductive-step harness;
    measure time and memory under `systemd-run --user --scope -p MemoryMax=8G`.
 6. Verus: `make install-verus`, then run a ten-line proof with
-   `make run-verus VERUS_PROOF_FILE=<scratch>`.
+   `make run-verus VERUS_PROOF_FILE=<scratch>`. Record whether the pinned
+   release runs on its bundled Z3 solver or needs `prover-tools z3 install` and
+   `VERUS_Z3_PATH`; whether it accepts `--no-cheating`; and the output of
+   `prover-tools audit trust <scratch> --prover verus` on a file with and
+   without an `assume`, so the audit is known to detect one.
 
 A no-go on 1 or 2 sets the plan to `BLOCKED` with the measurements. A no-go on
-5 or 6 triggers the measured-intractable protocol or OD2.
+5 triggers the measured-intractable protocol. A no-go on 6 also sets the plan to
+`BLOCKED`: the owner has decided the proof stays (OD2), so it is not dropped
+or deferred without their word.
 
 ### `EP-M1` connection spawner hosts an erased connection service
 
@@ -1074,12 +1136,16 @@ through one function, which is the evidence for `REQ-same-api`.
 
 Assigned: `L-trace-once`, `L-no-issue-after-close`, `L-drain-total`, OD2.
 
-Write `verus/wireframe_proofs.rs` (root module) and
-`verus/native_settlement.rs`: the model as `spec` functions, `L-step` per
-operation, then the trace lemmas by induction on the operation sequence, the
-witness lemma and the negative control described above. Add a comment block
-stating the abstraction function α and naming the Kani harnesses that check it.
-If OD3 is accepted, point `make verus` at `make run-verus`. Record the proof
+Write `verus/native_settlement.rs` as a self-contained root file (D12): the
+model as `spec` functions, `L-step` per operation, then the trace lemmas by
+induction on the operation sequence, the witness lemma and the negative control
+described above. Open it with a "What is proved, and what is trusted" header in
+the manner of chutoro's `verus/session_refresh.rs`: it states that the proof is
+of an independent model, gives the abstraction function α, and names the Kani
+harnesses and tests that check it against production. If OD3 stands, replace the
+`make verus` placeholder with a recipe that passes a `VERUS_PROOF_FILES` list
+to `prover-tools verus run` as repeated `--proof-file` arguments, and update
+the developers' guide passage that describes the placeholder. Record the proof
 inventory, what it does and does not establish, and the trigger choices in
 `docs/formal-verification-methods-in-wireframe.md` and the developers' guide.
 
@@ -1145,8 +1211,9 @@ envelope path changed; trace links are current.
 - `EP-M6`. Outcome: the Hotline toy runs and passes `FX-HL-*`; both use one
   API. Evidence: as `EP-M5`, plus `same_api.rs`. Remaining: unbounded proof,
   documents. Compatibility: none.
-- `EP-M7`. Outcome: the trace theorem is proved. Evidence: `make run-verus`.
-  Recovery: deferrable under OD2 without affecting other milestones.
+- `EP-M7`. Outcome: the trace theorem is proved. Evidence: `make run-verus`
+  and the trust audit. Recovery: no other milestone depends on it, but the
+  owner has decided it stays (OD2), so a failure blocks completion.
 - `EP-M8`. Outcome: records and guides match the code; roadmap ticked.
 
 ## Concrete steps
@@ -1184,7 +1251,7 @@ EP-M5  cargo test -p wireframe-toys modbus && make test-bdd
        Red: package `wireframe-toys` not found.  Green: all pass.
        cargo run -p wireframe-toys --bin modbus-tcp-toy   (SERVER_ADDR=127.0.0.1:1502)
 EP-M6  cargo test -p wireframe-toys hotline && make test-bdd
-EP-M7  make install-verus && make run-verus
+EP-M7  make install-verus && make run-verus VERUS_PROOF_FILE=verus/native_settlement.rs
        Expected: "verification results:: N verified, 0 errors".
 ```
 
@@ -1210,8 +1277,8 @@ The work is done when all of the following can be observed:
 - `make test-ui` passes, including the compile-fail ticket fixture.
 - The four Kani harnesses succeed with all covers satisfied, and each
   committed mutation makes its harness fail.
-- `make run-verus` verifies with zero errors and no trusted annotations
-  (unless deferred by OD2).
+- `make run-verus VERUS_PROOF_FILE=verus/native_settlement.rs` verifies with
+  zero errors, and the trust audit finds no trusted annotations.
 - `make check-fmt`, `make lint`, `make markdownlint` and `make nixie` pass.
 - `rg -n "Envelope|bincode|Serializer" src/adapter` finds nothing outside
   comments, and `rg -ni "hotline|modbus" src --glob '!**/tests/**'` finds no
@@ -1348,3 +1415,10 @@ and nothing else.
   lifecycle cut, the hosting sequence, the settle/abandon split, ticket issue
   time, the framing traits, the byte caps and the home of the toy code before
   this draft was written. No implementation has started.
+- 2026-12-24: the owner accepted OD1 and OD4 and decided OD2: keep the Verus
+  proof, using `leynos/rust-prover-tools` with `leynos/chutoro` as the worked
+  example. Added D12. The proof file is now the self-contained
+  `verus/native_settlement.rs`; its evidence adds `prover-tools audit trust`;
+  `EP-M0` gains Z3, `--no-cheating` and audit checks; a failed Verus probe or
+  proof now blocks the plan and no longer defers `EP-M7`. Remaining work is
+  otherwise unchanged. No implementation has started.
