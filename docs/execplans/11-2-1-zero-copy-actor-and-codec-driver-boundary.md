@@ -988,12 +988,12 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
   diff; design untouched; no public or dependency change; trace links current.
   Recovery: tests only; revert the commits to undo. Remaining: the record.
   Compatibility: none.
-- `EP-M2`. Outcome: documents match the tree and the roadmap item is closed.
-  Requirements: `REQ-driver-emits`, `REQ-no-shim`. Evidence:
-  `EV-emission-inventory`, `EV-no-production-diff`, the ADR 010 addendum.
-  Conformance: every trace link has recorded evidence; upstream artefacts
-  reconciled. Recovery: documentation revert. Remaining: none for 11.2.1;
-  11.2.2 and 11.2.3 stay open. Compatibility: none.
+- `EP-M2`. Outcome: documents match the tree; whether 11.2.1 is ticked is the
+  owner's decision (item 2). Requirements: `REQ-driver-emits`, `REQ-no-shim`.
+  Evidence: `EV-emission-inventory`, `EV-no-production-diff`, the ADR 010
+  addendum. Conformance: every trace link has recorded evidence; upstream
+  artefacts reconciled. Recovery: documentation revert. Remaining: the owner's
+  decision on ticking 11.2.1; 11.2.2 and 11.2.3 stay open. Compatibility: none.
 
 ## Concrete steps
 
@@ -1337,10 +1337,9 @@ evidence coverage are unchanged.
 client codec storage witness, make both scripted streams record write attempts
 and stop after the failed second write, add bounded waits for the completion
 hook in the TCP cases, and correct the migration roadmap evidence link. `D11`
-records the proposed tolerance revision (4,000 code lines and 26 files),
-accepted under the owner's standing direction; the final measured code churn is
-3,826 lines across 20 code files, 25 files overall. Scope and evidence coverage
-are unchanged.
+records the accepted tolerance revision (3,600 code lines and 25 files); the
+final measured code churn is 3,575 lines across 19 code files, 24 files
+overall. Scope and evidence coverage are unchanged.
 
 2026-12-24, revision 9. The ordered terminator-write observation replaces the
 streamed TCP case's callback-only assertion with a transport write log in the
