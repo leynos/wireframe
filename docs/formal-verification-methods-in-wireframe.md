@@ -1177,18 +1177,21 @@ preserves every other ordinal and leaves `next_ordinal` and the open flag
 unchanged; and a successful settle is never a foreign-generation ticket. Every
 success and failure must also match the model's predicted outcome and error
 class (`Closed`, `Saturated`, `Exhausted`; `ForeignSession`, `NeverIssued`,
-`AlreadySettled`), and the close harness compares the state before and after
-`close`, requiring only the open flag to change. Each run reports six
-unreachable checks in standard-library support code (five
-`ptr_offset_from::<()>` assertions and one `fmt::Arguments::from_str`
-shift-left assertion). The 21.1.1 ExecPlan records seven mutations of the
-production ledger, each observed to fail its harness: settle leaving the slot
-occupied, issue ignoring the closed flag, `wrapping_add` replacing the checked
-add, `>` replacing `>=` in the capacity test, the generation check removed,
-`close` clearing a slot, and the issue or settle error-class precedence
-swapped. This establishes the ledger's inductive step, refinement and failure
-identity for capacity three; it does not establish capacities above three or
-unbounded traces.
+`AlreadySettled`), and the close harness compares the complete state before and
+after `close`, requiring only the open flag to change. The snapshot used for
+identity checks includes the runtime limit (the model's `cap`) and the ledger
+generation, and the issue and settle postconditions require both to be
+preserved. Each run reports six unreachable checks in standard-library support
+code (five `ptr_offset_from::<()>` assertions and one
+`fmt::Arguments::from_str` shift-left assertion). The 21.1.1 ExecPlan records
+ten mutations of the production ledger, each observed to fail its harness:
+settle leaving the slot occupied, issue ignoring the closed flag,
+`wrapping_add` replacing the checked add, `>` replacing `>=` in the capacity
+test, the generation check removed, `close` clearing a slot, the issue or
+settle error-class precedence swapped, `close` raising the runtime limit, and
+settle bumping the ledger generation. This establishes the ledger's inductive
+step, refinement and failure identity for capacity three; it does not establish
+capacities above three or unbounded traces.
 
 ### Proptest oracle
 

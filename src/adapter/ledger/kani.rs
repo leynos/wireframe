@@ -13,12 +13,34 @@ use crate::adapter::ticket::OperationTicket;
 const CAP: usize = 3;
 /// Ledger generation used by these harnesses.
 const GENERATION: u64 = 1;
-/// Snapshot of the mutable ledger state, compared to detect change.
-type Snapshot = (u64, [Option<u64>; CAP], bool);
 
-/// Copy the mutable ledger state into a comparable snapshot.
+/// Snapshot of the complete ledger state, compared to detect change.
+///
+/// The runtime limit and the generation are the model's `cap` and ticket
+/// generation predicate, so changing either is detected even with equal slots.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Snapshot {
+    /// Next ordinal to issue.
+    next: u64,
+    /// Runtime pending limit, the model's `cap`.
+    limit: usize,
+    /// Ledger generation.
+    generation: u64,
+    /// Occupied ordinals.
+    slots: [Option<u64>; CAP],
+    /// Whether new issues are accepted.
+    open: bool,
+}
+
+/// Copy the complete ledger state into a comparable snapshot.
 fn snapshot(ledger: &SettlementLedger<CAP>) -> Snapshot {
-    (ledger.next_ordinal, ledger.slots, ledger.open)
+    Snapshot {
+        next: ledger.next_ordinal,
+        limit: ledger.limit,
+        generation: ledger.generation,
+        slots: ledger.slots,
+        open: ledger.open,
+    }
 }
 
 /// Build an arbitrary state satisfying the ledger invariants.
@@ -118,27 +140,29 @@ fn assert_issue_matches_model(
     after: &SettlementLedger<CAP>,
     ticket: OperationTicket,
 ) {
-    let (before_next, before_slots, before_open) = *before;
-    assert!(before_open);
-    assert!(before_next < u64::MAX);
-    assert_eq!(ticket.ordinal(), before_next);
-    assert_eq!(ticket.generation(), GENERATION);
-    assert_eq!(after.next_ordinal, before_next + 1);
-    assert_eq!(after.open, before_open);
-    assert_eq!(occupied_in(&after.slots), occupied_in(&before_slots) + 1);
-    assert!(holds_ordinal(&after.slots, before_next));
-    assert_preserves_ordinals(&before_slots, &after.slots);
+    assert!(before.open);
+    assert!(before.next < u64::MAX);
+    assert_eq!(ticket.ordinal(), before.next);
+    assert_eq!(ticket.generation(), before.generation);
+    assert_eq!(after.limit, before.limit);
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.next_ordinal, before.next + 1);
+    assert_eq!(after.open, before.open);
+    assert_eq!(occupied_in(&after.slots), occupied_in(&before.slots) + 1);
+    assert!(holds_ordinal(&after.slots, before.next));
+    assert_preserves_ordinals(&before.slots, &after.slots);
 }
 
 /// Assert the successful settle step matches the abstract model's transition.
 fn assert_settle_matches_model(before: &Snapshot, after: &SettlementLedger<CAP>, ordinal: u64) {
-    let (before_next, before_slots, before_open) = *before;
-    assert_eq!(after.next_ordinal, before_next);
-    assert_eq!(after.open, before_open);
-    assert!(holds_ordinal(&before_slots, ordinal));
+    assert_eq!(after.limit, before.limit);
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.next_ordinal, before.next);
+    assert_eq!(after.open, before.open);
+    assert!(holds_ordinal(&before.slots, ordinal));
     assert!(!holds_ordinal(&after.slots, ordinal));
-    assert_eq!(occupied_in(&before_slots), occupied_in(&after.slots) + 1);
-    for slot in &before_slots {
+    assert_eq!(occupied_in(&before.slots), occupied_in(&after.slots) + 1);
+    for slot in &before.slots {
         if let Some(held) = *slot {
             if held != ordinal {
                 assert!(holds_ordinal(&after.slots, held));
@@ -178,16 +202,17 @@ fn first_occupied(slots: &[Option<u64>; CAP]) -> Option<u64> {
 /// or `None` when the model says the issue succeeds.
 ///
 /// Precedence matches the production ledger: closed, then saturated, then
-/// ordinal exhaustion.
-fn expected_issue_error(before: &Snapshot, limit: usize) -> Option<LedgerError> {
-    let (next_ordinal, slots, open) = *before;
-    if !open {
+/// ordinal exhaustion. The model's `cap` is the snapshot's runtime limit.
+fn expected_issue_error(before: &Snapshot) -> Option<LedgerError> {
+    if !before.open {
         return Some(LedgerError::Closed);
     }
-    if occupied_in(&slots) >= limit {
-        return Some(LedgerError::Saturated { capacity: limit });
+    if occupied_in(&before.slots) >= before.limit {
+        return Some(LedgerError::Saturated {
+            capacity: before.limit,
+        });
     }
-    if next_ordinal == u64::MAX {
+    if before.next == u64::MAX {
         return Some(LedgerError::Exhausted);
     }
     None
@@ -217,52 +242,28 @@ impl SettleProbe {
     /// Precedence matches the production ledger: foreign generation, never
     /// issued, then already settled.
     fn expected(self, before: &Snapshot) -> Option<LedgerError> {
-        let (next_ordinal, slots, _) = *before;
-        if self.generation != GENERATION {
+        if self.generation != before.generation {
             return Some(LedgerError::ForeignSession);
         }
-        if self.ordinal >= next_ordinal {
+        if self.ordinal >= before.next {
             return Some(LedgerError::NeverIssued);
         }
-        if !holds_ordinal(&slots, self.ordinal) {
+        if !holds_ordinal(&before.slots, self.ordinal) {
             return Some(LedgerError::AlreadySettled);
         }
         None
     }
 }
 
-/// Assert a successful `issue` was predicted by the model.
-fn assert_issue_succeeds(before: &Snapshot, limit: usize) {
-    assert!(expected_issue_error(before, limit).is_none());
-}
-
-/// Assert a successful `settle` was predicted by the model.
-fn assert_settle_succeeds(before: &Snapshot, probe: SettleProbe) {
-    assert!(probe.expected(before).is_none());
-}
-
-/// Assert a refused `issue` reports exactly the model's error class and
-/// leaves the state unchanged.
-fn assert_issue_fails(
+/// Assert a refused operation reports the model's predicted error class and
+/// leaves the complete state unchanged.
+fn assert_refused(
     before: &Snapshot,
     after: &SettlementLedger<CAP>,
-    limit: usize,
+    expected: Option<LedgerError>,
     error: LedgerError,
 ) {
-    let expected = expected_issue_error(before, limit);
     assert_eq!(Some(error), expected);
-    assert_eq!(snapshot(after), *before);
-}
-
-/// Assert a refused `settle` reports exactly the model's error class and
-/// leaves the state unchanged.
-fn assert_settle_fails(
-    before: &Snapshot,
-    after: &SettlementLedger<CAP>,
-    probe: SettleProbe,
-    error: LedgerError,
-) {
-    assert_eq!(Some(error), probe.expected(before));
     assert_eq!(snapshot(after), *before);
 }
 
@@ -271,18 +272,17 @@ fn assert_settle_fails(
 #[kani::proof]
 fn verify_issue_preserves_invariant() {
     let mut ledger = any_state();
-    let limit = ledger.limit();
     let before = snapshot(&ledger);
     let result = ledger.issue();
     assert_invariants(&ledger);
     match result {
         Ok(ticket) => {
-            assert_issue_succeeds(&before, limit);
+            assert!(expected_issue_error(&before).is_none());
             assert_issue_matches_model(&before, &ledger, ticket);
             kani::cover!(ledger.occupied_count() == CAP);
         }
         Err(error) => {
-            assert_issue_fails(&before, &ledger, limit, error);
+            assert_refused(&before, &ledger, expected_issue_error(&before), error);
             kani::cover!(matches!(error, LedgerError::Closed));
             kani::cover!(matches!(error, LedgerError::Saturated { .. }));
             kani::cover!(matches!(error, LedgerError::Exhausted));
@@ -305,17 +305,16 @@ fn verify_settle_preserves_invariant() {
     assert_invariants(&ledger);
     match result {
         Ok(()) => {
-            assert_settle_succeeds(&before, probe);
+            assert!(probe.expected(&before).is_none());
             assert_eq!(
-                ticket.generation(),
-                GENERATION,
+                probe.generation, before.generation,
                 "a foreign ticket must be refused"
             );
             assert_settle_matches_model(&before, &ledger, probe.ordinal);
             kani::cover!(ledger.occupied_count() == 0);
         }
         Err(error) => {
-            assert_settle_fails(&before, &ledger, probe, error);
+            assert_refused(&before, &ledger, probe.expected(&before), error);
             kani::cover!(matches!(error, LedgerError::NeverIssued));
             kani::cover!(matches!(error, LedgerError::AlreadySettled));
             kani::cover!(matches!(error, LedgerError::ForeignSession));
@@ -332,20 +331,23 @@ fn verify_close_preserves_invariant() {
     let before = snapshot(&ledger);
     ledger.close();
     let after_close = snapshot(&ledger);
-    assert_eq!(after_close, (before.0, before.1, false));
+    let expected_close = Snapshot {
+        open: false,
+        ..before
+    };
+    assert_eq!(after_close, expected_close);
     assert!(!ledger.is_open());
     assert_invariants(&ledger);
     let issue = ledger.issue();
-    assert_eq!(issue.err(), Some(LedgerError::Closed));
+    assert_eq!(issue.err(), expected_issue_error(&after_close));
     assert_eq!(snapshot(&ledger), after_close);
-    if let Some(ordinal) = first_occupied(&ledger.slots) {
-        let before_settle = snapshot(&ledger);
-        let probe = SettleProbe::new(ordinal, GENERATION);
+    if let Some(ordinal) = first_occupied(&after_close.slots) {
+        let probe = SettleProbe::new(ordinal, after_close.generation);
         let ticket = OperationTicket::new(probe.ordinal, probe.generation);
         let result = ledger.settle(ticket);
         assert!(result.is_ok(), "settling a held local ticket must succeed");
-        assert_settle_succeeds(&before_settle, probe);
-        assert_settle_matches_model(&before_settle, &ledger, probe.ordinal);
+        assert!(probe.expected(&after_close).is_none());
+        assert_settle_matches_model(&after_close, &ledger, probe.ordinal);
     }
     assert_invariants(&ledger);
     kani::cover!(!ledger.is_open() && ledger.occupied_count() == 0);
@@ -356,14 +358,13 @@ fn verify_close_preserves_invariant() {
 #[kani::proof]
 fn verify_failed_operation_is_identity() {
     let mut ledger = any_state();
-    let limit = ledger.limit();
     let kind: u8 = kani::any();
     kani::assume(kind < 3);
     let before = snapshot(&ledger);
     match kind {
         0 => {
             if let Err(error) = ledger.issue() {
-                assert_issue_fails(&before, &ledger, limit, error);
+                assert_refused(&before, &ledger, expected_issue_error(&before), error);
                 kani::cover!(matches!(error, LedgerError::Closed));
                 kani::cover!(matches!(error, LedgerError::Saturated { .. }));
                 kani::cover!(matches!(error, LedgerError::Exhausted));
@@ -371,17 +372,17 @@ fn verify_failed_operation_is_identity() {
         }
         1 => {
             let ordinal: u64 = kani::any();
-            let probe = SettleProbe::new(ordinal, GENERATION);
+            let probe = SettleProbe::new(ordinal, before.generation);
             let ticket = OperationTicket::new(probe.ordinal, probe.generation);
             if let Err(error) = ledger.settle(ticket) {
-                assert_settle_fails(&before, &ledger, probe, error);
+                assert_refused(&before, &ledger, probe.expected(&before), error);
                 kani::cover!(matches!(error, LedgerError::NeverIssued));
                 kani::cover!(matches!(error, LedgerError::AlreadySettled));
             }
         }
         _ => {
             let ordinal: u64 = kani::any();
-            let probe = SettleProbe::new(ordinal, GENERATION + 1);
+            let probe = SettleProbe::new(ordinal, before.generation + 1);
             let ticket = OperationTicket::new(probe.ordinal, probe.generation);
             let result = ledger.settle(ticket);
             assert_eq!(result.err(), probe.expected(&before));
