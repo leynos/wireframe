@@ -71,14 +71,23 @@ fn fragmentation() -> TestResult<(FragmentationConfig, usize)> {
     Ok((config, config.fragment_payload_cap.get()))
 }
 
+/// Prefix `serialized` with the default four-byte network-order length.
+#[expect(
+    clippy::big_endian_bytes,
+    reason = "the default frame length prefix is defined in network byte order"
+)]
+fn length_delimited_wire(serialized: &[u8]) -> TestResult<Vec<u8>> {
+    let len = u32::try_from(serialized.len()).map_err(|_| "frame length exceeds u32")?;
+    let mut wire = len.to_be_bytes().to_vec();
+    wire.extend_from_slice(serialized);
+    Ok(wire)
+}
+
 /// Encode the empty request in the default four-byte length layout.
 fn request_wire() -> TestResult<Vec<u8>> {
     let serialized =
         BincodeSerializer.serialize(&Envelope::new(ROUTE, Some(CORRELATION), Vec::new()))?;
-    let len = u32::try_from(serialized.len()).map_err(|_| "request length exceeds u32")?;
-    let mut wire = len.to_be_bytes().to_vec();
-    wire.extend_from_slice(&serialized);
-    Ok(wire)
+    length_delimited_wire(&serialized)
 }
 
 /// Stream that replays `input`, then fails writes at one chosen attempt.
@@ -213,7 +222,7 @@ where
 {
     Ok(app
         .on_connection_setup(|_| async {})?
-        .on_connection_teardown(move |_: ()| {
+        .on_connection_teardown(move |()| {
             let teardown_calls = Arc::clone(&calls);
             async move {
                 teardown_calls.fetch_add(1, Ordering::SeqCst);
@@ -262,9 +271,7 @@ async fn write_failure_stops_fragment_batch_and_tears_down_once() -> TestResult<
     let encoded = encode_fragment_payload(header, first_chunk)?;
     let serialized =
         BincodeSerializer.serialize(&Envelope::new(ROUTE, Some(CORRELATION), encoded))?;
-    let len = u32::try_from(serialized.len()).map_err(|_| "reply length exceeds u32")?;
-    let mut expected = len.to_be_bytes().to_vec();
-    expected.extend_from_slice(&serialized);
+    let expected = length_delimited_wire(&serialized)?;
     assert_that!(
         &captured_snapshot(&captured_handle),
         eq(&expected),

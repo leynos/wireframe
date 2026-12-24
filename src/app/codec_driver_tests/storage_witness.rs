@@ -106,7 +106,6 @@ async fn server_serializer_output_reaches_the_sink_without_copying() {
     send_envelope(&mut transport, &envelope, &mut pipeline, None)
         .await
         .expect("send_envelope should succeed over the pointing sink");
-    drop(transport);
 
     let from_serializer = serializer_address.load(Ordering::SeqCst);
     let at_sink = sink_address.load(Ordering::SeqCst);

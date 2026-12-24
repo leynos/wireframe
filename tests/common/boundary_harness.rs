@@ -146,6 +146,10 @@ where
 /// # Errors
 ///
 /// Returns a framing, timeout, or I/O error.
+#[expect(
+    clippy::big_endian_bytes,
+    reason = "the default frame length prefix is defined in network byte order"
+)]
 pub async fn read_default_frame_or_eof<R>(stream: &mut R) -> TestResult<Option<ReadFrame>>
 where
     R: AsyncRead + Unpin,
@@ -205,6 +209,10 @@ where
 /// # Errors
 ///
 /// Returns an error when `bytes` is shorter than the header.
+#[expect(
+    clippy::big_endian_bytes,
+    reason = "fixed-header fields are defined in network byte order"
+)]
 pub fn parse_fixed_header(bytes: &[u8]) -> TestResult<FixedHeaderWire> {
     let header = bytes
         .get(..FIXED_HEADER_LEN)
@@ -235,6 +243,10 @@ pub fn parse_fixed_header(bytes: &[u8]) -> TestResult<FixedHeaderWire> {
 /// # Errors
 ///
 /// Returns an error when the payload length does not fit the `u32` prefix.
+#[expect(
+    clippy::big_endian_bytes,
+    reason = "the default frame length prefix is defined in network byte order"
+)]
 pub fn encode_default_frame(payload: &[u8]) -> TestResult<Vec<u8>> {
     let len = u32::try_from(payload.len()).map_err(|_| "payload length exceeds u32")?;
     let mut wire = Vec::with_capacity(LENGTH_PREFIX_LEN + payload.len());
@@ -248,6 +260,10 @@ pub fn encode_default_frame(payload: &[u8]) -> TestResult<Vec<u8>> {
 /// # Errors
 ///
 /// Returns an error when the length fields cannot represent the payload.
+#[expect(
+    clippy::big_endian_bytes,
+    reason = "fixed-header fields are defined in network byte order"
+)]
 pub fn encode_fixed_header_frame(payload: &[u8], transaction_id: u32) -> TestResult<Vec<u8>> {
     let payload_len = u32::try_from(payload.len()).map_err(|_| "payload length exceeds u32")?;
     let frame_len = payload_len

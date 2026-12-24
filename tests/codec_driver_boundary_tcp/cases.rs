@@ -305,7 +305,7 @@ async fn peer_disconnect_runs_teardown_once_and_server_drains() -> TestResult<()
     let app = WireframeApp::<BincodeSerializer, (), Envelope>::new()?
         .route(ROUTE, echo_handler())?
         .on_connection_setup(|_| async {})?
-        .on_connection_teardown(move |_: ()| {
+        .on_connection_teardown(move |()| {
             let teardown_calls = Arc::clone(&calls);
             async move {
                 teardown_calls.fetch_add(1, Ordering::SeqCst);

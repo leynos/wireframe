@@ -49,6 +49,10 @@ struct RecordingEncoder {
 impl Encoder<RecordingFrame> for RecordingEncoder {
     type Error = io::Error;
 
+    #[expect(
+        clippy::big_endian_bytes,
+        reason = "the length-delimited frame encoder writes a network-order prefix"
+    )]
     fn encode(&mut self, item: RecordingFrame, dst: &mut BytesMut) -> io::Result<()> {
         self.address
             .store(item.payload.as_ptr().addr(), Ordering::SeqCst);

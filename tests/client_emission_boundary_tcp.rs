@@ -133,6 +133,25 @@ async fn read_fixed_wire(stream: &mut TcpStream) -> TestResult<ReadFrame> {
         .ok_or_else(|| "the client closed without writing a frame".into())
 }
 
+/// Collect fragments from a raw peer until the final one arrives.
+async fn collect_fragments(mut stream: TcpStream) -> TestResult<Vec<(FragmentHeader, Vec<u8>)>> {
+    let mut fragments = Vec::new();
+    loop {
+        let frame = read_default_wire(&mut stream).await?;
+        let (envelope, consumed) = BincodeSerializer.deserialize::<Envelope>(&frame.payload)?;
+        assert_eq!(consumed, frame.payload.len(), "each frame is one envelope");
+        let (header, chunk) = decode_fragment_payload(envelope.payload_bytes())?
+            .ok_or("a fragmented request must carry a fragment payload")?;
+        let is_last = header.is_last_fragment();
+        let encoded = encode_fragment_wire(header, chunk, &frame)?;
+        assert_eq!(frame.wire, encoded, "fragment wire bytes follow the layout");
+        fragments.push((header, chunk.to_vec()));
+        if is_last {
+            return Ok(fragments);
+        }
+    }
+}
+
 /// Build a server that replies with one fixed envelope.
 fn reply_handler(payload: Vec<u8>) -> ResponseHandler<Envelope> {
     std::sync::Arc::new(move |_request: &Envelope, _| {
@@ -168,24 +187,7 @@ async fn client_request_wire_layout_matches_serialized_envelope() -> TestResult<
 #[tokio::test]
 async fn client_fragmented_request_writes_ordered_fragments() -> TestResult<()> {
     let (config, cap) = fragmentation()?;
-    let (addr, peer) = spawn_peer(|mut stream| async move {
-        let mut fragments: Vec<(FragmentHeader, Vec<u8>)> = Vec::new();
-        loop {
-            let frame = read_default_wire(&mut stream).await?;
-            let (envelope, consumed) = BincodeSerializer.deserialize::<Envelope>(&frame.payload)?;
-            assert_eq!(consumed, frame.payload.len(), "each frame is one envelope");
-            let (header, chunk) = decode_fragment_payload(envelope.payload_bytes())?
-                .ok_or("a fragmented request must carry a fragment payload")?;
-            let is_last = header.is_last_fragment();
-            let encoded = encode_fragment_wire(header, chunk, &frame)?;
-            assert_eq!(frame.wire, encoded, "fragment wire bytes follow the layout");
-            fragments.push((header, chunk.to_vec()));
-            if is_last {
-                return Ok(fragments);
-            }
-        }
-    })
-    .await?;
+    let (addr, peer) = spawn_peer(collect_fragments).await?;
     let mut client = WireframeClient::builder()
         .max_frame_length(FRAGMENT_BUDGET)
         .fragmentation(Some(config))
