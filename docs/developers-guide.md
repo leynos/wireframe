@@ -738,7 +738,10 @@ than copying it. Singleton payloads take no views, and
 at the existing `FragmentParts` boundary. `encode_fragment_payload` still
 materializes the contiguous wire vector, and the public `Fragmenter` API still
 returns owned frames for short-lived borrowed inputs; serializer output stays
-`Vec<u8>` until roadmap item `11.1.2`. See
+`Vec<u8>` until roadmap item `11.1.2`; and `ClientAssembly::decode_outbound`
+still copies the payload through `parse_envelope` into a fresh `Envelope`
+vector. Shared views span the fragment batch from that decoded owner onward, so
+the outbound path is not end-to-end copy-free. See
 [ADR 033](adrs/adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md)
 and the
 [fragment design](generic-message-fragmentation-and-re-assembly-design.md#53-shared-packet-storage-december-2026).

@@ -478,8 +478,11 @@ Implementation completed on 2026-12-24. Server `fragment_packet` and client
 errors, hooks, spans, counters and connection state are unchanged. Residual
 copies are deliberate: `encode_fragment_payload` still builds each contiguous
 wire vector, the public `Fragmenter` path still yields owned frames, serializer
-output remains `Vec<u8>` until roadmap item `11.1.2`, and the inbound
-`parse_envelope` copy is outside `11.1.1`.
+output remains `Vec<u8>` until roadmap item `11.1.2`, the client outbound
+`ClientAssembly::decode_outbound` path keeps a decode copy because
+`parse_envelope` allocates a fresh `Envelope` payload vector rather than
+borrowing the serialized frame, and the inbound `parse_envelope` copy is outside
+`11.1.1`.
 
 Evidence is sampled: V1 pointer-sharing tests cover server adapter and envelope
 packets plus client decoded payloads at caps 1 and 20; V2 is a `proptest` slice
@@ -514,7 +517,10 @@ fixture lines, 220 documentation lines and 0 configuration lines (40 files,
 `#[cfg(test)]` hooks in non-test modules) and 25 net test lines (the
 `payload_observer.rs` hook module and `fragmentation_cancellation.rs` replaced
 the removed allocator-instrumented binary) and left documentation and
-configuration unchanged; the unapproved deviation remains as recorded.
+configuration unchanged; the unapproved deviation remains as recorded. The
+residual-copy documentation repair below adds 12 documentation lines only, so
+the diff is 613 production/caller lines, 2877 test and fixture lines, 232
+documentation lines and 0 configuration lines (40 files, +3490/-232).
 
 Initial draft incorporates the Wyvern survey and expert review. Owner approved
 the plan on 2026-12-24; implementation completed, and the tolerance deviation
@@ -552,3 +558,12 @@ is recorded under Outcomes & retrospective.
   removed and the `Bytes::is_unique` observation replaced it. Production code
   only gained a `#[cfg(test)]` observer hook; no public contract or milestone
   scope changed.
+- 2026-12-24: Formal CodeRabbit review `6501118697` on head `a4c0d5ac` raised
+  one minor inline finding (comment `5050220618`): the residual-copy lists omit
+  the client outbound decode copy in `ClientAssembly::decode_outbound`, which
+  calls `parse_envelope` and allocates a fresh `Envelope` payload vector rather
+  than borrowing the serialized frame. The ADR 033 residual-copy list, the
+  fragmentation design list and the developers' guide list now name that copy
+  and distinguish shared fragment views from an end-to-end copy-free outbound
+  path; the Outcomes paragraph above records it too. This is a
+  documentation-only change; no code, contract or milestone scope changed.

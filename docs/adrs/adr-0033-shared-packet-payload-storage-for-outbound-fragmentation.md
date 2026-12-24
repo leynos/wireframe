@@ -86,7 +86,12 @@ Option C is adopted.
 
 The decision keeps: the contiguous wire vector built by
 `encode_fragment_payload`; owned frames from public `Fragmenter`; and
-serializer output `Vec<u8>` until roadmap item `11.1.2`.
+serializer output `Vec<u8>` until roadmap item `11.1.2`. It also leaves the
+client outbound decode copy: `ClientAssembly::decode_outbound` calls
+`parse_envelope`, which allocates a fresh `Envelope` payload vector instead of
+borrowing the serialized frame. Shared views cover the fragment batch only,
+from that decoded owner to each fragment write; the outbound path is not yet
+end-to-end copy-free.
 
 ## Consequences
 

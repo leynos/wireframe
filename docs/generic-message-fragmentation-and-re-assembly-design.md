@@ -390,7 +390,11 @@ and never stored on connection state.
 
 Residual copies remain deliberate: `encode_fragment_payload` still builds each
 contiguous wire vector, the public `Fragmenter` path still yields owned frames,
-and serializer output remains `Vec<u8>` until roadmap item `11.1.2`.
+serializer output remains `Vec<u8>` until roadmap item `11.1.2`, and the client
+outbound path keeps a decode copy in `ClientAssembly::decode_outbound` because
+`parse_envelope` allocates a fresh `Envelope` payload vector rather than
+borrowing the serialized frame. Shared views span the fragment batch after that
+decode; the outbound path is not end-to-end copy-free.
 
 ## 6. Synergy with other 1.0 features
 
