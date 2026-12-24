@@ -10,6 +10,7 @@ use wireframe_toys::hotline::{
         HotlineFrameError,
         HotlinePayload,
         HotlineResponseFrame,
+        ReplyStatus,
         TransactionId,
         TransactionType,
         encode_parameters,
@@ -78,41 +79,41 @@ fn invalid_headers_are_rejected(#[case] mut bytes: Vec<u8>, #[case] expected: Ho
     assert_eq!(decode(&bytes), Err(expected));
 }
 
-#[test]
-fn encodes_a_direct_reply() {
-    let reply =
-        HotlineResponseFrame::direct_reply(TransactionId::new(0x127), 0, HotlinePayload::empty())
-            .expect("empty reply builds");
-    let mut out = BytesMut::new();
-    HotlineEncoder
-        .encode(reply, &mut out)
-        .expect("encode succeeds");
-    assert_eq!(
-        out.as_ref(),
-        &[
-            0, 1, 0, 0, 0, 0, 1, 0x27, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0
-        ]
-    );
+/// Build the direct reply frame used by the encoding table.
+fn direct_reply_frame() -> Result<HotlineResponseFrame, HotlineFrameError> {
+    HotlineResponseFrame::direct_reply(
+        TransactionId::new(0x127),
+        ReplyStatus::SUCCESS,
+        HotlinePayload::empty(),
+    )
 }
 
-#[test]
-fn encodes_a_notification() {
-    let notification = HotlineResponseFrame::notification(
+/// Build the notification frame used by the encoding table.
+fn notification_frame() -> Result<HotlineResponseFrame, HotlineFrameError> {
+    HotlineResponseFrame::notification(
         TransactionType::new(108),
         TransactionId::new(1),
         HotlinePayload::empty(),
     )
-    .expect("empty notification builds");
+}
+
+#[rstest]
+#[case::direct_reply(direct_reply_frame(), &[
+    0, 1, 0, 0, 0, 0, 1, 0x27, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0
+])]
+#[case::notification(notification_frame(), &[
+    0, 0, 0, 0x6c, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0
+])]
+fn encodes_outbound_frames(
+    #[case] built: Result<HotlineResponseFrame, HotlineFrameError>,
+    #[case] expected: &[u8],
+) {
+    let frame = built.expect("empty payload frame builds");
     let mut out = BytesMut::new();
     HotlineEncoder
-        .encode(notification, &mut out)
+        .encode(frame, &mut out)
         .expect("encode succeeds");
-    assert_eq!(
-        out.as_ref(),
-        &[
-            0, 0, 0, 0x6c, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0
-        ]
-    );
+    assert_eq!(out.as_ref(), expected);
 }
 
 #[test]

@@ -300,6 +300,25 @@ fn assert_model_parity(ledger: &SettlementLedger<MAX_CAP>, model: &Model) {
     assert_eq!(ledger.limit(), model.cap, "capacity drifted from the model");
 }
 
+/// Run one generated case and return the drained states it observed.
+fn check_case(cap: usize, start_ordinal: u64, steps: &[Step], counters: &mut Counters) -> usize {
+    let mut ledger = SettlementLedger::<MAX_CAP>::with_next_ordinal(GENERATION, cap, start_ordinal);
+    let mut model = Model::new_from(cap, start_ordinal);
+    if start_ordinal >= u64::MAX - 8 {
+        for _ in 0..=9 {
+            run_step(&Step::Issue, &mut ledger, &mut model, counters);
+            assert_model_parity(&ledger, &model);
+        }
+    }
+    let mut drained = 0;
+    for step in steps {
+        run_step(step, &mut ledger, &mut model, counters);
+        assert_model_parity(&ledger, &model);
+        drained += usize::from(!model.open && model.out.is_empty());
+    }
+    drained
+}
+
 #[test]
 fn ledger_matches_reference_model() {
     let mut runner = TestRunner::new(Config {
@@ -319,23 +338,9 @@ fn ledger_matches_reference_model() {
     );
     let shared_counters = RefCell::new(Counters::default());
     let result = runner.run(&strategy, |(cap, start_ordinal, steps)| {
-        let mut ledger =
-            SettlementLedger::<MAX_CAP>::with_next_ordinal(GENERATION, cap, start_ordinal);
-        let mut model = Model::new_from(cap, start_ordinal);
         let mut counters = shared_counters.borrow_mut();
-        if start_ordinal >= u64::MAX - 8 {
-            for _ in 0..=9 {
-                run_step(&Step::Issue, &mut ledger, &mut model, &mut counters);
-                assert_model_parity(&ledger, &model);
-            }
-        }
-        for step in &steps {
-            run_step(step, &mut ledger, &mut model, &mut counters);
-            assert_model_parity(&ledger, &model);
-            if !model.open && model.out.is_empty() {
-                counters.drained += 1;
-            }
-        }
+        let drained = check_case(cap, start_ordinal, &steps, &mut counters);
+        counters.drained += drained;
         Ok(())
     });
     assert!(result.is_ok(), "property failed: {result:?}");

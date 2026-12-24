@@ -39,33 +39,67 @@ where
 {
     let mut chunk = [0_u8; READ_CHUNK];
     loop {
-        match decoder.decode(buf) {
-            Ok(Decoded::Frame(frame)) => return Ok(Some(frame)),
-            Ok(Decoded::NeedMoreBytes) => {}
-            Err(error) => return Err(NativeSessionError::malformed(error)),
+        if let Some(frame) = accept_frame(decoder, buf)? {
+            return Ok(Some(frame));
         }
         if buf.len() >= inbound_cap {
             return Err(NativeSessionError::ResourceExhausted {
                 kind: ResourceKind::InboundBytes,
             });
         }
-        let remaining = inbound_cap.saturating_sub(buf.len());
-        let limit = remaining.min(READ_CHUNK);
-        let (target, _) = chunk.split_at_mut(limit);
-        let read = reader
-            .read(target)
-            .await
-            .map_err(NativeSessionError::Transport)?;
-        if read == 0 {
-            return if buf.is_empty() {
-                Ok(None)
-            } else {
-                Err(NativeSessionError::malformed(TruncatedFrame))
-            };
+        if !fill_chunk(reader, buf, &mut chunk, inbound_cap).await? {
+            return eof_result(buf);
         }
-        let Some(bytes) = chunk.get(..read) else {
-            return Err(NativeSessionError::malformed(TruncatedFrame));
-        };
-        buf.extend_from_slice(bytes);
+    }
+}
+
+/// Ask the decoder for a frame, reporting malformed bytes as an error.
+fn accept_frame<D>(
+    decoder: &mut D,
+    buf: &mut BytesMut,
+) -> Result<Option<D::Frame>, NativeSessionError>
+where
+    D: NativeDecoder,
+{
+    match decoder.decode(buf) {
+        Ok(Decoded::Frame(frame)) => Ok(Some(frame)),
+        Ok(Decoded::NeedMoreBytes) => Ok(None),
+        Err(error) => Err(NativeSessionError::malformed(error)),
+    }
+}
+
+/// Append one bounded read to `buf`, returning `false` at end of stream.
+async fn fill_chunk<R>(
+    reader: &mut R,
+    buf: &mut BytesMut,
+    chunk: &mut [u8; READ_CHUNK],
+    inbound_cap: usize,
+) -> Result<bool, NativeSessionError>
+where
+    R: AsyncRead + Unpin,
+{
+    let remaining = inbound_cap.saturating_sub(buf.len());
+    let limit = remaining.min(READ_CHUNK);
+    let (target, _) = chunk.split_at_mut(limit);
+    let read = reader
+        .read(target)
+        .await
+        .map_err(NativeSessionError::Transport)?;
+    if read == 0 {
+        return Ok(false);
+    }
+    let Some(bytes) = chunk.get(..read) else {
+        return Err(NativeSessionError::malformed(TruncatedFrame));
+    };
+    buf.extend_from_slice(bytes);
+    Ok(true)
+}
+
+/// Report clean end of stream for an empty buffer, or a truncated frame.
+fn eof_result<T>(buf: &BytesMut) -> Result<Option<T>, NativeSessionError> {
+    if buf.is_empty() {
+        Ok(None)
+    } else {
+        Err(NativeSessionError::malformed(TruncatedFrame))
     }
 }

@@ -1609,3 +1609,12 @@ and nothing else.
   the Kani 0.68.0 pin upgrade, the server-collapse inference discovery, the
   Loom gating fix, the closure conformance check, gate transcript and budget
   overrun in Surprises and Outcomes.
+- 2026-12-24: hosted CI found a spelling-gate miss (`initialised` in the driver
+  and the driver shell) and hosted CodeScene findings on the first push. Fixed
+  by decomposing `read_frame`, the Kani `any_state`/`assert_invariants` helpers
+  and the ledger property case runner; adding `ParameterSize` and `ReplyStatus`
+  newtypes to the Hotline header and `HotlineCompletion`; and deduplicating the
+  Hotline codec and fixture tests. The prescribed `NativeAdapter::complete`
+  signature keeps its four contract inputs plus `&self`, so each of the seven
+  implementations carries a dated `@codescene` directive naming that contract
+  as the reason. Recorded, rather than a further Surprise.

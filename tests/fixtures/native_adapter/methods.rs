@@ -185,7 +185,7 @@ impl NativeAdapterWorld {
             .try_into()
             .map_err(|_| "header slice must have twenty bytes")?;
         let header = TransactionHeader::parse(array).map_err(|error| error.to_string())?;
-        let payload_len = usize::try_from(header.data_size())?;
+        let payload_len = usize::try_from(header.data_size().value())?;
         let mut payload = vec![0_u8; payload_len];
         timeout(IO_TIMEOUT, stream.read_exact(&mut payload)).await??;
         let mut buf = BytesMut::from(header_bytes.as_slice());
@@ -200,7 +200,7 @@ impl NativeAdapterWorld {
             is_reply: header.is_reply(),
             transaction_type: header.transaction_type().value(),
             transaction_id: header.transaction_id().value(),
-            error_code: header.error_code(),
+            error_code: header.error_code().value(),
         });
         Ok(())
     }

@@ -11,6 +11,8 @@ mod header;
 use bytes::{BufMut, BytesMut};
 pub use header::{
     MAX_TRANSACTION_PAYLOAD,
+    ParameterSize,
+    ReplyStatus,
     TRANSACTION_HEADER_LEN,
     TRANSACTION_LOGIN,
     TRANSACTION_NOTIFICATION,
@@ -114,7 +116,7 @@ impl HotlineResponseFrame {
     /// does not fit the header's 32-bit size words.
     pub fn direct_reply(
         transaction_id: TransactionId,
-        status: u32,
+        status: ReplyStatus,
         payload: HotlinePayload,
     ) -> Result<Self, HotlineFrameError> {
         let size = size_word(payload.as_bytes().len())?;
@@ -152,8 +154,10 @@ impl HotlineResponseFrame {
 }
 
 /// Convert a payload length to its wire size word.
-fn size_word(len: usize) -> Result<u32, HotlineFrameError> {
-    u32::try_from(len).map_err(|_| HotlineFrameError::PayloadTooLarge(len))
+fn size_word(len: usize) -> Result<ParameterSize, HotlineFrameError> {
+    u32::try_from(len)
+        .map(ParameterSize::new)
+        .map_err(|_| HotlineFrameError::PayloadTooLarge(len))
 }
 
 /// Write the header fields into `dst`.
@@ -162,9 +166,9 @@ fn write_header(header: TransactionHeader, dst: &mut BytesMut) {
     dst.put_u8(u8::from(header.is_reply()));
     dst.put_u16(header.transaction_type().value());
     dst.put_u32(header.transaction_id().value());
-    dst.put_u32(header.error_code());
-    dst.put_u32(header.total_size());
-    dst.put_u32(header.data_size());
+    dst.put_u32(header.error_code().value());
+    dst.put_u32(header.total_size().value());
+    dst.put_u32(header.data_size().value());
 }
 
 /// Decode one complete inbound transaction from `src`.
@@ -178,7 +182,7 @@ pub(crate) fn decode_request(
         return Ok(None);
     };
     let header = TransactionHeader::parse(*header_bytes)?;
-    let data_size = usize::try_from(header.data_size())
+    let data_size = usize::try_from(header.data_size().value())
         .map_err(|_| HotlineFrameError::PayloadTooLarge(usize::MAX))?;
     let total = TRANSACTION_HEADER_LEN + data_size;
     if src.len() < total {

@@ -57,6 +57,37 @@ impl From<TransactionType> for u16 {
     fn from(value: TransactionType) -> Self { value.0 }
 }
 
+/// Parameter-stream length carried in the header's size words.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ParameterSize(u32);
+
+impl ParameterSize {
+    /// Build a parameter-stream length from its wire value.
+    #[must_use]
+    pub const fn new(value: u32) -> Self { Self(value) }
+
+    /// Return the wire value.
+    #[must_use]
+    pub const fn value(self) -> u32 { self.0 }
+}
+
+/// Reply status carried in the header's error-code field.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ReplyStatus(u32);
+
+impl ReplyStatus {
+    /// Zero status carried by a successful reply.
+    pub const SUCCESS: Self = Self(0);
+
+    /// Build a reply status from its wire value.
+    #[must_use]
+    pub const fn new(value: u32) -> Self { Self(value) }
+
+    /// Return the wire value.
+    #[must_use]
+    pub const fn value(self) -> u32 { self.0 }
+}
+
 /// Login transaction type.
 pub const TRANSACTION_LOGIN: TransactionType = TransactionType::new(107);
 
@@ -78,11 +109,11 @@ pub struct TransactionHeader {
     /// Correlating transaction identifier.
     transaction_id: TransactionId,
     /// Reply status or error code.
-    error_code: u32,
+    error_code: ReplyStatus,
     /// Total parameter-stream length across all frames.
-    total_size: u32,
+    total_size: ParameterSize,
     /// Parameter-stream length carried by this frame.
-    data_size: u32,
+    data_size: ParameterSize,
 }
 
 impl TransactionHeader {
@@ -104,9 +135,9 @@ impl TransactionHeader {
         };
         let transaction_type = TransactionType::new(cursor.get_u16());
         let transaction_id = TransactionId::new(cursor.get_u32());
-        let error_code = cursor.get_u32();
-        let total_size = cursor.get_u32();
-        let data_size = cursor.get_u32();
+        let error_code = ReplyStatus::new(cursor.get_u32());
+        let total_size = ParameterSize::new(cursor.get_u32());
+        let data_size = ParameterSize::new(cursor.get_u32());
         validate_sizes(total_size, data_size)?;
         Ok(Self {
             flags,
@@ -124,15 +155,15 @@ impl TransactionHeader {
     pub const fn request(
         transaction_type: TransactionType,
         transaction_id: TransactionId,
-        total_size: u32,
-        data_size: u32,
+        total_size: ParameterSize,
+        data_size: ParameterSize,
     ) -> Self {
         Self {
             flags: 0,
             is_reply: false,
             transaction_type,
             transaction_id,
-            error_code: 0,
+            error_code: ReplyStatus::SUCCESS,
             total_size,
             data_size,
         }
@@ -140,7 +171,11 @@ impl TransactionHeader {
 
     /// Build a direct reply header with reply marker and type zero.
     #[must_use]
-    pub const fn direct_reply(transaction_id: TransactionId, status: u32, size: u32) -> Self {
+    pub const fn direct_reply(
+        transaction_id: TransactionId,
+        status: ReplyStatus,
+        size: ParameterSize,
+    ) -> Self {
         Self {
             flags: 0,
             is_reply: true,
@@ -157,7 +192,7 @@ impl TransactionHeader {
     pub const fn notification(
         transaction_type: TransactionType,
         transaction_id: TransactionId,
-        size: u32,
+        size: ParameterSize,
     ) -> Self {
         Self::request(transaction_type, transaction_id, size, size)
     }
@@ -180,27 +215,32 @@ impl TransactionHeader {
 
     /// Return the reply status or error code.
     #[must_use]
-    pub const fn error_code(self) -> u32 { self.error_code }
+    pub const fn error_code(self) -> ReplyStatus { self.error_code }
 
     /// Return the total parameter-stream length.
     #[must_use]
-    pub const fn total_size(self) -> u32 { self.total_size }
+    pub const fn total_size(self) -> ParameterSize { self.total_size }
 
     /// Return this frame's parameter-stream length.
     #[must_use]
-    pub const fn data_size(self) -> u32 { self.data_size }
+    pub const fn data_size(self) -> ParameterSize { self.data_size }
 }
 
 /// Validate the two size words and derive the parameter-stream length.
-fn validate_sizes(total_size: u32, data_size: u32) -> Result<usize, HotlineFrameError> {
-    if total_size == 0 || data_size == 0 {
+fn validate_sizes(
+    total_size: ParameterSize,
+    data_size: ParameterSize,
+) -> Result<usize, HotlineFrameError> {
+    let total = total_size.value();
+    let data = data_size.value();
+    if total == 0 || data == 0 {
         return Err(HotlineFrameError::ZeroSize);
     }
-    if total_size != data_size {
+    if total != data {
         return Err(HotlineFrameError::FragmentationUnsupported);
     }
     let size =
-        usize::try_from(total_size).map_err(|_| HotlineFrameError::PayloadTooLarge(usize::MAX))?;
+        usize::try_from(total).map_err(|_| HotlineFrameError::PayloadTooLarge(usize::MAX))?;
     if size < MIN_TRANSACTION_PAYLOAD {
         return Err(HotlineFrameError::PayloadTooSmall);
     }

@@ -60,7 +60,7 @@ async fn read_frame(stream: &mut TcpStream) -> TestResult<HotlineRequestFrame> {
         .try_into()
         .map_err(|_| "header slice must have twenty bytes")?;
     let header = TransactionHeader::parse(array).map_err(|error| error.to_string())?;
-    let payload_len = usize::try_from(header.data_size())?;
+    let payload_len = usize::try_from(header.data_size().value())?;
     let payload = read_exact(stream, payload_len).await?;
     let mut buf = BytesMut::from(header_bytes.as_slice());
     buf.extend_from_slice(&payload);
@@ -71,6 +71,20 @@ async fn read_frame(stream: &mut TcpStream) -> TestResult<HotlineRequestFrame> {
         return Err("complete frame was not decoded".into());
     };
     Ok(frame)
+}
+
+/// Exchange one request fixture and assert the reply equals its fixture.
+async fn exchange_reply(
+    server: &wireframe_testing::RunningWireframeServer,
+    request: &str,
+    reply: &str,
+) -> TestResult<TcpStream> {
+    let (mut stream, _) = connect_handshaken(server.local_addr()).await?;
+    let expected = fixture(reply)?;
+    send(&mut stream, &fixture(request)?).await?;
+    let actual = read_exact(&mut stream, expected.len()).await?;
+    assert_bytes_equal(&actual, &expected)?;
+    Ok(stream)
 }
 
 /// Assert the next frame is a server notification with `expected_id`.
@@ -107,11 +121,12 @@ async fn fx_hl_01_handshake_receives_status_zero_reply() -> TestResult {
 #[tokio::test]
 async fn fx_02_login_receives_direct_reply_and_notification() -> TestResult {
     let mut server = start_server().await?;
-    let (mut stream, _) = connect_handshaken(server.local_addr()).await?;
-    let reply = fixture("hotline/fx_hl_02_reply.hex")?;
-    send(&mut stream, &fixture("hotline/fx_hl_02_login.hex")?).await?;
-    let actual = read_exact(&mut stream, reply.len()).await?;
-    assert_bytes_equal(&actual, &reply)?;
+    let mut stream = exchange_reply(
+        &server,
+        "hotline/fx_hl_02_login.hex",
+        "hotline/fx_hl_02_reply.hex",
+    )
+    .await?;
     assert_notification(&mut stream, 1).await?;
     server.shutdown().await?;
     Ok(())
@@ -183,11 +198,12 @@ async fn fx_hl_05_unmatched_reply_is_consumed_silently() -> TestResult {
 #[tokio::test]
 async fn fx_hl_06_unknown_type_receives_status_one_and_field_100() -> TestResult {
     let mut server = start_server().await?;
-    let (mut stream, _) = connect_handshaken(server.local_addr()).await?;
-    let reply = fixture("hotline/fx_hl_06_reply.hex")?;
-    send(&mut stream, &fixture("hotline/fx_hl_06_request.hex")?).await?;
-    let actual = read_exact(&mut stream, reply.len()).await?;
-    assert_bytes_equal(&actual, &reply)?;
+    let _stream = exchange_reply(
+        &server,
+        "hotline/fx_hl_06_request.hex",
+        "hotline/fx_hl_06_reply.hex",
+    )
+    .await?;
     server.shutdown().await?;
     Ok(())
 }

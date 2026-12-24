@@ -31,14 +31,8 @@ fn any_state() -> SettlementLedger<CAP> {
             kani::assume(ordinal < next_ordinal);
         }
     }
-    for (i, first) in slots.iter().enumerate() {
-        for (j, second) in slots.iter().enumerate() {
-            if i < j {
-                if let (Some(a), Some(b)) = (*first, *second) {
-                    kani::assume(a != b);
-                }
-            }
-        }
+    for (index, first) in slots.iter().enumerate() {
+        assume_distinct_later(*first, index, &slots);
     }
     SettlementLedger {
         generation: GENERATION,
@@ -49,20 +43,46 @@ fn any_state() -> SettlementLedger<CAP> {
     }
 }
 
+/// Assume each slot differs from every slot after it.
+fn assume_distinct_later(first: Option<u64>, index: usize, slots: &[Option<u64>; CAP]) {
+    for (later_index, second) in slots.iter().enumerate() {
+        if later_index > index {
+            assume_distinct_ordinals(first, *second);
+        }
+    }
+}
+
+/// Assume two occupied slots hold different ordinals.
+fn assume_distinct_ordinals(first: Option<u64>, second: Option<u64>) {
+    if let (Some(a), Some(b)) = (first, second) {
+        kani::assume(a != b);
+    }
+}
+
 /// Assert every ledger invariant on a reached state.
 fn assert_invariants(ledger: &SettlementLedger<CAP>) {
     assert!(ledger.occupied_count() <= ledger.limit());
-    for (i, first) in ledger.slots.iter().enumerate() {
-        if let Some(ordinal) = *first {
+    for (index, slot) in ledger.slots.iter().enumerate() {
+        if let Some(ordinal) = *slot {
             assert!(ordinal < ledger.next_ordinal);
-            for (j, second) in ledger.slots.iter().enumerate() {
-                if i < j {
-                    if let Some(other) = *second {
-                        assert!(ordinal != other);
-                    }
-                }
-            }
+            assert_distinct_later(ordinal, index, &ledger.slots);
         }
+    }
+}
+
+/// Assert `ordinal` differs from every slot after `index`.
+fn assert_distinct_later(ordinal: u64, index: usize, slots: &[Option<u64>; CAP]) {
+    for (later_index, slot) in slots.iter().enumerate() {
+        if later_index > index {
+            assert_other_ordinal(ordinal, *slot);
+        }
+    }
+}
+
+/// Assert two occupied slots hold different ordinals.
+fn assert_other_ordinal(ordinal: u64, later: Option<u64>) {
+    if let Some(other) = later {
+        assert_ne!(ordinal, other);
     }
 }
 

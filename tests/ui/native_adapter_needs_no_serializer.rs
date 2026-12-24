@@ -87,6 +87,9 @@ impl NativeAdapter for ByteAdapter {
         Ok(())
     }
 
+    // @codescene(disable:"Excess Number of Function Arguments") `NativeAdapter::complete` takes
+    // the four contract inputs plus `&self`; the signature is prescribed by the approved
+    // native adapter contract. (2026-12-24)
     fn complete(
         &self,
         _state: &mut (),

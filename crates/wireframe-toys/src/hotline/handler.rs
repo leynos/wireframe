@@ -10,7 +10,7 @@ use wireframe::adapter::{NativeHandler, NativeRequestContext};
 
 use super::{
     adapter::HotlineAdapter,
-    frame::{HotlinePayload, TRANSACTION_LOGIN, TransactionType},
+    frame::{HotlinePayload, ReplyStatus, TRANSACTION_LOGIN, TransactionType},
 };
 
 /// Field identifier carrying error text in a failed reply.
@@ -48,7 +48,7 @@ impl HotlineRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HotlineCompletion {
     /// Reply status carried in the header's error-code field.
-    status: u32,
+    status: ReplyStatus,
     /// Reply fields in order.
     fields: Vec<(u16, Vec<u8>)>,
 }
@@ -56,13 +56,15 @@ pub struct HotlineCompletion {
 impl HotlineCompletion {
     /// Build a completion.
     #[must_use]
-    pub const fn new(status: u32, fields: Vec<(u16, Vec<u8>)>) -> Self { Self { status, fields } }
+    pub const fn new(status: ReplyStatus, fields: Vec<(u16, Vec<u8>)>) -> Self {
+        Self { status, fields }
+    }
 
     /// Build an empty success completion.
     #[must_use]
     pub const fn success() -> Self {
         Self {
-            status: 0,
+            status: ReplyStatus::SUCCESS,
             fields: Vec::new(),
         }
     }
@@ -71,14 +73,14 @@ impl HotlineCompletion {
     #[must_use]
     pub fn error(text: &str) -> Self {
         Self {
-            status: 1,
+            status: ReplyStatus::new(1),
             fields: vec![(FIELD_ERROR_TEXT, text.as_bytes().to_vec())],
         }
     }
 
     /// Return the reply status.
     #[must_use]
-    pub const fn status(&self) -> u32 { self.status }
+    pub const fn status(&self) -> ReplyStatus { self.status }
 
     /// Borrow the reply fields.
     #[must_use]

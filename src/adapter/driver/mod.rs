@@ -180,10 +180,10 @@ where
         let (reader, write_half) = split(stream);
         let (exit, mut writer) = {
             let Some(pending) = self.pending.as_mut() else {
-                return Err(io::Error::other("native pending table was not initialised"));
+                return Err(io::Error::other("native pending table was not initialized"));
             };
             let Some(state) = self.state.as_mut() else {
-                return Err(io::Error::other("native adapter state was not initialised"));
+                return Err(io::Error::other("native adapter state was not initialized"));
             };
             let mut session: Session<'_, A, Fr, H, W> = Session {
                 adapter: self.adapter.as_ref(),
