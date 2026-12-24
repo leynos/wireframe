@@ -5,8 +5,8 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: DRAFT (expert review applied; awaiting the owner's scope decision `D1`
-and approval)
+Status: DRAFT (scope decided: Option B now, Option C as a follow-on item;
+awaiting the owner's go-ahead to implement)
 
 Branch: `11-2-1-zero-copy-actor-and-codec-driver-boundary`
 
@@ -212,7 +212,10 @@ plan records a numeric revision.
   `D8`.
 - [x] (2026-12-24 09:00Z) Owner decided that the client and server are
   symmetrical under ADR 010 (`D9`); plan revised.
-- [ ] Owner decides `D1` and approves the plan.
+- [x] (2026-12-24 10:00Z) Owner confirmed `D6` and `D7`, said the `D5`
+  findings have no other owner (`D10`), and accepted "B now, then C" (`D1`).
+- [ ] Owner gives the go-ahead to implement and decides when 11.2.1 may be
+  ticked.
 - [ ] `EP-M1` Evidence: characterization suites, witnesses, bridge experiment.
 - [ ] `EP-M2` Documentation and delivery closure.
 
@@ -262,7 +265,8 @@ plan records a numeric revision.
 
 ## Decision log
 
-- D1. Decision required from the owner: the scope of 11.2.1.
+- D1. Decided by the owner on 2026-12-24: "B now, then C". This item delivers
+  Option B; Option C becomes a follow-on roadmap item. The options considered:
   - Option B, evidence-only closure (recommended): `EP-M1` and `EP-M2`. No
     production change. The ADR addendum states the boundary as five packet-path
     call sites plus the already-native paths.
@@ -286,7 +290,7 @@ plan records a numeric revision.
     records the client's missing driver as an open gap and does not claim the
     client half is implemented.
   - Date/Author: 2026-12-23, planning agent; revised 2026-12-24 after `D9`;
-    awaiting owner.
+    accepted by the owner on 2026-12-24.
 - D2. Decision: under Option B the storage witnesses span call sites, not
   codecs. Rationale: `wrap_payload` reuse is already pinned in
   `src/codec/tests/mod.rs`; the only place a hidden copy could appear is
@@ -904,11 +908,11 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
    ```
 
    It must print nothing.
-6. Propose, in the pull request description and not in `docs/roadmap.md`
-   unless the owner has accepted it, the follow-on roadmap item: "Give the
-   client one codec driver that owns framing and emission, symmetrical with the
-   server's, so no client send path calls `FrameCodec::wrap_payload` outside
-   it. Requires 11.1.1."
+6. Add the follow-on roadmap item the owner accepted in `D1` to
+   `docs/roadmap.md` with `mapsplice`, as the next free task under step 11.2,
+   unchecked: "Give the client one codec driver that owns framing and emission,
+   symmetrical with the server's, so no client send path calls
+   `FrameCodec::wrap_payload` outside it. Requires 11.1.1."
 7. Only when every evidence identifier is recorded in `Artefacts and notes`,
    and only if the owner has said 11.2.1 may close before the client driver
    exists: tick 11.2.1 in `docs/roadmap.md`. In either case run the full gates,
@@ -1084,9 +1088,8 @@ wrong:
 
 Only the owner can decide the following. Nothing needs a command run by hand.
 
-1. Choose the scope in `D1`: B (recommended), A, C, or D. Expected result:
-   the status becomes `APPROVED` with the option recorded, or the plan is
-   revised.
+1. Decided on 2026-12-24 (`D1`): Option B in this item, then Option C as a
+   follow-on roadmap item.
 2. Decided on 2026-12-24 (`D9`): the client is covered and the two sides are
    symmetrical. Follow-up decision: under Option B, may 11.2.1 be ticked once
    the evidence and addendum land, with the client driver tracked as a new
@@ -1095,9 +1098,9 @@ Only the owner can decide the following. Nothing needs a command run by hand.
 4. Decided on 2026-12-24: the `wrap_payload` guard stays in 11.2.3 (`D6`).
 5. Decided on 2026-12-24: the `D5` findings have no other owner (`D10`).
 
-To approve, reply on the draft pull request or in the session with "Approved,
-option B" (or the chosen option and any changes). Implementation does not start
-on silence.
+To start implementation, reply on the draft pull request or in the session with
+"Approved" and the answer to item 2. Implementation does not start on silence.
+If item 2 is left unanswered, 11.2.1 stays unticked when `EP-M2` finishes.
 
 ## Out of scope
 
@@ -1134,3 +1137,8 @@ record and the proposed roadmap wording.
 guard's place in 11.2.3 (`D6`), and said the `D5` findings have no other owner
 (`D10`). `EP-M2` now corrects the ADR citation in the addendum and raises
 issues for the two findings that belong to other items.
+
+2026-12-24, revision 5. The owner accepted "B now, then C" (`D1`). The status
+records the scope as decided, and `EP-M2` now adds the client codec-driver item
+to the roadmap instead of only proposing it. Still open: the go-ahead to
+implement, and whether 11.2.1 may be ticked before that client item lands.
