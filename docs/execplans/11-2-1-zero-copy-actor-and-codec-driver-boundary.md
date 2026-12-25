@@ -952,9 +952,11 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
 3. Update the "Actor and codec-driver boundary" section of
    `docs/developers-guide.md` in prose and inline code only (no new fence, so no
    `tested-example` marker is needed): the two provenances, where the new
-   suites live and what each pins, the rule for a new emission path (add it to
-   the boundary suites and the inventory), how to reuse
-   `tests/common/boundary_harness.rs`, and why no proof was used.
+   suites live and what each pins, the rule for a new emission path (a
+   packet-path emission path must be covered by the boundary suites and added
+   to the production `wrap_payload` caller inventory; an already-native
+   emission path is recorded separately without joining that inventory), how to
+   reuse `tests/common/boundary_harness.rs`, and why no proof was used.
 4. Update the coordination notes in `docs/frame-vec-u8-inventory.md` and record
    the server boundary in
    `docs/zero-copy-frame-and-payload-migration-roadmap.md` item 2.2.1, citing
@@ -1367,3 +1369,9 @@ propagates a server drain error while `Drop` stays best-effort. The final
 measured churn is 3,853 code lines across 20 code files, 135 documentation
 lines across five files, 25 files overall. Scope and evidence coverage are
 unchanged.
+
+2026-12-24, revision 11. The revision 10 reassessment found `EP-M2` step 3
+still asked for every new emission path to join the `wrap_payload` inventory.
+The step now matches the developers' guide: a packet-path emission path joins
+the inventory, and an already-native emission path is recorded separately. This
+is a plan-text change only; measured churn is unchanged.
