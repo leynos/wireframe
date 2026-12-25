@@ -3210,6 +3210,7 @@ label.
 | `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`.    |
 | `wireframe_inactivity_expiries_total`                     | Counter   | Expired inactivity deadlines, by `decision`.                |
 | `wireframe_native_session_terminations_total`             | Counter   | Native sessions ended by a session error, by `error_class`. |
+| `wireframe_native_close_grace_expiries_total`             | Counter   | Native close-grace expiries.                                |
 
 _Table 9: Server metrics._
 
@@ -3234,6 +3235,14 @@ frame that the dead-letter queue accepted is not counted. The `decision` of
 appears as the `error_class` field on the native session termination warning. A
 native connection refused before the adapter opens because the ledger
 generation space is exhausted counts as `resource_exhausted`.
+`wireframe_native_close_grace_expiries_total` has no labels and counts native
+write-half shutdowns that exceeded their close grace. A flush or shutdown
+failure during a graceful close logs a warning with `stage="native_shutdown"`,
+the `operation` (`flush` or `shutdown`) and the bounded `error_kind` of the I/O
+error; the grace expiry logs a warning with the same stage and `grace_ms`. The
+interim serial native driver emits no throughput, latency or pending-operation
+metric, so only these error and close signals are available for native
+connections.
 
 The `outcome` of `wireframe_app_response_sends_total` is one of `success`,
 `serialization_failure`, `codec_rejected`, or `transport_failure`. A failed

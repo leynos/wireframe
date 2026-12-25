@@ -15,6 +15,8 @@ use std::{
 use bytes::BytesMut;
 pub use handler::TestHandler;
 pub use io::{
+    CloseFault,
+    CloseFaultIo,
     FailingIo,
     PendingWrite,
     TestResult,

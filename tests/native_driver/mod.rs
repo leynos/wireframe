@@ -6,6 +6,8 @@
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "metrics")]
+mod close_observability;
 mod error_classes;
 mod hosting;
 mod limits;

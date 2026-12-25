@@ -967,6 +967,16 @@ still runs teardown. `NativeApp::with_generation_source` is a `doc(hidden)`
 `test-support` seam that lets a harness inject an exhausted source; production
 connections use the process-wide counter.
 
+Write-half shutdown (`src/adapter/driver/shutdown.rs`) flushes and shuts down
+within `close_grace`. A flush or shutdown failure logs a warning with
+`stage = "native_shutdown"`, the `operation` and the bounded `io::ErrorKind` as
+`error_kind`; the error text is deliberately omitted because a transport error
+can carry peer-influenced bytes. An expiry of the close grace logs a warning
+with the same stage and `grace_ms` and increments the unlabelled
+`wireframe_native_close_grace_expiries_total` counter. The interim serial
+driver emits no throughput, latency or pending-operation metric, so these error
+and close signals are its whole native observability surface.
+
 ### Hosting interfaces
 
 `ServerApplication` is a sealed public trait implemented by `NativeApp` and
@@ -999,7 +1009,9 @@ shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
   `termination_observability.rs` and `hosting.rs` cover the named invariants,
   with `limits.rs` exercising an incremental decoder that retains bytes and
   `shutdown.rs` a write that an instrumented transport deterministically
-  reports pending before the drain request.
+  reports pending before the drain request, and `close_observability.rs` the
+  shutdown-failure warnings and close-grace expiry counter over transports that
+  fail or stall only the write-half close.
   `src/server/connection_spawner_service_tests.rs` checks the erased-service
   hand-over with a stub `ConnectionService`, and
   `src/app/connection_runtime/lifecycle_finish_tests.rs` checks teardown when a

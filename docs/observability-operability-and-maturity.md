@@ -169,6 +169,14 @@ warning. Exhaustion of the ledger generation source is counted under
 `resource_exhausted` before the adapter opens, so a connection that never
 starts still records why. Clean closes and cancellation increment no series.
 
+Native connections whose write-half shutdown exceeds its close grace are
+counted in `wireframe_native_close_grace_expiries_total`, which has no labels,
+and log a warning with `stage = "native_shutdown"` and `grace_ms`. A failed
+flush or shutdown during a graceful close logs a warning with the same stage,
+the `operation` and the bounded `io::ErrorKind` as `error_kind`, without error
+text. The interim serial native driver emits no throughput, latency or
+pending-operation metric.
+
 **Measurable Objective:** A `wireframe` application, when configured with a
 suitable `tracing-subscriber`, must emit all the metrics listed above, allowing
 for the construction of a comprehensive operational health dashboard.

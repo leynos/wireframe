@@ -31,3 +31,7 @@ mod preamble_rejection_metric_name;
 /// Verifies the public native session metric name survives without `metrics`.
 #[cfg(test)]
 mod native_session_metric_name;
+
+/// Verifies the public native close-grace metric name survives without `metrics`.
+#[cfg(test)]
+mod native_close_metric_name;

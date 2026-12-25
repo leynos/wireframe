@@ -50,6 +50,72 @@ impl AsyncWrite for FailingIo {
     }
 }
 
+/// Which write-half close operation a [`CloseFaultIo`] fails or stalls.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CloseFault {
+    /// Both close operations succeed and the read side ends cleanly.
+    Clean,
+    /// The flush fails with `BrokenPipe`; shutdown succeeds.
+    FlushFails,
+    /// The flush succeeds; shutdown fails with `ConnectionReset`.
+    ShutdownFails,
+    /// Flush and shutdown both stay pending forever.
+    Stalled,
+}
+
+/// Transport that ends the read side cleanly and injects one close fault.
+pub struct CloseFaultIo {
+    /// Fault reported by the write-half close operations.
+    fault: CloseFault,
+}
+
+impl CloseFaultIo {
+    /// Build a transport reporting `fault` on the write-half close.
+    pub const fn new(fault: CloseFault) -> Self { Self { fault } }
+}
+
+impl AsyncRead for CloseFaultIo {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for CloseFaultIo {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.fault {
+            CloseFault::Clean | CloseFault::ShutdownFails => Poll::Ready(Ok(())),
+            CloseFault::FlushFails => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "test transport flush failure",
+            ))),
+            CloseFault::Stalled => Poll::Pending,
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.fault {
+            CloseFault::Clean | CloseFault::FlushFails => Poll::Ready(Ok(())),
+            CloseFault::ShutdownFails => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "test transport shutdown failure",
+            ))),
+            CloseFault::Stalled => Poll::Pending,
+        }
+    }
+}
+
 /// Read one newline-terminated line from `stream`.
 pub async fn read_line<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;

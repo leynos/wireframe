@@ -514,6 +514,27 @@ Design decisions made in this plan:
   Rationale: each finding identified a real gap between the plan's contract and
   the shipped code; fixing the code keeps the contract honest. Date/Author:
   2026-12-24, implementation agent after CodeRabbit assessments.
+- D15. Decision: close-path degradation and Hotline handshake rejection are
+  observable and tested at the boundary:
+  1. `src/adapter/driver/shutdown.rs` captures the flush and shutdown results.
+     Each `Err` logs a `warn!` with `stage = "native_shutdown"`, the
+     `operation` (`flush` or `shutdown`) and the `io::ErrorKind` as a bounded
+     `error_kind` label, never the error text. An expired close grace logs at
+     `warn!` with the same stage and `grace_ms`, and increments the unlabelled
+     `wireframe_native_close_grace_expiries_total` counter.
+  2. `tests/native_driver/close_observability.rs` drives the shut-down path
+     over transports that fail or stall only the write half, asserting the
+     warnings, the counter, and that a clean close warns nothing. The
+     metrics-disabled feature-gate consumer pins the counter name.
+  3. `crates/wireframe-toys/tests/hotline_handshake_rejection.rs` sends bad
+     magic, an unsupported version and an unsupported sub-version, asserting
+     the exact eight-byte `HANDSHAKE_REPLY_REJECTED`, no trailing session
+     bytes and a warning naming the decoder's reason; bypassing
+     `HotlineHandshake::validate` fails all three cases.
+  Rationale: CodeRabbit's pre-merge Testing and Observability rows named the
+  Hotline rejection branches as untested and the shutdown errors as silent and
+  the grace expiry as debug-only. Date/Author: 2026-12-25, implementation agent
+  after CodeRabbit pre-merge review.
 
 Decisions only the owner can make. Each has a recommended default; the plan
 assumes the default unless told otherwise.
@@ -1904,3 +1925,22 @@ and nothing else.
   660, markdownlint 0 issues in 174 files, formal-pr Kani 828/4, 739/6, 860/1,
   758/6 and Verus 24 verified 0 errors). PR body updated to point at ADR 034
   and record the merged-head validation.
+
+- 2026-12-25: addressed the CodeRabbit pre-merge Testing and Observability rows.
+  Added D15. `src/adapter/driver/shutdown.rs` now warns on a failed flush or
+  shutdown with `stage = "native_shutdown"`, `operation` and bounded
+  `error_kind`, raises the close-grace expiry to `warn!` with `grace_ms`, and
+  increments the new unlabelled `wireframe_native_close_grace_expiries_total`
+  counter (`src/metrics/native_close.rs`). New
+  `tests/native_driver/close_observability.rs` drives failing and stalling
+  close transports on a paused clock through one `rstest` table over a
+  `CloseFault` case enum; the metrics-disabled feature-gate consumer pins the
+  counter name. `CloseFaultIo` and `CloseFault` join the driver test support.
+  `crates/wireframe-toys/tests/hotline_handshake_rejection.rs` covers bad
+  magic, unsupported version and unsupported sub-version, asserting the exact
+  eight-byte `HANDSHAKE_REPLY_REJECTED`, no trailing session bytes and a
+  warning naming the decoder reason; bypassing `HotlineHandshake::validate`
+  made all three cases fail and removing the shutdown warnings and counter made
+  the close tests fail. Updated the users' guide, observability document and
+  developers' guide, including the note that the interim serial native driver
+  emits no throughput or latency metric.
