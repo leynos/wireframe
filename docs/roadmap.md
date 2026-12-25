@@ -507,13 +507,11 @@ starts. See `docs/frame-vec-u8-inventory.md` and ADRs 008 through 010.
   all sixteen rows are captured in the
   [zero-copy benchmark baselines](zero-copy-benchmark-baselines.md), together
   with the per-seam copied-byte counts asserted by the test suite.
-- [ ] 10.2.2. Record benchmark acceptance thresholds that require removal of
-  the serializer materialization: the payload-sized `Vec<u8>` that
-  `Serializer::serialize` returns and that `FrameCodec::wrap_payload` then
-  wraps. Requires 10.2.1. Thresholds are proposed in the
-  [zero-copy benchmark baselines](zero-copy-benchmark-baselines.md), including
-  the pointer-identity and allocation gate that states the removal requirement;
-  this item stays open until a performance reviewer agrees to them.
+- [x] 10.2.2. Record acceptance criteria for removing contract-forced
+  serializer materialization. Requires 10.2.1. Payton accepted Option A on
+  2026-12-23. See the
+  [review record](zero-copy-benchmark-baselines.md#threshold-review-record).
+  Use provisional timing references and enforce T3–T7.
 - [x] 10.2.3. Publish a migration-guide outline listing the exact public
   signatures and workflows that will change for packets, middleware, client
   hooks, and serializers. Requires 10.1.2. See the
@@ -535,22 +533,20 @@ ownership and wire evidence to guide channel and replay-buffer migration.
   tracked by 11.1.2.
 - [ ] 11.1.2. Deliver shared serializer output through server and no-hook
   client transport paths. Requires 10.1.1 and 10.1.2.
-  - Design complete for issue
-    [#538](https://github.com/leynos/wireframe/issues/538);
-    implementation remains open. See the
-    [plan](execplans/issue-538-plan-zero-copy-serializer-output-migration.md).
-  - [ ] 11.1.2.1. Accept the serializer-specific ADR 009 amendment, then migrate
-    `Serializer`, `EncodeWith`, and the Serde bridge atomically with all
-    implementations and callers (EP-M1). Include direct Bincode encoding into
-    `BytesMut`, finite vector conversions, and migration examples.
+  - [ ] 11.1.2.1. Revise the
+    [plan](execplans/issue-538-plan-zero-copy-serializer-output-migration.md)
+    after the [backend spike](https://github.com/leynos/wireframe/issues/1120)
+    and recorded decision. Migrate affected encode contracts, supported
+    bridges and callers together under the amended ADR 009 (EP-M1).
+    Preserve peer-defined layouts without mandatory serializer bounds.
     Success: pointer-sharing, wire-equivalence, conversion, and hook-order
     regressions pass; raw length-delimited output is not double-framed. The
     [ADR 0030](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
     obligations also hold: the copied-byte recorder moves to the
     buffer-building sites, the shared-payload witness switch flips with the
     roadmap coupling green, the raw and no-hook client witnesses pass, and the
-    Bincode allocation guard stays green.
-  - [ ] 11.1.2.2. Deliver the default-feature and Serde-feature end-to-end
+    Bincode guard remains until equivalent replacement evidence is reviewed.
+  - [ ] 11.1.2.2. Deliver the supported-feature end-to-end
     matrix (EP-M2), after 11.1.2.1. Cover default and protocol-native codecs,
     custom serializers, hook mutation/order, and serialize/send failures.
     Success: record each supported combination and passing test evidence.
@@ -1040,7 +1036,13 @@ This step answers whether the public adapter boundary can replace mxd's
 Envelope translation and provide a small unrelated protocol vertical slice. The
 toy servers are the first evidence for the later runtime work. Phase 21 uses
 the shared connection-local lifecycle from 20.1.3 and test harness work from
-17.3.3–17.3.5; it does not create a second runtime or test harness.
+17.3.3–17.3.5. Use the running server (17.3.3) before the connector (17.3.4)
+for TCP integration. Keep the companion gates (17.3.5) green before
+publication. Develop standalone raw peers alongside 21.1.1. Complete 21.1.2 and
+21.1.3 against its public contract before 21.1.4. The disposable
+[spike](https://github.com/leynos/wireframe/issues/1120) can run independently.
+Feed its comparative evidence into 21.1.4 before the integrated exchanges in
+21.2.3.
 
 - [ ] 21.1.1. Implement native frame metadata and reply context for a Hotline
   toy server and a Modbus TCP toy server. See

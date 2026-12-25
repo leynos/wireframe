@@ -1,6 +1,16 @@
 # Migrate serializer output to shared payload bytes
 
-Status: DRAFT — design only; implementation requires separate approval.
+Status: DRAFT implementation. The 2026-12-23 decisions in ADRs 009 and 0030
+supersede the original Bincode implementation proposal below. Before EP-M1,
+revise the interfaces, example writer, supported feature matrix and witnesses
+using [#1120](https://github.com/leynos/wireframe/issues/1120) and its
+maintainer disposition. No production backend has been selected.
+
+Bincode supplies the comparison control until reviewed equivalent evidence
+exists. A negative spike requires a revised decision. Do not install a Bincode
+fallback, add alpha compatibility shims or require a native consumer to
+implement a serializer. Preserve peer bytes, reservation lifetime and the
+shared and freshly encoded budgets independently of the backend.
 
 ## Purpose / big picture
 
@@ -28,17 +38,15 @@ cannot represent an existing shared `Bytes` allocation directly.
   timing unchanged. Editing belongs to roadmap item 12.2.1.
 - Keep public test-helper `Vec<Vec<u8>>` and `Option<Vec<u8>>` results.
 - Add no dependency, unsafe code, lint suppression, or parallel serializer API.
-- The finite conversion shim is an explicit requirement of #538 and ADR 009,
-  not scaffolding to make intermediate implementation commits compile.
+- Justify any vector conversion by its use. Update alpha callers together.
 
 ## Tolerances (exception triggers)
 
 Stop implementation and revise the design for approval if it needs changes to
 wire format, decoding, hook signatures, packet storage, external dependencies,
 or an additional public conversion API. Do not solve deprecation warnings with
-lint allowances. The proposed ADR 009 amendment must be accepted before using
-its exception. Recheck the source inventory if unrelated changes have landed;
-mechanical caller updates within the named boundaries need no new design.
+lint allowances. Recheck the source inventory after the spike. Distinguish
+source changes from any change to deployed peer bytes.
 
 ## Risks
 
@@ -46,8 +54,8 @@ mechanical caller updates within the named boundaries need no new design.
   downstream builds. Search all implementations and run all-feature gates.
 - High impact, low likelihood: routing the raw length-delimited path through
   `wrap_payload` adds framing twice. Retain its raw-payload regression.
-- Medium impact, medium likelihood: conversion helpers become permanent.
-  Retain ADR 009's release-count removal trigger and explicit review tasks.
+- Medium impact, medium likelihood: unnecessary conversions hide copies.
+  Require actual use cases and test each materialization.
 - Medium impact, medium likelihood: `BytesMut` growth offsets allocation gains.
   Measure before claiming a throughput or allocation-count improvement.
 
@@ -58,7 +66,8 @@ mechanical caller updates within the named boundaries need no new design.
 - [x] (2026-10-19) Draft contract, compatibility policy, and delivery tasks.
 - [x] (2026-10-20) Review proposal status, ADR history, roadmap ownership, and
   deterministic property-test requirements; keep all implementation tasks open.
-- [ ] Approve the design and proposed ADR 009 exception.
+- [x] (2026-12-23) Settle ADR 009 without an alpha serializer sunset.
+- [ ] Reconcile the draft implementation with the spike and seek approval.
 - [ ] EP-M1: deliver the serializer-to-transport migration atomically.
 - [ ] EP-M2: deliver the feature and end-to-end acceptance matrix.
 
@@ -124,12 +133,12 @@ architecture reorganization is needed for this library.
 
 Baseline: commit `d00304c30fc26803b04a5ccf0247a7c79a18b570`, issue #538 as read
 on 2026-10-19, [ADR 005][adr-005], [ADR 008][adr-008], and [ADR 009][adr-009].
-No separate terms of reference exist. The serializer-specific amendments in
-these ADRs remain proposed.
+The alpha policy in ADR 009 and Option A in ADR 0030 govern implementation.
+Earlier backend-specific examples remain proposals.
 
 - #538 and ADR 008 shared ownership → EP-M1 → V1 pointer preservation.
 - ADR 005 serializer independence → EP-M1 → V2 wire and bridge equivalence.
-- ADR 009 finite conversions → EP-M1 → V3 downstream migration examples.
+- ADR 009 alpha migration → EP-M1 → V3 downstream migration examples.
 - Main roadmap 11.1.2 → EP-M1 and EP-M2 → V1, V4 transport/hook evidence.
 - Dedicated zero-copy roadmap 3.2.2 → EP-M1 and EP-M2 → V1–V4.
 - Main roadmap 11.1.1 retains packet storage work; 12.2.1 retains hook editing.
@@ -145,16 +154,17 @@ newtype with a private `bytes::Bytes` field and derive `Clone`, `Debug`,
 `Deref<Target = [u8]>`, `len`, and `is_empty`. These read-only operations must
 not materialize a vector. Do not expose mutable access or edit-on-demand yet.
 
-Add explicit `from_vec(Vec<u8>) -> Self` and `into_vec(self) -> Vec<u8>` as the
-finite compatibility shim. `from_vec` transfers ownership using `Bytes::from`;
-`into_vec` promises contents, not pointer reuse or allocation freedom. Omit
-`From<Vec<u8>>` so conversion remains visible. The ADR 009 proposal defines
-removal and warning policy; acceptance is a prerequisite for implementation.
+If justified, make vector transfer explicit. `into_vec` promises contents only.
+Record any allocation or copy. Enforced paths must retain the charge for any
+exported ownership, including a clone or shared slice.
 
 Change the success type of `Serializer::serialize`, `EncodeWith::encode_with`,
 and feature-gated `SerdeSerializerBridge::serialize_serde` to `PayloadBytes`.
 Keep `Box<dyn Error + Send + Sync>`, all existing bounds, and default methods.
 Document that callers can transfer owned output to codecs without copying.
+
+The original comparison design below describes the Bincode bridge only. It does
+not prescribe a replacement encoder or a fallback.
 
 Use a crate-private writer wrapper over `BytesMut` implementing Bincode 2.0.1's
 `bincode::enc::write::Writer`. Its `write` appends the entire supplied slice
@@ -330,8 +340,8 @@ rg -n '\.serialize\(|\.encode_with\(' src examples tests wireframe_testing
 
 For implementation, record baseline and red results using `make test` and
 `make test-bdd` before production edits. After the API migration, rerun those
-commands and expect the new ownership, wire, shim, and hook tests to pass. The
-missing-type red failure alone is insufficient: record the runtime negative
+commands and expect the new ownership, wire, conversion and hook tests to pass.
+The missing-type red failure alone is insufficient: record the runtime negative
 control for V1 and the V2–V4 witnesses above.
 
 Run gates sequentially, capturing output with `tee` and `set -o pipefail`:
@@ -376,7 +386,7 @@ warning policy before the breaking contract change.
 
 Revision note (2026-10-20): preserve accepted ADR history in dated addenda,
 clarify roadmap ownership and policy acceptance, and specify deterministic
-property coverage. All implementation and approval work remains open.
+property coverage. The 2026-12-23 policy above supersedes the proposal.
 
 [bincode-writer]:
 https://docs.rs/bincode/2.0.1/bincode/enc/write/trait.Writer.html

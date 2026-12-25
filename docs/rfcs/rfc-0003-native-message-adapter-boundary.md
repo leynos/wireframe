@@ -52,7 +52,7 @@ lower priority than raw negotiation and native framing.
 
 The opaque reply context returns to the adapter at application completion; it
 is not a handler-visible API. Connection-local context supplied to a handler is
-a separate concern, whose visible fields remain open under issue #1014.[^1]
+a separate concern. Preserve the scoped connection view from #1014.[^1]
 
 ## Native types and reusable boundaries
 
@@ -130,7 +130,8 @@ Consumer fixtures also establish these observable outcomes:
   fields reach the handler and how they reach a correctly addressed native
   reply. The accepted design must enumerate handler-visible connection
   identity, peer metadata, consumer-owned setup value, and native-request
-  fields; the allowed field set remains open under issue #1014.[^1]
+  fields. Check the scoped connection view from #1014 alongside the native
+  request declaration.[^1]
 
 mxd pins wireframe v0.3.0. Its codec illustrates the workaround: the decoder
 converts the native header through `Envelope` and bincode; its encoder unwraps
@@ -189,20 +190,50 @@ native boundary, not a Hotline-specific core API.
 
 ## Staging and decisions
 
-Prototype this contract alongside the RFC 0008 harness foundation, then wire
-dispatch and reply completion through RFC 0004. Decide before implementation
-which boundaries require `Send` and how cancellation reaches handlers. Multiple
-independent dispatches are permitted only within an explicit finite per-frame
-limit; the ACP toy rejects batches rather than expanding them implicitly.
+### Accepted dispatch boundaries (2026-12-23)
+
+The maintainer accepted the following boundaries for the initial adapter. The
+rest of this RFC remains proposed. Prototype alongside the RFC 0008 foundation
+and integrate with RFC 0004. Bound dispatches per frame and in aggregate. The
+ACP toy rejects batches.
+
+- Synchronous inspection can borrow without blanket concurrency bounds.
+  End the input borrow before asynchronous dispatch. Transfer owned typed
+  requests or charged shared views without an object serialization round trip.
+- Require `Send` for state held across suspension by a movable session,
+  including adapter state, opaque reply context and scoped handler futures. A
+  scoped future may borrow the connection view. Independently spawned work
+  requires a `Send + 'static` future and result, with owned inputs. Require
+  `Sync` where concurrent shared access needs it. Standalone synchronous codecs
+  inherit no executor bounds.
+- Keep each opaque reply context in a bounded driver record keyed by
+  generation and operation ticket. The handler owns the request and sees only a
+  read-only cancellation signal for that operation. Session shutdown can signal
+  all children. Cancelling one operation leaves siblings alone.
+- The driver serializes terminal decisions. Commit completion once or fence
+  the ticket and explicitly settle cancellation, timeout, recovery, failure or
+  close. Reject late results without encoding a second reply. Graceful close
+  drains eligible work until its deadline. Immediate close or expiry stops
+  waiting for cooperation. Drop scoped futures or abort and reap asynchronous
+  jobs. Report incomplete cleanup for workers that outlive close. Never restart
+  a partial write from byte zero.
+- Charge retained backing capacity once until its last owner releases it.
+  Charge each view separately for metadata. Reserve before copying. Never
+  export a raw owning handle that could outlive its reservation. Logical
+  settlement alone releases no live storage or running worker capacity.
+
+Use compile-pass and compile-fail fixtures for scoped and spawned work.
+Generate cancellation and completion races, including panic, generation reuse
+attempts, a stalled handler and a worker that survives close. Check one
+settlement, no duplicate output and conservation of charges.
 
 Risks include making context too opaque to inspect in diagnostics and making
 native borrowing impossible for zero-copy users. Provide safe debug metadata
 and owned/shared byte handles without exposing private driver internals.
 
-Open question: which connection identity, peer metadata, consumer-owned setup
-value, and native-request fields may handlers and middleware read? Keep the
-field set open under issue #1014 and require an end-to-end example before
-resolving it.[^1]
+Exercise identity, peer address, accepted preamble and typed setup state in the
+Modbus fixture. The protocol declaration supplies request fields. Keep opaque
+reply context private throughout.
 
 Supersede the mandatory-envelope assumptions in ADR 004 and ADR 005; preserve
 useful codec/serializer implementations only where they remain simpler than the

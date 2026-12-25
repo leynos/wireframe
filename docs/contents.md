@@ -116,8 +116,8 @@ reference when navigating the project's design and architecture material.
   Accepted borrowed `ConnectionView` for route handlers, streaming handlers,
   middleware, and connection setup, with by-value teardown preserved.
 - [ADR 0030: removal criteria for the serializer materialization](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
-  Proposed criterion for the contract-forced serializer copy that roadmap item
-  `11.1.2` removes, with separate shared and encoded message classes.
+  Accepted Option A for shared and freshly encoded messages. Timing remains
+  provisional pending controlled measurements.
 
 - [ADR 026: configure message assembly independently of fragmentation][adr-026]
   Accepted assembly size cap and expiry settings, their precedence over derived
@@ -145,7 +145,7 @@ reference when navigating the project's design and architecture material.
 ## Execution plans
 
 - [Migrate serializer output to shared payload bytes][serializer-output-plan]
-  Draft design for #538, including finite conversions and acceptance evidence.
+  Draft implementation to revise after the backend spike under ADR 009.
 - [Record benchmark acceptance thresholds](execplans/10-2-2-record-benchmark-acceptance-thresholds.md)
   Approved execution plan for roadmap item `10.2.2`, the shared-payload
   witness, the threshold register, and ADR 0030.
@@ -187,8 +187,8 @@ the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md
   covering inbound decode, middleware pass-through, request hooks, and outbound
   encode.
 - [Zero-copy benchmark baselines](zero-copy-benchmark-baselines.md) Measured
-  baselines for every benchmark-matrix row, per-seam copied-byte counts, and
-  proposed acceptance thresholds.
+  baselines for every benchmark-matrix row, per-seam copied-byte counts,
+  accepted criteria, and the threshold register.
 - [Zero-copy migration guide outline](zero-copy-migration-guide-outline.md)
   Affected public signatures and before-and-after examples for the migration
   guide.

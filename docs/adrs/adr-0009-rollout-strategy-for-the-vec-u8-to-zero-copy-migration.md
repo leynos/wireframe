@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted
+Accepted. The 2026-12-23 addendum supersedes the serializer compatibility and
+sunset clauses it names during alpha. The original policy continues to govern
+unrelated helpers.
 
 Accepted on 2026-06-15. Wireframe will ship the zero-copy public API as a
 staged breaking release (Option C) with a narrow, finite set of `Vec<u8>`
@@ -433,3 +435,53 @@ require another hook signature change.
 
 [#1032]: https://github.com/leynos/wireframe/issues/1032
 [#1027]: https://github.com/leynos/wireframe/issues/1027
+
+### Alpha serializer policy for issue #538 — 2026-12-23
+
+Status: accepted by the maintainer. This addendum replaces the proposed
+serializer amendment dated 2026-10-20 above and supersedes the following
+accepted clauses during alpha:
+
+- **Accepted helper set and dispositions → Stable byte wrapper:** prefer
+  borrowed inspection and shared ownership, and allow `PayloadBytes::from_vec`
+  and `PayloadBytes::into_vec` where they serve actual callers. These
+  conversions carry no automatic deprecation or removal schedule. The
+  single-conversion surface, the prohibition on per-call-site constructors, and
+  the roadmap ownership of the representation remain in force.
+- **Accepted helper set and dispositions → Serializer:** update affected
+  implementations and callers together. Do not add `serialize_to_vec`, and do
+  not retain Bincode solely for source compatibility; keep it as the historical
+  control until a reviewed replacement proves equivalent bounds. Native layouts
+  need no object serializer. Preserve required peer-defined bytes, or record an
+  explicit transition backed by peer evidence.
+- **Visibility and deprecation discipline → “Every helper carries a
+  `#[deprecated]` attribute” and “The `PayloadBytes::into_vec` `note` must
+  steer users to a zero-copy path”:** the automatic `#[deprecated]` attribute
+  and scheduled removal apply only to retained compatibility shims outside this
+  alpha serializer change. For `PayloadBytes::into_vec`, document its potential
+  copy cost and show borrowed and shared alternatives instead of requiring its
+  note to steer to a zero-copy path.
+- **Removal signal:** the second-breaking-release removal rule and the
+  event-based review apply to those retained compatibility shims and not to the
+  alpha vector conversions.
+- **Migration Plan → Phase 2:** update alpha serializer callers together; apply
+  deprecation attributes and removal dates only to retained compatibility shims
+  outside that change.
+- **Known Risks and Limitations → “`PayloadBytes::into_vec` allocates and
+  copies”:** a shared buffer may require a copy to produce an owned vector;
+  make this visible at the call site and in the migration guide.
+- **Outstanding Decisions → Which compatibility helpers ship in the breaking
+  release?:** keep the `BeforeSendHook` adapter policy, middleware removal and
+  runtime-bridge disposition. The alpha serializer has no source-compatibility
+  shim, and `PayloadBytes::from_vec` and `PayloadBytes::into_vec` have no
+  automatic sunset.
+
+Prefer `AsRef<[u8]>` for inspection. Allow `from_vec` and `into_vec` where they
+serve actual callers. Promise contents only. A conversion must never detach a
+reservation from live backing storage. Keep ownership charged or reserve and
+account for an independent copy before creating it.
+
+Revise the [implementation plan][serializer-output-plan] after
+[#1120](https://github.com/leynos/wireframe/issues/1120). The spike informs the
+backend and interface. This decision preserves existing hook, middleware and
+packet work outside the alpha serializer change.

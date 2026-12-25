@@ -48,7 +48,7 @@ The following requirements are superseded **for native protocols only**.
 ## Consequences and verification
 
 Retain the ownership and copy criteria of ADRs 0008–0010 and the separate
-shared and freshly encoded cases in proposed ADR 0030. Borrow during
+shared and freshly encoded cases in accepted ADR 0030. Borrow during
 inspection. Dispatch owns requests and reply context. Charge shared backing
 storage until final release. A refusal ends the decode.
 
