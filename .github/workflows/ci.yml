@@ -81,10 +81,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Start CI telemetry
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@124e252701c3fe8be910f79924f465a2e4cf401b
       - name: Setup Rust
         id: setup-rust
-        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         # Both inputs resolve to `true`, the action's defaults, on a pull
         # request, so that lane is unchanged. On a push this job is on the
         # hosted pool and must write no Rust cache. `save-cache` keeps the
@@ -117,7 +117,7 @@ jobs:
       - name: Install mdtablefix
         # `make check-fmt` runs `mdtablefix --check --git`; 0.6.0 is the
         # first release with `--check` and `--git`.
-        uses: leynos/shared-actions/.github/actions/install-mdtablefix@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-mdtablefix@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           version: "0.6.1"
 
@@ -134,7 +134,7 @@ jobs:
       # Merman comes from its release archive, verified against a pinned
       # checksum, rather than being compiled from crates.io on every run.
       - name: Install Nixie and Merman CLI
-        uses: leynos/shared-actions/.github/actions/install-nixie@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-nixie@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           nixie-version: '1.1.0'
           merman-version: '0.7.0'
@@ -160,13 +160,13 @@ jobs:
         # and the cache, and it takes the lint suite from the rolling release;
         # it refuses a suite pin, so none is passed. The Makefile's
         # `install-whitaker` target is the contributor's route, not CI's.
-        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-whitaker@124e252701c3fe8be910f79924f465a2e4cf401b
       - name: Set up uv for the YAML lint tools
         uses: astral-sh/setup-uv@c5680ec91f7b9b91406fab4ded5d45245abf7b67
         with:
           enable-cache: false
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@124e252701c3fe8be910f79924f465a2e4cf401b
       - name: Lint
         run: make lint
       # This compiler-driven suite is bounded separately from runtime coverage.
@@ -227,7 +227,7 @@ jobs:
       # coverage-main.yml uploads, and it needs nothing from here.
       - name: Test and Measure Coverage
         if: github.event_name == 'pull_request'
-        uses: leynos/shared-actions/.github/actions/generate-coverage@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/generate-coverage@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           output-path: lcov.info
           format: lcov
@@ -247,7 +247,7 @@ jobs:
 
       - name: Report CI telemetry
         if: always()
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           sccache-status: ${{ steps.setup-rust.outputs.sccache-status }}
 
@@ -292,10 +292,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Start CI telemetry
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-start@124e252701c3fe8be910f79924f465a2e4cf401b
       - name: Setup Rust
         id: setup-rust
-        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/setup-rust@124e252701c3fe8be910f79924f465a2e4cf401b
         # The inputs `build-test` resolves on a pull request, stated: this
         # job owns the save.
         with:
@@ -312,7 +312,7 @@ jobs:
           sudo apt-get install -y mold
           mold --version
       - name: Install Whitaker
-        uses: leynos/shared-actions/.github/actions/install-whitaker@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-whitaker@124e252701c3fe8be910f79924f465a2e4cf401b
       # `make lint` also runs yamllint and actionlint, which need these, and
       # stays whole so the compile matches the lane's.
       - name: Set up uv for the YAML lint tools
@@ -320,7 +320,7 @@ jobs:
         with:
           enable-cache: false
       - name: Install the YAML lint tools
-        uses: leynos/shared-actions/.github/actions/install-yaml-lint@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-yaml-lint@124e252701c3fe8be910f79924f465a2e4cf401b
       - name: Lint
         run: make lint
       - name: Validate compile-time APIs
@@ -347,6 +347,6 @@ jobs:
 
       - name: Report CI telemetry
         if: always()
-        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/ci-telemetry-finish@124e252701c3fe8be910f79924f465a2e4cf401b
         with:
           sccache-status: ${{ steps.setup-rust.outputs.sccache-status }}
