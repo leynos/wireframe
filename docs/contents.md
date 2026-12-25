@@ -40,6 +40,10 @@ reference when navigating the project's design and architecture material.
 
 ## Architectural decision records
 
+- [ADR 0033: native wire contract](adrs/adr-0033-native-wire-contract.md)
+  Proposed partial supersession of ADRs 0001, 0002, 0005, 0010 and 0012 and RFC
+  0001 section 5.2 for native protocols.
+
 - [ADR 001: multi-packet streaming response API](adrs/adr-0001-multi-packet-streaming-response-api.md)
   Accepted response API for multi-packet and streaming replies.
 - [ADR 002: streaming requests and shared message assembly](adrs/adr-0002-streaming-requests-and-shared-message-assembly.md)

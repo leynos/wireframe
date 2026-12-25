@@ -14,6 +14,9 @@ retained unchanged; the resolved questions, final guarantees, corrections, and
 deferred follow-up are recorded in
 [Acceptance and implementation outcome](#acceptance-and-implementation-outcome-2026-11-26).
 
+Amended by ADR-0033 (2026-12-23), pending acceptance. See
+[Amendments](#amendments).
+
 The `PreparedApp` transition and server-startup preparation described here are
 implemented by [#641](https://github.com/leynos/wireframe/issues/641) and
 [#642](https://github.com/leynos/wireframe/issues/642). [#643](https://github.com/leynos/wireframe/issues/643)
@@ -1238,3 +1241,14 @@ teardown is owed.
 Wherever this ADR describes the application-level setup hook as taking no
 arguments, it now takes a `ConnectionView` carrying the connection's identifier
 and peer address, and the value it returns must be `Sync`.
+
+## Amendments
+
+### Native protocols
+
+Superseded in part for native protocols by proposed
+[ADR 0033](adr-0033-native-wire-contract.md) on acceptance.
+
+Keep the shared prepared root, connection-local lifecycle and once-only hook
+obligations. The serialized packet sequence describes that path only. Native
+dispatch preserves the adapter's own request and reply types.

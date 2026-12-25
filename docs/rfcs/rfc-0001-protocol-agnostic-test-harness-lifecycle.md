@@ -3,7 +3,8 @@
 ## Preamble
 
 - RFC number: 0001
-- Status: Proposed
+- Status: Proposed. Section 5.2 bounds superseded for native adapters
+  on acceptance of [ADR 0033](../adrs/adr-0033-native-wire-contract.md).
 - Created: 2026-07-18
 - Audience: Wireframe maintainers and downstream protocol-crate authors
 - Extends: roadmap item `17.3.2`
@@ -165,6 +166,12 @@ pub async fn spawn_wireframe_server_on<F, T, Ser, Ctx, E, Codec>(
     listener: TcpListener,
 ) -> TestResult<RunningWireframeServer>;
 ```
+
+The following bounds describe the existing packet server only. Native test
+peers use the [external harness][native-harness] without constructing a
+synthetic envelope. Keep the lifecycle and cleanup guarantees for both.
+
+[native-harness]: rfc-0008-external-adapter-conformance-harness.md
 
 The omitted generic bounds are those already required by `WireframeServer`'s
 `run_with_shutdown`:
