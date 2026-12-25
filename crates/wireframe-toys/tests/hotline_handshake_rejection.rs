@@ -14,7 +14,11 @@ use rstest::rstest;
 use support::{assert_bytes_equal, connect, read_exact, read_to_end, send};
 use tracing_test::traced_test;
 use wireframe_testing::{TestResult, spawn_wireframe_server};
-use wireframe_toys::hotline::{handshake::HANDSHAKE_REPLY_REJECTED, server::hotline_toy};
+use wireframe_toys::hotline::server::hotline_toy;
+
+/// The eight wire bytes a rejected handshake must return, independent of the
+/// production constant so a changed constant cannot silently pass the test.
+const EXPECTED_REJECTED_REPLY: [u8; 8] = *b"TRTP\x00\x00\x00\x01";
 
 /// A client preamble that the Hotline toy must reject.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,8 +57,8 @@ async fn assert_rejection_reply(preamble: [u8; 12]) -> TestResult {
     let mut server = spawn_wireframe_server(hotline_toy()).await?;
     let mut stream = connect(server.local_addr()).await?;
     send(&mut stream, &preamble).await?;
-    let reply = read_exact(&mut stream, HANDSHAKE_REPLY_REJECTED.len()).await?;
-    assert_bytes_equal(&reply, &HANDSHAKE_REPLY_REJECTED)?;
+    let reply = read_exact(&mut stream, EXPECTED_REJECTED_REPLY.len()).await?;
+    assert_bytes_equal(&reply, &EXPECTED_REJECTED_REPLY)?;
     let trailing = read_to_end(&mut stream).await?;
     if !trailing.is_empty() {
         return Err(format!("rejection wrote {} trailing bytes", trailing.len()).into());

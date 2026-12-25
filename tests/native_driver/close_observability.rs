@@ -2,9 +2,9 @@
 //!
 //! A flush or shutdown failure during a graceful close is a degraded close
 //! path, so the driver warns with a bounded `error_kind` field and no error
-//! text. A close whose grace expires warns and increments
-//! `wireframe_native_close_grace_expiries_total`; a clean close increments
-//! nothing and logs no warning.
+//! text. A close whose grace expires, whether flush or shutdown stalls, warns
+//! and increments `wireframe_native_close_grace_expiries_total`; a clean close
+//! increments nothing and logs no warning.
 
 use std::{
     sync::{Arc, atomic::AtomicUsize},
@@ -91,7 +91,7 @@ enum WarningKind {
     FlushBrokenPipe,
     /// The shutdown failed with `ConnectionReset`.
     ShutdownConnectionReset,
-    /// The close grace expired.
+    /// The close grace expired while flush or shutdown stalled.
     GraceExpired,
 }
 
@@ -102,7 +102,7 @@ impl WarningKind {
             CloseFault::Clean => Self::None,
             CloseFault::FlushFails => Self::FlushBrokenPipe,
             CloseFault::ShutdownFails => Self::ShutdownConnectionReset,
-            CloseFault::Stalled => Self::GraceExpired,
+            CloseFault::Stalled | CloseFault::ShutdownStalled => Self::GraceExpired,
         }
     }
 
@@ -177,6 +177,7 @@ fn check_close_warning(lines: &[&str], kind: WarningKind) -> Result<(), String> 
 #[case::flush_failure(CloseFault::FlushFails)]
 #[case::shutdown_failure(CloseFault::ShutdownFails)]
 #[case::stalled(CloseFault::Stalled)]
+#[case::shutdown_stalled(CloseFault::ShutdownStalled)]
 #[case::clean(CloseFault::Clean)]
 #[tokio::test(start_paused = true)]
 async fn close_faults_warn_and_count_as_expected(#[case] fault: CloseFault) -> TestResult {

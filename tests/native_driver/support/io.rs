@@ -61,6 +61,8 @@ pub enum CloseFault {
     ShutdownFails,
     /// Flush and shutdown both stay pending forever.
     Stalled,
+    /// The flush succeeds; shutdown stays pending forever.
+    ShutdownStalled,
 }
 
 /// Transport that ends the read side cleanly and injects one close fault.
@@ -95,7 +97,9 @@ impl AsyncWrite for CloseFaultIo {
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.fault {
-            CloseFault::Clean | CloseFault::ShutdownFails => Poll::Ready(Ok(())),
+            CloseFault::Clean | CloseFault::ShutdownFails | CloseFault::ShutdownStalled => {
+                Poll::Ready(Ok(()))
+            }
             CloseFault::FlushFails => Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "test transport flush failure",
@@ -111,7 +115,7 @@ impl AsyncWrite for CloseFaultIo {
                 io::ErrorKind::ConnectionReset,
                 "test transport shutdown failure",
             ))),
-            CloseFault::Stalled => Poll::Pending,
+            CloseFault::Stalled | CloseFault::ShutdownStalled => Poll::Pending,
         }
     }
 }
