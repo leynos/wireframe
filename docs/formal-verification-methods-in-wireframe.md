@@ -57,11 +57,12 @@ only default member. The root package includes `proptest` in
 `dev-dependencies`, exposes an `advanced-tests` feature, and defines dedicated
 advanced test targets such as `bdd` and `bdd_pool`.[^1] The top-level
 `Makefile` provides `make test-loom` for the Loom models and
-`make test-verification` for the Stateright crate; `make kani`,
-`make kani-full` and `make verus` are placeholders until their roadmap work
-activates them.[^15] The continuous integration (CI) workflow's `build-test`
-job runs formatting, linting and coverage generation; the Loom models run in
-the scheduled **Advanced Tests** lane.[^16]
+`make test-verification` for the Stateright crate. Roadmap item 21.1.1 has
+since activated `make kani` for the native settlement ledger and `make verus`
+for `verus/native_settlement.rs`; `make kani-full` remains a placeholder for
+the full harness set.[^15] The continuous integration (CI) workflow's
+`build-test` job runs formatting, linting and coverage generation; the Loom
+models run in the scheduled **Advanced Tests** lane.[^16]
 
 That means Wireframe does **not** need a new testing culture. It already has
 one. What is missing is infrastructure for **proof-oriented** and
@@ -838,8 +839,8 @@ check-kani-version: ## Check the installed Kani verifier version
 install-verus: ## Install the pinned Verus verifier
 	$(PROVER_TOOLS) verus install --repo-root .
 
-run-verus: ## Run the configured Verus proof entry point
-	$(PROVER_TOOLS) verus run --repo-root . --proof-file "$(VERUS_PROOF_FILE)"
+run-verus: ## Run the configured Verus proof entry points
+	$(PROVER_TOOLS) verus run --repo-root . $(foreach proof,$(VERUS_PROOF_FILES),--proof-file "$(proof)")
 ```
 
 `PROVER_TOOLS` is a pinned
@@ -1147,6 +1148,111 @@ If only the first tranche of this work lands, it should be:
 
 That will give Wireframe the highest bug-finding return for the least
 organizational friction.
+
+## Shipped verification inventory (2026-12-24)
+
+Roadmap item 21.1.1 added the first active Kani harnesses and the first Verus
+proof. Together with the driver tests they cover `REQ-settle-once` at three
+levels, each with a stated limit.
+
+### Kani on the settlement ledger
+
+`src/adapter/ledger/kani.rs` holds four `#[kani::proof]` harnesses at capacity
+three, with a symbolic `next_ordinal` over all `u64`, a symbolic runtime limit
+in `1..=3`, a symbolic ledger generation over all `u64`, a symbolic ticket
+generation over all `u64` and one symbolic operation:
+
+- `verify_issue_preserves_invariant`
+- `verify_settle_preserves_invariant`
+- `verify_close_preserves_invariant`
+- `verify_failed_operation_is_identity`
+
+`make kani` runs `make check-kani-version` and each fully qualified harness with
+`--exact`. Every failure class and the interesting successes are guarded by
+`kani::cover!` so the checks are non-vacuous. Each harness also checks the
+exact model transition: a successful `issue` returns
+`(before_next, before.generation)`, increments `next_ordinal`, raises the
+occupied count by one, holds the new ordinal and preserves earlier ordinals; a
+successful `settle` removes the named ordinal, lowers the occupied count by
+one, preserves every other ordinal and leaves `next_ordinal` and the open flag
+unchanged; and a successful settle is never a foreign-generation ticket. Every
+success and failure must also match the model's predicted outcome and error
+class (`Closed`, `Saturated`, `Exhausted`; `ForeignSession`, `NeverIssued`,
+`AlreadySettled`), and the close harness compares the complete state before and
+after `close`, requiring only the open flag to change. The snapshot used for
+identity checks includes the runtime limit (the model's `cap`) and the ledger
+generation, and the issue and settle postconditions require both to be
+preserved. Each run reports six unreachable checks in standard-library support
+code (five `ptr_offset_from::<()>` assertions and one
+`fmt::Arguments::from_str` shift-left assertion). The 21.1.1 ExecPlan records
+eleven mutations of the production ledger, each observed to fail its harness:
+settle leaving the slot occupied, issue ignoring the closed flag,
+`wrapping_add` replacing the checked add, `>` replacing `>=` in the capacity
+test, the generation check removed, `close` clearing a slot, the issue or
+settle error-class precedence swapped, `close` raising the runtime limit,
+settle bumping the ledger generation, and settle accepting a ticket whose
+generation is `generation + 1`. This establishes the ledger's inductive step,
+refinement and failure identity for capacity three; it does not establish
+capacities above three or unbounded traces.
+
+### Proptest oracle
+
+`src/adapter/ledger/properties.rs` compares production `SettlementLedger` with
+an independent `BTreeSet` model over capacities one to sixty-four and traces of
+up to two hundred operations, including stale, future and foreign tickets and
+an exhausted ordinal space. Coverage counters require every error class and a
+full drain to occur. The runner uses a fixed seed (`0x5eed_1ed6`) and records
+no source file, so no proptest regression file is written for this property; a
+failure is reproduced from the printed seed. This is sampled evidence for the
+capacities Kani does not enumerate.
+
+### Driver settlement faults
+
+`tests/native_driver/settlement_faults/` drives the real `NativeDriver` over
+in-memory duplex streams with reply contexts that count completion, abandonment
+and drop. Generated fault scripts cover clean end of stream, decode, adapter
+and encode errors, write failures, close actions, shutdown and handler panics;
+`complete + abandon == 1` and `drop == 1` for every context.
+
+### Verus unbounded trace theorem
+
+`verus/native_settlement.rs` proves the abstract model of `SettlementLedger`.
+The model state is `(cap, next, out, done, open)`; the header gives the
+abstraction function α to the production fields. The file proves:
+
+- `L-step`: every operation preserves `INV-partition`, `INV-bounded` and
+  `INV-no-wrap`, and a refused operation leaves the state unchanged.
+- `L-fresh`: an issued ticket was in neither set beforehand.
+- `L-trace-once`: over any finite trace each ticket settles at most once
+  (`count_settles` is at most one).
+- `L-no-issue-after-close`: every issue after a close fails with `Closed`.
+- `L-drain-total`: a closed ledger with no outstanding operations has settled
+  every issued ticket.
+- A witness trace settles two tickets once each, and a negative-control trace
+  under the weakened `ticket < next` guard settles the same ticket twice.
+- A negative-control run on 2026-12-24 removed the `done` and `out` membership
+  checks from the settle branch of `step` in
+  `verus/native_settlement/model.rs`, leaving an unconditional success for any
+  `ticket < next` (the shape of `step_with_weak_guard`), and ran `make verus`:
+  `lemma_done_member_blocks_settle` failed (`lemmas_trace.rs:77:9`) with
+  `23 verified, 1 errors`; the source was restored afterwards. Removing only the
+  `out` check would still reject a settled ticket through the preceding `done`
+  check.
+
+The headers trust-boundary list is the bridge: the proof is of the model, not
+of the Rust source. Kani and the proptest oracle check the production step for
+capacity three and sampled capacities; the driver fault tests check ownership.
+The atomic generation counter and Tokio I/O remain trusted boundaries.
+Acceptance used `make run-verus` (pinned Verus 0.2026.05.24, 24 verified, 0
+errors) and
+`prover-tools audit trust verus/native_settlement.rs --prover verus` (0 trusted
+items); `rg -n "assume|admit|external_body" verus` returns nothing.
+
+Trigger choices: the universal invariants in `valid_state` use automatic
+triggers on `Set::contains`, the monotonic `done` assertion uses an explicit
+`#![auto]` to remove its low-confidence trigger note, and the set-length proofs
+call the pinned `vstd::set::axiom_set_*` length axioms with the finiteness
+precondition carried by `valid_state`.
 
 ## References
 

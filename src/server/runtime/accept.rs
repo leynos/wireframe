@@ -13,18 +13,14 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{SupervisorLifecycle, backoff::BackoffConfig};
 use crate::{
-    app::{Envelope, Packet, PreparedApp},
     close::ConnectionStop,
-    codec::{FrameCodec, LengthDelimitedFrameCodec},
     connection::ActiveConnection,
-    frame::FrameMetadata,
-    message::{DecodeWith, EncodeWith},
     metrics::inc_server_accept_loop_exit,
     preamble::Preamble,
-    serializer::{BincodeSerializer, Serializer},
     server::{
         PreambleFailure,
         PreambleSuccessSlot,
+        connection_service::ConnectionService,
         connection_spawner::{ConnectionTask, spawn_connection_task},
         preamble_strategy::PreambleStrategy,
     },
@@ -51,20 +47,9 @@ impl AcceptListener for TcpListener {
 }
 
 /// Inputs shared by one accept-loop worker.
-pub(in crate::server) struct AcceptLoopOptions<
-    T,
-    Ser = BincodeSerializer,
-    Ctx = (),
-    E = Envelope,
-    Codec = LengthDelimitedFrameCodec,
-> where
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
-{
-    /// Prepared root shared by each connection accepted by this worker.
-    pub app: Arc<PreparedApp<Ser, Ctx, E, Codec>>,
+pub(in crate::server) struct AcceptLoopOptions<T> {
+    /// Prepared service shared by each connection accepted by this worker.
+    pub service: Arc<dyn ConnectionService>,
     /// Preamble callbacks and timeout applied to each accepted stream.
     pub preamble: PreambleHooks<T>,
     /// Shared cancellation signal for every worker loop.
@@ -83,15 +68,9 @@ pub(in crate::server) struct AcceptLoopOptions<
 }
 
 /// Borrowed worker inputs used for one `select!` iteration.
-struct AcceptHandles<'a, T, Ser, Ctx, E, Codec>
-where
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
-{
-    /// Immutable application root cloned into every connection task.
-    app: &'a Arc<PreparedApp<Ser, Ctx, E, Codec>>,
+struct AcceptHandles<'a, T> {
+    /// Immutable service root cloned into every connection task.
+    service: &'a Arc<dyn ConnectionService>,
     /// Borrowed handshake callbacks; ownership remains with the accept loop.
     preamble: &'a PreambleHooks<T>,
     /// Borrowed cancellation token observed by `select!`.
@@ -170,7 +149,7 @@ impl<T> fmt::Debug for PreambleHooks<T> {
 /// # Parameters
 ///
 /// - `listener`: Source of incoming TCP connections.
-/// - `app`: Immutable [`PreparedApp`] shared by every connection.
+/// - `service`: Immutable [`ConnectionService`] shared by every connection.
 /// - `preamble`: Preamble handlers and timeout configuration.
 /// - `shutdown`: Signal used to stop the accept loop.
 /// - `connections`: Stop and drain signals cloned into each connection task.
@@ -200,7 +179,7 @@ impl<T> fmt::Debug for PreambleHooks<T> {
 ///     accept_loop(
 ///         listener,
 ///         AcceptLoopOptions::<()> {
-///             app,
+///             service,
 ///             preamble: PreambleHooks::default(),
 ///             shutdown: token.clone(),
 ///             connections: ConnectionStop::stopped_by(token),
@@ -211,20 +190,13 @@ impl<T> fmt::Debug for PreambleHooks<T> {
 ///     .await;
 /// }
 /// ```
-pub(in crate::server) async fn accept_loop<T, L, Ser, Ctx, E, Codec>(
-    listener: Arc<L>,
-    options: AcceptLoopOptions<T, Ser, Ctx, E, Codec>,
-) where
+pub(in crate::server) async fn accept_loop<T, L>(listener: Arc<L>, options: AcceptLoopOptions<T>)
+where
     T: Preamble,
     L: AcceptListener + Send + Sync + 'static,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     let AcceptLoopOptions {
-        app,
+        service,
         preamble,
         shutdown,
         connections,
@@ -235,7 +207,7 @@ pub(in crate::server) async fn accept_loop<T, L, Ser, Ctx, E, Codec>(
     let backoff = normalized_backoff(backoff_config);
     let mut delay = backoff.initial_delay;
     let handles = AcceptHandles {
-        app: &app,
+        service: &service,
         preamble: &preamble,
         shutdown: &shutdown,
         connections: &connections,
@@ -276,19 +248,14 @@ fn record_accept_loop_exit(shutdown: &CancellationToken, lifecycle: &SupervisorL
 }
 
 /// Select between shutdown and one accept attempt, returning the next delay.
-async fn accept_iteration<T, L, Ser, Ctx, E, Codec>(
+async fn accept_iteration<T, L>(
     listener: &Arc<L>,
-    handles: &AcceptHandles<'_, T, Ser, Ctx, E, Codec>,
+    handles: &AcceptHandles<'_, T>,
     delay: Duration,
 ) -> Option<Duration>
 where
     T: Preamble,
     L: AcceptListener + Send + Sync + 'static,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     select! {
         biased;
@@ -301,7 +268,7 @@ where
                 // spawned future and released when that future ends.
                 let task = ConnectionTask {
                     stream,
-                    app: Arc::clone(handles.app),
+                    service: Arc::clone(handles.service),
                     hooks: handles.preamble.clone(),
                     connection: ActiveConnection::new(),
                     stop: handles.connections.clone(),

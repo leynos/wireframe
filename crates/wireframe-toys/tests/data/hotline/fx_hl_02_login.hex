@@ -1,0 +1,3 @@
+# FX-HL-02 worked 41-byte login example (admin/complemented, empty password, version 190). Source: leynos/hotline-protocol-docs at 44ee0e5, docs/protocol/protocol.md sections 1-5.
+00 00 00 6B 00 00 01 27 00 00 00 00 00 00 00 15 00 00 00 15
+00 03 00 69 00 05 9E 9B 92 96 91 00 6A 00 00 00 A0 00 02 00 BE

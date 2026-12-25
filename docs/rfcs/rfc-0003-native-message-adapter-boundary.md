@@ -187,6 +187,65 @@ markerless fragments from connection-local series state; the RFC 0007
 defines the proposed acceptance criterion. This is evidence for a generic
 native boundary, not a Hotline-specific core API.
 
+## Implementation outcome
+
+Roadmap item 21.1.1 implements this boundary for Hotline and Modbus TCP. The
+public contract is `wireframe::adapter`: `NativeFraming`, `NativeDecoder`,
+`NativeEncoder`, `FrameLimits`, `NativeAdapter`, `NativeHandler`,
+`NativeRequestContext`, `Action`/`ActionSink`, `OutboundSink`, `Operation`,
+`OperationTicket`, `Disposition`, `CloseMode`, `AbandonCause`, `NativeApp`,
+`PreparedNativeApp`, `NativeLimits` and the typed error families. The
+`#[non_exhaustive]` action and error enums leave room for the recovery action,
+resource accounting and unsolicited output that later roadmap items add.
+
+The unpublished `crates/wireframe-toys` crate holds every protocol-specific
+type. Its Modbus TCP and Hotline toys expose the same public `NativeAdapter`
+API and are hosted by one `WireframeServer` accept loop through `NativeApp`.
+Both have runnable binaries and hand-authored fixtures that never use the toy
+encoder:
+
+- `FX-MB-01` to `FX-MB-08` cover read and write replies, an exception whose
+  function code differs from the request, illegal address and quantity,
+  boundary transaction identifiers, handler-visible fields recorded by an
+  observer, malformed input closing the connection with a warning, and
+  coalesced and split requests.
+- `FX-HL-01` to `FX-HL-07` cover the handshake, direct reply versus server
+  notification with equal-valued independent identifiers, boundary identifiers,
+  an unmatched reply consumed without output or warning, an unknown type with
+  handler-chosen status and field 100, and malformed size words or
+  fragmentation closing the connection.
+
+The five consumer-fixture outcomes are covered as follows: Modbus's changed
+function code and exception status map to the first and second bullets above;
+Hotline's reply and notification identifiers come from independent sources and
+are neither rewritten (`FX-HL-03`); Modbus transaction identifiers zero and
+`0xFFFF` are present tokens (`FX-MB-05`, plus property tests over the full
+`u16` and `u32` ranges); a reply-marked Hotline frame is consumed silently
+(`FX-HL-05`); and `FX-MB-06` asserts the documented connection and
+native-request fields. ADR 034 records the per-protocol handler-visible table,
+which settles the native-request half of issue #1014 while the envelope field
+set stays open.
+
+Settlement is checked at three levels: Kani harnesses on the production ledger,
+a `proptest` model oracle over longer traces and capacities, and driver
+fault-script tests that count completion, abandonment and drop for every reply
+context. The Kani harnesses assert the exact issue and settle transitions, the
+returned ticket, the model's outcome and error class, and the state before and
+after `close`, against the abstract model with a symbolic runtime limit and a
+symbolic ledger generation, and each named mutation was observed to fail its
+harness. `verus/native_settlement.rs` proves the unbounded trace theorem on an
+independent model with a stated abstraction function and no trusted proof
+annotations; its link to production is the Kani and property checks named in
+its header. The driver counts bytes a decoder consumes into its own state
+toward the inbound cap and treats end of stream with a frame in progress as
+malformed, so the decoder retaining incomplete bytes in this section's contract
+cannot bypass the cap.
+
+Still owned by later roadmap items: recoverable decode and a recovery action
+(21.1.2), reserved bounded encode storage and byte budgets (21.2.1), the
+full-duplex driver with deadlines, push and cancellation recovery (21.2.2), and
+the PostgreSQL, DNS, memcached and ACP fixtures (21.3.3, 21.7.2, 21.8.7).
+
 ## Staging and decisions
 
 Prototype this contract alongside the RFC 0008 harness foundation, then wire

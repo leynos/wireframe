@@ -96,7 +96,8 @@ pub(crate) fn workspace_package_manifests_with(
 /// Directories that never hold package source.
 ///
 /// `.git` is version-control metadata, and the rest are caches the repository's
-/// own gates create. A dot-prefixed directory that is not listed here is
+/// own gates create, including the Verus tool cache `.verus` installed by
+/// `make install-verus`. A dot-prefixed directory that is not listed here is
 /// walked, so a module behind `#[path = ".internal/optional.rs"]` is still
 /// read.
 const NON_SOURCE_DIRECTORIES: &[&str] = &[
@@ -105,6 +106,7 @@ const NON_SOURCE_DIRECTORIES: &[&str] = &[
     ".uv-tools",
     ".hypothesis",
     ".pytest_cache",
+    ".verus",
 ];
 
 /// The directory name Cargo uses for its build tree.
@@ -352,6 +354,7 @@ mod package_source_tests {
     #[case::nested_module_named_target("target", "src/parser/target", false)]
     #[case::version_control(".git", ".git", true)]
     #[case::tool_cache(".uv-cache", ".uv-cache", true)]
+    #[case::verus_cache(".verus", ".verus", true)]
     #[case::hidden_module_directory(".internal", "src/.internal", false)]
     #[case::source_directory("src", "src", false)]
     #[case::source_file("lib.rs", "src/lib.rs", false)]

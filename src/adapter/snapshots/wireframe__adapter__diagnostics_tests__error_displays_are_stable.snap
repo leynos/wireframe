@@ -1,0 +1,20 @@
+---
+source: src/adapter/diagnostics_tests.rs
+expression: render_errors()
+---
+contract: action pushed after close
+contract: operation was already settled
+contract: operation was never issued in this session
+contract: operation ticket belongs to another session
+resource: inbound frame bytes
+resource: outbound frame bytes
+resource: per-frame actions
+resource: pending operations
+resource: operation ticket ordinals
+resource: session generations
+session: malformed input: bad frame
+session: adapter failure: bad frame
+session: adapter contract violation: action pushed after close
+session: resource exhausted: inbound frame bytes
+session: transport failure: broken pipe
+config: pending operation limit 99 exceeds the supported maximum 64

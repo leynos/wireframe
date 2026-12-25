@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Add a native protocol adapter boundary under `wireframe::adapter`. A
+  `NativeApp` pairs a `NativeFraming` value, a `NativeAdapter` and a
+  `NativeHandler` with optional connection setup and teardown, and is hosted by
+  `WireframeServer` through the same connection lifecycle as `WireframeApp`.
+  The adapter maps complete native frames to dispatch, control, close or
+  no-output actions, keeps protocol reply context in a non-cloneable
+  `Operation`, and settles every context exactly once by completion or typed
+  abandonment. `OperationTicket` is framework-local and has no integer
+  conversion; inbound and outbound frames are independent types with no
+  envelope, serializer or numeric route bound. The unpublished
+  `crates/wireframe-toys` crate proves the boundary with runnable Modbus TCP
+  (`modbus-tcp-toy`) and Hotline (`hotline-toy`) servers, hand-authored fixture
+  exchanges, identifier property tests and a shared-API test. See
+  [ADR 034](docs/adrs/adr-0034-native-protocol-adapter-boundary.md).
+- **Breaking:** Collapse `WireframeServer` to three type parameters,
+  `WireframeServer<F, T = (), S = Unbound>`. The server no longer carries the
+  application's serializer, connection state, packet and codec types; an
+  application is prepared once behind the sealed `ServerApplication` trait and
+  served through the erased `ConnectionService`, so the accept loop, spawner and
+  `wireframe_testing` harness are protocol-neutral. `AppFactory` and
+  `FactoryResult` gain an associated `App` type. Closures returning a
+  `WireframeApp` still infer unchanged. See the
+  [migration guide](docs/v0-4-0-migration-guide.md#wireframeserver-takes-three-type-parameters).
 - **Breaking:** Give handlers and middleware access to connection identity and
   state. Every `route`, `route_response`, and `streaming_route` handler now
   receives a `ConnectionView`, and routed middleware reads the same view from

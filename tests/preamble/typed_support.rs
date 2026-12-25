@@ -19,10 +19,8 @@ use tokio::{
     time::{Duration, timeout},
 };
 use wireframe::{
-    app::{Envelope, WireframeApp},
-    codec::LengthDelimitedFrameCodec,
+    app::WireframeApp,
     preamble::{Preamble, PreambleDecodeStep, PreambleRejection},
-    serializer::BincodeSerializer,
     server::{AppFactory, Bound, WireframeServer},
     test_helpers::{JoinOutcome, ServerTaskGuard},
 };
@@ -83,7 +81,7 @@ pub(super) async fn with_server<F, T, B, Fut>(
     block: B,
 ) -> TestResult
 where
-    F: AppFactory<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>,
+    F: AppFactory,
     T: Preamble,
     B: FnOnce(SocketAddr) -> Fut,
     Fut: Future<Output = TestResult>,
@@ -103,7 +101,7 @@ pub(super) async fn with_bound_server<F, T, B, Fut>(
     block: B,
 ) -> TestResult
 where
-    F: AppFactory<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>,
+    F: AppFactory,
     T: Preamble,
     B: FnOnce(SocketAddr) -> Fut,
     Fut: Future<Output = TestResult>,
@@ -127,7 +125,7 @@ async fn with_spawned_server<F, T, B, Fut>(
     block: B,
 ) -> TestResult
 where
-    F: AppFactory<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>,
+    F: AppFactory,
     T: Preamble,
     B: FnOnce(SocketAddr) -> Fut,
     Fut: Future<Output = TestResult>,
@@ -161,7 +159,7 @@ async fn with_foreground_server<F, T, B, Fut>(
     block: B,
 ) -> TestResult
 where
-    F: AppFactory<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>,
+    F: AppFactory,
     T: Preamble,
     B: FnOnce(SocketAddr) -> Fut,
     Fut: Future<Output = TestResult>,

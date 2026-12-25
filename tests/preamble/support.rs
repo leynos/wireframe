@@ -27,7 +27,6 @@ use tokio::{
 };
 use wireframe::{
     app::{Envelope, WireframeApp},
-    codec::LengthDelimitedFrameCodec,
     serializer::{BincodeSerializer, Serializer},
     server::{AppFactory, WireframeServer},
     test_helpers::{JoinOutcome, ServerTaskGuard},
@@ -120,7 +119,7 @@ pub(crate) async fn with_running_server<F, T, Fut, B>(
     block: B,
 ) -> TestResult
 where
-    F: AppFactory<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>,
+    F: AppFactory,
     T: wireframe::preamble::Preamble,
     Fut: std::future::Future<Output = TestResult>,
     B: FnOnce(std::net::SocketAddr) -> Fut,
@@ -128,29 +127,16 @@ where
     with_running_stateful_server(server, block).await
 }
 
-/// Run a server whose application keeps connection state `C`.
+/// Run a server while executing `block`.
 ///
-/// [`with_running_server`] fixes `C` to `()` so its many callers need no
-/// annotation; a test whose setup callback builds state names it through this
-/// function instead.
-pub(crate) async fn with_running_stateful_server<F, C, T, Fut, B>(
-    server: WireframeServer<
-        F,
-        T,
-        wireframe::server::Unbound,
-        wireframe::serializer::BincodeSerializer,
-        C,
-    >,
+/// Kept as a separate name for tests that used to pass connection state `C`;
+/// the collapsed server carries no state parameter.
+pub(crate) async fn with_running_stateful_server<F, T, Fut, B>(
+    server: WireframeServer<F, T, wireframe::server::Unbound>,
     block: B,
 ) -> TestResult
 where
-    F: wireframe::server::AppFactory<
-            wireframe::serializer::BincodeSerializer,
-            C,
-            wireframe::app::Envelope,
-            wireframe::codec::LengthDelimitedFrameCodec,
-        >,
-    C: Send + 'static,
+    F: wireframe::server::AppFactory,
     T: wireframe::preamble::Preamble,
     Fut: std::future::Future<Output = TestResult>,
     B: FnOnce(std::net::SocketAddr) -> Fut,

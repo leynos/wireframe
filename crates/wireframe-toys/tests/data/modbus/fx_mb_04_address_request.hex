@@ -1,0 +1,2 @@
+# FX-MB-04 request: illegal data address 0x0100. Source: Modbus Messaging on TCP/IP Implementation Guide V1.0b and Modbus Application Protocol V1.1b3.
+00 04 00 00 00 06 11 03 01 00 00 01

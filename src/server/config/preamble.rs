@@ -41,10 +41,7 @@ pub use callbacks::{FailureCallback, OutcomeCallback};
 /// ```
 pub use crate::preamble::DEFAULT_PREAMBLE_TIMEOUT;
 use crate::{
-    app::Packet,
-    codec::FrameCodec,
     preamble::{Preamble, PreambleDecoder, PreambleRejection},
-    serializer::Serializer,
     server::{
         AppFactory,
         PreambleSuccessHandler,
@@ -54,15 +51,11 @@ use crate::{
     },
 };
 
-impl<F, T, S, Ser, Ctx, E, Codec> WireframeServer<F, T, S, Ser, Ctx, E, Codec>
+impl<F, T, S> WireframeServer<F, T, S>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
     S: ServerState,
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
 {
     /// Converts the server to use a custom preamble type implementing
     /// [`crate::preamble::Preamble`] for incoming connections.
@@ -83,7 +76,7 @@ where
     ///     .with_preamble::<MyPreamble>();
     /// ```
     #[must_use]
-    pub fn with_preamble<P>(self) -> WireframeServer<F, P, S, Ser, Ctx, E, Codec>
+    pub fn with_preamble<P>(self) -> WireframeServer<F, P, S>
     where
         P: Preamble,
     {
@@ -97,7 +90,6 @@ where
             backoff_config: self.backoff_config,
             preamble_timeout: self.preamble_timeout,
             state: self.state,
-            _app: self._app,
             _preamble: PhantomData,
         }
     }

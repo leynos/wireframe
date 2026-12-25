@@ -73,7 +73,7 @@ const fn wrap_io(error: std::io::Error) -> WireframeError {
 /// parameter and is returned, which is also the shape its builder methods use.
 const fn without_preamble_timeout<F>(server: WireframeServer<F>) -> WireframeServer<F>
 where
-    F: AppFactory<BincodeSerializer, (), Envelope, LengthDelimitedFrameCodec>,
+    F: AppFactory,
 {
     server.disable_preamble_timeout()
 }

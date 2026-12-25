@@ -15,8 +15,10 @@ use tokio::sync::oneshot;
 
 use super::{AppFactory, BackoffConfig, PrebuiltAppFactory, ServerState, Unbound, WireframeServer};
 use crate::{
-    app::{Packet, WireframeApp},
+    app::{Envelope, Packet, WireframeApp},
     codec::FrameCodec,
+    frame::FrameMetadata,
+    message::{DecodeWith, EncodeWith},
     preamble::Preamble,
     serializer::Serializer,
 };
@@ -41,13 +43,9 @@ fn default_worker_count() -> usize { super::default_worker_count() }
 #[cfg(test)]
 mod tests;
 
-impl<F, Ser, Ctx, E, Codec> WireframeServer<F, (), Unbound, Ser, Ctx, E, Codec>
+impl<F> WireframeServer<F, (), Unbound>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
-    Ser: Serializer + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
+    F: AppFactory,
 {
     /// Create a new `WireframeServer` from the given application factory.
     ///
@@ -87,19 +85,18 @@ where
             backoff_config: BackoffConfig::default(),
             preamble_timeout: Some(preamble::DEFAULT_PREAMBLE_TIMEOUT),
             state: Unbound,
-            _app: PhantomData,
             _preamble: PhantomData,
         }
     }
 }
 
-impl<Ser, Ctx, E, Codec>
-    WireframeServer<PrebuiltAppFactory<Ser, Ctx, E, Codec>, (), Unbound, Ser, Ctx, E, Codec>
+impl<Ser, Ctx, E, Codec> WireframeServer<PrebuiltAppFactory<Ser, Ctx, E, Codec>, (), Unbound>
 where
-    Ser: Serializer + Send + Sync + 'static,
+    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
     Ctx: Send + 'static,
-    E: Packet,
+    E: Packet + 'static,
     Codec: FrameCodec,
+    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
 {
     /// Create an unbound server from an already-built application.
     ///
@@ -113,15 +110,11 @@ where
     }
 }
 
-impl<F, T, S, Ser, Ctx, E, Codec> WireframeServer<F, T, S, Ser, Ctx, E, Codec>
+impl<F, T, S> WireframeServer<F, T, S>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
     S: ServerState,
-    Ser: Serializer + Send + Sync,
-    Ctx: Send + 'static,
-    E: Packet,
-    Codec: FrameCodec,
 {
     builder_setter!(
         /// Set the number of worker tasks to spawn for the server.

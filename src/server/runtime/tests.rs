@@ -205,7 +205,7 @@ async fn test_accept_loop_shutdown_signal(
     tracker.spawn(accept_loop(
         listener,
         AcceptLoopOptions::<()> {
-            app,
+            service: app,
             preamble: PreambleHooks::default(),
             shutdown: token.clone(),
             connections: ConnectionStop::stopped_by(token.clone()),
@@ -307,7 +307,7 @@ async fn test_accept_loop_exponential_backoff_async(
     tracker.spawn(accept_loop(
         listener,
         AcceptLoopOptions::<()> {
-            app,
+            service: app,
             preamble: PreambleHooks::default(),
             shutdown: token.clone(),
             connections: ConnectionStop::stopped_by(token.clone()),

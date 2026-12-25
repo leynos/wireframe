@@ -116,7 +116,7 @@ fn run_isolation_case(versions: &[u16]) -> TestCaseResult {
 /// Open one connection per generated version and check every reply.
 async fn exercise_isolation(versions: &[u16]) -> TestResult {
     let (counter, mut completed) = SetupCounter::new();
-    let app = WireframeApp::new()?
+    let app: WireframeApp = WireframeApp::new()?
         .route(ROUTE, Arc::new(|_: &Envelope, _| Box::pin(async {})))?
         .with_protocol(IsolationProtocol { completed: counter });
     let server = WireframeServer::from_app(app)

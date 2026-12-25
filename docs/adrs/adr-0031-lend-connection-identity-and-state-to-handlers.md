@@ -357,3 +357,19 @@ hold is set, and the frame is neither queued nor dead-lettered. After setup has
 returned, the drop policies keep their usual meaning. This closes the
 acceptance gap issue [#1071](https://github.com/leynos/wireframe/issues/1071)
 recorded.
+
+## Addendum: 2026-12-24 — native adapters and issue #1014
+
+Issue #1014 is partly resolved for the native path. `NativeRequestContext`
+carries the same borrowed `ConnectionView` as the envelope path, so a native
+handler sees the connection identifier, peer address, accepted preamble and
+lent setup value, and the setup value still passes to teardown at most once.
+
+The native request fields a handler sees are chosen by the adapter for its
+protocol rather than by the framework. ADR 034 records the shipped table:
+Modbus exposes the unit identifier and protocol data unit while keeping the
+transaction and protocol identifiers in the reply context; Hotline exposes the
+transaction type and parameter payload while keeping the transaction identifier
+in the reply context. A protocol that needs another header field in the handler
+returns it inside its own request type. The allowed field set for envelope
+handlers remains open under issue #1014.

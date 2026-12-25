@@ -90,7 +90,7 @@ async fn spawn_connection_task_logs_panic(
             spawn_connection_task(
                 ConnectionTask {
                     stream,
-                    app: task_app,
+                    service: task_app,
                     hooks: PreambleHooks::<()>::default(),
                     connection: ActiveConnection::new(),
                     stop: ConnectionStop::default(),
@@ -187,7 +187,7 @@ async fn wait_until(predicate: impl Fn() -> bool) {
 /// Endpoint that serves supervised connections for one scenario.
 struct SupervisionHarness {
     listener: TcpListener,
-    app: Arc<SupervisedPrepared>,
+    service: Arc<dyn ConnectionService>,
     tracker: TaskTracker,
     frame: Vec<u8>,
 }
@@ -198,7 +198,7 @@ impl SupervisionHarness {
         spawn_connection_task(
             ConnectionTask {
                 stream,
-                app: Arc::clone(&self.app),
+                service: Arc::clone(&self.service),
                 hooks: PreambleHooks::<()>::default(),
                 connection: ActiveConnection::new(),
                 stop: ConnectionStop::default(),
@@ -250,7 +250,7 @@ async fn drive_supervision_scenario(
         .expect("bind listener");
     let harness = SupervisionHarness {
         listener,
-        app,
+        service: app,
         tracker: TaskTracker::new(),
         frame: request_frame(1),
     };

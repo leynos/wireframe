@@ -44,6 +44,7 @@ mod message_assembly_inbound_steps;
 mod message_assembly_params;
 mod message_assembly_steps;
 mod multi_packet_steps;
+mod native_adapter_steps;
 mod panic_steps;
 mod partial_frame_feeding_steps;
 mod request_parts_steps;

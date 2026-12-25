@@ -41,12 +41,7 @@ use std::{
 
 use futures::FutureExt as _;
 use wireframe::{
-    app::{Envelope, Packet},
-    codec::FrameCodec,
-    frame::FrameMetadata,
-    message::{DecodeWith, EncodeWith},
     preamble::Preamble,
-    serializer::Serializer,
     server::{AppFactory, Unbound, WireframeServer},
 };
 
@@ -67,18 +62,13 @@ use crate::{TestError, TestResult};
 /// default). A clean drain returns the connector's own error unchanged; a
 /// failed or timed-out drain returns [`TestError::Msg`] naming the connector
 /// failure first and the shutdown failure second.
-pub async fn spawn_wireframe_server_and_connect<F, T, Ser, Ctx, E, Codec, C, Connect, Fut>(
-    server: WireframeServer<F, T, Unbound, Ser, Ctx, E, Codec>,
+pub async fn spawn_wireframe_server_and_connect<F, T, C, Connect, Fut>(
+    server: WireframeServer<F, T, Unbound>,
     connect: Connect,
 ) -> TestResult<(RunningWireframeServer, C)>
 where
-    F: AppFactory<Ser, Ctx, E, Codec>,
+    F: AppFactory,
     T: Preamble,
-    Ser: Serializer + FrameMetadata<Frame = Envelope> + Send + Sync + 'static,
-    Ctx: Send + 'static,
-    E: Packet + 'static,
-    Codec: FrameCodec,
-    Envelope: DecodeWith<Ser> + EncodeWith<Ser>,
     Connect: FnOnce(SocketAddr) -> Fut,
     Fut: Future<Output = TestResult<C>>,
 {

@@ -79,8 +79,8 @@ fn root_manifest_declares_explicit_workspace_section() -> TestResult {
         has_manifest_line(
             &manifest,
             "[workspace]",
-            "members = [\".\", \"crates/wireframe-loom\", \"crates/wireframe-verification\", \
-             \"wireframe_testing\"]",
+            "members = [\".\", \"crates/wireframe-loom\", \"crates/wireframe-toys\", \
+             \"crates/wireframe-verification\", \"wireframe_testing\"]",
         ),
         "the workspace should explicitly list the root, Loom, verification, and testing crates",
     )?;
@@ -152,6 +152,7 @@ fn companion_crates_inherit_private_documentation_clippy_policy() -> TestResult 
 
     for (package_name, manifest_path) in [
         ("wireframe_testing", "wireframe_testing/Cargo.toml"),
+        ("wireframe-toys", "crates/wireframe-toys/Cargo.toml"),
         (
             "wireframe-verification",
             "crates/wireframe-verification/Cargo.toml",

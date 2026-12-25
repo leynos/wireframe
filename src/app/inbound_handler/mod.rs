@@ -86,6 +86,8 @@ pub(crate) mod core;
 
 pub(crate) mod dispatch;
 
+mod envelope_driver;
+
 mod frames;
 
 mod framing;
@@ -150,23 +152,16 @@ use std::{collections::HashMap, sync::Arc};
 
 #[cfg(feature = "test-support")]
 pub use dispatch::benchmark_decode_envelope;
-use process_support::{
-    SetupOutcome,
-    SetupStops,
-    await_setup,
-    report_outcome,
-    report_setup_preemption,
-};
+pub(crate) use process_support::report_outcome;
 use tokio::io::{self, AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use self::actor::PublishedConnection;
-use self::actor::publish_connection;
+pub(crate) use self::actor::{PublishedConnection, publish_connection};
+use self::envelope_driver::EnvelopeDriver;
 use super::{
     Route,
     builder::{WireframeApp, push::with_codec_frame_limit},
-    connection_runtime::ConnectionRuntime,
-    connection_view::ConnectionView,
+    connection_lifecycle::{LifecycleContext, run_connection_lifecycle},
     envelope::{Envelope, Packet},
     lifecycle::{ConnectionTeardown, SetupHook},
     memory_budgets::MemoryBudgets,
@@ -181,7 +176,6 @@ use crate::{
     inactivity::InactivityConfig,
     message::{DecodeWith, EncodeWith},
     message_assembler::MessageAssembler,
-    metrics::close::ClosePreemptionCause,
     middleware::HandlerService,
     push::PushQueuesBuilder,
     serializer::Serializer,
@@ -245,11 +239,12 @@ where
 
 /// Drive a connection using immutable application inputs and prepared routes.
 ///
-/// One [`ConnectionRuntime`] owns the per-connection state for the whole
-/// call. When a teardown hook is registered and setup produced state, teardown
-/// runs exactly once after processing stops: whether stream processing
-/// completed cleanly, returned an error such as a malformed frame or a failed
-/// send, observed shutdown, or panicked inside a handler. A handler panic is
+/// The shared connection lifecycle publishes the connection, runs setup under
+/// close and drain preemption, and hands the stream to [`EnvelopeDriver`]. When
+/// a teardown hook is registered and setup produced state, teardown runs
+/// exactly once after processing stops: whether stream processing completed
+/// cleanly, returned an error such as a malformed frame or a failed send,
+/// observed shutdown, or panicked inside a handler. A handler panic is
 /// finalized and then re-raised so the connection-task supervisor still counts
 /// and logs it.
 ///
@@ -277,46 +272,58 @@ where
     W: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     Envelope: DecodeWith<S> + EncodeWith<S>,
 {
-    // Setup and teardown surround the runtime, so both are read before the
-    // rest of the context moves into its configuration.
-    let setup = context.on_connect;
-    let teardown = context.on_disconnect;
-    let drain = context.drain;
-    // Published before setup so the callback is told which connection it is
-    // building state for. The runtime owns the published value from here, so
-    // every early return below deregisters the connection.
-    let published = publish_connection(&context.push_queues, &context.session_registry)?;
-    let identity =
-        ConnectionView::from_origin(&context.origin).with_connection_id(published.connection_id());
-    let close = published.close_control();
-    let mut runtime = ConnectionRuntime::new(stream, context.into_inbound_config(published));
-
-    // Setup runs before any frame is read. A setup panic or a dropped setup
-    // future leaves the finalizer `NotSetUp`, so teardown is never invoked
-    // without state. `ConnectionRuntime::new` only stages the transport: the
-    // codec clone and frame-buffer reservation happen inside `run`, after this
-    // await, so a pending setup cannot retain connection memory.
-    let stops = SetupStops {
+    let ConnectionProcessingContext {
+        routes,
+        streaming_routes,
+        fallback,
+        serializer,
+        codec,
+        on_connect,
+        on_disconnect,
+        message_assembler,
+        fragmentation,
+        protocol_hooks,
+        memory_budgets,
+        message_assembly,
+        read_timeout_ms,
+        inactivity,
+        shutdown,
         drain,
-        close: &close,
+        push_queues,
+        session_registry,
+        origin,
+        recovery_hook,
+        recovery_config,
+    } = context;
+    let lifecycle = LifecycleContext {
+        setup: on_connect,
+        teardown: on_disconnect,
+        push_queues: &push_queues,
+        session_registry: &session_registry,
+        drain,
+        origin: origin.clone(),
     };
-    let connection_id = identity.connection_id();
-    let setup_state = match await_setup(setup, identity, stops).await {
-        SetupOutcome::Ready(state) => state,
-        SetupOutcome::Closed => {
-            report_setup_preemption(connection_id, ClosePreemptionCause::CloseRequest);
-            return Ok(());
-        }
-        SetupOutcome::Drained => {
-            report_setup_preemption(connection_id, ClosePreemptionCause::ServerDrain);
-            return Ok(());
-        }
+    let mut driver = EnvelopeDriver::<S, C, E, F> {
+        routes,
+        streaming_routes,
+        fallback,
+        serializer,
+        codec,
+        message_assembler,
+        fragmentation,
+        protocol_hooks,
+        memory_budgets,
+        message_assembly,
+        read_timeout_ms,
+        inactivity,
+        shutdown,
+        drain,
+        origin,
+        recovery_hook,
+        recovery_config,
+        _state: std::marker::PhantomData,
     };
-    if let (Some(state), Some(hook)) = (setup_state, setup) {
-        runtime.arm_setup(state, hook.lender());
-    }
-
-    report_outcome(runtime.run(teardown).await)
+    report_outcome(run_connection_lifecycle(stream, lifecycle, &mut driver).await)
 }
 
 /// Construct each route's middleware chain from borrowed builder inputs.

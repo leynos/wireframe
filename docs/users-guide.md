@@ -1630,6 +1630,239 @@ capacity or rate, so the problem surfaces before any connection exists.
 `'static`. The older `WireframeApp::handle_connection` methods are deprecated
 because they rebuild the chains for every connection.
 
+## Native protocol adapters
+
+The envelope path assumes a routable message with a serializer. Protocols whose
+headers carry their own transaction or message types, and whose replies are
+native frames, use `wireframe::adapter` instead. A `NativeApp` pairs three
+pieces with the same `WireframeServer`, lifecycle and setup hooks as the
+envelope path:
+
+- a `NativeFraming` value, which builds a per-connection `NativeDecoder` and
+  `NativeEncoder` and states the inbound and outbound byte caps;
+- a `NativeAdapter`, whose `classify` turns one complete frame into actions
+  (dispatch a request with an opaque reply context, send a control frame,
+  close, or accept without output) and whose `complete` turns a handler
+  completion into reply frames; `abandon` releases an unsettled context and
+  cannot write output; and
+- a `NativeHandler`, which receives the adapter's request type, the borrowed
+  connection view and the local `OperationTicket`.
+
+The driver enforces the byte caps, the per-frame action limit and the pending
+operation limit. Bytes a decoder consumes into its own state count toward the
+inbound cap of the frame in progress, and a stream that ends with a frame in
+progress is malformed; a decoder may retain incomplete bytes, but cannot use
+that to exceed the cap. The transaction or message identifiers stay in the
+adapter's reply context unless the adapter puts them in its request type; the
+handler never needs bincode traits, an `Envelope`, a numeric route or a cast to
+an integer correlation value. A session fails closed with
+`ResourceExhausted { kind: SessionGenerations }` when the process-wide ledger
+generation space is exhausted. The shipped 21.1.1 driver is serial and interim:
+it has no read timeout, inactivity deadline, push queue or concurrent
+operations.
+
+This complete program serves the read-holding-registers request from the Modbus
+TCP specification and copies the transaction and unit identifiers into the
+reply:
+
+<!-- tested-example: guide-native-modbus -->
+```rust
+use std::{convert::Infallible, error::Error, future::Future};
+
+use bytes::{BufMut, BytesMut};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
+use wireframe::{
+    adapter::{
+        AbandonCause, ActionSink, Decoded, Disposition, FrameLimits, NativeAdapter,
+        NativeApp, NativeDecoder, NativeEncoder, NativeFraming, NativeHandler,
+        NativeRequestContext, Operation, OutboundSink,
+    },
+    app::ConnectionView,
+    server::WireframeServer,
+};
+
+#[derive(Debug)]
+struct RequestFrame {
+    transaction: u16,
+    unit: u8,
+    pdu: Vec<u8>,
+}
+
+struct ResponseFrame {
+    transaction: u16,
+    unit: u8,
+    pdu: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct ModbusDecoder;
+
+impl NativeDecoder for ModbusDecoder {
+    type Frame = RequestFrame;
+    type Error = std::io::Error;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Decoded<Self::Frame>, Self::Error> {
+        if src.len() < 6 {
+            return Ok(Decoded::NeedMoreBytes);
+        }
+        let transaction = u16::from_be_bytes([src[0], src[1]]);
+        let protocol = u16::from_be_bytes([src[2], src[3]]);
+        let length = usize::from(u16::from_be_bytes([src[4], src[5]]));
+        if protocol != 0 || !(2..=254).contains(&length) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid Modbus header",
+            ));
+        }
+        let total = 6 + length;
+        if src.len() < total {
+            return Ok(Decoded::NeedMoreBytes);
+        }
+        let frame = src.split_to(total);
+        Ok(Decoded::Frame(RequestFrame {
+            transaction,
+            unit: frame[6],
+            pdu: frame[7..].to_vec(),
+        }))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ModbusEncoder;
+
+impl NativeEncoder for ModbusEncoder {
+    type Frame = ResponseFrame;
+    type Error = Infallible;
+
+    fn encode(&mut self, frame: ResponseFrame, dst: &mut BytesMut) -> Result<(), Infallible> {
+        dst.put_u16(frame.transaction);
+        dst.put_u16(0);
+        dst.put_u16(u16::try_from(1 + frame.pdu.len()).unwrap_or(u16::MAX));
+        dst.put_u8(frame.unit);
+        dst.put_slice(&frame.pdu);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ModbusFraming;
+
+impl NativeFraming for ModbusFraming {
+    type Inbound = RequestFrame;
+    type Outbound = ResponseFrame;
+    type Decoder = ModbusDecoder;
+    type Encoder = ModbusEncoder;
+
+    fn decoder(&self) -> ModbusDecoder { ModbusDecoder }
+    fn encoder(&self) -> ModbusEncoder { ModbusEncoder }
+    fn limits(&self) -> FrameLimits { FrameLimits::default() }
+}
+
+struct Request {
+    unit: u8,
+    pdu: Vec<u8>,
+}
+
+struct Completion {
+    unit: u8,
+    pdu: Vec<u8>,
+}
+
+struct ReplyContext {
+    transaction: u16,
+}
+
+struct Handler;
+
+impl NativeHandler<ModbusAdapter> for Handler {
+    fn handle(
+        &self,
+        request: Request,
+        _context: NativeRequestContext<'_>,
+    ) -> impl Future<Output = Completion> + Send {
+        let pdu = match request.pdu.first().copied() {
+            Some(0x03) => vec![0x03, 4, 0, 0, 0, 0],
+            Some(function) => vec![function | 0x80, 0x01],
+            None => vec![0x80, 0x01],
+        };
+        async move { Completion { unit: request.unit, pdu } }
+    }
+}
+
+struct ModbusAdapter;
+
+impl NativeAdapter for ModbusAdapter {
+    type Inbound = RequestFrame;
+    type Outbound = ResponseFrame;
+    type Request = Request;
+    type Completion = Completion;
+    type ReplyContext = ReplyContext;
+    type State = ();
+    type Error = Infallible;
+
+    fn open(&self, _connection: &ConnectionView<'_>) {}
+
+    fn classify(
+        &self,
+        _state: &mut (),
+        frame: RequestFrame,
+        actions: &mut ActionSink<'_, Self>,
+    ) -> Result<(), Infallible> {
+        actions.dispatch(
+            Request { unit: frame.unit, pdu: frame.pdu },
+            ReplyContext { transaction: frame.transaction },
+        );
+        Ok(())
+    }
+
+    fn complete(
+        &self,
+        _state: &mut (),
+        operation: Operation<ReplyContext>,
+        completion: Completion,
+        out: &mut OutboundSink<'_, ResponseFrame>,
+    ) -> Result<Disposition, Infallible> {
+        let (_, context) = operation.into_parts();
+        out.send(ResponseFrame {
+            transaction: context.transaction,
+            unit: completion.unit,
+            pdu: completion.pdu,
+        });
+        Ok(Disposition::Continue)
+    }
+
+    fn abandon(&self, _state: &mut (), _operation: Operation<ReplyContext>, _cause: AbandonCause) {}
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let app = NativeApp::new(ModbusAdapter, ModbusFraming, Handler);
+    let server = WireframeServer::new(move || app.clone()).bind("127.0.0.1:0".parse()?)?;
+    let address = server.local_addr().ok_or("a bound server has an address")?;
+    let shutdown = server.spawn().await?;
+
+    let mut stream = TcpStream::connect(address).await?;
+    stream.write_all(&[0, 1, 0, 0, 0, 6, 0x11, 3, 0, 0, 0, 2]).await?;
+    let mut reply = [0_u8; 13];
+    stream.read_exact(&mut reply).await?;
+    assert_eq!(reply, [0, 1, 0, 0, 0, 7, 0x11, 3, 4, 0, 0, 0, 0]);
+
+    shutdown.stop();
+    shutdown.drained().await?;
+    Ok(())
+}
+```
+
+The
+[wireframe-toys crate](https://github.com/leynos/wireframe/tree/main/crates/wireframe-toys)
+contains the complete Modbus TCP and Hotline toys, the handshake preamble and
+all fixtures. The setup hook works exactly as it does for `WireframeApp`: a
+present `RegisterBank` lent through `NativeApp::on_connection_setup` is
+available from `context.connection().state::<RegisterBank>()`.
+
 ## Large messages
 
 Wireframe has two separate mechanisms, and they are easy to confuse:
@@ -2951,31 +3184,33 @@ those if you would rather let the exporter own it. Table 9 lists the server
 metrics. Label values are from fixed sets, so application data never becomes a
 label.
 
-| Metric                                                    | Kind      | Records                                                  |
-| --------------------------------------------------------- | --------- | -------------------------------------------------------- |
-| `wireframe_frames_processed_total`                        | Counter   | Frames, by direction.                                    |
-| `wireframe_errors_total`                                  | Counter   | Errors, by kind.                                         |
-| `wireframe_connection_panics_total`                       | Counter   | Panicking connection tasks.                              |
-| `wireframe_decode_rejections_total`                       | Counter   | Decode limit rejections, by path and reason.             |
-| `wireframe_preamble_rejections_total`                     | Counter   | Rejected preambles.                                      |
-| `wireframe_message_assemblies_expired_total`              | Counter   | Partial messages evicted at their expiry, by `kind`.     |
-| `wireframe_app_response_sends_total`                      | Counter   | Response send attempts, by `outcome`.                    |
-| `wireframe_application_preparations_total`                | Counter   | Preparation attempts, by `outcome`.                      |
-| `wireframe_application_preparation_duration_seconds`      | Histogram | Preparation time, by `outcome`.                          |
-| `wireframe_prepared_connection_uses_total`                | Counter   | Connections handled by a `PreparedApp`.                  |
-| `wireframe_server_startup_failures_total`                 | Counter   | Failed server starts.                                    |
-| `wireframe_server_startup_duration_seconds`               | Histogram | Server start time.                                       |
-| `wireframe_server_accept_loops_exited_total`              | Counter   | Accept loops that have exited.                           |
-| `wireframe_server_supervisor_cancellations_total`         | Counter   | Supervisor cancellations.                                |
-| `wireframe_server_supervisor_abnormal_terminations_total` | Counter   | Unexpected supervisor exits.                             |
-| `wireframe_connections_active`                            | Gauge     | Accepted connections, and actors you run yourself.       |
-| `wireframe_codec_errors_total`                            | Counter   | Decoder failures, by `error_type` and `recovery_policy`. |
-| `wireframe_response_cancellations_total`                  | Counter   | Streamed replies cut short, by `reason`.                 |
-| `wireframe_push_writes_abandoned_total`                   | Counter   | Pushed frames dropped before delivery, by `reason`.      |
-| `wireframe_push_rate_limited_total`                       | Counter   | Only `try_push` calls refused by the rate limit.         |
-| `wireframe_push_refusals_total`                           | Counter   | Awaited pushes refused while setup holds a full lane.    |
-| `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`. |
-| `wireframe_inactivity_expiries_total`                     | Counter   | Expired inactivity deadlines, by `decision`.             |
+| Metric                                                    | Kind      | Records                                                     |
+| --------------------------------------------------------- | --------- | ----------------------------------------------------------- |
+| `wireframe_frames_processed_total`                        | Counter   | Frames, by direction.                                       |
+| `wireframe_errors_total`                                  | Counter   | Errors, by kind.                                            |
+| `wireframe_connection_panics_total`                       | Counter   | Panicking connection tasks.                                 |
+| `wireframe_decode_rejections_total`                       | Counter   | Decode limit rejections, by path and reason.                |
+| `wireframe_preamble_rejections_total`                     | Counter   | Rejected preambles.                                         |
+| `wireframe_message_assemblies_expired_total`              | Counter   | Partial messages evicted at their expiry, by `kind`.        |
+| `wireframe_app_response_sends_total`                      | Counter   | Response send attempts, by `outcome`.                       |
+| `wireframe_application_preparations_total`                | Counter   | Preparation attempts, by `outcome`.                         |
+| `wireframe_application_preparation_duration_seconds`      | Histogram | Preparation time, by `outcome`.                             |
+| `wireframe_prepared_connection_uses_total`                | Counter   | Connections handled by a `PreparedApp`.                     |
+| `wireframe_server_startup_failures_total`                 | Counter   | Failed server starts.                                       |
+| `wireframe_server_startup_duration_seconds`               | Histogram | Server start time.                                          |
+| `wireframe_server_accept_loops_exited_total`              | Counter   | Accept loops that have exited.                              |
+| `wireframe_server_supervisor_cancellations_total`         | Counter   | Supervisor cancellations.                                   |
+| `wireframe_server_supervisor_abnormal_terminations_total` | Counter   | Unexpected supervisor exits.                                |
+| `wireframe_connections_active`                            | Gauge     | Accepted connections, and actors you run yourself.          |
+| `wireframe_codec_errors_total`                            | Counter   | Decoder failures, by `error_type` and `recovery_policy`.    |
+| `wireframe_response_cancellations_total`                  | Counter   | Streamed replies cut short, by `reason`.                    |
+| `wireframe_push_writes_abandoned_total`                   | Counter   | Pushed frames dropped before delivery, by `reason`.         |
+| `wireframe_push_rate_limited_total`                       | Counter   | Only `try_push` calls refused by the rate limit.            |
+| `wireframe_push_refusals_total`                           | Counter   | Awaited pushes refused while setup holds a full lane.       |
+| `wireframe_push_drops_total`                              | Counter   | Pushes lost to a drop policy, by `policy` and `outcome`.    |
+| `wireframe_inactivity_expiries_total`                     | Counter   | Expired inactivity deadlines, by `decision`.                |
+| `wireframe_native_session_terminations_total`             | Counter   | Native sessions ended by a session error, by `error_class`. |
+| `wireframe_native_close_grace_expiries_total`             | Counter   | Native close-grace expiries.                                |
 
 _Table 9: Server metrics._
 
@@ -2994,7 +3229,20 @@ that was applied, rather than the one a hook asked for. The cancellation
 `reason` labels add `close_deadline` and `close_immediate`. The `outcome` of
 `wireframe_push_drops_total` is `no_dlq`, `dlq_full`, or `dlq_closed`, and a
 frame that the dead-letter queue accepted is not counted. The `decision` of
-`wireframe_inactivity_expiries_total` is `close`, `rearm`, or `disarm`.
+`wireframe_inactivity_expiries_total` is `close`, `rearm`, or `disarm`. The
+`error_class` of `wireframe_native_session_terminations_total` is `malformed`,
+`adapter`, `contract`, `resource_exhausted`, or `transport`, and the same label
+appears as the `error_class` field on the native session termination warning. A
+native connection refused before the adapter opens because the ledger
+generation space is exhausted counts as `resource_exhausted`.
+`wireframe_native_close_grace_expiries_total` has no labels and counts native
+write-half shutdowns that exceeded their close grace. A flush or shutdown
+failure during a graceful close logs a warning with `stage="native_shutdown"`,
+the `operation` (`flush` or `shutdown`) and the bounded `error_kind` of the I/O
+error; the grace expiry logs a warning with the same stage and `grace_ms`. The
+interim serial native driver emits no throughput, latency or pending-operation
+metric, so only these error and close signals are available for native
+connections.
 
 The `outcome` of `wireframe_app_response_sends_total` is one of `success`,
 `serialization_failure`, `codec_rejected`, or `transport_failure`. A failed

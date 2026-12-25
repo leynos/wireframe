@@ -142,8 +142,8 @@ impl WorkspaceManifestWorld {
             return Err("expected `[workspace]` in root Cargo.toml".into());
         }
         for expected in [
-            "members = [\".\", \"crates/wireframe-loom\", \"crates/wireframe-verification\", \
-             \"wireframe_testing\"]",
+            "members = [\".\", \"crates/wireframe-loom\", \"crates/wireframe-toys\", \
+             \"crates/wireframe-verification\", \"wireframe_testing\"]",
             "default-members = [\".\"]",
             "resolver = \"3\"",
         ] {
