@@ -26,7 +26,11 @@ if state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); the
         exit 0
     fi
 else
-    gh release create "$tag" --draft --verify-tag --generate-notes \
+    notes=(--generate-notes)
+    if [[ $tag == v0.4.0-alpha2 ]]; then
+        notes+=(--notes-file docs/v0-4-0-alpha2-release-notes.md)
+    fi
+    gh release create "$tag" --draft --verify-tag "${notes[@]}" \
         --title "$tag" "${prerelease[@]}"
 fi
 
