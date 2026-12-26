@@ -164,7 +164,8 @@ Recorded 2026-12-24: the revised tolerances in `D11` (4,000 code lines and 26
 non-ExecPlan files) are accepted under the owner's standing direction to
 deliver and merge. Measured code churn is 3,853 lines across 20 non-ExecPlan
 code files; documentation churn is 135 lines across five files; the total is 25
-files, within the revised file budget (20 code plus five documentation files).
+files, strictly below the revised 26-file limit (20 code plus five
+documentation files).
 
 Recorded 2026-12-26 (revision 12): after the property repair and the merge of
 `origin/main` at `df2f9681`, the measured code churn is 3,996 lines across 21
@@ -266,6 +267,9 @@ plan records a numeric revision.
 - [x] (2026-12-26) Revision 14: aligned the tolerance paragraph with the
   stated reaching-a-limit trigger; plan text only, final gates at the revision
   14 head.
+- [x] (2026-12-26) Revision 15: reconciled the historical D13 and revision 12
+  outcome measurements with the reaching-a-limit rule; plan text only, final
+  gates at the revision 15 head.
 
 ## Surprises & discoveries
 
@@ -462,8 +466,11 @@ plan records a numeric revision.
   `wrap_payload` inventory remains the same five call sites, and
   `EV-no-production-diff` is still empty against the merged base. Measured code
   churn after the merge is 3,996 lines across 21 code files, with 135
-  documentation lines across five files for 26 files overall, within the
-  revised tolerance. Date/Author: 2026-12-26, implementation agent.
+  documentation lines across five files for 26 files overall, on the revised
+  26-file limit. The owner's 2026-12-24 acceptance of `D11` did not say whether
+  that limit is inclusive; under the reaching-a-limit rule this sat at the
+  trigger until revision 13 reduced the total to 25 files (`D14`). Date/Author:
+  2026-12-26, implementation agent.
 - D14. Decision (implementation agent, 2026-12-26): expand the module-level
   documentation of the five modules flagged by the CodeRabbit pre-merge
   `Module-Level Documentation` check (`src/app/codec_driver_tests.rs`,
@@ -494,10 +501,11 @@ plan records a numeric revision.
 - (2026-12-26) Review repair and merge: the CodeRabbit pre-merge
   `Testing (Property / Proof)` warning is answered with three generated
   property tests (`D12`), the branch merged `origin/main` at `df2f9681`
-  (`D13`), and gates at candidate `dd262ad2` exit 0 sequentially. Churn remains
-  within the accepted tolerance at 3,996 code lines across 21 code files and
-  135 documentation lines across five files (26 files overall). No copy was
-  removed and no proof is claimed.
+  (`D13`), and gates at candidate `dd262ad2` exit 0 sequentially. Churn was
+  3,996 code lines across 21 code files and 135 documentation lines across five
+  files (26 files overall), on the revised 26-file limit; under the
+  reaching-a-limit rule this sat at the trigger until revision 13 reduced the
+  total to 25 files. No copy was removed and no proof is claimed.
 - (2026-12-26) Revision 13: the five flagged module docs are expanded, the
   stage-order property is folded into `storage_witness.rs`, the bridge
   experiment and eight seeded faults are revalidated on the merged tree, and
@@ -509,6 +517,10 @@ plan records a numeric revision.
   reaching-a-limit trigger and records that the measured 25 files and 3,999
   code lines are strictly below both revised limits, so the trigger is not
   reached. No code or test changed. No copy was removed and no proof is claimed.
+- (2026-12-26) Revision 15: the historical D13 and revision 12 outcome
+  measurements now record the 26-file total as sitting on the revised limit and
+  at the reaching-a-limit trigger until revision 13 reduced it to 25 files. No
+  code or test changed. No copy was removed and no proof is claimed.
 
 ## Context and orientation
 
@@ -1280,17 +1292,17 @@ were re-run on the merged tree; those reruns are recorded under
   `git diff --check d9cfcd6f`
   (`/tmp/whitespace-final-rev12-wireframe-11-2-1.out`: empty; a further
   `git diff --check df2f9681` also prints nothing).
-- Final gates at the final head (the revision 14 commit), all exit 0 and run
+- Final gates at the final head (the revision 15 commit), all exit 0 and run
   sequentially on that commit's clean tree: `make check-fmt`
-  (`/tmp/check-fmt-final-rev14-wireframe-11-2-1.out`), `make markdownlint`
-  (`/tmp/markdownlint-final-rev14-wireframe-11-2-1.out`), `make nixie`
-  (`/tmp/nixie-final-rev14-wireframe-11-2-1.out`), `make lint`
-  (`/tmp/lint-final-rev14-wireframe-11-2-1.out`), `make test`
-  (`/tmp/test-final-rev14-wireframe-11-2-1.out`), `make test-doc`
-  (`/tmp/test-doc-final-rev14-wireframe-11-2-1.out`), `make test-verification`
-  (`/tmp/test-verification-final-rev14-wireframe-11-2-1.out`), and
+  (`/tmp/check-fmt-final-rev15-wireframe-11-2-1.out`), `make markdownlint`
+  (`/tmp/markdownlint-final-rev15-wireframe-11-2-1.out`), `make nixie`
+  (`/tmp/nixie-final-rev15-wireframe-11-2-1.out`), `make lint`
+  (`/tmp/lint-final-rev15-wireframe-11-2-1.out`), `make test`
+  (`/tmp/test-final-rev15-wireframe-11-2-1.out`), `make test-doc`
+  (`/tmp/test-doc-final-rev15-wireframe-11-2-1.out`), `make test-verification`
+  (`/tmp/test-verification-final-rev15-wireframe-11-2-1.out`), and
   `git diff --check d9cfcd6f`
-  (`/tmp/whitespace-final-rev14-wireframe-11-2-1.out`: empty;
+  (`/tmp/whitespace-final-rev15-wireframe-11-2-1.out`: empty;
   `git diff --check df2f9681` also empty). The per-suite totals and pass counts
   are recorded in those logs.
 - `EV-bridge-independence`: clean tree at `37ae0f92`; transcript
@@ -1325,7 +1337,7 @@ were re-run on the merged tree; those reruns are recorded under
   `src/app/codec_driver/`. From `705f08d2` to the final code head `73914fe6`
   the only changed files are the `#[cfg(test)]` `src/app/codec_driver_tests`
   modules, the deleted `#[cfg(test)]` `stage_order_property.rs` and four
-  integration test files under `tests/`; the revision 13 and 14 commits add
+  integration test files under `tests/`; the revision 13, 14 and 15 commits add
   only this ExecPlan. No production file changed, so the library-check arms
   compile the same production code and the bridge result carries to the final
   head; log `/tmp/bridge-equivalence-rev13-wireframe-11-2-1.out`.
@@ -1358,7 +1370,7 @@ were re-run on the merged tree; those reruns are recorded under
   prints nothing, log `/tmp/no-production-diff-merged-wireframe-11-2-1.out`.
   Re-run again at `73914fe6` and at the final head: both exit 0 and print
   nothing, logs `/tmp/no-production-diff-rev13-wireframe-11-2-1.out` and
-  `/tmp/no-production-diff-final-rev14-wireframe-11-2-1.out`.
+  `/tmp/no-production-diff-final-rev15-wireframe-11-2-1.out`.
 
 Seeded-fault controls at `37ae0f92`, each applied alone, reverted with
 `git checkout -- <file>` and confirmed by an empty `git status --short`:
@@ -1602,10 +1614,12 @@ and records the decision as `D12`. The branch then merged `origin/main` at
 `df2f9681`; the developers' guide conflict kept both the boundary paragraphs
 and main's shared-packet-storage section, and the ADR 010 addendum records ADR
 0030 as Accepted (`D13`). Measured churn is 3,996 code lines across 21 code
-files, 135 documentation lines across five files, 26 files overall. Gates at
-candidate `dd262ad2` (the revision 12 code and test head) exit 0 sequentially,
-and the evidence notes record the generated property tests and the merged-base
-re-checks. Scope and evidence coverage are unchanged.
+files, 135 documentation lines across five files, 26 files overall (on the
+revised 26-file limit, at the reaching-a-limit trigger until revision 13
+reduced the total to 25 files). Gates at candidate `dd262ad2` (the revision 12
+code and test head) exit 0 sequentially, and the evidence notes record the
+generated property tests and the merged-base re-checks. Scope and evidence
+coverage are unchanged.
 
 2026-12-26, revision 13. The revision 12 reassessment found the file total on
 the 26-file ceiling, the bridge and seeded-fault evidence from `37ae0f92`
@@ -1623,3 +1637,15 @@ reaching any limit sets `BLOCKED`. The paragraph now defers to that rule and
 records that revision 13's 25 files and 3,999 code lines are strictly below
 both revised limits, so the trigger is not reached. Plan text only; measured
 churn is unchanged and final gates are recorded at the revision 14 head.
+
+2026-12-26, revision 15. The revision 14 reassessment found the same tolerance
+reading in the historical `D13` decision and the revision 12 outcome, which
+described 26 files as within tolerance while the plan's rule says reaching any
+limit sets `BLOCKED` until the owner decides. Both entries keep their
+historical measurements and now record the 26-file total as sitting on the
+revised 26-file limit and at that trigger, with the owner's acceptance not
+saying whether the limit is inclusive, until revision 13 reduced the total to
+25 files. Plan text only; measured churn is unchanged at 3,999 code lines
+across 20 code files and 135 documentation lines across five files, 25 files
+overall, strictly below both revised limits. Final gates are recorded at the
+revision 15 head.
