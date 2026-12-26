@@ -50,6 +50,10 @@ async fn start_default() -> TestResult<wireframe_testing::RunningWireframeServer
 )]
 #[case::fx_mb_05_zero("modbus/fx_mb_05_zero_request.hex", "modbus/fx_mb_05_zero_reply.hex")]
 #[case::fx_mb_05_max("modbus/fx_mb_05_max_request.hex", "modbus/fx_mb_05_max_reply.hex")]
+#[case::fx_mb_10_write_out_of_range(
+    "modbus/fx_mb_10_write_out_of_range_request.hex",
+    "modbus/fx_mb_10_write_out_of_range_reply.hex"
+)]
 #[tokio::test]
 async fn modbus_fixtures_round_trip(#[case] request: &str, #[case] reply: &str) -> TestResult {
     let mut server = start_default().await?;
@@ -135,6 +139,24 @@ async fn fx_mb_07_malformed_input_closes_without_reply_and_warns() -> TestResult
             ))
         }
     });
+    Ok(())
+}
+
+#[tokio::test]
+async fn fx_mb_09_write_then_read_returns_stored_register() -> TestResult {
+    let write_request = fixture("modbus/fx_mb_02_request.hex")?;
+    let write_reply = fixture("modbus/fx_mb_02_reply.hex")?;
+    let read_request = fixture("modbus/fx_mb_09_read_request.hex")?;
+    let read_reply = fixture("modbus/fx_mb_09_read_reply.hex")?;
+    let mut server = start_default().await?;
+    let mut stream = connect(server.local_addr()).await?;
+    send(&mut stream, &write_request).await?;
+    let echoed = read_exact(&mut stream, write_reply.len()).await?;
+    assert_bytes_equal(&echoed, &write_reply)?;
+    send(&mut stream, &read_request).await?;
+    let actual = read_exact(&mut stream, read_reply.len()).await?;
+    assert_bytes_equal(&actual, &read_reply)?;
+    server.shutdown().await?;
     Ok(())
 }
 

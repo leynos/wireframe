@@ -1462,14 +1462,21 @@ produced by the toy's encoder:
   closes, no reply, a warning is logged (the negative control for `FX-HL-05`).
 - `FX-MB-08` two requests coalesced in one write and one request split
   across two writes.
+- `FX-MB-09` read of the register `FX-MB-02` wrote, returned on the same
+  connection: proves the write stored the value rather than only echoing it.
+- `FX-MB-10` write to an out-of-range address: exception function `0x86`,
+  code `0x02`.
 
 Tests: `rstest` unit tables for the codec; `tests/modbus_fixtures.rs` (real
 sockets through `spawn_wireframe_server`, `googletest` matchers and
-`pretty_assertions` for byte comparisons); `tests/identity_properties.rs`;
-`tests/modbus_binary.rs`, which starts `CARGO_BIN_EXE_modbus-tcp-toy` with
-`Command::env_clear` and only `SERVER_ADDR`, connects, and exchanges
-`FX-MB-01`. Add the Modbus scenarios of the BDD feature, with the root crate
-taking `wireframe-toys` as a development dependency.
+`pretty_assertions` for byte comparisons), including the `FX-MB-09` write then
+read and the `FX-MB-10` out-of-range write, plus
+`src/modbus/register_bank_tests.rs` for the bank's store, neighbour and
+boundary behaviour; `tests/identity_properties.rs`; `tests/modbus_binary.rs`,
+which starts `CARGO_BIN_EXE_modbus-tcp-toy` with `Command::env_clear` and only
+`SERVER_ADDR`, connects, and exchanges `FX-MB-01`. Add the Modbus scenarios of
+the BDD feature, with the root crate taking `wireframe-toys` as a development
+dependency.
 
 Red first: the fixture tests and the feature, failing on the missing crate.
 
@@ -1948,3 +1955,18 @@ and nothing else.
   fail. Updated the users' guide, observability document and developers' guide,
   including the note that the interim serial native driver emits no throughput
   or latency metric.
+
+- 2026-12-25: addressed the CodeRabbit pre-merge Testing (Overall) Modbus
+  write-path gap and the completeness follow-up notes. Added `FX-MB-09` (write
+  `0x1234` to register `0x000A`, then read it on the same connection) and
+  `FX-MB-10` (write to out-of-range address `0x0040`, exception `0x86 0x02`) as
+  hand-authored hex fixtures;
+  `crates/wireframe-toys/src/modbus/register_bank_tests.rs` unit-tests
+  `RegisterBank::write` and `read` for the stored value, untouched neighbours,
+  the last register, the past-the-end boundary and the failed-write path.
+  Mutation check: storing to `address + 1` made three bank unit tests and the
+  `FX-MB-09` fixture test fail. `tests/native_driver/close_observability.rs`
+  now captures warnings into a thread-local subscriber buffer instead of a
+  shared `#[traced_test]` scope, so each `rstest` case sees only its own
+  warnings, and a stalled or clean close must log no shutdown-failure warning;
+  a mutation adding one on grace expiry failed both stalled cases.

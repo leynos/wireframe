@@ -1,0 +1,2 @@
+# FX-MB-09 reply: one holding register carrying the 0x1234 value FX-MB-02 wrote. Source: Modbus Messaging on TCP/IP Implementation Guide V1.0b and Modbus Application Protocol V1.1b3.
+00 03 00 00 00 05 11 03 02 12 34

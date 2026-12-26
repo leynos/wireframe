@@ -1,0 +1,2 @@
+# FX-MB-10 request: write single register at out-of-range address 0x0040. Source: Modbus Messaging on TCP/IP Implementation Guide V1.0b and Modbus Application Protocol V1.1b3.
+00 04 00 00 00 06 11 06 00 40 00 01

@@ -9,4 +9,6 @@ pub mod adapter;
 pub mod frame;
 pub mod framing;
 pub mod handler;
+#[cfg(test)]
+mod register_bank_tests;
 pub mod server;
