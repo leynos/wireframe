@@ -2,7 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## v0.4.0-alpha2
+
+Upgrade both crates together. Start with the
+[migration guide](docs/v0-4-0-migration-guide.md) for handler signatures, new
+error variants and assembly limits.
+
+- Share packet payload storage internally. This change does not guarantee
+  zero-copy decoding. Native dispatch and hierarchical resource reservations
+  remain design work.
+- Restore the uncontended pool acquisition fast path. Check shared push rate
+  limits, reject preamble buffer arithmetic overflow and keep dead-letter drop
+  summaries from wrapping. Bound nested decoding in the packet example and
+  escape peer-controlled log output in the chat and login examples.
 
 - **Breaking:** Give handlers and middleware access to connection identity and
   state. Every `route`, `route_response`, and `streaming_route` handler now
@@ -374,6 +386,8 @@ All notable changes to this project will be documented in this file.
   - [#991](https://github.com/leynos/wireframe/issues/991)
   - [#987](https://github.com/leynos/wireframe/issues/987)
   - [#825](https://github.com/leynos/wireframe/issues/825)
+
+## v0.4.0-alpha1
 
 - Deliver streaming request bodies to route handlers. A route registered with
   `WireframeApp::streaming_route` receives `RequestParts` and a

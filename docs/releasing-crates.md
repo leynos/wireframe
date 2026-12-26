@@ -32,7 +32,7 @@ digest rehearsal needs a standalone clone with a `.git` directory.
 
    ```bash
    uv run --python 3.14 --project tools/lading --locked \
-     lading bump 0.4.0-alpha1 --workspace-root .
+     lading bump 0.4.0-alpha2 --workspace-root .
    ```
 
 2. Update `CHANGELOG.md`, the migration guide, and any documentation that names
@@ -57,8 +57,8 @@ version. Read the SHA from the merged pull request, and confirm that it is on
 git fetch origin main
 release_sha=$(gh pr view <release-pr> --json mergeCommit --jq .mergeCommit.oid)
 git merge-base --is-ancestor "$release_sha" origin/main &&
-  git tag -a v0.4.0-alpha1 -m "Wireframe v0.4.0-alpha1" "$release_sha" &&
-  git push origin v0.4.0-alpha1
+  git tag -a v0.4.0-alpha2 -m "Wireframe v0.4.0-alpha2" "$release_sha" &&
+  git push origin v0.4.0-alpha2
 ```
 
 `git merge-base --is-ancestor` exits non-zero when the commit is not on `main`,
@@ -79,7 +79,9 @@ The `Release` workflow then runs these jobs:
 4. `verify-crates-io` compares what crates.io serves with the record, and
    builds a consumer from crates.io.
 5. `github-release` creates the GitHub release, and attaches both archives and
-   their checksums. A version with a hyphen is marked as a pre-release.
+   their checksums. For alpha2, it prepends the
+   [migration summary](v0-4-0-alpha2-release-notes.md) to the generated notes.
+   A version with a hyphen is marked as a pre-release.
 
 Nothing can undo an upload. A version published in error can only be yanked.
 
