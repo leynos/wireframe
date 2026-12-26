@@ -1,4 +1,6 @@
 //! Coverage for frame pipeline emission and buffering behaviour.
+//! Parent of the `stage_order` and `storage_witness` submodules; shares the
+//! pipeline, envelope, and sink fixtures they drive.
 
 use std::{
     num::NonZeroUsize,
@@ -35,6 +37,10 @@ mod second_fragment_failure;
 #[cfg(feature = "metrics")]
 #[path = "codec_driver_tests/send_outcome_metrics.rs"]
 mod send_outcome_metrics;
+#[path = "codec_driver_tests/stage_order.rs"]
+mod stage_order;
+#[path = "codec_driver_tests/storage_witness.rs"]
+mod storage_witness;
 
 /// Byte appended by the test protocol's `before_send` hook.
 const MARKER: u8 = 0xa5;

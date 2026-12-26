@@ -719,6 +719,41 @@ so a terminal first fragment follows the same index rule as a partial one. The
 [fragment design](generic-message-fragmentation-and-re-assembly-design.md)
 describes the surrounding reassembly boundary.
 
+Two provenances leave the codec driver. The packet path — application handler
+responses, follow-ups, and streamed application envelopes — is fragmented,
+serialized, wrapped by `FrameCodec::wrap_payload`, passed once through
+`before_send`, and written. The already-native path — pushes, stream-end
+terminators, and direct native-frame sends — arrives with a codec frame, so it
+skips `wrap_payload` and still runs `before_send` once before the write. The
+server suite `tests/codec_driver_boundary_tcp.rs` pins both provenances against
+hand-built wire layouts for the default and fixed-header codecs;
+`src/app/codec_driver_tests/stage_order.rs` pins the stage order through
+`ActorFrameSink`; `src/app/codec_driver_tests/storage_witness.rs` pins payload
+pointer identity across serialization, wrap, and write; the in-memory
+`tests/codec_driver_boundary_failure.rs` pins the failure contract; and
+`tests/features/codec_driver_boundary.feature` states the contract
+behaviourally. The client has no single driver yet: `write_frame`,
+`emit_stream_frame`, `call_payload`, and `call_payload_inner` each wrap and
+emit their own frame, as deviations recorded in the 2026-12-24
+[ADR 010](adrs/adr-0010-transport-frame-boundary-for-the-zero-copy-migration.md#addendum-boundary-evidence-and-client-symmetry-2026-12-24)
+addendum. `tests/client_emission_boundary_tcp.rs` and
+`src/client/tests/storage_witness.rs` characterize those sites so the roadmap
+item 11.2.4 refactor keeps them green; the client witnesses cover both a
+recording codec and the default client codec's `BytesMut` conversion, proving
+the hook allocation reaches the encoder in either case.
+
+A new packet-path emission path is incomplete until the boundary suites cover
+it and it is added to the production `wrap_payload` inventory; record a new
+already-native emission path separately, without adding it to that caller
+inventory. Until the durable guard in roadmap item 11.2.3 lands, reviews verify
+that inventory by hand. Reuse `tests/common/boundary_harness.rs` through
+`#[path]` inclusion: it supplies a generic server spawn, a bounded raw reader,
+and hand-built layout encoders, so expected bytes never come from the codec
+under test. No formal proof covers this boundary. The properties are call-graph
+and compile-time facts plus asynchronous I/O ordering, which Verus and Kani do
+not model, so seeded-fault controls and the compile experiment carry that
+burden instead.
+
 ### Shared outbound packet storage
 
 The server `fragment_packet` path and the client `send_fragmented` path share
