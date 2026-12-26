@@ -372,8 +372,8 @@ Two citations are corrected. The bridge-removal review item is roadmap item
 `14.1.3`, not `14.2.1` as written above. The "Amended by ADR-0030" status
 reference predates that decision's acceptance:
 [ADR 0030](adr-0030-removal-criteria-for-the-serializer-materialization.md) is
-Accepted on `main` (approved 2026-12-23). Two
-adjacent findings are filed for the items that own them: issue
+Accepted on `main` (approved 2026-12-23). Two adjacent findings are filed for
+the items that own them: issue
 <https://github.com/leynos/wireframe/issues/1140> for the two direct
 `Bytes::from` client hand-offs under `11.1.2`, and issue
 <https://github.com/leynos/wireframe/issues/1141> for the inbound

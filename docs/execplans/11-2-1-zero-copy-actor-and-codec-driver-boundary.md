@@ -166,6 +166,13 @@ deliver and merge. Measured code churn is 3,853 lines across 20 non-ExecPlan
 code files; documentation churn is 135 lines across five files; the total is 25
 files, within the revised file budget (20 code plus five documentation files).
 
+Recorded 2026-12-26: after the property repair and the merge of `origin/main` at
+`df2f9681`, the measured code churn is 3,996 lines across 21 non-ExecPlan code
+files; documentation churn is 135 lines across five files; the total is 26
+files, still within the revised 4,000-line and 26-file tolerance. The
+`stage_order_property.rs` module is the single added non-ExecPlan file; the
+fixed-header and storage properties live in existing files.
+
 The one comparable plan with a recorded revision is
 `docs/execplans/10-2-2-record-benchmark-acceptance-thresholds.md`: its code
 budget rose from 800 to 1,800 net lines (1,879 measured, accepted on
@@ -412,6 +419,17 @@ plan records a numeric revision.
   plus 135 documentation lines across five files, for 25 files overall. Scope
   and evidence coverage are as approved. Date/Author: 2026-12-24,
   implementation agent.
+- D13. Decision (implementation agent, 2026-12-26): merge `origin/main` at
+  `df2f9681` into the branch so the pull request applies cleanly after 11.1.1,
+  #992, #1130 and #1135 merged. The only conflict was the new "Shared outbound
+  packet storage" section of the developers' guide, resolved by keeping both
+  that section and the boundary paragraphs. The ADR 010 addendum now records
+  ADR 0030 as Accepted on `main` rather than Proposed. The production
+  `wrap_payload` inventory remains the same five call sites, and
+  `EV-no-production-diff` is still empty against the merged base. Measured code
+  churn after the merge is 3,996 lines across 21 code files, with 135
+  documentation lines across five files for 26 files overall, within the
+  revised tolerance. Date/Author: 2026-12-26, implementation agent.
 - D12. Decision (implementation agent, 2026-12-26): the CodeRabbit pre-merge
   warning `Testing (Property / Proof)` at `50cbad3c` asked for properties over
   the fixed-header layout, fragmented stage order and storage identity. The
@@ -422,8 +440,7 @@ plan records a numeric revision.
   serialize, wrap, hook, write once per fragment with the hook marker reaching
   the sink; and the server serializer allocation reaches the sink for generated
   payload lengths, keeping the named 48-byte row. No lemma, proof or
-  model-checker harness is added. Date/Author: 2026-12-26, implementation
-  agent.
+  model-checker harness is added. Date/Author: 2026-12-26, implementation agent.
 
 ## Outcomes & retrospective
 
@@ -766,8 +783,8 @@ keep the per-fragment stage order; and the server serializer allocation reaches
 the sink for generated payload lengths. The fixed-header property lives in
 `tests/codec_driver_boundary_tcp/cases.rs`, with the shared prefix encoder in
 `tests/common/boundary_harness.rs`; the stage-order property lives in
-`src/app/codec_driver_tests/stage_order_property.rs`; the storage property lives
-in `src/app/codec_driver_tests/storage_witness.rs`. Verus, Kani and proof
+`src/app/codec_driver_tests/stage_order_property.rs`; the storage property
+lives in `src/app/codec_driver_tests/storage_witness.rs`. Verus, Kani and proof
 claims remain out of scope, as recorded below.
 
 ### Formal verification decision
@@ -1391,3 +1408,13 @@ still asked for every new emission path to join the `wrap_payload` inventory.
 The step now matches the developers' guide: a packet-path emission path joins
 the inventory, and an already-native emission path is recorded separately. This
 is a plan-text change only; measured churn is unchanged.
+
+2026-12-26, revision 12. The property repair adds three `proptest` properties
+(fixed-header layout round-trip and `u32` overflow boundary, generated
+fragmentation stage order, and storage identity over generated payload lengths)
+and records the decision as `D12`. The branch then merged `origin/main` at
+`df2f9681`; the developers' guide conflict kept both the boundary paragraphs
+and main's shared-packet-storage section, and the ADR 010 addendum records ADR
+0030 as Accepted (`D13`). Measured churn is 3,996 code lines across 21 code
+files, 135 documentation lines across five files, 26 files overall. Scope and
+evidence coverage are unchanged.
