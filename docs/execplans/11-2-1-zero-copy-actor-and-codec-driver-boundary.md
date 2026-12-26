@@ -189,17 +189,19 @@ plan records a numeric revision.
 - Risk: items 11.1.1 (pull request 1109) or 11.1.2 land first and change the
   call sites this plan inventories. Severity: low. Likelihood: high.
   Mitigation: re-run the inventory in `EP-M2` step 1 after every rebase and
-  before the final push; the addendum records what the tree shows then.
+  before the final push; the addendum records what the tree shows then. 11.1.1
+  merged as `1d714cea` before the branch merged `main` at `df2f9681`; the
+  inventory is unchanged at five production callers.
 - Risk: pull requests
   [1130](https://github.com/leynos/wireframe/pull/1130) and
-  [1135](https://github.com/leynos/wireframe/pull/1135) are open. They propose
-  ADR 0033, append a "Native protocols" amendment at the end of ADR 010, add a
-  Status pointer line, and edit the roadmap. Severity: low. Likelihood: high.
-  Mitigation: insert this plan's addendum before the `## Amendments` heading
-  and leave the Status paragraph alone, so the two edits do not overlap. The
-  proposed amendment ("Already encoded native frames pass once to the writer")
-  matches the already-native path this plan documents. After they merge, rebase
-  and re-read both files.
+  [1135](https://github.com/leynos/wireframe/pull/1135) were open when the plan
+  was written. They propose ADR 0033, append a "Native protocols" amendment at
+  the end of ADR 010, add a Status pointer line, and edit the roadmap.
+  Severity: low. Likelihood: high. Mitigation: insert this plan's addendum
+  before the `## Amendments` heading and leave the Status paragraph alone, so
+  the two edits do not overlap. The proposed amendment ("Already encoded native
+  frames pass once to the writer") matches the already-native path this plan
+  documents. After they merge, rebase and re-read both files.
 - Risk: TCP tests flake on a saturated host. Severity: medium. Likelihood:
   medium. Mitigation: read complete frames with bounded waits; a negative
   assertion waits for end-of-file or connection close, never for a timeout to
@@ -286,8 +288,9 @@ plan records a numeric revision.
   exists. Impact: they are never evidence.
 - Observation: ADR 010 cites roadmap item `14.2.1` for bridge removal review,
   while the roadmap's bridge item is `14.1.3`; and it says "Amended by
-  ADR-0030" while ADR 0030 is still Proposed on `main` (pull request 1135
-  records its acceptance). Impact: reported under `D5`.
+  ADR-0030" while ADR 0030 was Proposed when the plan was written (pull request
+  1135 recorded its acceptance, merged as `df2f9681`). Impact: reported under
+  `D5`; the addendum now records ADR 0030 as Accepted.
 - Observation: the approved 1,700-line code estimate underestimated the
   documentation and split needed by the test suites. The `EP-M1` changes
   measure 3,377 added lines across 19 non-ExecPlan files at `37ae0f92`
@@ -419,17 +422,6 @@ plan records a numeric revision.
   plus 135 documentation lines across five files, for 25 files overall. Scope
   and evidence coverage are as approved. Date/Author: 2026-12-24,
   implementation agent.
-- D13. Decision (implementation agent, 2026-12-26): merge `origin/main` at
-  `df2f9681` into the branch so the pull request applies cleanly after 11.1.1,
-  #992, #1130 and #1135 merged. The only conflict was the new "Shared outbound
-  packet storage" section of the developers' guide, resolved by keeping both
-  that section and the boundary paragraphs. The ADR 010 addendum now records
-  ADR 0030 as Accepted on `main` rather than Proposed. The production
-  `wrap_payload` inventory remains the same five call sites, and
-  `EV-no-production-diff` is still empty against the merged base. Measured code
-  churn after the merge is 3,996 lines across 21 code files, with 135
-  documentation lines across five files for 26 files overall, within the
-  revised tolerance. Date/Author: 2026-12-26, implementation agent.
 - D12. Decision (implementation agent, 2026-12-26): the CodeRabbit pre-merge
   warning `Testing (Property / Proof)` at `50cbad3c` asked for properties over
   the fixed-header layout, fragmented stage order and storage identity. The
@@ -441,6 +433,17 @@ plan records a numeric revision.
   the sink; and the server serializer allocation reaches the sink for generated
   payload lengths, keeping the named 48-byte row. No lemma, proof or
   model-checker harness is added. Date/Author: 2026-12-26, implementation agent.
+- D13. Decision (implementation agent, 2026-12-26): merge `origin/main` at
+  `df2f9681` into the branch so the pull request applies cleanly after 11.1.1,
+  #992, #1130 and #1135 merged. The only conflict was the new "Shared outbound
+  packet storage" section of the developers' guide, resolved by keeping both
+  that section and the boundary paragraphs. The ADR 010 addendum now records
+  ADR 0030 as Accepted on `main` rather than Proposed. The production
+  `wrap_payload` inventory remains the same five call sites, and
+  `EV-no-production-diff` is still empty against the merged base. Measured code
+  churn after the merge is 3,996 lines across 21 code files, with 135
+  documentation lines across five files for 26 files overall, within the
+  revised tolerance. Date/Author: 2026-12-26, implementation agent.
 
 ## Outcomes & retrospective
 
@@ -459,9 +462,15 @@ plan records a numeric revision.
 
 ## Context and orientation
 
-The inspected base revision is `origin/main` at
-`3965f0f88632b8430cd203acaae5b5c721d5285a`. Line numbers are for that revision;
-relocate symbols by name with CodeGraph (`codegraph_symbol_search`).
+The originally inspected base revision is `origin/main` at
+`3965f0f88632b8430cd203acaae5b5c721d5285a`; line numbers are for that revision;
+relocate symbols by name with CodeGraph (`codegraph_symbol_search`). The branch
+merged `origin/main` at `df2f9681` on 2026-12-26 (`D13`); the production
+`wrap_payload` inventory, the `CorrelatableFrame for Vec<u8>` and
+`Packet for Vec<u8>` implementations, and the client deviation sites are
+unchanged at that base. The `parse_envelope` copy is still present on `main`
+(tracked by issue #1141) and the serializer materialization work remains in
+11.1.2.
 
 Start with `docs/contents.md` and `docs/repository-layout.md`. The live
 description of this boundary is the "Actor and codec-driver boundary" section of
@@ -586,11 +595,12 @@ Skills: `execplans`, `codegraph-mcp` (all code navigation), `rust-router` then
 `kani` and `verus` (for the reassessment triggers only), `firecrawl-mcp`
 (external gaps), `commit-message`, `pr-creation`.
 
-The sibling draft plan for item 11.1.1 is on branch
-`11-1-1-convert-internal-packet-payload-storage` (pull request 1109). It
-rewrites the client fragment send path and leaves "11.2 actor and codec bridges
-and allocation gates" to this item. Under Option B the two plans touch no
-common production file.
+The sibling plan for item 11.1.1 is on branch
+`11-1-1-convert-internal-packet-payload-storage` (pull request 1109, merged on
+`main` as `1d714cea` on 2026-12-24). It rewrites the client fragment send path
+and leaves "11.2 actor and codec bridges and allocation gates" to this item.
+Under Option B the two plans touch no common production file; the branch merged
+that `main` state at `df2f9681` (`D13`).
 
 ## Conformance basis
 
@@ -601,7 +611,8 @@ sets the project identity. Upstream artefacts, all read at `3965f0f8`:
 - ADR 010, Accepted 2026-06-22, with addenda of 2026-11-02, 2026-11-03 and
   2026-11-20 and the amendment by ADR 0030. The addenda supersede the body's
   hook-gap wording.
-- ADR 008, ADR 009, ADR 011, ADR 012, and ADR 0030 (Proposed on `main`).
+- ADR 008, ADR 009, ADR 011, ADR 012, and ADR 0030 (Accepted on `main` on
+  2026-12-23, after this item's plan was written).
 - `docs/zero-copy-frame-and-payload-migration-roadmap.md` item 2.2.1.
 - `docs/frame-vec-u8-inventory.md`, "Resolved direction for epic 284".
 
@@ -1039,8 +1050,9 @@ Assigned: `GAP-adr-inventory`, `REQ-no-shim`; decisions `D6`, `D7`.
 Work from the repository root on branch
 `11-2-1-zero-copy-actor-and-codec-driver-boundary`. Before starting, re-read
 `docs/roadmap.md` item 11.2.1, ADR 010, and the state of pull requests 1109,
-1130 and 1135. If the item is checked or superseded, stop and report; do not
-repeat finished work.
+1130 and 1135 (all merged on `main` by 2026-12-26: #1109 as `1d714cea`, #1130 as
+`805be57d`, #1135 as `df2f9681`). If the item is checked or superseded, stop
+and report; do not repeat finished work.
 
 Focused runs while iterating (each exits 0 with a non-zero count of matching
 tests):
