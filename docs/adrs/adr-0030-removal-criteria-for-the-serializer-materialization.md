@@ -2,15 +2,14 @@
 
 ## Status
 
-Proposed.
-
-This record names the copy that roadmap item `11.1.2` must remove and the
-observations that prove it. Acceptance is reserved for a named performance
-reviewer; no agent may supply it.
+Accepted. Payton (@leynos), performance reviewer, approved Option A on
+2026-12-23. The [review record][review] records the timing exception. Copy and
+allocation criteria remain binding. This decision defines success for item
+`11.1.2`. Delivery remains open.
 
 ## Date
 
-2026-12-10.
+Proposed 2026-12-10. Accepted 2026-12-23.
 
 ## Context and problem statement
 
@@ -73,12 +72,12 @@ The programme therefore needs a decision record that:
   allocation-operation count independent of payload class.
 - The observation must use the production seam `encode_message_frame`; a test
   that wraps a payload directly would prove nothing about the serializer.
-- The benchmark timing rules must be able to return a verdict on a shared,
-  loaded host.
+- Report timing uncertainty on a loaded host. Calibrate on a controlled host
+  before using timing alone to block a release.
 
 ## Options considered
 
-### Option A: remove the contract-forced copy (accepted for proposal)
+### Option A: remove the contract-forced copy (accepted)
 
 Define the copy to remove as the payload-sized buffer that exists only because
 `Serializer::serialize` must return an owned `Vec<u8>`, even when the message
@@ -94,7 +93,16 @@ than banned.
 Require Bincode to serialize directly into the transport write buffer, so the
 default path also drops to one payload copy. This needs either a fused
 serializer and encoder or vectored writes that bypass `Framed`. Both cross ADR
-010's accepted frame boundary and are outside item `11.1.2`.
+010's packet boundary and are outside item `11.1.2`.
+
+Defer the native equivalent. A complete native frame can reach the sole writer
+once and still incur a buffering copy. After the
+[Deku spike](https://github.com/leynos/wireframe/issues/1120), use its
+measurements to
+[plan Option B](https://github.com/leynos/wireframe/issues/1133) under
+[#1119](https://github.com/leynos/wireframe/issues/1119). Compare direct
+construction with vectored output and scalar fallback. This decision adds no
+writer phase or implementation commitment.
 
 ### Option C: keep the existing thresholds
 
@@ -111,7 +119,7 @@ pass no change at all.
 
 _Table 1: Trade-offs between the removal criteria._
 
-## Decision outcome / proposed direction
+## Decision outcome
 
 Adopt Option A. The materialization that item `11.1.2` must remove is the
 contract-forced copy.
@@ -162,9 +170,10 @@ acceptance thresholds say so plainly.
 Item `11.1.2` carries these obligations:
 
 1. Move `record_serialized` from the seam (`encode_message_frame` and the
-   client `send_pipeline`) to the sites that build a buffer:
-   `PayloadBytes::from_vec` and the crate-private Bincode `BytesMut` writer.
-   Delete the harness's explicit `record_serialized` call in
+   client `send_pipeline`) to the sites that build a buffer. Instrument the
+   actual encoder and any materializing conversions. Charge a write once and
+   never count a transfer of existing shared ownership. Delete the harness's
+   explicit `record_serialized` call in
    `wireframe_testing/src/codec_benchmarks/pipeline_outbound.rs` to avoid
    double counting. The harness edit is counter-only and leaves the timed
    region unchanged, so the published captures remain valid.
@@ -179,7 +188,11 @@ Item `11.1.2` carries these obligations:
 4. Keep the Bincode guard green: allocation operations independent of payload
    class, and allocation bytes below `2P`. Bincode's own `encode_to_vec` meets
    the operation count by running a size pass before allocating; the decision
-   states the outcome, not the mechanism.
+   states the outcome, not the mechanism. Keep this control until a reviewed
+   replacement proves equivalent bounds. A size pass is allowed. A new Bincode
+   writer or permanent Bincode fallback is unnecessary. The table above
+   includes the measured packet framing copy. Measure native framing
+   independently and preserve the peer's bytes.
 
 ## Known risks and limitations
 
@@ -189,9 +202,8 @@ Item `11.1.2` carries these obligations:
 - The allocation window charges bytes requested, not bytes copied. A growing
   buffer can stay below `2P` while performing several operations; the
   operation-count guard is what catches that case.
-- The timing thresholds cannot evidence the removal. They forbid regressions
-  only, and the A–A probe must establish whether they can return a verdict on
-  this host.
+- Timing alone cannot establish copy removal. Treat the current latency and
+  throughput figures as rough references. Report inconclusive comparisons.
 - Moving the counter is a production change that item `11.1.2` owns, not this
   record. Until it lands, the seam counter over-reports shared hand-offs.
 - Three outbound copies remain uncounted: the serializer seam in
@@ -201,8 +213,8 @@ Item `11.1.2` carries these obligations:
 
 ## Outstanding decisions
 
-- Acceptance of this record and of the thresholds in
-  `docs/zero-copy-benchmark-baselines.md` by a named performance reviewer.
+- [Timing calibration](https://github.com/leynos/wireframe/issues/1134)
+  depends on usable Mriya runs and does not block release.
 - Whether to add an instruction-count measurement tier (for example gungraun)
   to the comparison protocol. It needs a new dependency and Valgrind in the
   gate; it is not adopted here.
@@ -219,6 +231,8 @@ shared payloads stop being copied, while typed encoding continues to do the one
 write its format requires.
 
 ## References
+
+[review]: ../zero-copy-benchmark-baselines.md#threshold-review-record
 
 - [ADR 008: zero-copy public byte container](adr-0008-zero-copy-public-byte-container.md)
 - [ADR 009: `Vec<u8>` migration rollout](adr-0009-rollout-strategy-for-the-vec-u8-to-zero-copy-migration.md)

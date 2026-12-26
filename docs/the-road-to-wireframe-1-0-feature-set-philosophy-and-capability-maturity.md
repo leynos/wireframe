@@ -59,9 +59,10 @@ pub enum Response<F = Frame, E = MyProtocolError> {
 }
 ```
 
-Each frame header now carries a 64-bit `correlation_id`. Requests set this
-value, and every packet in a multi-part response repeats it, so clients can
-match frames to the originating request.
+The default envelope provides an optional 64-bit correlation identifier. A
+native adapter follows the peer's rules for associating replies with requests.
+An ordered exchange may need no identifier on the wire. See
+[RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md).
 
 This design is powered by the `async-stream` crate, which allows developers to
 write imperative-looking logic that generates a declarative `Stream` object. It
@@ -197,9 +198,8 @@ or gRPC.
 
 > **14 November 2025 update:** `wireframe::fragment` now provides the
 > serializer-agnostic `FragmentHeader`, `MessageId`, `FragmentIndex`, and
-> `FragmentSeries` types. Codec implementers emit and inspect those headers,
-> keeping transport logic consistent while letting each protocol choose how the
-> data is encoded on the wire.
+> `FragmentSeries` types for the built-in fragmentation scheme.
+> Native protocols can supply their own assembly rules.
 
 #### Protocol-level message assembly
 

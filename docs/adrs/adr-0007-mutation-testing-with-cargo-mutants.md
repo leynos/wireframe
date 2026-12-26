@@ -27,9 +27,38 @@ annotated in source with `#[cfg_attr(test, mutants::skip)]` and a justification
 comment, using the `mutants` crate of no-op decorator attributes as a
 dev-dependency so production builds are unaffected.
 
+Amended 2026-12-23: the scheduled detection scope is now the root `src/` tree
+plus `wireframe_testing/src/` (selected through `extra-crate-dirs`), not the
+historical `examples/` and `benches/` prefixes. cargo-mutants 27.1.0 does not
+enumerate top-level examples or benches in this configuration, so a change
+confined to either could only dispatch a shard that enumerated no mutants; the
+caller therefore sets `paths: 'src/'`, and a scheduled run with no matching
+paths skips in detection. This supersedes the historical "Code change
+definition" and detection-path text in the sketch below while preserving that
+sketch as the historical record. The caller also sets `install-mold: 'true'`
+because `.cargo/config.toml` links with `-fuse-ld=mold` and the Ubuntu 26.04
+runner image does not provide it, and keeps `allow-no-mutants: false` so an
+executed run that proves nothing still fails rather than passing vacuously
+(#1132). The pinned caller contract test now also pins those three inputs.
+
+The companion `wireframe_testing` target is deliberately retained in scheduled
+detection, so a companion-only change still dispatches its companion shard
+(#578). Under the pinned shared workflow and cargo-mutants 27.1.0, that shard
+receives a crate-relative `--file` path that enumerates no mutants
+([shared-actions #795](https://github.com/leynos/shared-actions/issues/795)),
+and its `mutants.out` is written at the workspace root while the upload and
+inventory steps read `wireframe_testing/mutants.out`
+([shared-actions #590](https://github.com/leynos/shared-actions/issues/590)),
+so the run currently passes with an unreadable-inventory warning. Removing the
+scheduled companion scope would need a `leynos/shared-actions` change or a
+caller split, both outside the #1132 constraints. This amendment records the
+explicit decision to accept that limitation for now and track it in
+[#1145](https://github.com/leynos/wireframe/issues/1145) until a shared-actions
+fix and pin bump allow re-verification.
+
 ## Date
 
-2026-03-31 (amended 2026-07-05 and 2026-07-17).
+2026-03-31 (amended 2026-07-05, 2026-07-17 and 2026-12-23).
 
 ## Context and Problem Statement
 

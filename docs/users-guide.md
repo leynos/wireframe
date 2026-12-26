@@ -6,6 +6,12 @@ builds up to custom wire formats, production operation, and testing. You do not
 need to know Tokio deeply to begin, though you will meet `async` code from the
 first example.
 
+The examples use the current packet API. A custom codec controls framing, but
+the prepared server still expects the serializer to supply an `Envelope`. Check
+this constraint before choosing a layout for an existing peer. The
+[native adapter](rfcs/rfc-0003-native-message-adapter-boundary.md) describes
+proposed work.
+
 Every Rust example here is compiled, and most are run, by the project's test
 suite, so what you copy is what was tested. If something does not behave as
 described, please [open an issue](https://github.com/leynos/wireframe/issues).

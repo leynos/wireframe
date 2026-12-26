@@ -625,22 +625,12 @@ staying true to the architecture already in production use.
   channel and stamps it onto every serialized frame. This preserves protocol
   invariants without requiring handlers to mutate frames post-creation and
   mirrors the message attribution strategy outlined in the capability roadmap.
-- **Correlation provenance today.** The current implementation expects
-  correlation to live inside the serialized `Envelope` payload. See the decode
-  path in `src/app/inbound_handler/mod.rs` and the payload-carried correlation
-  fields in `src/app/envelope.rs`.
-- **Header correlation (if that is not the intent).** The boundary for
-  injecting header correlation is the frame-to-`Envelope` step in
-  `WireframeApp::decode_envelope` (`src/app/inbound_handler/mod.rs`). That is
-  where the decoded frame and the deserialized `Envelope` are both available,
-  so the runtime can merge header correlation into `Envelope::correlation_id`
-  (for example, “if payload correlation is `None`, inherit from the header; if
-  both exist and differ, log and pick a precedence rule”). On the outbound path,
-  `FrameCodec::wrap_payload` receives the codec instance and raw `Bytes`, but
-  it still cannot see correlation unless it is embedded in the payload.
-  Supporting header correlation therefore requires a codec API that can wrap
-  `Envelope` or `PacketParts` directly (for example, a `wrap_parts` or
-  `wrap_envelope` helper alongside `wrap_payload`).
+- The packet path uses the envelope's optional correlation identifier. When the
+  decoded envelope carries none, `FrameCodec::correlation_id` supplies it from
+  native frame metadata.
+  [RFC 0003](rfcs/rfc-0003-native-message-adapter-boundary.md) keeps native
+  keys in adapter-owned reply context. The protocol determines whether each
+  response carries a key or a terminal marker.
 - Implementation stores the expected identifier alongside a closure built from
   the new `CorrelatableFrame` trait, ensuring frames can be stamped in a
   generic actor without constraining other protocols. Debug builds assert the

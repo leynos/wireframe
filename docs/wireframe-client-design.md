@@ -140,10 +140,10 @@ The client mirrors the server's two large-message layers, both opt-in on
   after transport reassembly and before the caller's type is deserialized,
   using the server's `MessageAssemblyState` admission and continuity rules.
 
-Both layers need serializer-bound envelope operations. The builder captures
-them when a layer is installed, so the rest of the client does not restate the
-`FrameMetadata` and envelope encode/decode bounds. Changing the serializer
-clears the layers; reinstall them on the new builder.
+These two packet helpers need serializer-bound envelope operations. The builder
+captures them when a layer is installed, so the rest of the client does not
+restate the `FrameMetadata` and envelope encode/decode bounds. Changing the
+serializer clears the layers; reinstall them on the new builder.
 
 Unary `receive` and `ResponseStream` share one poll-based logical receive path.
 It absorbs physical frames until a message completes, sweeps expired partials
@@ -1269,4 +1269,4 @@ support can share most of the server’s implementation while providing a small
 ergonomic API.
 
 [^1]: See
-      [wireframe router design](rust-binary-router-library-design.md#implementation-details).
+      [wireframe router design](rust-binary-router-library-design.md).

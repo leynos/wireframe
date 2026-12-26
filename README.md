@@ -13,6 +13,13 @@ Wireframe is a Tokio library for building servers and clients that speak custom
 binary protocols. You describe your messages, routes, and framing; it handles
 connections, length limits, reassembly, correlation, and shutdown.
 
+Implementing an existing protocol? Check the [wire layout design][layout]
+before choosing an encoding. The current server router still expects an
+envelope from its serializer. The proposed native path lets the peer's header
+select a typed request directly.
+
+[layout]: docs/rust-binary-router-library-design.md
+
 Website: <https://df12.studio/wireframe>
 
 ______________________________________________________________________
