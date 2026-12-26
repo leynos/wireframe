@@ -173,15 +173,14 @@ the total is 26 files, on the revised 26-file ceiling. The
 `stage_order_property.rs` module was the single added non-ExecPlan file at that
 revision.
 
-Recorded 2026-12-26 (revision 13): the owner's 2026-12-24 acceptance of `D11`
-revises the tolerance to a ceiling of 4,000 code lines and 26 non-ExecPlan
-files, so a measurement at or below either ceiling is within tolerance and a
-measurement above it triggers `BLOCKED`. The revision 12 total of 26 files sat
-on that ceiling; to remove any ambiguity rather than rely on the reading,
-revision 13 folds the stage-order property into `storage_witness.rs`. The
-measured code churn is 3,999 lines across 20 non-ExecPlan code files;
+Recorded 2026-12-26 (revision 13): the rule above says reaching any limit sets
+the status to `BLOCKED` until the owner decides. The revision 12 total of 26
+files sat on the 26-file limit, and the owner's 2026-12-24 acceptance of `D11`
+did not say whether the revised limit is inclusive. Rather than rely on that
+reading, revision 13 folds the stage-order property into `storage_witness.rs`.
+The measured code churn is 3,999 lines across 20 non-ExecPlan code files;
 documentation churn is 135 lines across five files; the total is 25 files,
-strictly below both limits of the revised tolerance.
+strictly below both revised limits, so the stated trigger is not reached.
 
 The one comparable plan with a recorded revision is
 `docs/execplans/10-2-2-record-benchmark-acceptance-thresholds.md`: its code
@@ -264,6 +263,9 @@ plan records a numeric revision.
   (`D14`), returning to 25 non-ExecPlan files and 3,999 code lines; bridge
   experiment and eight seeded faults revalidated on the merged tree; final
   gates at the final head.
+- [x] (2026-12-26) Revision 14: aligned the tolerance paragraph with the
+  stated reaching-a-limit trigger; plan text only, final gates at the revision
+  14 head.
 
 ## Surprises & discoveries
 
@@ -503,6 +505,10 @@ plan records a numeric revision.
   across 20 code files and 135 documentation lines across five files, 25 files
   overall, strictly below both revised limits. No copy was removed and no proof
   is claimed.
+- (2026-12-26) Revision 14: the tolerance paragraph now defers to the stated
+  reaching-a-limit trigger and records that the measured 25 files and 3,999
+  code lines are strictly below both revised limits, so the trigger is not
+  reached. No code or test changed. No copy was removed and no proof is claimed.
 
 ## Context and orientation
 
@@ -1274,17 +1280,17 @@ were re-run on the merged tree; those reruns are recorded under
   `git diff --check d9cfcd6f`
   (`/tmp/whitespace-final-rev12-wireframe-11-2-1.out`: empty; a further
   `git diff --check df2f9681` also prints nothing).
-- Final gates at the final head (the revision 13 commit), all exit 0 and run
+- Final gates at the final head (the revision 14 commit), all exit 0 and run
   sequentially on that commit's clean tree: `make check-fmt`
-  (`/tmp/check-fmt-final-rev13-wireframe-11-2-1.out`), `make markdownlint`
-  (`/tmp/markdownlint-final-rev13-wireframe-11-2-1.out`), `make nixie`
-  (`/tmp/nixie-final-rev13-wireframe-11-2-1.out`), `make lint`
-  (`/tmp/lint-final-rev13-wireframe-11-2-1.out`), `make test`
-  (`/tmp/test-final-rev13-wireframe-11-2-1.out`), `make test-doc`
-  (`/tmp/test-doc-final-rev13-wireframe-11-2-1.out`), `make test-verification`
-  (`/tmp/test-verification-final-rev13-wireframe-11-2-1.out`), and
+  (`/tmp/check-fmt-final-rev14-wireframe-11-2-1.out`), `make markdownlint`
+  (`/tmp/markdownlint-final-rev14-wireframe-11-2-1.out`), `make nixie`
+  (`/tmp/nixie-final-rev14-wireframe-11-2-1.out`), `make lint`
+  (`/tmp/lint-final-rev14-wireframe-11-2-1.out`), `make test`
+  (`/tmp/test-final-rev14-wireframe-11-2-1.out`), `make test-doc`
+  (`/tmp/test-doc-final-rev14-wireframe-11-2-1.out`), `make test-verification`
+  (`/tmp/test-verification-final-rev14-wireframe-11-2-1.out`), and
   `git diff --check d9cfcd6f`
-  (`/tmp/whitespace-final-rev13-wireframe-11-2-1.out`: empty;
+  (`/tmp/whitespace-final-rev14-wireframe-11-2-1.out`: empty;
   `git diff --check df2f9681` also empty). The per-suite totals and pass counts
   are recorded in those logs.
 - `EV-bridge-independence`: clean tree at `37ae0f92`; transcript
@@ -1319,10 +1325,10 @@ were re-run on the merged tree; those reruns are recorded under
   `src/app/codec_driver/`. From `705f08d2` to the final code head `73914fe6`
   the only changed files are the `#[cfg(test)]` `src/app/codec_driver_tests`
   modules, the deleted `#[cfg(test)]` `stage_order_property.rs` and four
-  integration test files under `tests/`; the final revision 13 commit adds only
-  this ExecPlan. No production file changed, so the library-check arms compile
-  the same production code and the bridge result carries to the final head; log
-  `/tmp/bridge-equivalence-rev13-wireframe-11-2-1.out`.
+  integration test files under `tests/`; the revision 13 and 14 commits add
+  only this ExecPlan. No production file changed, so the library-check arms
+  compile the same production code and the bridge result carries to the final
+  head; log `/tmp/bridge-equivalence-rev13-wireframe-11-2-1.out`.
 - `EV-emission-inventory`: recorded 2026-12-24 with CodeGraph
   `codegraph_search_by_pattern` (`wrap_payload\(`, scope `function_body`) on
   the worktree, applying the exclusion rule. Five production callers remain:
@@ -1352,7 +1358,7 @@ were re-run on the merged tree; those reruns are recorded under
   prints nothing, log `/tmp/no-production-diff-merged-wireframe-11-2-1.out`.
   Re-run again at `73914fe6` and at the final head: both exit 0 and print
   nothing, logs `/tmp/no-production-diff-rev13-wireframe-11-2-1.out` and
-  `/tmp/no-production-diff-final-rev13-wireframe-11-2-1.out`.
+  `/tmp/no-production-diff-final-rev14-wireframe-11-2-1.out`.
 
 Seeded-fault controls at `37ae0f92`, each applied alone, reverted with
 `git checkout -- <file>` and confirmed by an empty `git status --short`:
@@ -1604,10 +1610,16 @@ re-checks. Scope and evidence coverage are unchanged.
 2026-12-26, revision 13. The revision 12 reassessment found the file total on
 the 26-file ceiling, the bridge and seeded-fault evidence from `37ae0f92`
 predating the merge, and the final gates recorded at `dd262ad2` rather than the
-assessed head. Revision 13 records the tolerance ceiling reading and lands
-strictly below it at 25 files and 3,999 code lines, expands the module
-documentation of five modules flagged by the pre-merge
-`Module-Level Documentation` check, folds the stage-order property into
-`storage_witness.rs` (`D14`), re-runs the bridge experiment and all eight
-seeded faults on the merged tree, and records final gates at the final head.
-Scope and evidence coverage are unchanged.
+assessed head. Revision 13 lands strictly below both limits at 25 files and
+3,999 code lines, expands the module documentation of five modules flagged by
+the pre-merge `Module-Level Documentation` check, folds the stage-order
+property into `storage_witness.rs` (`D14`), re-runs the bridge experiment and
+all eight seeded faults on the merged tree, and records final gates at the
+final head. Scope and evidence coverage are unchanged.
+
+2026-12-26, revision 14. The revision 13 reassessment found that the tolerance
+paragraph read as permitting equality at the ceiling while the plan's rule says
+reaching any limit sets `BLOCKED`. The paragraph now defers to that rule and
+records that revision 13's 25 files and 3,999 code lines are strictly below
+both revised limits, so the trigger is not reached. Plan text only; measured
+churn is unchanged and final gates are recorded at the revision 14 head.
