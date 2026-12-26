@@ -166,12 +166,22 @@ deliver and merge. Measured code churn is 3,853 lines across 20 non-ExecPlan
 code files; documentation churn is 135 lines across five files; the total is 25
 files, within the revised file budget (20 code plus five documentation files).
 
-Recorded 2026-12-26: after the property repair and the merge of `origin/main` at
-`df2f9681`, the measured code churn is 3,996 lines across 21 non-ExecPlan code
-files; documentation churn is 135 lines across five files; the total is 26
-files, still within the revised 4,000-line and 26-file tolerance. The
-`stage_order_property.rs` module is the single added non-ExecPlan file; the
-fixed-header and storage properties live in existing files.
+Recorded 2026-12-26 (revision 12): after the property repair and the merge of
+`origin/main` at `df2f9681`, the measured code churn is 3,996 lines across 21
+non-ExecPlan code files; documentation churn is 135 lines across five files;
+the total is 26 files, on the revised 26-file ceiling. The
+`stage_order_property.rs` module was the single added non-ExecPlan file at that
+revision.
+
+Recorded 2026-12-26 (revision 13): the owner's 2026-12-24 acceptance of `D11`
+revises the tolerance to a ceiling of 4,000 code lines and 26 non-ExecPlan
+files, so a measurement at or below either ceiling is within tolerance and a
+measurement above it triggers `BLOCKED`. The revision 12 total of 26 files sat
+on that ceiling; to remove any ambiguity rather than rely on the reading,
+revision 13 folds the stage-order property into `storage_witness.rs`. The
+measured code churn is 3,999 lines across 20 non-ExecPlan code files;
+documentation churn is 135 lines across five files; the total is 25 files,
+strictly below both limits of the revised tolerance.
 
 The one comparable plan with a recorded revision is
 `docs/execplans/10-2-2-record-benchmark-acceptance-thresholds.md`: its code
@@ -248,7 +258,12 @@ plan records a numeric revision.
 - [x] `EP-M2` Documentation and delivery closure.
 - [x] (2026-12-26) Property repair and main merge: three `proptest` properties
   added (`D12`), `origin/main` at `df2f9681` merged with the resolve guide
-  conflict (`D13`), plan revision 12, final gates at candidate `dd262ad2`.
+  conflict (`D13`), plan revision 12, gates at candidate `dd262ad2`.
+- [x] (2026-12-26) Revision 13: expanded the module documentation of five
+  flagged modules and folded the stage-order property into `storage_witness.rs`
+  (`D14`), returning to 25 non-ExecPlan files and 3,999 code lines; bridge
+  experiment and eight seeded faults revalidated on the merged tree; final
+  gates at the final head.
 
 ## Surprises & discoveries
 
@@ -447,6 +462,18 @@ plan records a numeric revision.
   churn after the merge is 3,996 lines across 21 code files, with 135
   documentation lines across five files for 26 files overall, within the
   revised tolerance. Date/Author: 2026-12-26, implementation agent.
+- D14. Decision (implementation agent, 2026-12-26): expand the module-level
+  documentation of the five modules flagged by the CodeRabbit pre-merge
+  `Module-Level Documentation` check (`src/app/codec_driver_tests.rs`,
+  `tests/codec_driver_boundary_tcp/cases.rs`,
+  `tests/fixtures/codec_driver_boundary/assertions.rs`,
+  `tests/scenarios/codec_driver_boundary_scenarios.rs`,
+  `tests/steps/codec_driver_boundary_steps.rs`) and fold the stage-order
+  property from `stage_order_property.rs` into `storage_witness.rs`. The fold
+  returns the non-ExecPlan file total to 25, strictly below the 26-file
+  ceiling, and keeps code churn at 3,999 lines, below 4,000. Production code,
+  public interfaces and dependencies are unchanged. Date/Author: 2026-12-26,
+  implementation agent.
 
 ## Outcomes & retrospective
 
@@ -465,10 +492,17 @@ plan records a numeric revision.
 - (2026-12-26) Review repair and merge: the CodeRabbit pre-merge
   `Testing (Property / Proof)` warning is answered with three generated
   property tests (`D12`), the branch merged `origin/main` at `df2f9681`
-  (`D13`), and final gates at candidate `dd262ad2` exit 0 sequentially. Churn
-  remains within the accepted tolerance at 3,996 code lines across 21 code
-  files and 135 documentation lines across five files (26 files overall). No
-  copy was removed and no proof is claimed.
+  (`D13`), and gates at candidate `dd262ad2` exit 0 sequentially. Churn remains
+  within the accepted tolerance at 3,996 code lines across 21 code files and
+  135 documentation lines across five files (26 files overall). No copy was
+  removed and no proof is claimed.
+- (2026-12-26) Revision 13: the five flagged module docs are expanded, the
+  stage-order property is folded into `storage_witness.rs`, the bridge
+  experiment and eight seeded faults are revalidated on the merged tree, and
+  final gates at the final head exit 0 sequentially. Churn is 3,999 code lines
+  across 20 code files and 135 documentation lines across five files, 25 files
+  overall, strictly below both revised limits. No copy was removed and no proof
+  is claimed.
 
 ## Context and orientation
 
@@ -803,10 +837,10 @@ lengths including the `u32` overflow boundary; generated fragmentation splits
 keep the per-fragment stage order; and the server serializer allocation reaches
 the sink for generated payload lengths. The fixed-header property lives in
 `tests/codec_driver_boundary_tcp/cases.rs`, with the shared prefix encoder in
-`tests/common/boundary_harness.rs`; the stage-order property lives in
-`src/app/codec_driver_tests/stage_order_property.rs`; the storage property
-lives in `src/app/codec_driver_tests/storage_witness.rs`. Verus, Kani and proof
-claims remain out of scope, as recorded below.
+`tests/common/boundary_harness.rs`; the stage-order and storage properties both
+live in `src/app/codec_driver_tests/storage_witness.rs` (folded from
+`stage_order_property.rs` at revision 13, `D14`). Verus, Kani and proof claims
+remain out of scope, as recorded below.
 
 ### Formal verification decision
 
@@ -1169,7 +1203,10 @@ commits at `43f52d92`, the boundary, unit and BDD focused reruns also exit 0;
 logs `/tmp/test-boundary-repair-wireframe-11-2-1.out` and
 `/tmp/test-boundary-bdd-repair2-wireframe-11-2-1.out`. The repair commits
 changed only test code, so the bridge experiment and seeded-fault records at
-`37ae0f92` remain the evidence for those controls.
+`37ae0f92` remain the original evidence for those controls. After the merge of
+`origin/main` at `df2f9681`, the bridge experiment and all eight seeded faults
+were re-run on the merged tree; those reruns are recorded under
+`EV-bridge-independence` and the revalidated controls below.
 
 - `EV-tcp-suite`: that run passes 16 tests in `codec_driver_boundary_tcp` and
   6 in `client_emission_boundary_tcp`. At `a8224d2e`,
@@ -1195,8 +1232,12 @@ changed only test code, so the bridge experiment and seeded-fault records at
 - `EV-stage-order`: that run passes 1,890 `--lib` tests with 4 ignored,
   including the four `stage_order` tests. At `dd262ad2` the `--lib` target
   passes 1,904 tests with 4 ignored, including
-  `fragmented_envelope_keeps_stage_order_for_generated_splits` in
-  `stage_order_property.rs`, the generated split property (`D12`).
+  `fragmented_envelope_keeps_stage_order_for_generated_splits`, the generated
+  split property (`D12`). At revision 13 that property and its helper moved from
+  `stage_order_property.rs` into
+  `src/app/codec_driver_tests/storage_witness.rs` (`D14`); a focused
+  `--lib storage_witness` run exits 0 with five tests, log
+  `/tmp/focused-rev13-wireframe-11-2-1.out`.
 - `EV-storage-witness`: that run includes the server and client
   `storage_witness` tests, and the failure suite passes 2 tests. The client
   witness also covers the default `ClientCodecConfig` conversion
@@ -1219,11 +1260,11 @@ changed only test code, so the bridge experiment and seeded-fault records at
   (`/tmp/test-verification-final-assessed-wireframe-11-2-1.out`: 52 passed), and
   `git diff --check d9cfcd6f`
   (`/tmp/whitespace-final-assessed-wireframe-11-2-1.out`: empty).
-- Final gates at candidate `dd262ad2` (the code and test head; the final commit
-  changes only this ExecPlan's evidence text), all exit 0 and run sequentially:
-  `make check-fmt` (`/tmp/check-fmt-final-rev12-wireframe-11-2-1.out`),
-  `make markdownlint` (`/tmp/markdownlint-final-rev12-wireframe-11-2-1.out`),
-  `make nixie` (`/tmp/nixie-final-rev12-wireframe-11-2-1.out`), `make lint`
+- Gates at candidate `dd262ad2` (the revision 12 code and test head), all exit
+  0 and run sequentially: `make check-fmt`
+  (`/tmp/check-fmt-final-rev12-wireframe-11-2-1.out`), `make markdownlint`
+  (`/tmp/markdownlint-final-rev12-wireframe-11-2-1.out`), `make nixie`
+  (`/tmp/nixie-final-rev12-wireframe-11-2-1.out`), `make lint`
   (`/tmp/lint-final-rev12-wireframe-11-2-1.out`), `make test`
   (`/tmp/test-final-rev12-wireframe-11-2-1.out`: 145 suites, 4,129 passed, 0
   failed, 6 ignored), `make test-doc`
@@ -1233,6 +1274,19 @@ changed only test code, so the bridge experiment and seeded-fault records at
   `git diff --check d9cfcd6f`
   (`/tmp/whitespace-final-rev12-wireframe-11-2-1.out`: empty; a further
   `git diff --check df2f9681` also prints nothing).
+- Final gates at the final head (the revision 13 commit), all exit 0 and run
+  sequentially on that commit's clean tree: `make check-fmt`
+  (`/tmp/check-fmt-final-rev13-wireframe-11-2-1.out`), `make markdownlint`
+  (`/tmp/markdownlint-final-rev13-wireframe-11-2-1.out`), `make nixie`
+  (`/tmp/nixie-final-rev13-wireframe-11-2-1.out`), `make lint`
+  (`/tmp/lint-final-rev13-wireframe-11-2-1.out`), `make test`
+  (`/tmp/test-final-rev13-wireframe-11-2-1.out`), `make test-doc`
+  (`/tmp/test-doc-final-rev13-wireframe-11-2-1.out`), `make test-verification`
+  (`/tmp/test-verification-final-rev13-wireframe-11-2-1.out`), and
+  `git diff --check d9cfcd6f`
+  (`/tmp/whitespace-final-rev13-wireframe-11-2-1.out`: empty;
+  `git diff --check df2f9681` also empty). The per-suite totals and pass counts
+  are recorded in those logs.
 - `EV-bridge-independence`: clean tree at `37ae0f92`; transcript
   `/tmp/bridge-wireframe-11-2-1.out`. Baseline and the arm with
   `impl CorrelatableFrame for Vec<u8>` deleted from `src/correlation.rs` each
@@ -1248,7 +1302,27 @@ changed only test code, so the bridge experiment and seeded-fault records at
   `git checkout -- src/correlation.rs` restored the tree and
   `git status --short` printed nothing. `cargo check` compiles no doctests; the
   two documentation examples naming `Vec<u8>` (`src/push/queues/builder.rs`,
-  `src/push/queues/handle/close.rs`) need only `FrameLike`.
+  `src/push/queues/handle/close.rs`) need only `FrameLike`. Re-run on the
+  merged tree at `705f08d2`: transcript
+  `/tmp/bridge-merged-wireframe-11-2-1.out`. The three baseline feature arms
+  (`cargo check --lib`,
+  `--no-default-features --features pool,serializer-bincode`, and
+  `--features pool,testkit,benchmark-counters,serializer-serde`) each exit 0,
+  the same three arms with `impl CorrelatableFrame for Vec<u8>` deleted from
+  `src/correlation.rs` each exit 0, the positive control
+  (`--features test-support`) exits 101 naming `Vec<u8>: CorrelatableFrame` at
+  `src/connection/test_support.rs:39`, and the sensitivity control exits 101 at
+  `src/correlation.rs:17`; `git checkout -- src/correlation.rs` restored the
+  tree and `git status --short` printed nothing. The merge of `main` at
+  `df2f9681` changed none of `src/correlation.rs`,
+  `src/connection/test_support.rs`, `src/app/outbound_encoding.rs` or
+  `src/app/codec_driver/`. From `705f08d2` to the final code head `73914fe6`
+  the only changed files are the `#[cfg(test)]` `src/app/codec_driver_tests`
+  modules, the deleted `#[cfg(test)]` `stage_order_property.rs` and four
+  integration test files under `tests/`; the final revision 13 commit adds only
+  this ExecPlan. No production file changed, so the library-check arms compile
+  the same production code and the bridge result carries to the final head; log
+  `/tmp/bridge-equivalence-rev13-wireframe-11-2-1.out`.
 - `EV-emission-inventory`: recorded 2026-12-24 with CodeGraph
   `codegraph_search_by_pattern` (`wrap_payload\(`, scope `function_body`) on
   the worktree, applying the exclusion rule. Five production callers remain:
@@ -1261,7 +1335,9 @@ changed only test code, so the bridge experiment and seeded-fault records at
   test/helper wrappers are excluded by the rule. The query returned 33 matches
   in total; log `/tmp/emission-inventory-wireframe-11-2-1.out`. Re-checked at
   `dd262ad2` after merging `main` at `df2f9681`: the same five call sites
-  remain, log `/tmp/emission-inventory-merged-wireframe-11-2-1.out`.
+  remain, log `/tmp/emission-inventory-merged-wireframe-11-2-1.out`. Re-checked
+  at `73914fe6`: the same five call sites remain, log
+  `/tmp/emission-inventory-rev13-wireframe-11-2-1.out`.
 - `EV-no-production-diff`: run 2026-12-24 at the final commit; it exits 0 and
   prints nothing, log `/tmp/no-production-diff-wireframe-11-2-1.out`:
 
@@ -1274,6 +1350,9 @@ changed only test code, so the bridge experiment and seeded-fault records at
   `docs/users-guide.md` and `CHANGELOG.md` are unchanged. Re-run at `dd262ad2`
   against the merged base `df2f9681` with the same exclusions: it exits 0 and
   prints nothing, log `/tmp/no-production-diff-merged-wireframe-11-2-1.out`.
+  Re-run again at `73914fe6` and at the final head: both exit 0 and print
+  nothing, logs `/tmp/no-production-diff-rev13-wireframe-11-2-1.out` and
+  `/tmp/no-production-diff-final-rev13-wireframe-11-2-1.out`.
 
 Seeded-fault controls at `37ae0f92`, each applied alone, reverted with
 `git checkout -- <file>` and confirmed by an empty `git status --short`:
@@ -1313,6 +1392,53 @@ Seeded-fault controls at `37ae0f92`, each applied alone, reverted with
   `/tmp/fault-8-wireframe-11-2-1.out`.
 
 Fault summary: `/tmp/faults-wireframe-11-2-1.out`.
+
+Seeded-fault controls revalidated on the merged tree at `73914fe6` against
+`df2f9681`, each applied alone, reverted with `git checkout -- <file>` and
+confirmed by an empty `git status --short` (the intentional failure of the
+storage property writes a seed under `proptest-regressions/`, removed before
+the clean check). Faults 1 and 2 ran from `/tmp/faults-rev13.sh`, logs
+`/tmp/fault-{1,2}-rev13-wireframe-11-2-1.out`; faults 3 to 8 ran from
+`/tmp/faults-rev13c.sh`, logs `/tmp/fault-{3..8}-rev13-wireframe-11-2-1.out`:
+
+- Fault 1, truncate the payload in `encode_message_frame`: the 10
+  `reply_layout_matches_documented_wire_format` cases fail, eight on
+  `reply bytes must follow the documented layout` (`cases.rs:49`) and two on
+  `an over-limit reply must write no bytes` (`cases.rs:45`).
+- Fault 2, reverse `drain_output`:
+  `two_requests_on_one_connection_small_then_fragmented` fails
+  `the reply must arrive as three fragments` (`cases.rs:115`).
+- Fault 3, copy in `encode_message_frame`: both server storage-witness tests
+  fail, the named row on
+  `the serialized allocation must reach the sink without a copy`
+  (`storage_witness.rs:123`) and the generated property on
+  `the allocation must not move` (`storage_witness.rs:146`, minimal failing
+  input `payload_len = 0`).
+- Fault 4, copy in `write_frame`: both client storage-witness tests fail, the
+  hook test on `the hook's vector must become the wrapped Bytes without a copy`
+  (`src/client/tests/storage_witness.rs:221`) and the default-codec test on
+  `the default codec must reuse the hook allocation when wrapping`
+  (`src/client/tests/storage_witness.rs:244`).
+- Fault 5, remove the `before_send` call from `send_envelope`: all four
+  `stage_order` tests fail, on `the deadline is checked after the hook`
+  (`stage_order.rs:385`), `each fragment runs each stage once`
+  (`stage_order.rs:295`), `one envelope runs each stage once`
+  (`stage_order.rs:267`) and `each envelope runs each stage once`
+  (`stage_order.rs:351`).
+- Fault 6, call `before_send` twice: all four `stage_order` tests fail on the
+  same four assertions.
+- Fault 7, check the deadline before the hook: three `stage_order` tests pass
+  and `expired_deadline_rejects_after_the_hook_and_before_the_write` fails
+  `the deadline is checked after the hook` (`stage_order.rs:385`).
+- Fault 8, swallow errors and keep the fragment loop: both failure tests fail,
+  `write_failure_stops_fragment_batch_and_tears_down_once` on
+  `a failed fragment write must be reported` and the serializer test on
+  `a serializer rejection must fail the send`
+  (`tests/codec_driver_boundary_failure.rs:265,315`).
+
+Each revalidated fault exited 101 and was rejected by its targeted test; the
+summary is `/tmp/faults-rev13c-wireframe-11-2-1.out` for faults 3 to 8, with
+faults 1 and 2 in `/tmp/faults-rev13-wireframe-11-2-1.out`.
 
 Planning-time transcript: CodeGraph `codegraph_search_by_pattern` for
 `wrap_payload\(` at `3965f0f8`, after the exclusion rule in `EP-M2` step 1:
@@ -1470,7 +1596,18 @@ and records the decision as `D12`. The branch then merged `origin/main` at
 `df2f9681`; the developers' guide conflict kept both the boundary paragraphs
 and main's shared-packet-storage section, and the ADR 010 addendum records ADR
 0030 as Accepted (`D13`). Measured churn is 3,996 code lines across 21 code
-files, 135 documentation lines across five files, 26 files overall. Final gates
-at candidate `dd262ad2` exit 0 sequentially, and the evidence notes record the
-generated property tests and the merged-base re-checks. Scope and evidence
-coverage are unchanged.
+files, 135 documentation lines across five files, 26 files overall. Gates at
+candidate `dd262ad2` (the revision 12 code and test head) exit 0 sequentially,
+and the evidence notes record the generated property tests and the merged-base
+re-checks. Scope and evidence coverage are unchanged.
+
+2026-12-26, revision 13. The revision 12 reassessment found the file total on
+the 26-file ceiling, the bridge and seeded-fault evidence from `37ae0f92`
+predating the merge, and the final gates recorded at `dd262ad2` rather than the
+assessed head. Revision 13 records the tolerance ceiling reading and lands
+strictly below it at 25 files and 3,999 code lines, expands the module
+documentation of five modules flagged by the pre-merge
+`Module-Level Documentation` check, folds the stage-order property into
+`storage_witness.rs` (`D14`), re-runs the bridge experiment and all eight
+seeded faults on the merged tree, and records final gates at the final head.
+Scope and evidence coverage are unchanged.
