@@ -88,9 +88,18 @@ in-flight reassembly state management (including timeout expiry) to
 
 ### 3.2 Canonical fragment header (November 2025 update)
 
-Phase 7 introduces a reusable header carried by every fragment, regardless of
-the concrete protocol strategy. The new `FragmentHeader` struct records three
-fields that every strategy must surface:
+The opt-in phase 7 helper uses three fields. Protocols with different fragment
+semantics would use the native assembly proposed in [RFC 0007][native-parts].
+That path is not available today: the RFC is proposed, the current assembly
+hook requires first/continuation classification (see
+[Section 9.2](#92-processing-pipeline)), and
+[ADR 0033](adrs/adr-0033-native-wire-contract.md) leaves the native path
+pending acceptance. It would need no synthetic fragment header or
+final-fragment flag.
+
+[native-parts]: rfcs/rfc-0007-budgets-scheduling-and-assembly.md
+
+The helper's fields are:
 
 - `message_id: MessageId` – a unique identifier for the logical message.
 - `fragment_index: FragmentIndex` – a zero-based counter tracking fragment
@@ -110,11 +119,8 @@ let header = FragmentHeader::new(MessageId::new(7), FragmentIndex::zero(), false
 assert!(series.accept(header).is_ok());
 ```
 
-By standardizing this metadata, higher layers—behavioural tests, connection
-actors, and observability hooks—can reason about fragments without depending on
-protocol-specific codecs. The forthcoming `FragmentStrategy` continues to
-control how headers are encoded on the wire, but it now produces a
-`FragmentHeader` so downstream components share a single representation.
+These fields describe the helper's internal bookkeeping. The proposed native
+path can instead signal completion through a declared total length.
 
 ### 3.3 Fragmenter helper (17 November 2025 update)
 
@@ -281,7 +287,7 @@ against errors and attacks.
 2. **Payload Extraction:** Once a header is decoded, the adapter ensures the
    full payload for that fragment is available in the buffer before proceeding.
 
-3. **Multiplexed State Management:** Every fragment carries a mandatory
+3. **Multiplexed State Management:** Each built-in fragment carries a
    `MessageId` in its `FragmentHeader`; `Reassembler` has no non-multiplexed
    single-series mode. The adapter looks the identity up in its `buffers` map.
 
@@ -358,6 +364,43 @@ The outbound path is simpler and purely procedural.
 
    - Each fully formed fragment is then passed individually to the next
      codec.
+
+### 5.3 Shared packet storage (December 2026)
+
+The two internal outbound packet paths — the server's `fragment_packet` used by
+`DefaultFragmentAdapter` and the client's `send_fragmented` used by
+`ClientAssembly` — fragment one immutable `bytes::Bytes` payload instead of
+copying every chunk into a new vector. The decision is recorded in
+[ADR 033](adrs/adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md).
+
+A crate-private `SharedPacket` owns a packet's route identifier, optional
+correlation identifier, and payload `Bytes`. Consuming `FragmentParts` into the
+owner adopts the vector through `Bytes::from` without copying. The checked
+cursor walk lives once in `src/fragment/plan.rs`; both the public
+`Fragmenter::fragment_bytes` path and the crate-private
+`Fragmenter::fragment_shared` path validate every range and index through it.
+The public path still copies each validated range into an owned `FragmentFrame`
+because its borrowed input may not outlive the batch. The shared path returns
+`SharedFragmentBatch::Singleton` without making any views when the payload fits
+one fragment, and otherwise returns `SharedFragment` views made with
+`Bytes::slice` after bounds validation. `Fragmenter::with_fresh_id` keeps one
+identifier allocation per call, including empty and singleton input.
+
+The server path encodes each borrowed view into the contiguous wire payload at
+`encode_fragment_payload` and rebuilds packets with the owner's route and
+correlation; a singleton recovers the sole payload vector at `FragmentParts`
+reconstruction. The client decodes into the same owner, keeps the original
+serialized frame bytes for singleton sends, and carries the packet's route and
+correlation separately from the request hook correlation. Views are batch-local
+and never stored on connection state.
+
+Residual copies remain deliberate: `encode_fragment_payload` still builds each
+contiguous wire vector, the public `Fragmenter` path still yields owned frames,
+serializer output remains `Vec<u8>` until roadmap item `11.1.2`, and the client
+outbound path keeps a decode copy in `ClientAssembly::decode_outbound` because
+`parse_envelope` allocates a fresh `Envelope` payload vector rather than
+borrowing the serialized frame. Shared views span the fragment batch after that
+decode; the outbound path is not end-to-end copy-free.
 
 ## 6. Synergy with other 1.0 features
 
@@ -549,8 +592,8 @@ so a fragmented or multi-frame stream element is yielded as one complete
 message. Both paths stop absorbing after a bounded number of physical frames
 per poll and wake themselves, keeping a busy peer from monopolizing a task.
 
-Because both layers operate on `Envelope`, a client must use a serializer that
-can encode and decode the server-compatible envelope form. The default
+Both existing client helpers use `Envelope` and require a serializer that can
+encode and decode the server-compatible envelope form. The default
 `BincodeSerializer` does. Changing the serializer on a builder clears the
 layers; reinstall them afterwards.
 

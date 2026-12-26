@@ -754,6 +754,39 @@ and compile-time facts plus asynchronous I/O ordering, which Verus and Kani do
 not model, so seeded-fault controls and the compile experiment carry that
 burden instead.
 
+### Shared outbound packet storage
+
+The server `fragment_packet` path and the client `send_fragmented` path share
+one payload allocation across a fragment batch. `src/fragment/shared.rs` holds
+the crate-private `SharedPacket` owner (route, correlation and `bytes::Bytes`),
+`SharedFragment` views, and `SharedFragmentBatch`; the checked cursor walk
+lives in `src/fragment/plan.rs` and feeds both the public owned
+`Fragmenter::fragment_bytes` path and the crate-private
+`Fragmenter::fragment_shared` path. `Fragmenter::with_fresh_id` is the one
+identifier allocation point for a fragmentation call.
+
+Keep views batch-local: a `SharedFragment` borrows the owner's allocation and
+must not be stored on `ClientAssembly`, `FramePipeline`, or any other
+connection state. Pass a view to `encode_fragment_payload` by borrow rather
+than copying it. Singleton payloads take no views, and
+`SharedPacket::into_fragment_parts` recovers the sole vector for pass-through
+at the existing `FragmentParts` boundary. `encode_fragment_payload` still
+materializes the contiguous wire vector, and the public `Fragmenter` API still
+returns owned frames for short-lived borrowed inputs; serializer output stays
+`Vec<u8>` until roadmap item `11.1.2`; and `ClientAssembly::decode_outbound`
+still copies the payload through `parse_envelope` into a fresh `Envelope`
+vector. Shared views span the fragment batch from that decoded owner onward, so
+the outbound path is not end-to-end copy-free. See
+[ADR 033](adrs/adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md)
+and the
+[fragment design](generic-message-fragmentation-and-re-assembly-design.md#53-shared-packet-storage-december-2026).
+
+Evidence for this boundary is sampled: pointer-sharing unit tests check view
+addresses against the live owner, a `proptest` compares against a slice
+`chunks` oracle, driver and behaviour tests cover failure classification, and a
+loopback TCP capture pins the wire bytes. No new Kani or Verus obligation is
+introduced because the partition arithmetic and errors are reused.
+
 ### Inactivity deadline
 
 `src/inactivity/` owns the per-connection inactivity deadline recorded in
@@ -948,11 +981,12 @@ The pieces are:
   `TcpStream` recipe, and `connect_with(stream)` for the recipe's selected
   stream type. `WireframeClientBuilder::for_stream` re-types the recipe before
   callbacks are registered.
-- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec`.
-  Its `ClientLengthDelimitedDecoder` classifies buffered input with the
-  crate-visible `BufferState::classify_with` and passes only complete or
-  oversized frames to `tokio_util`'s `LengthDelimitedCodec`. An incomplete
-  frame therefore stays in `Framed`'s read buffer. Its frame type is
+- `src/client/codec_config.rs` — `ClientCodecConfig` implements `FrameCodec` and
+  delegates its frame-length clamp to the shared `clamp_frame_length` helper in
+  `src/codec/mod.rs`. Its `ClientLengthDelimitedDecoder` classifies buffered
+  input with the crate-visible `BufferState::classify_with` and passes only
+  complete or oversized frames to `tokio_util`'s `LengthDelimitedCodec`. An
+  incomplete frame therefore stays in `Framed`'s read buffer. Its frame type is
   `BytesMut`, the type the inner decoder yields, so the default receive path
   gains no copy.
 - `src/client/transport.rs` — the consuming operations for any transport:
@@ -960,6 +994,17 @@ The pieces are:
   the stream with the framing buffer followed by any unreplayed rewind leftover.
 - `src/client/tcp_transport.rs` — the `tcp_stream` accessor that applies only
   to a client over `RewindStream<TcpStream>`, for any codec.
+
+The inclusive 64-byte to 16-MiB frame-length range (`MIN_FRAME_LENGTH`,
+`MAX_FRAME_LENGTH`) and the `clamp_frame_length` helper are owned by
+`src/codec/mod.rs`. `ClientCodecConfig::max_frame_length` and
+`LengthDelimitedFrameCodec::new` both use that helper, and
+`WireframeApp::buffer_capacity` delegates to the server constructor. The clamp
+bounds the configured maximum only; custom `FrameCodec` implementations define
+their own limits. The
+[ADR 022 addendum](adrs/adr-0022-client-frames-with-the-servers-codec-contract.md#addendum-2026-12-24-shared-legacy-frame-length-clamp)
+records the rationale and distinguishes the legacy clamp from RFC 0007's
+proposed fallible policy construction.
 
 The client relies on two provided `FrameCodec` methods. Keep both contracts in
 mind when writing or wrapping a codec:
@@ -3119,10 +3164,29 @@ and its rationale). Key points for contributors:
   commit SHA; caller guide in that repository's
   `docs/mutation-cargo-workflow.md`). It is informational only: it never gates
   pull requests, and surviving mutants do not fail the run. Scheduled runs
-  execute daily, scoped to Rust files changed in the preceding 25 hours, and
-  skip cheaply when nothing changed. Manual dispatch (select the branch in the
-  Actions "Run workflow" control) runs full mutations, fanned out across eight
-  shards with one merged summary.
+  execute daily, scoped to Rust files changed under root `src/` and
+  `wireframe_testing/src/` in the preceding 25 hours, and skip cheaply when
+  nothing in scope changed. Manual dispatch (select the branch in the Actions
+  "Run workflow" control) runs full mutations, fanned out across eight shards
+  with one merged summary.
+- The caller sets `paths: 'src/'` because cargo-mutants 27.1.0 does not
+  enumerate top-level `examples/` or `benches/` in this configuration, so a
+  change confined to either would otherwise dispatch a shard that necessarily
+  yields zero mutants. `wireframe_testing/src/` stays in scope through
+  `extra-crate-dirs`. The caller keeps `allow-no-mutants: false`: scheduled
+  runs with no matching paths skip in detection, while any executed run that
+  still enumerates nothing fails instead of passing vacuously.
+- Two known limitations affect the scheduled `wireframe_testing` companion
+  target under the pinned shared workflow and cargo-mutants 27.1.0.
+  Companion-only changes dispatch a companion shard with a crate-relative
+  `--file` path that enumerates no mutants
+  ([shared-actions #795](https://github.com/leynos/shared-actions/issues/795)),
+  and the companion `mutants.out` is written at the workspace root while the
+  upload and inventory steps read `wireframe_testing/mutants.out`
+  ([shared-actions #590](https://github.com/leynos/shared-actions/issues/590)),
+  so such a run currently passes with an unreadable-inventory warning. The
+  scope decision is recorded in ADR-007 and tracked in
+  [#1145](https://github.com/leynos/wireframe/issues/1145).
 - The caller sets `install-mold: 'true'`, because `.cargo/config.toml` selects
   `mold` for Linux builds and the runner image does not provide it. Without the
   input, the trybuild tests cannot link and the unmutated baseline fails before
@@ -3136,8 +3200,9 @@ and its rationale). Key points for contributors:
   `src/connection/test_support.rs`, and `src/**/tests.rs` (cfg(test) companion
   files that cargo-mutants cannot detect as test code, #599). The contract test
   `tests/workflow_contracts/mutation_testing_test.py` (run via
-  `make test-workflow-contracts`) pins this exclude list, the `--all-features`
-  extra-args, and the shard count.
+  `make test-workflow-contracts`) pins this exclude list, the `paths: 'src/'`
+  root scope, `install-mold: 'true'`, `allow-no-mutants: false`, the
+  `--all-features` extra-args, and the shard count.
 - Mutants proven equivalent (incapable of changing observable
   behaviour) are annotated in source with `#[cfg_attr(test, mutants::skip)]`
   plus a justification comment. The attribute comes from the
@@ -3243,7 +3308,13 @@ configuration input — rather than letting the breakage surface only in a
 scheduled run. The tests live in
 `tests/workflow_contracts/mutation_testing_test.py` and
 `tests/workflow_contracts/shared_actions_test.py`, and parse the workflows with
-PyYAML. Run them locally with `make test-workflow-contracts`. They validate:
+PyYAML. Run them locally with `make test-workflow-contracts`. The
+mutation-script tests download four shared scripts from
+`https://raw.githubusercontent.com/leynos/shared-actions/<sha>/workflow_scripts/`
+into a temporary directory outside the checkout, where `<sha>` is the commit in
+`jobs.mutation.uses` in `.github/workflows/mutation-testing.yml`. The tests
+run the scripts through `uv run --script`, so `make test-workflow-contracts`
+needs network access to GitHub raw content and `uv` on `PATH`. They validate:
 
 - every `leynos/shared-actions` invocation across the repository workflows
   targets an approved action or reusable workflow path, uses a full
@@ -3262,11 +3333,28 @@ PyYAML. Run them locally with `make test-workflow-contracts`. They validate:
 
 A further test pins the `with:` block itself: `extra-args: "--all-features"`
 (so feature-gated tests run against mutants, matching the CI baseline),
-`shard-count: 8`, and the `exclude-globs` scaffolding list
-(`src/test_helpers.rs`, `src/test_helpers/**`, `src/connection/test_support.rs`,
+`shard-count: 8`, `paths: "src/"` (so scheduled detection matches the root
+target's mutation inventory and skips example- or bench-only changes),
+`install-mold: "true"` (the string the shared workflow declares), and
+`allow-no-mutants: false` (the boolean that keeps executed zero-mutant runs
+strict), plus the `exclude-globs` scaffolding list (`src/test_helpers.rs`,
+`src/test_helpers/**`, `src/connection/test_support.rs`,
 `src/codec/examples.rs`, and `src/**/tests.rs`). It also asserts that
 `extra-crate-dirs` names `wireframe_testing`, so the companion crate stays
 under mutation now that its doctests compile (#578).
+
+The workflow contract suite also runs the pinned shared detector from the
+caller's referenced SHA against disposable Git fixtures outside the checkout,
+covering example- and bench-only changes, mixed changes, companion-only
+changes, and manual dispatch, and exercises the pinned runner and summary
+scripts' empty-inventory verdict with `allow-no-mutants=false`, including an
+empty dispatch. Those tests use the real shared scripts rather than
+reimplementing their matching logic (#1132). Hypothesis property tests in
+`tests/workflow_contracts/mutation_property_test.py` drive generated
+changed-path sets, mutant counts, and shard populations through those pinned
+scripts, asserting that the detector dispatches exactly the in-scope mutable
+paths and that the runner and summary fail only when a strict run enumerates no
+mutants.
 
 `tests/workflow_contracts/lading_config_test.py` holds the release
 configuration in the same way, so drift fails a pull request rather than a
@@ -4506,7 +4594,7 @@ render without breaking the gate. Issue #881 reduced that set: examples needing
 only a little more context, or a runtime the workspace already builds, now
 compile, and every fence that remains carries its reason in the prose beside it.
 
-At the time of writing, 123 `rust,ignore` fences remain, spread over ten
+At the time of writing, 122 `rust,ignore` fences remain, spread over ten
 published guides, two design documents, an RFC, an ExecPlan, an outline and an
 example source file, grouped by the five reasons listed below.
 `tests/documentation_examples_tests/exemptions.rs` holds the exemption ledger:

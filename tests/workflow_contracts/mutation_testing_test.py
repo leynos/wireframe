@@ -53,12 +53,12 @@ def _triggers(workflow: dict[str, object]) -> dict[str, object]:
 
 
 def _mutation_job(workflow: dict[str, object]) -> dict[str, object]:
-    """Return the single calling job."""
+    """Return the calling job."""
     jobs = workflow.get("jobs")
     assert isinstance(jobs, dict), "the workflow must declare a jobs mapping"
     assert jobs, "the workflow must declare at least one job"
-    assert list(jobs) == ["mutation"], (
-        f"expected a single job named 'mutation', found {sorted(jobs)}"
+    assert "mutation" in jobs, (
+        f"expected a job named 'mutation', found {sorted(jobs)}"
     )
     return jobs["mutation"]
 
@@ -142,3 +142,41 @@ def test_with_block_carries_the_caller_configuration() -> None:
         assert scaffold in excludes.split(","), (
             f"with.exclude-globs must cover {scaffold} (#571), got {excludes!r}"
         )
+
+
+def test_scheduled_scope_is_exactly_root_src() -> None:
+    """Scheduled detection watches root ``src/`` only, plus the companion crate.
+
+    cargo-mutants 27.1.0 does not enumerate top-level examples or benches in
+    this configuration, so including them would dispatch shards that can only
+    enumerate zero mutants (#1132).
+    """
+    with_block = _mutation_job(_load()).get("with")
+    assert isinstance(with_block, dict), "jobs.mutation.with is missing"
+    assert with_block.get("paths") == "src/", (
+        f"with.paths must be exactly 'src/' so example- and bench-only "
+        f"changes skip instead of dispatching empty shards (#1132), got "
+        f"{with_block.get('paths')!r}"
+    )
+
+
+def test_pinned_linker_is_enabled_with_the_string_true() -> None:
+    """The shared workflow's ``install-mold`` input is the string ``'true'``."""
+    with_block = _mutation_job(_load()).get("with")
+    assert isinstance(with_block, dict), "jobs.mutation.with is missing"
+    assert with_block.get("install-mold") == "true", (
+        f"with.install-mold must be the string 'true' so the Ubuntu 26.04 "
+        f"worker installs `mold` for `.cargo/config.toml` (#1040, #1132), got "
+        f"{with_block.get('install-mold')!r}"
+    )
+
+
+def test_zero_mutant_policy_is_explicitly_false() -> None:
+    """Executed empty runs keep the shared workflow's strict default."""
+    with_block = _mutation_job(_load()).get("with")
+    assert isinstance(with_block, dict), "jobs.mutation.with is missing"
+    assert with_block.get("allow-no-mutants") is False, (
+        f"with.allow-no-mutants must be the boolean false so an executed run "
+        f"that proves nothing still fails (#1132), got "
+        f"{with_block.get('allow-no-mutants')!r}"
+    )

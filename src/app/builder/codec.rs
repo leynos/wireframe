@@ -3,7 +3,7 @@
 use super::{WireframeApp, rebuild::RebuildParams};
 use crate::{
     app::Packet,
-    codec::{FrameCodec, LengthDelimitedFrameCodec, clamp_frame_length},
+    codec::{FrameCodec, LengthDelimitedFrameCodec},
     serializer::Serializer,
     session::SessionRegistry,
 };
@@ -112,15 +112,15 @@ where
     E: Packet,
 {
     /// Set the initial buffer capacity for framed reads.
-    /// Clamped between 64 bytes and 16 MiB.
+    /// Clamped to the shared frame-length range (64 bytes to 16 MiB) by
+    /// [`LengthDelimitedFrameCodec::new`].
     ///
     /// This also clears any previously configured fragmentation settings.
     /// Re-enable fragmentation explicitly with [`WireframeApp::enable_fragmentation`]
     /// (or [`WireframeApp::fragmentation`]) after changing the frame budget.
     #[must_use]
     pub fn buffer_capacity(mut self, capacity: usize) -> Self {
-        let clamped_capacity = clamp_frame_length(capacity);
-        self.codec = LengthDelimitedFrameCodec::new(clamped_capacity);
+        self.codec = LengthDelimitedFrameCodec::new(capacity);
         self.fragmentation = None;
         self
     }

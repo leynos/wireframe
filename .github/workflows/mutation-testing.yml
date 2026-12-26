@@ -28,13 +28,24 @@ jobs:
       id-token: write # OIDC workflow-source resolution
     uses: leynos/shared-actions/.github/workflows/mutation-cargo.yml@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
     with:
+      # Scheduled detection watches root `src/` and, through
+      # `extra-crate-dirs`, `wireframe_testing/src/`. cargo-mutants 27.1.0
+      # does not enumerate top-level `examples/` or `benches/` in this
+      # configuration, so an example- or bench-only change cannot dispatch a
+      # shard that would produce mutants; excluding them here lets detection
+      # skip instead of failing an empty shard (#1132).
+      paths: 'src/'
       # The repository's Cargo configuration links with `-fuse-ld=mold`, and
       # the `ubuntu-latest` image (26.04) does not provide `mold`: without this
       # the trybuild link step fails with "collect2: fatal error: cannot find
       # 'ld'". The input is a string, not a boolean.
       install-mold: 'true'
       # Mutate the companion crate too; `make test-doc` keeps the doctests in
-      # its unmutated baseline compiling (#578).
+      # its unmutated baseline compiling (#578). Retained in scheduled scope
+      # despite the pinned workflow's crate-relative companion --file path and
+      # report-path mismatch, which leave companion-only scheduled runs
+      # enumerating nothing and passing on an unreadable inventory; see
+      # ADR-007 and #1145.
       extra-crate-dirs: "wireframe_testing"
       # Illustrative codecs and test-support scaffolding whose
       # survivors are noise (#571). `src/test_helpers/**` covers the module
@@ -51,3 +62,29 @@ jobs:
       # shard 2 to the 300-minute ceiling because timeout-prone mutants
       # cluster unevenly; extra shards buy headroom.
       shard-count: 8
+      # Keep the strict zero-mutant guard for executed runs. Scheduled runs
+      # skip in detection when no in-scope paths changed; a run that does
+      # execute and still enumerates nothing has filters that proved
+      # nothing and should fail rather than pass vacuously (#1132).
+      allow-no-mutants: false
+
+  # Raise an issue when a scheduled run fails, and comment on that issue while
+  # it stays open. Only failed runs join the concurrency group: GitHub cancels
+  # an older waiting job, so a passing run could displace the only report.
+  report-failure:
+    needs: [mutation]
+    if: >-
+      ${{ always() && github.event_name == 'schedule'
+      && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    concurrency:
+      group: report-failure-mutation-testing
+      cancel-in-progress: false
+    steps:
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@705e71b7d83d14971184cd0184cc3e3eccf904b6
+        with:
+          lane: mutation-testing
+          needs: ${{ toJSON(needs) }}

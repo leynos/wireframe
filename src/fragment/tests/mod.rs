@@ -14,3 +14,7 @@ mod fragmenter_tests;
 mod header_series_tests;
 mod reassembler_property_tests;
 mod reassembler_tests;
+mod shared_packet_cursor_tests;
+mod shared_packet_property_tests;
+mod shared_packet_tests;
+mod shared_packet_view_tests;

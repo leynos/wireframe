@@ -40,6 +40,10 @@ reference when navigating the project's design and architecture material.
 
 ## Architectural decision records
 
+- [ADR 0033: native wire contract](adrs/adr-0033-native-wire-contract.md)
+  Proposed partial supersession of ADRs 0001, 0002, 0005, 0010 and 0012 and RFC
+  0001 section 5.2 for native protocols.
+
 - [ADR 001: multi-packet streaming response API](adrs/adr-0001-multi-packet-streaming-response-api.md)
   Accepted response API for multi-packet and streaming replies.
 - [ADR 002: streaming requests and shared message assembly](adrs/adr-0002-streaming-requests-and-shared-message-assembly.md)
@@ -112,14 +116,17 @@ reference when navigating the project's design and architecture material.
   Accepted borrowed `ConnectionView` for route handlers, streaming handlers,
   middleware, and connection setup, with by-value teardown preserved.
 - [ADR 0030: removal criteria for the serializer materialization](adrs/adr-0030-removal-criteria-for-the-serializer-materialization.md)
-  Proposed criterion for the contract-forced serializer copy that roadmap item
-  `11.1.2` removes, with separate shared and encoded message classes.
+  Accepted Option A for shared and freshly encoded messages. Timing remains
+  provisional pending controlled measurements.
 
 - [ADR 026: configure message assembly independently of fragmentation][adr-026]
   Accepted assembly size cap and expiry settings, their precedence over derived
   values, and the expiry counter.
 - [ADR 032: per-connection inactivity deadline][adr-032]
   Accepted connection-scoped deadline, activity rules, and expiry hook.
+- [ADR 033: shared packet payload storage for outbound fragmentation][adr-033]
+  Accepted outbound packet owner and shared views for server and client
+  fragmentation, with residual copies retained.
 
 [adr-015]: adrs/adr-0015-declared-total-body-length-is-authoritative.md
 [adr-019]: adrs/adr-0019-publish-the-workspace-through-trusted-publishing.md
@@ -133,11 +140,12 @@ reference when navigating the project's design and architecture material.
 [adr-029]: adrs/adr-0029-carry-the-decoded-preamble-into-the-connection-context.md
 [adr-031]: adrs/adr-0031-lend-connection-identity-and-state-to-handlers.md
 [adr-032]: adrs/adr-0032-per-connection-inactivity-deadline.md
+[adr-033]: adrs/adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md
 
 ## Execution plans
 
 - [Migrate serializer output to shared payload bytes][serializer-output-plan]
-  Draft design for #538, including finite conversions and acceptance evidence.
+  Draft implementation to revise after the backend spike under ADR 009.
 - [Record benchmark acceptance thresholds](execplans/10-2-2-record-benchmark-acceptance-thresholds.md)
   Approved execution plan for roadmap item `10.2.2`, the shared-payload
   witness, the threshold register, and ADR 0030.
@@ -179,8 +187,8 @@ the-road-to-wireframe-1-0-feature-set-philosophy-and-capability-maturity.md
   covering inbound decode, middleware pass-through, request hooks, and outbound
   encode.
 - [Zero-copy benchmark baselines](zero-copy-benchmark-baselines.md) Measured
-  baselines for every benchmark-matrix row, per-seam copied-byte counts, and
-  proposed acceptance thresholds.
+  baselines for every benchmark-matrix row, per-seam copied-byte counts,
+  accepted criteria, and the threshold register.
 - [Zero-copy migration guide outline](zero-copy-migration-guide-outline.md)
   Affected public signatures and before-and-after examples for the migration
   guide.

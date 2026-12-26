@@ -13,6 +13,27 @@ Feature: Unified codec pipeline
     When the client sends a fragmented 1200-byte payload
     Then the handler receives the reassembled payload
     And the client receives a fragmented response matching the original payload
+    And the response correlation is 7
+
+  Scenario: A response at the fragment payload cap passes through unfragmented
+    Given a wireframe echo server with a buffer capacity of 512 bytes and fragmentation enabled
+    When the client sends a fragmented payload at the fragment payload cap
+    Then the handler receives the reassembled payload
+    And the client receives an unfragmented response matching the original payload
+    And the response correlation is 7
+
+  Scenario: A response one byte past the fragment payload cap is fragmented
+    Given a wireframe echo server with a buffer capacity of 512 bytes and fragmentation enabled
+    When the client sends a fragmented payload one byte past the fragment payload cap
+    Then the handler receives the reassembled payload
+    And the client receives a fragmented response matching the original payload
+    And the response correlation is 7
+
+  Scenario: A failing second fragment write stops the response
+    Given a wireframe echo server with a buffer capacity of 512 bytes, fragmentation enabled and a failing second write
+    When the client sends a fragmented payload one byte past the fragment payload cap
+    Then the handler receives the reassembled payload
+    And the client observes a single fragment before the connection closes
 
   Scenario: Small payload passes through the pipeline unfragmented
     Given a wireframe echo server with a buffer capacity of 512 bytes and fragmentation enabled
@@ -28,6 +49,7 @@ Feature: Unified codec pipeline
 
   Scenario: Disabled fragmentation passes large payloads unchanged
     Given a wireframe echo server with a buffer capacity of 512 bytes
-    When the client sends a 256-byte payload
+    When the client sends a payload one byte past the fragment payload cap
     Then the handler receives the original payload
     And the client receives an unfragmented response matching the original payload
+    And the response correlation is 7

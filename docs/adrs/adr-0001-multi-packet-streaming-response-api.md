@@ -4,6 +4,9 @@
 
 Accepted
 
+Amended by ADR-0033 (2026-12-23), pending acceptance. See
+[Amendments](#amendments).
+
 ## Context
 
 The roadmap for Wireframe 1.0 prioritizes improving ergonomics around
@@ -50,3 +53,13 @@ existing connection actor and protocol hook lifecycle.
 
 [^roadmap-phase6]:
     See [roadmap Phase 6 in the development roadmap](../roadmap.md).
+
+## Amendments
+
+### Native protocols
+
+Superseded in part for native protocols by proposed
+[ADR 0033](adr-0033-native-wire-contract.md) on acceptance.
+
+Keep channel back-pressure and cancellation. The native adapter decides whether
+completion emits a marker and which frames carry a wire key.

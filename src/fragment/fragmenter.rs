@@ -10,7 +10,17 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use super::{FragmentHeader, FragmentIndex, FragmentationError, MessageId};
+use bytes::Bytes;
+
+pub(crate) use super::plan::FragmentCursor;
+use super::{
+    FragmentHeader,
+    FragmentIndex,
+    FragmentationError,
+    MessageId,
+    plan::plan_fragments,
+    shared::{SharedFragment, SharedFragmentBatch},
+};
 use crate::message::Message;
 
 /// Splits logical messages into fragment-sized frames.
@@ -20,23 +30,6 @@ pub struct Fragmenter {
     max_fragment_size: NonZeroUsize,
     /// Atomically allocated id for the next logical message.
     next_message_id: AtomicU64,
-}
-
-/// Cursor used while walking a payload into sequential fragment slices.
-///
-/// Keeping the byte offset and protocol index together prevents a fragment
-/// from being labelled with a position that does not match its payload slice.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct FragmentCursor {
-    /// Byte offset at which the next fragment starts.
-    offset: usize,
-    /// Protocol index assigned to the next fragment.
-    index: FragmentIndex,
-}
-
-impl FragmentCursor {
-    /// Pair a payload offset with its corresponding fragment index.
-    pub(crate) const fn new(offset: usize, index: FragmentIndex) -> Self { Self { offset, index } }
 }
 
 impl Fragmenter {
@@ -94,6 +87,18 @@ impl Fragmenter {
         self.fragment_bytes(bytes)
     }
 
+    /// Allocate one identifier and run `build` with it.
+    ///
+    /// Every enabled fragmentation call allocates exactly one identifier,
+    /// including empty and singleton payloads.
+    fn with_fresh_id<T>(
+        &self,
+        build: impl FnOnce(MessageId) -> Result<T, FragmentationError>,
+    ) -> Result<T, FragmentationError> {
+        let message_id = self.next_message_id();
+        build(message_id)
+    }
+
     /// Split `payload` into fragments, generating a fresh [`MessageId`].
     ///
     /// # Errors
@@ -106,8 +111,78 @@ impl Fragmenter {
         &self,
         payload: impl AsRef<[u8]>,
     ) -> Result<FragmentBatch, FragmentationError> {
-        let message_id = self.next_message_id();
-        self.fragment_with_id(message_id, payload.as_ref())
+        self.with_fresh_id(|message_id| self.fragment_with_id(message_id, payload.as_ref()))
+    }
+
+    /// Split a shared payload into fragment views without copying its bytes.
+    ///
+    /// A payload that fits within the fragment cap returns
+    /// [`SharedFragmentBatch::Singleton`] without creating views. Larger
+    /// payloads return ordered [`SharedFragment`] views sharing the payload
+    /// allocation. Exactly one message identifier is allocated per call, even
+    /// for empty or singleton input.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FragmentationError::IndexOverflow`] if more than
+    /// `u32::MAX + 1` fragments are required, or
+    /// [`FragmentationError::SliceBounds`] if a planned slice exceeds payload
+    /// bounds.
+    pub(crate) fn fragment_shared(
+        &self,
+        payload: &Bytes,
+    ) -> Result<SharedFragmentBatch, FragmentationError> {
+        self.with_fresh_id(|message_id| self.build_shared(message_id, payload))
+    }
+
+    /// Build shared views tagged with `message_id`.
+    fn build_shared(
+        &self,
+        message_id: MessageId,
+        payload: &Bytes,
+    ) -> Result<SharedFragmentBatch, FragmentationError> {
+        self.build_shared_from(
+            message_id,
+            payload,
+            FragmentCursor::new(0, FragmentIndex::zero()),
+        )
+    }
+
+    /// Build shared views from a cursor, validating every range before
+    /// slicing the payload.
+    fn build_shared_from(
+        &self,
+        message_id: MessageId,
+        payload: &Bytes,
+        cursor: FragmentCursor,
+    ) -> Result<SharedFragmentBatch, FragmentationError> {
+        let max = self.max_fragment_size.get();
+        let total = payload.len();
+        if cursor.offset() == 0 && total <= max {
+            return Ok(SharedFragmentBatch::Singleton);
+        }
+        let planned = plan_fragments(max, message_id, total, cursor)?;
+        if planned.len() <= 1 {
+            return Ok(SharedFragmentBatch::Singleton);
+        }
+        for fragment in &planned {
+            let range = fragment.range();
+            if payload.get(range.clone()).is_none() {
+                return Err(FragmentationError::SliceBounds {
+                    offset: fragment.start(),
+                    end: fragment.end(),
+                    total,
+                });
+            }
+        }
+        let fragments = planned
+            .into_iter()
+            .map(|fragment| {
+                let range = fragment.range();
+                SharedFragment::new(fragment.header(), payload.slice(range))
+            })
+            .collect();
+        Ok(SharedFragmentBatch::Fragmented(fragments))
     }
 
     /// Split `payload` into fragments, tagging them with `message_id`.
@@ -145,58 +220,36 @@ impl Fragmenter {
         &self,
         message_id: MessageId,
         payload: &[u8],
-        mut cursor: FragmentCursor,
+        cursor: FragmentCursor,
     ) -> Result<Vec<FragmentFrame>, FragmentationError> {
-        let max = self.max_fragment_size.get();
-        if payload.is_empty() {
-            let header = FragmentHeader::new(message_id, FragmentIndex::zero(), true);
-            return Ok(vec![FragmentFrame::new(header, Vec::new())]);
-        }
-
+        let planned = plan_fragments(
+            self.max_fragment_size.get(),
+            message_id,
+            payload.len(),
+            cursor,
+        )?;
         let total = payload.len();
-        if cursor.offset > total {
-            return Err(FragmentationError::SliceBounds {
-                offset: cursor.offset,
-                end: cursor.offset,
-                total,
-            });
-        }
-        let mut fragments = Vec::with_capacity(div_ceil(total, max));
-
-        while cursor.offset < total {
-            let end = (cursor.offset + max).min(total);
-            let is_last = end == total;
-            let chunk = if let Some(slice) = payload.get(cursor.offset..end) {
-                slice.to_vec()
-            } else {
-                return Err(FragmentationError::SliceBounds {
-                    offset: cursor.offset,
-                    end,
-                    total,
-                });
-            };
-            fragments.push(FragmentFrame::new(
-                FragmentHeader::new(message_id, cursor.index, is_last),
-                chunk,
-            ));
-
-            if is_last {
-                break;
-            }
-
-            cursor.offset = end;
-            cursor.index = cursor
-                .index
-                .checked_increment()
-                .ok_or(FragmentationError::IndexOverflow { last: cursor.index })?;
-        }
-
-        Ok(fragments)
+        planned
+            .into_iter()
+            .map(|fragment| {
+                let range = fragment.range();
+                let chunk =
+                    payload
+                        .get(range.clone())
+                        .ok_or_else(|| FragmentationError::SliceBounds {
+                            offset: fragment.start(),
+                            end: fragment.end(),
+                            total,
+                        })?;
+                Ok(FragmentFrame::new(fragment.header(), chunk.to_vec()))
+            })
+            .collect()
     }
 }
 
 #[cfg(test)]
 impl Fragmenter {
+    /// Expose the owned cursor path to fragmenter tests.
     pub(crate) fn build_fragments_from_for_tests(
         &self,
         message_id: MessageId,
@@ -204,6 +257,16 @@ impl Fragmenter {
         cursor: FragmentCursor,
     ) -> Result<Vec<FragmentFrame>, FragmentationError> {
         self.build_fragments_from(message_id, payload, cursor)
+    }
+
+    /// Expose the shared cursor path to fragmenter tests.
+    pub(crate) fn fragment_shared_from_for_tests(
+        &self,
+        message_id: MessageId,
+        payload: &Bytes,
+        cursor: FragmentCursor,
+    ) -> Result<SharedFragmentBatch, FragmentationError> {
+        self.build_shared_from(message_id, payload, cursor)
     }
 }
 
@@ -287,9 +350,6 @@ impl IntoIterator for FragmentBatch {
 
     fn into_iter(self) -> Self::IntoIter { self.fragments.into_iter() }
 }
-
-/// Compute the number of fixed-width chunks needed for a payload.
-const fn div_ceil(numerator: usize, denominator: usize) -> usize { numerator.div_ceil(denominator) }
 
 #[cfg(test)]
 mod tests {

@@ -4,6 +4,9 @@
 
 Accepted
 
+Amended by ADR-0033 (2026-12-23), pending acceptance. See
+[Amendments](#amendments).
+
 Accepted on 2026-06-22. Wireframe keeps the connection actor packet-oriented
 and makes the codec driver the sole owner of transport-frame emission. Protocol
 hooks remain packet-oriented until the app-router response gap is closed under
@@ -367,9 +370,9 @@ regressions. This addendum claims no copy removal.
 
 Two citations are corrected. The bridge-removal review item is roadmap item
 `14.1.3`, not `14.2.1` as written above. The "Amended by ADR-0030" status
-reference is recorded while
-[ADR 0030](adr-0030-removal-criteria-for-the-serializer-materialization.md)
-remains Proposed on `main`; pull request 1135 records its acceptance. Two
+reference predates that decision's acceptance:
+[ADR 0030](adr-0030-removal-criteria-for-the-serializer-materialization.md) is
+Accepted on `main` (approved 2026-12-23). Two
 adjacent findings are filed for the items that own them: issue
 <https://github.com/leynos/wireframe/issues/1140> for the two direct
 `Bytes::from` client hand-offs under `11.1.2`, and issue
@@ -377,6 +380,14 @@ adjacent findings are filed for the items that own them: issue
 `parse_envelope` copy under `11.1.1`.
 
 ## Amendments
+
+### Amendment by ADR-0033 (2026-12-24)
+
+[ADR 0033](adr-0033-shared-packet-payload-storage-for-outbound-fragmentation.md)
+limits roadmap item `11.1.1` to outbound packet storage on the server and
+client fragmentation paths. The inbound `parse_envelope` copy described above
+is not removed by that item and remains a later envelope-migration concern; the
+transport-frame boundary decision is unchanged.
 
 ### Amendment by ADR-0030 (2026-12-10)
 
@@ -387,3 +398,12 @@ is limited to the contract-forced serializer materialization: a serializer that
 returns a shared buffer stops copying, while the Bincode default path still
 encodes its typed message once. The transport-frame boundary decision above is
 unchanged.
+
+### Native protocols
+
+Superseded in part for native protocols by proposed
+[ADR 0033](adr-0033-native-wire-contract.md) on acceptance.
+
+Keep the codec driver as sole owner of transport emission. Packet plus
+serializer bounds apply to the packet path. Already encoded native frames pass
+once to the writer under the same copy and ownership criteria.

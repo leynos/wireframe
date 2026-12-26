@@ -51,12 +51,12 @@ def _tokens(command: str) -> list[str]:
 
 
 def _steps() -> list[dict[str, object]]:
-    """Return the steps of the lane's one job."""
+    """Return the steps of the lane's Loom job."""
     workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
     jobs = workflow.get("jobs")
     assert isinstance(jobs, dict), "the workflow must declare a jobs mapping"
-    assert len(jobs) == 1, f"the Loom lane should hold one job; found {list(jobs)}"
-    (job,) = jobs.values()
+    job = jobs.get("advanced")
+    assert isinstance(job, dict), "the workflow must declare the Loom job"
     steps = job.get("steps")
     assert isinstance(steps, list), "the Loom job must declare steps"
     return [step for step in steps if isinstance(step, dict)]
