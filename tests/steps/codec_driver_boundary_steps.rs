@@ -1,4 +1,7 @@
 //! Step definitions for the codec-driver boundary feature.
+//! Implements `tests/features/codec_driver_boundary.feature` against
+//! `CodecDriverBoundaryWorld` in `tests/fixtures/codec_driver_boundary/mod.rs`;
+//! each synchronous step delegates its async work to the world's runtime.
 
 use rstest_bdd_macros::{given, then, when};
 

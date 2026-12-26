@@ -1,4 +1,6 @@
 //! Assertions for the codec-driver boundary BDD world.
+//! Extends `CodecDriverBoundaryWorld` from `mod.rs` with wire, fragment, hook,
+//! and error checks called by the `then` steps in `tests/steps/`.
 
 use super::*;
 

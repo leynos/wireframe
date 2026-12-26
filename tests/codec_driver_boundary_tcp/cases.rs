@@ -1,4 +1,6 @@
 //! Server codec-driver boundary cases over raw TCP sockets.
+//! In the parent `codec_driver_boundary_tcp` suite, beside `write_order.rs`,
+//! with every expected frame compared against a hand-built wire layout.
 
 use pretty_assertions::assert_eq;
 use proptest::prelude::*;

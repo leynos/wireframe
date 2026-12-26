@@ -1,4 +1,7 @@
 //! Scenario bindings for the codec-driver boundary feature.
+//! Binds each scenario in `tests/features/codec_driver_boundary.feature` to
+//! `CodecDriverBoundaryWorld` in `tests/fixtures/codec_driver_boundary/` and
+//! the steps in `tests/steps/codec_driver_boundary_steps.rs`.
 
 use rstest_bdd_macros::scenario;
 use wireframe_testing::TestError;
