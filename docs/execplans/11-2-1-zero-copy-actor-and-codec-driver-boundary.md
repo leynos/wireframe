@@ -412,6 +412,18 @@ plan records a numeric revision.
   plus 135 documentation lines across five files, for 25 files overall. Scope
   and evidence coverage are as approved. Date/Author: 2026-12-24,
   implementation agent.
+- D12. Decision (implementation agent, 2026-12-26): the CodeRabbit pre-merge
+  warning `Testing (Property / Proof)` at `50cbad3c` asked for properties over
+  the fixed-header layout, fragmented stage order and storage identity. The
+  decision is to add three real `proptest` properties rather than rebut the
+  warning: fixed-header layout helpers round-trip generated payload lengths up
+  to 512 bytes and the `u32` frame-length overflow boundary with arbitrary
+  transaction IDs; generated fragmentation budgets, counts and slack keep
+  serialize, wrap, hook, write once per fragment with the hook marker reaching
+  the sink; and the server serializer allocation reaches the sink for generated
+  payload lengths, keeping the named 48-byte row. No lemma, proof or
+  model-checker harness is added. Date/Author: 2026-12-26, implementation
+  agent.
 
 ## Outcomes & retrospective
 
@@ -746,13 +758,17 @@ Candidate lemmas, as hypotheses that implementation may refine or drop:
   1. Evidence: `EV-emission-inventory`. Non-vacuity: the rule is checked
   against the planning-time transcript, which lists five.
 
-Property testing: no new `proptest` property is planned. The relations here are
-finite boundary cases, which `rstest` tables express with named rows, and the
-existing properties in `src/app/codec_driver_tests/` and
-`src/codec/tests/property/` already generate sequences and payloads across the
-driver and codecs. Add a property only if a characterization case shows
-behaviour that depends on a range the tables do not cover; record that in
-`Decision log`.
+Property testing: three properties cover the ranges the named `rstest` rows do
+not sweep, added as a repair for the pre-merge `Testing (Property / Proof)`
+warning (see `D12`): fixed-header layout helpers round-trip generated payload
+lengths including the `u32` overflow boundary; generated fragmentation splits
+keep the per-fragment stage order; and the server serializer allocation reaches
+the sink for generated payload lengths. The fixed-header property lives in
+`tests/codec_driver_boundary_tcp/cases.rs`, with the shared prefix encoder in
+`tests/common/boundary_harness.rs`; the stage-order property lives in
+`src/app/codec_driver_tests/stage_order_property.rs`; the storage property lives
+in `src/app/codec_driver_tests/storage_witness.rs`. Verus, Kani and proof
+claims remain out of scope, as recorded below.
 
 ### Formal verification decision
 

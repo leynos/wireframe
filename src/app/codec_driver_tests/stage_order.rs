@@ -147,7 +147,7 @@ impl futures::Sink<Bytes> for RecordingSink {
 }
 
 /// Connected recording stages for one actor sink.
-struct Harness {
+pub(super) struct Harness {
     /// Shared stage-event list.
     events: Arc<Mutex<Vec<&'static str>>>,
     /// Frames observed by the `before_send` hook.
@@ -166,7 +166,7 @@ struct Harness {
 
 impl Harness {
     /// Build recording stages sharing one event list.
-    fn new(fragmentation: Option<FragmentationConfig>) -> Self {
+    pub(super) fn new(fragmentation: Option<FragmentationConfig>) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let observed = Arc::new(Mutex::new(Vec::new()));
         let sink_frames = Arc::new(Mutex::new(Vec::new()));
@@ -203,7 +203,7 @@ impl Harness {
     }
 
     /// Send one envelope through an actor sink over the recording stages.
-    async fn send(
+    pub(super) async fn send(
         &mut self,
         envelope: Envelope,
         deadline: Option<tokio::time::Instant>,
@@ -219,13 +219,13 @@ impl Harness {
     }
 
     /// Snapshot the recorded stage events.
-    fn events(&self) -> Vec<&'static str> { lock(&self.events).clone() }
+    pub(super) fn events(&self) -> Vec<&'static str> { lock(&self.events).clone() }
 
     /// Snapshot the frames the hook observed.
-    fn observed(&self) -> Vec<Bytes> { lock(&self.observed).clone() }
+    pub(super) fn observed(&self) -> Vec<Bytes> { lock(&self.observed).clone() }
 
     /// Snapshot the frames the sink accepted.
-    fn sink_frames(&self) -> Vec<Bytes> { lock(&self.sink_frames).clone() }
+    pub(super) fn sink_frames(&self) -> Vec<Bytes> { lock(&self.sink_frames).clone() }
 }
 
 /// Build the fragmentation configuration and its payload cap.
@@ -241,12 +241,12 @@ fn fragmentation() -> (FragmentationConfig, usize) {
 }
 
 /// Expected stage events for `count` frames.
-fn expected_events(count: usize) -> Vec<&'static str> {
+pub(super) fn expected_events(count: usize) -> Vec<&'static str> {
     ["serialize", "wrap", "hook", "write"].repeat(count)
 }
 
 /// Append the hook marker to one frame.
-fn marked(mut bytes: Vec<u8>) -> Bytes {
+pub(super) fn marked(mut bytes: Vec<u8>) -> Bytes {
     bytes.push(HOOK_MARKER);
     Bytes::from(bytes)
 }

@@ -255,25 +255,35 @@ pub fn encode_default_frame(payload: &[u8]) -> TestResult<Vec<u8>> {
     Ok(wire)
 }
 
-/// Encode `payload` in the fixed-header layout with the given transaction id.
+/// Encode just the fixed header for a declared payload length.
 ///
 /// # Errors
 ///
-/// Returns an error when the length fields cannot represent the payload.
+/// Returns an error when the frame length overflows `u32`.
 #[expect(
     clippy::big_endian_bytes,
     reason = "fixed-header fields are defined in network byte order"
 )]
-pub fn encode_fixed_header_frame(payload: &[u8], transaction_id: u32) -> TestResult<Vec<u8>> {
-    let payload_len = u32::try_from(payload.len()).map_err(|_| "payload length exceeds u32")?;
+pub fn encode_fixed_header_prefix(payload_len: u32, transaction_id: u32) -> TestResult<Vec<u8>> {
     let frame_len = payload_len
         .checked_add(u32::try_from(FIXED_HEADER_LEN).map_err(|_| "header length exceeds u32")?)
         .ok_or("frame length overflows u32")?;
-    let mut wire = Vec::with_capacity(FIXED_HEADER_LEN + payload.len());
+    let mut wire = Vec::with_capacity(FIXED_HEADER_LEN);
     wire.extend_from_slice(&payload_len.to_be_bytes());
     wire.extend_from_slice(&frame_len.to_be_bytes());
     wire.extend_from_slice(&transaction_id.to_be_bytes());
     wire.extend_from_slice(&[0_u8; FIXED_HEADER_RESERVED_LEN]);
+    Ok(wire)
+}
+
+/// Encode the fixed header followed by `payload`.
+///
+/// # Errors
+///
+/// Returns an error when the length fields cannot represent the payload.
+pub fn encode_fixed_header_frame(payload: &[u8], transaction_id: u32) -> TestResult<Vec<u8>> {
+    let payload_len = u32::try_from(payload.len()).map_err(|_| "payload length exceeds u32")?;
+    let mut wire = encode_fixed_header_prefix(payload_len, transaction_id)?;
     wire.extend_from_slice(payload);
     Ok(wire)
 }

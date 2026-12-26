@@ -4,7 +4,8 @@
 //! returned `Vec<u8>` to `Bytes`, wraps it with the codec, and hands the frame
 //! to the sink. A hidden copy at any of those steps would keep the bytes equal
 //! while moving the allocation. This witness records the address on both sides
-//! for a 48-byte payload, so a copying bridge fails the assertion.
+//! for a named 48-byte payload and generated payload lengths from 0 to 512
+//! bytes, so a copying bridge fails the assertion.
 
 use std::{
     error::Error,
@@ -19,6 +20,7 @@ use std::{
 
 use bytes::Bytes;
 use pretty_assertions::assert_eq;
+use proptest::{prelude::*, test_runner::TestCaseError};
 
 use super::*;
 use crate::{
@@ -83,9 +85,8 @@ impl futures::Sink<Bytes> for PointerSink {
     }
 }
 
-/// The serialized allocation reaches the sink without a copy.
-#[tokio::test]
-async fn server_serializer_output_reaches_the_sink_without_copying() {
+/// Send one envelope of `payload_len` bytes and return both recorded addresses.
+async fn addresses_for_payload(payload_len: usize) -> io::Result<(usize, usize)> {
     let serializer_address = Arc::new(AtomicUsize::new(0));
     let sink_address = Arc::new(AtomicUsize::new(0));
     let serializer = PointerSerializer {
@@ -96,22 +97,48 @@ async fn server_serializer_output_reaches_the_sink_without_copying() {
     let mut sink = PointerSink {
         address: Arc::clone(&sink_address),
     };
-    let envelope = Envelope::new(7, Some(9), vec![0x5a; PAYLOAD_BYTES]);
-
+    let envelope = Envelope::new(7, Some(9), vec![0x5a; payload_len]);
     let mut transport = OutboundTransport {
         serializer: &serializer,
         codec: &codec,
         sink: &mut sink,
     };
-    send_envelope(&mut transport, &envelope, &mut pipeline, None)
+    send_envelope(&mut transport, &envelope, &mut pipeline, None).await?;
+    Ok((
+        serializer_address.load(Ordering::SeqCst),
+        sink_address.load(Ordering::SeqCst),
+    ))
+}
+
+/// The serialized allocation reaches the sink without a copy.
+#[tokio::test]
+async fn server_serializer_output_reaches_the_sink_without_copying() {
+    let (from_serializer, at_sink) = addresses_for_payload(PAYLOAD_BYTES)
         .await
         .expect("send_envelope should succeed over the pointing sink");
-
-    let from_serializer = serializer_address.load(Ordering::SeqCst);
-    let at_sink = sink_address.load(Ordering::SeqCst);
     assert_eq!(
         at_sink, from_serializer,
         "the serialized allocation must reach the sink without a copy"
     );
     assert_ne!(from_serializer, 0, "the serializer must record an address");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 32,
+        ..ProptestConfig::default()
+    })]
+
+    /// The serialized allocation reaches the sink for every generated length.
+    #[test]
+    fn server_serializer_output_reaches_the_sink_for_generated_lengths(
+        payload_len in 0_usize..=512,
+    ) {
+        let (from_serializer, at_sink) = futures::executor::block_on(
+            addresses_for_payload(payload_len),
+        )
+        .map_err(|error| TestCaseError::fail(error.to_string()))?;
+        prop_assert_ne!(from_serializer, 0, "the serializer must record an address");
+        prop_assert_eq!(at_sink, from_serializer, "the allocation must not move");
+    }
 }

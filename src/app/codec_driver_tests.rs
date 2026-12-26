@@ -37,6 +37,8 @@ mod second_fragment_failure;
 mod send_outcome_metrics;
 #[path = "codec_driver_tests/stage_order.rs"]
 mod stage_order;
+#[path = "codec_driver_tests/stage_order_property.rs"]
+mod stage_order_property;
 #[path = "codec_driver_tests/storage_witness.rs"]
 mod storage_witness;
 

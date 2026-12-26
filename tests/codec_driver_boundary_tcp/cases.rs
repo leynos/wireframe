@@ -1,9 +1,11 @@
 //! Server codec-driver boundary cases over raw TCP sockets.
 
 use pretty_assertions::assert_eq;
+use proptest::prelude::*;
 use rstest::rstest;
 
 use super::*;
+use crate::boundary_harness::{encode_fixed_header_prefix, parse_fixed_header};
 
 #[rstest]
 #[case(CodecKind::Default, 0, Limit::Default)]
@@ -286,4 +288,43 @@ async fn peer_disconnect_runs_teardown_once_and_server_drains() -> TestResult<()
         "teardown must run exactly once"
     );
     Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 32,
+        ..ProptestConfig::default()
+    })]
+
+    /// Fixed-header layout helpers preserve every documented field.
+    #[test]
+    fn fixed_header_layout_helpers_round_trip_generated_inputs(
+        payload_len in 0_usize..=512,
+        transaction_id in any::<u32>(),
+        offset in 0_u32..=16,
+    ) {
+        let payload = vec![0x5a_u8; payload_len];
+        let wire = encode_fixed_header_frame(&payload, transaction_id)?;
+        let header = parse_fixed_header(&wire)?;
+        prop_assert_eq!(usize::try_from(header.payload_len)?, payload_len);
+        prop_assert_eq!(
+            usize::try_from(header.frame_len)?,
+            payload_len + FIXED_HEADER_LEN
+        );
+        prop_assert_eq!(header.transaction_id, transaction_id);
+        prop_assert_eq!(header.reserved, 0);
+        prop_assert_eq!(wire.get(FIXED_HEADER_LEN..), Some(payload.as_slice()));
+
+        let header_len = u32::try_from(FIXED_HEADER_LEN)?;
+        let largest = u32::MAX - header_len;
+        let valid = largest - offset;
+        let prefix = encode_fixed_header_prefix(valid, transaction_id)?;
+        let parsed = parse_fixed_header(&prefix)?;
+        prop_assert_eq!(parsed.payload_len, valid);
+        prop_assert_eq!(parsed.frame_len, u32::MAX - offset);
+        let overflow = largest
+            .checked_add(1)
+            .ok_or_else(|| TestCaseError::fail("largest payload length has no successor"))?;
+        prop_assert!(encode_fixed_header_prefix(overflow, transaction_id).is_err());
+    }
 }
