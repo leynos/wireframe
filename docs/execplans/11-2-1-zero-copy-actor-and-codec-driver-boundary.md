@@ -246,6 +246,9 @@ plan records a numeric revision.
   item 11.2.4 and issues #1140 and #1141. `EV-no-production-diff` is empty; all
   evidence identifiers are filled in.
 - [x] `EP-M2` Documentation and delivery closure.
+- [x] (2026-12-26) Property repair and main merge: three `proptest` properties
+  added (`D12`), `origin/main` at `df2f9681` merged with the resolve guide
+  conflict (`D13`), plan revision 12, final gates at candidate `dd262ad2`.
 
 ## Surprises & discoveries
 
@@ -459,6 +462,13 @@ plan records a numeric revision.
   all evidence identifiers are filled in. Roadmap item 11.2.1 remains unticked
   pending owner decision item 2; 11.2.2 and 11.2.3 remain open. No copy was
   removed and no proof is claimed.
+- (2026-12-26) Review repair and merge: the CodeRabbit pre-merge
+  `Testing (Property / Proof)` warning is answered with three generated
+  property tests (`D12`), the branch merged `origin/main` at `df2f9681`
+  (`D13`), and final gates at candidate `dd262ad2` exit 0 sequentially. Churn
+  remains within the accepted tolerance at 3,996 code lines across 21 code
+  files and 135 documentation lines across five files (26 files overall). No
+  copy was removed and no proof is claimed.
 
 ## Context and orientation
 
@@ -1168,25 +1178,39 @@ changed only test code, so the bridge experiment and seeded-fault records at
   case's callback-only assertion with one ordered log of protocol callbacks and
   flushed transport writes over a real TCP connection; it asserts the
   terminator write precedes `on_command_end`. The focused rerun exits 0 with 16
-  tests, log `/tmp/repair-write-order2-wireframe-11-2-1.out`.
+  tests, log `/tmp/repair-write-order2-wireframe-11-2-1.out`. At `dd262ad2` the
+  suite passes 17 tests: the 16 above plus
+  `fixed_header_layout_helpers_round_trip_generated_inputs`
+  (`tests/codec_driver_boundary_tcp/cases.rs`), the generated property over
+  fixed-header payload lengths and the `u32` overflow boundary; that suite run
+  also passes 6 client-emission tests and 2 failure-suite tests (log
+  `/tmp/test-final-rev12-wireframe-11-2-1.out`).
 - `EV-bdd`: that run passes 380 tests in `bdd` including the seven
-  `@codec_driver_boundary` scenarios, and 45 in `bdd_wiring`. Each scenario
-  ends with the `the codec boundary teardown finishes cleanly` step, which calls
+  `@codec_driver_boundary` scenarios, and 45 in `bdd_wiring`; at `dd262ad2` the
+  same suites pass 383 and 45 tests. Each scenario ends with the
+  `the codec boundary teardown finishes cleanly` step, which calls
   `CodecDriverBoundaryWorld::finish` and propagates a server drain error; the
   world's `Drop` keeps a best-effort stop only for scenarios that fail before
   that step.
 - `EV-stage-order`: that run passes 1,890 `--lib` tests with 4 ignored,
-  including the four `stage_order` tests.
+  including the four `stage_order` tests. At `dd262ad2` the `--lib` target
+  passes 1,904 tests with 4 ignored, including
+  `fragmented_envelope_keeps_stage_order_for_generated_splits` in
+  `stage_order_property.rs`, the generated split property (`D12`).
 - `EV-storage-witness`: that run includes the server and client
   `storage_witness` tests, and the failure suite passes 2 tests. The client
   witness also covers the default `ClientCodecConfig` conversion
   (`default_codec_hand_off_reaches_the_encoder_without_copying`); the
   `storage_witness` rerun exits 0 with three tests, log
-  `/tmp/repair-storage-witness-wireframe-11-2-1.out`.
-- Final gates at the final head, all exit 0 and run sequentially:
-  `make check-fmt` (`/tmp/check-fmt-final-assessed-wireframe-11-2-1.out`),
-  `make markdownlint` (`/tmp/markdownlint-final-assessed-wireframe-11-2-1.out`),
-  `make nixie` (`/tmp/nixie-final-assessed-wireframe-11-2-1.out`), `make lint`
+  `/tmp/repair-storage-witness-wireframe-11-2-1.out`. At `dd262ad2` the server
+  witness also runs
+  `server_serializer_output_reaches_the_sink_for_generated_lengths` over
+  generated payload lengths while the named 48-byte row remains (`D12`).
+- Gates at candidate `50cbad3c` (the revision 10 head), all exit 0 and run
+  sequentially: `make check-fmt`
+  (`/tmp/check-fmt-final-assessed-wireframe-11-2-1.out`), `make markdownlint`
+  (`/tmp/markdownlint-final-assessed-wireframe-11-2-1.out`), `make nixie`
+  (`/tmp/nixie-final-assessed-wireframe-11-2-1.out`), `make lint`
   (`/tmp/lint-final-assessed-wireframe-11-2-1.out`), `make test`
   (`/tmp/test-final-assessed-wireframe-11-2-1.out`: 143 suites, 4,096 passed, 0
   failed, 6 ignored), `make test-doc`
@@ -1195,6 +1219,20 @@ changed only test code, so the bridge experiment and seeded-fault records at
   (`/tmp/test-verification-final-assessed-wireframe-11-2-1.out`: 52 passed), and
   `git diff --check d9cfcd6f`
   (`/tmp/whitespace-final-assessed-wireframe-11-2-1.out`: empty).
+- Final gates at candidate `dd262ad2` (the code and test head; the final commit
+  changes only this ExecPlan's evidence text), all exit 0 and run sequentially:
+  `make check-fmt` (`/tmp/check-fmt-final-rev12-wireframe-11-2-1.out`),
+  `make markdownlint` (`/tmp/markdownlint-final-rev12-wireframe-11-2-1.out`),
+  `make nixie` (`/tmp/nixie-final-rev12-wireframe-11-2-1.out`), `make lint`
+  (`/tmp/lint-final-rev12-wireframe-11-2-1.out`), `make test`
+  (`/tmp/test-final-rev12-wireframe-11-2-1.out`: 145 suites, 4,129 passed, 0
+  failed, 6 ignored), `make test-doc`
+  (`/tmp/test-doc-final-rev12-wireframe-11-2-1.out`: 724 passed, 0 failed, 122
+  ignored), `make test-verification`
+  (`/tmp/test-verification-final-rev12-wireframe-11-2-1.out`: 52 passed), and
+  `git diff --check d9cfcd6f`
+  (`/tmp/whitespace-final-rev12-wireframe-11-2-1.out`: empty; a further
+  `git diff --check df2f9681` also prints nothing).
 - `EV-bridge-independence`: clean tree at `37ae0f92`; transcript
   `/tmp/bridge-wireframe-11-2-1.out`. Baseline and the arm with
   `impl CorrelatableFrame for Vec<u8>` deleted from `src/correlation.rs` each
@@ -1221,7 +1259,9 @@ changed only test code, so the bridge experiment and seeded-fault records at
   (`src/client/multiplex/handle.rs` 199-206). This matches the planning
   transcript; `encode_payloads_with_codec` in `src/testkit/support.rs` and the
   test/helper wrappers are excluded by the rule. The query returned 33 matches
-  in total; log `/tmp/emission-inventory-wireframe-11-2-1.out`.
+  in total; log `/tmp/emission-inventory-wireframe-11-2-1.out`. Re-checked at
+  `dd262ad2` after merging `main` at `df2f9681`: the same five call sites
+  remain, log `/tmp/emission-inventory-merged-wireframe-11-2-1.out`.
 - `EV-no-production-diff`: run 2026-12-24 at the final commit; it exits 0 and
   prints nothing, log `/tmp/no-production-diff-wireframe-11-2-1.out`:
 
@@ -1231,7 +1271,9 @@ changed only test code, so the bridge experiment and seeded-fault records at
     ':(exclude)src/app/codec_driver_tests/**'
   ```
 
-  `docs/users-guide.md` and `CHANGELOG.md` are unchanged.
+  `docs/users-guide.md` and `CHANGELOG.md` are unchanged. Re-run at `dd262ad2`
+  against the merged base `df2f9681` with the same exclusions: it exits 0 and
+  prints nothing, log `/tmp/no-production-diff-merged-wireframe-11-2-1.out`.
 
 Seeded-fault controls at `37ae0f92`, each applied alone, reverted with
 `git checkout -- <file>` and confirmed by an empty `git status --short`:
@@ -1428,5 +1470,7 @@ and records the decision as `D12`. The branch then merged `origin/main` at
 `df2f9681`; the developers' guide conflict kept both the boundary paragraphs
 and main's shared-packet-storage section, and the ADR 010 addendum records ADR
 0030 as Accepted (`D13`). Measured churn is 3,996 code lines across 21 code
-files, 135 documentation lines across five files, 26 files overall. Scope and
-evidence coverage are unchanged.
+files, 135 documentation lines across five files, 26 files overall. Final gates
+at candidate `dd262ad2` exit 0 sequentially, and the evidence notes record the
+generated property tests and the merged-base re-checks. Scope and evidence
+coverage are unchanged.
