@@ -97,6 +97,24 @@ impl Drop for DropSignal {
     }
 }
 
+/// Own the cancellation signal even if the runtime never polls this worker.
+async fn pending_worker(completion: DropSignal, ready: tokio::sync::oneshot::Sender<()>) {
+    let _completion = completion;
+    let _sent = ready.send(());
+    std::future::pending::<()>().await;
+}
+
+#[test]
+fn dropping_an_unpolled_worker_reports_cancellation() {
+    let (signal, mut completed) = tokio::sync::oneshot::channel();
+    let (ready, _readiness) = tokio::sync::oneshot::channel();
+    drop(pending_worker(DropSignal::new(signal), ready));
+    assert!(
+        completed.try_recv().is_ok(),
+        "cancellation before the first poll must release the worker's state"
+    );
+}
+
 #[rstest::rstest]
 #[case::current_thread(false)]
 #[case::multiple_workers(true)]
@@ -107,11 +125,7 @@ fn a_permanently_pending_operation_is_stopped_and_its_worker_is_reaped(
     let started = std::time::Instant::now();
     let case = async move {
         let (ready, readiness) = tokio::sync::oneshot::channel();
-        let worker = tokio::spawn(async move {
-            let _completion = DropSignal::new(signal);
-            let _sent = ready.send(());
-            std::future::pending::<()>().await;
-        });
+        let worker = tokio::spawn(pending_worker(DropSignal::new(signal), ready));
         readiness.await.expect("worker must start");
         let _owned_worker = worker;
         std::future::pending::<()>().await;
