@@ -211,19 +211,11 @@ fn no_warning_logged(native_adapter_world: &NativeAdapterWorld) -> TestResult {
     Err(format!("warning output was captured:\n{warnings}").into())
 }
 
-#[then("the connection closes")]
-fn connection_closes(native_adapter_world: &NativeAdapterWorld) -> TestResult {
-    if native_adapter_world.closed_output().is_some() {
-        return Ok(());
-    }
-    Err("the connection did not close".into())
-}
-
-#[then("no reply bytes were received")]
-fn no_reply_bytes(native_adapter_world: &NativeAdapterWorld) -> TestResult {
+#[then("the connection closes with no reply bytes")]
+fn closes_without_reply_bytes(native_adapter_world: &NativeAdapterWorld) -> TestResult {
     let output = native_adapter_world
         .closed_output()
-        .ok_or("connection output was not read")?;
+        .ok_or("connection output was not read; the connection did not close")?;
     if output.is_empty() {
         return Ok(());
     }

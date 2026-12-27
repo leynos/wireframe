@@ -315,6 +315,70 @@ the transport-frame boundary. The per-seam counts and their assertions are
 recorded in
 [`zero-copy-benchmark-baselines.md`](../zero-copy-benchmark-baselines.md).
 
+## Addendum: boundary evidence and client symmetry (2026-12-24)
+
+This amendment supersedes the "Tracked transport-frame call sites" section
+above and the Decision Outcome sentence beginning "Today the only production
+`FrameCodec::wrap_payload` caller is the codec-driver path in
+`src/app/outbound_encoding.rs`". It records the boundary as evidenced under
+roadmap item `11.2.1`, corrects two citations, and leaves the decision itself
+unchanged.
+
+The codec-driver boundary covers the client and the server symmetrically. Both
+sides are intended to have one driver that owns framing and emission; the
+server meets the boundary today and the client does not yet.
+
+The server boundary is implemented. Application responses travel the packet
+path: fragmentation, serialization, `FrameCodec::wrap_payload`, the
+`before_send` hook, and the write. Protocol-native traffic already carries a
+codec frame, so it bypasses `wrap_payload` and runs `before_send` once before
+the write: pushes, stream-end terminators, and direct native-frame sends. The
+evidence is the real-socket server suite
+(`tests/codec_driver_boundary_tcp.rs`), the stage-order witness
+(`src/app/codec_driver_tests/stage_order.rs`), the server storage witness
+(`src/app/codec_driver_tests/storage_witness.rs`), the in-memory failure suite
+(`tests/codec_driver_boundary_failure.rs`), and the `@codec_driver_boundary`
+behavioural feature.
+
+The client does not yet have one codec driver. Four packet-path sites each wrap
+and emit their own frame: `write_frame` (`src/client/send_pipeline.rs`),
+`emit_stream_frame` (`src/client/send_streaming/core.rs`), and `call_payload`
+and `call_payload_inner` (`src/client/multiplex/handle.rs`). They are recorded
+as deviations to be removed, not as part of the target boundary. Roadmap item
+`11.2.4` gives the client one codec driver symmetrical with the server's, and
+the client suite (`tests/client_emission_boundary_tcp.rs`) and client storage
+witness (`src/client/tests/storage_witness.rs`) characterize the current
+emission so that refactor keeps them green. The one-off emission inventory at
+this date is five production `wrap_payload` callers: `encode_message_frame`
+(`src/app/outbound_encoding.rs`) plus those four client sites. Testkit
+(`src/testkit/`) and test helpers are excluded from that count. A new
+production caller must be added to the boundary suites and the inventory until
+roadmap item `11.2.3` lands the durable guard.
+
+The compile experiment shows the production library does not depend on
+`impl CorrelatableFrame for Vec<u8>`: three library feature sets still compile
+without it, a `test-support` build fails naming the missing implementation, and
+a sensitivity control confirms the check can fail. `impl Packet for Vec<u8>` is
+compiled under `test-support` and requires that implementation, so roadmap item
+`11.2.2` must move both implementations together.
+
+Roadmap items `11.2.2` and `11.2.3` remain open. `11.2.2` now targets removing
+both `Vec<u8>` implementations together, including the `test-support` coupling
+just recorded. `11.2.3` targets the durable guard against new non-driver
+production `wrap_payload` callers and the allocation and pointer-reuse
+regressions. This addendum claims no copy removal.
+
+Two citations are corrected. The bridge-removal review item is roadmap item
+`14.1.3`, not `14.2.1` as written above. The "Amended by ADR-0030" status
+reference predates that decision's acceptance:
+[ADR 0030](adr-0030-removal-criteria-for-the-serializer-materialization.md) is
+Accepted on `main` (approved 2026-12-23). Two adjacent findings are filed for
+the items that own them: issue
+<https://github.com/leynos/wireframe/issues/1140> for the two direct
+`Bytes::from` client hand-offs under `11.1.2`, and issue
+<https://github.com/leynos/wireframe/issues/1141> for the inbound
+`parse_envelope` copy under `11.1.1`.
+
 ## Amendments
 
 ### Amendment by ADR-0033 (2026-12-24)

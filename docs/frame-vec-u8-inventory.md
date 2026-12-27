@@ -400,6 +400,25 @@ The design choices are captured in three Architecture Decision Records (ADRs):
   stage, and sequences public `CorrelatableFrame for Vec<u8>` removal with the
   breaking-release runtime-boundary work.
 
+Roadmap item `11.2.1` recorded the actor and codec-driver boundary evidence on
+2026-12-24; see the
+[ADR 010 addendum](adrs/adr-0010-transport-frame-boundary-for-the-zero-copy-migration.md#addendum-boundary-evidence-and-client-symmetry-2026-12-24).
+The production `FrameCodec::wrap_payload` inventory is five call sites:
+`encode_message_frame` (`src/app/outbound_encoding.rs`), and `write_frame`
+(`src/client/send_pipeline.rs`), `emit_stream_frame`
+(`src/client/send_streaming/core.rs`), `call_payload` and `call_payload_inner`
+(`src/client/multiplex/handle.rs`). The four client sites are deviations that
+roadmap item `11.2.4` removes. The boundary evidence is pinned by the server
+and client TCP suites, the stage-order and storage-pointer witnesses, the
+in-memory failure suite, and the `@codec_driver_boundary` feature. The compile
+experiment showed that the production library compiles without
+`CorrelatableFrame for Vec<u8>`, while `Packet for Vec<u8>` under
+`test-support` requires it, so roadmap item `11.2.2` must move both
+implementations together. The two uncounted `Bytes::from` client hand-offs are
+tracked in issue <https://github.com/leynos/wireframe/issues/1140>, and the
+inbound `parse_envelope` copy is tracked in issue
+<https://github.com/leynos/wireframe/issues/1141>.
+
 If epic 284 is updated outside the repository, the local source-of-truth links
 to add are:
 

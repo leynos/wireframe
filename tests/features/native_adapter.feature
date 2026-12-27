@@ -34,8 +34,7 @@ Feature: Native protocol adapters
   Scenario: A malformed Modbus header closes the connection without a reply
     Given a running Modbus TCP toy server
     When a peer sends a header whose protocol identifier is 1
-    Then the connection closes
-    And no reply bytes were received
+    Then the connection closes with no reply bytes
 
   Scenario: A handler sees the documented connection and request fields
     Given a running Modbus TCP toy server with a recording handler
