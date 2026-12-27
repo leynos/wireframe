@@ -119,6 +119,39 @@ fn register_native_adapter_fixtures(t: &trybuild::TestCases) {
     t.pass("tests/ui/native_adapter_needs_no_serializer.rs");
     t.compile_fail("tests/ui/operation_ticket_is_not_an_integer.rs");
     t.pass("tests/ui/server_hosts_native_app.rs");
+    // Every new public `#[non_exhaustive]` type rejects an exhaustive
+    // downstream match or construction; `NativeRequestContext` has private
+    // fields, so its fixture pins the non-exhaustive error codes rather than
+    // a plain privacy error. Each adapter vocabulary type keeps its own
+    // single-error fixture because rustc may emit the `E0004` errors of
+    // several functions in nondeterministic order.
+    t.compile_fail("tests/ui/native_adapter_close_mode_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_adapter_disposition_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_adapter_abandon_cause_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_adapter_action_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_adapter_resource_kind_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_adapter_contract_error_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_adapter_session_error_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_adapter_config_error_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_adapter_decoded_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/native_request_context_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/hotline_frame_error_is_non_exhaustive.rs");
+    t.compile_fail("tests/ui/modbus_frame_error_is_non_exhaustive.rs");
+    // The public `#[must_use]` additions on the adapter and toy surfaces.
+    t.compile_fail("tests/ui/native_limits_is_must_use.rs");
+    t.compile_fail("tests/ui/native_app_builder_is_must_use.rs");
+    t.compile_fail("tests/ui/frame_limits_is_must_use.rs");
+    t.compile_fail("tests/ui/native_framing_trait_is_must_use.rs");
+    t.compile_fail("tests/ui/operation_accessors_are_must_use.rs");
+    t.compile_fail("tests/ui/modbus_toys_are_must_use.rs");
+    t.compile_fail("tests/ui/hotline_toys_are_must_use.rs");
+    // Test-support seams only exist when the feature is enabled; the workspace
+    // dev-dependency enables it for this test binary.
+    #[cfg(feature = "test-support")]
+    {
+        t.compile_fail("tests/ui/native_app_generation_source_is_must_use.rs");
+        t.compile_fail("tests/ui/connection_drain_request_is_must_use.rs");
+    }
 }
 
 /// Register the typed and legacy preamble fixtures.

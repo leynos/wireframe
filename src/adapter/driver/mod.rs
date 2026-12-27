@@ -264,12 +264,16 @@ where
 }
 
 /// Count and warn about a native session that ended on `error`.
+///
+/// The warning carries only the bounded `error_class` label. Decoder, adapter
+/// and transport errors can embed peer-derived text in their `Display`, so the
+/// error itself is never rendered here; callers still receive it from the
+/// connection result.
 fn record_session_termination(error: &NativeSessionError) {
     let error_class = error.class();
     crate::metrics::inc_native_session_termination(error_class);
     warn!(
         error_class = error_class.label(),
-        error = %error,
         "native connection terminated with a session error"
     );
 }

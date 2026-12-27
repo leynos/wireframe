@@ -65,8 +65,13 @@ pub enum AdapterContractError {
 /// The class is the bounded vocabulary shared by the termination counter and
 /// the session warning's `error_class` field, so operators can aggregate
 /// failures without parsing error text.
+///
+/// `Debug` is the bounded logging format: it never renders a source error's
+/// text, because a decoder, adapter or transport error can carry peer-derived
+/// bytes and framework logs use `?error`. `Display` keeps the source chain for
+/// callers that choose to render it.
 #[non_exhaustive]
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum NativeSessionError {
     /// The peer sent bytes the decoder rejected or the stream ended mid-frame.
     #[error("malformed input: {0}")]
@@ -111,6 +116,19 @@ impl NativeSessionError {
             Self::Contract(_) => NativeSessionErrorClass::Contract,
             Self::ResourceExhausted { .. } => NativeSessionErrorClass::ResourceExhausted,
             Self::Transport(_) => NativeSessionErrorClass::Transport,
+        }
+    }
+}
+
+impl fmt::Debug for NativeSessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = f.debug_struct("NativeSessionError");
+        debug.field("class", &self.class().label());
+        match self {
+            Self::Contract(error) => debug.field("contract", error).finish(),
+            Self::ResourceExhausted { kind } => debug.field("kind", kind).finish(),
+            Self::Transport(error) => debug.field("kind", &error.kind()).finish(),
+            Self::Malformed(_) | Self::Adapter(_) => debug.finish(),
         }
     }
 }

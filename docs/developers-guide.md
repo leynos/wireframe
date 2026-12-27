@@ -977,6 +977,15 @@ with the same stage and `grace_ms` and increments the unlabelled
 driver emits no throughput, latency or pending-operation metric, so these error
 and close signals are its whole native observability surface.
 
+The termination warning follows the same rule: `record_session_termination`
+logs only `error_class`, never the error text, and `NativeSessionError`
+implements `Debug` by hand so framework logs that render `?error` (the shared
+lifecycle's `report_outcome` and the spawner's `connection task error`) show
+only the class, the contract variant or the `io::ErrorKind`. `Display` keeps
+the source chain for callers that choose to render it. A peer sentinel test
+drives an echoing decoder error through a connection and asserts the bytes
+appear in the returned error but in no framework warning.
+
 ### Hosting interfaces
 
 `ServerApplication` is a sealed public trait implemented by `NativeApp` and
@@ -1011,9 +1020,11 @@ shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
   `shutdown.rs` a write that an instrumented transport deterministically
   reports pending before the drain request, and `close_observability.rs` the
   shutdown-failure warnings and close-grace expiry counter over transports that
-  fail or stall only the write-half close.
-  `src/server/connection_spawner_service_tests.rs` checks the erased-service
-  hand-over with a stub `ConnectionService`, and
+  fail or stall only the write-half close; `peer_log_safety.rs` sends a peer
+  sentinel through an echoing decoder to prove peer bytes never reach a
+  framework warning, with `support/capture.rs` giving each rstest case its own
+  thread-local warning buffer. `src/server/connection_spawner_service_tests.rs`
+  checks the erased-service hand-over with a stub `ConnectionService`, and
   `src/app/connection_runtime/lifecycle_finish_tests.rs` checks teardown when a
   driver's finish hook panics.
   `crates/wireframe-toys/tests/hotline_silent_consume.rs` is the `FX-HL-05`
@@ -1026,7 +1037,9 @@ shutdown. A handler panic reaches `finish` with `ProcessingPanicked`.
 - `tests/features/native_adapter.feature` runs the Modbus and Hotline
   scenarios over loopback sockets through `tests/fixtures/native_adapter/`.
 - `tests/ui/` carries the trybuild pass and compile-fail fixtures for the
-  native boundary, operation ticket non-integrality and three-parameter server.
+  native boundary, operation ticket non-integrality, three-parameter server,
+  the new public `#[non_exhaustive]` types and the public `#[must_use]`
+  additions, as recorded in D16 of the 21.1.1 ExecPlan.
 - `src/adapter/ledger/kani.rs` contains the four Kani inductive-step harnesses
   run by `make kani`, each also asserting the exact issue and settle transition
   and returned ticket against the abstract model under a symbolic runtime limit;

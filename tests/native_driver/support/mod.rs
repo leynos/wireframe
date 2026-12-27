@@ -1,5 +1,7 @@
 //! Test adapter, framing, handler and recorder shared by the driver tests.
 
+mod capture;
+mod echoing;
 mod handler;
 mod io;
 
@@ -13,6 +15,8 @@ use std::{
 };
 
 use bytes::BytesMut;
+pub use capture::CaptureBuffer;
+pub use echoing::EchoingLineFraming;
 pub use handler::TestHandler;
 pub use io::{
     CloseFault,

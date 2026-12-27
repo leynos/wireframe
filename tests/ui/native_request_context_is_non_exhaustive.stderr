@@ -1,0 +1,27 @@
+error[E0639]: cannot create non-exhaustive struct using struct expression
+  --> tests/ui/native_request_context_is_non_exhaustive.rs:17:48
+   |
+17 | fn literal<'a>() -> NativeRequestContext<'a> { NativeRequestContext {} }
+   |                                                ^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0638]: `..` required with struct marked as non-exhaustive
+  --> tests/ui/native_request_context_is_non_exhaustive.rs:13:9
+   |
+13 |     let NativeRequestContext {} = ctx;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: add `..` at the end of the field list to ignore all other fields
+   |
+13 |     let NativeRequestContext {.. } = ctx;
+   |                               ++
+
+error: pattern requires `..` due to inaccessible fields
+  --> tests/ui/native_request_context_is_non_exhaustive.rs:13:9
+   |
+13 |     let NativeRequestContext {} = ctx;
+   |         ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: ignore the inaccessible and unused fields
+   |
+13 |     let NativeRequestContext { .. } = ctx;
+   |                                ++

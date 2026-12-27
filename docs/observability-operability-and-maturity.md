@@ -165,9 +165,13 @@ Native adapter sessions that end on a session error are counted in
 `wireframe_native_session_terminations_total`. Its `error_class` label is
 `malformed`, `adapter`, `contract`, `resource_exhausted` or `transport`, and
 the same label is recorded as the `error_class` field on the termination
-warning. Exhaustion of the ledger generation source is counted under
-`resource_exhausted` before the adapter opens, so a connection that never
-starts still records why. Clean closes and cancellation increment no series.
+warning. The warning carries no error text: a decoder, adapter or transport
+error can hold peer-derived bytes. `NativeSessionError`'s `Debug` output is
+bounded the same way, so a framework warning that renders it never exposes
+source text; the connection result still carries the original error. Exhaustion
+of the ledger generation source is counted under `resource_exhausted` before
+the adapter opens, so a connection that never starts still records why. Clean
+closes and cancellation increment no series.
 
 Native connections whose write-half shutdown exceeds its close grace are
 counted in `wireframe_native_close_grace_expiries_total`, which has no labels,

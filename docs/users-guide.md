@@ -3238,9 +3238,11 @@ frame that the dead-letter queue accepted is not counted. The `decision` of
 `wireframe_inactivity_expiries_total` is `close`, `rearm`, or `disarm`. The
 `error_class` of `wireframe_native_session_terminations_total` is `malformed`,
 `adapter`, `contract`, `resource_exhausted`, or `transport`, and the same label
-appears as the `error_class` field on the native session termination warning. A
-native connection refused before the adapter opens because the ledger
-generation space is exhausted counts as `resource_exhausted`.
+appears as the `error_class` field on the native session termination warning.
+The warning never includes error text, because a decoder, adapter or transport
+error can carry peer-derived bytes; the connection result still returns the
+original error. A native connection refused before the adapter opens because
+the ledger generation space is exhausted counts as `resource_exhausted`.
 `wireframe_native_close_grace_expiries_total` has no labels and counts native
 write-half shutdowns that exceeded their close grace. A flush or shutdown
 failure during a graceful close logs a warning with `stage="native_shutdown"`,

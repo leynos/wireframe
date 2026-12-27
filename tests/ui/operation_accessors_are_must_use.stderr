@@ -1,0 +1,59 @@
+error: unused return value of `Operation::<C>::ticket` that must be used
+  --> tests/ui/operation_accessors_are_must_use.rs:56:9
+   |
+56 |         operation.ticket();
+   |         ^^^^^^^^^^^^^^^^^^
+   |
+note: the lint level is defined here
+  --> tests/ui/operation_accessors_are_must_use.rs:6:9
+   |
+ 6 | #![deny(unused_must_use)]
+   |         ^^^^^^^^^^^^^^^
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+56 |         let _ = operation.ticket();
+   |         +++++++
+
+error: unused return value of `Operation::<C>::context` that must be used
+  --> tests/ui/operation_accessors_are_must_use.rs:57:9
+   |
+57 |         operation.context();
+   |         ^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+57 |         let _ = operation.context();
+   |         +++++++
+
+error: unused return value of `Operation::<C>::into_parts` that must be used
+  --> tests/ui/operation_accessors_are_must_use.rs:58:9
+   |
+58 |         operation.into_parts();
+   |         ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+58 |         let _ = operation.into_parts();
+   |         +++++++
+
+error: unused return value of `NativeRequestContext::<'a>::connection` that must be used
+  --> tests/ui/operation_accessors_are_must_use.rs:73:9
+   |
+73 |         context.connection();
+   |         ^^^^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+73 |         let _ = context.connection();
+   |         +++++++
+
+error: unused return value of `NativeRequestContext::<'a>::ticket` that must be used
+  --> tests/ui/operation_accessors_are_must_use.rs:74:9
+   |
+74 |         context.ticket();
+   |         ^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+74 |         let _ = context.ticket();
+   |         +++++++

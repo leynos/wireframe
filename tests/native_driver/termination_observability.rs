@@ -39,7 +39,7 @@ type ConnectionResult = Result<
 
 /// Bounded `error_class` label vocabulary shared by counters and warnings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ErrorClass {
+pub(super) enum ErrorClass {
     /// Peer input the decoder rejected.
     Malformed,
     /// Adapter or encoder failure.
@@ -54,7 +54,7 @@ enum ErrorClass {
 
 impl ErrorClass {
     /// Return the stable label recorded in metrics and logs.
-    const fn label(self) -> &'static str {
+    pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Malformed => "malformed",
             Self::Adapter => "adapter",
@@ -130,7 +130,7 @@ fn check_counts(counts: &[(String, u64)], expected: &[ExpectedCount]) -> TestRes
 }
 
 /// Whether `record` names `class` for the `error_class` field.
-fn names_error_class(record: &str, class: ErrorClass) -> bool {
+pub(super) fn names_error_class(record: &str, class: ErrorClass) -> bool {
     let label = class.label();
     record.contains(&format!("error_class={label}"))
         || record.contains(&format!("error_class=\"{label}\""))

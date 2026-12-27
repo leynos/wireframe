@@ -12,6 +12,7 @@ mod error_classes;
 mod hosting;
 mod limits;
 mod ordering;
+mod peer_log_safety;
 mod settlement_faults;
 mod shutdown;
 mod support;

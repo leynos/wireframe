@@ -537,6 +537,41 @@ Design decisions made in this plan:
   Hotline rejection branches as untested and the shutdown errors as silent and
   the grace expiry as debug-only. Date/Author: 2026-12-25, implementation agent
   after CodeRabbit pre-merge review.
+- D16. Decision: the new public compile-time contracts have trybuild coverage
+  and native termination logging never renders peer-derived error text:
+  1. `tests/ui/` gains compile-fail fixtures for every new public
+     `#[non_exhaustive]` type (`Action`, `CloseMode`, `Disposition`,
+     `AbandonCause`, `ResourceKind`, `AdapterContractError`,
+     `NativeSessionError`, `NativeConfigError`, `Decoded`,
+     `NativeRequestContext`, `HotlineFrameError`, `ModbusFrameError`) and for
+     the public `#[must_use]` additions on `NativeLimits`, `NativeApp`,
+     `FrameLimits`, `NativeFraming`, `Operation`, `NativeRequestContext`,
+     `ConnectionDrain` and both toys. `NativeRequestContext` has private
+     fields, so its fixture pins the non-exhaustive error codes `E0638` and
+     `E0639` rather than a privacy-only diagnostic. Each adapter vocabulary
+     type has its own single-error fixture (`CloseMode`, `Disposition`,
+     `AbandonCause`, `Action`, `ResourceKind`, `AdapterContractError`,
+     `NativeSessionError`, `NativeConfigError`) because a multi-function
+     fixture's `E0004` errors can be emitted in nondeterministic order. All
+     are registered in `register_native_adapter_fixtures` in
+     `tests/compile_error.rs`; the two test-support seams are registered
+     under `#[cfg(feature = "test-support")]`.
+  2. `record_session_termination` logs only `error_class`, never the error
+     itself, because decoder, adapter and transport errors can carry
+     peer-derived text. `NativeSessionError` implements `Debug` by hand so
+     framework logs that use `?error` (including `report_outcome` and the
+     spawner's `connection task error`) render only the class, the contract
+     variant or the `io::ErrorKind`; `Display` keeps the source chain for
+     callers. `tests/native_driver/peer_log_safety.rs` holds
+     `a_decoder_error_naming_peer_bytes_does_not_log_them` and
+     `lifecycle_log_warning_keeps_peer_bytes_out`, and the
+     `session_error_debug_omits_source_text` unit test uses a peer sentinel to
+     pin both.
+  Rationale: CodeRabbit's saved pre-merge Testing (Compile-Time / Ui) row and
+  its completeness assessment at `ddb45128` asked for compile-fail coverage of
+  the new attributes and for the termination warning to be shown safe against
+  peer-derived bytes. Date/Author: 2026-12-26, implementation agent after
+  CodeRabbit pre-merge review.
 
 Decisions only the owner can make. Each has a recommended default; the plan
 assumes the default unless told otherwise.
@@ -1181,7 +1216,26 @@ three-parameter server.
 - Method: `trybuild` fixtures under `tests/ui/`.
 - Artefacts: `native_adapter_needs_no_serializer.rs` (passes: the adapter's
   types implement no bincode trait); `operation_ticket_is_not_an_integer.rs`
-  (must fail to compile); `server_hosts_native_app.rs` (passes).
+  (must fail to compile); `server_hosts_native_app.rs` (passes). Plus, per D16,
+  compile-fail fixtures for every new public `#[non_exhaustive]` type
+  (`native_adapter_close_mode_is_non_exhaustive.rs`,
+  `native_adapter_disposition_is_non_exhaustive.rs`,
+  `native_adapter_abandon_cause_is_non_exhaustive.rs`,
+  `native_adapter_action_is_non_exhaustive.rs`,
+  `native_adapter_resource_kind_is_non_exhaustive.rs`,
+  `native_adapter_contract_error_is_non_exhaustive.rs`,
+  `native_adapter_session_error_is_non_exhaustive.rs`,
+  `native_adapter_config_error_is_non_exhaustive.rs`,
+  `native_adapter_decoded_is_non_exhaustive.rs`,
+  `native_request_context_is_non_exhaustive.rs`,
+  `hotline_frame_error_is_non_exhaustive.rs`,
+  `modbus_frame_error_is_non_exhaustive.rs`) and for the public `#[must_use]`
+  additions on the adapter and toy surfaces (`native_limits_is_must_use.rs`,
+  `native_app_builder_is_must_use.rs`, `frame_limits_is_must_use.rs`,
+  `native_framing_trait_is_must_use.rs`, `operation_accessors_are_must_use.rs`,
+  `modbus_toys_are_must_use.rs`, `hotline_toys_are_must_use.rs`, and the
+  feature-gated `native_app_generation_source_is_must_use.rs`,
+  `connection_drain_request_is_must_use.rs`).
 - Evidence: `make test-ui`.
 
 ### Formal verification decision
@@ -1970,3 +2024,18 @@ and nothing else.
   shared `#[traced_test]` scope, so each `rstest` case sees only its own
   warnings, and a stalled or clean close must log no shutdown-failure warning;
   a mutation adding one on grace expiry failed both stalled cases.
+
+- 2026-12-26: addressed the CodeRabbit pre-merge Testing (Compile-Time / Ui)
+  row and the completeness assessment at `ddb45128`. Added D16: compile-fail
+  trybuild fixtures for every new public `#[non_exhaustive]` type and for the
+  public `#[must_use]` additions on the adapter and toy surfaces, registered in
+  `register_native_adapter_fixtures`; and termination-log safety so
+  `record_session_termination` logs only `error_class` while
+  `NativeSessionError`'s handwritten `Debug` omits source text (the shared
+  `report_outcome` and spawner warnings use `?error`), with a peer sentinel
+  test module `peer_log_safety.rs` and a unit test in `diagnostics_tests.rs`.
+  `tests/native_driver/support/capture.rs` moves the thread-local warning
+  buffer out of `close_observability.rs` for reuse. The adapter vocabulary
+  types were split into one single-error fixture each after a full `make test`
+  run saw the multi-function fixtures emit their `E0004` errors in
+  nondeterministic order.

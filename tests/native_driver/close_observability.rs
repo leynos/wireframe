@@ -7,19 +7,18 @@
 //! increments nothing and logs no warning.
 
 use std::{
-    io,
-    sync::{Arc, Mutex, atomic::AtomicUsize},
+    sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
 
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
-use tracing_subscriber::fmt::MakeWriter;
 use wireframe::{
     adapter::{NativeApp, NativeLimits, PreparedNativeApp},
     metrics::NATIVE_CLOSE_GRACE_EXPIRIES,
 };
 
 use super::support::{
+    CaptureBuffer,
     CloseFault,
     CloseFaultIo,
     LineFraming,
@@ -38,46 +37,6 @@ type TestError = Box<dyn std::error::Error + Send + Sync>;
 
 /// The close grace these tests configure; the paused clock expires it at once.
 const GRACE: Duration = Duration::from_millis(10);
-
-/// Thread-local buffer capturing formatted warning output.
-///
-/// A `#[traced_test]` scope is named after the test function, so concurrent
-/// `rstest` cases of one table share it and would see each other's warnings.
-/// A subscriber installed for this thread alone keeps each case isolated.
-#[derive(Clone, Default)]
-struct CaptureBuffer {
-    /// Shared bytes written by the subscriber.
-    buf: Arc<Mutex<Vec<u8>>>,
-}
-
-impl CaptureBuffer {
-    /// Return the captured output split into lines.
-    fn lines(&self) -> Result<Vec<String>, TestError> {
-        let guard = self.buf.lock().map_err(|_| "tracing capture poisoned")?;
-        Ok(String::from_utf8_lossy(&guard)
-            .lines()
-            .map(str::to_owned)
-            .collect())
-    }
-}
-
-impl io::Write for CaptureBuffer {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.buf
-            .lock()
-            .map_err(|_| io::Error::other("tracing capture poisoned"))?
-            .extend_from_slice(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
-}
-
-impl<'a> MakeWriter<'a> for CaptureBuffer {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer { self.clone() }
-}
 
 /// Build a prepared application with a short close grace.
 async fn prepare_app() -> Result<Prepared, TestError> {

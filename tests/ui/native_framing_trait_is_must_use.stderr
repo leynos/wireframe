@@ -1,0 +1,37 @@
+error: unused return value of `wireframe::adapter::NativeFraming::decoder` that must be used
+  --> tests/ui/native_framing_trait_is_must_use.rs:53:5
+   |
+53 |     framing.decoder();
+   |     ^^^^^^^^^^^^^^^^^
+   |
+note: the lint level is defined here
+  --> tests/ui/native_framing_trait_is_must_use.rs:5:9
+   |
+ 5 | #![deny(unused_must_use)]
+   |         ^^^^^^^^^^^^^^^
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+53 |     let _ = framing.decoder();
+   |     +++++++
+
+error: unused return value of `wireframe::adapter::NativeFraming::encoder` that must be used
+  --> tests/ui/native_framing_trait_is_must_use.rs:54:5
+   |
+54 |     framing.encoder();
+   |     ^^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+54 |     let _ = framing.encoder();
+   |     +++++++
+
+error: unused return value of `limits` that must be used
+  --> tests/ui/native_framing_trait_is_must_use.rs:55:5
+   |
+55 |     framing.limits();
+   |     ^^^^^^^^^^^^^^^^
+   |
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
+   |
+55 |     let _ = framing.limits();
+   |     +++++++

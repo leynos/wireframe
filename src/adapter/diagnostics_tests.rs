@@ -14,6 +14,11 @@ use super::{
 #[error("bad frame")]
 struct BadFrame;
 
+/// A source error whose text stands in for peer-derived bytes.
+#[derive(Debug, thiserror::Error)]
+#[error("peer-payload-sentinel")]
+struct PeerText;
+
 /// Render every error family's `Display` output in a fixed order.
 fn render_errors() -> String {
     let mut lines = Vec::new();
@@ -80,4 +85,38 @@ fn error_displays_are_stable() {
 #[test]
 fn ticket_and_cause_vocabulary_is_stable() {
     insta::assert_snapshot!(render_vocabulary());
+}
+
+/// `Debug` is the bounded logging format: source text never appears, while
+/// `Display` still carries it for callers.
+#[test]
+fn session_error_debug_omits_source_text() {
+    let boxed = [
+        NativeSessionError::malformed(PeerText),
+        NativeSessionError::adapter(PeerText),
+    ];
+    for error in boxed {
+        let debug = format!("{error:?}");
+        assert!(
+            !debug.contains("peer-payload-sentinel"),
+            "Debug must not render source text: {debug}"
+        );
+        assert!(
+            debug.contains("NativeSessionError { class: \"malformed\" }")
+                || debug.contains("NativeSessionError { class: \"adapter\" }"),
+            "Debug must name the class: {debug}"
+        );
+        assert!(
+            error.to_string().contains("peer-payload-sentinel"),
+            "Display must keep the source text"
+        );
+    }
+    let transport = NativeSessionError::Transport(std::io::Error::other("peer-payload-sentinel"));
+    let debug = format!("{transport:?}");
+    assert!(!debug.contains("peer-payload-sentinel"), "{debug}");
+    assert!(
+        debug.contains("kind: Other"),
+        "Debug must name the io kind: {debug}"
+    );
+    assert!(transport.to_string().contains("peer-payload-sentinel"));
 }

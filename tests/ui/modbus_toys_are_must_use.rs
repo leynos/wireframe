@@ -1,0 +1,57 @@
+//! Discarding a Modbus toy constructor or accessor must be rejected.
+//!
+//! The toy's newtypes, frames, PDU, header, handler, adapter and framing
+//! expose value-returning functions that are `#[must_use]`, so discarding any
+//! of them must warn.
+#![deny(unused_must_use)]
+
+use wireframe::adapter::FrameLimits;
+use wireframe_toys::modbus::{
+    adapter::ModbusAdapter,
+    frame::{
+        MbapHeader,
+        ModbusPdu,
+        ModbusRequestFrame,
+        ModbusResponseFrame,
+        TransactionId,
+        UnitId,
+        MBAP_HEADER_LEN,
+    },
+    framing::ModbusFraming,
+    handler::{ModbusCompletion, ModbusHandler, ModbusRequest, RegisterBank},
+};
+
+fn main() {
+    TransactionId::new(1);
+    UnitId::new(1);
+    let pdu = ModbusPdu::new(vec![0x03, 0x00, 0x00]);
+    pdu.function_code();
+    pdu.data();
+    pdu.as_bytes();
+    pdu.clone().into_bytes();
+    let mut bytes = [0_u8; MBAP_HEADER_LEN];
+    bytes[5] = 6;
+    bytes[6] = 0x11;
+    let header = MbapHeader::parse(bytes).expect("header parses");
+    header.transaction_id();
+    header.unit_id();
+    header.length();
+    let request = ModbusRequestFrame::new(header, pdu.clone());
+    request.header();
+    request.pdu();
+    request.into_parts();
+    let response = ModbusResponseFrame::new(TransactionId::new(1), UnitId::new(1), pdu.clone());
+    response.transaction_id();
+    response.unit_id();
+    response.pdu();
+    let handler_request = ModbusRequest::new(UnitId::new(1), pdu.clone());
+    handler_request.unit_id();
+    handler_request.pdu();
+    let completion = ModbusCompletion::new(UnitId::new(1), pdu);
+    completion.unit_id();
+    completion.pdu();
+    ModbusHandler::new();
+    ModbusAdapter::new();
+    ModbusFraming::with_limits(FrameLimits::default());
+    RegisterBank::new();
+}
