@@ -1,4 +1,7 @@
 //! Hotline transaction identifiers, types and twenty-byte header.
+//!
+//! The frame parser reads the transaction ID and type from a request.
+//! A direct reply preserves the ID and uses the protocol’s reply type.
 
 use bytes::Buf;
 

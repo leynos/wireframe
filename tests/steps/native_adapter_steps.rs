@@ -1,4 +1,7 @@
 //! Steps driving the native adapter BDD scenarios over real sockets.
+//!
+//! Translate `tests/features/native_adapter.feature` steps into operations on
+//! the scenario world, from starting a toy server to checking wire replies.
 
 use rstest_bdd_macros::{given, then, when};
 use wireframe_testing::TestResult;

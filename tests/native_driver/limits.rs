@@ -1,4 +1,7 @@
 //! Byte caps, action limits and pending limits enforced by the driver.
+//!
+//! Feed the prepared application frames that exhaust each budget and check
+//! which resource the resulting session error identifies.
 
 use std::{
     num::NonZeroUsize,

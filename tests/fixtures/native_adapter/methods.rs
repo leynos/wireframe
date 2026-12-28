@@ -1,4 +1,7 @@
 //! Scenario step methods for the native adapter world.
+//!
+//! The step bindings use these methods to start either toy server, exchange
+//! fixture bytes with its peer and check replies or connection closure.
 
 use std::{net::SocketAddr, sync::Arc};
 

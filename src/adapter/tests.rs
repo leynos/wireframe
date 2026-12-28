@@ -1,4 +1,7 @@
 //! Unit tables for the action sink, pending table and ticket freshness.
+//!
+//! A minimal adapter isolates the driver’s admission rules from transport I/O.
+//! The cases check that rejected actions leave the pending ledger consistent.
 
 use rstest::rstest;
 

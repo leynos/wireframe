@@ -1,4 +1,7 @@
 //! Unit tables for the Modbus MBAP codec.
+//!
+//! Check how the decoder handles partial and invalid headers and how the
+//! encoder carries transaction and unit identifiers into a read reply.
 
 #![forbid(unsafe_code)]
 

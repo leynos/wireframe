@@ -1,4 +1,7 @@
 //! Snapshot tests pinning the operator-facing diagnostics of the adapter.
+//!
+//! Compare error displays and ticket vocabulary with stored snapshots.
+//! A separate check keeps peer-controlled source text out of debug logs.
 
 use super::{
     AbandonCause,

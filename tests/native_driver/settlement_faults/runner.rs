@@ -1,4 +1,7 @@
 //! Execution of one generated fault script against the real native driver.
+//!
+//! Match the connection result against the injected fault and collect witness
+//! events so the property test can check settlement after cancellation or panic.
 
 use std::{io, sync::Arc, time::Duration};
 

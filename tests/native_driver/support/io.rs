@@ -1,4 +1,7 @@
 //! Driver-test helpers: failing transport, framing helpers and preparation.
+//!
+//! Prepare native applications and exchange line frames with their peers.
+//! Transport wrappers inject failures during writes, flushes or shutdown.
 
 use std::{
     io,

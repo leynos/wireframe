@@ -1,4 +1,7 @@
 //! Trace lemmas for the native settlement model.
+//!
+//! Lift single-step invariants to finite operation sequences and show why
+//! a settled ticket cannot settle again later in the same trace.
 
 use super::lemmas_step::{lemma_close_sets_closed, lemma_insert_member, lemma_issue_closed_unchanged, lemma_state_after_step, lemma_state_after_valid, lemma_step_preserves_invariants};
 use super::model::{LedgerError, Op, State, StepResult, count_settles, is_close, is_issue, is_settle_of, max_ordinal, state_after, step, step_state, step_succeeds, valid_state};

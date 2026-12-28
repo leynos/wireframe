@@ -1,4 +1,7 @@
 //! Handler with a release gate for blocking driver tests.
+//!
+//! The handler signals entry before waiting for release so a test can stop
+//! the connection while an operation is pending without relying on sleeps.
 
 use std::sync::Arc;
 

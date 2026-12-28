@@ -1,4 +1,7 @@
 //! Real-socket scenarios for native adapters, Modbus and Hotline toys.
+//!
+//! Bind cases in `tests/features/native_adapter.feature` to the shared world
+//! so each scenario exercises its own server and peer connection.
 
 use rstest_bdd_macros::scenario;
 

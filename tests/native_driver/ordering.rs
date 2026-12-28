@@ -1,4 +1,7 @@
 //! Serial-driver ordering, flush and cleanup properties over real sockets.
+//!
+//! Compare replies on the peer socket and record write-half shutdown so
+//! teardown order can be checked independently of peer scheduling.
 
 use std::{
     io,

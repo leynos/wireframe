@@ -1,4 +1,7 @@
 //! A native application hosted by `WireframeServer` sees connection identity.
+//!
+//! Send a request over a server connection to verify that the handler can
+//! borrow setup state while inspecting the connection identity.
 
 use std::sync::{
     Arc,

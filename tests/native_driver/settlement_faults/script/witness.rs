@@ -1,4 +1,7 @@
 //! Witness identifiers and settlement counters for fault-script tests.
+//!
+//! Each reply context reports completion, abandonment and drop by identifier.
+//! The runner checks these counts to detect duplicate settlement and leaks.
 
 use std::{
     collections::HashMap,

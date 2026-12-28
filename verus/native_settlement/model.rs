@@ -1,4 +1,7 @@
 //! Abstract model of the native settlement ledger and its step relation.
+//!
+//! Define valid states, operation results and execution over finite traces.
+//! The step and trace lemmas use this specification independently of Rust I/O.
 
 use vstd::prelude::*;
 

@@ -1,4 +1,7 @@
 //! Preserve signal errors across the server's unit-valued shutdown future.
+//!
+//! Both toy binaries save the listener result here so a failed signal
+//! registration can still reach the caller after the server drains.
 
 use std::io;
 

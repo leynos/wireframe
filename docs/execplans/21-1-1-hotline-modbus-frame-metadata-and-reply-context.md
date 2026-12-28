@@ -2155,3 +2155,9 @@ and nothing else.
   cases because the development graph enables default features through
   `wireframe_testing`. The separate `make test-feature-gate` consumer provides
   the metrics-disabled check. Corrected earlier descriptions of these runs.
+
+- 2026-12-28: the refreshed module documentation check on `fc9741a8` called
+  for more context in new Rust modules. The full local history confirms the
+  merge base is `5c50c23b`. Expanded all 25 one-line introductions outside the
+  compile fixtures, including the 21 cited modules. The proof changes are
+  comments only. The branch now uses 15,941 net code lines in 250 files.

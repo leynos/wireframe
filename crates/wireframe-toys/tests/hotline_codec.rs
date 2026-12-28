@@ -1,4 +1,7 @@
 //! Unit tables for the Hotline transaction codec.
+//!
+//! Exercise the decoder with partial and malformed transactions and compare
+//! encoded replies and notifications with their expected wire bytes.
 
 #![forbid(unsafe_code)]
 

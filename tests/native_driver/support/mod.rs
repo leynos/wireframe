@@ -1,4 +1,7 @@
 //! Test adapter, framing, handler and recorder shared by the driver tests.
+//!
+//! Line frames encode commands for the test adapter. A shared event log lets
+//! tests compare handler calls with completion, abandonment and teardown.
 
 mod capture;
 mod echoing;

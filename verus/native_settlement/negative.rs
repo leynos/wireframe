@@ -1,4 +1,7 @@
 //! Witness trace and weak-guard negative control for the settlement model.
+//!
+//! Exhibit a valid execution and show that weakening the settlement guard
+//! admits a duplicate settlement, testing the premise of the trace proof.
 
 use super::lemmas_step::{lemma_state_after_valid};
 use super::lemmas_trace::{lemma_trace_settles_at_most_once};

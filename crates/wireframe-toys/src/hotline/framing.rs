@@ -1,4 +1,7 @@
 //! Bounded Hotline transaction framing for the native adapter boundary.
+//!
+//! The driver obtains a decoder and encoder from the same framing factory.
+//! The driver enforces the byte limits supplied by that factory.
 
 use std::num::NonZeroUsize;
 

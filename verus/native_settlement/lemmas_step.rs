@@ -1,4 +1,7 @@
 //! Step and state-after lemmas for the native settlement model.
+//!
+//! Establish that individual operations preserve valid ledger states.
+//! The trace proofs use these facts to reason about successive prefixes.
 
 use super::model::{LedgerError, Op, State, StepResult, max_ordinal, state_after, step, step_state, step_succeeds, valid_state};
 use vstd::prelude::*;

@@ -1,4 +1,7 @@
 //! One test per `NativeSessionError` class and the clean-close outcome.
+//!
+//! Drive failures through the prepared application and inspect the returned
+//! error to distinguish adapter, contract and transport failures.
 
 use std::sync::{Arc, atomic::AtomicUsize};
 

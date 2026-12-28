@@ -1,4 +1,7 @@
 //! Scripted framing and limited-write transport for fault-script tests.
+//!
+//! The decoder supplies line frames to the scripted adapter. The transport limits
+//! writes so the runner can exercise failures during outbound delivery.
 
 use std::{
     io,
